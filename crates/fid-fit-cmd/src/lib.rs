@@ -48,8 +48,7 @@ use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, Valid
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_fit::contract::{
-    encode, Constraint, Fit, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, Thresholds,
-    Weights,
+    encode, Constraint, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, Thresholds, Weights,
 };
 use fid_fit::{ls_lin, ls_rnd};
 use fid_geo_cmd::given::{points_of, POINT_SET_TYPE};
@@ -118,20 +117,23 @@ pub fn element_type(p: Primitive) -> String {
     format!("feature.{}", p.slug())
 }
 
-fn text(s: &str) -> CValue {
+/// A text as a canonical value.
+pub fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+/// An object as a canonical value.
+pub fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-/// Canonical JSON has no -0.
-fn num(x: f64) -> CValue {
+/// A number as a canonical value, which has no -0.
+pub fn num(x: f64) -> CValue {
     CValue::Num(x + 0.0)
 }
 
-fn nums(v: &[f64]) -> CValue {
+/// A list of numbers as a canonical value.
+pub fn nums(v: &[f64]) -> CValue {
     CValue::Arr(v.iter().map(|x| num(*x)).collect())
 }
 
@@ -264,21 +266,6 @@ fn params_value(p: &FitParams) -> CValue {
 
 // ------------------------------------------------------------------ the value
 
-fn feature_value(f: &FittedFeature) -> Result<CValue, BusError> {
-    let mut members = match f {
-        FittedFeature::Point { c } => vec![("c", nums(c))],
-        FittedFeature::Line2 { p, d } => vec![("d", nums(d)), ("p", nums(p))],
-        FittedFeature::Line3 { p, d } => vec![("d", nums(d)), ("p", nums(p))],
-        FittedFeature::Plane { p, n } => vec![("n", nums(n)), ("p", nums(p))],
-        FittedFeature::Circle2 { c, r } => vec![("c", nums(c)), ("r", num(*r))],
-        FittedFeature::Circle3 { c, n, r } => vec![("c", nums(c)), ("n", nums(n)), ("r", num(*r))],
-        FittedFeature::Sphere { c, r } => vec![("c", nums(c)), ("r", num(*r))],
-        _ => return Err(internal("a fit gave a feature that no command here makes")),
-    };
-    members.push(("kind", text(f.primitive().slug())));
-    Ok(CValue::Obj(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
-}
-
 fn digest_of(v: &CValue) -> Result<Digest, BusError> {
     let bytes = to_canonical_bytes(v).map_err(|e| internal(&format!("the value is not canonical: {e}")))?;
     Ok(value_digest(&bytes))
@@ -292,6 +279,7 @@ fn result_value(
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
+    let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
     let mut projection = Vec::new();
     if c.plane {
@@ -314,7 +302,7 @@ fn result_value(
                 ("stop", text(d.stop.as_str())),
             ]),
         ),
-        ("feature", feature_value(&r.feature)?),
+        ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),
         ("input", obj([("digest", text(input.as_str())), ("element", text(&element.to_string()))])),
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),

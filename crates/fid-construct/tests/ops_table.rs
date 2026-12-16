@@ -16,7 +16,8 @@ use fid_construct::ops_mid::{
 use fid_construct::ops_offs::*;
 use fid_construct::ops_proj::*;
 use fid_construct::ops_table::{
-    command_rows, construct, lookup, rows_for, table_digest, table_json, Diagnostics, Op, OpsError, TableKind, SUPPORT,
+    command_rows, construct, construct_toward, lookup, rows_for, table_digest, table_json, Diagnostics, Op, OpsError,
+    TableKind, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_kci::parse_card;
@@ -73,7 +74,7 @@ fn id(n: usize) -> ElementId {
 }
 
 fn params() -> ConstructParams {
-    ConstructParams::new(1e-6, 1e-6).unwrap()
+    ConstructParams::new(1e-6, 1e-7).unwrap()
 }
 
 fn feature(text: &str) -> FittedFeature {
@@ -307,6 +308,118 @@ fn each_row_runs_its_algorithm() {
         seen.insert((row.op, row.kinds, row.algorithm));
     }
     assert_eq!(seen.len(), SUPPORT.len());
+}
+
+/// The stored direction of a feature that has one.
+fn direction(g: &ElementGeom<'_>) -> [f64; 3] {
+    match g {
+        ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
+        ElementGeom::Feature(FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. }) => *n,
+        _ => panic!("no direction"),
+    }
+}
+
+/// `params` with the opposite distance or the other branch.
+fn opposite(params: &ConstructParams) -> ConstructParams {
+    let mut out = ConstructParams::new(params.angular_threshold(), params.distance_threshold()).unwrap();
+    for (name, kind, value) in params.values() {
+        let value = if name == "distance" { -value } else { 1.0 - value };
+        out = out.with(name, kind, value).unwrap();
+    }
+    out
+}
+
+/// REQ-008: for each row, the caller's direction decides where a stored direction would, and is
+/// refused where none does.
+#[test]
+fn a_caller_can_name_the_side() {
+    let invalid = |e: OpsError| e == ConstructError::InvalidParams { field: "toward" }.into();
+    let mut decided = BTreeSet::new();
+    for case in cases() {
+        let name = case.algorithm;
+        let call = |params: &ConstructParams, toward: Option<[f64; 3]>| {
+            construct_toward(case.op, &case.inputs, case.variant, params, toward)
+        };
+        let plain = construct(case.op, &case.inputs, case.variant, &case.params).unwrap();
+        let kinds: Vec<InputKind> = case.inputs.iter().map(|i| i.1.kind()).collect();
+        let (row, _) = lookup(case.op, &kinds, case.variant).unwrap();
+        let Some(at) = row.direction_input() else {
+            assert!(invalid(call(&case.params, Some([0.0, 0.0, 1.0])).unwrap_err()), "{name}");
+            assert_eq!(call(&case.params, None), Ok((plain, false)), "{name}");
+            continue;
+        };
+        decided.insert(name);
+        let d = direction(&case.inputs[if case.swapped { 1 - at } else { at }].1);
+        // The fixture has directions whose first component is positive or 0, as they are stored.
+        assert!(d[0] > 0.0 || (d[0] == 0.0 && d[2] > 0.0), "{name}");
+        assert_eq!(call(&case.params, Some(d.map(|x| x * 3.0))), Ok((plain.clone(), false)), "{name}");
+        let back = Some(d.map(|x| -x));
+        let Ok((turned, true)) = call(&case.params, back) else { panic!("{name}") };
+        if case.op == Op::Project {
+            assert_eq!(call(&case.params, None), Ok((plain.clone(), false)), "{name}");
+            assert_eq!(turned.evaluation, plain.evaluation, "{name}");
+            let distance = |c: &fid_construct::ops_table::Constructed| c.diagnostics.signed_distance.unwrap();
+            assert!(distance(&turned) == -distance(&plain) && distance(&plain) != 0.0, "{name}");
+            assert_eq!(turned.diagnostics.angle_to_normal, plain.diagnostics.angle_to_normal, "{name}");
+        } else {
+            let missing = ConstructError::MissingParam { name: "toward" };
+            assert_eq!(call(&case.params, None), Err(missing.into()), "{name}");
+            let other = construct(case.op, &case.inputs, case.variant, &opposite(&case.params)).unwrap();
+            assert_eq!(turned, other, "{name}");
+            assert_ne!(turned.evaluation.output(), plain.evaluation.output(), "{name}");
+        }
+        for bad in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
+            assert!(invalid(call(&case.params, Some(bad)).unwrap_err()), "{name}");
+        }
+    }
+    let of = |names: &[&str]| names.iter().map(|n| format!("construct.{n}@1.0.0")).collect::<BTreeSet<_>>();
+    assert_eq!(
+        decided.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        of(&[
+            "intersect.circle_circle",
+            "intersect.line_cylinder",
+            "intersect.line_sphere",
+            "offset.circle_axial",
+            "offset.line_dir",
+            "offset.plane_normal",
+            "offset.point_dir",
+            "project.circle_plane",
+            "project.line_plane",
+            "project.point_plane",
+        ])
+    );
+}
+
+/// REQ-008: what the option is for. The same floor measured twice, with noise of 1e-9 in its normal,
+/// is stored with opposite normals. "5 mm up" is 5 mm up for both.
+#[test]
+fn noise_does_not_choose_the_side() {
+    let up = Some([0.0, 0.0, 1.0]);
+    let offset = ConstructParams::new(1e-6, 1e-9).unwrap().with("distance", QuantityKind::Length, 0.005).unwrap();
+    let floor = |noise: f64| inputs(&format!("plane 0 0 0 {noise} 0 1"));
+    let height = |c: &Evaluation| match c.output().as_feature().unwrap() {
+        FittedFeature::Plane { p, .. } => p[2],
+        _ => panic!(),
+    };
+    for (noise, away) in [(1e-9, false), (-1e-9, true)] {
+        let (made, reversed) = construct_toward(Op::Offset, &floor(noise), None, &offset, up).unwrap();
+        assert!(reversed == away && (height(&made.evaluation) - 0.005).abs() < 1e-12, "{noise}");
+        let plain = construct(Op::Offset, &floor(noise), None, &offset).unwrap();
+        assert_eq!(height(&plain.evaluation) < 0.0, away, "{noise}");
+        // A point 3 mm above it.
+        let mut pair = inputs(&format!("point 0 0 0.003; plane 0 0 0 {noise} 0 1"));
+        let none = ConstructParams::new(1e-6, 1e-9).unwrap();
+        let (made, _) = construct_toward(Op::Project, &pair, None, &none, up).unwrap();
+        assert!((made.diagnostics.signed_distance.unwrap() - 0.003).abs() < 1e-12, "{noise}");
+        pair.reverse();
+        assert!(construct_toward(Op::Project, &pair, None, &none, up).is_err());
+    }
+    // Nearly square to the normal, a direction does not name a side.
+    for (tilt, good) in [(0.099_f64, false), (0.101, true), (-0.099, false), (-0.101, true)] {
+        let got = construct_toward(Op::Offset, &floor(0.0), None, &offset, Some([1.0, 0.0, tilt.tan()]));
+        assert_eq!(got.is_ok(), good, "{tilt}");
+        assert!(got.is_err() || got.unwrap().1 == (tilt < 0.0));
+    }
 }
 
 /// REQ-002 and AC-3: every combination of primitives that no row lists is unsupported, in every

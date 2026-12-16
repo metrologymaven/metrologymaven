@@ -21,6 +21,10 @@
 //!   the digest and nothing else, and so is a value that is not one of the choices. One parameter
 //!   is read for some inputs only: the branch of a plane and a cylinder matters if the plane is
 //!   parallel to the axis, and is accepted without effect if it is not.
+//! - **Side.** The sign of a stored direction carries no meaning: its first component that is not 0 is
+//!   positive (REQ-KRN.LSQ.TRAIT-007), so for a normal near z the noise in x decides whether it points
+//!   up or down. [`construct_toward`] takes a direction of the caller and lets `distance`, `branch`
+//!   and the signed distance follow that one.
 //! - **Errors.** Where an error names an input, it counts in the order of the caller.
 //!
 //! # Pinned JSON form
@@ -41,8 +45,9 @@
 
 use std::cell::Cell;
 
-use fid_fit::contract::Primitive;
+use fid_fit::contract::{normalize_direction, unit_direction, FittedFeature, Primitive, V3};
 use fid_kci::kci::sha256_digest;
+use fid_num::f as numf;
 use fid_types::{CommandId, Determinism, Digest};
 
 use crate::contract::json::{self, J};
@@ -60,6 +65,12 @@ use crate::ops_proj as proj;
 pub const TABLE_FORMAT: &str = "construct.ops_table@1";
 /// Command parameter that names the variant where the input kinds leave more than one.
 pub const PARAM_VARIANT: &str = "variant";
+
+/// Parameter that names the side a caller means ([`construct_toward`]).
+pub const PARAM_TOWARD: &str = "toward";
+/// Smallest angle between the direction of the caller and the plane square to the stored one, rad.
+/// Nearer to square, the direction would not name a side.
+pub const MIN_TOWARD: f64 = 0.1;
 
 /// An operation of the table; each has one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -323,6 +334,25 @@ impl SupportRow {
     /// The algorithm ID, parsed.
     pub fn algorithm_id(&self) -> Result<ConstructAlgorithmId, ConstructError> {
         ConstructAlgorithmId::parse(self.algorithm)
+    }
+
+    /// The input, in the order of the algorithm, whose stored direction gives `distance` its sign, tells
+    /// the first branch from the second, or gives the signed distance of a projection its sign.
+    /// `None` where no direction decides, as for a radius.
+    pub fn direction_input(&self) -> Option<usize> {
+        match self.algorithm {
+            offs::ALG_OFFSET_PLANE_NORMAL
+            | offs::ALG_OFFSET_CIRCLE_AXIAL
+            | quad::ALG_INTERSECT_LINE_SPHERE
+            | quad::ALG_INTERSECT_LINE_CYLINDER => Some(0),
+            quad::ALG_INTERSECT_CIRCLE_CIRCLE if self.kinds == [CIRCLE, CIRCLE] => Some(0),
+            offs::ALG_OFFSET_POINT_DIR
+            | offs::ALG_OFFSET_LINE_DIR
+            | proj::ALG_PROJECT_POINT_PLANE
+            | proj::ALG_PROJECT_LINE_PLANE
+            | proj::ALG_PROJECT_CIRCLE_PLANE => Some(1),
+            _ => None,
+        }
     }
 
     /// Checks the named values: those that are required are there, each is one that the algorithm
@@ -656,6 +686,80 @@ pub fn construct(
     }
     let (evaluation, diagnostics) = (row.run)(&ids, &geoms, params).map_err(|e| if swapped { turned(e) } else { e })?;
     Ok(Constructed { evaluation, diagnostics, swapped })
+}
+
+/// Whether the stored direction of `geom` points away from `toward`. [`ConstructError::InvalidParams`]
+/// (`toward`) when `toward` is no direction, or is so nearly square to the stored one that it names no
+/// side ([`MIN_TOWARD`]).
+fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
+    let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
+    let stored = match geom {
+        ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
+        ElementGeom::Feature(FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. }) => *n,
+        _ => return Err(bad()),
+    };
+    let u = normalize_direction(stored).map_err(|_| ConstructError::InvalidParams { field: PARAM_TOWARD })?;
+    let t = unit_direction(toward).map_err(|_| bad())?;
+    let cosine = (u[0] * t[0] + u[1] * t[1]) + u[2] * t[2];
+    if cosine.abs() < numf::sin(MIN_TOWARD)? {
+        return Err(bad());
+    }
+    Ok(cosine < 0.0)
+}
+
+/// `params` as seen from the other side: `distance` with the other sign, and the other branch.
+fn from_the_other_side(params: &ConstructParams) -> Result<ConstructParams, ConstructError> {
+    let mut out = ConstructParams::new(params.angular_threshold(), params.distance_threshold())?;
+    for (name, kind, value) in params.values() {
+        let value = match name {
+            offs::PARAM_DISTANCE => -value,
+            quad::PARAM_BRANCH if value == quad::BRANCH_FIRST => quad::BRANCH_SECOND,
+            quad::PARAM_BRANCH if value == quad::BRANCH_SECOND => quad::BRANCH_FIRST,
+            _ => value,
+        };
+        out = out.with(name, kind, value)?;
+    }
+    Ok(out)
+}
+
+/// [`construct`] for a caller who names the side: `distance` is positive toward `toward`, the first
+/// branch is the one that a walk toward it meets first, and the signed distance of a projection is
+/// positive on that side. Also returns whether the stored direction points the other way, so that the
+/// algorithm got the opposite.
+///
+/// [`ConstructError::MissingParam`] (`toward`) without it, where a stored direction would decide the
+/// result; a projection has the same result from both sides and does not need it.
+/// [`ConstructError::InvalidParams`] (`toward`) where no direction decides anything.
+pub fn construct_toward(
+    op: Op,
+    inputs: &[(ElementId, ElementGeom<'_>)],
+    variant: Option<&str>,
+    params: &ConstructParams,
+    toward: Option<V3>,
+) -> Result<(Constructed, bool), OpsError> {
+    let kinds: Vec<InputKind> = inputs.iter().map(|(_, g)| g.kind()).collect();
+    let (row, swapped) = lookup(op, &kinds, variant)?;
+    row.check_params(params)?;
+    let away = match (row.direction_input(), toward) {
+        (Some(_), None) if op != Op::Project => {
+            return Err(ConstructError::MissingParam { name: PARAM_TOWARD }.into());
+        }
+        (_, None) => false,
+        (None, Some(_)) => return Err(ConstructError::InvalidParams { field: PARAM_TOWARD }.into()),
+        (Some(at), Some(toward)) => {
+            let at = if swapped { 1 - at } else { at };
+            let Some((_, geom)) = inputs.get(at) else {
+                return Err(ConstructError::InvalidDecl { field: "inputs" }.into());
+            };
+            points_away(geom, toward)?
+        }
+    };
+    if !away {
+        return Ok((construct(op, inputs, variant, params)?, false));
+    }
+    let mut made = construct(op, inputs, variant, &from_the_other_side(params)?)?;
+    made.diagnostics.signed_distance = made.diagnostics.signed_distance.map(|x| -x + 0.0);
+    Ok((made, true))
 }
 
 /// The canonical bytes of the table (module documentation).

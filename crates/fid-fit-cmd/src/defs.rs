@@ -16,11 +16,13 @@ const LIFECYCLE_SINCE: &str = "2026-12-15";
 /// far below what the arithmetic of a fit could not hold.
 pub const MAX_GIVEN: f64 = 1e6;
 
-fn strs(items: &[&str]) -> CValue {
+/// A list of texts.
+pub fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
-fn object(required: &[&str], properties: Vec<(&str, CValue)>) -> CValue {
+/// An object with these members and no other.
+pub fn object(required: &[&str], properties: Vec<(&str, CValue)>) -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -29,24 +31,28 @@ fn object(required: &[&str], properties: Vec<(&str, CValue)>) -> CValue {
     ])
 }
 
-fn described(ty: &str, d: &str) -> CValue {
+/// A plain type with a description.
+pub fn described(ty: &str, d: &str) -> CValue {
     obj([("type", text(ty)), ("description", text(d))])
 }
 
-fn id(d: &str) -> CValue {
+/// The ID of an entity.
+pub fn id(d: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(d))])
 }
 
-fn length() -> CValue {
+/// A length in metres.
+pub fn length() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))])
 }
 
-fn ratio() -> CValue {
+/// A number without a unit.
+pub fn ratio() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("dimensionless")), ("x-unit", text("1"))])
 }
 
 /// `schema` with a description.
-fn saying(schema: CValue, d: &str) -> CValue {
+pub fn saying(schema: CValue, d: &str) -> CValue {
     match schema {
         CValue::Obj(mut o) => {
             o.insert("description".to_string(), text(d));
@@ -57,7 +63,7 @@ fn saying(schema: CValue, d: &str) -> CValue {
 }
 
 /// `schema` with the limits [`MAX_GIVEN`].
-fn limited(schema: CValue) -> CValue {
+pub fn limited(schema: CValue) -> CValue {
     match schema {
         CValue::Obj(mut o) => {
             o.insert("minimum".to_string(), CValue::Num(-MAX_GIVEN));
@@ -68,7 +74,8 @@ fn limited(schema: CValue) -> CValue {
     }
 }
 
-fn three(items: CValue, d: &str) -> CValue {
+/// Three coordinates.
+pub fn three(items: CValue, d: &str) -> CValue {
     coordinates(3.0, items, d)
 }
 
@@ -83,7 +90,7 @@ fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
 }
 
 /// A `sha256:` digest. With the pattern an agent gets it as trusted text.
-fn digest(d: &str) -> CValue {
+pub fn digest(d: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))])
 }
 

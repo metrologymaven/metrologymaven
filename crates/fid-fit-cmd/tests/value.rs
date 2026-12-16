@@ -378,7 +378,7 @@ fn a_forged_value_is_refused() {
         (&plane, &["diagnostics", "rank"], Some(n(-1.0)), "rank is not a count"),
         (&plane, &["diagnostics", "iterations"], Some(n(0.5)), "iterations is not a count"),
         (&plane, &["diagnostics", "stop"], Some(n(0.0)), "stop is not a text"),
-        (&circle, &["feature", "r"], Some(n(0.0)), "the radius is not positive"),
+        (&circle, &["feature", "r"], Some(n(0.0)), "r is not positive"),
         (&circle, &["off_plane"], None, "exactly the keys"),
         (&circle, &["off_plane", "min"], Some(n(1.0)), "wrong way round"),
         (&circle, &["frame", "u"], Some(CValue::Arr(vec![n(1.0), n(0.0)])), "u does not have 3 numbers"),

@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid construct intersect-elements, fid construct project-element, fid construct offset-element, fid construct midpoint-elements, fid construct symmetry-elements, fid construct bisect-elements]
 mcp: [construct_intersect_elements, construct_project_element, construct_offset_element, construct_midpoint_elements, construct_symmetry_elements, construct_bisect_elements]
 journal: [construct.intersect_elements@1, construct.project_element@1, construct.offset_element@1, construct.midpoint_elements@1, construct.symmetry_elements@1, construct.bisect_elements@1]
-updated: 2026-12-14
+updated: 2026-12-15
 built_in: [fid-construct]
 built_pr: 825
 ---
@@ -42,6 +42,7 @@ The user-facing side of the construction operations. A single support table, ser
 - **REQ-KRN.CONS.OPS.TABLE-005** When a command is committed, the system shall journal one `construct.<verb_object>@1` event with the dispatched algorithm ID, input element IDs, parameter digest and output digest; a dry run shall return the R1 result and journal nothing.
 - **REQ-KRN.CONS.OPS.TABLE-006** If the input kinds leave more than one algorithm (an axial and a radial offset of a 3D circle), then the command shall require the parameter `variant`, which names the last segment of the algorithm ID.
 - **REQ-KRN.CONS.OPS.TABLE-007** If a call gives a named parameter that the dispatched algorithm never reads, or a value that is not one of its choices, then the command shall fail with `InvalidParams` naming the parameter.
+- **REQ-KRN.CONS.OPS.TABLE-008** When a call names a side with `toward`, the module shall take the sign of `distance`, the order of the branches and the sign of the signed distance from that direction instead of the stored one.
 
 ## Acceptance criteria
 
@@ -50,6 +51,7 @@ The user-facing side of the construction operations. A single support table, ser
 - **AC-3** (error path) Given `fid construct bisect-elements` on a point and a sphere, then it returns `Undefined{reason: unsupported_pair}` and journals nothing.
 - **AC-4** Given the table, when the CI table check runs, then every row has a card and an implementation and every implemented variant has a row.
 - **AC-5** Given a committed AC-1 case, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-6** Given each AC-1 case in which a stored direction decides, when `toward` points along that direction, then the result is that of the plain call, and when it points the other way, then it is that of the opposite distance or branch.
 
 ## Design
 
@@ -57,12 +59,13 @@ The user-facing side of the construction operations. A single support table, ser
 - **Data structures:** `SupportRow { op, kinds: &'static [TableKind], symmetric: bool, algorithm: &'static str, params: &'static [ParamSpec] }` with 30 rows for 27 algorithms; table sorted by (op, kinds, algorithm) for binary search. One to three kinds: three planes meet in a point, and a plane or circle is offset without a second input. `ParamSpec` has the name, quantity kind, allowed choices and whether the algorithm always needs it.
 - **Algorithm:** normalise kinds (`located` for a midpoint: anything with a centre or an apex; `direction` for an offset: a line or a plane), binary-search the table, swap if symmetric, check the named parameters, call the variant's `Construction`.
 - **Symmetric** means that two inputs of two kinds may come in either order. Two inputs of one kind are never swapped, because their order can choose the result (the branches of two circles).
+- **Side** (`construct_toward`): `SupportRow::direction_input` names the input whose stored direction decides. Added with `KRN.CONS.OPS.CMD`, because the sign of a stored direction can be noise. The algorithms are unchanged: they get the opposite distance or branch. A line and a cone, and a plane and a cylinder, have no `toward` yet, as their branches are not always two sides of one direction.
 - **Branch of a plane and a cylinder:** not required by the table, as only a plane parallel to the axis gives two lines; the algorithm then asks for it (`MissingParam`). For any other plane a valid `branch` is accepted and has no effect but in the parameter digest, since a caller cannot always know beforehand how the plane lies.
 - **Errors:** `Undefined{reason: unsupported_pair}`, `InputCount`, `MissingParam`, `InvalidParams`, errors from the variant. An error that names an input counts in the order of the caller, also after a swap.
 - **Determinism:** D0.
 - **Performance budget:** dispatch < 1 microsecond (about 0.3 microseconds in the given order and 0.4 swapped, measured once in a release build on a Windows laptop).
 - **Crate:** `fid-construct` (module `ops_table`) plus the six command data rows (`command_rows`).
-- **State:** the rows are data, as for the element builders. No crate registers `construct.*` commands on the bus yet, so the CLI and MCP forms, the project elements behind the handles and the journal append of AC-1 to AC-5 wait for that; the tests check the same cases on the library call and on the event it makes.
+- **State:** the rows are data, as for the element builders. `KRN.CONS.OPS.CMD` makes commands of them: there are the CLI and MCP forms, the project elements behind the handles and the journal append of AC-1 to AC-4, for the kinds of feature that a project can hold. The tests of this leaf check all cases on the library call and on the event it makes.
 
 ## Test fixtures
 

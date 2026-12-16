@@ -1386,6 +1386,7 @@ dependencies = [
  "fid-bus-api",
  "fid-canon",
  "fid-cli",
+ "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-fit-cmd",
@@ -1412,6 +1413,22 @@ dependencies = [
  "fid-fit",
  "fid-kci",
  "fid-num",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-construct-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-construct",
+ "fid-fit",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
  "fid-types",
 ]
 
@@ -2380,6 +2397,7 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-catalog",
+ "fid-construct-cmd",
  "fid-dep",
  "fid-esig",
  "fid-fit-cmd",
