@@ -182,6 +182,7 @@ fn ac4_a_changed_release_is_refused() {
     let mut starts = text.match_indices("sha256:").map(|(i, _)| &text[i..i + 15]);
     let (member, next, suite) = (starts.next().unwrap(), starts.next().unwrap(), starts.last().unwrap());
     let other = |start: &str| format!("{}{}", &start[..14], if start.ends_with('0') { '1' } else { '0' });
+    assert!([member, next, suite].iter().all(|start| text.matches(start).count() == 1));
     assert_eq!(refused(member, &other(member)), digests);
     assert_eq!(refused("basic/0001", "basic/0002"), digests);
     assert_eq!(refused(NAME, "rdl-release-0.0.0-fixture.2"), digests);

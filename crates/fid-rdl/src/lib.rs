@@ -30,9 +30,9 @@ pub use command::{
 };
 pub use error::RdlError;
 pub use record::{
-    aim_ok, is_control_or_format, licence_ok, licence_redistributable, parse_id, BlobRef, CrossCheck, CrossOutcome,
-    GeneratorRecord, HexF64, Kind, Provenance, RdlDataset, RefOutput, Reference, Tier, Unit, Visibility, FORMAT_CHARS,
-    MAX_DEPTH, MAX_RECORD_BYTES, REDISTRIBUTABLE, SCHEMA,
+    aim_ok, generator_id_ok, is_control_or_format, licence_ok, licence_redistributable, parse_id, version_ok, BlobRef,
+    CrossCheck, CrossOutcome, GeneratorRecord, HexF64, Kind, Provenance, RdlDataset, RefOutput, Reference, Tier, Unit,
+    Visibility, FORMAT_CHARS, MAX_DEPTH, MAX_RECORD_BYTES, REDISTRIBUTABLE, SCHEMA,
 };
 pub use release::{
     check_input, input_path, parse_selection, record_path, release_name_ok, RdlRelease, ReleaseError,

@@ -335,14 +335,16 @@ pub fn parse_id(s: &str) -> Option<(Tier, &str)> {
     (aim_ok(aim) && case_ok(case) && number_ok).then_some((tier, *aim))
 }
 
-fn generator_id_ok(s: &str) -> bool {
+/// The ID of a generator or an oracle: `[a-z][a-z0-9_.-]*`, at most 128 bytes.
+pub fn generator_id_ok(s: &str) -> bool {
     let mut b = s.bytes();
     s.len() <= MAX_AIM
         && matches!(b.next(), Some(c) if c.is_ascii_lowercase())
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-'))
 }
 
-fn version_ok(s: &str) -> bool {
+/// The version of a generator or an oracle: 1 to 64 bytes of `[A-Za-z0-9.+-]`.
+pub fn version_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-'))
