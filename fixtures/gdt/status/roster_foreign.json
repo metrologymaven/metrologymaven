@@ -3,6 +3,21 @@
   {
    "basis": "community",
    "dialects": [
+    "iso",
+    "asme"
+   ],
+   "display_name": "Fictional réviewer 九",
+   "id": "r9",
+   "principals": [
+    "human:rev-nine",
+    "human:nine-alt"
+   ],
+   "valid_from": "2026-01-01",
+   "valid_until": "2030-01-01"
+  },
+  {
+   "basis": "community",
+   "dialects": [
     "asme"
    ],
    "display_name": "Fictional reviewer one",
@@ -57,18 +72,6 @@
    "id": "r5",
    "principals": [
     "human:rev-five"
-   ],
-   "valid_from": "2026-01-01"
-  },
-  {
-   "basis": "community",
-   "dialects": [
-    "asme"
-   ],
-   "display_name": "Fictional reviewer nine",
-   "id": "r9",
-   "principals": [
-    "human:rev-nine"
    ],
    "valid_from": "2026-01-01"
   }

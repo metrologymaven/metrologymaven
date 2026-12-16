@@ -1,0 +1,34 @@
+# The boundaries over which something that is not trusted comes to the program, as PREAMBLE.md draws
+# them. A change here needs a look at the threat model (`cargo xtask qual threat trigger`, spec node
+# QUAL.THREAT.TRIGGER).
+schema = "qual-boundaries/1"
+
+[[boundary]]
+id = "readers"
+from = "Files and drawings"
+to = "The readers"
+
+[[boundary]]
+id = "mcp_server"
+from = "AI agents"
+to = "The MCP server"
+
+[[boundary]]
+id = "control_channel"
+from = "Another program of the same computer"
+to = "The control channel of the app"
+
+[[boundary]]
+id = "driver_host"
+from = "Devices and machines, and drivers of others"
+to = "The driver host"
+
+[[boundary]]
+id = "plugin_host"
+from = "Plugins and WASM components"
+to = "The host that runs them"
+
+[[boundary]]
+id = "build"
+from = "Dependencies, build actions and pull requests"
+to = "The build and the release"

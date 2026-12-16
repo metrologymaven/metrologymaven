@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 878
 satisfies: [REQ-QUAL.THREAT-001, REQ-QUAL.THREAT-002, REQ-QUAL.THREAT-003, REQ-QUAL.THREAT-006, REQ-QUAL.THREAT-007]
 covers: []
 depends_on: []
@@ -18,14 +20,14 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # QUAL.THREAT.REG: Threat model document, register schema and register check
 
 ## Purpose
 
-Defines the machine-readable threat register and the human threat-model document generated around it, and the CI check that keeps the register honest: every mandatory coverage area has a threat, every threat names its boundary, vector, controls and residual risk, every control cites requirement IDs that exist in the spec tree, every `high` residual risk links an open issue, and the published rendering never discloses exploit detail for unfixed vulnerabilities.
+Defines the machine-readable threat register and the human threat-model document generated around it, and the CI check that keeps the register honest: every mandatory coverage area has a threat, every threat names its boundary, vector, controls and residual risk, every control cites requirement IDs that exist in the spec tree, every `high` residual risk links an issue (whether it is open is not looked up), and the published rendering never discloses exploit detail for unfixed vulnerabilities.
 
 ## Scope
 
@@ -35,7 +37,7 @@ Defines the machine-readable threat register and the human threat-model document
 - `security/threat/MODEL.md` preamble (assets, boundaries diagram, method) plus a generated register section
 - Register check: coverage, field completeness, requirement-ID resolution against the spec tree, `high` entries have an issue link
 - Summary file `threat/register-summary.json` with the count of `high` entries (read by `ECO.REL.PROC.NOTES`)
-- Public rendering that omits vector and control detail for `embargoed` entries and links the advisory instead
+- Public rendering that shows only ID, area and residual risk of `embargoed` entries
 
 **Out** (and which node owns it instead):
 - Per-minor review records (owned by `QUAL.THREAT.REVIEW`)
@@ -66,16 +68,22 @@ Defines the machine-readable threat register and the human threat-model document
 ## Design
 
 - **Registry command(s):** none; repository tools `cargo xtask qual threat check --register <toml> --spec <dir> --advisories <json> --out <dir>` (W1) and `cargo xtask qual threat render --register <toml> --preamble <md> --out <dir>` (W1).
-- **Data structures:** `Entry { id: "TM-NNN", area: Area, boundary, vector: Untrusted<String>, controls: Vec<Control{ text, req_ids, node }>, residual: Low|Medium|High, owner, issue: Option<Url>, advisory: Option<String>, embargoed: bool }`; `Summary { schema: "qual-threat-summary/1", register_sha256, counts, high_ids }`.
-- **Algorithm:** parse register; collect requirement IDs from `spec/**/NODE.md` lines matching the requirement pattern; check rules; render by sorting entries by ID.
-- **Errors:** `THREAT-PARSE`, `THREAT-AREA(area)`, `THREAT-FIELD(entry, field)`, `THREAT-REQ(entry, id)`, `THREAT-ISSUE(entry)`, `THREAT-LEAK(entry)`. Exit 0/1/2.
+- **Data structures:** `Threat { id: "TM-NNN", area, boundary, vector, controls: Vec<Control { text, node, requirements }>, residual, owner, issue: Option<String>, advisory: Option<String>, embargoed: bool }`; every requirement of a control belongs to its `node`; `Summary { schema: "qual-threat-summary/1", register_sha256, counts, high_ids }`.
+- **Files:** `security/threat/register.toml` and `PREAMBLE.md` are written by people, `security/threat/MODEL.md` is rendered from both, and a test fails when it is stale. The published advisories are `advisories/feed.json` (`QUAL.VULN.ADVIS`), empty so far.
+- **Residual risk** is stated with all controls of the entry in place; the preamble says how many of the named nodes are not marked as built, with the date, and that `built_in` of a node tells. `low`: needs a fault in the program itself. `medium`: a person can be misled, or somebody who is trusted can do it. `high`: possible with the controls in place.
+- **Texts** are one plain line. What Markdown or GitHub would turn into markup, a formula, a picture (`:name:`), a link, a mention, or a reference to an issue (`GH-1`) or a commit is refused, so the page needs no escaping.
+- **PRs that change the spec only** do not run the Rust tests. So `tools/scope.py check` also fails when the register names a requirement that no node has, by the same rules: a line at the start of the line and outside of code blocks.
+- **`render` does not read the feed**, so it does not check REQ-007. Run `check` first; the test of the repository's own register does both.
+- **Embargo:** the register itself is public, so the flag protects `MODEL.md` only. An entry about a fault that is not fixed stays out of the repository (`QUAL.VULN`); the flag is for a register that is kept elsewhere.
+- **Algorithm:** parse register; collect requirement IDs from `spec/**/NODE.md` lines `- **REQ-<node>-NNN** …` outside of code blocks; check rules; render by sorting entries by ID.
+- **Errors:** `THREAT-AREA(area)`, `THREAT-FIELD(entry, field)`, `THREAT-REQ(entry, id)`, `THREAT-ISSUE(entry)`, `THREAT-LEAK(entry)`: exit 1; `THREAT-PARSE`, `THREAT-IO`: exit 2. All faults of the fields are told at once, and once there are none, all faults against the other rules. Nothing is written; the summary of an earlier run is removed first.
 - **Determinism:** D0.
 - **Performance budget:** under 3 s with a 2,000-node spec tree.
 - **Crate:** `fid-xtask` (module `qual::threat`).
 
 ## Test fixtures
 
-`fixtures/qual/threat/reg/{ok,missing-area,bad-req,high-no-issue,leak}/` with a small synthetic spec tree and register; CC-BY-4.0. The first real register is written from the concept doc's threat table after re-checking it against the current spec.
+`fixtures/qual/threat/reg/{ok,missing-area,bad-req,high-no-issue,leak,embargoed}/`: a register each, and in `ok` the small synthetic spec tree and the feed that all of them use; written by `make_fixtures.py`, with the expected files from Python; CC-BY-4.0.
 
 ## Build prompt
 
@@ -83,8 +91,10 @@ Defines the machine-readable threat register and the human threat-model document
 
 ## Open questions
 
-- The concept doc's threat table (01 §10.2) needs re-checking against the current spec before import [unverified currency].
-- `ECO.REL.PROC.NOTES` should read `threat/register-summary.json` for the count of `high` entries (cross-domain; it names the register, not this file).
+- Nobody from outside has reviewed the register. `QUAL.THREAT.REVIEW` records reviews.
+- **Maintainer waiver of AGENTS rules 1 and 6, 2026-12-15:** this page, its code, the fixture list and the check in `tools/scope.py` are one change, because the page says what the two checks do.
+- A dependency that does harm has no control in the spec, so the register has no entry for it and the preamble says so. A node for it belongs under `ECO.CI` or `QUAL.SBOM`.
+- The release workflow does not write `threat/register-summary.json` yet (`ECO.REL`).
 
 ## Children
 

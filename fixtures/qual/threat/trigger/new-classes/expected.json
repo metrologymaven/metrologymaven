@@ -1,0 +1,1 @@
+{"exit":1,"printed":"command demo.edit@1: class W3, was W2\ncommand demo.move@1: new, class M1\ncommand demo.push@1: class W3, was X1\ncommand demo.send@2: new, class S1\ncommand demo.show@1: class A0, was R0\nthreat trigger: change security/threat/register.toml, or link an open issue with the label threat-model\n"}

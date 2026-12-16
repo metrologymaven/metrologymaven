@@ -2,16 +2,17 @@
 //! `journal.show_undo_tree@1` (feature `store`, `CORE.JRN.UNDO.MOVE`).
 
 use super::{
-    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-    MIN_STEPS, REDO, SHOW_UNDO_TREE, UNDO,
+    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES,
+    MAX_TREE_NODES, MIN_STEPS, REDO, SHOW_UNDO_TREE, UNDO,
 };
 use crate::append::Journal;
 use crate::entry::DIGEST_PATTERN;
 use crate::verify::store::{check_stream, storage, stored, to_i64, ROWS_SQL};
-use crate::verify::{MAX_HEADER_BYTES, MAX_SCAN};
-use fid_canon::CValue;
+use crate::verify::MAX_HEADER_BYTES;
+use fid_canon::{parse, CValue};
 use fid_registry::{CommandDef, DefError};
 use fid_store::Store;
+use fid_types::Digest;
 
 const LIFECYCLE_SINCE: &str = "2026-11-23";
 
@@ -21,8 +22,16 @@ pub fn undo_store<F>(store: &Store, stream: &str, is_undoable: F) -> Result<Undo
 where
     F: Fn(&str, u32) -> bool,
 {
+    undo_store_upto(store, stream, MAX_TREE_ENTRIES, is_undoable)
+}
+
+/// [`undo_store`] for a journal of at most `max` entries; a longer one is refused.
+pub fn undo_store_upto<F>(store: &Store, stream: &str, max: u64, is_undoable: F) -> Result<UndoTree, UndoError>
+where
+    F: Fn(&str, u32) -> bool,
+{
     check_stream(stream, None)?;
-    let max_entries = to_i64(u64::try_from(MAX_SCAN).unwrap_or(u64::MAX).saturating_add(1));
+    let max_entries = to_i64(max.saturating_add(1));
     let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
     store
         .read(|conn| {
@@ -31,9 +40,142 @@ where
                 Ok(stored((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
             })?;
             let rows = rows.map(|r| r.map_err(|e| storage("read entries", e)));
-            Ok(undo_rows(stream, rows, is_undoable))
+            Ok(undo_rows(stream, rows, max, is_undoable))
         })
         .map_err(|e| UndoError::from(storage("undo_store", e)))?
+}
+
+const PATH_COLUMNS: &str = "SELECT hash, seq, branch, kind, CAST(substr(header, 1, ?3) AS BLOB) FROM entries";
+
+/// The states from the first one to the head of `branch`, each the logical parent of the next:
+/// [`UndoTree::path`] of [`UndoTree::head`]. Empty when no command leads there.
+///
+/// Verifies no hash, so a journal that is damaged or longer than a tree may be still tells where
+/// its head is. A move of the head that does not start at the head is refused all the same: then
+/// there is no telling. Whoever moves a head uses the tree.
+pub fn head_path(store: &Store, stream: &str, branch: &str) -> Result<Vec<Digest>, UndoError> {
+    check_stream(stream, None)?;
+    let cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
+    let by_hash = format!("{PATH_COLUMNS} WHERE stream = ?1 AND hash = ?2");
+    let newest = format!(
+        "{PATH_COLUMNS} WHERE stream = ?1 AND branch = ?2 AND seq < ?4 AND kind IN ('command', 'head_move') \
+         ORDER BY seq DESC LIMIT 1"
+    );
+    let moves = "SELECT hash, CASE kind WHEN 'head_move' THEN CAST(substr(header, 1, ?3) AS BLOB) END \
+                 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind IN ('command', 'head_move') ORDER BY seq";
+    store
+        .read(|conn| {
+            let mut moves = conn.prepare(moves)?;
+            let rows = moves.query_map((stream, branch, cap), |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut head: Option<String> = None;
+            for row in rows {
+                let (hash, header): (String, Option<Vec<u8>>) = row?;
+                let Some(header) = header else {
+                    head = Some(hash);
+                    continue;
+                };
+                match ends_of(&header) {
+                    Some((from, to)) if head.as_deref() == Some(from.as_str()) => head = Some(to),
+                    _ => {
+                        return Ok(Err(UndoError::Tampered(format!(
+                            "entry {hash}: the start of the move does not match branch {branch} head"
+                        ))))
+                    }
+                }
+            }
+            let mut by_hash = conn.prepare(&by_hash)?;
+            let mut newest = conn.prepare(&newest)?;
+            let mut path = Vec::new();
+            let mut below = i64::MAX;
+            let mut way = Way::Newest { branch: branch.to_string(), or: None };
+            loop {
+                let mut row: Option<PathRow> = None;
+                let mut wanted = None;
+                match &way {
+                    Way::End => break,
+                    Way::Entry(hash) => wanted = Some(*hash),
+                    Way::Newest { branch, or } => {
+                        let found = newest.query_map((stream, branch, cap, below), |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        })?;
+                        row = found.into_iter().next().transpose()?;
+                        if row.is_none() {
+                            let Some(or) = or else { break };
+                            wanted = Some(*or);
+                        }
+                    }
+                }
+                if let Some(hash) = wanted {
+                    let found = by_hash.query_map((stream, hash.to_string(), cap), |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?;
+                    row = found.into_iter().next().transpose()?;
+                }
+                let Some(row) = row else {
+                    return Ok(Err(UndoError::Tampered(format!("the head of {branch:?} leads to no entry"))));
+                };
+                if row.1 >= below {
+                    return Ok(Err(UndoError::Tampered(format!("entry {} leads to a later one", row.0))));
+                }
+                below = row.1;
+                way = match way_on(&row, &mut path) {
+                    Ok(w) => w,
+                    Err(e) => return Ok(Err(e)),
+                };
+            }
+            path.reverse();
+            Ok(Ok(path))
+        })
+        .map_err(|e| UndoError::from(storage("head_path", e)))?
+}
+
+/// Where the head move with this header starts and ends.
+fn ends_of(header: &[u8]) -> Option<(String, String)> {
+    let Ok(CValue::Obj(mut header)) = parse(header) else { return None };
+    let Some(CValue::Obj(mut moved)) = header.remove("head_move") else { return None };
+    match (moved.remove("from"), moved.remove("to")) {
+        (Some(CValue::Str(from)), Some(CValue::Str(to))) => Some((from, to)),
+        _ => None,
+    }
+}
+
+/// `(hash, seq, branch, kind, header)` of an entry.
+type PathRow = (String, i64, String, String, Vec<u8>);
+
+/// Where the way from a head back to the first state goes next.
+enum Way {
+    Entry(Digest),
+    /// The newest state of `branch` before here, or the entry `or` when the branch has none.
+    Newest {
+        branch: String,
+        or: Option<Digest>,
+    },
+    End,
+}
+
+/// The way on from one entry. A command is a state and is put on the `path`.
+fn way_on(row: &PathRow, path: &mut Vec<Digest>) -> Result<Way, UndoError> {
+    let (hash, _, branch, kind, header) = row;
+    let bad = |what: &str| UndoError::Tampered(format!("entry {hash}: {what}"));
+    let digest = |v: Option<&CValue>| match v {
+        None | Some(CValue::Null) => Ok(None),
+        Some(CValue::Str(s)) => Digest::parse(s).map(Some).map_err(|_| bad("not a digest")),
+        Some(_) => Err(bad("not a digest")),
+    };
+    let Ok(CValue::Obj(header)) = parse(header) else { return Err(bad("the header cannot be read")) };
+    let parent = digest(header.get("logical_parent"))?;
+    match kind.as_str() {
+        "command" => {
+            path.push(Digest::parse(hash).map_err(|_| bad("not a digest"))?);
+            Ok(parent.map_or(Way::End, Way::Entry))
+        }
+        "head_move" => match header.get("head_move") {
+            Some(CValue::Obj(moved)) => digest(moved.get("to"))?.map(Way::Entry).ok_or_else(|| bad("moves nowhere")),
+            _ => Err(bad("moves nowhere")),
+        },
+        "session_header" | "principal_upgrade" => Ok(Way::Newest { branch: branch.clone(), or: parent }),
+        _ => Err(bad("unknown kind")),
+    }
 }
 
 impl Journal {

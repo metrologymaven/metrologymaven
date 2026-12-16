@@ -303,7 +303,10 @@ fn io_and_usage_errors() {
 #[test]
 fn repository_config_implements_the_default_gate_set() {
     let cfg = Config::from_bytes(&std::fs::read(repo_root().join("ci-gates.toml")).unwrap()).unwrap();
-    assert_eq!(cfg.gates.keys().map(String::as_str).collect::<Vec<_>>(), ["apps", "layers", "rules", "spec"]);
+    assert_eq!(
+        cfg.gates.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["apps", "layers", "rules", "spec", "threat-register", "threat-trigger"]
+    );
     let one = |p: &str| -> Vec<String> {
         let Outcome::Plan(planned) = plan(&cfg, &parse_changed(format!("{p}\n").as_bytes()).unwrap()) else {
             panic!("{p}: mixed")
@@ -322,10 +325,14 @@ fn repository_config_implements_the_default_gate_set() {
         ("seeds/eco.md", "spec"),
         ("decisions/D-001-licence.md", "spec"),
         ("apps.toml", "apps"),
+        ("advisories/feed.json", "threat-register"),
+        ("security/listeners.toml", "threat-trigger"),
+        ("crates/fid-num/src/lib.rs", "threat-trigger"),
     ] {
         assert_eq!(one(path), [gate], "{path}");
     }
-    assert!(one("crates/fid-num/src/lib.rs").is_empty());
+    assert_eq!(one("security/threat/register.toml"), ["threat-register", "threat-trigger"]);
+    assert!(one("crates/fid-num/README.md").is_empty());
     for all in [
         "ci-gates.toml",
         "crates/fid-xtask/src/ci_plan.rs",
