@@ -69,6 +69,8 @@ code_enum!(
         /// The result would be of a kind the construction does not produce (for example a
         /// conic section other than a circle or ellipse).
         NotSupported => "not_supported",
+        /// Inputs that must be parallel are not (for example for the distance between two planes).
+        NotParallel => "not_parallel",
     }
 );
 

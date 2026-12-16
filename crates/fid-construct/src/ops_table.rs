@@ -793,7 +793,7 @@ fn check_moves(inputs: &[(ElementId, ElementGeom<'_>)], params: &ConstructParams
 /// Whether the stored direction of `geom` points away from `toward`. [`ConstructError::InvalidParams`]
 /// (`toward`) when `toward` is no direction, or is so nearly square to the stored one that it names no
 /// side ([`MIN_TOWARD`]).
-fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
+pub(crate) fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
     let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
     let u = stored_direction(geom).ok_or_else(bad)?;
     let t = unit_direction(toward).map_err(|_| bad())?;
