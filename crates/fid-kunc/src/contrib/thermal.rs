@@ -15,12 +15,26 @@
 //! compensates itself) has no scale term: the scale is `None`, not a coefficient of zero
 //! with an invented temperature (REQ-003).
 //!
-//! The formula keeps the terms of first order. It does not say whether `L` is the length read
-//! or the length at 20 °C: the two differ by `dL`, which changes `dL` by `r^2 * L` with
-//! `r = dL / L`. A steel part 2 K off gives `r = 2.3e-5` and `r^2 = 5e-10`; at the corners of
-//! the shipped contributor's ranges (`30e-6 /K` and 10 K, part and scale in opposite
-//! directions) it is `r = 6e-4` and `r^2 = 3.6e-7`, 0.36 um for a metre. A coefficient that
-//! changes with temperature is not modelled.
+//! The formula keeps the terms of first order in the two expansions `a = alpha_p (t_p - T0)`
+//! and `b = alpha_s (t_s - T0)`. Exactly, a reading exceeds the length at 20 °C by
+//! `(a - b) / (1 + b)` of it. What is left out is `(a - b) b` of the length if `L` is the length
+//! at 20 °C, and `(a - b) a` if it is the reading: at most `1.8e-7` at the corners of the shipped
+//! contributor's ranges (`30e-6 /K` and 10 K, part and scale in opposite directions), and
+//! `5e-10` for a steel part 2 K off. A coefficient that changes with temperature is not modelled.
+//!
+//! # Near 20 °C a linear propagation gives too little
+//!
+//! `alpha (t - T0)` is a product of two uncertain quantities. At `t = T0` its derivative with
+//! respect to `alpha` is zero, so the law of propagation of uncertainty (first order, REQ-004)
+//! has no term for the coefficient, although `L * u(alpha) * u(t)` remains for each body. How
+//! much that is, for a temperature estimate of exactly 20 °C:
+//!
+//! - steel, `(11.5 ± 1)e-6 /K` at ± 0.5 K: the linear result is 0.4 % too low;
+//! - an alloy with low expansion, `(1.2 ± 1)e-6 /K` at ± 0.5 K: 23 % too low;
+//! - a scale of `(0 ± 0.1)e-6 /K` at ± 1 K: zero instead of `1e-7 * L`.
+//!
+//! So it matters where `u(alpha)` is not small beside `alpha`. Propagation of distributions
+//! (`UNC.PROP.MCM`) has the term, and the comparison of both (`UNC.PROP.VALID`) shows the gap.
 //!
 //! # Rules (pinned; first failure wins)
 //!

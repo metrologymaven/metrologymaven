@@ -17,7 +17,9 @@ use fid_kci::manifest::{AlgorithmEntry, KernelManifest, ManifestCore};
 use fid_kci::{AlgorithmId, CardRegistry};
 use fid_kunc::contrib::thermal::{ThermalTangent, ALGORITHM_ID, INPUT_PORTS};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
-use fid_kunc::model::{InputSourceKind, ModelParts, SourceRef, UncertaintyModel};
+use fid_kunc::model::{
+    Edge, Endpoint, InPort, InputSourceKind, ModelParts, OperatorNode, OutPort, SourceRef, UncertaintyModel,
+};
 use fid_kunc::prop::lpu::tan::{input_sources, ScalarView, TangentTable};
 use fid_unc::contrib::thermal::{
     expand_thermal, thermal, thermal_no_scale, ThermalInputs, UncertainBody, THERMAL_ID, THERMAL_NO_SCALE_ID,
@@ -368,6 +370,52 @@ fn variants_that_break_the_operators_contract() {
         t.edges.iter_mut().find(|e| e.from.node == "t_scale").unwrap().from.node = "t_room".to_owned();
     });
     assert_eq!(schema_field(&run(&c)), "template.edges");
+
+    // The same behind an operator with the parameter's name: the caller's value is not used.
+    let c = variant(&full, |_, t| {
+        let node = t.inputs.iter_mut().find(|i| i.id == "t_part").unwrap();
+        node.id = "t_room".to_owned();
+        node.source = Some(src(InputSourceKind::Declared, b"the file's author", "Author"));
+        let port = |name: &str| OutPort { name: name.to_owned(), quantity_kind: "temperature".to_owned(), unit: K };
+        let (x, y) = (port("x"), port("value"));
+        t.operators.push(OperatorNode {
+            id: "t_part".to_owned(),
+            algorithm_id: "unc.op.scale".to_owned(),
+            algorithm_version: "1.0.0".to_owned(),
+            params: Json::Obj(Vec::new()),
+            ports_in: vec![InPort { name: x.name, quantity_kind: x.quantity_kind, unit: K, arity: 1 }],
+            ports_out: vec![y],
+        });
+        let end = |node: &str, port: &str| Endpoint { node: node.to_owned(), port: port.to_owned() };
+        t.edges.push(Edge { from: end("t_room", "value"), to: end("t_part", "x") });
+    });
+    assert_eq!(schema_field(&run(&c)), "template.edges");
+
+    // Part and scale swapped by the edges.
+    let c = variant(&full, |_, t| {
+        for e in &mut t.edges {
+            e.from.node = match e.from.node.as_str() {
+                "alpha_part" => "alpha_scale".to_owned(),
+                "alpha_scale" => "alpha_part".to_owned(),
+                _ => continue,
+            };
+        }
+    });
+    assert_eq!(schema_field(&run(&c)), "template.edges");
+
+    // A port that takes two temperatures, and a result in another unit.
+    let c = variant(&full, |_, t| {
+        t.operators[0].ports_in[1].arity = 2;
+        let mut second = t.edges.iter().find(|e| e.from.node == "t_scale").unwrap().clone();
+        second.to.port = "t_part".to_owned();
+        t.edges.push(second);
+    });
+    assert_eq!(schema_field(&run(&c)), "template.operators.ports");
+    let c = variant(&full, |_, t| {
+        t.operators[0].ports_out[0].unit = UnitCode::One;
+        t.outputs[0].unit = UnitCode::One;
+    });
+    assert_eq!(schema_field(&run(&c)), "template.operators.ports");
 
     // A length the file fixes itself, spelled wrongly.
     let c = variant(&full, |_, t| {

@@ -38,12 +38,16 @@
 //!
 //! A temperature or a coefficient without an uncertainty is a gap in the budget, so
 //! [`expand`](super::expand) refuses a thermal sub-graph unless the caller gave every input
-//! its own distribution, centred on the parameter's value (`bad_params`). The template's
-//! spreads are placeholders and never reach a sub-graph.
+//! its own distribution, centred on the parameter's value (`bad_params`). The spreads in the two
+//! data files are placeholders and never reach a sub-graph. That holds for any contributor
+//! file with this operator: each of its ports must be fed by the input node, and filled by the
+//! parameter, of the port's own name.
 //!
 //! The inputs are taken as independent. Part and scale temperatures read with one thermometer
 //! share its error, which then cancels in part; treating them as independent overstates the
 //! uncertainty when both coefficients are positive.
+//!
+//! Near 20 °C a linear propagation of this sub-graph gives too little; see the kernel module.
 
 use std::collections::BTreeMap;
 
@@ -145,8 +149,9 @@ fn length_param(template_op: &OperatorNode) -> Option<&str> {
 
 /// Step 6 of `expand` for `unc.contrib.thermal` nodes of the expanded `model`: the version
 /// must be `1.0.0`, the ports those of the operator (with or without a scale), every port fed
-/// by an input node that stands for a parameter whose distribution the caller gave, centred
-/// on its value, and the values ones the operator takes (`out_of_range` naming the parameter).
+/// by the input node of its own name, which stands for the parameter of that name, whose
+/// distribution the caller gave, centred on its value, and the values ones the operator takes
+/// (`out_of_range` naming the parameter).
 pub(crate) fn check_nodes(
     contributor: &ContributorModel,
     instance_id: &str,
@@ -175,21 +180,20 @@ pub(crate) fn check_nodes(
             .and_then(|id| contributor.template().operators().iter().find(|t| t.id == id))
             .ok_or(ContribError::Internal { reason: "expanded operator has no template node" })?;
 
-        // The parameter behind each port, and its value.
-        let mut fed: Vec<(&str, &str)> = Vec::with_capacity(count);
         let mut values = Vec::with_capacity(count);
         for port in &op.ports_in {
+            // An operator could have a parameter's name too, and pass on something else.
             let source = model.edges().iter().find(|e| e.to.node == op.id && e.to.port == port.name);
-            let name = source.and_then(|e| e.from.node.strip_prefix(&prefix));
-            let Some((name, input)) = name.and_then(|n| params.get_key_value(n)) else {
-                return Err(schema_err("template.edges", format!("{}: not fed by a parameter", port.name)));
+            let node = source.and_then(|e| model.inputs().iter().find(|i| i.id == e.from.node));
+            let own = node.is_some_and(|i| i.id.strip_prefix(&prefix) == Some(port.name.as_str()));
+            let Some(input) = params.get(&port.name).filter(|_| own) else {
+                return Err(schema_err("template.edges", format!("{}: not fed by its parameter", port.name)));
             };
             let dist = input.distribution.ok_or(ContribError::bad(NO_SPREAD))?;
             let mean = dist.expectation().map_err(|_| ContribError::bad(OFF_CENTRE))?;
             if (mean - input.value).abs() > CENTRE_TOL * input.value.abs() {
                 return Err(ContribError::bad(OFF_CENTRE));
             }
-            fed.push((&port.name, name));
             values.push(input.value);
         }
 
@@ -200,11 +204,7 @@ pub(crate) fn check_nodes(
         let ThermalError::InvalidInput { name, .. } = e else {
             return Err(ContribError::bad("thermal deviation is not representable"));
         };
-        let supplied = match fed.iter().find(|(port, _)| *port == name) {
-            Some((_, p)) => Some(*p),
-            None if name == "length" => length_param(template_op),
-            None => None,
-        };
+        let supplied = if name == "length" { length_param(template_op) } else { Some(name) };
         let spec = supplied.and_then(|p| contributor.params().iter().find(|s| s.name == p));
         return Err(match (spec, supplied.and_then(|p| params.get(p))) {
             (Some(spec), Some(input)) => {
