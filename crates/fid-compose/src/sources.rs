@@ -125,7 +125,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 22] = [
+pub const HANDLER_SOURCES: [HandlerSource; 23] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -145,6 +145,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", none),
     src("fid-scan-mesh-cmd", none),
+    src("fid-stats-cmd", none),
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
@@ -250,6 +251,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("sign.list_meanings@1", "no handler in fid-esig"),
     ("sign.set_profile@1", "no profile source adapter yet"),
     ("sign.show_profile@1", "no profile source adapter yet"),
+    ("stats.compute_limits@1", "no project data-set reader adapter yet"),
     ("unc.bind_instrument_model@1", "no handler in fid-unc-inst"),
     ("unc.create_model@1", "no handler in fid-unc"),
     ("unc.import_instrument_model@1", "no handler in fid-unc-inst"),

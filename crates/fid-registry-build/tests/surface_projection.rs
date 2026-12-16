@@ -44,6 +44,12 @@ fn workspace_manifest_projects() {
     assert_eq!(find("request.file_request@1").mcp_projection, McpProjection::None);
     assert_eq!(find("request.list_requests@1").mcp_projection, McpProjection::Exposed);
     assert_eq!(find("request.withdraw_request@1").mcp_projection, McpProjection::Named);
+    let limits = find(fid_stats_cmd::COMPUTE_LIMITS);
+    assert_eq!(limits.cli_path, ["fid", "stats", fid_stats_cmd::CLI_COMPUTE_LIMITS]);
+    assert_eq!(limits.mcp_name, fid_stats_cmd::MCP_COMPUTE_LIMITS);
+    assert_eq!(limits.mcp_projection, McpProjection::Exposed);
+    assert_eq!(limits.side_effect.as_str(), "R1");
+    assert_eq!(limits.determinism.as_str(), "D0");
 }
 
 /// For every declared command of the workspace (`test_support::all_defs`: `SOURCES` plus the

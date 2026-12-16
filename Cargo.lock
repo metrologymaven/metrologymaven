@@ -2385,6 +2385,7 @@ dependencies = [
  "fid-report",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
+ "fid-stats-cmd",
  "fid-store",
  "fid-surface",
  "fid-unc",
@@ -2735,6 +2736,17 @@ version = "0.0.1"
 dependencies = [
  "fid-num",
  "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-stats-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-stats",
+ "fid-types",
 ]
 
 [[package]]

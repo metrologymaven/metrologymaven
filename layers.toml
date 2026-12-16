@@ -119,6 +119,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # SCAN mesh-operation command adapter (SCAN.MESHOP.CUT.INVERT): registry definition, CLI and MCP
 # of mesh.invert_normals@1 over fid-scan-mesh (kernel), fid-geo-cmd (engine) and fid-registry.
 "fid-scan-mesh-cmd" = "engine"
+# Registry and surfaces for the statistics kernel (RPT.STATS.SPC.LIM).
+"fid-stats-cmd" = "engine"
 "fid-hal-runtime" = "engine"
 # Uncertainty commands (UNC.MODEL.GRAPH.STORE first): model store, journal and surfaces over the
 # fid-kunc kernel types; needs fid-bus and fid-replay (engine), so engine, outside the kernel graph.

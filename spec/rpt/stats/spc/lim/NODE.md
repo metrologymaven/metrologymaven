@@ -17,6 +17,8 @@ determinism: D0
 cli: [fid stats compute-limits]
 mcp: [stats_compute_limits]
 journal: [stats.compute_limits@1]
+built_in: [fid-stats, fid-stats-cmd]
+built_pr: 829
 updated: 2026-11-17
 ---
 
