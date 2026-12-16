@@ -17,14 +17,14 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # UNC.MODEL.CONTRIB.THERM: Thermal expansion contributor
 
 ## Purpose
 
-The thermal contributor `uc:thermal@1.0.0`: the length deviation caused by part and scale temperatures differing from the 20 °C reference temperature (ISO 1), δL = L·(α_p·(t_p − 20 °C) − α_s·(t_s − 20 °C)), with the part temperature, scale temperature and both expansion coefficients as uncertain inputs. It ships as a kernel operator plus a contributor data file.
+The thermal contributor `uc:thermal@1.0.0`: the length deviation caused by part and scale temperatures differing from the 20 °C reference temperature (ISO 1), δL = L·(α_p·(t_p − 20 °C) − α_s·(t_s − 20 °C)), with the part temperature, scale temperature and both expansion coefficients as uncertain inputs. It ships as a kernel operator plus two contributor data files: `uc:thermal@1.0.0` for a length read off a scale and `uc:thermal-no-scale@1.0.0` for an instrument without one.
 
 ## Scope
 
@@ -47,16 +47,20 @@ The thermal contributor `uc:thermal@1.0.0`: the length deviation caused by part 
 
 ## Design
 
-- **Registry command(s):** none; kernel operator `unc.contrib.thermal@1.0.0` and data file `uc:thermal@1.0.0`.
-- **Algorithm:** closed-form expression and derivatives, fixed evaluation order, no FMA.
-- **Errors:** `out_of_range` (from expansion), `invalid_input` (non-finite).
+- **Registry command(s):** none; kernel operator `unc.contrib.thermal@1.0.0` and data files `uc:thermal@1.0.0` and `uc:thermal-no-scale@1.0.0`.
+- **Algorithm:** closed-form expression and derivatives, fixed evaluation order, no FMA. Terms of first order only: a coefficient that changes with temperature, gradients and bending are not modelled, and L is not distinguished from the length at 20 °C, which changes δL by (δL/L)²·L (5e-10·L for steel 2 K off, at most 3.6e-7·L within the ranges).
+- **Accuracy:** absolute error at most 4.0001·2⁻⁵³·L·(|α_p·(t_p − T0)| + |α_s·(t_s − T0)|). T0 is the double nearest to 293.15.
+- **Sub-graph:** the operator node takes the length as its parameter and α_p, t_p (and α_s, t_s) as input ports in that order; two inputs mean no scale. The length is exact there: its own uncertainty enters the budget through its own contributors, and through δL it would add at most 6e-4·u(L). The derivative with respect to L is still computed (REQ-002).
+- **Absent scale (REQ-003):** the caller declares it (`ThermalInputs::scale` is `None`) and the expansion uses `uc:thermal-no-scale@1.0.0`. A `contributor/v1` template is fixed, so this is a data file of its own; every sub-graph names the file and digest it came from. A source given for an absent scale is refused.
+- **No assumed spread:** `expand` refuses a thermal sub-graph unless the caller gave each temperature and coefficient a distribution, centred on the parameter's value (1e-12 relative). The spreads in the data files are placeholders and never reach a sub-graph.
+- **Errors:** `out_of_range` (from expansion), `bad_params` (no distribution, or centred elsewhere), `invalid_input` (non-finite, a length below zero, a temperature at or below 0 K, a wrong number of inputs or unit), `numeric` (overflow).
 - **Determinism:** D0.
 - **Performance budget:** trivial.
 - **Crate:** `fid-kunc` (module `contrib`), data file shipped with `fid-unc`.
 
 ## Test fixtures
 
-`fixtures/unc/model/contrib/therm_cases.json` with mpmath references (CC-BY-4.0).
+`fixtures/unc/model/contrib/therm_cases.json` (CC-BY-4.0), written by `make_therm_cases.py`: exact rational arithmetic from the Python standard library instead of mpmath, since every formula here is a polynomial.
 
 ## Build prompt
 
@@ -64,7 +68,10 @@ The thermal contributor `uc:thermal@1.0.0`: the length deviation caused by part 
 
 ## Open questions
 
-- Default valid ranges are project choices and should be reviewed [unverified].
+- Default valid ranges are project choices and should be reviewed [unverified]. Some materials have a coefficient below zero; the operator takes it, the shipped ranges do not.
+- Part and scale temperatures read with one thermometer share its error. The sub-graph takes all inputs as independent, which overstates the uncertainty when both coefficients are positive. A correlation between contributor inputs cannot be given to `expand` yet (owned by UNC.MODEL.CONTRIB.CONTRACT).
+- Build status (partial, PR #892): code in `fid-kunc` (`contrib::thermal`) and `fid-unc` (`contrib::thermal`, two data files). AC-1, AC-2 and AC-4 are met and tested. `built_in` is not set for two reasons. The LPU engine does not exist (`UNC.PROP.LPU.COMB`), so REQ-004 and AC-3 are tested by combining the registered Jacobian of the expanded sub-graph with the input uncertainties in the test. And `contributor/v1` attaches sources to input nodes only, so the source of the length is checked and then not recorded, as for the parameters of UNC.MODEL.CONTRIB.STYLUS.
+- Units: the model's unit codes gained `si:K` and `si:K-1` with this leaf (see UNC.MODEL.GRAPH.SCHEMA).
 
 ## Children
 

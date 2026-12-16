@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # UNC.MODEL.GRAPH.SCHEMA: Model graph types, canonical form and digest
@@ -72,10 +72,11 @@ The data types of an Uncertainty Model (`um:<name>@<semver>`): input nodes, oper
 
 ## Open questions
 
-- Units: the kernel unit set is `si:m`, `si:rad` and `si:1` (CONSTITUTION §4). The thermal contributor (`UNC.MODEL.CONTRIB.THERM`) needs `si:K` and `si:K-1`, or units as dimension vectors. Decide before THERM or CONTRIB are built. Adding unit codes later does not change the digest of any existing model, so the set is not widened now.
+None.
 
 ## Resolved at build
 
+- **Units** (maintainer decision, 2026-12-15, with `UNC.MODEL.CONTRIB.THERM`): the unit codes of a model are `si:m`, `si:rad`, `si:1`, `si:K` and `si:K-1`. Codes are kept instead of dimension vectors: they are compared exactly, which keeps an angle out of a ratio port, and the models need few of them. The two temperature codes are for inputs inside a model; a result is still in `si:m`, `si:rad` or `si:1` (`UNC.UEC.STMT`). No existing model or digest changes.
 - **semver** is the core `MAJOR.MINOR.PATCH` subset of Semantic Versioning 2.0.0 (each part 1 to 9 digits, no leading zero). Pre-release and build metadata are refused: build metadata gives equal precedence to different strings, and the `UNC.UEC.STMT` `ModelRef` accepts only the core form. One `is_semver` serves both.
 - **Text** is printable ASCII only, with a pattern per field (module documentation of `fid_kunc::model`). The reader refuses escapes and every other byte, so bidi controls, control characters and non-NFC text cannot occur without Unicode tables in a kernel crate.
 - **Ports.** Operator input ports are `{name, quantity_kind, unit, arity}`, output ports `{name, quantity_kind, unit}`. Port lists keep their declared order, which is the operator's argument and result order, and are not sorted. Repeated port names are refused.

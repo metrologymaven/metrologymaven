@@ -1,0 +1,17 @@
+# Spec card (UNC.MODEL.CONTRIB.THERM). Cite designators and clause numbers only; never paste standards text.
+id = "unc.contrib.thermal@1.0.0"
+title = "Length deviation from part and scale temperatures"
+method = "dL = L * (alpha_p * (t_p - T0) - alpha_s * (t_s - T0)) in metres, with T0 = 293.15 K (the nearest double), L the length in metres (an operator parameter), alpha_p and t_p the linear expansion coefficient (1/K) and temperature (K) of the part, alpha_s and t_s those of the scale. Positive means the instrument reads too long. Evaluated as d_p = t_p - T0, a = alpha_p * d_p, d_s = t_s - T0, b = alpha_s * d_s, r = a - b, dL = L * r, each operation rounded once. Without a scale the operator takes the two part inputs only and r = a. Partial derivatives: r, L * d_p, L * alpha_p, -(L * d_s), -(L * alpha_s). No FMA."
+applicability = "Lengths measured at a temperature other than the reference temperature of 20 degrees C, with a uniform temperature in the part and in the scale. Terms of first order only: L is not distinguished from the length at 20 degrees C, which changes dL by (dL / L)^2 * L, at most 3.6e-7 of the length for coefficients up to 30e-6 /K and 10 K. Temperature gradients, bending and coefficients that change with temperature are not modelled. The inputs are claimed certificate, data sheet and thermometer values, so the result is derived from those claims, not measured."
+references = [
+  "ISO 1:2022 (standard reference temperature) [unverified: edition]",
+  "JCGM 100:2008, clause 5.1.3 (sensitivity coefficients) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "2..=4"
+failure_modes = [
+  "A NaN or infinite length, coefficient or temperature returns invalid_input{name, not_finite}; a length below zero returns invalid_input{length, negative}; a temperature at or below 0 K returns invalid_input{name, not_positive}.",
+  "Any number of inputs other than two (no scale) or four returns invalid_input{inputs, input_count}; an input in another unit returns invalid_input{name, unit}; a parameter set that is not an object of exactly the key length, 16 lowercase hex digits of a finite double other than -0, returns invalid_input{params or length, reason}.",
+  "A deviation or derivative above f64::MAX returns numeric with the fid-num error.",
+]
+validation = "AC-1 (0.1 m, 11.5e-6 /K, 295.15 K, no scale) is within 1 ulp of 2.3e-6 m. The 50 seeded and 30 boundary cases of fixtures/unc/model/contrib/therm_cases.json reproduce the bit patterns of an independent stdlib Python model of the pinned order; the seeded cases lie within 4.0001 * 2^-53 * L * (|alpha_p * d_p| + |alpha_s * d_s|) of the exact value computed with rational arithmetic, and the partial derivatives within the same factor of theirs. The partial derivatives agree with central differences at a 1e-6 relative step within 1e-8 relative."
