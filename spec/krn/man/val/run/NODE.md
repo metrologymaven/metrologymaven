@@ -74,7 +74,8 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 `fixtures/man/val-toy-v1`: synthetic toy release, criteria and expected results, CC-BY-4.0. The toy program reads and answers calls as the kernel does.
 
 `fixtures/man/val-kernel-v1`: seven cases whose calls are, to the byte, calls of `fixtures/man/asm/golden-v1.txt`, where the kernel's answers are pinned. Line, plane, circle, sphere, cylinder and cone are compared, and two points for a plane are refused. The references are the shapes the points were made for and not least-squares results, so the limits are wide and passing says nothing about accuracy.
- Real TraCIM and NIST data are read from the RDL release at CI time and never committed (terms [unverified]).
+
+Real TraCIM and NIST data are read from the RDL release at CI time and never committed (terms [unverified]).
 
 ## Build prompt
 
