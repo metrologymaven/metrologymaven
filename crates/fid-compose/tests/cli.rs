@@ -113,6 +113,27 @@ fn headless_stages_and_groups_as_typed() {
     assert_eq!(id("name", &["project", "rename-element", "--id", &group, "--name", "Bezüge"]), "Bezüge");
 }
 
+/// CORE.JRN.CHAIN.VERIFY: the history is checked and listed as typed.
+#[test]
+fn headless_the_history_as_typed() {
+    let base = temp_dir("cli-history");
+    new_project(&base);
+    let run = |argv: &[&str]| -> fid_canon::CValue {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &[argv, &["--project", "root:work/p"]].concat());
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    run(&["project", "create-group", "--name", "Datums"]);
+    run(&["project", "create-part", "--label", "P"]);
+    let report = run(&["journal", "verify-chain"]);
+    assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some("2"), "{report:?}");
+    let page = run(&["journal", "list-entries", "--command", "project.create_part@1", "--from-seq", "1"]);
+    let fid_canon::CValue::Obj(page) = page else { panic!() };
+    let fid_canon::CValue::Arr(headers) = &page["headers"] else { panic!() };
+    assert_eq!((headers.len(), text_at(&headers[0], &["seq"])), (1, Some("2".to_string())));
+}
+
 /// AC-2, AC-3: while another process has the project open for writing, a write is refused with
 /// who that is, and a read goes on.
 #[test]

@@ -54,6 +54,8 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 [dev-dependencies]
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
+# AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
+fid-mcp = { path = "../fid-mcp" }
 
 [lints]
 workspace = true

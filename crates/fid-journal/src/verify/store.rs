@@ -39,6 +39,7 @@ use super::{
     MAX_PAYLOAD_BYTES, MAX_SCAN,
 };
 use crate::append::Journal;
+use crate::entry::{ObjectShape, COMMAND_ID_PATTERN, DIGEST_PATTERN, HEADER_SHAPE, IDENT_PATTERN, SHAPES, UTC_PATTERN};
 use fid_canon::{CValue, Digest};
 use fid_registry::{CommandDef, DefError};
 use fid_store::{Store, TxnError};
@@ -326,7 +327,14 @@ fn verify_params() -> CValue {
         &[],
         obj([
             ("stream", string(STREAM, "Stream to verify; the project's Record Journal when omitted.")),
-            ("from_seq", string(SEQ, "First sequence to verify (decimal); 1 when omitted.")),
+            (
+                "from_seq",
+                string(
+                    SEQ,
+                    "First sequence to verify (decimal); 1 when omitted. A later one is refused: it needs a trusted \
+                     head to start from, which no parameter can name yet.",
+                ),
+            ),
         ]),
     )
 }
@@ -430,6 +438,57 @@ fn list_params() -> CValue {
     )
 }
 
+/// The schema of an entry header, from the shapes that the header checker reads. It leaves out what
+/// depends on the kind or the version of an entry, because a listed header has passed that checker.
+/// Names that a person or an agent chose are marked as untrusted; what the checker holds to a narrow
+/// alphabet, such as a sequence number or a command ID, is marked as trusted.
+fn header_schema() -> CValue {
+    shape_schema(&HEADER_SHAPE)
+}
+
+fn shape_schema(shape: &ObjectShape) -> CValue {
+    let property = |(key, schema): &(&str, &str)| {
+        let at = format!("{}/properties/{key}", shape.pointer);
+        // A nested object is written as the bare word.
+        let quoted = if *schema == "object" { "\"object\"" } else { schema };
+        let value = fid_canon::parse(quoted.as_bytes()).map_or(CValue::Bool(false), |v| plain_schema(v, &at));
+        ((*key).to_string(), value)
+    };
+    object(shape.required, CValue::Obj(shape.props.iter().map(property).collect()))
+}
+
+/// `schema`, at the pointer `at` of the published schema, without references to it.
+fn plain_schema(schema: CValue, at: &str) -> CValue {
+    let word = |pattern: &str| {
+        let pattern = ("pattern", text(pattern));
+        obj([("type", text("string")), pattern, ("x-untrusted", CValue::Bool(false))])
+    };
+    let CValue::Obj(mut o) = schema else {
+        return SHAPES.iter().find(|s| s.pointer == at).map_or(CValue::Bool(false), shape_schema);
+    };
+    if let Some(CValue::Str(name)) = o.get("$ref") {
+        return match name.trim_start_matches("#/$defs/") {
+            "digest" => obj([("type", text("string")), ("pattern", text(DIGEST_PATTERN))]),
+            "seq" => word(SEQ),
+            "u64" => word(COUNT),
+            "utc" => word(UTC_PATTERN),
+            "ident" => word(IDENT_PATTERN),
+            "command_id" => word(COMMAND_ID_PATTERN),
+            "algorithm" => word("^[a-z][a-z0-9_.]*@[0-9.]+$"),
+            _ => obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))]),
+        };
+    }
+    for (key, value) in &mut o {
+        let held = std::mem::replace(value, CValue::Null);
+        *value = match (key.as_str(), held) {
+            ("items", items) => plain_schema(items, &format!("{at}/items")),
+            ("anyOf", CValue::Arr(all)) => CValue::Arr(all.into_iter().map(|v| plain_schema(v, at)).collect()),
+            (_, held) => held,
+        };
+    }
+    CValue::Obj(o)
+}
+
 fn list_result() -> CValue {
     object(
         &["headers"],
@@ -439,7 +498,7 @@ fn list_result() -> CValue {
                 obj([
                     ("type", text("array")),
                     ("maxItems", CValue::Num(1000.0)),
-                    ("items", obj([("type", text("object")), ("description", text("An entry header."))])),
+                    ("items", header_schema()),
                     ("description", text("Entry headers in sequence order, at most 1000.")),
                 ]),
             ),

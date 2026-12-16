@@ -105,13 +105,12 @@ pub use store::{command_defs, list_store, verify_store, LIST_ENTRIES, VERIFY_CHA
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
-    commitment, parse_digest, validate_header_value, KernelAttestation, Salt, FIRST_SEQ, GENESIS_PREV, SCHEMA_V1,
-    SCHEMA_V2,
+    commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, Salt, FIRST_SEQ, GENESIS_PREV,
+    SCHEMA_V1, SCHEMA_V2,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Largest stored header read, in bytes (the append bound).
@@ -126,6 +125,11 @@ pub const MAX_ENTRY_REFS: usize = 4097;
 pub const DEFAULT_MAX_ENTRIES: u64 = 100_000_000;
 /// Default bound on distinct referenced blobs remembered.
 pub const DEFAULT_MAX_BLOBS: usize = 1_000_000;
+/// Lower bound on entries walked for a call from an agent (MCP), as for the branch diff.
+pub const AGENT_MAX_ENTRIES: u64 = 1_000_000;
+/// Lower bound on distinct blobs for a call from an agent (MCP). A digest takes 71 bytes, so this
+/// stays below the memory that the branch diff of an agent may use.
+pub const AGENT_MAX_BLOBS: usize = 500_000;
 /// Most headers of one list page (REQ-005).
 pub const MAX_PAGE: usize = 1000;
 /// Most rows one list page scans.
@@ -401,8 +405,11 @@ pub struct TrustedHead {
     pub exact: bool,
 }
 
+/// A cancel flag that a long walk over the journal reads once per row.
+pub type CancelFlag = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Parameters and bounds of a verification.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VerifyOptions {
     /// The stream to verify; `None` for the journal's own.
     pub stream: Option<String>,
@@ -413,8 +420,36 @@ pub struct VerifyOptions {
     pub trusted: Option<TrustedHead>,
     pub max_entries: u64,
     pub max_blobs: usize,
-    /// Set to stop the walk with [`ReadError::Cancelled`].
-    pub cancel: Option<Arc<AtomicBool>>,
+    /// Stops the walk with [`ReadError::Cancelled`] once it answers `true`.
+    pub cancel: Option<CancelFlag>,
+}
+
+impl VerifyOptions {
+    /// The default bounds for a call on the bus by this principal kind (as the bus derived it): an
+    /// agent, whose calls arrive over MCP, gets [`AGENT_MAX_ENTRIES`] and [`AGENT_MAX_BLOBS`];
+    /// every other caller the bound of the branch diff on entries and the default one on blobs.
+    /// Every entry of a whole journal has a payload of its own, so the bound on blobs is the one
+    /// that is reached first.
+    pub fn for_caller(kind: PrincipalKind) -> VerifyOptions {
+        let (max_entries, max_blobs) = match kind {
+            PrincipalKind::Agent => (AGENT_MAX_ENTRIES, AGENT_MAX_BLOBS),
+            _ => (crate::diff::DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BLOBS),
+        };
+        VerifyOptions { max_entries, max_blobs, ..VerifyOptions::default() }
+    }
+}
+
+impl fmt::Debug for VerifyOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyOptions")
+            .field("stream", &self.stream)
+            .field("from_seq", &self.from_seq)
+            .field("trusted", &self.trusted)
+            .field("max_entries", &self.max_entries)
+            .field("max_blobs", &self.max_blobs)
+            .field("cancel", &self.cancel.is_some())
+            .finish()
+    }
 }
 
 impl Default for VerifyOptions {
@@ -853,7 +888,7 @@ fn decode_checkpoint(row: &CheckpointRow, stream: &str) -> Result<Cp, Found> {
 }
 
 fn cancelled(opts: &VerifyOptions) -> bool {
-    opts.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
+    opts.cancel.as_ref().is_some_and(|c| c())
 }
 
 /// Verifies `rows` (stored order, starting at `start.seq`) of `stream` with their

@@ -46,11 +46,12 @@ use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
+use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
 };
-use fid_journal_cmd::{BranchSource, DiffSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
@@ -259,6 +260,7 @@ impl Composition {
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
+            history: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -375,8 +377,9 @@ impl Composition {
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
         let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None) });
-        // A project open for reading commits nothing, so nothing is routed by the table. A journal
-        // that does not verify still opens that way, or nobody could look for the damage.
+        // A project open for reading commits nothing, so nothing is routed by the table. One whose
+        // damage the fold above does not meet, as on another branch, still opens that way, so that
+        // `journal.verify_chain@1` can name it.
         let table = match &project.inner {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
@@ -386,7 +389,8 @@ impl Composition {
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
-            diffs: history,
+            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
+            history,
             free: self.free.clone(),
         };
         let handlers = self.project_handlers(&parts)?;
@@ -757,6 +761,27 @@ impl BranchSource for History {
     }
 }
 
+impl HistorySource for History {
+    fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+        verify_store(&self.store, RECORD_STREAM, opts)
+    }
+
+    fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
+        match list_store(&self.store, RECORD_STREAM, query) {
+            // The library knows the branches that have an entry; a new one has none.
+            Err(ReadError::UnknownBranch(name)) => {
+                let exists = query.branch.as_ref().is_some_and(|b| self.branches().is_ok_and(|t| t.get(b).is_some()));
+                if exists {
+                    Ok(ListPage { headers: Vec::new(), next: None })
+                } else {
+                    Err(ReadError::UnknownBranch(name))
+                }
+            }
+            page => page,
+        }
+    }
+}
+
 impl DiffSource for History {
     fn diff(
         &self,
@@ -1107,6 +1132,16 @@ impl RecordJournal for NoProjectJournal {
             error: BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN)),
             outcome: AppendOutcome::NotAppended,
         })
+    }
+}
+
+impl HistorySource for NoProjectJournal {
+    fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+        Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
+    }
+
+    fn list(&self, _: &ListQuery) -> Result<ListPage, ReadError> {
+        Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
     }
 }
 
