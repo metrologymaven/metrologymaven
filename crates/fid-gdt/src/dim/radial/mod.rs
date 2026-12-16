@@ -518,10 +518,8 @@ pub(crate) fn eval_for(
     let value = evaluate(&input).map_err(EvalError::Radial)?;
 
     // 5. One record per (run, characteristic).
-    match store.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if store.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     // 6. The record, checked in full before anything is returned.

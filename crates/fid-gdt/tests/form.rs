@@ -26,6 +26,8 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod staged;
+
 const H: Principal = Principal::Human;
 const LINE: &str = "eval-flatness --run run-1 --char flat-1 --points plate --json";
 
@@ -383,6 +385,9 @@ fn ac5_exact_replay() {
     assert!(commit(&mut results, Principal::Agent, &ev, hash).is_err());
     commit(&mut results, H, &ev, hash).unwrap();
     assert_eq!(w.cli(&results, H, LINE).unwrap_err().code(), "duplicate_result");
+    // A result of a stage is in the way too, and that is said before the fit and in a dry run.
+    let staged = staged::with_a_stage(&ev.record(hash).unwrap(), &w.dprof, &w.register);
+    assert_eq!(w.cli(&staged, H, &format!("{LINE} --dry-run")).unwrap_err().code(), "duplicate_result");
 
     let agent = w.cli(&ResultStore::new(), Principal::Agent, LINE).unwrap().event().unwrap().unwrap();
     for (bytes, who) in [(&event, H), (&agent, Principal::Agent)] {

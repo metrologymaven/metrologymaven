@@ -24,6 +24,8 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod staged;
+
 const H: Principal = Principal::Human;
 const TOL: f64 = 1e-12;
 
@@ -523,6 +525,9 @@ fn ac6_exact_replay_and_divergence() {
         commit(&mut results, H, &ev, hash).unwrap();
         journal.push((hash, H, bytes));
         assert_eq!(cli(&w, &results, H, line).unwrap_err().code(), "duplicate_result");
+        // A result of a stage is in the way too.
+        let staged = staged::with_a_stage(&ev.record(hash).unwrap(), &w.dprof, &w.register);
+        assert_eq!(cli(&w, &staged, H, &format!("{line} --dry-run")).unwrap_err().code(), "duplicate_result");
     }
     assert_eq!(replay_into(&w, &journal), (ReplayOutcome::Identical, 4));
 

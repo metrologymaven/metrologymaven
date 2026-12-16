@@ -18,8 +18,8 @@
 //! The record carries the evidence facts of its uncertainty statement (claimed, declared
 //! input, uncharacterized input) in both its `uncertainty` and its `decision.basis`, so a
 //! claimed value never looks measured. [`ResultStore`] holds one record per
-//! (run, characteristic) on the branch derived from the principal (`duplicate_result`,
-//! REQ-006); a direct reading that is voided is kept apart and makes room for another one
+//! (run, characteristic), or one for each stage, on the branch derived from the principal
+//! (`duplicate_result`, REQ-006); a direct reading that is voided is kept apart and makes room for another one
 //! ([`ResultStore::void`], REQ-009). And [`get_result`] returns its canonical JSON (REQ-007); [`invoke_cli`] and
 //! [`invoke_mcp`] are its CLI (`fid gdt get-result`) and MCP (`gdt_get_result`) entry
 //! points, and [`command_def`] its registry definition.
@@ -53,6 +53,10 @@
 //! chain, so there is no DMT row to name. Its schema is `fid.gdt-result/3`: the same fields,
 //! with null for `dmt_row`, `operator_chain_digest` and `dmt_digest` (REQ-008). Every other
 //! record keeps `/2` and its bytes.
+//!
+//! The result of one stage of a run has the schema `fid.gdt-result/4`: the fields of `/2` or, for a
+//! direct reading, of `/3`, and `stage` (REQ-010). A record without a stage is the result of the
+//! whole run and keeps its schema and bytes.
 //!
 //! `/2` adds the interpretation block of `GDT.CHAR.INTERP` to `/1`. A reader that meets a
 //! `/1` record, or a record without a readable `interpretation`, treats the result as
@@ -114,13 +118,13 @@ mod store;
 pub use crate::chars::interp::{Interpreted, Uninterpreted};
 pub use builder::{
     reading_is_whole, NotDecidableReason, RecordDecision, ResultRecord, ResultRecordBuilder, Uncertainty,
-    DECISION_SOURCE_GDT, DECISION_SOURCE_UNC, READING_SCHEMA, RECORD_SCHEMA,
+    DECISION_SOURCE_GDT, DECISION_SOURCE_UNC, READING_SCHEMA, RECORD_SCHEMA, STAGE_SCHEMA,
 };
 pub use command::{
     command_def, invoke_cli, invoke_mcp, invoke_mcp_tool, render_text, McpToolResult, GET_RESULT_CLI, GET_RESULT_MCP,
     MAX_PARAMS_BYTES, REGISTER_FIELD_PATTERN,
 };
-pub use fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId};
+pub use fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId, StageId};
 pub use store::{get_record, get_result, ResultStore, GET_RESULT_COMMAND, MAX_RECORDS};
 
 use std::fmt;
@@ -166,7 +170,8 @@ pub enum RecordError {
         /// Static reason.
         reason: &'static str,
     },
-    /// `duplicate_result`: a record for this (run, characteristic) is already committed.
+    /// `duplicate_result`: a record for this (run, characteristic) and stage is already committed,
+    /// or one for the whole run and the other for a stage.
     DuplicateResult,
     /// `not_voidable`: only a direct reading can be voided; an evaluation is repeated in a new run.
     NotVoidable,
@@ -177,7 +182,7 @@ pub enum RecordError {
         /// Static reason.
         reason: &'static str,
     },
-    /// `not_found`: no record for this (run, characteristic) visible to the principal.
+    /// `not_found`: no record for this (run, characteristic) and stage visible to the principal.
     NotFound,
     /// `store_full`: the store holds [`MAX_RECORDS`] records.
     StoreFull,

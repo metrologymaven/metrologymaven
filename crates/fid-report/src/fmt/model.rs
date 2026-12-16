@@ -184,7 +184,7 @@ pub struct InterpretationStatus {
 
 impl InterpretationStatus {
     /// From stored canonical record bytes: provisional unless they are a readable
-    /// `fid.gdt-result/2` record signed off in full (anything else fails closed), bound to
+    /// `fid.gdt-result/2` to `/4` record signed off in full (anything else fails closed), bound to
     /// their SHA-256. Crate-private: outside callers go through BIND's journal reads.
     #[cfg_attr(not(feature = "test-interpretation"), allow(dead_code))]
     pub(crate) fn of_record_bytes(bytes: &[u8]) -> InterpretationStatus {

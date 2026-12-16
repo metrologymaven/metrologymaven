@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # GDT.CHAR.INTERP: Interpretation block and provisional label in results
@@ -102,7 +102,7 @@ Synthetic rows, records, registers, journals, rosters and `gdt-published/v1` fil
 - **Journal pin (as built):** the pin (`fid.gdt-interp-pin/1`) records the register digest and how it verified (`verified`, the unverified reason, or `none`); replay re-verifies a `verified` pin for `replay` and recomputes the fail-safe labels for the others, so an unverified evaluation never replays as a different label. The evaluating children write the pin; none is built yet.
 - **Drafts (decision on #332):** an agent-authored draft row is refused (`rule_not_admitted`) whatever the register state: verified, unverified or none. Authorship is read from the `GDT.RES.ROWFLOW` journal, which every register view therefore takes: a (key, content digest) proposed only by agents or scripts is a draft. A draft is never emitted, not even as provisional.
 - **Primary row and evaluated chain (as built):** `finish` requires a row with the primary key whose variant chain hashes to the record's `operator_chain_digest` (`incomplete_result{interpretation_rules}` otherwise), so a signed-off revision cannot vouch for a chain it does not contain.
-- **Record schema `fid.gdt-result/2` (as built):** the interpretation block bumps the record schema. A reader that meets a `/1` record, or one without a readable `interpretation`, treats the result as provisional (`requires_provisional_label_bytes`); `fid-report`'s record reader accepts both versions.
+- **Record schema `fid.gdt-result/2` (as built):** the interpretation block bumps the record schema. A reader that meets a `/1` record, or one without a readable `interpretation`, treats the result as provisional (`requires_provisional_label_bytes`); `fid-report`'s record reader accepts both versions. The versions `/3` (a direct reading) and `/4` (the result of a stage) of `GDT.CHAR.RECORD` carry the same block.
 - **Pinned prior (as built):** an empty pinned prior is refused (`empty_pinned_prior`). Trust in `gdt-published/v1` rests on where the prior comes from: a copy pinned independently of the downloaded list.
 - **Replay needs the pinned register (as built):** whenever the pin names a register, replay loads it from the store and returns `NOT_REPLAYABLE`/`register_unavailable` if it is absent, also for a register that did not verify at evaluation; it then recomputes the same fail-safe labels.
 - **Secondary rows are not tied to a chain yet:** only the primary row is tied to the evaluated chain (`operator_chain_digest`). Datum-frame, size and material-condition rows are listed and labelled from the rows the evaluating child passes, but nothing checks that each one is the row whose chain that sub-step actually ran: the record carries no chain digest per sub-step. Follow-up: when the evaluating children (`GDT.DRF.*`, size, material condition) record their sub-step chain digests, `finish` should require a matching row for each, as it does for the primary row.

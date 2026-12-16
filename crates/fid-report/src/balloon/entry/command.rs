@@ -17,8 +17,8 @@ use fid_gdt::chars::dprof::{Branch, CharId};
 use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::model::{Characteristic, CharacteristicKind, Family};
 use fid_gdt::chars::record::{
-    AlgorithmRef, EvaluationBasis, InputDigests, Interpreted, KernelVersion, Measurand, Quantity, RecordError,
-    ResultRecord, ResultRecordBuilder, ResultStore, RunId, Uncertainty,
+    AlgorithmRef, EvaluationBasis, InputDigests, Interpreted, KernelVersion, Measurand, Quantity, ResultRecord,
+    ResultRecordBuilder, ResultStore, RunId, Uncertainty,
 };
 use fid_gdt::chars::spec::SpecError;
 use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
@@ -257,10 +257,8 @@ pub fn enter_reading(
     if readings.get(stamp.id).is_some() {
         return Err(EntryError::Event("the reading ID is taken"));
     }
-    match results.get(principal, &req.run, &req.characteristic) {
-        Err(RecordError::NotFound) => {}
-        Ok(_) => return Err(EntryError::Exists),
-        Err(e) => return Err(e.into()),
+    if results.is_taken(principal, &req.run, &req.characteristic, None) {
+        return Err(EntryError::Exists);
     }
 
     let warnings = flags(&checked, &literal, day);
@@ -371,14 +369,15 @@ pub fn void_reading(
         return Err(EntryError::AlreadyVoided(req.reading));
     }
     let (run, characteristic) = (stored.record.run(), stored.record.characteristic());
-    if results.get(principal, run, characteristic)?.digest() != stored.record.digest() {
+    let current = results.get_stage(principal, run, characteristic, stored.record.stage())?;
+    if current.digest() != stored.record.digest() {
         return Err(EntryError::Event("another result is in its place"));
     }
     let event = VoidEvent { reading: req.reading, void: void.clone() };
     let mut reading = stored.clone();
     reading.void = Some(void);
     if !dry_run {
-        results.void(principal, run, characteristic, stored.record.digest())?;
+        results.void(principal, &stored.record)?;
         *stored = reading.clone();
     }
     Ok(Voided { reading, event, dry_run })

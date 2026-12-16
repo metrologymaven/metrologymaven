@@ -417,7 +417,7 @@ fn ac6_a_voided_reading_stays_in_the_list_only() {
     let (_, first) = p.enter("ac1");
     let (run, ch) = (first.reading().run.clone(), first.reading().characteristic.clone());
     p.must("ac6_void");
-    assert_eq!(get_result(&p.results, Principal::Human, run.as_str(), ch.as_str()), Err(RecordError::NotFound));
+    assert_eq!(get_result(&p.results, Principal::Human, run.as_str(), ch.as_str(), None), Err(RecordError::NotFound));
     let (_, second) = p.enter("read_again");
     assert_eq!(p.results.get(Principal::Human, &run, &ch).unwrap(), second.record());
 

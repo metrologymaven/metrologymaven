@@ -716,7 +716,31 @@ fn the_bytes_predicate_is_provisional_unless_a_v2_record_is_signed_off() {
         reading.insert(key.to_owned(), CValue::Null);
     }
     assert!(!requires_provisional_label_bytes(&canon(&CValue::Obj(reading.clone()))));
+    // Both forms as the result of a stage, which the record has to name.
+    for whole in [&m, &reading] {
+        let mut staged = whole.clone();
+        staged.insert("schema".to_owned(), CValue::Str("fid.gdt-result/4".to_owned()));
+        for stage in [None, Some(CValue::Null), Some(CValue::Str(String::new())), Some(CValue::Str("a b".to_owned()))] {
+            if let Some(stage) = stage {
+                staged.insert("stage".to_owned(), stage);
+            }
+            assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(staged.clone()))));
+        }
+        staged.insert("stage".to_owned(), CValue::Str("stage-1".to_owned()));
+        assert!(!requires_provisional_label_bytes(&canon(&CValue::Obj(staged.clone()))));
+        // With the schema of the whole run it would pass for the result of the run.
+        let mut hidden = staged.clone();
+        hidden.insert("schema".to_owned(), whole["schema"].clone());
+        assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(hidden))));
+        // Part of an operator chain is neither form.
+        let other = if staged.get("dmt_digest") == Some(&CValue::Null) { m.get("dmt_digest").cloned() } else { None };
+        staged.insert("dmt_digest".to_owned(), other.unwrap_or(CValue::Null));
+        assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(staged))));
+    }
     reading.insert("evaluation_basis".to_owned(), CValue::Str("POINTS".to_owned()));
+    assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(reading.clone()))));
+    reading.insert("schema".to_owned(), CValue::Str("fid.gdt-result/4".to_owned()));
+    reading.insert("stage".to_owned(), CValue::Str("stage-1".to_owned()));
     assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(reading))));
     // Anything else is provisional: a /1 record, a missing or other label, a provisional rule
     // under a signed-off label, an empty rule list, unreadable bytes.
