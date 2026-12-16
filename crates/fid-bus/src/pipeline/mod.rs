@@ -106,6 +106,7 @@
 //! [`BusEnv`], salts from the journal's OS salt source).
 
 mod egress;
+mod head_move;
 mod hooks;
 mod jobs;
 mod outputs;
@@ -1291,11 +1292,22 @@ impl BusHandle {
         })
     }
 
-    /// The record a hook sees of `built`, a command entry.
+    /// The record a hook sees of `built`, a command entry or a move of the head.
     fn record<'b>(&self, built: &'b Built, decided_at: Digest) -> Result<CommitRecord<'b>, BusError> {
         let d = &built.draft;
-        let DraftBody::Command(c) = &d.body else {
-            return Err(invariant(&format!("the commit stage commits command entries only, not {}", d.kind())));
+        let c = match &d.body {
+            DraftBody::Command(c) => c,
+            DraftBody::HeadMove(_) => {
+                return Ok(CommitRecord {
+                    origin: None,
+                    journal: None,
+                    decided_at,
+                    header: &built.entry.header,
+                    payload: &built.entry.payload,
+                    args: None,
+                })
+            }
+            _ => return Err(invariant(&format!("the commit stage commits no {} entries", d.kind()))),
         };
         Ok(CommitRecord {
             origin: Some(EntryOrigin::from_draft(d)?),
@@ -1402,6 +1414,10 @@ impl BusHandle {
                     }
                 }
             }
+        }
+        if let Some(moved) = head_move::move_of(events, branch)? {
+            draft.logical_parent = Some(moved.to);
+            draft.body = DraftBody::HeadMove(moved);
         }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;

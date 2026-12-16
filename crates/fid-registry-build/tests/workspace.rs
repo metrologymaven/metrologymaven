@@ -98,7 +98,10 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
     ];
     expected.sort();
-    let mut got = errors(build_workspace(&geo()).unwrap_err());
+    let (features, mut got): (Vec<_>, Vec<_>) = errors(build_workspace(&geo()).unwrap_err())
+        .into_iter()
+        .partition(|(c, _, _)| c.starts_with("fit.") || c.starts_with("construct."));
+    assert!(!features.is_empty() && features.iter().all(|(_, r, _)| *r == RuleCode::UnknownQuantity), "{features:?}");
     got.sort();
     assert_eq!(got, expected);
     assert_eq!(manifest_in_force(geo()).unwrap_err().code(), "declarations_invalid");
@@ -220,8 +223,9 @@ fn the_workspace_catalogue_digest_is_pinned() {
     );
 }
 
+/// Every crate but those that need the quantity kinds of `fid-jobs`.
 fn without_jobs() -> Vec<Source> {
-    SOURCES.iter().copied().filter(|s| s.krate != "fid-jobs").collect()
+    SOURCES.iter().copied().filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd"].contains(&s.krate)).collect()
 }
 
 #[test]

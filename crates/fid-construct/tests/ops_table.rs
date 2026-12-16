@@ -11,12 +11,13 @@ use fid_construct::contract::{
 use fid_construct::ops_intlin::*;
 use fid_construct::ops_intquad::*;
 use fid_construct::ops_mid::{
-    BisectLines, BisectPlanes, MidpointPoints, SymmetryCircles, SymmetryLines, SymmetryPlanes,
+    BisectLines, BisectPlanes, MidDiagnostics, MidpointPoints, SymmetryCircles, SymmetryLines, SymmetryPlanes,
 };
 use fid_construct::ops_offs::*;
 use fid_construct::ops_proj::*;
 use fid_construct::ops_table::{
-    command_rows, construct, lookup, rows_for, table_digest, table_json, Diagnostics, Op, OpsError, TableKind, SUPPORT,
+    command_rows, construct, construct_toward, lookup, rows_for, table_digest, table_json, Diagnostics, Op, OpsError,
+    TableKind, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_kci::parse_card;
@@ -73,7 +74,7 @@ fn id(n: usize) -> ElementId {
 }
 
 fn params() -> ConstructParams {
-    ConstructParams::new(1e-6, 1e-6).unwrap()
+    ConstructParams::new(1e-6, 1e-7).unwrap()
 }
 
 fn feature(text: &str) -> FittedFeature {
@@ -186,9 +187,29 @@ fn measured(algorithm: &str, inputs: &[Input], params: &ConstructParams) -> Resu
             ask!($t, $i, |d: AngleDiagnostics| Diagnostics { angle: Some(d.angle), ..none }, |_| None)
         };
     }
+    macro_rules! between {
+        ($t:path) => {{
+            let seen = |d: MidDiagnostics| Diagnostics {
+                angle: Some(d.angle),
+                skew_distance: d.skew_distance,
+                axis_distance: d.axis_distance,
+                ..none
+            };
+            ask!($t, [0, 1], seen, |_| None)
+        }};
+    }
     macro_rules! margin {
         ($t:path) => {
-            ask!($t, [0, 1], |d: IntQuadOutcome| Diagnostics { tangency_margin: d.tangency_margin, ..none }, |e| e.gap)
+            ask!(
+                $t,
+                [0, 1],
+                |d: IntQuadOutcome| Diagnostics {
+                    tangency_margin: d.tangency_margin,
+                    angle_to_normal: d.angle_to_normal,
+                    ..none
+                },
+                |e| e.gap
+            )
         };
     }
     macro_rules! distance {
@@ -225,6 +246,11 @@ fn measured(algorithm: &str, inputs: &[Input], params: &ConstructParams) -> Resu
         "project.line_plane" => distance!(ProjectLinePlane),
         "project.point_line" => distance!(ProjectPointLine),
         "project.point_plane" => distance!(ProjectPointPlane),
+        "bisect.lines" => between!(BisectLines),
+        "bisect.planes" => between!(BisectPlanes),
+        "symmetry.circles" => between!(SymmetryCircles),
+        "symmetry.lines" => between!(SymmetryLines),
+        "symmetry.planes" => between!(SymmetryPlanes),
         _ => Ok(none),
     }
 }
@@ -287,7 +313,7 @@ fn each_row_runs_its_algorithm() {
         assert_eq!(got.evaluation.decl().canonical_bytes(), want.decl().canonical_bytes(), "{}", case.algorithm);
         assert_eq!(got.evaluation.output().canonical_bytes(), want.output().canonical_bytes(), "{}", case.algorithm);
         assert_eq!(Ok(got.diagnostics), measured(case.algorithm, &ordered, &case.params), "{}", case.algorithm);
-        let silent = ["bisect", "midpoint", "offset", "symmetry"].contains(&case.op.as_str());
+        let silent = ["midpoint", "offset"].contains(&case.op.as_str());
         assert_eq!(got.diagnostics == Diagnostics::default(), silent, "{}", case.algorithm);
 
         // The event names the algorithm, and holds the inputs in the order it got them.
@@ -307,6 +333,283 @@ fn each_row_runs_its_algorithm() {
         seen.insert((row.op, row.kinds, row.algorithm));
     }
     assert_eq!(seen.len(), SUPPORT.len());
+}
+
+/// The stored direction of a feature that has one.
+fn direction(g: &ElementGeom<'_>) -> [f64; 3] {
+    match g {
+        ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
+        ElementGeom::Feature(FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. }) => *n,
+        _ => panic!("no direction"),
+    }
+}
+
+/// `params` with the opposite distance or the other branch.
+fn opposite(params: &ConstructParams) -> ConstructParams {
+    let mut out = ConstructParams::new(params.angular_threshold(), params.distance_threshold()).unwrap();
+    for (name, kind, value) in params.values() {
+        let value = if name == "distance" { -value } else { 1.0 - value };
+        out = out.with(name, kind, value).unwrap();
+    }
+    out
+}
+
+/// REQ-008: for each row, the caller's direction decides where a stored direction would, and is
+/// refused where none does.
+#[test]
+fn a_caller_can_name_the_side() {
+    let invalid = |e: OpsError| e == ConstructError::InvalidParams { field: "toward" }.into();
+    let mut decided = BTreeSet::new();
+    for case in cases() {
+        let name = case.algorithm;
+        let call = |params: &ConstructParams, toward: Option<[f64; 3]>| {
+            construct_toward(case.op, &case.inputs, case.variant, params, toward)
+        };
+        let plain = construct(case.op, &case.inputs, case.variant, &case.params).unwrap();
+        let kinds: Vec<InputKind> = case.inputs.iter().map(|i| i.1.kind()).collect();
+        let (row, _) = lookup(case.op, &kinds, case.variant).unwrap();
+        let Some(at) = row.direction_input() else {
+            if case.op == Op::Bisect {
+                // The case names the branch, and a direction beside it would be a second answer.
+                let both = ConstructError::InvalidParams { field: "branch" };
+                assert_eq!(call(&case.params, Some([0.0, 0.0, 1.0])), Err(both.into()), "{name}");
+                assert_eq!(call(&case.params, None), Ok((plain, false)), "{name}");
+                continue;
+            }
+            assert!(invalid(call(&case.params, Some([0.0, 0.0, 1.0])).unwrap_err()), "{name}");
+            let mut expected = plain;
+            if case.op == Op::Project {
+                // Onto a line: there is no side, and so never a sign.
+                expected.diagnostics.distance = expected.diagnostics.signed_distance.take();
+            }
+            assert_eq!(call(&case.params, None), Ok((expected, false)), "{name}");
+            continue;
+        };
+        decided.insert(name);
+        let d = direction(&case.inputs[if case.swapped { 1 - at } else { at }].1);
+        // The fixture has directions whose first component is positive or 0, as they are stored.
+        assert!(d[0] > 0.0 || (d[0] == 0.0 && d[2] > 0.0), "{name}");
+        assert_eq!(call(&case.params, Some(d.map(|x| x * 3.0))), Ok((plain.clone(), false)), "{name}");
+        let back = Some(d.map(|x| -x));
+        let Ok((turned, true)) = call(&case.params, back) else { panic!("{name}") };
+        if case.op == Op::Project {
+            // Without a direction there is a distance, and no sign that noise could have chosen.
+            let (unnamed, reversed) = call(&case.params, None).unwrap();
+            let mut expected = plain.clone();
+            expected.diagnostics.distance = plain.diagnostics.signed_distance.map(f64::abs);
+            expected.diagnostics.signed_distance = None;
+            assert_eq!((unnamed, reversed), (expected, false), "{name}");
+            assert_eq!(turned.evaluation, plain.evaluation, "{name}");
+            let distance = |c: &fid_construct::ops_table::Constructed| c.diagnostics.signed_distance.unwrap();
+            assert!(distance(&turned) == -distance(&plain) && distance(&plain) != 0.0, "{name}");
+            assert_eq!(turned.diagnostics.angle_to_normal, plain.diagnostics.angle_to_normal, "{name}");
+        } else {
+            let missing = ConstructError::MissingParam { name: "toward" };
+            assert_eq!(call(&case.params, None), Err(missing.into()), "{name}");
+            let other = construct(case.op, &case.inputs, case.variant, &opposite(&case.params)).unwrap();
+            assert_eq!(turned, other, "{name}");
+            assert_ne!(turned.evaluation.output(), plain.evaluation.output(), "{name}");
+        }
+        for bad in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
+            assert!(invalid(call(&case.params, Some(bad)).unwrap_err()), "{name}");
+        }
+    }
+    let of = |names: &[&str]| names.iter().map(|n| format!("construct.{n}@1.0.0")).collect::<BTreeSet<_>>();
+    assert_eq!(
+        decided.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        of(&[
+            "intersect.circle_circle",
+            "intersect.line_cylinder",
+            "intersect.line_sphere",
+            "offset.circle_axial",
+            "offset.line_dir",
+            "offset.plane_normal",
+            "offset.point_dir",
+            "project.circle_plane",
+            "project.line_plane",
+            "project.point_plane",
+        ])
+    );
+}
+
+/// REQ-008: what the option is for. The same floor measured twice, with noise of 1e-9 in its normal,
+/// is stored with opposite normals. "5 mm up" is 5 mm up for both.
+#[test]
+fn noise_does_not_choose_the_side() {
+    let up = Some([0.0, 0.0, 1.0]);
+    let offset = ConstructParams::new(1e-6, 1e-9).unwrap().with("distance", QuantityKind::Length, 0.005).unwrap();
+    let floor = |noise: f64| inputs(&format!("plane 0 0 0 {noise} 0 1"));
+    let height = |c: &Evaluation| match c.output().as_feature().unwrap() {
+        FittedFeature::Plane { p, .. } => p[2],
+        _ => panic!(),
+    };
+    for (noise, away) in [(1e-9, false), (-1e-9, true)] {
+        let (made, reversed) = construct_toward(Op::Offset, &floor(noise), None, &offset, up).unwrap();
+        assert!(reversed == away && (height(&made.evaluation) - 0.005).abs() < 1e-12, "{noise}");
+        let plain = construct(Op::Offset, &floor(noise), None, &offset).unwrap();
+        assert_eq!(height(&plain.evaluation) < 0.0, away, "{noise}");
+        // A point 3 mm above it.
+        let mut pair = inputs(&format!("point 0 0 0.003; plane 0 0 0 {noise} 0 1"));
+        let none = ConstructParams::new(1e-6, 1e-9).unwrap();
+        let (made, _) = construct_toward(Op::Project, &pair, None, &none, up).unwrap();
+        assert!((made.diagnostics.signed_distance.unwrap() - 0.003).abs() < 1e-12, "{noise}");
+        pair.reverse();
+        assert!(construct_toward(Op::Project, &pair, None, &none, up).is_err());
+    }
+    // Nearly square to the normal, a direction does not name a side.
+    for (tilt, good) in [(0.099_f64, false), (0.101, true), (-0.099, false), (-0.101, true)] {
+        let got = construct_toward(Op::Offset, &floor(0.0), None, &offset, Some([1.0, 0.0, tilt.tan()]));
+        assert_eq!(got.is_ok(), good, "{tilt}");
+        assert!(got.is_err() || got.unwrap().1 == (tilt < 0.0));
+    }
+}
+
+fn at(c: &Evaluation) -> ([f64; 3], [f64; 3]) {
+    match c.output().as_feature().unwrap() {
+        FittedFeature::Plane { p, n } => (*p, *n),
+        FittedFeature::Line3 { p, d } => (*p, *d),
+        FittedFeature::Point { c } => (*c, [0.0; 3]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whether two directions are the same up to their sign, to 1e-3.
+fn along(a: [f64; 3], b: [f64; 3]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    (dot(a, b).abs() / (dot(a, a) * dot(b, b)).sqrt() - 1.0).abs() < 1e-6
+}
+
+/// REQ-009, REQ-010: the two planes that halve the angles of a square corner. Which one is `acute`
+/// is noise, so the caller names the one that he means by a direction that runs in it.
+#[test]
+fn a_square_corner_needs_a_direction() {
+    let branch = |x: f64| params().with("branch", QuantityKind::Count, x).unwrap();
+    for noise in [1e-4, -1e-4, 0.0] {
+        for (kind, rest) in [("plane", "0 0 0"), ("line3", "0 0 0")] {
+            let corner = inputs(&format!("{kind} {rest} 0 0 1; {kind} {rest} 1 0 {noise}"));
+            for b in [0.0, 1.0] {
+                let error = construct_toward(Op::Bisect, &corner, None, &branch(b), None).unwrap_err();
+                assert_eq!(error, ConstructError::MissingParam { name: "toward" }.into(), "{kind} {noise}");
+            }
+            for toward in [[1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-2.0, 0.0, -2.5], [1.0, 0.0, 0.08]] {
+                let made = construct_toward(Op::Bisect, &corner, None, &params(), Some(toward)).unwrap();
+                assert!(!made.1);
+                let same_side = toward[0] * toward[2] > 0.0;
+                let runs = if same_side { [1.0, 0.0, 1.0] } else { [1.0, 0.0, -1.0] };
+                let square_to_it = if same_side { [1.0, 0.0, -1.0] } else { [1.0, 0.0, 1.0] };
+                let expected = if kind == "plane" { square_to_it } else { runs };
+                assert!(along(at(&made.0.evaluation).1, expected), "{kind} {noise} {toward:?}");
+                let angle = made.0.diagnostics.angle.unwrap();
+                assert!((angle - core::f64::consts::FRAC_PI_2).abs() < 1.1e-4, "{angle}");
+            }
+            // Along the edge, along one of the two, or no direction at all.
+            for bad in [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.06], [0.0; 3]] {
+                let error = construct_toward(Op::Bisect, &corner, None, &params(), Some(bad)).unwrap_err();
+                assert_eq!(error, ConstructError::InvalidParams { field: "toward" }.into(), "{kind} {bad:?}");
+            }
+        }
+        // The symmetry plane of features that cross is the acute one. It has no direction to ask for.
+        let corner = inputs(&format!("plane 0 0 0 0 0 1; plane 0 0 0 1 0 {noise}"));
+        let allowed = params().with("allow_intersecting", QuantityKind::Count, 1.0).unwrap();
+        let error = construct_toward(Op::Symmetry, &corner, None, &allowed, None).unwrap_err();
+        assert_eq!(error, ConstructError::InvalidParams { field: "allow_intersecting" }.into());
+        // Without the permission, crossing is what is wrong and not the permission.
+        let error = construct_toward(Op::Symmetry, &corner, None, &params(), None).unwrap_err();
+        assert_eq!(error.code(), "ill_conditioned", "{error}");
+    }
+    // 0.01 rad from square is where the names begin to mean something.
+    for (off, good) in [(0.0099_f64, false), (0.0101, true), (-0.0099, false), (-0.0101, true)] {
+        let corner = inputs(&format!("plane 0 0 0 0 0 1; plane 0 0 0 1 0 {}", off.tan()));
+        let got = construct_toward(Op::Bisect, &corner, None, &branch(0.0), None);
+        assert_eq!(got.is_ok(), good, "{off}");
+    }
+    // Without a name or a direction, and for parallel planes.
+    let corner = inputs("plane 0 0 0 0 0 1; plane 0 0 0 0.8 0 0.6");
+    let error = construct_toward(Op::Bisect, &corner, None, &params(), None).unwrap_err();
+    assert_eq!(error, ConstructError::MissingParam { name: "branch" }.into());
+    let parallel = inputs("plane 0 0 0 0 0 1; plane 0 0 0.01 0 0 1");
+    let error = construct_toward(Op::Bisect, &parallel, None, &params(), Some([1.0, 0.0, 1.0])).unwrap_err();
+    assert_eq!(error.undefined_reason(), Some("parallel"));
+}
+
+/// The bisector by its angle: planes 53.13 degrees apart, worked out by hand.
+#[test]
+fn acute_and_obtuse_are_what_they_are_called() {
+    let ramp = inputs("plane 0 0 0 0 0 1; plane 0.02 0 0 0.8 0 0.6");
+    // The normals (0, 0, 1) and (0.8, 0, 0.6) add up to (1, 0, 2) times 0.8, and differ by (2, 0, -1) times 0.4.
+    for (branch, normal, toward) in [(0.0, [1.0, 0.0, 2.0], [2.0, 0.0, -1.0]), (1.0, [2.0, 0.0, -1.0], [1.0, 0.0, 2.0])]
+    {
+        let named = params().with("branch", QuantityKind::Count, branch).unwrap();
+        let (by_name, _) = construct_toward(Op::Bisect, &ramp, None, &named, None).unwrap();
+        let (p, n) = at(&by_name.evaluation);
+        assert!(along(n, normal), "{n:?}");
+        // The edge of the two runs through (0.02, y, 0), and so does the bisector.
+        assert!(((p[0] - 0.02) * n[0] + p[2] * n[2]).abs() < 1e-15, "{p:?}");
+        assert!((by_name.diagnostics.angle.unwrap() - 0.8_f64.asin()).abs() < 1e-15);
+        let (by_direction, _) = construct_toward(Op::Bisect, &ramp, None, &params(), Some(toward)).unwrap();
+        assert_eq!(by_direction.evaluation.output(), by_name.evaluation.output());
+    }
+}
+
+/// What the accepted deviations were: a caller who widens a threshold finds them beside the result.
+#[test]
+fn a_symmetry_says_how_far_apart_its_features_are() {
+    let wide = ConstructParams::new(0.1, 0.001).unwrap();
+    let tilted = format!("{} 0 {}", 0.05_f64.sin(), 0.05_f64.cos());
+    let near = |got: Option<f64>, want: f64| assert!((got.unwrap() - want).abs() < 1e-12, "{got:?} {want}");
+    let planes = inputs(&format!("plane 0 0 0 0 0 1; plane 0 0 0.01 {tilted}"));
+    let d = construct(Op::Symmetry, &planes, None, &wide).unwrap().diagnostics;
+    near(d.angle, 0.05);
+    assert_eq!((d.skew_distance, d.axis_distance), (None, None));
+    // The axes are parallel, 0.3 mm and 0.4 mm apart in x and y.
+    let d = inputs("circle3 0 0 0 0 0 1 0.02; circle3 0.0003 0.0004 0.01 0 0 1 0.03");
+    let d = construct(Op::Symmetry, &d, None, &wide).unwrap().diagnostics;
+    near(d.angle, 0.0);
+    near(d.axis_distance, 0.0005);
+    // Lines that cross at a distance of 2 mm.
+    let skew = inputs("line3 0 0 0 1 0 0; line3 0 0 0.002 0.6 0.8 0");
+    let branch = params().with("branch", QuantityKind::Count, 0.0).unwrap();
+    near(construct(Op::Bisect, &skew, None, &branch).unwrap().diagnostics.skew_distance, 0.002);
+    let allowed = params().with("allow_intersecting", QuantityKind::Count, 1.0).unwrap();
+    near(construct(Op::Symmetry, &skew, None, &allowed).unwrap().diagnostics.skew_distance, 0.002);
+    // The distance is the shortest one, wherever the stored points are on their lines.
+    let slid = inputs("line3 0.5 0 0 1 0 0; line3 -0.6 -0.8 0.002 0.6 0.8 0");
+    near(construct(Op::Bisect, &slid, None, &branch).unwrap().diagnostics.skew_distance, 0.002);
+    near(construct(Op::Symmetry, &slid, None, &allowed).unwrap().diagnostics.skew_distance, 0.002);
+}
+
+/// Moved along itself, a line would stay where it is.
+#[test]
+fn a_line_does_not_move_along_itself() {
+    let offset = ConstructParams::new(1e-3, 1e-9).unwrap().with("distance", QuantityKind::Length, 0.005).unwrap();
+    let up = |text: &str| construct_toward(Op::Offset, &inputs(text), None, &offset, Some([0.0, 0.0, 1.0]));
+    let line = "line3 0 0 0 0 0 1";
+    assert_eq!(up(&format!("{line}; line3 1 0 0 0 0 1")).unwrap_err().undefined_reason(), Some("parallel"));
+    assert_eq!(up(&format!("{line}; plane 1 0 0 0.0009 0 1")).unwrap_err().code(), "ill_conditioned");
+    assert!(up(&format!("{line}; plane 1 0 0 0.0011 0 1")).is_ok());
+    // Along a slope it moves by the distance along the slope, and so by less across.
+    let made = up("line3 0 0 0 1 0 0; line3 0 0 0 0.6 0 0.8").unwrap().0;
+    assert!((at(&made.evaluation).0[2] - 0.004).abs() < 1e-15);
+}
+
+/// REQ-008: two circles in one plane, measured with noise that stores their normals with opposite
+/// signs. The first of them decides on which side the points lie, and either order of the branches.
+#[test]
+fn the_first_of_two_circles_gives_the_side() {
+    let wide = ConstructParams::new(1e-3, 1e-6).unwrap();
+    let circles = "circle3 0 0 0 1e-6 0 1 0.005; circle3 0.006 0 0 -1e-6 0 1 0.005";
+    let turned = "circle3 0 0 0 -1e-6 0 1 0.005; circle3 0.006 0 0 1e-6 0 1 0.005";
+    for (text, away) in [(circles, false), (turned, true)] {
+        // From above, the second point lies to the left of the way from the first centre: y = 4 mm.
+        for (branch, y) in [(BRANCH_FIRST, -0.004), (BRANCH_SECOND, 0.004)] {
+            let named = wide.clone().with("branch", QuantityKind::Count, branch).unwrap();
+            let call = |z| construct_toward(Op::Intersect, &inputs(text), None, &named, Some([0.0, 0.0, z])).unwrap();
+            let (made, reversed) = call(1.0);
+            assert!(reversed == away && (at(&made.evaluation).0[1] - y).abs() < 1e-9, "{text} {branch}");
+            let (made, reversed) = call(-1.0);
+            assert!(reversed != away && (at(&made.evaluation).0[1] + y).abs() < 1e-9, "{text} {branch}");
+        }
+    }
 }
 
 /// REQ-002 and AC-3: every combination of primitives that no row lists is unsupported, in every
@@ -476,6 +779,15 @@ fn the_diagnostics_reach_the_caller() {
     let d = construct(Op::Intersect, &cut, None, &first).unwrap().diagnostics;
     assert!((d.tangency_margin.unwrap() - 0.002).abs() < 1e-15);
     assert_eq!((d.angle, d.skew_distance, d.signed_distance), (None, None, None));
+
+    // A plane 30 degrees from square to a cylinder, and one along it.
+    let tilted = inputs(&format!("plane 0 0 0 0.5 0 {}; cylinder 0 0 0 0 0 1 0.01", 0.75_f64.sqrt()));
+    let d = construct(Op::Intersect, &tilted, None, &params()).unwrap().diagnostics;
+    assert!((d.angle_to_normal.unwrap() - core::f64::consts::FRAC_PI_6).abs() < 1e-15, "{d:?}");
+    let along = inputs("plane 0.004 0 0 1 0 0; cylinder 0 0 0 0 0 1 0.01");
+    let d = construct(Op::Intersect, &along, None, &first).unwrap().diagnostics;
+    assert_eq!(d.angle_to_normal, Some(core::f64::consts::FRAC_PI_2));
+    assert!((d.tangency_margin.unwrap() - 0.006).abs() < 1e-15, "{d:?}");
 
     let above = inputs("point 0 0 -0.005; plane 0 0 0 0 0 1");
     let d = construct(Op::Project, &above, None, &params()).unwrap().diagnostics;

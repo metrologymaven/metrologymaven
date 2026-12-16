@@ -31,7 +31,7 @@ Turns reference datasets into published evidence. For every release, the harness
 - A harness that maps each reference case to a kernel call and compares outputs with reference results under the set's pass criteria
 - Pass criteria as data per reference set (for example, 1/10 of the TraCIM default MPE as the internal limit [unverified])
 - Out-of-kernel cross-checks in CI (for example an independent LP solver) that never link into the kernel
-- The per-release validation report (canonical JSON plus a generated human-readable page) and its digest for the manifest
+- The per-release validation report (canonical JSON plus a generated human-readable page) and its digest
 - Feeding validation evidence into spec cards
 
 **Out** (and which node owns it instead):
@@ -61,7 +61,7 @@ These are targets, not results. The children must make each one testable against
 
 ## Interfaces
 
-- **Offers:** the validation report and digest (to `KRN.MAN.MANI`, `ECO`, `OUTR`); validation evidence for spec cards (`KRN.MAN.CARD`).
+- **Offers:** the validation report and digest (to `QUAL.EVID`, `ECO`, `OUTR`; not to the kernel manifest, see `KRN.MAN.VAL.RPT`); validation evidence for spec cards (`KRN.MAN.CARD`).
 - **Consumes:** `KRN.MAN.KCI`, `KRN.MAN.CARD`, `KRN.MAN.XART` (artifact runner); artifacts read at test time (`uses_artifacts`): the frozen RDL release and its record format (`UNC.RDL.FREEZE`, `UNC.RDL.FORMAT`) and the WASM reference artifact (`KRN.MAN.WASM`).
 
 ## Decomposition hints

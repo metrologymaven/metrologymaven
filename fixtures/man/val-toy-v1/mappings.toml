@@ -5,7 +5,7 @@ version = "val-map-toy@1"
 set = "toy-set"
 primitive = "plane"
 case_type = "ls"
-algorithm = "ls.plane@1.0.0"
+algorithm = "toy.plane.ls@1.0.0"
 
 [mapping.params_template]
 method = "orthogonal_ls"
@@ -28,7 +28,7 @@ kind = "scalar"
 set = "toy-set"
 primitive = "circle"
 case_type = "ls"
-algorithm = "ls.circle@1.0.0"
+algorithm = "toy.circle.ls@1.0.0"
 
 [mapping.params_template]
 method = "algebraic_ls"

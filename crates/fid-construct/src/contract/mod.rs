@@ -39,7 +39,7 @@ mod rows;
 
 pub use algorithm::{ConstructAlgorithmId, MODULE};
 pub use decl::{Declared, DependencyDecl, DECL_FORMAT, MAX_INPUTS};
-pub use error::{Condition, ConstructError, Measure, UndefinedReason};
+pub use error::{Agreement, Condition, ConstructError, Measure, Mismatch, UndefinedReason};
 pub use event::ConstructEvent;
 pub use geom::{ConstructedElement, ElementGeom, InputKind, Scalar, ELEMENT_FORMAT};
 pub use id::{ElementId, ElementRef, Role, MAX_NAME_LEN};

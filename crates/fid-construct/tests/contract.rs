@@ -7,10 +7,10 @@
 use std::cell::Cell;
 
 use fid_construct::contract::{
-    harness, is_construct_command, run, validate_fields, CommandRow, Condition, ConstructAlgorithmId, ConstructError,
-    ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl, ElementGeom, ElementId, ElementRef,
-    Field, InputKind, Inputs, Measure, QuantityKind, Role, RowError, UndefinedReason, ValueType, COMMON_PARAMS,
-    JOURNAL_FIELDS, MAX_INPUTS,
+    harness, is_construct_command, run, validate_fields, Agreement, CommandRow, Condition, ConstructAlgorithmId,
+    ConstructError, ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl, ElementGeom,
+    ElementId, ElementRef, Field, InputKind, Inputs, Measure, Mismatch, QuantityKind, Role, RowError, UndefinedReason,
+    ValueType, COMMON_PARAMS, JOURNAL_FIELDS, MAX_INPUTS,
 };
 use fid_fit::contract::{
     algorithm_id, encode, FitDiagnostics, FitResult, FittedFeature, Method, Primitive, StopReason, V3,
@@ -397,8 +397,35 @@ fn condition_check_semantics_are_pinned() {
     let codes: Vec<&str> = UndefinedReason::ALL.iter().map(|r| r.as_str()).collect();
     assert_eq!(
         codes,
-        ["parallel", "coincident", "collinear", "zero_length", "no_intersection", "skew", "not_supported"]
+        [
+            "parallel",
+            "coincident",
+            "collinear",
+            "zero_length",
+            "no_intersection",
+            "skew",
+            "not_supported",
+            "not_parallel"
+        ]
     );
+}
+
+#[test]
+fn mismatch_check_semantics_are_pinned() {
+    // Strict comparison: equal to the threshold passes, also at 0.
+    assert_eq!(Mismatch::check(Agreement::Radius, 1e-6, 1e-6), Ok(()));
+    assert_eq!(Mismatch::check(Agreement::Offset, 0.0, 0.0), Ok(()));
+    let e = Mismatch::check(Agreement::Radius, 2e-6, 1e-6).unwrap_err();
+    let ConstructError::Mismatch(m) = e else { panic!() };
+    assert_eq!((m.what(), m.value(), m.threshold()), (Agreement::Radius, 2e-6, 1e-6));
+    assert_eq!(e.code(), "mismatch");
+    assert_eq!(e.to_string(), "construct: the inputs do not agree (radius 2e-6 m above threshold 1e-6)");
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(Mismatch::check(Agreement::Parallel, bad, 1e-9).map_err(|e| e.code()), Err("numeric"));
+        assert_eq!(Mismatch::check(Agreement::Parallel, 1.0, bad).map_err(|e| e.code()), Err("numeric"));
+    }
+    let all: Vec<_> = Agreement::ALL.iter().map(|a| (a.as_str(), a.unit())).collect();
+    assert_eq!(all, [("parallel", "rad"), ("square", "rad"), ("offset", "m"), ("axis", "rad"), ("radius", "m")]);
 }
 
 // ------------------------------------------------------------------ AC-4
@@ -780,4 +807,40 @@ fn feature_encoding_matches_fid_fit_encode() {
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), Primitive::ALL.len());
+}
+
+/// A stored result gives its digest again: no zero has a sign that JSON would lose, and the bits of a
+/// direction stay as they are.
+#[test]
+fn a_stored_feature_gives_its_digest_again() {
+    let zero = FittedFeature::Plane { p: [-0.0, 1.0, -0.0], n: [0.0, 0.0, 1.0] };
+    let made = ConstructedElement::feature(&zero).unwrap();
+    let Some(FittedFeature::Plane { p, .. }) = made.as_feature() else { panic!() };
+    assert_eq!(p.map(f64::to_bits), [0.0_f64, 1.0, 0.0].map(f64::to_bits));
+    assert_eq!(ConstructedElement::restored(&zero).unwrap().digest(), made.digest());
+
+    let mut moved = 0;
+    for i in 0..2000 {
+        let t = f64::from(i);
+        let d = [1.0 + t * 0.37, (t * 1.3).sin() * 5.0, (t * 0.7).cos() * 3.0];
+        let e = [-d[1], d[0], 0.0];
+        for f in [
+            FittedFeature::Line3 { p: [t, -t, 0.1], d },
+            FittedFeature::Ellipse { c: [t, 0.0, 0.1], n: d, d: e, a: 2.0, b: 1.0 },
+        ] {
+            let made = ConstructedElement::feature(&f).unwrap();
+            let stored = made.as_feature().unwrap();
+            assert_eq!(ConstructedElement::restored(stored).unwrap().digest(), made.digest());
+            moved += usize::from(ConstructedElement::feature(stored).unwrap().digest() != made.digest());
+        }
+    }
+    assert!(moved > 0, "to normalise twice never changed a bit, so this test says nothing");
+
+    let line = |d: [f64; 3]| ConstructedElement::restored(&FittedFeature::Line3 { p: [0.0; 3], d });
+    assert!(line([0.6, 0.0, 0.8]).is_ok());
+    for bad in [[-0.6, 0.0, 0.8], [1.2, 0.0, 1.6], [0.6, 0.0, 0.8 + 1e-14]] {
+        let error = line(bad).unwrap_err();
+        assert_eq!(error, ConstructError::InvalidFeature { index: None, code: "not_canonical" }, "{bad:?}");
+    }
+    assert!(line([0.0; 3]).is_err() && line([f64::NAN, 0.0, 1.0]).is_err());
 }

@@ -184,6 +184,8 @@ fixtures/man/repro/** -text
 # KRN.MAN.MANI.GEN toy kernel: sources hashed as committed bytes, hand-assembled wasm modules and
 # expected manifests compared byte for byte by make_fixtures.py --check and the CI double run.
 fixtures/man/gen-toy-v1/** -text
+# KRN.MAN.VAL fixtures: canonical JSON, pages and evidence files compared and digested byte for byte.
+fixtures/man/val-toy-v1/** -text
 # RPT.OUTPUT.PDF.TEXT: fonts and byte-compared golden outputs (PDFs, CMap, text objects).
 crates/fid-report-pdf/assets/fonts/*.ttf binary
 fixtures/rpt/output/text/** -text

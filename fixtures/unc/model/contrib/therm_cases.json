@@ -1,0 +1,1666 @@
+{
+ "ac1_decimal": "3ec34b365f379dfc",
+ "algorithm": "unc.contrib.thermal@1.0.0",
+ "cases": [
+  {
+   "alpha_part": "3ef564984bed2ab4",
+   "deviation": "bf1f75c1d0526497",
+   "exact": {
+    "deviation": "bf1f75c1d0526498",
+    "partials": [
+     "bf00bd0c35eec188",
+     "c017877c3dc03a46",
+     "3f141aa2ec1b6970"
+    ]
+   },
+   "length": "400e1271060886e4",
+   "partials": [
+    "bf00bd0c35eec188",
+    "c017877c3dc03a46",
+    "3f141aa2ec1b6970"
+   ],
+   "t_part": "4072395cbd779469"
+  },
+  {
+   "alpha_part": "3efaac78ba4ab478",
+   "alpha_scale": "3ee5049c7538b84e",
+   "deviation": "3f4807410b91d1fa",
+   "exact": {
+    "deviation": "3f4807410b91d1fa",
+    "partials": [
+     "3f1e8e8b63e65847",
+     "4040cf0712ad1723",
+     "3f24f990b9f9711f",
+     "c0285227ccb4d6df",
+     "bf10870a7e40d1bb"
+    ]
+   },
+   "length": "401929c67644dccd",
+   "partials": [
+    "3f1e8e8b63e65847",
+    "4040cf0712ad1723",
+    "3f24f990b9f9711f",
+    "c0285227ccb4d6df",
+    "bf10870a7e40d1bb"
+   ],
+   "t_part": "4072a7e706aada7d",
+   "t_scale": "40727154324f116d"
+  },
+  {
+   "alpha_part": "3ef756695eea3f3f",
+   "alpha_scale": "3ef6ef109b14cab1",
+   "deviation": "3f232513bd40dcbf",
+   "exact": {
+    "deviation": "3f232513bd40dcbe",
+    "partials": [
+     "3ef3dead4456bdff",
+     "c040e3a2f97714da",
+     "3f267c6bb54338fd",
+     "4044869074d35bb9",
+     "bf2618d8483e0773"
+    ]
+   },
+   "length": "401ed51855256785",
+   "partials": [
+    "3ef3dead4456be00",
+    "c040e3a2f97714da",
+    "3f267c6bb54338fd",
+    "4044869074d35bb9",
+    "bf2618d8483e0773"
+   ],
+   "t_part": "40720c48ec653ae6",
+   "t_scale": "4071fd3032ed89d8"
+  },
+  {
+   "alpha_part": "3ef7cd029cc3e500",
+   "alpha_scale": "3eda7ec81d8df76f",
+   "deviation": "3f4b4c28956cc08e",
+   "exact": {
+    "deviation": "3f4b4c28956cc08e",
+    "partials": [
+     "3f189ced07c10a12",
+     "403844a64862f82a",
+     "3f2a6590d6e37125",
+     "40465660fa91c107",
+     "bf0d6291d325be0e"
+    ]
+   },
+   "length": "4021bebea0898975",
+   "partials": [
+    "3f189ced07c10a12",
+    "403844a64862f82a",
+    "3f2a6590d6e37125",
+    "40465660fa91c107",
+    "bf0d6291d325be0e"
+   ],
+   "t_part": "40727e29c3c565ac",
+   "t_scale": "407201d6527e4772"
+  },
+  {
+   "alpha_part": "3ee17ceab55531bf",
+   "alpha_scale": "3ef9d3e664cd4d3c",
+   "deviation": "bf42b1cc60894bb3",
+   "exact": {
+    "deviation": "bf42b1cc60894bb3",
+    "partials": [
+     "bf1ed6991c8d645c",
+     "c03cebdc48fd7fcb",
+     "3f0533eb5f69fc98",
+     "c02abdd8b63c489b",
+     "bf1f506c5c55ab24"
+    ]
+   },
+   "length": "401366163e43bec0",
+   "partials": [
+    "bf1ed6991c8d645c",
+    "c03cebdc48fd7fcb",
+    "3f0533eb5f69fc98",
+    "c02abdd8b63c489b",
+    "bf1f506c5c55ab24"
+   ],
+   "t_part": "4071f2fbc0d37a3c",
+   "t_scale": "40727e833ade8b75"
+  },
+  {
+   "alpha_part": "3eeb8bc9446debda",
+   "deviation": "bf27d7fdc9c19329",
+   "exact": {
+    "deviation": "bf27d7fdc9c19329",
+    "partials": [
+     "bf0ff71dc488c0bd",
+     "c02bb2f46de54b8e",
+     "3f048c1a9aa021ce"
+    ]
+   },
+   "length": "4007de9e31e6b3fc",
+   "partials": [
+    "bf0ff71dc488c0bd",
+    "c02bb2f46de54b8e",
+    "3f048c1a9aa021ce"
+   ],
+   "t_part": "40720821e30f68d1"
+  },
+  {
+   "alpha_part": "3ece668d3b2a1b5a",
+   "alpha_scale": "3ee77b6b2c1bb1ad",
+   "deviation": "bf2e305b21fe40fc",
+   "exact": {
+    "deviation": "bf2e305b21fe40fd",
+    "partials": [
+     "bf1465a92c2118b0",
+     "c0225a4b6ee2411a",
+     "3ee67f4f6f3c3f92",
+     "c031998d2c0786df",
+     "bf01609f0e008d36"
+    ]
+   },
+   "length": "4007ae50506804eb",
+   "partials": [
+    "bf1465a92c2118b0",
+    "c0225a4b6ee2411a",
+    "3ee67f4f6f3c3f92",
+    "c031998d2c0786df",
+    "bf01609f0e008d36"
+   ],
+   "t_part": "407220cccbbf2a2a",
+   "t_scale": "4072b187cb107873"
+  },
+  {
+   "alpha_part": "3efcf9cd56074e33",
+   "alpha_scale": "3ef67915d2876336",
+   "deviation": "bf5c03f1aad572e7",
+   "exact": {
+    "deviation": "bf5c03f1aad572e8",
+    "partials": [
+     "bf31534307a42534",
+     "c0495d718e61b6fa",
+     "3f276d65e63febc5",
+     "c02cbfde06da80c5",
+     "bf222b736ddf0baa"
+    ]
+   },
+   "length": "4019df591791d98f",
+   "partials": [
+    "bf31534307a42534",
+    "c0495d718e61b6fa",
+    "3f276d65e63febc5",
+    "c02cbfde06da80c5",
+    "bf222b736ddf0baa"
+   ],
+   "t_part": "4071d4e915122e6b",
+   "t_scale": "407275f55aa51b61"
+  },
+  {
+   "alpha_part": "3ee537ec449ce30c",
+   "alpha_scale": "3ef96e5517b46969",
+   "deviation": "bf11f5f5b140d67b",
+   "exact": {
+    "deviation": "bf11f5f5b140d67c",
+    "partials": [
+     "bf0f567cb27837fc",
+     "40188b4d734aea7e",
+     "3ee852705bf2f5c6",
+     "c0158a12c9dde487",
+     "befd2695c6f5b294"
+    ]
+   },
+   "length": "3ff2571d0389bc58",
+   "partials": [
+    "bf0f567cb27837fb",
+    "40188b4d734aea7e",
+    "3ee852705bf2f5c6",
+    "c0158a12c9dde487",
+    "befd2695c6f5b294"
+   ],
+   "t_part": "4072a80c85b02eac",
+   "t_scale": "40729d903b32c9a0"
+  },
+  {
+   "alpha_part": "3ee1386b84f8b415",
+   "alpha_scale": "3ee44c5fad819755",
+   "deviation": "3f501ae73d87211a",
+   "exact": {
+    "deviation": "3f501ae73d87211a",
+    "partials": [
+     "3f1e157001e9d1c7",
+     "403e6c674fc68277",
+     "3f1270066defbea4",
+     "4052efd6e0c27c2f",
+     "bf15bbacb587b274"
+    ]
+   },
+   "length": "40212185a19470a3",
+   "partials": [
+    "3f1e157001e9d1c7",
+    "403e6c674fc68277",
+    "3f1270066defbea4",
+    "4052efd6e0c27c2f",
+    "bf15bbacb587b274"
+   ],
+   "t_part": "40728b3adcc7b4a8",
+   "t_scale": "4071c4e807ae8758"
+  },
+  {
+   "alpha_part": "3ef61ff35366d1c2",
+   "deviation": "3f21b438fcecbe48",
+   "exact": {
+    "deviation": "3f21b438fcecbe48",
+    "partials": [
+     "3ef54ce2c46dfd8f",
+     "40199b22e645cd55",
+     "3f2263a6b5a2562b"
+    ]
+   },
+   "length": "401a98dda4094a3b",
+   "partials": [
+    "3ef54ce2c46dfd8f",
+    "40199b22e645cd55",
+    "3f2263a6b5a2562b"
+   ],
+   "t_part": "407261cdc3aa76ba"
+  },
+  {
+   "alpha_part": "3ef7f5aa3a597482",
+   "alpha_scale": "3ed2e37bc491ded9",
+   "deviation": "bef5e4c1e0f70142",
+   "exact": {
+    "deviation": "bef5e4c1e0f70142",
+    "partials": [
+     "bf1406896c5583a2",
+     "bff46d60b10fbbb8",
+     "3eda31d571f3c71c",
+     "3ffd76b63f0f3e42",
+     "beb4a68db6911f7c"
+    ]
+   },
+   "length": "3fd17e16aeb5585c",
+   "partials": [
+    "bf1406896c5583a2",
+    "bff46d60b10fbbb8",
+    "3eda31d571f3c71c",
+    "3ffd76b63f0f3e42",
+    "beb4a68db6911f7c"
+   ],
+   "t_part": "407207a9a7db0133",
+   "t_scale": "4071e699d9d8428e"
+  },
+  {
+   "alpha_part": "3ed54f04c13c5f8a",
+   "alpha_scale": "3ef6d01667fdefc2",
+   "deviation": "bf22defc5771b0c5",
+   "exact": {
+    "deviation": "bf22defc5771b0c5",
+    "partials": [
+     "bef0b59d881cccac",
+     "c03ffb70e4156718",
+     "3f0810b3e887e2c1",
+     "3feb38ac57b48b54",
+     "bf29c395faebf45f"
+    ]
+   },
+   "length": "402211e035ef074f",
+   "partials": [
+    "bef0b59d881cccad",
+    "c03ffb70e4156718",
+    "3f0810b3e887e2c1",
+    "3feb38ac57b48b54",
+    "bf29c395faebf45f"
+   ],
+   "t_part": "407219c332375514",
+   "t_scale": "407250e4bf5f76cb"
+  },
+  {
+   "alpha_part": "3ecccc8c4e5ed708",
+   "alpha_scale": "3ee78775ad0031cc",
+   "deviation": "bf1541a78923c7eb",
+   "exact": {
+    "deviation": "bf1541a78923c7eb",
+    "partials": [
+     "bef7f44640105ff4",
+     "403f9ed1b6cda1a5",
+     "3ee98e3f710f7e96",
+     "c030e7248434b3a5",
+     "bf04e1182eefa366"
+    ]
+   },
+   "length": "400c6569a2c08149",
+   "partials": [
+    "bef7f44640105ff4",
+    "403f9ed1b6cda1a5",
+    "3ee98e3f710f7e96",
+    "c030e7248434b3a5",
+    "bf04e1182eefa366"
+   ],
+   "t_part": "4072e0ef0c29839c",
+   "t_scale": "40729e97a9e4d6fc"
+  },
+  {
+   "alpha_part": "3ef21d12e2101387",
+   "alpha_scale": "3eca8fb199d0a0c5",
+   "deviation": "3f5a3b72d15789f1",
+   "exact": {
+    "deviation": "3f5a3b72d15789f1",
+    "partials": [
+     "3f26a5a56732b886",
+     "4053189961208ca0",
+     "3f24fb268a71f4f3",
+     "40563ba5b29af683",
+     "befec420587741ee"
+    ]
+   },
+   "length": "4022886bea3e95e9",
+   "partials": [
+    "3f26a5a56732b886",
+    "4053189961208ca0",
+    "3f24fb268a71f4f3",
+    "40563ba5b29af683",
+    "befec420587741ee"
+   ],
+   "t_part": "4072d64a2eb15c3a",
+   "t_scale": "4071b8d8415c5592"
+  },
+  {
+   "alpha_part": "3ef5ff3f38a3b234",
+   "deviation": "3f406c7a6f2cf179",
+   "exact": {
+    "deviation": "3f406c7a6f2cf179",
+    "partials": [
+     "3f24c59571c5dfe5",
+     "4037e46c2c737f8a",
+     "3f11647bd82d8240"
+    ]
+   },
+   "length": "40094d34c18495b1",
+   "partials": [
+    "3f24c59571c5dfe5",
+    "4037e46c2c737f8a",
+    "3f11647bd82d8240"
+   ],
+   "t_part": "4072cb4534dc271b"
+  },
+  {
+   "alpha_part": "3eee5e09dfd1e14b",
+   "alpha_scale": "3efbeefeb8ecc73e",
+   "deviation": "3f4a1bce4d5965dc",
+   "exact": {
+    "deviation": "3f4a1bce4d5965dc",
+    "partials": [
+     "3f19e34bb94e2e3e",
+     "4043129b84431c22",
+     "3f1ea053a6f5a6e1",
+     "402259928f13bc9c",
+     "bf2c2bf878df556a"
+    ]
+   },
+   "length": "402022ed117f7e1a",
+   "partials": [
+    "3f19e34bb94e2e3e",
+    "4043129b84431c22",
+    "3f1ea053a6f5a6e1",
+    "402259928f13bc9c",
+    "bf2c2bf878df556a"
+   ],
+   "t_part": "40729e0bb45e7663",
+   "t_scale": "407240348b5f2465"
+  },
+  {
+   "alpha_part": "3ed5d4ad474f1a03",
+   "alpha_scale": "3ef51fc1d09fa1df",
+   "deviation": "bf2519985b016879",
+   "exact": {
+    "deviation": "bf2519985b016879",
+    "partials": [
+     "bef2cba7560a5007",
+     "40476686b7e23e8e",
+     "3f0881e2fdc8c417",
+     "c0341523491452a7",
+     "bf27b6c8efcc3835"
+    ]
+   },
+   "length": "4021f6328da1b48d",
+   "partials": [
+    "bef2cba7560a5007",
+    "40476686b7e23e8e",
+    "3f0881e2fdc8c417",
+    "c0341523491452a7",
+    "bf27b6c8efcc3835"
+   ],
+   "t_part": "4072a5c774b3d375",
+   "t_scale": "4072762daf5bfc09"
+  },
+  {
+   "alpha_part": "3ef9297963076118",
+   "alpha_scale": "3ee5724f1e16af9f",
+   "deviation": "3f453ebad7d3aa97",
+   "exact": {
+    "deviation": "3f453ebad7d3aa96",
+    "partials": [
+     "3f2dd4f2ac23306e",
+     "4034cf5da08a85ae",
+     "3f11eb5c70cb4eda",
+     "402d22f36611b4d2",
+     "befe8bf55c9da3e8"
+    ]
+   },
+   "length": "4006ca040bcb14be",
+   "partials": [
+    "3f2dd4f2ac23306e",
+    "4034cf5da08a85ae",
+    "3f11eb5c70cb4eda",
+    "402d22f36611b4d2",
+    "befe8bf55c9da3e8"
+   ],
+   "t_part": "4072c748b0f7fb16",
+   "t_scale": "407200930093c795"
+  },
+  {
+   "alpha_part": "3ee8abd3beb5b788",
+   "alpha_scale": "3ef0640651e3bdbc",
+   "deviation": "3f3c3e613b3db88f",
+   "exact": {
+    "deviation": "3f3c3e613b3db890",
+    "partials": [
+     "3f1708e7fe3cf935",
+     "c01d14ae3dfb365b",
+     "3f0e40082013baf4",
+     "4040855dc0ffb1ea",
+     "bf1418e04b4d1e9c"
+    ]
+   },
+   "length": "40139e3b971dff38",
+   "partials": [
+    "3f1708e7fe3cf935",
+    "c01d14ae3dfb365b",
+    "3f0e40082013baf4",
+    "4040855dc0ffb1ea",
+    "bf1418e04b4d1e9c"
+   ],
+   "t_part": "40723aaeb7384ebf",
+   "t_scale": "4071e69b8711d3ba"
+  },
+  {
+   "alpha_part": "3ef48bee9585ea65",
+   "deviation": "bf58b2a5f455ae10",
+   "exact": {
+    "deviation": "bf58b2a5f455ae10",
+    "partials": [
+     "bf26c2f77f244819",
+     "c0533b8e38eccd77",
+     "3f264b60aa85cc12"
+    ]
+   },
+   "length": "40215c6f03e85281",
+   "partials": [
+    "bf26c2f77f244819",
+    "c0533b8e38eccd77",
+    "3f264b60aa85cc12"
+   ],
+   "t_part": "4071c499ebe4b7bc"
+  },
+  {
+   "alpha_part": "3ef306f2b6add0c0",
+   "alpha_scale": "3ef273859f024c05",
+   "deviation": "bf0fc64a615d2bfe",
+   "exact": {
+    "deviation": "bf0fc64a615d2bff",
+    "partials": [
+     "bef5d4e6bb41b5c9",
+     "c03c1d05196c271f",
+     "3f0bb15af5d08d35",
+     "40398bf0d5149d63",
+     "bf0adac93307ccfd"
+    ]
+   },
+   "length": "40074977b5c44c32",
+   "partials": [
+    "bef5d4e6bb41b5c8",
+    "c03c1d05196c271f",
+    "3f0bb15af5d08d35",
+    "40398bf0d5149d63",
+    "bf0adac93307ccfd"
+   ],
+   "t_part": "4071b7df05b9eebc",
+   "t_scale": "4071c5fabed58f4c"
+  },
+  {
+   "alpha_part": "3e57bba44ba5158c",
+   "alpha_scale": "3ef1c1126414d1db",
+   "deviation": "3f36f6126a5905e1",
+   "exact": {
+    "deviation": "3f36f6126a5905e1",
+    "partials": [
+     "3f1379bb292dd79b",
+     "40350439b4adb4df",
+     "3e7bfb0dbd4c2122",
+     "4034aa454dab3021",
+     "bf14ee8b40896223"
+    ]
+   },
+   "length": "4012dd1903d3776c",
+   "partials": [
+    "3f1379bb292dd79b",
+    "40350439b4adb4df",
+    "3e7bfb0dbd4c2122",
+    "4034aa454dab3021",
+    "bf14ee8b40896223"
+   ],
+   "t_part": "407299b43f5b2180",
+   "t_scale": "40720c49bf6e7f8d"
+  },
+  {
+   "alpha_part": "3ee249dbc6247452",
+   "alpha_scale": "3ef7dbd86017ad1b",
+   "deviation": "3f52c09ff0685f3c",
+   "exact": {
+    "deviation": "3f52c09ff0685f3c",
+    "partials": [
+     "3f26daf942b10691",
+     "40381116418c4438",
+     "3f0e02c568bb0d23",
+     "40448a0dfb8147e9",
+     "bf2393622dba0bf7"
+    ]
+   },
+   "length": "401a4165aeb2c1cf",
+   "partials": [
+    "3f26daf942b10691",
+    "40381116418c4438",
+    "3f0e02c568bb0d23",
+    "40448a0dfb8147e9",
+    "bf2393622dba0bf7"
+   ],
+   "t_part": "40728d10981d6003",
+   "t_scale": "4071ee44742ff777"
+  },
+  {
+   "alpha_part": "3ef6f89c00b6b98c",
+   "alpha_scale": "3eeb694a5b0dcf66",
+   "deviation": "bf5198a742fad998",
+   "exact": {
+    "deviation": "bf5198a742fad998",
+    "partials": [
+     "bf273ddbe44bf4e1",
+     "c030e7983fd6aec8",
+     "3f2164396e8601f9",
+     "c04aeae2bec5986a",
+     "bf14c0cef81020b6"
+    ]
+   },
+   "length": "40183a2f1ec51341",
+   "partials": [
+    "bf273ddbe44bf4e1",
+    "c030e7983fd6aec8",
+    "3f2164396e8601f9",
+    "c04aeae2bec5986a",
+    "bf14c0cef81020b6"
+   ],
+   "t_part": "407225be68b8c99c",
+   "t_scale": "4072e09d04807b8a"
+  },
+  {
+   "alpha_part": "3ef225683a1631ef",
+   "deviation": "3f1543668e80228a",
+   "exact": {
+    "deviation": "3f1543668e80228a",
+    "partials": [
+     "3f231843dd74944d",
+     "4012bf9d9cd92dc0",
+     "3ee434f6667e27b0"
+    ]
+   },
+   "length": "3fe1d129776f8e1a",
+   "partials": [
+    "3f231843dd74944d",
+    "4012bf9d9cd92dc0",
+    "3ee434f6667e27b0"
+   ],
+   "t_part": "4072d9177bbdbe8b"
+  },
+  {
+   "alpha_part": "3ef6af9e6390d622",
+   "alpha_scale": "3eefa7eb691a146c",
+   "deviation": "bf4eae3ba9c5e566",
+   "exact": {
+    "deviation": "bf4eae3ba9c5e565",
+    "partials": [
+     "bf2bd5edce5a37e1",
+     "c0319e6c273c7ec9",
+     "3f19012f69a1e393",
+     "c042633c754b7e1b",
+     "bf117216eab9861b"
+    ]
+   },
+   "length": "4011a2a17fa68a8e",
+   "partials": [
+    "bf2bd5edce5a37e1",
+    "c0319e6c273c7ec9",
+    "3f19012f69a1e393",
+    "c042633c754b7e1b",
+    "bf117216eab9861b"
+   ],
+   "t_part": "40721275ac2ed283",
+   "t_scale": "4072d7dc5d269c64"
+  },
+  {
+   "alpha_part": "3ef515f49912ae27",
+   "alpha_scale": "3ef9269e02fc3f1d",
+   "deviation": "3f56ba738dd13f2e",
+   "exact": {
+    "deviation": "3f56ba738dd13f2e",
+    "partials": [
+     "3f2c3a6dfda44c94",
+     "404429de337d4b2a",
+     "3f20fa3b730437a6",
+     "403806c49979e03d",
+     "bf2440225d206afb"
+    ]
+   },
+   "length": "4019c3e48033fb84",
+   "partials": [
+    "3f2c3a6dfda44c95",
+    "404429de337d4b2a",
+    "3f20fa3b730437a6",
+    "403806c49979e03d",
+    "bf2440225d206afb"
+   ],
+   "t_part": "4072b69240612159",
+   "t_scale": "407216b813843282"
+  },
+  {
+   "alpha_part": "3ed73a8b410e1ab5",
+   "alpha_scale": "3eb1405d9580cb15",
+   "deviation": "bf163096f3f0d2ef",
+   "exact": {
+    "deviation": "bf163096f3f0d2ef",
+    "partials": [
+     "befc46a93ec168f0",
+     "c0333ee96e8d13f8",
+     "3ef23a977c0e13ff",
+     "403555de7bb9bcc8",
+     "becb138c14945dd5"
+    ]
+   },
+   "length": "40091cba9e8ecdae",
+   "partials": [
+    "befc46a93ec168f0",
+    "c0333ee96e8d13f8",
+    "3ef23a977c0e13ff",
+    "403555de7bb9bcc8",
+    "becb138c14945dd5"
+   ],
+   "t_part": "4071f04d5769c44a",
+   "t_scale": "4071e5a699bab4cb"
+  },
+  {
+   "alpha_part": "3ef5a3c98da75d46",
+   "alpha_scale": "3ee61cf3b46ab005",
+   "deviation": "bf4154499c5ac857",
+   "exact": {
+    "deviation": "bf4154499c5ac856",
+    "partials": [
+     "bf0de210b74386d3",
+     "40208bb83c337384",
+     "3f2919110bdce53c",
+     "c0509627b716bd68",
+     "bf19a59804726560"
+    ]
+   },
+   "length": "40228e8e77db35e2",
+   "partials": [
+    "bf0de210b74386d4",
+    "40208bb83c337384",
+    "3f2919110bdce53c",
+    "c0509627b716bd68",
+    "bf19a59804726560"
+   ],
+   "t_part": "407260aa800443d3",
+   "t_scale": "4072c4cf2e731ac8"
+  },
+  {
+   "alpha_part": "3ef6859524dd7e89",
+   "deviation": "3f37ed88e54bd2ee",
+   "exact": {
+    "deviation": "3f37ed88e54bd2ef",
+    "partials": [
+     "3f0598d9d2fc64a8",
+     "4030ffb7d7aeb89b",
+     "3f28f3d0a378c19e"
+    ]
+   },
+   "length": "4021ba0c45d8a0a1",
+   "partials": [
+    "3f0598d9d2fc64a8",
+    "4030ffb7d7aeb89b",
+    "3f28f3d0a378c19e"
+   ],
+   "t_part": "407271160a77b5b1"
+  },
+  {
+   "alpha_part": "3ee84915d6734052",
+   "alpha_scale": "3efabd4eab1767e7",
+   "deviation": "3f428d5c46492d73",
+   "exact": {
+    "deviation": "3f428d5c46492d74",
+    "partials": [
+     "3f30329aa82fa8c1",
+     "402a9c8c69db11e9",
+     "3efbd0cf4aa80c0c",
+     "403028e12c72e3ab",
+     "bf0ea059d9a11f1d"
+    ]
+   },
+   "length": "4002536682942afa",
+   "partials": [
+    "3f30329aa82fa8c1",
+    "402a9c8c69db11e9",
+    "3efbd0cf4aa80c0c",
+    "403028e12c72e3ab",
+    "bf0ea059d9a11f1d"
+   ],
+   "t_part": "4072af562f9539e4",
+   "t_scale": "4071e1878f10628e"
+  },
+  {
+   "alpha_part": "3efeb8fb7c05efb6",
+   "alpha_scale": "3ef8e465b6f262e4",
+   "deviation": "bf53d3e95ed7e594",
+   "exact": {
+    "deviation": "bf53d3e95ed7e594",
+    "partials": [
+     "bf24bf0a5ac846d5",
+     "3fb752dd17ee8b8c",
+     "3f2d5cc9407da8a7",
+     "c0498bb40dfbec8a",
+     "bf27ca47c7ed07d7"
+    ]
+   },
+   "length": "401e95537e7f067d",
+   "partials": [
+    "bf24bf0a5ac846d5",
+    "3fb752dd17ee8b8c",
+    "3f2d5cc9407da8a7",
+    "c0498bb40dfbec8a",
+    "bf27ca47c7ed07d7"
+   ],
+   "t_part": "40725297354c3bdc",
+   "t_scale": "4072bd50f461ef34"
+  },
+  {
+   "alpha_part": "3ef70d84c2f4b0b1",
+   "alpha_scale": "3ed972c0a1ef396d",
+   "deviation": "3f16cbea8148b312",
+   "exact": {
+    "deviation": "3f16cbea8148b30f",
+    "partials": [
+     "3ee79bf2afc32c26",
+     "c027b097b0d4767b",
+     "3f264263985496ad",
+     "404ca054b4bcacd0",
+     "bf089283f6673049"
+    ]
+   },
+   "length": "401ee608481f0274",
+   "partials": [
+    "3ee79bf2afc32c28",
+    "c027b097b0d4767b",
+    "3f264263985496ad",
+    "404ca054b4bcacd0",
+    "bf089283f6673049"
+   ],
+   "t_part": "407239dd9fb82fe0",
+   "t_scale": "4071dbd0262e5ad6"
+  },
+  {
+   "alpha_part": "3ed1a3c8f2a88644",
+   "alpha_scale": "3efaebc748499863",
+   "deviation": "bf431336a670bf95",
+   "exact": {
+    "deviation": "bf431336a670bf95",
+    "partials": [
+     "bf137ad83215137d",
+     "c02fdbe897fff4fc",
+     "3f0145f165273d90",
+     "c034107b4ea25284",
+     "bf2a5c8faab9a687"
+    ]
+   },
+   "length": "401f55c353e4b72d",
+   "partials": [
+    "bf137ad83215137c",
+    "c02fdbe897fff4fc",
+    "3f0145f165273d90",
+    "c034107b4ea25284",
+    "bf2a5c8faab9a687"
+   ],
+   "t_part": "407231dd6858e64c",
+   "t_scale": "40727b616004c040"
+  },
+  {
+   "alpha_part": "3ef747a4848320b6",
+   "deviation": "bf5421887b961bc8",
+   "exact": {
+    "deviation": "bf5421887b961bc8",
+    "partials": [
+     "bf25f37e6faba8de",
+     "c04babf05189a2d9",
+     "3f25597a2b2b9dad"
+    ]
+   },
+   "length": "401d58bb057e283a",
+   "partials": [
+    "bf25f37e6faba8de",
+    "c04babf05189a2d9",
+    "3f25597a2b2b9dad"
+   ],
+   "t_part": "4071d9b4a53adaf8"
+  },
+  {
+   "alpha_part": "3eb26d2c7bda80d2",
+   "alpha_scale": "3ee29d16d8009973",
+   "deviation": "bf4639df1ddb5659",
+   "exact": {
+    "deviation": "bf4639df1ddb5659",
+    "partials": [
+     "bf127b16a3094323",
+     "4057c2ed681a6364",
+     "3ee6292312772845",
+     "c0560ba631fc8470",
+     "bf1662c3485d0fdb"
+    ]
+   },
+   "length": "40233e1424f1d4f7",
+   "partials": [
+    "bf127b16a3094323",
+    "4057c2ed681a6364",
+    "3ee6292312772845",
+    "c0560ba631fc8470",
+    "bf1662c3485d0fdb"
+   ],
+   "t_part": "4072f075b15787c9",
+   "t_scale": "4072e50ba39045b3"
+  },
+  {
+   "alpha_part": "3ef3e42208b57b00",
+   "alpha_scale": "3ee2fce346036074",
+   "deviation": "bf3e6fa5aa7c923c",
+   "exact": {
+    "deviation": "bf3e6fa5aa7c923c",
+    "partials": [
+     "bf121408ee1e638d",
+     "c039ed3ae4f9bea8",
+     "3f20be7ee4d760cc",
+     "400836476f430f35",
+     "bf0ff7ac313abfd1"
+    ]
+   },
+   "length": "401aefed167701de",
+   "partials": [
+    "bf121408ee1e638d",
+    "c039ed3ae4f9bea8",
+    "3f20be7ee4d760cc",
+    "400836476f430f35",
+    "bf0ff7ac313abfd1"
+   ],
+   "t_part": "407214cd08ea897a",
+   "t_scale": "40724b3597920f5b"
+  },
+  {
+   "alpha_part": "3ee8972ab60da05d",
+   "alpha_scale": "3eea546b1dac693d",
+   "deviation": "bf07468d1167b817",
+   "exact": {
+    "deviation": "bf07468d1167b818",
+    "partials": [
+     "beffa1c67877b293",
+     "c026d3997214773f",
+     "3ef218253cc40177",
+     "401c7e4d12131957",
+     "bef35fc5e3e37a8b"
+    ]
+   },
+   "length": "3ff78be24f15928d",
+   "partials": [
+    "beffa1c67877b292",
+    "c026d3997214773f",
+    "3ef218253cc40177",
+    "401c7e4d12131957",
+    "bef35fc5e3e37a8b"
+   ],
+   "t_part": "4071d6502f22a55a",
+   "t_scale": "407204f43beec43b"
+  },
+  {
+   "alpha_part": "3edc13cfa87da862",
+   "alpha_scale": "3ef61b78b9691768",
+   "deviation": "3f520dd8db34fa7c",
+   "exact": {
+    "deviation": "3f520dd8db34fa7c",
+    "partials": [
+     "3f1f847c5cdb4d52",
+     "c050fe6b8282a360",
+     "3f10155f718d648f",
+     "40527656f4176b43",
+     "bf2953cc0ce8b4f1"
+    ]
+   },
+   "length": "4022549970c68e7a",
+   "partials": [
+    "3f1f847c5cdb4d52",
+    "c050fe6b8282a360",
+    "3f10155f718d648f",
+    "40527656f4176b43",
+    "bf2953cc0ce8b4f1"
+   ],
+   "t_part": "4071dbbbcee207b8",
+   "t_scale": "4071d17acb6c3cb2"
+  },
+  {
+   "alpha_part": "3ed7484f7c9f82f3",
+   "deviation": "bf0fc8df05ebf63e",
+   "exact": {
+    "deviation": "bf0fc8df05ebf63d",
+    "partials": [
+     "bef7b2a4e95b9866",
+     "c025d7c27f77bd15",
+     "3eef3a405b21789c"
+    ]
+   },
+   "length": "400575bfe90a3f28",
+   "partials": [
+    "bef7b2a4e95b9866",
+    "c025d7c27f77bd15",
+    "3eef3a405b21789c"
+   ],
+   "t_part": "407211421ac8c9d6"
+  },
+  {
+   "alpha_part": "3eeb5c76fe2ce5d8",
+   "alpha_scale": "3eeb14ef92b25ced",
+   "deviation": "3f16abdd72119f9a",
+   "exact": {
+    "deviation": "3f16abdd72119f9b",
+    "partials": [
+     "3f256e691e0296d7",
+     "400c6f3698d3101d",
+     "3edcf1c1bd78f416",
+     "4008d97371ea6261",
+     "bedca616c92e1317"
+    ]
+   },
+   "length": "3fe0ed00a67e2b8e",
+   "partials": [
+    "3f256e691e0296d6",
+    "400c6f3698d3101d",
+    "3edcf1c1bd78f416",
+    "4008d97371ea6261",
+    "bedca616c92e1317"
+   ],
+   "t_part": "4072bdeaa584004a",
+   "t_scale": "4071f4706835abc7"
+  },
+  {
+   "alpha_part": "3eeecf45429e9c5e",
+   "alpha_scale": "3ee430f81f17ca25",
+   "deviation": "bf34dea9c196a235",
+   "exact": {
+    "deviation": "bf34dea9c196a237",
+    "partials": [
+     "bf108440c1eab8e9",
+     "c04112610a666ba0",
+     "3f137707e2180bc9",
+     "4033062509afb802",
+     "bf09835132b92a9b"
+    ]
+   },
+   "length": "4014378d9e01e816",
+   "partials": [
+    "bf108440c1eab8e8",
+    "c04112610a666ba0",
+    "3f137707e2180bc9",
+    "4033062509afb802",
+    "bf09835132b92a9b"
+   ],
+   "t_part": "4071e65033bb32fe",
+   "t_scale": "4072162d3790b9c6"
+  },
+  {
+   "alpha_part": "3eaf8755db5ad16e",
+   "alpha_scale": "3eff4f7404576639",
+   "deviation": "3f1eb50d8b2e1cd3",
+   "exact": {
+    "deviation": "3f1eb50d8b2e1cd3",
+    "partials": [
+     "3f0afee1af0ca44b",
+     "402f78e746c1bf78",
+     "3ec1ee873c536a0c",
+     "400b6c10898e75be",
+     "bf11cebedde14c4f"
+    ]
+   },
+   "length": "40023327d6524025",
+   "partials": [
+    "3f0afee1af0ca44b",
+    "402f78e746c1bf78",
+    "3ec1ee873c536a0c",
+    "400b6c10898e75be",
+    "bf11cebedde14c4f"
+   ],
+   "t_part": "4072c112a3534fec",
+   "t_scale": "40723a4adb18a780"
+  },
+  {
+   "alpha_part": "3ee6c1878700cc8b",
+   "alpha_scale": "3eed666ce7cc3881",
+   "deviation": "3f015969914908b4",
+   "exact": {
+    "deviation": "3f015969914908b4",
+    "partials": [
+     "3eef3ae4d93148cc",
+     "3ff9825e79498328",
+     "3ef948869663c7ed",
+     "3ff205c6be0ef0bf",
+     "bf005529dcfc23e0"
+    ]
+   },
+   "length": "4001c6e9324a7097",
+   "partials": [
+    "3eef3ae4d93148cc",
+    "3ff9825e79498328",
+    "3ef948869663c7ed",
+    "3ff205c6be0ef0bf",
+    "bf005529dcfc23e0"
+   ],
+   "t_part": "40725de1320171a2",
+   "t_scale": "40724a4a1bfc59de"
+  },
+  {
+   "alpha_part": "3ef369b0d0daf14b",
+   "deviation": "3f5042230220b0e1",
+   "exact": {
+    "deviation": "3f5042230220b0e1",
+    "partials": [
+     "3f202bed6557755d",
+     "404accd593e8428c",
+     "3f238459fe12264a"
+    ]
+   },
+   "length": "402015f948cdde1d",
+   "partials": [
+    "3f202bed6557755d",
+    "404accd593e8428c",
+    "3f238459fe12264a"
+   ],
+   "t_part": "4072bd074c3b375e"
+  },
+  {
+   "alpha_part": "3ee8beaf388a516c",
+   "alpha_scale": "3ee0ebe0d24deca9",
+   "deviation": "bf42354f76b39d1f",
+   "exact": {
+    "deviation": "bf42354f76b39d1e",
+    "partials": [
+     "bf20160a47835495",
+     "c03b7cf6d5eb67cf",
+     "3f0c02626325d351",
+     "c03cab88616ee76c",
+     "bf03275be2f28f3f"
+    ]
+   },
+   "length": "40121c5cd4630c4c",
+   "partials": [
+    "bf20160a47835495",
+    "c03b7cf6d5eb67cf",
+    "3f0c02626325d351",
+    "c03cab88616ee76c",
+    "bf03275be2f28f3f"
+   ],
+   "t_part": "4071f1432490c947",
+   "t_scale": "4072b7b6e0122499"
+  },
+  {
+   "alpha_part": "3ee40f85ae94cc5b",
+   "alpha_scale": "3efdbeec11cc1451",
+   "deviation": "bf1b42b8581c5626",
+   "exact": {
+    "deviation": "bf1b42b8581c5626",
+    "partials": [
+     "befc25a2befdb812",
+     "c0300e4f202fa53e",
+     "3f036dcc1fa338c1",
+     "3ffbf8d9b35c7a32",
+     "bf1ccf1e14fa3aae"
+    ]
+   },
+   "length": "400efe05b9be65c3",
+   "partials": [
+    "befc25a2befdb812",
+    "c0300e4f202fa53e",
+    "3f036dcc1fa338c1",
+    "3ffbf8d9b35c7a32",
+    "bf1ccf1e14fa3aae"
+   ],
+   "t_part": "407210169223af26",
+   "t_scale": "40724b2dfa5d3f86"
+  },
+  {
+   "alpha_part": "3ee6ebbda41315c1",
+   "alpha_scale": "3ec5dac9c73f4fd0",
+   "deviation": "3f293b3d69eda554",
+   "exact": {
+    "deviation": "3f293b3d69eda553",
+    "partials": [
+     "3ef651f1b575840d",
+     "402d2e99c4dff04e",
+     "3f19e918ce573091",
+     "40295ab73fc04a9b",
+     "bef8b48ab7868729"
+    ]
+   },
+   "length": "4022164289375e28",
+   "partials": [
+    "3ef651f1b575840e",
+    "402d2e99c4dff04e",
+    "3f19e918ce573091",
+    "40295ab73fc04a9b",
+    "bef8b48ab7868729"
+   ],
+   "t_part": "40726c3702788292",
+   "t_scale": "40723bf89c9acb82"
+  },
+  {
+   "alpha_part": "3ef8c5bc50d0060d",
+   "alpha_scale": "3ef5c583ee524a73",
+   "deviation": "3f51d4f5223564ff",
+   "exact": {
+    "deviation": "3f51d4f522356500",
+    "partials": [
+     "3f37156c64a4c0dd",
+     "4038e31a68e3820a",
+     "3f1322e9d8434121",
+     "403819f7def8bac3",
+     "bf10d17901385803"
+    ]
+   },
+   "length": "4008b8385b752a08",
+   "partials": [
+    "3f37156c64a4c0dd",
+    "4038e31a68e3820a",
+    "3f1322e9d8434121",
+    "403819f7def8bac3",
+    "bf10d17901385803"
+   ],
+   "t_part": "4072d3447394e19b",
+   "t_scale": "4071d599d71a0dbb"
+  }
+ ],
+ "count": "50",
+ "edge": [
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "deviation": "3ec34b365f379dfc",
+   "exact": {
+    "deviation": "3ec34b365f379dfc",
+    "partials": [
+     "3ef81e03f705857b",
+     "3fc999999999999a",
+     "3eb34b365f379dfc"
+    ]
+   },
+   "length": "3fb999999999999a",
+   "partials": [
+    "3ef81e03f705857b",
+    "3fc999999999999a",
+    "3eb34b365f379dfc"
+   ],
+   "t_part": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "0000000000000000",
+   "deviation": "3ec34b365f379dfc",
+   "exact": {
+    "deviation": "3ec34b365f379dfc",
+    "partials": [
+     "3ef81e03f705857b",
+     "3fc999999999999a",
+     "3eb34b365f379dfc",
+     "bfc999999999999a",
+     "0000000000000000"
+    ]
+   },
+   "length": "3fb999999999999a",
+   "partials": [
+    "3ef81e03f705857b",
+    "3fc999999999999a",
+    "3eb34b365f379dfc",
+    "bfc999999999999a",
+    "0000000000000000"
+   ],
+   "t_part": "4072726666666666",
+   "t_scale": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "0000000000000000",
+     "3ff0000000000000",
+     "3ed81e03f705857b",
+     "bff0000000000000",
+     "bed81e03f705857b"
+    ]
+   },
+   "length": "3fe0000000000000",
+   "partials": [
+    "0000000000000000",
+    "3ff0000000000000",
+    "3ed81e03f705857b",
+    "bff0000000000000",
+    "bed81e03f705857b"
+   ],
+   "t_part": "4072726666666666",
+   "t_scale": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ef81e03f705857b",
+   "alpha_scale": "3ee0c6f7a0b5ed8d",
+   "deviation": "3f212ba16e7a311f",
+   "exact": {
+    "deviation": "3f212ba16e7a311e",
+    "partials": [
+     "3f212ba16e7a311e",
+     "4014000000000000",
+     "3ef81e03f705857b",
+     "4000000000000000",
+     "bee0c6f7a0b5ed8d"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "3f212ba16e7a311f",
+    "4014000000000000",
+    "3ef81e03f705857b",
+    "4000000000000000",
+    "bee0c6f7a0b5ed8d"
+   ],
+   "t_part": "4072a26666666666",
+   "t_scale": "4072326666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "deviation": "bef81e03f705857b",
+   "exact": {
+    "deviation": "bef81e03f705857b",
+    "partials": [
+     "bef81e03f705857b",
+     "c000000000000000",
+     "3ee81e03f705857b"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "bef81e03f705857b",
+    "c000000000000000",
+    "3ee81e03f705857b"
+   ],
+   "t_part": "4072326666666666"
+  },
+  {
+   "alpha_part": "beb0c6f7a0b5ed8d",
+   "deviation": "bee4f8b588e368f0",
+   "exact": {
+    "deviation": "bee4f8b588e368f0",
+    "partials": [
+     "bee4f8b588e368f0",
+     "4024000000000000",
+     "beb0c6f7a0b5ed8d"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "bee4f8b588e368f0",
+    "4024000000000000",
+    "beb0c6f7a0b5ed8d"
+   ],
+   "t_part": "4072f26666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "0000000000000000",
+     "0000000000000000",
+     "0000000000000000",
+     "0000000000000000",
+     "0000000000000000"
+    ]
+   },
+   "length": "0000000000000000",
+   "partials": [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000"
+   ],
+   "t_part": "4072726666666666",
+   "t_scale": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "3ef81e03f705857b",
+     "0000000000000000",
+     "0000000000000000"
+    ]
+   },
+   "length": "8000000000000000",
+   "partials": [
+    "3ef81e03f705857b",
+    "0000000000000000",
+    "0000000000000000"
+   ],
+   "t_part": "4072726666666666"
+  },
+  {
+   "alpha_part": "0000000000000000",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "0000000000000000",
+     "c024000000000000",
+     "0000000000000000"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "0000000000000000",
+    "c024000000000000",
+    "0000000000000000"
+   ],
+   "t_part": "4071b26666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "0000000000000000",
+     "0000000000000000",
+     "3ee81e03f705857b",
+     "0000000000000000",
+     "bee81e03f705857b"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "0000000000000000",
+    "0000000000000000",
+    "3ee81e03f705857b",
+    "0000000000000000",
+    "bee81e03f705857b"
+   ],
+   "t_part": "4072526666666666",
+   "t_scale": "4072526666666666"
+  },
+  {
+   "alpha_part": "3eb0c6f7a0b5ed8d",
+   "deviation": "bf32f321cb2be2dc",
+   "exact": {
+    "deviation": "bf32f321cb2be2dc",
+    "partials": [
+     "bf32f321cb2be2dc",
+     "c072126666666666",
+     "3eb0c6f7a0b5ed8d"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "bf32f321cb2be2dc",
+    "c072126666666666",
+    "3eb0c6f7a0b5ed8d"
+   ],
+   "t_part": "4010000000000000"
+  },
+  {
+   "alpha_part": "3eb0c6f7a0b5ed8d",
+   "alpha_scale": "3ec0c6f7a0b5ed8d",
+   "deviation": "bf409bc41644e5e4",
+   "exact": {
+    "deviation": "bf409bc41644e5e3",
+    "partials": [
+     "bf409bc41644e5e3",
+     "408616cccccccccd",
+     "3eb0c6f7a0b5ed8d",
+     "c082f6cccccccccd",
+     "bec0c6f7a0b5ed8d"
+    ]
+   },
+   "length": "3ff0000000000000",
+   "partials": [
+    "bf409bc41644e5e4",
+    "408616cccccccccd",
+    "3eb0c6f7a0b5ed8d",
+    "c082f6cccccccccd",
+    "bec0c6f7a0b5ed8d"
+   ],
+   "t_part": "408f400000000000",
+   "t_scale": "408c200000000000"
+  },
+  {
+   "alpha_part": "7ff8000000000000",
+   "error": {
+    "code": "invalid_input",
+    "name": "length",
+    "reason": "not_finite"
+   },
+   "length": "7ff8000000000000",
+   "t_part": "bff0000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "length",
+    "reason": "not_finite"
+   },
+   "length": "7ff0000000000000",
+   "t_part": "4072726666666666"
+  },
+  {
+   "alpha_part": "7ff0000000000000",
+   "error": {
+    "code": "invalid_input",
+    "name": "length",
+    "reason": "negative"
+   },
+   "length": "bff0000000000000",
+   "t_part": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "length",
+    "reason": "negative"
+   },
+   "length": "8000000000000001",
+   "t_part": "4072726666666666"
+  },
+  {
+   "alpha_part": "7ff0000000000000",
+   "error": {
+    "code": "invalid_input",
+    "name": "alpha_part",
+    "reason": "not_finite"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "0000000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_part",
+    "reason": "not_finite"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "7ff8000000000000",
+   "t_scale": "4072726666666666"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "7ff8000000000000",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_part",
+    "reason": "not_positive"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "0000000000000000",
+   "t_scale": "0000000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_part",
+    "reason": "not_positive"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "8000000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_part",
+    "reason": "not_positive"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "c034000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "7ff8000000000000",
+   "error": {
+    "code": "invalid_input",
+    "name": "alpha_scale",
+    "reason": "not_finite"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "4072726666666666",
+   "t_scale": "0000000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_scale",
+    "reason": "not_finite"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "4072726666666666",
+   "t_scale": "fff0000000000000"
+  },
+  {
+   "alpha_part": "3ee81e03f705857b",
+   "alpha_scale": "3ee81e03f705857b",
+   "error": {
+    "code": "invalid_input",
+    "name": "t_scale",
+    "reason": "not_positive"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "4072726666666666",
+   "t_scale": "0000000000000000"
+  },
+  {
+   "alpha_part": "7e37e43c8800759c",
+   "error": {
+    "code": "numeric"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "7e37e43c8800759c"
+  },
+  {
+   "alpha_part": "7e37e43c8800759c",
+   "alpha_scale": "7e37e43c8800759c",
+   "error": {
+    "code": "numeric"
+   },
+   "length": "3ff0000000000000",
+   "t_part": "7e37e43c8800759c",
+   "t_scale": "7e37e43c8800759c"
+  },
+  {
+   "alpha_part": "3ff0000000000000",
+   "error": {
+    "code": "numeric"
+   },
+   "length": "7fefffffffffffff",
+   "t_part": "4072c00000000000"
+  },
+  {
+   "alpha_part": "0000000000000000",
+   "deviation": "0000000000000000",
+   "length": "7fefffffffffffff",
+   "partials_error": {
+    "code": "numeric"
+   },
+   "t_part": "4072c00000000000"
+  },
+  {
+   "alpha_part": "3f50624dd2f1a9fc",
+   "alpha_scale": "4000000000000000",
+   "deviation": "7f0a36e2eb1c49ba",
+   "length": "7fefffffffffffff",
+   "partials_error": {
+    "code": "numeric"
+   },
+   "t_part": "4072533333333333",
+   "t_scale": "4072526666666666"
+  },
+  {
+   "alpha_part": "3eb0c6f7a0b5ed8d",
+   "deviation": "0000000000000000",
+   "exact": {
+    "deviation": "0000000000000000",
+    "partials": [
+     "3eac8571c4687b13",
+     "0000000000000001",
+     "0000000000000000"
+    ]
+   },
+   "length": "0000000000000001",
+   "partials": [
+    "3eac8571c4687b13",
+    "0000000000000001",
+    "0000000000000000"
+   ],
+   "t_part": "4072600000000000"
+  }
+ ],
+ "expanded_sha256": {
+  "no_scale": "sha256:42ab39c420dcaa509971ae20555e4d504358eb38148a28b23aa1481ec892c311",
+  "scale": "sha256:9c670b3ac240fb491b6a67376cc9198c381d29cf7d5c159a98c9ccb95b529801"
+ },
+ "license": "CC-BY-4.0",
+ "rel_bound": "4.0001 * 2^-53",
+ "seed": "0x5448524d",
+ "t0": "4072526666666666"
+}

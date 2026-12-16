@@ -353,6 +353,25 @@ fn ac2_ac3_and_error_paths() {
     ];
     assert!(matches!(run(&s4p, &near_coplanar, &params).unwrap_err(), ConstructError::IllConditioned(_)));
 
+    // What is measured: the distance of two points, and the height over the largest face, in any order.
+    let point = |c: [f64; 3]| ElementGeom::Feature(FittedFeature::Point { c });
+    let measured =
+        |pts: &[ElementGeom<'_>], least: f64| match run(&s4p, pts, &ConstructParams::new(0.0, least).unwrap())
+            .unwrap_err()
+        {
+            ConstructError::IllConditioned(c) => c.value(),
+            other => panic!("{other:?}"),
+        };
+    let near = [point([0.0; 3]), point([1e-3, 0.0, 0.0]), point([0.0, 1.0, 0.0]), point([0.0, 0.0, 1.0])];
+    assert_eq!(measured(&near, 2e-3), 1e-3);
+    // Heights 0.1 over the face of area 1, more over the others.
+    let flat = [[0.0; 3], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.25, 0.1]].map(point);
+    for turn in 0..4 {
+        let mut pts = flat.to_vec();
+        pts.rotate_left(turn);
+        assert!((measured(&pts, 0.2) - 0.1).abs() < 1e-15, "{turn}");
+    }
+
     // WrongInputKind naming input index.
     let pao = PointApexOf::new(id(1)).unwrap();
     let bad = [ElementGeom::Feature(FittedFeature::Point { c: [0.0, 0.0, 0.0] })];
@@ -372,6 +391,15 @@ fn ac2_ac3_and_error_paths() {
         ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 0.0, 1.0], d: [0.0, 1.0, 0.0] }),
     ];
     assert_eq!(run(&pl2l, &skew, &params).unwrap_err(), ConstructError::Undefined { reason: UndefinedReason::Skew });
+    // At the limit they count as meeting, and lines at the limit of the angle as parallel.
+    run(&pl2l, &skew, &ConstructParams::new(0.0, 1.0).unwrap()).unwrap();
+    let line = |p: [f64; 3]| ElementGeom::Feature(FittedFeature::Line3 { p, d: [1.0, 0.0, 0.0] });
+    let parallel = [line([0.0; 3]), line([0.0, 0.5, 0.0])];
+    run(&pl2l, &parallel, &ConstructParams::new(0.0, 0.5).unwrap()).unwrap();
+    match run(&pl2l, &parallel, &ConstructParams::new(0.0, 0.6).unwrap()).unwrap_err() {
+        ConstructError::IllConditioned(c) => assert_eq!((c.value(), c.threshold()), (0.5, 0.6)),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

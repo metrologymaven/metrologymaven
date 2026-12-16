@@ -311,7 +311,7 @@ fn main() -> ExitCode {
     }
 
     match algo.as_str() {
-        "ls.plane@1.0.0" => match fit_plane(&pts) {
+        "toy.plane.ls@1.0.0" => match fit_plane(&pts) {
             Ok((point, normal, rms)) => {
                 let mut out = BTreeMap::new();
                 out.insert("normal".into(), vec3_val(normal));
@@ -321,7 +321,7 @@ fn main() -> ExitCode {
             }
             Err(code) => emit_error(code),
         },
-        "ls.circle@1.0.0" => match fit_circle(&pts) {
+        "toy.circle.ls@1.0.0" => match fit_circle(&pts) {
             Ok(fit) => {
                 let mut out = BTreeMap::new();
                 out.insert("centre".into(), vec3_val(fit.centre));
