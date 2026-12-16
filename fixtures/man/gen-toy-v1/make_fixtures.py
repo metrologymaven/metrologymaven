@@ -22,7 +22,8 @@ The toy kernel:
     solver-limits.json        a toy solver-limits file (canonical JSON; KRN.SOLV.CONIC has not
                               published the real file's name and schema yet)
     rdl-release.json          a frozen RDL release of two toy data sets (UNC.RDL.FREEZE.SET)
-    rdl-candidate.json        the same data sets as a release candidate: refused
+    rdl-candidate.json        the same data sets as rdl-release-0.1.0-candidate.1: refused
+    rdl-rc.json               the same as rdl-release-0.1.0-rc.1: refused
     native-gate.toml          the committed native_gate policy (`measured-only`)
     manifest-gen.toml         the generator configuration naming every source above
     artifacts.toml            the artifact list for `finish` (the toy WASM module, run through
@@ -307,10 +308,11 @@ def build():
     members = [{"digest": sha(b"toy record " + i.encode("ascii")), "id": i}
                for i in ("rdl:G/fit.toy.ls/one/0001", "rdl:G/fit.toy.ls/two/0001")]
     release = {"members": members, "name": "rdl-release-0.1.0", "schema": "rdl-release/v1"}
-    candidate = dict(release, name="rdl-release-0.1.0-candidate.1")
     suite, results = sha(canon(release)), sha(canon(members))
     out["rdl-release.json"] = canon(dict(release, suite_digest=suite))
-    out["rdl-candidate.json"] = canon(dict(candidate, suite_digest=sha(canon(candidate))))
+    for part in ("candidate", "rc"):
+        early = dict(release, name=f"rdl-release-0.1.0-{part}.1")
+        out[f"rdl-{part}.json"] = canon(dict(early, suite_digest=sha(canon(early))))
 
     # Source tree: every tracked file except the generated constant.
     source = canon({

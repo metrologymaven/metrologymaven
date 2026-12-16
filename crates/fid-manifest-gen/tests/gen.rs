@@ -145,15 +145,16 @@ fn malformed_sources_are_refused() {
     let record = String::from_utf8(read("toolchain-record.json")).unwrap().replace(lock.as_str(), other.as_str());
     fs::write(dir.join("toolchain-record.json"), record).unwrap();
     assert!(matches!(core_in(&dir).unwrap_err(), GenError::SourceInvalid { field: "toolchain_digest", .. }));
-    // A release candidate, a name that the suite digest does not cover, and a file that has
+    // Two pre-releases, a name that the suite digest does not cover, and a file that has
     // only the digest.
     let release = String::from_utf8(read("rdl-release.json")).unwrap();
     let renamed = release.replace("rdl-release-0.1.0", "rdl-release-0.2.0");
     assert_ne!(renamed, release);
-    let candidate = String::from_utf8(read("rdl-candidate.json")).unwrap();
+    let early = |file| String::from_utf8(read(file)).unwrap();
     let digest = &release[release.find("\"suite_digest\"").unwrap()..];
     let cases = [
-        (candidate, "rdl-release-0.1.0-candidate.1 is a pre-release"),
+        (early("rdl-candidate.json"), "rdl-release-0.1.0-candidate.1 is a pre-release"),
+        (early("rdl-rc.json"), "rdl-release-0.1.0-rc.1 is a pre-release"),
         (renamed, "suite_digest is not that of the members and the name"),
         (format!("{{{digest}"), "schema, name and suite_digest have to be strings"),
     ];

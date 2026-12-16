@@ -46,14 +46,14 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 - **AC-1** Given fixture `fixtures/man/gen-toy-v1` (a toy kernel with 2 algorithms, a limits file and an RDL release file), when `fid-manifest-gen core` and `finish` run, then the manifest validates against the schema and equals the expected file.
 - **AC-2** Given the toy artifact built from AC-1, when its call interface is asked for `manifest_core_digest`, then it returns the stage-one core digest without any file access (checked by running under a WASI configuration with no preopened directories).
 - **AC-3** (error path) Given an artifact built from a different core, then `finish` fails with `CoreDigestMismatch{artifact}`.
-- **AC-4** Given two runs of both stages in different directories, then the manifests are byte-identical; given a missing RDL release file, `core` fails with `MissingSource{field: "reference_suite_digest"}`; given a release candidate, or a release file with a digest that is not its own, it fails with `SourceInvalid` for that field.
+- **AC-4** Given two runs of both stages in different directories, then the manifests are byte-identical; given a missing RDL release file, `core` fails with `MissingSource{field: "reference_suite_digest"}`; given a release whose name has a pre-release part, or a release file with a digest that is not its own, it fails with `SourceInvalid` for that field.
 
 ## Design
 
 - **Registry command(s):** none; build-time tool run by the release pipeline (`ECO`).
 - **Data structures:** inputs listed in Scope; output `kernel-manifest.json` and `manifest_core_digest.rs`.
 - **Algorithm:** stage one: gather, validate, canonicalise, digest, emit constant; build artifacts; stage two: hash artifacts, query each artifact's core digest through the artifact runner of `KRN.MAN.XART`, assemble and write the full manifest.
-- **Reference data:** `core` reads the `release.json` of `UNC.RDL.FREEZE.SET` with the strict reader of `fid-rdl` and computes both digests from it. `reference_suite_digest` is the suite digest, over the data sets and the name of the release. `reference_results_digest` is the digest over the data sets alone (`members_digest`): the reference results are in the records, so it changes when one of them does, and releases with other names and the same data have the same one. A release with a pre-release version, such as a candidate, is refused, because no human has frozen it as the reference.
+- **Reference data:** `core` reads the `release.json` of `UNC.RDL.FREEZE.SET` with the strict reader of `fid-rdl` and computes both digests from it. `reference_suite_digest` is the suite digest, over the data sets and the name of the release. `reference_results_digest` is the digest over the data sets alone (`members_digest`): the reference results are in the records, so it changes when one of them does, and releases with other names and the same data have the same one. So it is derived from the same file and is no evidence of its own. A release whose name has a pre-release part, such as `-candidate.1`, is refused: a kernel release names a final release of reference data. Who froze it is not in the file, so `core` cannot check that; the journal entry of `UNC.RDL.FREEZE.CMD` shows it.
 - **Errors:** `MissingSource{field}`, `SourceInvalid{field, reason}`, `CoreDigestMismatch{artifact}`, `SchemaInvalid`, `Io`.
 - **Determinism:** D0 over the same inputs.
 - **Performance budget:** both stages excluding the artifact build < 30 s on CI [unverified until measured].
@@ -68,7 +68,7 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 
 ## Test fixtures
 
-`fixtures/man/gen-toy-v1`: toy kernel workspace, limits file and RDL release file with the expected manifest, CC-BY-4.0.
+`fixtures/man/gen-toy-v1`: toy kernel workspace, limits file and RDL release file with the expected manifest, and two pre-releases that are refused, CC-BY-4.0.
 
 ## Build prompt
 
@@ -93,7 +93,7 @@ As built in PR 323 (2026-11-20):
 - **Provisional source format.** The solver-limits file must be canonical JSON (strings, arrays, objects) and is digested as its bytes. This changes when `KRN.SOLV.CONIC` publishes its limits file.
 - **Release blocked.** A real release manifest cannot be generated yet: `KRN.SOLV.CONIC` publishes no limits file and no release of reference data is frozen (a human has to do that, REQ-UNC.RDL.FREEZE-004), so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
 - **Artifact commands.** The artifact list names role, target and file only; the command is derived (native: the file; wasm: `fid-wasm-check run <runtime> <allow> <file>`) and sent through `fid-xart run`, so the file hashed is the file that answers.
-- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the point on reference data in Design and its part of AC-4 came in the PR with the code.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the point on reference data in Design and its part of AC-4, the links to `UNC.RDL.FREEZE.SET` and the points above on source formats and the blocked release came in the PR with the code.
 
 ## Children
 

@@ -28,7 +28,7 @@
 //! | `algorithms` | `[[algorithm]]` (ID, registering crate, card file), `metadata`, `allowlist` | card digest (KRN.MAN.CARD), implementation digest (KRN.MAN.MANI.IMPL) |
 //! | `facade_selftest_digest` | the `fid-num` self-test, run in this tool | SHA-256 of canonical `{"functions":[{"inputs","name","outputs"},..],"inputs_per_fn":"10000"}` |
 //! | `solver_limits_digest` | `solver_limits` (KRN.SOLV.CONIC) | SHA-256 of the canonical file |
-//! | `reference_suite_digest`, `reference_results_digest` | `rdl_release`, the `release.json` of a frozen release (UNC.RDL.FREEZE.SET) that is not a candidate | its suite digest (data sets and name) and its members digest (data sets alone) |
+//! | `reference_suite_digest`, `reference_results_digest` | `rdl_release`, the `release.json` of a frozen release (UNC.RDL.FREEZE.SET) without a pre-release part in its name | its suite digest (data sets and name) and its members digest (data sets alone) |
 //! | `native_gate` | `native_gate_policy` | its `native_gate` value |
 //!
 //! A source that is not configured or whose file does not exist is
@@ -54,7 +54,7 @@ use fid_kci::{
     evaluate, parse_card, AlgorithmId, AlgorithmTable, CardRegistry, Digest, KernelCall, MANIFEST_CORE_DIGEST_QUERY,
 };
 use fid_num::f::{selftest_inputs, selftest_outputs, FnId, SELFTEST_INPUTS_PER_FN};
-use fid_rdl::release::{RdlRelease, MAX_RELEASE_BYTES, RELEASE_NAME_PREFIX};
+use fid_rdl::{RdlRelease, MAX_RELEASE_BYTES};
 use toml::{Table, Value};
 
 use crate::implclosure::{
@@ -64,7 +64,7 @@ use crate::implclosure::{
 
 /// The only configuration schema this module reads.
 pub const CONFIG_SCHEMA: &str = "1";
-/// Largest configuration, card, record, limits, release, policy or runtime file read.
+/// Largest configuration, card, record, limits, policy or runtime file read.
 pub const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest tracked-file list read.
 pub const MAX_TRACKED_LIST_BYTES: u64 = 64 * 1024 * 1024;
@@ -598,8 +598,8 @@ fn reference_digests(config: &Config) -> Result<(Digest, Digest), GenError> {
     let path = config.rdl_release.as_deref().ok_or(missing.clone())?;
     let bytes = read_optional(path, f, MAX_RELEASE_BYTES as u64)?.ok_or(missing)?;
     let release = RdlRelease::from_json(&bytes).map_err(|e| invalid(f, e.to_string()))?;
-    // `rdl-release-1.0.0-candidate.1`: nobody has decided that these data are the reference.
-    if release.name().trim_start_matches(RELEASE_NAME_PREFIX).contains('-') {
+    // A kernel release names a final release of reference data. Who froze it is not in the file.
+    if release.is_pre_release() {
         return Err(invalid(f, format!("{} is a pre-release", release.name())));
     }
     let members = release.members_digest().map_err(|e| invalid(field::REFERENCE_RESULTS, e.to_string()))?;
