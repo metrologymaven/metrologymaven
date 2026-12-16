@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-val]
 built_pr: 513
-updated: 2026-11-22
+updated: 2026-12-15
 ---
 
 # KRN.MAN.VAL.RUN: Case-to-call mapping and pass criteria as data
@@ -59,6 +59,7 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 - **Registry command(s):** none; CI tool.
 - **Data structures:** `Mapping { set, primitive, case_type, algorithm, params_template, compare_rules }`; `Criteria { set, version, per_parameter_limits }`; `RunResults` sorted by (algorithm, set, case ID).
 - **Algorithm:** load release and records via the RDL record format (bounded readers), map, run through the `fid-xart` runner, normalise, compare, aggregate with fixed-order loops.
+- **Angle between two directions:** the arc tangent of the length of their cross product and their dot product. An arc cosine of the dot product moves in steps of about 1.5e-8 rad near zero, which is more than the limit of 1e-8 rad: a direction compared with itself could fail, and a real deviation could read as zero.
 - **Errors:** `MissingCriteria{set}`, `MappingInvalid`, `RunnerError`.
 - **Determinism:** D0 (the artifact is D0; aggregation order fixed).
 - **Performance budget:** full P0 reference release < 10 minutes on CI [unverified until measured].
@@ -75,6 +76,7 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 ## Open questions
 
 - The internal limit of 1/10 of the TraCIM default MPE is [unverified] until PTB's published test conditions are read; it lives only in the criteria data files.
+- Maintainer waiver 2026-12-15 (AGENTS rule 1): the sentence on angles in Design came in the PR that corrected the code.
 
 ## Children
 

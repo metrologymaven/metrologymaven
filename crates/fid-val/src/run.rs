@@ -131,8 +131,9 @@ fn abs_f64(x: f64) -> f64 {
 pub enum CompareRule {
     /// Absolute scalar difference `|actual - reference|` (radius, form, etc.).
     Scalar { param: String },
-    /// Direction vector comparison: angle in radians via KNP-1 `acos(clamp(dot(u, v)))`.
-    /// When `sign_invariant` is true, uses `|dot(u, v)|` so `n` and `-n` have 0 deviation.
+    /// Angle between two directions in radians, `atan2(|u x v|, u . v)` with KNP-1 functions.
+    /// `acos(u . v)` would not do: near 1 its steps are about 1.5e-8 rad, more than the limit of
+    /// 1e-8 rad. When `sign_invariant` is true, uses `|u . v|` so `n` and `-n` have 0 deviation.
     Direction { param: String, sign_invariant: bool },
     /// 3D point Euclidean distance `||p - p_ref||`.
     Point3D { param: String },
@@ -728,6 +729,10 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -766,12 +771,13 @@ fn compute_deviation(
             (ParamValue::Vec3(a), ParamValue::Vec3(r)) => {
                 let ua = unit3(*a, pname)?;
                 let ur = unit3(*r, pname)?;
-                let mut d = dot3(ua, ur);
+                let mut along = dot3(ua, ur);
                 if *sign_invariant {
-                    d = abs_f64(d);
+                    along = abs_f64(along);
                 }
-                d = d.clamp(-1.0, 1.0);
-                fid_num::f::acos(d).map_err(|_| ValError::RunnerError(format!("acos failed on '{pname}'")))?
+                let across = norm3(cross3(ua, ur))?;
+                fid_num::f::atan2(across, along)
+                    .map_err(|_| ValError::RunnerError(format!("no angle for '{pname}'")))?
             }
             _ => return Err(ValError::RunnerError(format!("parameter '{pname}' type mismatch (expected vec3)"))),
         },
@@ -1117,4 +1123,60 @@ pub fn run_validation(
         cases: results,
         summaries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// The deviation that the harness finds between two directions.
+    fn angle(found: [f64; 3], reference: [f64; 3], sign_invariant: bool) -> f64 {
+        let rule = CompareRule::Direction { param: "n".into(), sign_invariant };
+        let found = BTreeMap::from([("n".to_string(), ParamValue::Vec3(found))]);
+        let reference = ReferenceParam { value: ParamValue::Vec3(reference), uncertainty: 0.0 };
+        compute_deviation(&rule, &found, &BTreeMap::from([("n".to_string(), reference)])).unwrap().0
+    }
+
+    /// Directions all over the sphere, and for each a unit vector across it.
+    fn directions() -> impl Iterator<Item = ([f64; 3], [f64; 3])> {
+        (0..4000).map(|k| {
+            let v = [f64::from(k % 17) - 8.3, f64::from(k % 23) - 11.1, f64::from(k % 29) - 13.7];
+            let n = unit3(v, "n").unwrap();
+            (n, unit3(cross3(n, [0.3, -0.5, 0.8]), "across").unwrap())
+        })
+    }
+
+    /// A limit of 1e-8 rad means something only if smaller angles can be told apart. An arc cosine
+    /// gives 0 or 1.5e-8 and more for them, also for a direction compared with itself.
+    #[test]
+    fn small_angles_are_measured() {
+        for (n, across) in directions() {
+            assert!(angle(n, n, true) < 1e-15);
+            for tilt in [1e-12, 5e-9, 2e-8, 1e-3] {
+                let tilted = [0, 1, 2].map(|i| n[i] + tilt * across[i]);
+                // The tangent of the angle is the tilt.
+                let want = tilt - tilt * tilt * tilt / 3.0;
+                for (found, sign_invariant) in [(tilted, false), (tilted, true), (tilted.map(|c| -c), true)] {
+                    let got = angle(found, n, sign_invariant);
+                    assert!((got - want).abs() < 5e-16 + 1e-12 * want, "{n:?} {tilt} {got:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_angles_and_the_sense() {
+        let (x, pi) = ([1.0, 0.0, 0.0], std::f64::consts::PI);
+        let obtuse = [-1.0, 1.0, 0.0];
+        for (found, with_sense, without) in [
+            ([-2.0, 0.0, 0.0], pi, 0.0),
+            ([0.0, 0.0, 3.0], pi / 2.0, pi / 2.0),
+            (obtuse, 3.0 * pi / 4.0, pi / 4.0),
+            ([5.0, 0.0, 0.0], 0.0, 0.0),
+        ] {
+            assert!((angle(found, x, false) - with_sense).abs() < 1e-15);
+            assert!((angle(found, x, true) - without).abs() < 1e-15);
+        }
+    }
 }
