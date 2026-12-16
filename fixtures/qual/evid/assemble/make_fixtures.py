@@ -3,7 +3,7 @@
 tool has to make of them.
 
 - inputs/: small reports for each member of release/evidence-members.toml, two of them SBOMs. kernel-manifest.json is
-  a copy of the manifest of the toy kernel (fixtures/man/gen-toy-v1) and is not written here;
+  a copy of the manifest of the toy kernel (fixtures/man/gen-toy-v1);
 - expected/complete/: statement.json and completeness.json for these inputs;
 - expected/restricted/: the same with the list in restricted.toml, where the validation report may
   not be passed on;
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MANIFEST = HERE / "inputs" / "kernel" / "kernel-manifest.json"
+TOY = HERE.parents[2] / "man" / "gen-toy-v1" / "expected-manifest.json"
 VERSION, COMMIT = "1.4.0", hashlib.sha1(b"an invented commit").hexdigest()
 REASON = "The terms of an outside test do not allow passing this report on."
 
@@ -38,7 +38,7 @@ def sha(data):
 
 def reports():
     """(kind, input, content)"""
-    raw = MANIFEST.read_bytes()
+    raw = TOY.read_bytes()
     manifest = json.loads(raw)
     (wasm,) = [a["sha256"] for a in manifest["artifacts"] if a["role"] == "wasm"]
     suite, own = manifest["core"]["reference_suite_digest"], "sha256:" + sha(raw)
@@ -57,7 +57,7 @@ def reports():
         ("sbom", "sbom/metrology-maven-linux.spdx.json", jcs({**note, "file": "sbom of one download"})),
         ("sbom", "sbom/metrology-maven-windows.spdx.json", jcs({**note, "file": "sbom of another one"})),
         ("vex", "sbom/vex.json", jcs({**note, "file": "vex"})),
-        ("vuln_gate", "sbom/vuln-gate.json", jcs({**note, "file": "vuln-gate"})),
+        ("vuln_gate", "sbom/vuln-gate.json", jcs({**note, "verdict": "pass"})),
         ("change_impact", "evidence/change-impact.json", jcs({**note, "file": "change-impact"})),
         ("anomalies", "evidence/anomalies.json", jcs({**note, "file": "anomalies"})),
     ]
@@ -68,7 +68,7 @@ def statement(restricted):
     for kind, source, data in reports():
         path = f"{kind}/{source.rsplit('/', 1)[1]}"
         m = {"kind": kind, "path": path, "sha256": sha(data), "size": str(len(data)), "published": True}
-        if kind == "xart_report":
+        if kind in ("xart_report", "vuln_gate"):
             m["pass_status"] = "pass"
         if kind == "validation_report" and restricted:
             m.update(published=False, pass_status="pass", omission_reason=REASON)
@@ -105,10 +105,10 @@ def restricted_list():
 
 
 def build():
-    own = "sha256:" + sha(MANIFEST.read_bytes())
+    own = "sha256:" + sha(TOY.read_bytes())
     other = "sha256:" + "0" * 64
     wrong = f'/kernel_manifest_digest: names "{other}", but kernel_manifest of the kernel manifest is {own}'
-    files = {f"inputs/{source}": data for kind, source, data in reports() if kind != "kernel_manifest"}
+    files = {f"inputs/{source}": data for _, source, data in reports()}
     files.update(
         {
             "restricted.toml": restricted_list(),

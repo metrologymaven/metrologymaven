@@ -21,25 +21,23 @@
 //!
 //! `names` says which digests a report has to name: the field, and the [`Known`] value of the
 //! bundled kernel manifest that it must equal. So a report about another kernel, or with another
-//! release of reference data, cannot get into the bundle. Four kinds must name the kernel and two
-//! the reference data; a list that leaves this out is refused.
+//! release of reference data, cannot get into the bundle. Four kinds must name the kernel, by its
+//! manifest or its module, and two the reference data; a list that leaves this out is refused.
 //!
 //! Output, in `<out>/evidence/`: [`COMPLETENESS_FILE`] always. When it has no problems also
 //! `statement.json` and the members. With a problem there is no statement, so nothing to sign.
 //!
-//! The tool reads only the list and files below `--inputs`, and uses no network and no clock. The
+//! Besides the list, the tool reads only files below `--inputs`. It uses no network and no clock. The
 //! same inputs give the same bytes (D0).
 
-use crate::qual::input::{read, text};
+use crate::qual::input::{read, text, write_files, MAX_INPUT_BYTES};
 use crate::rel::version::{check_tag, Channel};
-use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::KernelManifest;
-use fid_qual::evid::layout::{self, Member, MemberKind, PassStatus, Statement};
-use sha2::{Digest as _, Sha256};
+use fid_qual::evid::layout::{self, EvidError, Member, MemberKind, PassStatus, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use toml::{Table, Value};
@@ -111,8 +109,9 @@ impl Known {
         }
     }
 
+    /// Whether it stands for one kernel. Several builds can have the same core.
     fn is_kernel(self) -> bool {
-        self != Known::RdlSuite
+        matches!(self, Known::KernelManifest | Known::KernelWasm)
     }
 
     fn of(self, manifest: &KernelManifest) -> Option<String> {
@@ -247,8 +246,8 @@ pub fn parse_members(bytes: &[u8], channel: Channel) -> Result<Vec<MemberSpec>, 
         return config(format!("{} is in the list twice", twice.input));
     }
     let manifests: Vec<&MemberSpec> = specs.iter().filter(|s| s.kind == MemberKind::KernelManifest).collect();
-    if !matches!(manifests.as_slice(), [one] if !one.input.contains('*')) {
-        return config("the list needs exactly one kernel_manifest: the reports are compared with it");
+    if !matches!(manifests.as_slice(), [one] if one.required && !one.input.contains('*')) {
+        return config("the list needs exactly one kernel_manifest, a required one: the reports are compared with it");
     }
     // REQ-QUAL.EVID.ASSEMBLE-001. A nightly build is no release.
     if channel != Channel::Nightly {
@@ -328,10 +327,7 @@ fn parse_member(entry: &Value) -> Result<MemberSpec, String> {
     use MemberKind::{OrsStats, RdlRelease, ReplayCorpus, ValidationReport, XartReport};
     if matches!(kind, ValidationReport | OrsStats | ReplayCorpus | XartReport) && !names.iter().any(|n| n.1.is_kernel())
     {
-        return Err(format!(
-            "a {} has to name the kernel: names lacks kernel_manifest, kernel_core or kernel_wasm",
-            kind.name()
-        ));
+        return Err(format!("a {} has to name the kernel: names lacks kernel_manifest or kernel_wasm", kind.name()));
     }
     if matches!(kind, ValidationReport | RdlRelease) && !names.iter().any(|n| n.1 == Known::RdlSuite) {
         return Err(format!("a {} has to name the reference data: names lacks rdl_suite", kind.name()));
@@ -390,46 +386,55 @@ pub fn check(specs: &[MemberSpec], inputs: &Path) -> Result<Assembly, AsmError> 
             }
         },
     };
+    let (mut paths, mut sources) = (BTreeSet::new(), BTreeSet::new());
     for (spec, path, file) in found {
-        let (sha256, size) = hash(&file, None)?;
-        if size == 0 {
-            out.problem(spec, &path, ProblemKind::Mismatched, "the file is empty".into());
-        }
+        // One reading for the digest and the checks: both are about the same bytes.
+        let bytes = read(&file).map_err(AsmError::Io)?;
+        let mut wrong = |detail: String| out.problem(spec, &path, ProblemKind::Mismatched, detail);
         let mut pass_status = None;
-        if !spec.names.is_empty() || spec.status.is_some() {
-            match parse_with_limits(&read(&file).map_err(AsmError::Io)?, crate::qual::input::MAX_INPUT_BYTES, MAX_DEPTH)
-            {
-                Err(e) => out.problem(spec, &path, ProblemKind::Mismatched, format!("cannot be read as JSON: {e}")),
-                Ok(doc) => {
-                    // Without a manifest there is nothing to compare with, and that is a problem already.
-                    for (field, known) in &spec.names {
-                        if let Some(detail) = manifest.as_ref().and_then(|m| mismatch(&doc, field, *known, m)) {
-                            out.problem(spec, &path, ProblemKind::Mismatched, format!("{field}: {detail}"));
+        match parse_with_limits(&bytes, MAX_INPUT_BYTES, MAX_DEPTH) {
+            _ if bytes.is_empty() => wrong("the file is empty".into()),
+            Err(e) => wrong(format!("cannot be read as JSON: {e}")),
+            Ok(doc) => {
+                // Without a manifest there is nothing to compare with. It is required, so that is a
+                // problem already.
+                for (field, known) in &spec.names {
+                    if let Some(detail) = manifest.as_ref().and_then(|m| mismatch(&doc, field, *known, m)) {
+                        wrong(format!("{field}: {detail}"));
+                    }
+                }
+                if let Some(s) = &spec.status {
+                    pass_status = match at(&doc, &s.field) {
+                        Some(v) if v == s.pass => Some(PassStatus::Pass),
+                        Some(v) if v == s.fail => Some(PassStatus::Fail),
+                        _ => {
+                            wrong(format!("{} is neither {:?} nor {:?}", s.field, s.pass, s.fail));
+                            None
                         }
-                    }
-                    if let Some(s) = &spec.status {
-                        pass_status = match at(&doc, &s.field) {
-                            Some(v) if v == s.pass => Some(PassStatus::Pass),
-                            Some(v) if v == s.fail => Some(PassStatus::Fail),
-                            _ => {
-                                let detail = format!("{} is neither {:?} nor {:?}", s.field, s.pass, s.fail);
-                                out.problem(spec, &path, ProblemKind::Mismatched, detail);
-                                None
-                            }
-                        };
-                    }
+                    };
                 }
             }
         }
+        if !paths.insert(path.clone()) {
+            wrong("two files have this place in the bundle".into());
+        }
+        if !sources.insert(file.clone()) {
+            wrong("the file is another member already".into());
+        }
+        let sha256 = digest_bytes(&bytes).to_string();
         let member = Member {
             kind: spec.kind,
-            path,
-            sha256,
-            size,
+            path: path.clone(),
+            sha256: sha256.strip_prefix("sha256:").unwrap_or(&sha256).to_string(),
+            size: bytes.len() as u64,
             published: spec.omission_reason.is_none(),
             pass_status,
             omission_reason: spec.omission_reason.clone(),
         };
+        // The other rules of a member hold by now, or there is a problem already.
+        if matches!(member.check(), Err(EvidError::Path(_))) {
+            wrong("the statement cannot have a file of this name".into());
+        }
         out.members.push((member, file));
     }
     out.problems.sort_by(|a, b| (a.kind.name(), &a.path, &a.detail).cmp(&(b.kind.name(), &b.path, &b.detail)));
@@ -484,23 +489,6 @@ impl Assembly {
     }
 }
 
-/// SHA-256 and size of a file, which is also copied to `to`.
-fn hash(path: &Path, mut to: Option<&mut File>) -> Result<(String, u64), AsmError> {
-    let mut file = File::open(path).map_err(io(path))?;
-    let (mut hasher, mut size, mut buffer) = (Sha256::new(), 0_u64, vec![0_u8; 1 << 16]);
-    loop {
-        let n = file.read(&mut buffer).map_err(io(path))?;
-        let Some(part) = buffer.get(..n).filter(|p| !p.is_empty()) else { break };
-        hasher.update(part);
-        size = size.saturating_add(part.len() as u64);
-        if let Some(to) = to.as_deref_mut() {
-            to.write_all(part).map_err(io(path))?;
-        }
-    }
-    let hex = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok((hex, size))
-}
-
 /// Checks the members and writes the bundle to the new folder `out`.
 pub fn run(
     tag: &str,
@@ -513,6 +501,9 @@ pub fn run(
     let version = check_tag(tag, channel).or_else(|e| config(e.to_string()))?.to_string();
     let layout_channel = layout::Channel::parse(channel.name());
     let layout_channel = layout_channel.map_or_else(|| config("the statement does not know this channel"), Ok)?;
+    if commit.len() != 40 || !commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return config("--commit must be 40 lowercase hexadecimal digits");
+    }
     let specs = parse_members(&read(list).map_err(AsmError::Io)?, channel)?;
     // Files of an earlier run would end up in the bundle.
     match std::fs::read_dir(out).map(|mut d| d.next().is_some()) {
@@ -524,27 +515,21 @@ pub fn run(
     let assembly = check(&specs, inputs)?;
     let completeness = assembly.completeness(&version)?;
     let bundle = out.join(BUNDLE_DIR);
-    let write = |name: &str, bytes: &[u8]| {
-        let path = bundle.join(name);
-        std::fs::write(&path, bytes).map_err(io(&path))
-    };
+    let write = |name: &str, bytes: Vec<u8>| write_files(&bundle, &[(name, bytes)]).map_err(AsmError::Io);
     if assembly.problems.is_empty() {
         let members = assembly.members.iter().map(|(m, _)| m.clone()).collect();
         let statement = Statement::new(&version, layout_channel, commit, members).or_else(|e| config(e.to_string()))?;
         let statement = statement.to_json().or_else(|e| config(e.to_string()))?;
         for (member, source) in assembly.members.iter().filter(|(m, _)| m.published) {
-            let dest = bundle.join(&member.path);
-            std::fs::create_dir_all(dest.parent().unwrap_or(&bundle)).map_err(io(&dest))?;
-            let copied = hash(source, Some(&mut File::create_new(&dest).map_err(io(&dest))?))?;
-            if copied != (member.sha256.clone(), member.size) {
+            let bytes = read(source).map_err(AsmError::Io)?;
+            if digest_bytes(&bytes).to_string() != format!("sha256:{}", member.sha256) {
                 return Err(AsmError::Io(format!("{}: changed while it was read", source.display())));
             }
+            write(&member.path, bytes)?;
         }
-        write(STATEMENT_FILE, &statement)?;
-    } else {
-        std::fs::create_dir_all(&bundle).map_err(io(&bundle))?;
+        write(STATEMENT_FILE, statement)?;
     }
-    write(COMPLETENESS_FILE, &completeness)?;
+    write(COMPLETENESS_FILE, completeness)?;
     Ok(assembly)
 }
 
