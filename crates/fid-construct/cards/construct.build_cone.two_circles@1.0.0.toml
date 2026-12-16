@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Equal radii within distance threshold fail with IllConditioned; normals that are not parallel, or a second centre beside the mean normal through the first by more than thresholds.distance or by more than tilts the axis by thresholds.angular, fail with Mismatch. Circles with one centre fail with Undefined. An angular threshold above 0.1 rad fails with InvalidParams.",
+  "Equal radii within distance threshold fail with IllConditioned; normals that are not parallel, a second centre beside the mean normal through the first by more than thresholds.distance, or an axis that differs from the mean normal by more than thresholds.angular, fail with Mismatch. Circles with one centre fail with Undefined. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

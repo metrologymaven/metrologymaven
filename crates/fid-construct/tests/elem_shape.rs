@@ -367,21 +367,17 @@ fn a_threshold_for_an_angle_has_a_limit() {
 }
 
 /// The centres of two circles decide the axis. Where the circles are close together, a small step to
-/// the side would tilt it more than the caller allows: the offset is refused, not an angle.
+/// the side tilts it more than the caller allows, which is named as that and not as normals that differ.
 #[test]
 fn circles_close_together_are_held_to_the_angle_too() {
     const UP: [f64; 3] = [0.0, 0.0, 1.0];
     let close = [circle([0.0; 3], UP, 0.05), circle([2e-5, 0.0, 5e-3], UP, 0.05)];
     let two = CylinderTwoCircles::new(id(1), id(2)).unwrap();
+    let cone = ConeTwoCircles::new(id(1), id(2)).unwrap();
     let sep = (2e-5_f64 * 2e-5 + 5e-3 * 5e-3).sqrt();
-    let params = ConstructParams::new(1e-3, 1e-3).unwrap();
-    match run(&two, &close, &params).unwrap_err() {
-        ConstructError::Mismatch(m) => {
-            assert_eq!(m.what(), Agreement::Offset);
-            assert!((m.value() - 2e-5).abs() < 1e-15, "{}", m.value());
-            assert!((m.threshold() - sep * 1e-3_f64.sin()).abs() < 1e-15, "{}", m.threshold());
-        }
-        other => panic!("expected a mismatch, got {other:?}"),
+    for c in [&two as &dyn Construction, &cone] {
+        differs(c, &close, &ConstructParams::new(1e-3, 1e-3).unwrap(), Agreement::Axis, 4e-3_f64.atan(), 1e-3);
+        differs(c, &close, &ConstructParams::new(1e-3, 1e-5).unwrap(), Agreement::Offset, 2e-5, 1e-5);
     }
     let wider = ConstructParams::new(1e-2, 1e-3).unwrap();
     let made = two.evaluate(&Inputs::bind(&two.declare(&wider), &close).unwrap(), &wider).unwrap();
@@ -397,6 +393,10 @@ fn circles_close_together_are_held_to_the_angle_too() {
     let (_, beside) = two.evaluate_with_diagnostics(&Inputs::bind(&of, &leans).unwrap(), &params).unwrap();
     assert!((beside.offset_m - 0.1 * 2e-3_f64.sin()).abs() < 1e-12, "{beside:?}");
     assert!((beside.axis_angle_rad - 4e-3).abs() < 1e-12, "{beside:?}");
+    // Both lean the same way: the normals agree, and the axis does not agree with them.
+    let alike = [circle([0.0; 3], lean(4e-3), 0.05), circle([0.0, 0.0, 0.1], lean(5e-3), 0.05)];
+    let (_, beside) = two.evaluate_with_diagnostics(&Inputs::bind(&of, &alike).unwrap(), &params).unwrap();
+    assert!((beside.axis_angle_rad - 4.5e-3).abs() < 1e-12, "{beside:?}");
 }
 
 /// Two circles with one centre have no axis and make no slot, whatever else is wrong with them.
@@ -626,13 +626,13 @@ fn each_shape_says_how_far_its_inputs_differ() {
     let cone = ConeTwoCircles::new(id(1), id(2)).unwrap();
     let decl = cone.declare(&params);
     // The difference of the radii is no fault here.
-    near(cone.evaluate_with_diagnostics(&Inputs::bind(&decl, &coaxial).unwrap(), &params).unwrap().1, 0.0, 0.0, 2e-5);
+    near(cone.evaluate_with_diagnostics(&Inputs::bind(&decl, &coaxial).unwrap(), &params).unwrap().1, 0.0, 2e-4, 2e-5);
 
     let alike = [circle([0.0; 3], UP, 0.05), circle([2e-5, 0.0, 0.1], UP, 0.0503)];
     let cylinder = CylinderTwoCircles::new(id(1), id(2)).unwrap();
     let decl = cylinder.declare(&params);
     let got = cylinder.evaluate_with_diagnostics(&Inputs::bind(&decl, &alike).unwrap(), &params).unwrap().1;
-    near(got, 3e-4, 0.0, 2e-5);
+    near(got, 3e-4, 2e-4, 2e-5);
 
     // Both normals lean by 1 mrad, against each other, so that their mean is upright.
     let lean = |by: f64| [0.0, by.sin(), by.cos()];

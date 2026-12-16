@@ -170,6 +170,9 @@ code_enum!(
         /// Features that should lie on one line or in one plane: the distance between them across it
         /// (with more than two, between the two furthest apart).
         Offset => "offset",
+        /// The line through the centres of two circles, which should be parallel to their normals:
+        /// the angle between it and the mean of these.
+        Axis => "axis",
         /// Radii that should be equal: their difference.
         Radius => "radius",
     }
@@ -179,7 +182,7 @@ impl Agreement {
     /// The SI unit of the difference: `rad` or `m`.
     pub const fn unit(self) -> &'static str {
         match self {
-            Agreement::Parallel | Agreement::Square => "rad",
+            Agreement::Parallel | Agreement::Square | Agreement::Axis => "rad",
             Agreement::Offset | Agreement::Radius => "m",
         }
     }

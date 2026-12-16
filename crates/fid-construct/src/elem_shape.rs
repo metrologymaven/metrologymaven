@@ -173,15 +173,16 @@ struct Coaxial {
     /// normals only have to agree with it.
     axis: V3,
     separation: f64,
-    /// The angle between the normals.
+    /// The larger of two angles: between the normals, and between their mean and the axis.
     angle: f64,
     /// How far the second centre lies from the line through the first one along the mean normal.
     offset: f64,
 }
 
 /// Whether the circles `(c, n)` are coaxial within the thresholds: the normals are parallel, and the
-/// second centre lies beside the line along the mean normal by at most the distance threshold, and
-/// by no more than tilts the axis by the angular threshold (circles that are close together).
+/// second centre lies beside the line along the mean normal by at most the distance threshold. Where
+/// the circles are close together a small step to the side tilts the axis a lot, so its angle to the
+/// mean normal has the angular threshold too.
 fn coaxial((c1, n1): (V3, V3), (c2, n2): (V3, V3), params: &ConstructParams) -> Result<Coaxial, ConstructError> {
     let allowed = tilt_allowed(params)?;
     let v = sub3(c2, c1);
@@ -195,10 +196,12 @@ fn coaxial((c1, n1): (V3, V3), (c2, n2): (V3, V3), params: &ConstructParams) -> 
 
     let u_avg = canonical_dir(add3(u1, u2))?;
     let trans_off = norm3(cross3(u_avg, v))?;
-    let beside = numf::total_min(params.distance_threshold(), sep * numf::sin(allowed)?)?;
-    Mismatch::check(Agreement::Offset, trans_off, beside)?;
+    Mismatch::check(Agreement::Offset, trans_off, params.distance_threshold())?;
+    let axis = unit_dir(v)?;
+    let (_, _, tilt) = align_pair(u_avg, axis)?;
+    Mismatch::check(Agreement::Axis, tilt, allowed)?;
 
-    Ok(Coaxial { axis: unit_dir(v)?, separation: sep, angle: theta_n, offset: trans_off })
+    Ok(Coaxial { axis, separation: sep, angle: numf::total_max(theta_n, tilt)?, offset: trans_off })
 }
 
 fn read_circle(inputs: &Inputs<'_>, r: &ElementRef, idx: usize) -> Result<(V3, V3, f64), ConstructError> {
