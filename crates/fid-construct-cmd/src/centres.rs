@@ -252,7 +252,7 @@ pub(crate) fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSou
 fn params_schema() -> CValue {
     let there: Vec<&str> = IN_SPACE.iter().filter(|p| has_centre(**p)).map(|p| p.slug()).collect();
     let inputs = format!(
-        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. The centre is all that counts, not the radius or the tilt.",
+        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. The centre is all that counts, or the apex of a cone, not the size or the tilt.",
         there.join(", ")
     );
     let targets: Vec<String> =

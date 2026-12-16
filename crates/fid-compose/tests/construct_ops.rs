@@ -578,7 +578,28 @@ fn shapes_from_other_features() {
         assert_eq!(member(&stored, &["value", "feature"]), member(made, &["feature"]));
         assert_eq!(text_at(&stored, &["digest"]), text_at(made, &["digest"]));
     }
-    // No construction takes one yet, and the refusal is not a fault of the program.
-    let on = by(t, "line", "normal_through", &[&p.floor, &element(&slot)], &[]);
-    assert_eq!(on.error.unwrap().code, ErrorCode::ValidationError);
+
+    // They are inputs themselves. The bore stands 10 mm from the y axis, so a line along x through it
+    // goes in at x = 6 mm.
+    let before = journal_headers(&p.dir).len();
+    let (bore, slot) = (element(&bore), element(&slot));
+    let start = at(t, 0.0, 0.02, 0.01);
+    let end = at(t, 0.1, 0.02, 0.01);
+    let rod = element(&committed(by(t, "line", "two_points", &[&start, &end], &[])));
+    let along_x = ("toward", CValue::Arr([1.0, 0.0, 0.0].map(num).to_vec()));
+    let hit = construct(t, "intersect_elements", &[&rod, &bore], &[("branch", s("first")), along_x]);
+    is(&committed(hit), &["feature", "c"], &[0.006, 0.02, 0.01]);
+    let rim = committed(construct(t, "intersect_elements", &[&p.floor, &bore], &[]));
+    is(&rim, &["feature", "r"], &[0.004]);
+    let axis = committed(by(t, "line", "axis_of", &[&bore], &[]));
+    along(&axis, "d", [0.0, 0.0, 1.0]);
+    let middle = committed(by(t, "point", "centre_of", &[&slot], &[]));
+    is(&middle, &["feature", "c"], &[0.025, 0.02, 0.0]);
+    let gap = committed(construct(t, "relate_elements", &[&start, &bore], &[("variant", s("point_cylinder"))]));
+    is(&gap, &["length"], &[0.006]);
+    assert_eq!(journal_headers(&p.dir).len(), before + 8);
+
+    // A slot is no point, and the refusal says what makes one of it.
+    let on = by(t, "line", "normal_through", &[&p.floor, &slot], &[]);
+    refused(on, &ErrorCode::ValidationError, "with centre_of makes a point of its centre");
 }

@@ -48,6 +48,7 @@ use fid_project_cmd::{BusView, SharedSource};
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 
+use crate::build::way_out;
 use crate::defs::{angle, angular_threshold, choices, feature_input, name_schema, LIFECYCLE_SINCE};
 use crate::{construct_error, input, internal, schema, toward_of, used, ANGULAR_THRESHOLD, IN_SPACE, SMALLEST_ANGLE};
 
@@ -286,8 +287,9 @@ pub fn run_relate(
             let names: Vec<&str> = kinds.iter().filter(|k| IN_SPACE.contains(k)).map(|k| k.slug()).collect();
             let (one, got) = (if names.len() > 1 { "one of" } else { "a" }, i.feature.primitive().slug());
             return Err(schema(&format!(
-                "the {place} feature of {variant} must be {one} {}, not a {got}",
-                names.join(", ")
+                "the {place} feature of {variant} must be {one} {}, not a {got}{}",
+                names.join(", "),
+                way_out(kinds, i.feature.primitive())
             )));
         }
     }
@@ -630,7 +632,6 @@ mod tests {
             let m = authored("x", bad, QuantityKind::Length).err().unwrap();
             assert!(m.contains("without an exponent and a unit of length, one of m, "), "{bad}: {m}");
         }
-        // Every variant but the one for a cylinder, which no command makes yet.
-        assert_eq!(offered().count(), RELATIONS.len() - 1);
+        assert_eq!(offered().count(), RELATIONS.len());
     }
 }

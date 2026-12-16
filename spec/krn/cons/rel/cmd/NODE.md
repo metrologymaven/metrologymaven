@@ -64,7 +64,7 @@ Makes a command of the relationships of `KRN.CONS.REL.MATH`: it finds the two fe
 - **The check on opening** goes by the row of the variant: range of the number, roles, diagnostics, threshold, side. It does not compute the number again, because the values of the features are not at hand there. `output_digest` finds a damaged number, but not one that somebody forged together with its digests; that takes a signature (`TRUST`) or a replay (`TRUST.REPLAY`).
 - **The same feature twice** would give a clean 0, and a wrong pick would look like a perfect part.
 - **The result** of the command leaves out the nominal and the deviations: the caller has just named them, and text that came from a caller is not to be read as the word of the system. `project.show_value@1` shows them.
-- **A cylinder** has no variant here until a command makes one.
+- **Shapes:** `point_cylinder` is negative inside the bore. A slot or a rectangle counts by its centre. A cylinder, a cone or a slot in the place of a line is refused with the command that makes a line of its axis.
 - **Crate:** `fid-construct-cmd`.
 
 ## Build prompt

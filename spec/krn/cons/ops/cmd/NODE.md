@@ -45,10 +45,11 @@ updated: 2026-12-15
 - **REQ-KRN.CONS.OPS.CMD-008** A dry run shall return the event that the call would journal, and journal nothing.
 - **REQ-KRN.CONS.OPS.CMD-009** If the sign of a stored direction would decide where the new feature lies and the call does not name a side with `toward`, then the command shall be refused.
 - **REQ-KRN.CONS.OPS.CMD-010** If two features are within 0.01 rad of square to each other, then the command shall halve an angle between them only along a direction that the call names with `toward`.
+- **REQ-KRN.CONS.OPS.CMD-011** If an operation has a result that nothing in the call tells apart from another one, then the command shall refuse the call and say why.
 
 ## Acceptance criteria
 
-- **AC-1** Given the cases of `fixtures/cons/ops-table-v1` whose inputs are features in space (26 of 37), then algorithm, feature, order of the inputs, diagnostics and digest of the exact result are those of a direct call of the kernel.
+- **AC-1** Given the cases of `fixtures/cons/ops-table-v1` whose inputs are features in space, without the 4 that cut a cone and the 2 that cut a cylinder along its axis (28 of 37), then algorithm, feature, order of the inputs, diagnostics and digest of the exact result are those of a direct call of the kernel.
 - **AC-2** Given a floor, a ramp with the slope of a 3-4-5 triangle, a point, a circle and a sphere, all fitted to points, then the results of the six commands are those worked out by hand, to 1e-12 m.
 - **AC-3** (error path) Given a pair that the table does not have, parallel planes, or an element that is no feature in space, then the call is refused and the journal has no new entry.
 - **AC-4** Given `--dry-run`, then the event shown has the same result as the committed call, and the journal has no new entry.
@@ -58,6 +59,8 @@ updated: 2026-12-15
 - **AC-8** Given a floor at z = 0 and `toward` up, then an offset of 5 mm lies at z = 5 mm, whichever way the stored normal points; and given no `toward`, then the call is refused.
 - **AC-9** Given two planes that are square to 1e-4 rad either way, then a call with `branch` is refused, and `toward` into the corner gives the plane through the corner for both.
 - **AC-10** Given the event of AC-1 as JSON, when it is read again, then the digest of the exact result is computed anew from the stored numbers and agrees, also for a coordinate of -0.0.
+- **AC-11** Given a bore of 10 mm and a line 2 mm beside its axis, then `first` and `second` are where the line goes in and comes out on the way along `toward`, whichever way the stored line points. A plane square to the bore cuts a circle, and one with the slope of a 3-4-5 triangle an ellipse with half axes of 6.25 mm and 5 mm.
+- **AC-12** (error path) Given a plane within `angular_threshold` of parallel to the axis of a cylinder, or any cut of a cone, then the call is refused and says so.
 
 ## Design
 
@@ -68,6 +71,7 @@ updated: 2026-12-15
 - **Order of the inputs:** the kernel may swap them. `inputs` in the value has its order, each with the role that it had, and `swapped` says whether that is another order than in the call.
 - **Side:** the sign of a stored direction carries no meaning. The kernel makes its first component that is not 0 positive (REQ-KRN.LSQ.TRAIT-007), so for a normal near z the noise in x decides whether it points up or down, and one part measured twice could have an offset of 5 mm on opposite sides. So the caller names the side with a direction, `toward`: `distance` is positive toward it, and the first branch is the one that comes first on the way. It is required wherever a stored direction would decide, and refused where none does. A projection lies in the same place from both sides, so there it is an option: with it the value has a `signed_distance`, without it a `distance` that has no sign. A direction within 0.1 rad of square to the stored one names no side and is refused.
 - **Bisectors:** two lines or planes have two, and `branch` names one by its angle. Near square, noise decides which angle is the acute one, so there the call has to name a direction along which the bisector runs. It may do so always, instead of `branch`. A direction that lies about equally near to both is refused. A symmetry with `allow_intersecting` is the acute bisector, and is refused near square.
+- **Cylinders and cones:** a line and a cylinder have two points, which `toward` orders as for a sphere. A plane across a cylinder gives a circle, if it is square to the axis within `angular_threshold`, or else an ellipse. A plane along the axis gives two lines. The kernel orders them by stored directions, and no direction along the cylinder tells them apart, so the command refuses (REQ-011). The two cuts of a cone are in the table and wait: a line meets a cone twice, and the table does not say yet which stored direction orders the points; and a plane nearly square to a cone gives a circle around the axis, whose centre is off by up to 50 um at 1e-3 rad, 50 mm below the apex of a cone of 90 degrees.
 - **Offset of a line:** it moves by `distance` along the second feature, so at a slant it comes to lie nearer than that. A line that would move along itself is refused.
 - **Value:** `{algorithm, diagnostics, feature, inputs, output_digest, params, params_digest, reversed, swapped}`. `params` has `toward` and the named values as the call gave them. `reversed` says that the stored direction points the other way, so that the kernel got the other sign of `distance` or the other `branch`, or the signed distance of a projection got the other sign. A choice is stored by its name, not by the number that the kernel has for it. `feature` has the form that a fitted feature has (`fid_fit_cmd::shape`), and the value has the same kind, so `project.show_value@1` shows both.
 - **Result:** the value without the parameters, with `element` and `digest`.
@@ -92,7 +96,8 @@ updated: 2026-12-15
 - A constructed feature does not follow its inputs: nothing marks it outdated when they change. The value names the inputs with their digests, so it can be found out. No command changes a feature yet.
 - The limit of 0.01 rad from square is fixed (`MIN_FROM_SQUARE`). It suits parts of some millimetres with noise of some micrometres. Once inputs carry an uncertainty, the limit should come from that.
 - Two features in the same plane could be taken once the commands compare their `frame`.
-- Cylinders and cones are in the table, but no command makes one yet (`KRN.LSQ.AXIS`).
+- The cuts of a cone (REQ-011). For the line, `toward` would have to order the points as for a cylinder. For the plane, the algorithm should say how far its circle is from the ellipse.
+- A plane along a cylinder: a direction across the axis, in the plane, would name one of the two lines.
 - The angle between two planes and the distance of a point from a plane stand in `diagnostics` of a construction. A command that gives them without a new element belongs to `KRN.CONS.REL`.
 
 ## Children

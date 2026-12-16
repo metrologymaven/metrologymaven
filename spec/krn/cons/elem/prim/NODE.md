@@ -40,7 +40,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 | circle | `three_points` (3D), `centre_axis_radius` (point, line, radius) |
 | sphere | `four_points`, `centre_radius` |
 
-**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait until constructions take the cones, cylinders and slots of `KRN.CONS.ELEM.SHAPE` as inputs. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse; slots and rectangles wait for the same.
+**The commands offer** 15 of the 16 variants. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names.
 
 **Out:** cylinder, cone, slot and rectangle (`KRN.CONS.ELEM.SHAPE`); best fit through many elements (`KRN.CONS.ELEM.FITC`); pairwise operations such as intersections (`KRN.CONS.OPS`).
 
@@ -64,12 +64,13 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **AC-5** Given a committed case, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-6** Given a project with fitted features, when a circle is built around the centre of a fitted circle and square to a line that was itself built, then it has the numbers worked out by hand, is there in a later session, and an undo takes the last element away.
 - **AC-7** (error path) Given two lines that pass each other at 2 um, when `build-plane --variant two_lines` runs without a threshold, then the refusal says 2 um; with a threshold of 10 um the plane is made.
+- **AC-8** Given a cylinder, a cone, a slot and a rectangle, then `apex_of`, `axis_of` and `centre_of` give their points and lines, and a cylinder in the place of a line is refused with `axis_of` named.
 
 ## Design
 
 - **Registry command(s):** `construct.build_point@1`, `construct.build_line@1`, `construct.build_plane@1`, `construct.build_circle@1`, `construct.build_sphere@1`; W2 (dry-run R1). Params: `variant`, ordered input element handles, numeric parameters with quantity kind and unit (radius, distance), thresholds. Result: `FittedFeature` of the primitive.
 - **Thresholds of a call that names none.** 0.1 mm for a distance that decides a direction (two points, or a point beside the line or plane through the others): 1 um of noise then turns the result by about 0.01 rad. The 1e-9 m of the other construction commands would let noise alone decide. For `two_lines` the distance is the largest one at which two lines may pass each other, 1e-9 m, and 1e-3 rad is the largest angle that counts as parallel. A threshold that a variant does not read is refused in a call and null in the value.
-- **The commands** follow `KRN.CONS.OPS.CMD`: one table `BUILDS` with kinds, named lengths and thresholds for each variant, from which the checks, the schemas and the texts come. The inputs are features with a current value in the active stage. A circle in the place of a point is refused with the way to make a point of it: which point is meant is for the caller to say.
+- **The commands** follow `KRN.CONS.OPS.CMD`: one table `BUILDS` with kinds, named lengths and thresholds for each variant, from which the checks, the schemas and the texts come. The inputs are features with a current value in the active stage. A feature in the place of a point or a line is refused with the variant that makes one of it, such as the centre of a circle, the apex of a cone or the axis of a cylinder: which one is meant is for the caller to say.
 - **The check on opening** goes by the row of the variant. The feature is not computed again, because the values of the inputs are not at hand there; a value that was forged together with its digests takes a signature or a replay to find.
 - **Algorithm:** closed forms; circle through three points by the perpendicular-bisector solve with `fid_num::la` (3 x 3), sphere through four points by a 3 x 3 linear solve; collinearity and coplanarity measured as distances relative to the input span.
 - **Errors:** `InputCount`, `WrongInputKind`, `IllConditioned`, `Num`.

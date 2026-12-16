@@ -39,7 +39,9 @@ Builds compound and axial primitives from other elements by definition: a cylind
 | slot | `two_circles` (equal radius, coplanar), `centre_line_sizes` (line in a plane plus length and width) |
 | rectangle | `two_line_pairs` (two pairs of parallel coplanar lines, pairs orthogonal), `centre_dir_sizes` (point, line in a plane, length and width) |
 
-**The commands offer** seven of the nine variants. `circle_length` is in the kernel only: a cylinder has no ends here, so the length would do nothing. `centre_line_sizes` is in the kernel only: it puts the centre at the stored point of a line, which a caller cannot know. No construction takes one of the four shapes as an input yet.
+**The commands offer** seven of the nine variants. `circle_length` is in the kernel only: a cylinder has no ends here, so the length would do nothing. `centre_line_sizes` is in the kernel only: it puts the centre at the stored point of a line, which a caller cannot know.
+
+The other commands take the four shapes as inputs, as `KRN.CONS.OPS.CMD`, `KRN.CONS.REL.CMD`, `KRN.CONS.ELEM.PRIM` and `KRN.CONS.ELEM.FITC` say.
 
 **Out:** point, line, plane, circle and sphere (`KRN.CONS.ELEM.PRIM`); fitted versions (`KRN.LSQ.AXIS`, `KRN.LSQ.PLAN2D`); best fit through centres (`KRN.CONS.ELEM.FITC`).
 

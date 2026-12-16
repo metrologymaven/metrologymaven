@@ -12,7 +12,7 @@ use fid_construct::contract::{run, ConstructParams, ConstructedElement, ElementG
 use fid_construct::rel::{toward_params, Relate, RelationRow, Sign, RELATIONS};
 use fid_construct_cmd::relate::{check, offered, run_relate, value_of, RELATE, RELATION_VALUE_KIND};
 use fid_construct_cmd::{command_defs, value_of_event};
-use fid_fit::contract::{FittedFeature, Primitive};
+use fid_fit::contract::FittedFeature;
 use fid_project::{ReplaySource, TreeEvent};
 use fid_project_cmd::value::show_value;
 
@@ -43,6 +43,7 @@ fn pair(variant: &str) -> [FittedFeature; 2] {
         "point_plane" => [POINT, FLOOR],
         "point_circle" => [POINT, RIM],
         "point_sphere" => [POINT, BALL],
+        "point_cylinder" => [POINT, FittedFeature::Cylinder { p: [0.0; 3], d: UP, r: 0.005 }],
         "line_line_angle" | "line_line_distance" => [EDGE, PIN],
         "line_plane_angle" => [PIN, FLOOR],
         "line_plane_distance" => [EDGE, shelf],
@@ -72,7 +73,7 @@ fn quantity(row: &RelationRow) -> &'static str {
 /// was computed from.
 #[test]
 fn each_variant_stores_the_number_of_the_kernel() {
-    assert_eq!(offered().count(), 13);
+    assert_eq!(offered().count(), 14);
     for row in offered() {
         let features = pair(row.variant);
         let body = relate(row.variant, &features, &side(row)).unwrap();
@@ -233,7 +234,8 @@ fn a_nominal_is_kept_as_it_is_written() {
 #[test]
 fn what_cannot_be_measured_is_refused() {
     let call = |variant: &str, features: &[FittedFeature], more: &[(&str, CValue)]| relate(variant, features, more);
-    refused(call("point_cylinder", &[POINT, FLOOR], &[]), "schema", "not one of the variants");
+    refused(call("point_torus", &[POINT, FLOOR], &[]), "schema", "not one of the variants");
+    refused(call("point_cylinder", &[POINT, FLOOR], &[]), "schema", "must be a cylinder, not a plane");
     refused(call("point_plane", &[POINT, FLOOR], &[]), "schema", "needs toward");
     refused(call("point_line", &[POINT, EDGE], &[up()]), "schema", "no side");
     refused(
@@ -249,7 +251,7 @@ fn what_cannot_be_measured_is_refused() {
     refused(
         call("centre_centre", &[POINT, EDGE], &[]),
         "schema",
-        "one of point, circle3, sphere, ellipse, not a line3",
+        "one of point, circle3, sphere, slot, rectangle, ellipse, not a line3",
     );
     refused(call("point_point", &[POINT], &[]), "schema", "two UUIDs");
     refused(call("point_point", &[POINT, POINT, POINT], &[]), "schema", "two UUIDs");
@@ -461,8 +463,7 @@ fn the_definition_says_what_goes_together() {
     let def = def.to_value();
     let variants = CValue::Arr(offered().map(|r| s(r.variant)).collect());
     assert_eq!(at(&def, &["params_schema", "properties", "variant", "enum"]), variants);
-    let left: Vec<_> = RELATIONS.iter().filter(|r| !offered().any(|o| o == *r)).collect();
-    assert!(matches!(left.as_slice(), [r] if r.second == [Primitive::Cylinder]));
+    assert!(RELATIONS.iter().all(|r| offered().any(|o| o == r)));
     let CValue::Str(said) = at(&def, &["params_schema", "properties", "inputs", "description"]) else { panic!() };
     for part in ["centre_centre: centre + centre", "point_plane: point + plane", "point_circle: point + circle3"] {
         assert!(said.contains(part), "{said}");

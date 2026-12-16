@@ -72,7 +72,8 @@ fn all_differences_are_named_at_once() {
     // Only what the caller does not accept.
     let says = "they are 5.000e-6 m out of line or plane, 7.000e-6 m apart in their radii; angular_threshold allows 3e-3 rad, distance_threshold allows 1e-9 m";
     refused(build(Primitive::Cylinder, "two_circles", &pair, &limits(3e-3, 1e-9)), "false", says);
-    let says = "they are 7.000e-6 m apart in their radii; angular_threshold allows 3e-3 rad, distance_threshold allows 6e-6 m";
+    let says =
+        "they are 7.000e-6 m apart in their radii; angular_threshold allows 3e-3 rad, distance_threshold allows 6e-6 m";
     refused(build(Primitive::Cylinder, "two_circles", &pair, &limits(3e-3, 6e-6)), "false", says);
     // With radii that differ by less than the offset, allowing the offset is enough.
     let says = "they are 2.000e-3 rad from parallel, 5.000e-6 m out of line or plane; angular_threshold";
@@ -86,6 +87,12 @@ fn all_differences_are_named_at_once() {
     for (key, want) in [("angle", 2e-3), ("offset", 5e-6), ("radius", 7e-6)] {
         assert!((number(&beside, &[key]) - want).abs() < 1e-12, "{key}: {beside:?}");
     }
+
+    // Both circles lean to one side of the line through their centres, more than they differ from each
+    // other. The larger angle counts, and it is named once.
+    let tilted = |by: f64, z: f64| circle([0.0, 0.0, z], [by.sin(), 0.0, by.cos()], 0.005);
+    let says = "they are 3.000e-3 rad from parallel, 2.500e-4 m out of line or plane; angular_threshold";
+    refused(build(Primitive::Cylinder, "two_circles", &[tilted(2e-3, 0.0), tilted(3e-3, 0.1)], &[]), "false", says);
 
     // A cone needs different radii, so it says nothing of them.
     let pair = bore(5e-6, 3e-3);
@@ -218,6 +225,7 @@ fn a_forged_value_is_refused() {
     };
     let of = |path: &[&str], to: Option<CValue>| checked(Primitive::Cylinder, &cylinder, path, to);
     let on = |path: &[&str], to: Option<CValue>| checked(Primitive::Cone, &cone, path, to);
+    let others = [("angle", n(0.0)), ("offset", n(0.0)), ("other", n(0.0))];
     assert_eq!(of(&["diagnostics", "offset"], Some(n(1e-5))), "");
     assert_eq!(of(&["diagnostics", "offset"], Some(n(0.0))), "");
     assert_eq!(on(&["params", "toward"], Some(vector([0.0, 1.0, 1.0]))), "");
@@ -226,6 +234,7 @@ fn a_forged_value_is_refused() {
         (of(&["diagnostics"], Some(CValue::Null)), "diagnostics is not an object"),
         (of(&["diagnostics", "offset"], None), "the diagnostics of two_circles are not its own"),
         (of(&["diagnostics", "more"], Some(n(0.0))), "the diagnostics of two_circles are not its own"),
+        (of(&["diagnostics"], Some(obj(&others))), "the diagnostics of two_circles are not its own"),
         (of(&["diagnostics", "offset"], Some(n(1.1e-5))), "offset is not a number from 0 to distance_threshold"),
         (of(&["diagnostics", "radius"], Some(n(1.1e-5))), "radius is not a number from 0 to distance_threshold"),
         (of(&["diagnostics", "angle"], Some(n(3.1e-3))), "angle is not a number from 0 to angular_threshold"),

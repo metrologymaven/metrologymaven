@@ -53,8 +53,10 @@ use fid_bus::handler::{
 };
 use fid_canon::CValue;
 use fid_construct::contract::{ConstructError, ConstructParams, DependencyDecl, ElementGeom, ElementId, Measure};
+use fid_construct::ops_intquad::PARAM_BRANCH;
 use fid_construct::ops_table::{
-    construct_toward, Constructed, Diagnostics, Op, OpsError, ParamSpec, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
+    construct_toward, rows_for, Constructed, Diagnostics, Op, OpsError, ParamSpec, SupportRow, TableKind, PARAM_TOWARD,
+    PARAM_VARIANT, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
@@ -77,9 +79,33 @@ pub const ANGULAR_THRESHOLD: f64 = 1e-6;
 pub const SMALLEST_ANGLE: f64 = 1e-3;
 /// The distance threshold of a call that names none, in metres.
 pub const DISTANCE_THRESHOLD: f64 = 1e-9;
-/// The features that an operation takes and gives here: those in space.
-pub const IN_SPACE: [Primitive; 6] =
+/// The features that a construction takes: those in space that a project can have.
+pub const IN_SPACE: [Primitive; 10] = [
+    Primitive::Point,
+    Primitive::Line3,
+    Primitive::Plane,
+    Primitive::Circle3,
+    Primitive::Sphere,
+    Primitive::Ellipse,
+    Primitive::Cylinder,
+    Primitive::Cone,
+    Primitive::Slot,
+    Primitive::Rectangle,
+];
+/// The features that an operation of [`Op`] makes.
+pub const MADE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
+
+/// Whether a command runs this row of the support table. Those with features in a plane of their own do
+/// not count. The two cuts of a cone wait:
+///
+/// - a line meets a cone twice, and the stored direction that keeps the two apart is not known to a
+///   caller ([`SupportRow::direction_input`] has none for it);
+/// - a plane within `angular_threshold` of square to a cone gives a circle around its axis. At 1e-3 rad,
+///   50 mm below the apex of a cone of 90 degrees, the centre is off by 50 um.
+pub fn runs(row: &SupportRow) -> bool {
+    !row.kinds.iter().any(|k| matches!(k, TableKind::Is(Primitive::Line2 | Primitive::Circle2 | Primitive::Cone)))
+}
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
 /// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
 pub const EVENTS: [&str; 17] = [
@@ -346,7 +372,7 @@ fn diagnostics_value(d: &Diagnostics) -> CValue {
 fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CValue) -> Result<CValue, BusError> {
     let decl = made.evaluation.decl();
     let output = made.evaluation.output();
-    let feature = output.as_feature().filter(|f| IN_SPACE.contains(&f.primitive())).and_then(feature_value);
+    let feature = output.as_feature().filter(|f| MADE.contains(&f.primitive())).and_then(feature_value);
     let feature = feature.ok_or_else(|| internal("an operation gave a feature that no command here makes"))?;
     let params_digest = valued::digest_of(&params).map_err(|e| to_bus_error(&e))?;
     Ok(obj([
@@ -363,6 +389,36 @@ fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CV
 }
 
 // ------------------------------------------------------------------ the command
+
+/// Refuses what the kernel can do and no command offers ([`runs`]), and the two lines in which a plane
+/// along a cylinder cuts it: nothing that a caller could name tells them apart.
+fn waits(op: Op, inputs: &[Input], params: &ConstructParams) -> Result<(), BusError> {
+    let kinds: Vec<Primitive> = inputs.iter().map(|i| i.feature.primitive()).collect();
+    let turned: Vec<Primitive> = kinds.iter().rev().copied().collect();
+    let mut rows = rows_for(op, &kinds).iter().chain(rows_for(op, &turned));
+    if rows.any(|r| !runs(r)) {
+        let names = kinds.iter().map(|k| k.slug()).collect::<Vec<_>>().join(" and a ");
+        return Err(schema(&format!("no command cuts a {names} yet")));
+    }
+    let (mut normal, mut axis) = (None, None);
+    for i in inputs {
+        match i.feature {
+            FittedFeature::Plane { n, .. } => normal = Some(n),
+            FittedFeature::Cylinder { d, .. } => axis = Some(d),
+            _ => {}
+        }
+    }
+    let (Op::Intersect, Some(n), Some(d)) = (op, normal, axis) else { return Ok(()) };
+    if params.values().any(|(name, ..)| name == PARAM_BRANCH) {
+        return Err(schema("the cut of a plane and a cylinder has one result, and no branch"));
+    }
+    let along = (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]).abs();
+    if along < params.angular_threshold() || along == 0.0 {
+        let m = format!("the plane runs along the cylinder, {along:.3e} rad from parallel to its axis, and cuts it in two lines or not at all; a circle or an ellipse needs more than angular_threshold, {:e} rad", params.angular_threshold());
+        return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
+    }
+    Ok(())
+}
 
 /// Runs one operation on the state `view`: the event of the new element (REQ-KRN.CONS.OPS.CMD-001 to
 /// -004).
@@ -392,6 +448,7 @@ pub fn run_construct(
     for i in &inputs {
         geometry.push((kernel_id(&i.element)?, ElementGeom::Feature(i.feature.clone())));
     }
+    waits(op, &inputs, &params)?;
     let (made, reversed) =
         construct_toward(op, &geometry, variant, &params, toward).map_err(|e| refusal(op, &inputs, &params, &e))?;
     let value = result_value(&made, reversed, &inputs, stands)?;

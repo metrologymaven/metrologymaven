@@ -15,7 +15,7 @@ use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong, Membe
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 
-use crate::{is_vector, IN_SPACE};
+use crate::{is_vector, MADE};
 
 /// The members of a value.
 const KEYS: [&str; 9] = [
@@ -70,7 +70,7 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     if algorithm.op() != op.as_str() {
         return Err(wrong("the algorithm is of another operation"));
     }
-    let feature = exact_feature(o, &IN_SPACE)?;
+    let feature = exact_feature(o, &MADE)?;
 
     let Some(CValue::Arr(inputs)) = o.get("inputs") else { return Err(wrong("inputs is not a list")) };
     if inputs.is_empty() || inputs.len() > MAX_INPUTS {
