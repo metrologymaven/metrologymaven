@@ -24,7 +24,7 @@
 //! - Newton's method from the normal quantile. `P(|T| <= k)` is concave in `k` and the normal
 //!   quantile is below the root, so the steps only go up; the first one that does not ends it.
 //!
-//! The result is within [`REL_BOUND`] of the exact quantile (checked against a 60-digit
+//! The result is within [`REL_BOUND`] of the exact quantile (checked against a 50-digit
 //! reference, `fixtures/unc/lpu/comb`). Determinism D0, KNP-1.
 
 use fid_num::{check_finite, f, NumError};
