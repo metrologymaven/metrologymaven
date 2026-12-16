@@ -2,9 +2,15 @@
 """Independent reference values for KRN.CONS.REL.MATH (AC-1, CC-BY-4.0).
 
 Writes `fixtures/cons/rel-v1/<variant>.tsv`, 500 seeded cases for each of the 14 relationships.
-Half of the cases lie about 1 km from the origin. The references are computed with 60 digits from the
-doubles in the file, by other formulas than the program uses: feet of perpendiculars and the law of
-cosines instead of cross products and atan2.
+Half of the cases lie 1.7 km from the origin. The references are computed with 60 digits from the
+doubles in the file. The angles and the distances from a line, a circle and a cylinder and between lines
+use other formulas than the program: feet of perpendiculars and half angles instead of cross products and
+atan2. For the other seven the definition leaves no second formula, so those files check the arithmetic
+and the order of the features, not the idea.
+
+A third of the directions are not of unit length. Every fifth angle is close to 0 and every fifth close
+to a right angle, down to 1e-9 rad. Half of the parallel things are tilted by up to 1e-3 rad, so that it
+counts from which feature the distance is taken.
 
 Run: python3 fixtures/cons/make_rel_fixtures.py [--check]
 Licence: CC-BY-4.0.
@@ -76,8 +82,9 @@ def arccos(c: Decimal) -> Decimal:
 
 
 class Draw:
-    def __init__(self, rng: random.Random, far: bool):
+    def __init__(self, rng: random.Random, far: bool, i: int):
         self.rng = rng
+        self.i = i
         self.base = tuple(rng.choice((-KM, KM)) for _ in range(3)) if far else (0.0, 0.0, 0.0)
 
     def direction(self):
@@ -87,11 +94,37 @@ class Draw:
             if 0.25 < n:
                 return tuple(x / n for x in v)
 
+    def stored(self, d):
+        """`d` as a feature has it, or longer or shorter."""
+        scale = 10.0 ** self.rng.uniform(-3.0, 3.0) if self.rng.random() < 1 / 3 else 1.0
+        return tuple(x * scale for x in d)
+
+    def across(self, d):
+        """A unit direction square to `d`, as far as doubles allow."""
+        while True:
+            v, u = dec(self.direction()), unit(dec(d))
+            v = add(v, u, -dot(v, u))
+            if norm(v) > D("0.1"):
+                return tuple(float(x) for x in unit(v))
+
+    def leaning(self, a, b, least, most):
+        """`a`, turned toward `b`, which is square to it, by a small angle."""
+        t = 10.0 ** self.rng.uniform(math.log10(least), math.log10(most))
+        return tuple(x * math.cos(t) + y * math.sin(t) for x, y in zip(a, b))
+
+    def second(self, a, i):
+        """A direction for an angle with `a`: near parallel, near square, or any."""
+        if i % 5 == 3:
+            return self.leaning(a, self.across(a), 1e-9, 1e-2)
+        if i % 5 == 4:
+            return self.leaning(self.across(a), a, 1e-9, 1e-2)
+        return self.direction()
+
     def point(self):
         return tuple(b + self.rng.uniform(-2.0, 2.0) for b in self.base)
 
     def radius(self):
-        return self.rng.uniform(0.005, 1.5)
+        return 10.0 ** self.rng.uniform(-5.0, 0.2)
 
 
 def angle_between(a, b):
@@ -114,12 +147,12 @@ def deviation_along(g):
 
 
 def point_line(g):
-    q, p, d = g.point(), g.point(), g.direction()
+    q, p, d = g.point(), g.point(), g.stored(g.direction())
     return [q, p, d], [norm(sub(dec(q), foot(dec(q), dec(p), dec(d))))]
 
 
 def point_plane(g):
-    q, p, n = g.point(), g.point(), g.direction()
+    q, p, n = g.point(), g.point(), g.stored(g.direction())
     while True:
         t = g.direction()
         cosine = dot(unit(dec(t)), unit(dec(n)))
@@ -130,7 +163,7 @@ def point_plane(g):
 
 
 def point_circle(g):
-    q, c, n, r = g.point(), g.point(), g.direction(), g.radius()
+    q, c, n, r = g.point(), g.point(), g.stored(g.direction()), g.radius()
     dq, dc, un = dec(q), dec(c), unit(dec(n))
     axial = dot(sub(dq, dc), un)
     in_plane = add(dq, un, -axial)
@@ -140,7 +173,7 @@ def point_circle(g):
 
 
 def point_cylinder(g):
-    q, p, d, r = g.point(), g.point(), g.direction(), g.radius()
+    q, p, d, r = g.point(), g.point(), g.stored(g.direction()), g.radius()
     return [q, p, d, (r,)], [norm(sub(dec(q), foot(dec(q), dec(p), dec(d)))) - D(r)]
 
 
@@ -153,11 +186,14 @@ def line_line(g):
     p, q, a, b = g.point(), g.point(), g.direction(), g.direction()
     while angle_between(dec(a), dec(b)) < D("0.1"):
         b = g.direction()
-    return p, a, q, b
+    if g.i % 5 == 3:
+        b = g.leaning(a, g.across(a), 1e-2, 1e-1)
+    return p, g.stored(a), q, g.stored(b)
 
 
 def line_line_angle(g):
-    p, a, q, b = line_line(g)
+    p, a, q = g.point(), g.direction(), g.point()
+    a, b = g.stored(a), g.stored(g.second(a, g.i))
     return [p, a, q, b], [angle_between(dec(a), dec(b))]
 
 
@@ -173,32 +209,36 @@ def line_line_distance(g):
 
 
 def line_plane_angle(g):
-    p, d, q, n = g.point(), g.direction(), g.point(), g.direction()
+    p, d, q = g.point(), g.direction(), g.point()
+    d, n = g.stored(d), g.stored(g.second(d, g.i))
     return [p, d, q, n], [PI / 2 - angle_between(dec(d), dec(n))]
 
 
 def plane_plane_angle(g):
-    p, m, q, n = g.point(), g.direction(), g.point(), g.direction()
+    p, m, q = g.point(), g.direction(), g.point()
+    m, n = g.stored(m), g.stored(g.second(m, g.i))
     return [p, m, q, n], [angle_between(dec(m), dec(n))]
 
 
 def line_plane_distance(g):
-    """The direction is turned into the plane as far as doubles allow."""
+    """The direction lies in the plane as far as doubles allow, or leans out of it by up to 1e-3 rad."""
     p, q, n = g.point(), g.point(), g.direction()
-    while True:
-        d = unit(dec(g.direction()))
-        d = add(d, unit(dec(n)), -dot(d, unit(dec(n))))
-        if norm(d) > D("0.1"):
-            break
-    d = tuple(float(x) for x in unit(d))
-    return [p, d, q, n], [abs(dot(sub(dec(p), dec(q)), unit(dec(n))))]
+    d = g.across(n)
+    if g.i % 4 > 1:
+        d = g.leaning(d, n, 1e-6, 1e-3)
+    d, n = g.stored(d), g.stored(n)
+    tilt = PI / 2 - angle_between(dec(d), dec(n))
+    return [p, d, q, n], [abs(dot(sub(dec(p), dec(q)), unit(dec(n)))), tilt]
 
 
 def plane_plane_distance(g):
-    """The second normal has the opposite sign in half of the cases."""
+    """The first normal has either sign, and leans from the second by up to 1e-3 rad in half of the cases."""
     p, q, n = g.point(), g.point(), g.direction()
-    m = n if g.rng.random() < 0.5 else tuple(-x for x in n)
-    return [p, m, q, n], [abs(dot(sub(dec(p), dec(q)), unit(dec(n))))]
+    m = g.leaning(n, g.across(n), 1e-6, 1e-3) if g.i % 4 > 1 else n
+    m = m if g.rng.random() < 0.5 else tuple(-x for x in m)
+    m, n = g.stored(m), g.stored(n)
+    tilt = angle_between(dec(m), dec(n))
+    return [p, m, q, n], [abs(dot(sub(dec(p), dec(q)), unit(dec(n)))), tilt]
 
 
 def centre_centre(g):
@@ -211,9 +251,9 @@ VARIANTS = {
     "line_line_angle": (line_line_angle, "p1 d1 p2 d2 | angle"),
     "line_line_distance": (line_line_distance, "p1 d1 p2 d2 | distance angle"),
     "line_plane_angle": (line_plane_angle, "p d q n | angle"),
-    "line_plane_distance": (line_plane_distance, "p d q n | distance"),
+    "line_plane_distance": (line_plane_distance, "p d q n | distance tilt"),
     "plane_plane_angle": (plane_plane_angle, "p1 n1 p2 n2 | angle"),
-    "plane_plane_distance": (plane_plane_distance, "p1 n1 p2 n2 | distance"),
+    "plane_plane_distance": (plane_plane_distance, "p1 n1 p2 n2 | distance tilt"),
     "point_circle": (point_circle, "point c n r | distance radial axial"),
     "point_cylinder": (point_cylinder, "point p d r | distance"),
     "point_line": (point_line, "point p d | distance"),
@@ -229,7 +269,7 @@ def generate(name: str) -> str:
     rng = random.Random(f"{SEED}/{name}")
     lines = [f"# {columns}; metres and radians, vectors as three columns"]
     for i in range(N_CASES):
-        inputs, outputs = make(Draw(rng, far=i % 2 == 1))
+        inputs, outputs = make(Draw(rng, i % 2 == 1, i))
         values = [x for v in inputs for x in v] + [float(x) for x in outputs]
         lines.append("\t".join(f"{v:.17g}" for v in values))
     return "\n".join(lines) + "\n"

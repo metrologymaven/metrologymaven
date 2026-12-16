@@ -21,10 +21,15 @@
 //!   `angular_threshold` the value is the distance of the reference point of the first feature from
 //!   the second, and [`RelationDiagnostics::at`] says where that is: with a tilt `t`, a point that
 //!   lies `w` away from there has a distance that differs by up to `w * sin(t)`. Beyond the threshold
-//!   the length is [`UndefinedReason::NotParallel`].
+//!   the length is [`UndefinedReason::NotParallel`]. The threshold may not be larger than [`MOST_TILT`].
+//!   For two features that are not exactly parallel, the order changes the value.
 //! - **Lines that are nearly parallel** have a shortest distance, but it depends on where far away
-//!   they cross, so below `angular_threshold` it is refused as ill-conditioned. Exactly parallel lines
-//!   have the same distance everywhere.
+//!   they cross, and with that on the noise of their directions. So below `angular_threshold` it is
+//!   refused as ill-conditioned. The caller decides how small that may be: two axes 50 mm apart that
+//!   are 2e-5 rad from parallel can have any value from 0 to 50 mm. Exactly parallel lines have the
+//!   same distance everywhere.
+//! - **What `angular_threshold` means** differs by relationship, and [`RelationRow::limit`] says it: the
+//!   largest angle from parallel, the smallest one, or nothing.
 
 use fid_fit::contract::{normalize_direction, unit_direction, FittedFeature, Primitive, V3};
 use fid_kci::kci::sha256_digest;
@@ -89,6 +94,31 @@ impl Sign {
     }
 }
 
+/// What `angular_threshold` is for a relationship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Limit {
+    /// It is not read.
+    Unused,
+    /// The largest angle from parallel at which there is a value, at most [`MOST_TILT`].
+    Largest,
+    /// The smallest angle from parallel at which there is a value, but for exactly parallel lines.
+    Smallest,
+}
+
+impl Limit {
+    /// The wire string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Limit::Unused => "unused",
+            Limit::Largest => "largest",
+            Limit::Smallest => "smallest",
+        }
+    }
+}
+
+/// The largest angle, in radians, that a caller may take for parallel.
+pub const MOST_TILT: f64 = 0.1;
+
 /// One row of the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelationRow {
@@ -104,6 +134,7 @@ pub struct RelationRow {
     /// Length or angle.
     pub output: QuantityKind,
     pub sign: Sign,
+    pub limit: Limit,
 }
 
 const POINT: &[Primitive] = &[Primitive::Point];
@@ -124,7 +155,7 @@ pub const CENTRED: &[Primitive] = &[
 ];
 
 macro_rules! rows {
-    ($($relation:ident $variant:literal $first:ident $second:ident $output:ident $sign:ident;)+) => {
+    ($($relation:ident $variant:literal $first:ident $second:ident $output:ident $sign:ident $limit:ident;)+) => {
         &[$(RelationRow {
             relation: Relation::$relation,
             variant: $variant,
@@ -133,26 +164,27 @@ macro_rules! rows {
             second: $second,
             output: QuantityKind::$output,
             sign: Sign::$sign,
+            limit: Limit::$limit,
         }),+]
     };
 }
 
 /// The table, sorted by variant.
 pub const RELATIONS: &[RelationRow] = rows! {
-    CentreCentre "centre_centre" CENTRED CENTRED Length Unsigned;
-    DeviationAlong "deviation_along" CENTRED CENTRED Length Toward;
-    LineLineAngle "line_line_angle" LINE LINE Angle Unsigned;
-    LineLineDistance "line_line_distance" LINE LINE Length Unsigned;
-    LinePlaneAngle "line_plane_angle" LINE PLANE Angle Unsigned;
-    LinePlaneDistance "line_plane_distance" LINE PLANE Length Unsigned;
-    PlanePlaneAngle "plane_plane_angle" PLANE PLANE Angle Unsigned;
-    PlanePlaneDistance "plane_plane_distance" PLANE PLANE Length Unsigned;
-    PointCircle "point_circle" POINT CIRCLE Length Unsigned;
-    PointCylinder "point_cylinder" POINT CYLINDER Length Outside;
-    PointLine "point_line" POINT LINE Length Unsigned;
-    PointPlane "point_plane" POINT PLANE Length Toward;
-    PointPoint "point_point" POINT POINT Length Unsigned;
-    PointSphere "point_sphere" POINT SPHERE Length Outside;
+    CentreCentre "centre_centre" CENTRED CENTRED Length Unsigned Unused;
+    DeviationAlong "deviation_along" CENTRED CENTRED Length Toward Unused;
+    LineLineAngle "line_line_angle" LINE LINE Angle Unsigned Unused;
+    LineLineDistance "line_line_distance" LINE LINE Length Unsigned Smallest;
+    LinePlaneAngle "line_plane_angle" LINE PLANE Angle Unsigned Unused;
+    LinePlaneDistance "line_plane_distance" LINE PLANE Length Unsigned Largest;
+    PlanePlaneAngle "plane_plane_angle" PLANE PLANE Angle Unsigned Unused;
+    PlanePlaneDistance "plane_plane_distance" PLANE PLANE Length Unsigned Largest;
+    PointCircle "point_circle" POINT CIRCLE Length Unsigned Unused;
+    PointCylinder "point_cylinder" POINT CYLINDER Length Outside Unused;
+    PointLine "point_line" POINT LINE Length Unsigned Unused;
+    PointPlane "point_plane" POINT PLANE Length Toward Unused;
+    PointPoint "point_point" POINT POINT Length Unsigned Unused;
+    PointSphere "point_sphere" POINT SPHERE Length Outside Unused;
 };
 
 impl RelationRow {
@@ -167,8 +199,12 @@ impl RelationRow {
     }
 
     /// Checks the named values: the three of [`TOWARD`] where the sign needs them, and no other, since
-    /// a value without an effect would still change the digest.
+    /// a value without an effect would still change the digest. The general thresholds are in every
+    /// digest, read or not.
     fn check_params(&self, params: &ConstructParams) -> Result<Option<V3>, ConstructError> {
+        if self.limit == Limit::Largest && params.angular_threshold() > MOST_TILT {
+            return Err(ConstructError::InvalidParams { field: "angular_threshold" });
+        }
         for (name, ..) in params.values() {
             if self.sign != Sign::Toward || !TOWARD.contains(&name) {
                 return Err(ConstructError::InvalidParams { field: name });
@@ -182,7 +218,7 @@ impl RelationRow {
     }
 }
 
-/// `params` with the direction that is positive. Any length; at least
+/// `params` with the direction that is positive. Any length from about 1e-150 to 1e150; at least
 /// [`MIN_TOWARD`](crate::ops_table::MIN_TOWARD) away from square to the normal of a plane.
 pub fn toward_params(params: ConstructParams, toward: V3) -> Result<ConstructParams, ConstructError> {
     TOWARD.iter().zip(toward).try_fold(params, |params, (name, x)| params.with(name, QuantityKind::Dimensionless, x))
@@ -427,6 +463,7 @@ pub fn table_json() -> Vec<u8> {
         .map(|r| {
             J::O(vec![
                 ("algorithm", json::s(r.algorithm)),
+                ("angular_threshold", json::s(r.limit.as_str())),
                 ("first", slugs(r.first)),
                 ("output", json::s(r.output.as_str())),
                 ("second", slugs(r.second)),

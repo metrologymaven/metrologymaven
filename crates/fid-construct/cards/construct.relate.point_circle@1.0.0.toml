@@ -9,6 +9,7 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
+  "wrong_input_kind when an input is not of the kind that its place asks for.",
   "None beyond invalid or non-finite inputs.",
 ]
 validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/point_circle.tsv, checked on x86-64, ARM64 and wasm32."
