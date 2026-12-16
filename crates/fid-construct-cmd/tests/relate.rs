@@ -344,6 +344,13 @@ fn a_forged_value_is_refused() {
     // And the digest in the event is that of the value.
     let body = relate("point_plane", &[POINT, FLOOR], &more).unwrap();
     assert!(value_of(&with(&body, &["digest"], Some(at(&value, &["output_digest"])))).is_err());
+    // The form counts too when that digest is right, for the value and for the element.
+    let bad = with(&value, &["algorithm"], Some(s("construct.intersect.plane_plane@1.0.0")));
+    let event = with(&with(&body, &["digest"], Some(s(&digest(&bad)))), &["value"], Some(bad));
+    assert!(value_of(&event).unwrap_err().to_string().contains("of another operation"));
+    assert!(value_of_event(RELATE, &event).unwrap().is_err());
+    let mut tree = state(&[POINT, FLOOR]).tree.tree().clone();
+    tree.apply_commit(&[TreeEvent::new(RELATE, event)]).unwrap_err();
 }
 
 /// The definition names the variants that a project has features for, and all algorithms.
