@@ -189,6 +189,26 @@ pub struct Mapping {
     /// Where the output of the algorithm has the values that are compared, by name of the value.
     pub output: BTreeMap<String, String>,
     pub compare_rules: Vec<CompareRule>,
+    /// Reference values that are not compared. Every other one needs a rule.
+    pub not_compared: BTreeSet<String>,
+}
+
+impl Mapping {
+    /// Every reference value of the case has to be compared or be named as one that is not, so that
+    /// a rule that was forgotten cannot look like a pass.
+    fn covers(&self, case: &ReleaseCase) -> Result<(), ValError> {
+        let ruled: BTreeSet<&str> = self.compare_rules.iter().map(CompareRule::param_name).collect();
+        let extra = case.reference.keys().find(|k| !ruled.contains(k.as_str()) && !self.not_compared.contains(*k));
+        match (extra, ruled.into_iter().find(|name| !case.reference.contains_key(*name))) {
+            (Some(name), _) => {
+                Err(ValError::MappingInvalid(format!("{}: no rule compares '{name}' of the reference", case.case_id)))
+            }
+            (_, Some(name)) => {
+                Err(ValError::ReleaseInvalid(format!("{}: the reference has no '{name}' to compare", case.case_id)))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Versioned table mapping `(set, primitive, case_type)` to the rest of a [`Mapping`].
@@ -218,6 +238,14 @@ fn toml_str<'a>(t: &'a toml::value::Table, key: &str, ctx: &str) -> Result<&'a s
         .ok_or_else(|| ValError::MappingInvalid(format!("{ctx}: missing or non-string '{key}'")))
 }
 
+/// Refuses members of `t` that nothing reads, such as a misspelt one.
+fn only_keys(t: &toml::value::Table, known: &[&str], ctx: &str) -> Result<(), ValError> {
+    match t.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(key) => Err(ValError::MappingInvalid(format!("{ctx}: unknown key '{key}'"))),
+        None => Ok(()),
+    }
+}
+
 /// Loads a versioned mapping table TOML file (`mappings.toml`).
 pub fn load_mapping_table(path: &Path) -> Result<MappingTable, ValError> {
     let raw = read_bounded(path, MAX_CONFIG_BYTES, ValError::MappingInvalid)?;
@@ -230,6 +258,7 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
     let root: toml::Value =
         toml::from_str(toml_text).map_err(|e| ValError::MappingInvalid(format!("invalid TOML: {e}")))?;
     let table = root.as_table().ok_or_else(|| ValError::MappingInvalid("root must be a TOML table".into()))?;
+    only_keys(table, &["version", "mapping"], "mappings")?;
     let version = toml_str(table, "version", "mappings")?.to_string();
     let arr = table
         .get("mapping")
@@ -239,6 +268,8 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
     for (idx, item) in arr.iter().enumerate() {
         let ctx = format!("mapping[{idx}]");
         let mt = item.as_table().ok_or_else(|| ValError::MappingInvalid(format!("{ctx}: expected table")))?;
+        let known = ["set", "primitive", "case_type", "algorithm", "params", "seed", "output"];
+        only_keys(mt, &[&known[..], &["compare_rules", "not_compared"]].concat(), &ctx)?;
         let set = toml_str(mt, "set", &ctx)?.to_string();
         let primitive = toml_str(mt, "primitive", &ctx)?.to_string();
         let case_type = toml_str(mt, "case_type", &ctx)?.to_string();
@@ -279,6 +310,14 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
                 return Err(ValError::MappingInvalid(format!("{rctx}: duplicate compare rule for '{param}'")));
             }
             let kind = toml_str(rt, "kind", &rctx)?;
+            let own: &[&str] = match kind {
+                "direction" => &["param", "kind", "sign_invariant"],
+                "axis_point" => &["param", "kind", "dir_param"],
+                "plane_offset" => &["param", "kind", "normal_param"],
+                "cone_radius" => &["param", "kind", "point_param", "dir_param", "angle_param"],
+                _ => &["param", "kind"],
+            };
+            only_keys(rt, own, &rctx)?;
             let rule = match kind {
                 "scalar" => CompareRule::Scalar { param },
                 "direction" => {
@@ -309,11 +348,29 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
             compare_rules.push(rule);
         }
 
+        if compare_rules.is_empty() {
+            return Err(ValError::MappingInvalid(format!("{ctx}: no compare rule, so every answer would pass")));
+        }
+        let mut not_compared = BTreeSet::new();
+        if let Some(names) = mt.get("not_compared") {
+            let names = names.as_array().map(Vec::as_slice).unwrap_or_default();
+            for name in names.iter().map(toml::Value::as_str) {
+                match name {
+                    Some(name) if !seen_params.contains(name) => not_compared.insert(name.to_string()),
+                    _ => return Err(ValError::MappingInvalid(format!("{ctx}: a name in 'not_compared' is wrong"))),
+                };
+            }
+            if not_compared.is_empty() {
+                return Err(ValError::MappingInvalid(format!("{ctx}: 'not_compared' is not a list of names")));
+            }
+        }
+
         let key = (set.clone(), primitive.clone(), case_type.clone());
         if entries.contains_key(&key) {
             return Err(ValError::MappingInvalid(format!("{ctx}: duplicate mapping for {key:?}")));
         }
-        let mapping = Mapping { set, primitive, case_type, algorithm, params, seed, output, compare_rules };
+        let mapping =
+            Mapping { set, primitive, case_type, algorithm, params, seed, output, compare_rules, not_compared };
         entries.insert(key, mapping);
     }
     Ok(MappingTable { version, entries })
@@ -355,6 +412,7 @@ pub fn parse_criteria_toml(toml_text: &str) -> Result<Criteria, ValError> {
     let root: toml::Value =
         toml::from_str(toml_text).map_err(|e| ValError::MappingInvalid(format!("invalid criteria TOML: {e}")))?;
     let tbl = root.as_table().ok_or_else(|| ValError::MappingInvalid("criteria root must be a table".into()))?;
+    only_keys(tbl, &["set", "version", "limits"], "criteria")?;
     let set = toml_str(tbl, "set", "criteria")?.to_string();
     let version = toml_str(tbl, "version", "criteria")?.to_string();
     let limits_tbl = tbl
@@ -964,6 +1022,17 @@ pub fn run_validation(
         }
     }
 
+    // Also before any case is run: what would be compared, and that no case is there twice.
+    let mut ids = BTreeSet::new();
+    for case in &release.cases {
+        if !ids.insert(case.case_id.as_str()) {
+            return Err(ValError::ReleaseInvalid(format!("case {} is there twice", case.case_id)));
+        }
+        if let Some(mapping) = mappings.lookup(&case.set, &case.primitive, &case.case_type) {
+            mapping.covers(case)?;
+        }
+    }
+
     // 2. Sort input cases deterministically by (mapped_algorithm_or_empty, set, case_id).
     let mut ordered: Vec<(&ReleaseCase, Option<&Mapping>)> =
         release.cases.iter().map(|c| (c, mappings.lookup(&c.set, &c.primitive, &c.case_type))).collect();
@@ -1122,6 +1191,31 @@ mod tests {
             let n = unit3(v, "n").unwrap();
             (n, unit3(cross3(n, [0.3, -0.5, 0.8]), "across").unwrap())
         })
+    }
+
+    /// The direction of a fitted cone counts by its direction, not by its length.
+    #[test]
+    fn the_radius_of_a_cone_with_a_long_direction() {
+        let names = |n: &str| n.to_string();
+        let rule = CompareRule::ConeRadius {
+            param: names("radius"),
+            point_param: names("point"),
+            dir_param: names("dir"),
+            angle_param: names("half"),
+        };
+        let reference = |value| ReferenceParam { value, uncertainty: 0.0 };
+        let reference = BTreeMap::from([
+            (names("radius"), reference(ParamValue::Scalar(1.5))),
+            (names("point"), reference(ParamValue::Vec3([0.0, 0.0, 3.0]))),
+        ]);
+        for length in [1.0, 5.0] {
+            let found = BTreeMap::from([
+                (names("point"), ParamValue::Vec3([0.0; 3])),
+                (names("dir"), ParamValue::Vec3([0.0, 0.0, length])),
+                (names("half"), ParamValue::Scalar(0.4636476090008061)),
+            ]);
+            assert!(compute_deviation(&rule, &found, &reference).unwrap().0 < 1e-15);
+        }
     }
 
     /// A limit of 1e-8 rad means something only if smaller angles can be told apart. An arc cosine

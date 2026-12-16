@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use fid_canon::CValue;
 use fid_val::call::{digest, hex, kernel_answer, kernel_call, points_bytes, points_of, unhex, value_at, Answer};
+use fid_val::run::{parse_criteria_toml, parse_mapping_table};
 use fid_val::{
     load_criteria_dir, load_mapping_table, load_release, run_validation, ArtifactAnswer, ArtifactRunner, CaseOutcome,
     CriteriaSet, MappingTable, NotRunReason, ParamValue, Release, ValError,
@@ -131,6 +132,90 @@ fn a_wrong_reference_fails() {
     }
 }
 
+/// A reference value that nothing compares stops the run before the first call, unless the table says
+/// that it is not compared. So does a rule without a reference value, and a case that is there twice.
+#[test]
+fn nothing_is_left_out_silently() {
+    let (release, _, criteria) = load();
+    let table = std::fs::read_to_string(fixtures("val-kernel-v1/mappings.toml")).unwrap();
+    let run = |release: &Release, table: &str| {
+        let mut kernel = Replay::new();
+        let results = run_validation(release, &parse_mapping_table(table).unwrap(), &criteria, &mut kernel);
+        assert!(results.is_ok() || kernel.asked.is_empty());
+        results.map_err(|e| e.to_string())
+    };
+    let rule = "\n[[mapping.compare_rules]]\nparam = \"radius\"\nkind = \"scalar\"\n";
+    let at = table.find("primitive = \"cylinder\"").unwrap();
+    let at = at + table[at..].find(rule).unwrap();
+    let without = format!("{}{}", &table[..at], &table[at + rule.len()..]);
+    assert_eq!(
+        run(&release, &without).unwrap_err(),
+        "mapping_invalid: cylinder: no rule compares 'radius' of the reference"
+    );
+    let named = without.replace("seed = 7\n", "seed = 7\nnot_compared = [\"radius\"]\n");
+    let results = run(&release, &named).unwrap();
+    let case = results.cases.iter().find(|c| c.case_id == "cylinder").unwrap();
+    assert!(case.outcome == CaseOutcome::Passed && !case.deviations.contains_key("radius"));
+
+    let at = table.find("\n[[mapping.compare_rules]]").unwrap();
+    let end = table[at..].find("\n[[mapping]]").unwrap() + at;
+    let empty = format!("{}{}", &table[..at], &table[end..]);
+    let empty = empty.replacen("case_type = \"ls\"\n", "case_type = \"ls\"\ncompare_rules = []\n", 1);
+    let Err(ValError::MappingInvalid(why)) = parse_mapping_table(&empty) else { panic!() };
+    assert!(why.contains("every answer would pass"), "{why}");
+
+    let mut fewer = release.clone();
+    let i = fewer.cases.iter().position(|c| c.case_id == "sphere").unwrap();
+    fewer.cases[i].reference.remove("rms").unwrap();
+    assert_eq!(run(&fewer, &table).unwrap_err(), "release_invalid: sphere: the reference has no 'rms' to compare");
+    let mut twice = release.clone();
+    twice.cases.push(release.cases[i].clone());
+    assert_eq!(run(&twice, &table).unwrap_err(), "release_invalid: case sphere is there twice");
+    for (from, to) in [("[limits]", "limit_scale = 10\n[limits]"), ("[limits]", "[limits_extra]\na = 1\n[limits]")] {
+        let text = std::fs::read_to_string(fixtures("val-kernel-v1/criteria/kernel-calls-1.0.toml")).unwrap();
+        parse_criteria_toml(&text).unwrap();
+        let why = parse_criteria_toml(&text.replacen(from, to, 1)).unwrap_err().to_string();
+        assert!(why.contains("unknown key 'limit"), "{why}");
+    }
+}
+
+/// Counts by algorithm and shape, the uncertainty of the reference and vectors of any length.
+#[test]
+fn counts_uncertainties_and_lengths() {
+    let (release, mappings, criteria) = load();
+    let results = run_validation(&release, &mappings, &criteria, &mut Replay::new()).unwrap();
+    for s in &results.summaries {
+        let refused = u64::from(s.primitive == "plane");
+        assert_eq!((s.passed, s.failed, s.not_run), (1, 0, refused), "{s:?}");
+        let reasons = BTreeMap::from([("kernel_error{algorithm_failed/too_few_points}".to_string(), 1)]);
+        assert_eq!(s.not_run_reasons, if refused == 1 { reasons } else { BTreeMap::new() });
+    }
+    assert_eq!(results.summaries.len(), 6);
+
+    for (i, case) in release.cases.iter().enumerate().filter(|(_, c)| c.case_id != "plane-two-points") {
+        let found = results.cases.iter().find(|c| c.case_id == case.case_id).unwrap();
+        let limits = &criteria.get(&case.set, &case.set_version).unwrap().per_parameter_limits;
+        for (name, deviation) in &found.deviations {
+            // Deviation and uncertainty together: just below the limit, and just above.
+            for (part, outcome) in [(0.999, CaseOutcome::Passed), (1.001, CaseOutcome::Failed)] {
+                let mut other = release.clone();
+                let room = limits[name] - deviation;
+                other.cases[i].reference.get_mut(name).unwrap().uncertainty = part * room;
+                let results = run_validation(&other, &mappings, &criteria, &mut Replay::new()).unwrap();
+                let now = results.cases.iter().find(|c| c.case_id == case.case_id).unwrap();
+                assert_eq!((now.outcome, now.uncertainties[name]), (outcome, part * room), "{} {name}", case.case_id);
+            }
+        }
+        // A direction of another length is the same direction.
+        let Some(ParamValue::Vec3(d)) = case.reference.get("direction").map(|p| p.value.clone()) else { continue };
+        let mut longer = release.clone();
+        longer.cases[i].reference.get_mut("direction").unwrap().value = ParamValue::Vec3(d.map(|x| 8.0 * x));
+        let now = run_validation(&longer, &mappings, &criteria, &mut Replay::new()).unwrap();
+        let now = now.cases.iter().find(|c| c.case_id == case.case_id).unwrap();
+        assert_eq!(now.deviations, found.deviations, "{}", case.case_id);
+    }
+}
+
 /// The encodings against calls that were written by another program.
 #[test]
 fn points_and_digits() {
@@ -229,9 +314,19 @@ fn a_wrong_answer_is_an_error() {
     }
     wrong(ArtifactAnswer { stderr: b"warning".to_vec(), ..answer(0, good) });
     wrong(ArtifactAnswer { exit: None, ..answer(0, good) });
+    // Spaces, which the kernel does not write.
+    assert!(replaced("{\"algorithm\"", "{ \"algorithm\"").contains("not canonical"));
+    wrong(answer(0, &format!("{good}\n")));
+    // Only a failure of the algorithm is one of the case, and it has a reason.
     let refused = |stdout: &str| kernel_answer(&answer(1, stdout), &expected).unwrap();
-    assert_eq!(refused("{\"error\":\"a\"}"), Answer::Refused("a".to_string()));
-    assert_eq!(refused("{\"error\":\"a\",\"reason\":\"b\"}"), Answer::Refused("a/b".to_string()));
+    let why = "{\"error\":\"algorithm_failed\",\"reason\":\"too_few_points\"}";
+    assert_eq!(refused(why), Answer::Refused("algorithm_failed/too_few_points".to_string()));
+    for code in ["invalid_params", "unknown_algorithm", "digest_mismatch", "fp_environment", "algorithm_failed/a"] {
+        let why = wrong(answer(1, &why.replace("algorithm_failed", code)));
+        assert!(why.contains(&format!("could not make this call: {code}")), "{why}");
+    }
+    wrong(answer(1, "{\"error\":\"algorithm_failed\"}"));
+    wrong(answer(1, &why.replace("too_few_points", "too few/points")));
 }
 
 /// Parameters are sent as they are in the table, so a table with others than canonical JSON is refused.
@@ -248,14 +343,21 @@ fn a_wrong_table_is_refused() {
     for (from, to, why) in [
         ("params = '{", "params = '{ ", "not canonical JSON"),
         ("params = '{", "params = '", "not canonical JSON"),
-        ("params = ", "parameters = ", "params"),
+        ("params = ", "parameters = ", "unknown key 'parameters'"),
         ("seed = 7", "seed = -7", "seed"),
         ("seed = 7", "seed = \"7\"", "seed"),
         ("point = \"feature.apex\"\n", "", "'point' has no path"),
         ("half_angle = \"feature.half_angle\"\n", "", "'half_angle' has no path"),
         ("rms = \"stats.rms\"", "rms = \"\"", "expected a path"),
         ("rms = \"stats.rms\"", "rms = 1", "expected a path"),
-        ("angle_param", "angle", "angle_param"),
+        ("angle_param", "angle", "unknown key 'angle'"),
+        ("seed = 7", "sead = 7", "unknown key 'sead'"),
+        ("version = ", "license = \"CC0\"\nversion = ", "unknown key 'license'"),
+        ("kind = \"point3d\"", "kind = \"point3d\"\ndir_param = \"direction\"", "unknown key 'dir_param'"),
+        ("seed = 7", "seed = 7\nnot_compared = []", "not_compared"),
+        ("seed = 7", "seed = 7\nnot_compared = \"a\"", "not_compared"),
+        ("seed = 7", "seed = 7\nnot_compared = [1]", "not_compared"),
+        ("seed = 7", "seed = 7\nnot_compared = [\"radius\"]", "not_compared"),
         ("sign_invariant = true\n", "", "'sign_invariant' is not"),
         ("sign_invariant = true", "sign_invariant = \"no\"", "'sign_invariant' is not"),
     ] {
