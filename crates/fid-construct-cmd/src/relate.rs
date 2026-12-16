@@ -12,7 +12,7 @@
 //! | `inputs` | for each input the element, the digest of its value, and its role |
 //! | `params`, `params_digest` | `angular_threshold`, the default too, and `toward` or null, and the digest of both |
 //! | `diagnostics` | what was measured beside it (`fid_construct::rel::RelationDiagnostics`), each one only where it is measured |
-//! | `target` | null, or the nominal and the two deviations from it, in the characters of the caller, with their unit |
+//! | `target` | null, or the nominal and the two deviations from it, each one null or the text of the caller, such as `12.500 mm` |
 //! | `output_digest` | the digest of the exact value |
 //!
 //! Whether the value lies within the deviations is not said here: that takes the uncertainty (`UNC`).
@@ -33,15 +33,15 @@ use fid_construct::contract::{
 };
 use fid_construct::ops_table::PARAM_TOWARD;
 use fid_construct::rel::{
-    toward_params, Relate, Relation, RelationDiagnostics, RelationRow, Sign, MOST_TILT, RELATIONS,
+    toward_params, Limit, Relate, Relation, RelationDiagnostics, RelationRow, Sign, MOST_TILT, RELATIONS,
 };
 use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{described, digest as digest_schema, id, length, object, ratio, saying, strs, three};
 use fid_fit_cmd::shape::{digest, number, text as text_of, Members};
 use fid_fit_cmd::{num, nums, obj, text};
 use fid_geo_cmd::valued::{self, Place};
-use fid_geo_frame::units::Unit;
-use fid_num::kdec::{cmp_dec, Decimal};
+use fid_geo_frame::units::{to_si, AngleUnit, LengthUnit, Unit};
+use fid_num::kdec::{cmp_dec, Decimal, KdecError};
 use fid_project::container::ID_PATTERN;
 use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
@@ -95,75 +95,107 @@ fn quantity(kind: QuantityKind) -> &'static str {
 
 // ------------------------------------------------------------------ nominal and deviations
 
-/// A number and its unit: `12.500 mm` or `12.500mm`.
-fn authored(s: &str) -> Option<(&str, &str)> {
+/// A number and its unit as a caller writes them: `12.500 mm` or `12.500mm`.
+struct Authored<'s> {
+    number: &'s str,
+    unit: Unit,
+    value: Decimal,
+}
+
+/// The units of `kind`, as a refusal lists them.
+fn units(kind: QuantityKind) -> String {
+    let symbols: Vec<&str> = if kind == QuantityKind::Angle {
+        AngleUnit::ALL.map(AngleUnit::symbol).to_vec()
+    } else {
+        LengthUnit::ALL.map(LengthUnit::symbol).to_vec()
+    };
+    symbols.join(", ")
+}
+
+/// Reads the text `s` that stands at `key`, or says what is wrong with it.
+fn authored<'s>(key: &str, s: &'s str, kind: QuantityKind) -> Result<Authored<'s>, String> {
     let end = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))).unwrap_or(s.len());
-    let (number, unit) = s.split_at_checked(end)?;
-    Some((number, unit.strip_prefix(' ').unwrap_or(unit)))
+    let (number, unit) = s.split_at_checked(end).unwrap_or((s, ""));
+    let unit = match Unit::from_symbol(unit.strip_prefix(' ').unwrap_or(unit)) {
+        Some(unit) if matches!(unit, Unit::Angle(_)) == (kind == QuantityKind::Angle) => unit,
+        _ => {
+            return Err(format!(
+                "{key} must be a decimal number without an exponent and a unit of {}, one of {}; such as 12.500 {}",
+                quantity(kind),
+                units(kind),
+                if kind == QuantityKind::Angle { "deg" } else { "mm" }
+            ));
+        }
+    };
+    let value = Decimal::parse(number).map_err(|e| match KdecError::of(&e) {
+        Some(KdecError::TooManyDigits | KdecError::CoefficientOverflow) => format!("{key} has more than 38 digits"),
+        _ => format!("{key} is not a decimal number such as 12.500"),
+    })?;
+    if number.len() > MAX_NUMBER {
+        return Err(format!("the number of {key} has more than {MAX_NUMBER} characters"));
+    }
+    Ok(Authored { number, unit, value })
+}
+
+impl Authored<'_> {
+    /// In metres or radians, rounded once.
+    fn si(&self) -> Result<f64, String> {
+        to_si(self.number, self.unit).map_err(|_| "a number is out of range".to_string())
+    }
+
+    /// Exactly if both have one unit, and else after rounding once to metres or radians.
+    fn compare(&self, other: &Authored<'_>) -> Result<Ordering, String> {
+        if self.unit == other.unit {
+            return Ok(cmp_dec(&self.value, &other.value));
+        }
+        self.si()?.partial_cmp(&other.si()?).ok_or_else(|| "a number is out of range".to_string())
+    }
 }
 
 /// What is wrong with the nominal and the deviations as they stand in a value, if anything. The same
 /// check for a call and for a replay.
-fn check_target(target: &Members, kind: &str) -> Result<(), String> {
-    let keys = [PARAM_LOWER, PARAM_NOMINAL, "unit", PARAM_UPPER];
+fn check_target(target: &Members, row: &RelationRow) -> Result<(), String> {
+    let keys = [PARAM_LOWER, PARAM_NOMINAL, PARAM_UPPER];
     if target.len() != keys.len() || !keys.iter().all(|k| target.contains_key(*k)) {
         return Err(format!("target must have exactly the keys {}", keys.join(", ")));
     }
-    let Some(CValue::Str(unit)) = target.get("unit") else { return Err("the unit is not a text".to_string()) };
-    let of = match Unit::from_symbol(unit) {
-        Some(Unit::Length(_)) => "length",
-        Some(Unit::Angle(_)) => "angle",
-        None => return Err("the nominal has no unit of length or angle".to_string()),
-    };
-    if of != kind {
-        return Err(format!("the nominal is in {unit}, a unit of {of}, and the value is of kind {kind}"));
-    }
-    let decimal = |key: &str| match target.get(key) {
+    let given = |key: &str| match target.get(key) {
         Some(CValue::Null) if key != PARAM_NOMINAL => Ok(None),
-        Some(CValue::Str(s)) if s.len() <= MAX_NUMBER && !s.contains(['e', 'E']) => {
-            Decimal::parse(s).map(Some).map_err(|_| format!("{key} is not a decimal number"))
-        }
-        _ => Err(format!("{key} is not a decimal number")),
+        Some(CValue::Str(s)) => authored(key, s, row.output).map(Some),
+        _ => Err(format!("{key} must be a text")),
     };
-    decimal(PARAM_NOMINAL)?;
-    if let (Some(lower), Some(upper)) = (decimal(PARAM_LOWER)?, decimal(PARAM_UPPER)?) {
-        if cmp_dec(&lower, &upper) == Ordering::Greater {
-            return Err("the lower deviation is greater than the upper one".to_string());
+    if let Some(nominal) = given(PARAM_NOMINAL)? {
+        let nominal = nominal.si()?;
+        if row.output == QuantityKind::Angle && !ANGLES.contains(&nominal) {
+            return Err("the nominal must be an angle from 0 to 90 deg, as the value is".to_string());
+        }
+        if row.sign == Sign::Unsigned && nominal < 0.0 {
+            return Err(format!("the nominal is negative, and {} never is", row.variant));
+        }
+    }
+    if let (Some(lower), Some(upper)) = (given(PARAM_LOWER)?, given(PARAM_UPPER)?) {
+        if lower.compare(&upper)? != Ordering::Less {
+            return Err(
+                "the lower deviation must be less than the upper one; a deviation below the nominal has a minus sign"
+                    .to_string(),
+            );
         }
     }
     Ok(())
 }
 
 /// The nominal and the deviations of a call, as they stand in the value.
-fn target_of(o: &BTreeMap<String, CValue>, kind: &str) -> Result<CValue, BusError> {
-    let given = |key: &str| match o.get(key) {
-        None | Some(CValue::Null) => Ok(None),
-        Some(CValue::Str(s)) => authored(s)
-            .filter(|(number, _)| !number.is_empty())
-            .map(Some)
-            .ok_or_else(|| schema(&format!("{key} must be a decimal number with a unit, such as 12.500 mm"))),
-        Some(_) => Err(schema(&format!("{key} must be a text"))),
-    };
-    let (nominal, lower, upper) = (given(PARAM_NOMINAL)?, given(PARAM_LOWER)?, given(PARAM_UPPER)?);
-    let Some((nominal, unit)) = nominal else {
-        return if lower.is_none() && upper.is_none() {
-            Ok(CValue::Null)
-        } else {
-            Err(schema("a deviation needs the nominal from which it is taken"))
-        };
-    };
-    let deviation = |d: Option<(&str, &str)>| match d {
-        None => Ok(CValue::Null),
-        Some((number, of)) if of == unit => Ok(text(number)),
-        Some(_) => Err(schema("the deviations must have the unit of the nominal")),
-    };
-    let target = BTreeMap::from([
-        (PARAM_LOWER.to_string(), deviation(lower)?),
-        (PARAM_NOMINAL.to_string(), text(nominal)),
-        ("unit".to_string(), text(unit)),
-        (PARAM_UPPER.to_string(), deviation(upper)?),
-    ]);
-    check_target(&target, kind).map_err(|m| schema(&m))?;
+fn target_of(o: &BTreeMap<String, CValue>, row: &RelationRow) -> Result<CValue, BusError> {
+    let given = |key: &str| o.get(key).cloned().unwrap_or(CValue::Null);
+    let keys = [PARAM_LOWER, PARAM_NOMINAL, PARAM_UPPER];
+    if keys.iter().all(|k| given(k) == CValue::Null) {
+        return Ok(CValue::Null);
+    }
+    if given(PARAM_NOMINAL) == CValue::Null {
+        return Err(schema("a deviation needs the nominal from which it is taken"));
+    }
+    let target: Members = keys.iter().map(|k| ((*k).to_string(), given(k))).collect();
+    check_target(&target, row).map_err(|m| schema(&m))?;
     Ok(CValue::Obj(target))
 }
 
@@ -218,13 +250,16 @@ pub fn run_relate(
     let Some(CValue::Str(variant)) = o.get("variant") else { return Err(schema("variant must be a text")) };
     let row = offered().find(|r| r.variant == variant).ok_or_else(|| schema("variant is not one of the variants"))?;
     let kind = quantity(row.output);
-    let target = target_of(o, kind)?;
+    let target = target_of(o, row)?;
     let toward = toward_of(o)?;
     let angular = match o.get("angular_threshold") {
         None | Some(CValue::Null) => angular_default(row),
         Some(CValue::Num(x)) => *x,
         Some(_) => return Err(schema("angular_threshold must be a number")),
     };
+    if row.limit == Limit::Largest && angular > MOST_TILT {
+        return Err(schema(&format!("angular_threshold may be at most {MOST_TILT} rad for {variant}")));
+    }
     // No relationship has a threshold for a distance.
     let mut params = ConstructParams::new(angular, 0.0).map_err(|e| construct_error(&e))?;
     match (toward, row.sign) {
@@ -243,6 +278,9 @@ pub fn run_relate(
     let Some(CValue::Arr(ids)) = o.get("inputs") else { return Err(pair()) };
     let [CValue::Str(first), CValue::Str(second)] = ids.as_slice() else { return Err(pair()) };
     let (first, second) = (Uuid::parse(first).map_err(|_| pair())?, Uuid::parse(second).map_err(|_| pair())?);
+    if first == second {
+        return Err(schema("the two inputs are the same feature"));
+    }
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
     let inputs = [input(view, &first, &stage)?, input(view, &second, &stage)?];
     for (i, kinds, place) in [(&inputs[0], row.first, "first"), (&inputs[1], row.second, "second")] {
@@ -286,66 +324,94 @@ fn wrong(m: &str) -> TreeError {
     TreeError::Schema(format!("the value of the relationship: {m}"))
 }
 
-/// Whether `value` has the form of a relationship: what it measures, or what is wrong. As for a
-/// constructed feature, the form is checked and not the table. The digest of the output is that of the
-/// value, so a changed number is found.
+/// Whether `value` is one that the command can give for the variant of its algorithm: what it measures,
+/// or what is wrong. The number is not computed again, because the values of the features are not here.
+/// `output_digest` finds a number that was damaged, but not one that was forged with its digest.
 pub fn check(value: &CValue) -> Result<QuantityKind, TreeError> {
     let CValue::Obj(o) = value else { return Err(wrong("it is not an object")) };
-    let kind = if o.contains_key("angle") { QuantityKind::Angle } else { QuantityKind::Length };
+    let algorithm =
+        ConstructAlgorithmId::parse(text_of(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
+    let row = RELATIONS.iter().find(|r| r.algorithm == algorithm.to_string());
+    let row = row.ok_or_else(|| wrong("the algorithm is not one of a relationship that this version knows"))?;
+    let kind = row.output;
     let keys =
         ["algorithm", "diagnostics", "inputs", "output_digest", "params", "params_digest", "target", quantity(kind)];
     if o.len() != keys.len() || !keys.iter().all(|k| o.contains_key(*k)) {
-        return Err(wrong("it must have a length or an angle, and exactly the other members of a relationship"));
-    }
-    let algorithm =
-        ConstructAlgorithmId::parse(text_of(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    if algorithm.op() != "relate" {
-        return Err(wrong("the algorithm is of another operation"));
+        return Err(wrong(&format!("it must have exactly the keys {}", keys.join(", "))));
     }
     let measured = number(o, quantity(kind))?;
-    if kind == QuantityKind::Angle && !ANGLES.contains(&measured) {
-        return Err(wrong("the angle is out of range"));
+    if (kind == QuantityKind::Angle && !ANGLES.contains(&measured)) || (row.sign == Sign::Unsigned && measured < 0.0) {
+        return Err(wrong("the number is out of range"));
     }
     let exact = ConstructedElement::value(measured, kind).map_err(|_| wrong("it has no number"))?;
     if digest(o, "output_digest")? != exact.digest() {
         return Err(wrong("output_digest is not the digest of the number"));
     }
-    match o.get("inputs") {
-        Some(CValue::Arr(inputs)) if inputs.len() == 2 => crate::shape::check_inputs(inputs)?,
-        _ => return Err(wrong("there are not two inputs")),
+
+    let Some(CValue::Arr(inputs)) = o.get("inputs") else { return Err(wrong("inputs is not a list")) };
+    crate::shape::check_inputs(inputs)?;
+    let part = |i: &CValue, key: &str| if let CValue::Obj(i) = i { i.get(key).cloned() } else { None };
+    let roles = [text("first"), text("second")].map(Some);
+    if !matches!(inputs.as_slice(), [a, b] if [part(a, "role"), part(b, "role")] == roles && part(a, "element") != part(b, "element"))
+    {
+        return Err(wrong("there must be two features, the first and the second"));
     }
+
     let Some(CValue::Obj(diagnostics)) = o.get("diagnostics") else {
         return Err(wrong("diagnostics is not an object"));
     };
+    let beside = measured_beside(row);
+    if diagnostics.len() != beside.len() || !beside.iter().all(|k| diagnostics.contains_key(*k)) {
+        return Err(wrong(&format!("the diagnostics of {} are not its own", row.variant)));
+    }
     for (key, v) in diagnostics {
         let good = match key.as_str() {
             "angle" => matches!(v, CValue::Num(x) if ANGLES.contains(x)),
             "axial" => matches!(v, CValue::Num(x) if *x >= 0.0),
-            "radial" => matches!(v, CValue::Num(_)),
             "at" => crate::is_vector(v),
-            _ => false,
+            _ => matches!(v, CValue::Num(_)),
         };
         if !good {
-            return Err(wrong(&format!("{key} is not a diagnostic of a relationship")));
+            return Err(wrong(&format!("{key} is out of range")));
         }
     }
+
     let Some(stands @ CValue::Obj(params)) = o.get("params") else { return Err(wrong("params is not an object")) };
+    let angular = number(params, "angular_threshold")?;
     let toward = params.get(PARAM_TOWARD);
-    if params.len() != 2 || number(params, "angular_threshold")? < 0.0 {
-        return Err(wrong("params must have an angular_threshold that is not negative, and toward"));
+    if params.len() != 2 || toward.is_none() {
+        return Err(wrong("params must have exactly the keys angular_threshold, toward"));
     }
-    if toward != Some(&CValue::Null) && !toward.is_some_and(crate::is_vector) {
-        return Err(wrong("toward is neither null nor three numbers"));
+    if ConstructParams::new(angular, 0.0).is_err() || (row.limit == Limit::Largest && angular > MOST_TILT) {
+        return Err(wrong("angular_threshold is out of range"));
+    }
+    let names_a_side = match toward {
+        Some(CValue::Null) => false,
+        Some(v @ CValue::Arr(a)) if crate::is_vector(v) && a.iter().any(|x| *x != CValue::Num(0.0)) => true,
+        _ => return Err(wrong("toward is neither null nor a direction")),
+    };
+    if names_a_side != (row.sign == Sign::Toward) {
+        return Err(wrong(&format!("toward is missing, or {} has no use for it", row.variant)));
     }
     if digest(o, "params_digest")? != valued::digest_of(stands)? {
         return Err(wrong("params_digest is not the digest of params"));
     }
     match o.get("target") {
         Some(CValue::Null) => {}
-        Some(CValue::Obj(target)) => check_target(target, quantity(kind)).map_err(|m| wrong(&m))?,
+        Some(CValue::Obj(target)) => check_target(target, row).map_err(|m| wrong(&m))?,
         _ => return Err(wrong("target is neither null nor an object")),
     }
     Ok(kind)
+}
+
+/// The diagnostics that a variant measures, by name.
+fn measured_beside(row: &RelationRow) -> &'static [&'static str] {
+    match (row.relation, row.limit) {
+        (Relation::PointCircle, _) => &["axial", "radial"],
+        (_, Limit::Largest) => &["angle", "at"],
+        (_, Limit::Smallest) => &["angle"],
+        (_, Limit::Unused) => &[],
+    }
 }
 
 /// The digest and the value that an event brings; `schema` when either is not right.
@@ -453,7 +519,7 @@ fn params_schema() -> CValue {
             ("x-untrusted", CValue::Bool(true)),
             (
                 "description",
-                text(&format!("{d} A decimal number with a unit, such as 12.500 mm; kept in these characters.")),
+                text(&format!("{d} A decimal number without an exponent and its unit, such as 12.500 mm; at most {MAX_NUMBER} characters before the unit. Kept as you write it.")),
             ),
         ])
     };
@@ -472,12 +538,12 @@ fn params_schema() -> CValue {
                     ("description", text(&inputs)),
                 ]),
             ),
-            (PARAM_LOWER, quantity("The lower limit of the deviation from the nominal, in the unit of the nominal.")),
+            (PARAM_LOWER, quantity("The lower limit of the deviation from the nominal, less than the upper one; with a minus sign below the nominal.")),
             ("name", name_schema()),
             (PARAM_NOMINAL, quantity("The nominal value, for a report. It changes nothing in the result, and nothing is decided with it.")),
             ("parent", id("Parent group UUID; the root group if omitted.")),
             (PARAM_TOWARD, three(ratio(), "The direction in which the value is positive: it is the greater the further the first feature lies that way. Needed for point_plane and deviation_along, refused for anything else. Any length; for a plane at least 0.1 rad away from the plane itself.")),
-            (PARAM_UPPER, quantity("The upper limit of the deviation from the nominal, in the unit of the nominal.")),
+            (PARAM_UPPER, quantity("The upper limit of the deviation from the nominal.")),
             ("variant", choices(&variants, "What is measured. Two lines have the length of their common perpendicular. line_plane_distance and plane_plane_distance are for parallel things only.")),
         ],
     )
@@ -557,17 +623,15 @@ mod tests {
 
     #[test]
     fn a_number_and_its_unit_are_taken_apart() {
-        for (given, expected) in [
-            ("12.500 mm", Some(("12.500", "mm"))),
-            ("+0.05mm", Some(("+0.05", "mm"))),
-            ("-3 deg", Some(("-3", "deg"))),
-            ("5", Some(("5", ""))),
-            ("1  mm", Some(("1", " mm"))),
-            ("1,5 mm", Some(("1", ",5 mm"))),
-            ("", Some(("", ""))),
-            ("\u{b5}m", Some(("", "\u{b5}m"))),
-        ] {
-            assert_eq!(authored(given), expected, "{given}");
+        for (given, number, unit) in
+            [("12.500 mm", "12.500", "mm"), ("+0.05mm", "+0.05", "mm"), ("-3 um", "-3", "um"), ("1 in", "1", "in")]
+        {
+            let a = authored("x", given, QuantityKind::Length).unwrap();
+            assert_eq!((a.number, a.unit.symbol()), (number, unit), "{given}");
+        }
+        for bad in ["", "5", "1  mm", "1,5 mm", "\u{b5}m", "5 \u{b5}m", "5 MM", "5 deg"] {
+            let m = authored("x", bad, QuantityKind::Length).err().unwrap();
+            assert!(m.contains("without an exponent and a unit of length, one of m, "), "{bad}: {m}");
         }
         // Every variant but the one for a cylinder, which no command makes yet.
         assert_eq!(offered().count(), RELATIONS.len() - 1);

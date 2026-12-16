@@ -162,7 +162,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 "value",
                 described(
                     "object",
-                    "The value as it is stored. Its members depend on the type. Every length in it is in metres.",
+                    "The value as it is stored. Its members depend on the type. Every number that is a length is in metres; what a caller wrote is a text with its unit.",
                 ),
             ),
         ]),
