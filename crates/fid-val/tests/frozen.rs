@@ -10,8 +10,9 @@ use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_rdl::{record_path, RdlDataset, RdlRelease, RdlStore};
 use fid_val::call::{digest, hex, points_of, unhex};
 use fid_val::{
-    load_criteria_dir, load_mapping_table, load_release, run_validation, ArtifactAnswer, ArtifactRunner, CaseOutcome,
-    CriteriaSet, MappingTable, ParamValue, Release, ReleaseCase, ValError,
+    load_criteria_dir, load_mapping_table, load_release, parse_release_json, run_validation, ArtifactAnswer,
+    ArtifactRunner, CaseOutcome, CaseResult, CriteriaSet, MappingTable, NotRunReason, ParamValue, Release, ReleaseCase,
+    ValError,
 };
 
 fn repo(rel: &str) -> PathBuf {
@@ -146,7 +147,23 @@ impl ArtifactRunner for KnowsTheAnswers {
     }
 }
 
-/// A right answer passes in every parameter, and a reference that is off by twice its limit fails.
+/// The vector `v` moved by `by` along the unit vector `along`.
+fn moved(v: [f64; 3], along: [f64; 3], by: f64) -> ParamValue {
+    ParamValue::Vec3([0, 1, 2].map(|k| v[k] + by * along[k]))
+}
+
+/// A unit vector perpendicular to the unit vector `d`.
+fn across(d: [f64; 3]) -> [f64; 3] {
+    let k = (0..3).min_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs())).unwrap();
+    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+    let length = d[i].hypot(d[j]);
+    let mut u = [0.0; 3];
+    (u[i], u[j]) = (-d[j] / length, d[i] / length);
+    u
+}
+
+/// A right answer passes in every parameter. A reference that is off by twice its limit fails with
+/// that deviation, and one that is moved along its own axis or plane does not deviate.
 #[test]
 fn ac6_right_answers_pass_and_shifted_references_fail() {
     let release = load_release(&release_dir().join("release.json")).unwrap();
@@ -163,30 +180,128 @@ fn ac6_right_answers_pass_and_shifted_references_fail() {
         assert!(case.deviations.keys().eq(reference.keys().filter(|k| !k.contains("_shift"))), "{case:?}");
     }
 
+    let mut seen = BTreeSet::new();
     for (i, case) in release.cases.iter().enumerate() {
         let limits = &criteria.get(&case.set, &case.set_version).unwrap().per_parameter_limits;
         for (name, limit) in limits {
-            let mut failed = |value: ParamValue| {
-                let mut shifted = release.clone();
-                shifted.cases[i].reference.get_mut(name).unwrap().value = value;
-                let results = run_validation(&shifted, &mappings, &criteria, &mut kernel).unwrap();
-                let ids = results.cases.iter().filter(|c| c.outcome == CaseOutcome::Failed).map(|c| c.case_id.clone());
-                let ids: Vec<String> = ids.collect();
-                assert!(ids.iter().all(|id| *id == case.case_id), "{ids:?}");
-                !ids.is_empty()
+            // The deviation of this parameter, in limits, from another reference, and if the case fails.
+            let mut with = |value: ParamValue| {
+                let mut other = release.clone();
+                other.cases[i].reference.get_mut(name).unwrap().value = value;
+                let results = run_validation(&other, &mappings, &criteria, &mut kernel).unwrap();
+                let failed = |c: &&_| -> bool { matches!(c, CaseResult { outcome: CaseOutcome::Failed, .. }) };
+                assert!(results.cases.iter().filter(failed).all(|c| c.case_id == case.case_id));
+                let this = results.cases.iter().find(|c| c.case_id == case.case_id).unwrap();
+                (this.deviations[name] / limit, failed(&this))
             };
-            match case.reference[name].value {
-                ParamValue::Scalar(x) => assert!(failed(ParamValue::Scalar(x + 2.0 * limit)), "{} {name}", case.set),
-                // A shift along the axis or in the plane changes nothing, so one of the three has to fail.
-                ParamValue::Vec3(v) => {
-                    let mut shift = |k: usize| {
-                        let mut v = v;
-                        v[k] += 2.0 * limit;
-                        failed(ParamValue::Vec3(v))
-                    };
-                    assert!((0..3).any(&mut shift), "{} {name}", case.set);
+            let mut off = |value: ParamValue| {
+                let (deviation, failed) = with(value);
+                assert!(failed && (deviation - 2.0).abs() < 0.01, "{} {name}: {deviation}", case.set);
+            };
+            let by = 2.0 * limit;
+            let v = match case.reference[name].value {
+                ParamValue::Scalar(x) => {
+                    off(ParamValue::Scalar(x + by));
+                    continue;
                 }
-            }
+                ParamValue::Vec3(v) => v,
+            };
+            // Whether the reference can be moved, or turned round, without a deviation.
+            let same = match name.as_str() {
+                "centre" => {
+                    for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                        off(moved(v, axis, by));
+                    }
+                    continue;
+                }
+                "point" if case.primitive == "plane" => {
+                    let normal = vector(case, "normal");
+                    off(moved(v, normal, by));
+                    moved(v, across(normal), by)
+                }
+                "point" => {
+                    let dir = vector(case, "dir");
+                    off(moved(v, across(dir), by));
+                    moved(v, dir, by)
+                }
+                "dir" | "normal" => {
+                    off(moved(v, across(v), by));
+                    let (deviation, failed) = with(moved(v, v, -2.0));
+                    seen.insert((case.primitive.as_str(), name.as_str()));
+                    // Only a cone has a direction that counts: from the apex into the cone.
+                    if case.primitive == "cone" {
+                        assert!(failed && (deviation * limit - std::f64::consts::PI).abs() < 1e-9, "{deviation}");
+                        continue;
+                    }
+                    moved(v, v, -2.0)
+                }
+                other => panic!("{other}"),
+            };
+            let (deviation, _) = with(same);
+            assert!(deviation < 0.01, "{} {name}: {deviation}", case.set);
+            seen.insert((case.primitive.as_str(), name.as_str()));
+        }
+    }
+    let vectors = [
+        ("circle3", "normal"),
+        ("cone", "dir"),
+        ("cone", "point"),
+        ("cylinder", "dir"),
+        ("cylinder", "point"),
+        ("line3", "dir"),
+        ("line3", "point"),
+        ("plane", "normal"),
+        ("plane", "point"),
+    ];
+    assert!(seen.into_iter().eq(vectors));
+}
+
+/// A frozen case of a family that the table has, but for another shape, stops the run: the family
+/// would look tested without it. A family that is not in the table at all is counted as not run.
+#[test]
+fn ac7_a_family_with_another_shape_is_refused() {
+    let release = load_release(&release_dir().join("release.json")).unwrap();
+    let (mappings, criteria) = tables();
+    let mut kernel = KnowsTheAnswers { release: release.clone(), mappings: mappings.clone(), asked: 0 };
+    let mut other = release.clone();
+    let case = other.cases.iter_mut().find(|c| c.primitive == "line3").unwrap();
+    case.primitive = "line".to_string();
+    let id = case.case_id.clone();
+    match run_validation(&other, &mappings, &criteria, &mut kernel) {
+        Err(ValError::MappingInvalid(why)) => {
+            assert_eq!(why, format!("{id}: the mapping table has no line ls in the set ls.line"))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(kernel.asked, 0);
+
+    let text = std::fs::read_to_string(repo("crates/fid-val/rdl/mappings.toml")).unwrap();
+    let parts = text.split("\n[[mapping]]\n").filter(|p| !p.starts_with("set = \"ls.line\"\n"));
+    let without = Path::new(env!("CARGO_TARGET_TMPDIR")).join("without-line.toml");
+    std::fs::write(&without, parts.collect::<Vec<_>>().join("\n[[mapping]]\n")).unwrap();
+    let mappings = load_mapping_table(&without).unwrap();
+    let results = run_validation(&release, &mappings, &criteria, &mut kernel).unwrap();
+    let not_run: Vec<_> = results.cases.iter().filter(|c| c.outcome == CaseOutcome::NotRun).collect();
+    assert_eq!((not_run.len(), not_run[0].reason.clone()), (1, Some(NotRunReason::NoMapping)));
+}
+
+/// A file with the cases in it cannot pass for a frozen release.
+#[test]
+fn ac7_a_file_with_cases_is_no_frozen_release() {
+    let text = std::fs::read_to_string(repo("fixtures/man/val-toy-v1/release.json")).unwrap();
+    assert!(parse_release_json(text.as_bytes()).is_ok());
+    let digest = text[text.find("sha256:").unwrap()..].split('"').next().unwrap();
+    let frozen = load_release(&release_dir().join("release.json")).unwrap().suite_digest;
+    for (from, to, want) in [
+        ("\"val-toy-v1\"", "\"rdl-release-1.0.0\"", "cannot have the name of a frozen release"),
+        (digest, frozen.as_str(), "suite_digest is not that of the cases"),
+        ("\"circle-05\"", "\"circle-15\"", "suite_digest is not that of the cases"),
+        ("\"val-release/v1\"", "\"val-release/v2\"", "schema is neither rdl-release/v1 nor val-release/v1"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        match parse_release_json(text.replace(from, to).as_bytes()) {
+            Err(ValError::ReleaseInvalid(why)) => assert!(why.contains(want), "{why}"),
+            other => panic!("{other:?}"),
         }
     }
 }
@@ -259,13 +374,14 @@ fn ac7_an_incomplete_or_changed_release_is_refused() {
 
     // Records that are right, in a release that is right, but that are no cases of a fit: in another
     // unit, for another kind of algorithm, or not generated.
-    for (from, to, want) in [
+    let changes = [
         (r#""unit":"m""#, r#""unit":"mm""#, "the input is points in mm, not points in m"),
         (r#""role":"points""#, r#""role":"weights""#, "the input is weights in m, not points in m"),
         ("fit.line3.ls", "filter.line3.ls", "filter.line3.ls is no fit"),
         (r#""tier":"G""#, r#""tier":"O""#, "there is no reference set yet"),
-    ] {
-        let why = refused(&format!("other-{}", want.len()), |d| one_changed_record(d, from, to));
+    ];
+    for (i, (from, to, want)) in changes.into_iter().enumerate() {
+        let why = refused(&format!("changed-{i}"), |d| one_changed_record(d, from, to));
         assert!(why.starts_with("rdl:") && why.contains(want), "{why}");
     }
 

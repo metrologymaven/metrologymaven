@@ -11,7 +11,9 @@ Usage: make_tables.py [--check]
 
 import importlib.util
 import pathlib
+import re
 import sys
+from decimal import Decimal
 
 HERE = pathlib.Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("asm_fixtures", HERE.parents[2] / "fixtures/man/asm/make_fixtures.py")
@@ -49,9 +51,21 @@ SHAPES = {
         "half_angle": ("feature.half_angle", SCALAR),
         "radius": (None, 'kind = "cone_radius"\npoint_param = "point"\ndir_param = "dir"\nangle_param = "half_angle"')}),
 }
-# rdl-mpe@1 in metres and radians.
-LIMITS = {"centre": "1e-8", "dir": "1e-8", "half_angle": "1e-8", "normal": "1e-8", "point": "1e-8", "radius": "1e-8",
-          "rms": "1e-9"}
+
+
+def limits():
+    """rdl-mpe@1 in metres and radians, read from the spec page that has it."""
+    text = (HERE.parents[2] / "spec/unc/rdl/ast/NODE.md").read_text(encoding="utf-8")
+    table = re.findall(r"^- Internal MPE table `rdl-mpe@1` \(defaults: (\S+) µm for position and radius, "
+                       r"(\S+) µrad for orientation, (\S+) µm for form\b", text, re.MULTILINE)
+    if len(table) != 1:
+        sys.exit("rdl-mpe@1 is not in the spec page of UNC.RDL.AST as expected")
+    position, orientation, form = (f"{Decimal(x).scaleb(-6).normalize():e}" for x in table[0])
+    return {"centre": position, "dir": orientation, "half_angle": orientation, "normal": orientation,
+            "point": position, "radius": position, "rms": form}
+
+
+LIMITS = limits()
 
 
 def shifts(rules):
@@ -81,11 +95,11 @@ def files():
             mappings += ["\n[mapping.output]"] + [f'{k} = "{path}"' for k, (path, _) in rules.items() if path]
             for param, (_, kind) in rules.items():
                 mappings += ["\n[[mapping.compare_rules]]", f'param = "{param}"', kind]
-            limits = "".join(f"{k} = {x}\n" for k, x in LIMITS.items() if k in rules)
+            lines = "".join(f"{k} = {x}\n" for k, x in LIMITS.items() if k in rules)
             out[f"criteria/{family}-{VERSION}.toml"] = (
                 "# The internal limits rdl-mpe@1 of UNC.RDL.AST [unverified against PTB's published test conditions],\n"
                 "# in metres and radians. Written by make_tables.py. CC-BY-4.0.\n"
-                f'set = "{family}"\nversion = "{VERSION}"\n\n[limits]\n{limits}')
+                f'set = "{family}"\nversion = "{VERSION}"\n\n[limits]\n{lines}')
     out["mappings.toml"] = "\n".join(mappings) + "\n"
     return {name: text.encode("ascii") for name, text in out.items()}
 
