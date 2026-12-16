@@ -38,10 +38,10 @@ fn algorithm_table() -> Option<AlgorithmTable> {
     crate::stand_in::table()
 }
 
-/// The algorithms of this build: none until the `fid-kernel` assembly crate exists.
+/// The algorithms of this build: those of the kernel assembly (spec node `KRN.MAN.ASM`).
 #[cfg(not(feature = "test-algorithms"))]
 fn algorithm_table() -> Option<AlgorithmTable> {
-    AlgorithmTable::new(Vec::new(), fid_kci::CardRegistry::default()).ok()
+    fid_kernel::table().ok()
 }
 
 /// Attaches the generated manifest core digest `embedded` (if any) to `table`. A constant that

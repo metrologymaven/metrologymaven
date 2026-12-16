@@ -24,6 +24,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # lives in vendor/fid-clarabel/crate and is audited by `cargo xtask conic-audit`.
 "fid-clarabel" = "kernel"
 "fid-fit" = "kernel"
+# Kernel assembly (KRN.MAN.ASM): the one algorithm table; KNP-1, only fid-fit, fid-kci and fid-solv.
+"fid-kernel" = "kernel"
 # Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
 "fid-construct" = "kernel"
 # Outlier policies and point selection (KRN.OUT.POL first): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
