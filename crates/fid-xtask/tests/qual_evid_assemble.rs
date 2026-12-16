@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_qual::evid::layout::{MemberKind, Statement};
-use fid_xtask::qual::evid::assemble::{parse_members, AsmError, Known};
+use fid_xtask::qual::evid::assemble::{parse_members, run, AsmError, Known};
 use fid_xtask::rel::version::Channel;
 use std::collections::BTreeMap;
 use std::fs;
@@ -209,6 +209,8 @@ fn reports_that_do_not_fit_are_named() {
             "but rdl_suite of the kernel manifest is sha256:",
         ),
         ("replay/corpus-report.json", "{", "".into(), "replay_corpus", "cannot be read as JSON"),
+        // Also where no field is compared.
+        ("sbom/vex.json", "{", "".into(), "vex", "cannot be read as JSON"),
         (
             "kernel/kernel-manifest.json",
             "{\"artifacts\"",
@@ -243,11 +245,21 @@ fn a_member_that_is_not_required_may_be_absent() {
     let mut case = Case::new("nightly");
     let list = fs::read_to_string(release_list()).unwrap();
     case.list = case.dir.join("members.toml");
-    fs::write(&case.list, list.replace("required = true", "required = false")).unwrap();
+    // Without the manifest nothing could be compared, so it stays required.
+    let none = list.replace("required = true", "required = false");
+    fs::write(&case.list, &none).unwrap();
+    let (code, printed) = case.run_as("v1.4.0-nightly.20261216", "nightly");
+    assert!(code == 2 && printed.contains("exactly one kernel_manifest, a required one"), "{printed}");
+    fs::write(&case.list, none.replacen("required = false", "required = true", 1)).unwrap();
     fs::remove_file(case.inputs.join("sbom/vex.json")).unwrap();
     let (code, printed) = case.run_as("v1.4.0-nightly.20261216", "nightly");
     assert_eq!(code, 0, "{printed}");
     assert_eq!(printed, "note: vex/vex.json is not required and not there\nevidence: complete, 11 members\n");
+    // A report that is there is compared, required or not.
+    let other = Case { list: case.list.clone(), ..Case::new("nightly-wrong") };
+    other.change("kernel/xart-report.json", "\"wasm_artifact_sha256\":\"sha256:", "\"wasm_artifact_sha256\":\"");
+    let (code, printed) = other.run_as("v1.4.0-nightly.20261216", "nightly");
+    assert!(code == 1 && printed.contains("mismatched xart_report/xart-report.json"), "{printed}");
     // REQ-QUAL.EVID.ASSEMBLE-001: for a release this list will not do, and nothing is written.
     let case = Case { list: case.list, ..Case::new("not-required") };
     let (code, printed) = case.run();
@@ -274,9 +286,75 @@ fn an_entry_with_a_star_takes_every_file_that_ends_so() {
     assert!(text.contains("\"path\":\"sbom/*.spdx.json\",\"problem\":\"missing\""), "{text}");
 }
 
+/// A manifest with two modules does not say which of them a report is about.
+#[test]
+fn two_modules_in_the_manifest_fit_no_report() {
+    let case = Case::new("modules");
+    let file = "kernel/kernel-manifest.json";
+    let text = fs::read_to_string(case.inputs.join(file)).unwrap();
+    let start = text.find("{\"role\":\"wasm\"").unwrap();
+    let module = &text[start..=start + text[start..].find('}').unwrap()];
+    let second = module.replace("wasm32-wasip1", "wasm32-wasip2");
+    case.change(file, module, &format!("{module},{second}"));
+    let text = case.problems();
+    assert!(!text.contains("no kernel manifest"), "{text}");
+    assert_eq!(text.matches("has not exactly one kernel_wasm").count(), 2, "{text}");
+}
+
+/// The digest of the core can be asked for besides the one that stands for the kernel.
+#[test]
+fn a_report_can_name_the_core_as_well() {
+    let mut case = Case::new("core");
+    case.list = case.dir.join("members.toml");
+    let (from, to) =
+        ("names = { \"/wasm_artifact_sha256\"", "names = { \"/core\" = \"kernel_core\", \"/wasm_artifact_sha256\"");
+    let list = fs::read_to_string(release_list()).unwrap();
+    assert_eq!(list.matches(from).count(), 1);
+    fs::write(&case.list, list.replace(from, to)).unwrap();
+    let manifest = fs::read_to_string(case.inputs.join("kernel/kernel-manifest.json")).unwrap();
+    let (_, digest) = manifest.split_once("\"core_digest\":\"").unwrap();
+    case.change("kernel/xart-report.json", "{", &format!("{{\"core\":\"{}\",", &digest[..71]));
+    let (code, printed) = case.run();
+    assert_eq!(code, 0, "{printed}");
+    let wrong = Case { list: case.list.clone(), ..Case::new("core-wrong") };
+    wrong.change("kernel/xart-report.json", "{", &format!("{{\"core\":\"sha256:{}\",", "0".repeat(64)));
+    assert!(wrong.problems().contains("but kernel_core of the kernel manifest is sha256:"));
+}
+
+/// What the statement could not list is a problem of that file, and the gate gets to read it.
+#[test]
+fn files_that_cannot_be_members_are_named() {
+    let case = Case::new("name");
+    fs::write(case.inputs.join("sbom/Setup.spdx.json"), "{}").unwrap();
+    let text = case.problems();
+    assert!(text.contains("cannot have a file of this name") && text.contains("sbom/Setup.spdx.json"), "{text}");
+    let list = fs::read_to_string(release_list()).unwrap();
+    // `sbom/*.json` takes the files of two other entries as well.
+    let mut case = Case::new("twice");
+    case.list = case.dir.join("members.toml");
+    fs::write(&case.list, list.replace("sbom/*.spdx.json", "sbom/*.json")).unwrap();
+    let text = case.problems();
+    assert_eq!(text.matches("the file is another member already").count(), 2, "{text}");
+    // Two folders, one name.
+    let mut case = Case::new("place");
+    case.list = case.dir.join("members.toml");
+    let second = "\n[[member]]\nkind = \"vex\"\ninput = \"more/vex.json\"\nproducer = \"X\"\nrequired = true\nredistribution = \"public\"\n";
+    fs::write(&case.list, list + second).unwrap();
+    fs::create_dir(case.inputs.join("more")).unwrap();
+    fs::write(case.inputs.join("more/vex.json"), "{}").unwrap();
+    assert_eq!(case.problems().matches("two files have this place in the bundle").count(), 1);
+}
+
 #[test]
 fn wrong_calls_write_nothing() {
     let case = Case::new("calls");
+    let list = fs::read(release_list()).unwrap();
+    fs::write(case.dir.join("members.toml"), list).unwrap();
+    for commit in ["", "1234", &"A".repeat(40), &"g".repeat(40)] {
+        let e = run("v1.4.0", Channel::Stable, commit, &case.inputs, &case.dir.join("members.toml"), &case.out());
+        assert!(matches!(e, Err(AsmError::Config(m)) if m.starts_with("--commit")), "{commit}");
+        assert!(!case.out().exists());
+    }
     for (release, channel) in [("1.4.0", "stable"), ("v1.4.0-beta.1", "stable"), ("v1.4.0", "canary")] {
         assert_eq!(case.run_as(release, channel).0, 2, "{release} {channel}");
         assert!(!case.out().exists());
@@ -305,6 +383,8 @@ fn the_list_of_the_release_is_whole() {
     let list = fs::read(release_list()).unwrap();
     let specs = parse_members(&list, Channel::Stable).unwrap();
     assert_eq!(specs.len(), MemberKind::ALL.len());
+    let judged: Vec<_> = specs.iter().filter(|s| s.status.is_some()).map(|s| s.kind).collect();
+    assert_eq!(judged, [MemberKind::XartReport, MemberKind::VulnGate]);
     assert!(specs.iter().all(|s| s.omission_reason.is_none()));
     let xart = specs.iter().find(|s| s.kind == MemberKind::XartReport).unwrap();
     assert_eq!(xart.names, [("/wasm_artifact_sha256".to_string(), Known::KernelWasm)]);
@@ -320,6 +400,8 @@ fn a_wrong_list_is_refused() {
         ("members/1", "members/2", "needs schema"),
         (xart, "", "a xart_report has to name the kernel"),
         (xart, "names = { \"/wasm_artifact_sha256\" = \"rdl_suite\" }", "a xart_report has to name the kernel"),
+        // Two builds can have one core.
+        (xart, "names = { \"/core\" = \"kernel_core\" }", "a xart_report has to name the kernel"),
         (xart, "names = { \"/wasm_artifact_sha256\" = \"wasm\" }", "is no field with a known digest"),
         (xart, "names = { \"wasm_artifact_sha256\" = \"kernel_wasm\" }", "is no field with a known digest"),
         (suite, "", "a validation_report has to name the reference data"),
