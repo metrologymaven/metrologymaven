@@ -66,6 +66,9 @@ impl SplitMix64 {
 
 /// Computes the angle in radians between two 3D vectors after strictly validating finiteness and
 /// unit length (`|norm - 1| <= 1e-9`) so `NaN` or scaled vectors never collapse to `0.0 rad`.
+///
+/// The angle is the arc tangent of cross and dot product. An arc cosine has no value between 0 and
+/// 1.5e-8 rad, and the limits here go down to 1e-11 rad.
 pub fn verified_axis_angle_rad(a: [f64; 3], b: [f64; 3], label: &str) -> Result<f64, NorthStarError> {
     if !a.iter().all(|v| v.is_finite()) || !b.iter().all(|v| v.is_finite()) {
         return Err(NorthStarError::new("NS-ANTI-GAME", format!("{label} vector contains non-finite component")));
@@ -79,12 +82,10 @@ pub fn verified_axis_angle_rad(a: [f64; 3], b: [f64; 3], label: &str) -> Result<
         ));
     }
     let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).abs();
-    let clamped = if dot > 1.0 { 1.0 } else { dot };
-    let angle = clamped.acos();
-    if !angle.is_finite() {
-        return Err(NorthStarError::new("NS-ANTI-GAME", format!("{label} angle is non-finite")));
-    }
-    Ok(angle)
+    let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let across = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+    fid_num::f::atan2(across, dot)
+        .map_err(|_| NorthStarError::new("NS-ANTI-GAME", format!("{label} angle is non-finite")))
 }
 
 /// Runs all Pillar P1 speed, scale and deterministic payload benchmarks.
