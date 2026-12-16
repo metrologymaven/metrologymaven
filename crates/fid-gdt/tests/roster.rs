@@ -157,7 +157,7 @@ fn malformed_values_are_refused() {
     let wrap = |e: String| format!(r#"{{"version":"dmt-reviewers/v1","entries":[{e}]}}"#);
     let cases: Vec<(String, &str)> = vec![
         (r#"{"version":"dmt-reviewers/v2","entries":[]}"#.to_string(), "roster_invalid{version}"),
-        (r#"{"version":"dmt-reviewers/v1","entries":{}}"#.to_string(), "roster_invalid{entries}"),
+        (r#"{"version":"dmt-reviewers/v1","entries":{}}"#.to_string(), "roster_invalid{$}"),
         (r#"{"version":"dmt-reviewers/v1","entries":[1]}"#.to_string(), "roster_invalid{entries}"),
         (r#"[]"#.to_string(), "roster_invalid{$}"),
         (r#"{"version":"dmt-reviewers/v1","entries":["#.to_string(), "roster_invalid{$}"),
@@ -321,6 +321,50 @@ fn ac3_digest_is_order_independent_and_matches_reference() {
     // The digest covers the canonical bytes exactly.
     assert_eq!(fid_canon::digest_bytes(a.canonical_bytes()).0, a.digest().to_bytes());
     assert_eq!(fid_canon::canonicalize(a.canonical_bytes()).unwrap(), a.canonical_bytes());
+}
+
+/// The normalised form loads as the same roster, so that a package can carry the bytes that the
+/// digest names. Only these exact bytes do. Fixtures from the Python reference.
+#[test]
+fn the_normalised_form_loads_as_the_same_roster() {
+    let status =
+        |name: &str| std::fs::read(format!("{}/../../fixtures/gdt/status/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    for name in ["roster", "roster_foreign"] {
+        let normal = status(&format!("{name}.normalised.json"));
+        let file = Roster::load(&status(&format!("{name}.json"))).unwrap();
+        assert_eq!(file.canonical_bytes(), normal);
+        assert_eq!(Roster::load(&normal).unwrap(), file);
+        assert_eq!(fid_canon::digest_bytes(&normal).0, file.digest().to_bytes());
+    }
+    let normal = String::from_utf8(load("roster_ok.json").unwrap().canonical_bytes().to_vec()).unwrap();
+    assert_eq!(Roster::load(normal.as_bytes()).unwrap(), load("roster_ok.json").unwrap());
+
+    let keyed = |entries: &str| format!(r#"{{"entries":{{{entries}}},"version":"dmt-reviewers/v1"}}"#);
+    let one = |principals: &str, more: &str| {
+        format!(
+            r#"{{"basis":"community","dialects":["asme"],"display_name":"A"{more},"principals":[{principals}],"valid_from":"2026-01-01"}}"#
+        )
+    };
+    assert!(Roster::load(keyed(&format!(r#""a":{}"#, one(r#""human:a","human:b""#, ""))).as_bytes()).is_ok());
+    for (bytes, why) in [
+        (format!("{normal}\n"), "roster_invalid{$}"),
+        (normal.replacen(':', ": ", 1), "roster_invalid{$}"),
+        (keyed(&format!(r#""a":{}"#, one(r#""human:b","human:a""#, ""))), "roster_invalid{$}"),
+        (keyed(&format!(r#""a":{0},"a":{0}"#, one(r#""human:a""#, ""))), "roster_invalid{a}"),
+        (keyed(&format!(r#""a":{}"#, one(r#""human:a""#, r#","id":"a""#))), "roster_invalid{id}"),
+        (keyed(&format!(r#""a":{0},"b":{0}"#, one(r#""human:a""#, ""))), "roster_duplicate{human:a}"),
+        (keyed(r#""a":[]"#), "roster_invalid{entries}"),
+    ] {
+        assert_eq!(err(bytes.as_bytes()), why, "{bytes}");
+    }
+
+    let many = |n: usize| {
+        let entries: Vec<String> =
+            (0..n).map(|i| format!(r#""r{i:04}":{}"#, one(&format!(r#""human:p{i}""#), ""))).collect();
+        keyed(&entries.join(","))
+    };
+    assert_eq!(Roster::load(many(MAX_ENTRIES).as_bytes()).unwrap().len(), MAX_ENTRIES);
+    assert_eq!(err(many(MAX_ENTRIES + 1).as_bytes()), "roster_invalid{entries}");
 }
 
 #[test]

@@ -181,47 +181,39 @@ fn ac4_streamed_synthetic_point_set_stays_under_200_mib_rss() {
     }
 }
 
+/// Registers and rosters as `fid-gdt` writes them (`fixtures/gdt/status/`).
 #[test]
-fn a_register_laid_out_as_the_status_command_does_is_gathered_with_all_its_rosters() {
+fn a_real_register_is_gathered_with_all_its_rosters() {
     let file = |name: &str| {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/gdt/status/");
         std::fs::read(format!("{folder}{name}")).unwrap()
     };
     let mut cas = MemoryBlobStore::new();
-    let roster = cas.insert(JSON_MEDIA_TYPE, file("roster.json"));
-    let earlier = cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.json"));
-    // The real register, but for the digest of its roster: that one is of the normalised
-    // roster, which nothing puts into a store yet (open question in TRUST.PKG.CONTENT.EVID).
-    let register = String::from_utf8(file("currency/register_r2.json")).unwrap();
-    let own = "sha256:46dd25bc3028e71065bf121f1570a01753d984087ec0796f45a008d2a84d81e7";
-    assert_eq!(register.matches(own).count(), 2);
-    let register = register.replace(own, roster.as_str());
+    let roster = cas.insert(JSON_MEDIA_TYPE, file("roster.normalised.json"));
+    let other = cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.normalised.json"));
     let gathered = |cas: &MemoryBlobStore, register: Digest| {
         let record = ResultRecord { id: "r".into(), input_digests: vec![], interpretation_register: Some(register) };
         let members = gather(cas, &[record], EvidenceTier::Results)?.interp_members;
         Ok::<_, PkgError>(members.iter().map(|m| m.digest).collect::<Vec<_>>())
     };
-    let r2 = cas.insert(JSON_MEDIA_TYPE, register.clone().into_bytes());
+    let r2 = cas.insert(JSON_MEDIA_TYPE, file("currency/register_r2.json"));
     assert_eq!(gathered(&cas, r2), Ok(vec![r2, roster]));
 
-    // A register whose earlier reviews were checked against another roster needs that one too.
-    let trusted = format!(r#""trusted_rosters":["{roster}"#);
-    assert!(register.contains(&trusted));
-    let both = register.replace(&trusted, &format!(r#""trusted_rosters":["{earlier}","{roster}"#));
-    let both = cas.insert(JSON_MEDIA_TYPE, both.into_bytes());
-    let mut rosters = [roster, earlier];
+    // This register's own roster is not the one that earlier reviews were checked against.
+    let foreign = cas.insert(JSON_MEDIA_TYPE, file("foreign_roster/register.json"));
+    let mut rosters = [roster, other];
     rosters.sort_by_key(|d| d.hex().to_owned());
-    assert_eq!(gathered(&cas, both), Ok(vec![both, rosters[0], rosters[1]]));
-    cas.remove(&earlier);
-    assert_eq!(gathered(&cas, both), Err(PkgError::RegisterMissing(earlier)));
-
-    // Its own roster is needed also if it is not a trusted one.
-    let untrusted = register.replace(&trusted, &format!(r#""trusted_rosters":["{earlier}"#));
-    let untrusted = cas.insert(JSON_MEDIA_TYPE, untrusted.into_bytes());
-    cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.json"));
-    assert_eq!(gathered(&cas, untrusted), Ok(vec![untrusted, rosters[0], rosters[1]]));
+    assert_eq!(gathered(&cas, foreign), Ok(vec![foreign, rosters[0], rosters[1]]));
+    for missing in rosters {
+        let mut cas = cas.clone();
+        cas.remove(&missing);
+        assert_eq!(gathered(&cas, foreign), Err(PkgError::RegisterMissing(missing)));
+    }
 
     // Without both members nobody can say which rosters are needed.
+    let register = String::from_utf8(file("currency/register_r2.json")).unwrap();
+    let trusted = format!(r#""trusted_rosters":["{roster}"#);
+    assert!(register.contains(&trusted));
     for broken in [
         register.replace("built_from", "made_from"),
         register.replace("\"roster_digest\"", "\"roster\""),
