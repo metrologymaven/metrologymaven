@@ -19,6 +19,7 @@ mcp: [construct_fit_centres]
 journal: [construct.fit_centres@1]
 updated: 2026-12-15
 built_in: [fid-construct, fid-construct-cmd]
+built_pr: 889
 ---
 
 # KRN.CONS.ELEM.FITC: Best fit through feature centres and element points
