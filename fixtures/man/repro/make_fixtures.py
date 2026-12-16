@@ -425,15 +425,15 @@ def expected(files):
 
 
 # --- golden calls for the reproducible reference artifact ------------------------------------------
-# The reference module registers no algorithm, so of the KRN.MAN.WASM calls only those whose
-# outcome does not depend on a registered algorithm apply, relabelled by hand from the shim's
+# The reference module registers no test algorithm, so of the KRN.MAN.WASM calls only those whose
+# outcome does not depend on one apply, relabelled by hand from the shim's
 # table (crates/fid-kernel-wasm/src/shim.rs): a malformed call is `malformed_call` (exit 2)
 # whatever is registered; `unknown-algorithm` stays `unknown_algorithm` (exit 1); and every
 # well-formed call of the KCI vectors (kci-call-*, all digests correct) names an algorithm the
 # reference module does not have, so it is `unknown_algorithm` (exit 1). Calls that rely on
 # a stand-in algorithm's behaviour (digest checks, failures, resource limits) are left out.
 def reference_calls():
-    rows = ["# KRN.MAN.REPRO golden calls for the reproducible reference artifact (no algorithms registered).",
+    rows = ["# KRN.MAN.REPRO golden calls for the reproducible reference artifact (no test algorithms registered).",
             "# Written by fixtures/man/repro/make_fixtures.py from fixtures/man/wasm/calls-v1.txt. CC-BY-4.0.",
             "# Format: <name><TAB><any | wasm><TAB><canonical call><TAB><runner exit><TAB><expected stdout>."]
     src = (ROOT / "fixtures" / "man" / "wasm" / "calls-v1.txt").read_text(encoding="utf-8")
