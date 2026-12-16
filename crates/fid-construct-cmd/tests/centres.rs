@@ -15,7 +15,7 @@ use fid_fit::contract::{Fit, FittedFeature, PointsView, Primitive};
 use fid_fit::ls_rnd::{default_params, Circle3Ls};
 use fid_fit_cmd::shape::feature_value;
 use fid_fit_cmd::{fit_members, params_value};
-use fid_project::{FixedSource, TreeEvent, Uuid};
+use fid_project::{ReplaySource, TreeEvent, Uuid};
 
 const HOLES: &str = include_str!("../../../fixtures/cons/fitc-boltcircle-v1/holes.tsv");
 
@@ -27,7 +27,7 @@ fn holes() -> Vec<FittedFeature> {
 fn call(state: &State, inputs: &[String], more: &[(&str, CValue)]) -> Result<CValue, BusError> {
     let ids = CValue::Arr(inputs.iter().map(|i| s(i)).collect());
     let call = obj(&[&[("inputs", ids), ("name", s("bolt circle")), ("id", s(NEW))], more].concat());
-    run_fit_centres(state, &call, ns(), &mut FixedSource::new(Vec::new())).map(|e| e.body)
+    run_fit_centres(state, &call, ns(), &mut ReplaySource::new(vec![])).map(|e| e.body)
 }
 
 fn on(features: &[FittedFeature], target: &str) -> Result<CValue, BusError> {
@@ -47,10 +47,8 @@ fn the_value_is_the_fit_on_the_centres() {
     let (stored, value) = value_of(&body).unwrap();
     assert_eq!(at(&body, &["digest"]), s(stored.as_str()));
 
-    let xyz: Vec<f64> = holes
-        .iter()
-        .flat_map(|h| if let FittedFeature::Circle3 { c, .. } = h { *c } else { panic!() })
-        .collect();
+    let xyz: Vec<f64> =
+        holes.iter().flat_map(|h| if let FittedFeature::Circle3 { c, .. } = h { *c } else { panic!() }).collect();
     let direct = Circle3Ls.fit(&PointsView::new(&xyz, None).unwrap(), &default_params(), None).unwrap();
     assert_eq!(at(value, &["feature"]), feature_value(&direct.feature).unwrap());
     for (key, member) in fit_members(&direct) {
@@ -67,8 +65,7 @@ fn the_value_is_the_fit_on_the_centres() {
     let CValue::Arr(inputs) = at(value, &["inputs"]) else { panic!() };
     assert_eq!(inputs.len(), 8);
     for (i, input) in inputs.iter().enumerate() {
-        let expected =
-            obj(&[("digest", s(state.values[i].0.as_str())), ("element", s(&id(i))), ("role", s("centre"))]);
+        let expected = obj(&[("digest", s(state.values[i].0.as_str())), ("element", s(&id(i))), ("role", s("centre"))]);
         assert_eq!(input, &expected);
     }
 
@@ -165,7 +162,7 @@ fn a_forged_value_is_refused() {
         (forged(&["fit"], Some(s("x"))), "fit is not an algorithm ID"),
         (forged(&["fit"], Some(s("fit.plane.ls@1.0.0"))), "of another kind"),
         (forged(&["feature", "r"], Some(n(0.06))), "not the digest of the feature"),
-        (given(&POINT), "not one that can be fitted"),
+        (given(&POINT), "not of a kind that this command makes"),
         (given(&FLOOR), "of another kind"),
         (params(&["primitive"], Some(s("plane"))), "not those of this fit"),
         (params(&["fit"], Some(CValue::Null)), "not those of this fit"),
@@ -206,5 +203,7 @@ fn the_definition_names_what_can_be_fitted() {
     assert!(says.contains("circle3 (3 or more), line3 (2 or more), plane (3 or more), sphere (4 or more)"), "{says}");
     let kinds = at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]);
     assert_eq!(kinds, targets);
+    let CValue::Obj(members) = at(&d.result_schema, &["properties", "feature", "properties"]) else { panic!() };
+    assert_eq!(members.keys().collect::<Vec<_>>(), ["c", "d", "kind", "n", "p", "r"]);
     assert!(TARGETS.iter().all(|t| IN_SPACE.contains(&t.0)) && !IN_SPACE.contains(&Primitive::Circle2));
 }

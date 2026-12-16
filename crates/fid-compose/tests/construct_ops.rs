@@ -403,7 +403,8 @@ fn an_edge_as_typed() {
 fn a_bolt_circle_through_fitted_holes() {
     let base = temp_dir("construct-bolt-circle");
     let dir = new_project(&base);
-    let t = &mut open(&base);
+    let mut session = open(&base);
+    let t = &mut session;
     let mut holes = Vec::new();
     for i in 0..6 {
         let (angle, off) = (f64::from(i) * std::f64::consts::FRAC_PI_3, if i % 2 == 0 { 0.01 } else { -0.01 });
@@ -422,16 +423,17 @@ fn a_bolt_circle_through_fitted_holes() {
     // Two holes are too few, and a plane has no centre; neither leaves anything behind.
     let before = journal_headers(&dir).len();
     let few = construct(t, "fit_centres", &all[..2], &[("primitive", s("circle3"))]);
-    refused(few, &ErrorCode::Validation, "3");
+    refused(few, &ErrorCode::ValidationError, "3");
     let plane = committed(construct(t, "fit_centres", &all, &[("primitive", s("plane"))]));
     let with_plane = [all[0], all[1], &element(&plane)];
     let wrong = construct(t, "fit_centres", &with_plane, &[("primitive", s("circle3"))]);
-    refused(wrong, &ErrorCode::Validation, "has no centre");
+    refused(wrong, &ErrorCode::ValidationError, "has no centre");
     assert_eq!(journal_headers(&dir).len(), before + 1);
 
     // The bolt circle is a feature like any other: its axis point and its value, after the project is
     // opened again.
     let id = element(&bolt);
+    drop(session);
     let t = &mut open(&base);
     assert_eq!(member(&shown(t, &id), &["value", "feature"]), member(&bolt, &["feature"]));
     let foot = committed(construct(t, "project_element", &[&id, &element(&plane)], &[]));

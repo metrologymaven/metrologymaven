@@ -11,7 +11,7 @@ use fid_canon::CValue;
 use fid_construct::contract::{ConstructAlgorithmId, ConstructedElement};
 use fid_construct::ops_table::Op;
 use fid_fit::contract::Primitive;
-use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong};
+use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong, Members};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 
@@ -48,6 +48,21 @@ pub(crate) fn check_inputs(inputs: &[CValue]) -> Result<(), TreeError> {
     Ok(())
 }
 
+/// The kind of the feature of a value, which is one of `kinds` and has the numbers of `output_digest`.
+pub(crate) fn exact_feature(o: &Members, kinds: &[Primitive]) -> Result<Primitive, TreeError> {
+    let exact = feature_of(o.get("feature"))?;
+    if !kinds.contains(&exact.primitive()) {
+        return Err(wrong("the feature is not of a kind that this command makes"));
+    }
+    // The kernel gives features with unit directions and their sign, and the long axis of an ellipse
+    // first. Its digest is over every bit of those numbers, so it can be made again from them.
+    let element = ConstructedElement::restored(&exact).map_err(|e| wrong(&format!("the feature: {e}")))?;
+    if digest(o, "output_digest")? != element.digest() {
+        return Err(wrong("output_digest is not the digest of the feature"));
+    }
+    Ok(exact.primitive())
+}
+
 /// The kind of the feature in the value of an event of `op`, or what is wrong with the value.
 pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     let o = exactly(Some(value), "it", &KEYS)?;
@@ -55,11 +70,7 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     if algorithm.op() != op.as_str() {
         return Err(wrong("the algorithm is of another operation"));
     }
-    let exact = feature_of(o.get("feature"))?;
-    let feature = exact.primitive();
-    if !IN_SPACE.contains(&feature) {
-        return Err(wrong("the feature is not one in space"));
-    }
+    let feature = exact_feature(o, &IN_SPACE)?;
 
     let Some(CValue::Arr(inputs)) = o.get("inputs") else { return Err(wrong("inputs is not a list")) };
     if inputs.is_empty() || inputs.len() > MAX_INPUTS {
@@ -90,12 +101,6 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
         }
     }
 
-    // The kernel gives features with unit directions and their sign, and the long axis of an ellipse
-    // first. Its digest is over every bit of those numbers, so it can be made again from them.
-    let element = ConstructedElement::restored(&exact).map_err(|e| wrong(&format!("the feature: {e}")))?;
-    if digest(o, "output_digest")? != element.digest() {
-        return Err(wrong("output_digest is not the digest of the feature"));
-    }
     let stands = o.get("params");
     let params = exactly(stands, "params", &["angular_threshold", "distance_threshold", "toward", "values"])?;
     for key in ["angular_threshold", "distance_threshold"] {

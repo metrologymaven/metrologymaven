@@ -156,10 +156,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if algorithm.op() != "fit_centres" {
         return Err(wrong("the algorithm is of another command"));
     }
-    let feature = crate::shape::exact_feature(o)?;
-    if !TARGETS.iter().any(|t| t.0 == feature) {
-        return Err(wrong("the feature is not one that can be fitted through centres"));
-    }
+    let feature = crate::shape::exact_feature(o, &TARGETS.map(|t| t.0))?;
     let fit = AlgorithmId::parse(text_of(o, "fit")?).map_err(|_| wrong("fit is not an algorithm ID"))?;
     if (fit.module.as_str(), fit.feature.as_str()) != ("fit", feature.slug()) {
         return Err(wrong("the fit makes features of another kind"));
@@ -258,10 +255,8 @@ fn params_schema() -> CValue {
         "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. The centre is all that counts, not the radius or the tilt.",
         there.join(", ")
     );
-    let targets: Vec<String> = TARGETS
-        .iter()
-        .map(|(p, _)| format!("{} ({} or more)", p.slug(), p.requirement().min_points))
-        .collect();
+    let targets: Vec<String> =
+        TARGETS.iter().map(|(p, _)| format!("{} ({} or more)", p.slug(), p.requirement().min_points)).collect();
     let primitive = format!("What is fitted, and how many centres it needs: {}.", targets.join(", "));
     let least = TARGETS.iter().map(|(p, _)| p.requirement().min_points).min().unwrap_or(2);
     object(

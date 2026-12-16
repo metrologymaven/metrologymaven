@@ -350,7 +350,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definition_says_what_goes_together() {
     let defs = command_defs().unwrap();
-    let def = defs.last().unwrap();
+    let def = defs.iter().find(|d| d.id == "construct.relate_elements").unwrap();
     assert_eq!(format!("{}@{}", def.id, def.major), RELATE);
     assert_eq!(def.effects, [RELATE]);
     let def = def.to_value();
