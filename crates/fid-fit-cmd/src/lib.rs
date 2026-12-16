@@ -159,7 +159,7 @@ fn internal(m: &str) -> BusError {
 
 /// The bus error of a fit that gives no result: a parameter out of range is a fault of the call, points
 /// that do not determine the feature are one of the state, and the rest is a fault of the computation.
-fn fit_error(e: &FitError) -> BusError {
+pub fn fit_error(e: &FitError) -> BusError {
     let m = format!("{}: {e}", e.code());
     match e {
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
@@ -212,7 +212,7 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
 }
 
 /// Every parameter of the fit. The two patterns name each field, so that a new one cannot go missing.
-fn params_value(p: &FitParams) -> CValue {
+pub fn params_value(p: &FitParams) -> CValue {
     let FitParams { method, constraints: given, thresholds, weights, nlls } = p;
     let Thresholds { rank_tol, min_coverage, eig_ratio_max, planarity_ratio_min, cond_max } = thresholds;
     let mut constraints = BTreeMap::new();
@@ -271,6 +271,36 @@ fn digest_of(v: &CValue) -> Result<Digest, BusError> {
     Ok(value_digest(&bytes))
 }
 
+/// What a fit says beside its feature, as members of a value: `diagnostics`, `residuals` and `stats`.
+/// [`shape::check_fit`] checks them.
+pub fn fit_members(r: &FitResult) -> [(&'static str, CValue); 3] {
+    let (s, d) = (&r.stats, &r.diagnostics);
+    [
+        (
+            "diagnostics",
+            obj([
+                ("cond", num(d.cond)),
+                ("grad_norm", num(d.grad_norm)),
+                ("iterations", count(d.iterations)),
+                ("rank", count(d.rank)),
+                ("stop", text(d.stop.as_str())),
+            ]),
+        ),
+        ("residuals", nums(&r.residuals)),
+        (
+            "stats",
+            obj([
+                ("max", num(s.max)),
+                ("mean", num(s.mean)),
+                ("min", num(s.min)),
+                ("n", count(s.n)),
+                ("rms", num(s.rms)),
+                ("std_dev", num(s.std_dev)),
+            ]),
+        ),
+    ]
+}
+
 fn result_value(
     c: &FitCommand,
     pts: &PointsView<'_>,
@@ -289,40 +319,17 @@ fn result_value(
         projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
     }
     let params = params_value(params);
-    let (s, d) = (&r.stats, &r.diagnostics);
     let mut value = obj([
         ("algorithm", text(&r.algorithm.to_string())),
-        (
-            "diagnostics",
-            obj([
-                ("cond", num(d.cond)),
-                ("grad_norm", num(d.grad_norm)),
-                ("iterations", count(d.iterations)),
-                ("rank", count(d.rank)),
-                ("stop", text(d.stop.as_str())),
-            ]),
-        ),
         ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),
         ("input", obj([("digest", text(input.as_str())), ("element", text(&element.to_string()))])),
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),
         ("params", params),
-        ("residuals", nums(&r.residuals)),
         ("seed", CValue::Null),
-        (
-            "stats",
-            obj([
-                ("max", num(s.max)),
-                ("mean", num(s.mean)),
-                ("min", num(s.min)),
-                ("n", count(s.n)),
-                ("rms", num(s.rms)),
-                ("std_dev", num(s.std_dev)),
-            ]),
-        ),
     ]);
     if let CValue::Obj(o) = &mut value {
-        o.extend(projection.into_iter().map(|(k, v)| (k.to_string(), v)));
+        o.extend(projection.into_iter().chain(fit_members(r)).map(|(k, v)| (k.to_string(), v)));
     }
     Ok(value)
 }

@@ -212,6 +212,12 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         return Err(wrong("seed is not null"));
     }
 
+    check_fit(o)?;
+    Ok(command.primitive)
+}
+
+/// Checks the members of a value that [`crate::fit_members`] gives, and returns the number of points.
+pub fn check_fit(o: &Members) -> Result<usize, TreeError> {
     let diagnostics =
         exactly(o.get("diagnostics"), "diagnostics", &["cond", "grad_norm", "iterations", "rank", "stop"])?;
     for key in ["cond", "grad_norm"] {
@@ -237,5 +243,5 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     for key in ["mean", "rms", "std_dev"] {
         number(stats, key)?;
     }
-    Ok(command.primitive)
+    Ok(residuals.len())
 }

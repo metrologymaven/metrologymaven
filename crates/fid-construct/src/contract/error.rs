@@ -23,6 +23,7 @@
 
 use core::fmt;
 
+use fid_fit::contract::Primitive;
 use fid_num::NumError;
 
 use super::geom::InputKind;
@@ -175,6 +176,9 @@ pub enum ConstructError {
     /// An input or output feature is not a valid fitted feature (`code` is the
     /// `fid_fit::contract::FitError` code, for example `non_finite` or `invalid_direction`).
     InvalidFeature { index: Option<usize>, code: &'static str },
+    /// The least-squares fit of `primitive` inside a construction gave no result (`code` is the
+    /// `fid_fit::contract::FitError` code, for example `collinear`).
+    Fit { primitive: Primitive, code: &'static str },
     /// A numeric kernel error (non-finite value, domain error, ...).
     Num(NumError),
 }
@@ -192,6 +196,7 @@ impl ConstructError {
             ConstructError::InvalidParams { .. } => "invalid_params",
             ConstructError::MissingParam { .. } => "missing_param",
             ConstructError::InvalidFeature { .. } => "invalid_feature",
+            ConstructError::Fit { .. } => "fit",
             ConstructError::Num(_) => "numeric",
         }
     }
@@ -226,6 +231,9 @@ impl fmt::Display for ConstructError {
             }
             ConstructError::InvalidFeature { index: None, code } => {
                 write!(f, "construct: output is not a valid feature ({code})")
+            }
+            ConstructError::Fit { primitive, code } => {
+                write!(f, "construct: the fit of a {} gave no result ({code})", primitive.slug())
             }
             ConstructError::Num(e) => write!(f, "construct: {e}"),
         }

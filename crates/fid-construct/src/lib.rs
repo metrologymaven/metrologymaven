@@ -7,6 +7,7 @@
 
 pub mod auto_pair;
 pub mod contract;
+pub mod elem_fitc;
 pub mod elem_prim;
 pub mod elem_shape;
 pub mod ops_intlin;

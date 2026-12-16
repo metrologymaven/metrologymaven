@@ -193,42 +193,8 @@ fn result_schema(c: &FitCommand) -> CValue {
     };
     let keys = feature_keys(p);
     let feature = object(&keys, keys.iter().map(|k| (*k, part(k))).collect());
-    let cond = if c.radius {
-        "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
-    } else {
-        "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
-    };
-    let stops =
-        [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step, StopReason::Cost];
-    let diagnostics = object(
-        &["cond", "grad_norm", "iterations", "rank", "stop"],
-        vec![
-            ("cond", saying(ratio(), cond)),
-            ("grad_norm", saying(ratio(), "Gradient left at the end, in scaled coordinates.")),
-            ("iterations", described("integer", "Steps of the solver; 0 for a direct fit.")),
-            ("rank", described("integer", "Number of quantities that were fitted.")),
-            (
-                "stop",
-                obj([
-                    ("type", text("string")),
-                    ("enum", strs(&stops.map(StopReason::as_str))),
-                    ("description", text("Why the fit ended.")),
-                ]),
-            ),
-        ],
-    );
-    let residual = residual(p);
-    let stats = object(
-        &["max", "mean", "min", "n", "rms", "std_dev"],
-        vec![
-            ("max", saying(length(), &format!("Largest residual. A residual is {residual}."))),
-            ("mean", saying(length(), "Mean residual, with the signs.")),
-            ("min", saying(length(), &format!("Smallest residual. A residual is {residual}."))),
-            ("n", described("integer", "Number of points.")),
-            ("rms", saying(length(), "Root mean square of the residuals.")),
-            ("std_dev", saying(length(), "Standard deviation of the residuals about their mean, with the divisor n.")),
-        ],
-    );
+    let diagnostics = diagnostics_schema(cond(p));
+    let stats = stats_schema(residual(p));
     let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics),
@@ -251,6 +217,53 @@ fn result_schema(c: &FitCommand) -> CValue {
     }
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
     object(&required, members)
+}
+
+/// What `cond` is for a fit of `p`.
+pub fn cond(p: Primitive) -> &'static str {
+    if matches!(p, Primitive::Circle2 | Primitive::Circle3 | Primitive::Sphere) {
+        "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
+    } else {
+        "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
+    }
+}
+
+/// What the solver of a fit says; `cond` says what the number of that name is.
+pub fn diagnostics_schema(cond: &str) -> CValue {
+    let stops =
+        [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step, StopReason::Cost];
+    object(
+        &["cond", "grad_norm", "iterations", "rank", "stop"],
+        vec![
+            ("cond", saying(ratio(), cond)),
+            ("grad_norm", saying(ratio(), "Gradient left at the end, in scaled coordinates.")),
+            ("iterations", described("integer", "Steps of the solver; 0 for a direct fit.")),
+            ("rank", described("integer", "Number of quantities that were fitted.")),
+            (
+                "stop",
+                obj([
+                    ("type", text("string")),
+                    ("enum", strs(&stops.map(StopReason::as_str))),
+                    ("description", text("Why the fit ended.")),
+                ]),
+            ),
+        ],
+    )
+}
+
+/// The statistics of the residuals; `residual` says what one is.
+pub fn stats_schema(residual: &str) -> CValue {
+    object(
+        &["max", "mean", "min", "n", "rms", "std_dev"],
+        vec![
+            ("max", saying(length(), &format!("Largest residual. A residual is {residual}."))),
+            ("mean", saying(length(), "Mean residual, with the signs.")),
+            ("min", saying(length(), &format!("Smallest residual. A residual is {residual}."))),
+            ("n", described("integer", "Number of points.")),
+            ("rms", saying(length(), "Root mean square of the residuals.")),
+            ("std_dev", saying(length(), "Standard deviation of the residuals about their mean, with the divisor n.")),
+        ],
+    )
 }
 
 fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
