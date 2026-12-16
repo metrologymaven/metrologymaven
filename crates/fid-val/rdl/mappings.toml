@@ -1,0 +1,509 @@
+# The families of fid-rdl-gen to the fits of the kernel (KRN.MAN.VAL.RUN). Written by make_tables.py.
+# CC-BY-4.0.
+version = "val-map-rdl@1"
+
+[[mapping]]
+set = "ls.line"
+primitive = "line3"
+case_type = "ls"
+algorithm = "fit.line3.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.plane"
+primitive = "plane"
+case_type = "ls"
+algorithm = "fit.plane.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+point = "feature.p"
+normal = "feature.n"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "plane_offset"
+normal_param = "normal"
+
+[[mapping.compare_rules]]
+param = "normal"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.circle"
+primitive = "circle3"
+case_type = "ls"
+algorithm = "fit.circle3.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+normal = "feature.n"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "normal"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.circle.partial"
+primitive = "circle3"
+case_type = "ls"
+algorithm = "fit.circle3.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+normal = "feature.n"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "normal"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.circle.noise"
+primitive = "circle3"
+case_type = "ls"
+algorithm = "fit.circle3.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+normal = "feature.n"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "normal"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.circle.outlier"
+primitive = "circle3"
+case_type = "ls"
+algorithm = "fit.circle3.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+normal = "feature.n"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "normal"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.sphere"
+primitive = "sphere"
+case_type = "ls"
+algorithm = "fit.sphere.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.sphere.cap"
+primitive = "sphere"
+case_type = "ls"
+algorithm = "fit.sphere.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.sphere.noise"
+primitive = "sphere"
+case_type = "ls"
+algorithm = "fit.sphere.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.sphere.outlier"
+primitive = "sphere"
+case_type = "ls"
+algorithm = "fit.sphere.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+
+[mapping.output]
+centre = "feature.c"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "centre"
+kind = "point3d"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cylinder"
+primitive = "cylinder"
+case_type = "ls"
+algorithm = "fit.cylinder.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cylinder.partial"
+primitive = "cylinder"
+case_type = "ls"
+algorithm = "fit.cylinder.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cylinder.aspect"
+primitive = "cylinder"
+case_type = "ls"
+algorithm = "fit.cylinder.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cylinder.noise"
+primitive = "cylinder"
+case_type = "ls"
+algorithm = "fit.cylinder.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cylinder.outlier"
+primitive = "cylinder"
+case_type = "ls"
+algorithm = "fit.cylinder.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.p"
+dir = "feature.d"
+radius = "feature.r"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = true
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cone"
+primitive = "cone"
+case_type = "ls"
+algorithm = "fit.cone.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.apex"
+dir = "feature.d"
+half_angle = "feature.half_angle"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = false
+
+[[mapping.compare_rules]]
+param = "half_angle"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "cone_radius"
+point_param = "point"
+dir_param = "dir"
+angle_param = "half_angle"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"
+
+[[mapping]]
+set = "ls.cone.angle"
+primitive = "cone"
+case_type = "ls"
+algorithm = "fit.cone.ls@1.0.0"
+params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+seed = 1
+
+[mapping.output]
+point = "feature.apex"
+dir = "feature.d"
+half_angle = "feature.half_angle"
+rms = "stats.rms"
+
+[[mapping.compare_rules]]
+param = "point"
+kind = "axis_point"
+dir_param = "dir"
+
+[[mapping.compare_rules]]
+param = "dir"
+kind = "direction"
+sign_invariant = false
+
+[[mapping.compare_rules]]
+param = "half_angle"
+kind = "scalar"
+
+[[mapping.compare_rules]]
+param = "radius"
+kind = "cone_radius"
+point_param = "point"
+dir_param = "dir"
+angle_param = "half_angle"
+
+[[mapping.compare_rules]]
+param = "rms"
+kind = "scalar"

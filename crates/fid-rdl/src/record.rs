@@ -361,7 +361,7 @@ fn digits(b: &[u8], mut i: usize) -> usize {
 }
 
 /// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, at most [`MAX_DECIMAL`] bytes.
-fn decimal_ok(s: &str) -> bool {
+pub(crate) fn decimal_ok(s: &str) -> bool {
     let b = s.as_bytes();
     if b.is_empty() || b.len() > MAX_DECIMAL {
         return false;

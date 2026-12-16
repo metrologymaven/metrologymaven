@@ -15,7 +15,6 @@
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_kci::kci::Sha256;
-use fid_rdl::RdlDataset;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -32,7 +31,7 @@ use crate::call::{kernel_answer, kernel_call, value_at, Answer};
 pub const RUN_RESULTS_SCHEMA: &str = "val-run-results/v1";
 /// Maximum TOML mapping or criteria file size (1 MiB).
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
-/// Maximum release manifest or record file size (16 MiB).
+/// Maximum size of a release that has the cases in it (16 MiB).
 pub const MAX_RELEASE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum JSON nesting depth for release/output parsing.
 pub const MAX_JSON_DEPTH: usize = 32;
@@ -491,16 +490,23 @@ pub struct Release {
     pub cases: Vec<ReleaseCase>,
 }
 
-/// Loads a frozen release manifest from `path` (bounded `<= 16 MiB`).
-/// Also validates any referenced `rdl_record` file via `fid_rdl::RdlDataset::from_json` when present.
+/// Loads a release from `path`: a frozen one (`rdl-release/v1`) with the records and inputs next to
+/// it, or a file that has the cases in it, as the fixtures do.
 pub fn load_release(path: &Path) -> Result<Release, ValError> {
-    let raw = read_bounded(path, MAX_RELEASE_BYTES, ValError::ReleaseInvalid)?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    parse_release_json(&raw, Some(base_dir))
+    let raw = read_bounded(path, fid_rdl::MAX_RELEASE_BYTES, ValError::ReleaseInvalid)?;
+    let schema = parse_with_limits(&raw, fid_rdl::MAX_RELEASE_BYTES, MAX_JSON_DEPTH).ok();
+    let schema = schema.and_then(|v| match v {
+        CValue::Obj(mut o) => o.remove("schema"),
+        _ => None,
+    });
+    if schema == Some(CValue::Str(fid_rdl::RELEASE_SCHEMA.to_string())) {
+        return crate::frozen::load(&raw, path.parent().unwrap_or_else(|| Path::new(".")));
+    }
+    parse_release_json(&raw)
 }
 
-/// Parses a release manifest from canonical JSON bytes.
-pub fn parse_release_json(bytes: &[u8], base_dir: Option<&Path>) -> Result<Release, ValError> {
+/// Parses a release that has the cases in it.
+pub fn parse_release_json(bytes: &[u8]) -> Result<Release, ValError> {
     let val = parse_with_limits(bytes, MAX_RELEASE_BYTES, MAX_JSON_DEPTH).map_err(|e| match e {
         CanonError::InputLimit => ValError::ReleaseInvalid("release exceeds size/depth limit".into()),
         other => ValError::ReleaseInvalid(format!("invalid release JSON: {other}")),
@@ -543,13 +549,6 @@ pub fn parse_release_json(bytes: &[u8], base_dir: Option<&Path>) -> Result<Relea
         let set_version = get_s("set_version")?;
         let primitive = get_s("primitive")?;
         let case_type = get_s("case_type")?;
-
-        // If the case points to an `rdl-dataset/v1` record file, validate it through fid-rdl.
-        if let (Some(CValue::Str(rel_rec)), Some(dir)) = (co.get("rdl_record"), base_dir) {
-            let rec_bytes = read_bounded(&dir.join(rel_rec), fid_rdl::MAX_RECORD_BYTES, ValError::ReleaseInvalid)?;
-            let _ds = RdlDataset::from_json(&rec_bytes)
-                .map_err(|e| ValError::ReleaseInvalid(format!("{ctx}.rdl_record: {e}")))?;
-        }
 
         let Some(CValue::Arr(pts_arr)) = co.get("points") else {
             return Err(ValError::ReleaseInvalid(format!("{ctx}: missing points array")));
