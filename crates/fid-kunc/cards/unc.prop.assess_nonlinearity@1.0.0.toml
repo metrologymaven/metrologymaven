@@ -1,0 +1,19 @@
+# Spec card (UNC.PROP.NLIN). Cite designators and clause numbers only; never paste standards text.
+id = "unc.prop.assess_nonlinearity@1.0.0"
+title = "Assessment of whether linear propagation of uncertainty is good enough (criteria nlin@1)"
+method = "The model is evaluated one standard uncertainty up and down for every input, at the four corners for every pair among at most 32 inputs (the ones that change the output most), and at 512 draws of all inputs from their distributions and correlations, each with the one opposite. At each point the straight line through the estimates with the given sensitivities is taken off. Differences of what is left give, per output, the curvature h along inputs and between them and the cubic terms e_i and q_ij beside the first-order contributions w_i. The curvature counts with tr((h R)^2) / 2, where R is the correlation matrix, and the cubic terms with the sum of 6 |w_i e_i| + 15 e_i^2 and of 2 |w_i q_ij| + 3 q_ij^2. The draws give the variance of what is left plus the size of twice its covariance with the line. V2 is the sum of curvature and cubic terms, or the value from the draws if that gives a worse outcome. V1 is the first-order variance. The outcome is linear_adequate up to V2 / V1 = 0.01, second_order_needed up to 0.1, and use_mcm above, or if V1 is zero or below 1e-6 V2, or if a kink is in reach, or if a probe fails. Sensitivities never come from the probes."
+applicability = "Any model that linear propagation accepts. The value from the draws is an estimate: for a term of fourth order its relative standard deviation is about two thirds. A step or kink that fewer than about one in a thousand draws reach is not seen. The curvature and the cubic terms take the inputs as normal, and the cubic terms as not correlated. The thresholds have not been reviewed by an uncertainty expert, and the criteria have not been compared with the amendment to the guide. Where it matters, validate with a propagation of distributions (unc.prop.validate_lpu)."
+references = [
+  "JCGM 100:2008, clause 5.1.2, note on terms of higher order [unverified: clause numbering]",
+  "JCGM 100:2008, amendment of 2026 on nonlinearity [unverified: designator and clauses, text not compared]",
+  "JCGM 101:2008, clause 8 (validation against a Monte Carlo method) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A probe without a finite value gives the outcome use_mcm with the reason probe_failed and the input, not an error.",
+  "An estimate that overflows gives use_mcm with the reason not_finite.",
+  "A first-order result that counts a kink in reach gives use_mcm with the reason kink_in_reach.",
+  "A first-order result of another model returns values; a kernel that is not that of the manifest returns provenance.",
+]
+validation = "Reproduces fixtures/unc/nlin (second derivatives taken symbolically, exact rational arithmetic) within 1e-12, and the closed-form variance of cubic polynomials in one and two normal inputs. The draws are compared with closed-form variances for terms up to the fourth order, in up to three inputs, with correlations, and for each distribution, within their scatter."

@@ -490,9 +490,14 @@ impl BlockModel<'_> {
         self.slots
     }
 
+    /// The value slot of every output, in ID order.
+    pub(crate) fn output_slots(&self) -> &[usize] {
+        &self.outputs
+    }
+
     /// Step 2 of a trial: every operator once, in Kahn order. `v` has one value per slot,
     /// those of the inputs set by the caller, and gets those of the output ports; `t` is only
-    /// named in an error. `prop::propagate` calls it at the estimates.
+    /// named in an error. `prop::propagate` calls it at the estimates, `prop::nlin` near them.
     pub(crate) fn operate(&self, v: &mut [f64], t: u64) -> Result<(), TrialError> {
         for op in &self.ops {
             let mut inputs = Vec::with_capacity(op.ports_in.len());

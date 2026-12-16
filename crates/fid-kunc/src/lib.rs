@@ -21,7 +21,8 @@
 //! tangent contract, the tangent table and the `tangent-coverage@1` report, see
 //! [`prop::lpu::tan`]; its test-only central-difference harness is `tangent_harness`, behind
 //! the `tangent-harness` feature), `UNC.PROP.LPU.COMB` (linear propagation through the model
-//! graph with its coverage factor, `unc.prop.lpu@1.0.0`, see [`prop::propagate_lpu`]) and
+//! graph with its coverage factor, `unc.prop.lpu@1.0.0`, see [`prop::propagate_lpu`]),
+//! `UNC.PROP.NLIN` (whether that linear result can be trusted, see [`prop::nlin`]) and
 //! `UNC.PROP.MVAR.PARAM` (the feature covariance type and
 //! the `fcov-param@1` parameterisations, see [`prop::mvar::param`]), `UNC.PROP.MVAR.VMCM`
 //! (joint Monte Carlo sample covariance and Mahalanobis coverage region of a characteristic

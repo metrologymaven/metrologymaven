@@ -1,0 +1,13 @@
+model,quantity,value
+cosine_error,digest,sha256:3e857b8e192e98935932673937b294693c32901e578848fc3a8257a2a43c5766
+cosine_error,curvature,3cf6849b86a12b9c
+cosine_error,v1,3d06849b86a12b9a
+linear,digest,sha256:a719e17fc5836f9d7a332077da98f578c17fdbaf0ef726d4b7aebc857abc2ad3
+linear,curvature,0000000000000000
+linear,v1,3cd5400000000000
+product,digest,sha256:b54109623341c44ced19d53097d336a29df5509fcd2f78d8657764a5c0e18dda
+product,curvature,3ff0000000000000
+product,v1,0000000000000000
+quadratic,digest,sha256:32c0071be4b97c0ab3f9a620143994bfd4b76bfa6abf9f6ba63a864fd43c81ab
+quadratic,curvature,3f5677402864223e
+quadratic,v1,3fbaa886a7239ae5
