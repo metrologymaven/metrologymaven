@@ -43,11 +43,12 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 ## Requirements
 
 - **REQ-AUTO.CLI.ARGS-001** When a quantity parameter is given as a decimal followed by a unit symbol, with or without a space, the parser shall pass the decimal digits exactly as typed and the unit symbol exactly as typed to the bus.
-- **REQ-AUTO.CLI.ARGS-002** If a quantity parameter is given without a unit, then the parser shall fail with `usage_error` naming the parameter and its accepted units, and shall send nothing.
+- **REQ-AUTO.CLI.ARGS-002** If a quantity parameter of another kind than `dimensionless` is given without a unit, then the parser shall fail with `usage_error` naming the parameter and its accepted units, and shall send nothing.
 - **REQ-AUTO.CLI.ARGS-003** The parser shall never convert, round or reformat the decimal of a quantity, including leading and trailing zeros and exponent notation.
 - **REQ-AUTO.CLI.ARGS-004** When `--params` names a JSON document, the parser shall read it with a bounded reader (1 MiB, depth 32) and merge explicit flags over it, explicit flags winning.
 - **REQ-AUTO.CLI.ARGS-005** The parser shall mark every value of a `path_like` parameter that is not a root handle as a raw path, so the gate can decide on it.
 - **REQ-AUTO.CLI.ARGS-006** If a number without a unit, on the command line or in a JSON value, cannot be passed as a JSON number without a change of its value, then the parser shall refuse it with `usage_error`.
+- **REQ-AUTO.CLI.ARGS-007** When a quantity parameter of kind `dimensionless` is given without a unit, the parser shall pass the decimal digits exactly as typed with the unit `1`.
 
 ## Acceptance criteria
 
@@ -57,6 +58,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **AC-4** Given `--params -` with stdin `{"offset":{"value":"3","unit":"in"},"label":"a"}` and flag `--label b`, then the bus receives label `b` and offset `3 in`.
 - **AC-5** (error path) Given a 2 MiB params file, then exit code 2 with `params_too_large`.
 - **AC-6** (error path) Given an integer parameter `count` and `--count 9007199254740993` (2^53 + 1), then exit code 2, the message names `count`, and the fake bus receives nothing.
+- **AC-7** Given a parameter of kind `dimensionless` and the text `0.50`, then the bus receives value `"0.50"` and unit `"1"`; a length given as `0` is still refused.
 
 ## Design
 
@@ -66,7 +68,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 
 | Declared (`null` aside) | Text |
 |---|---|
-| `x-quantity` | a decimal with a unit |
+| `x-quantity` | a decimal with a unit; for kind `dimensionless` the unit `1` may be left out |
 | text only, enums and references included | taken as it is |
 | boolean only | `true` or `false` |
 | integer or number only | a decimal without a unit |
@@ -86,12 +88,13 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 
 ## Build prompt
 
-> In crate `fid-cli`, implement parameter parsing from the projection's `ParamSpec`s. Quantities accept `<decimal><unit>` or `<decimal> <unit>`; pass the decimal text and unit symbol to the bus exactly as typed (no parsing to f64, no reformatting). Missing unit → exit 2 `usage_error` naming the parameter and its accepted units. Support `--params <handle>` or `--params -` (bounded JSON, 1 MiB, depth 32), with explicit flags overriding. Mark non-handle values of `path_like` parameters as `RawPath` for the gate. Acceptance: the five cases in the spec, run against the fake bus. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; never convert units in the CLI (CONSTITUTION §4: one journaled rounding in CORE).
+> In crate `fid-cli`, implement parameter parsing from the projection's `ParamSpec`s. Quantities accept `<decimal><unit>` or `<decimal> <unit>`; pass the decimal text and unit symbol to the bus exactly as typed (no parsing to f64, no reformatting). Missing unit (except for kind `dimensionless`, whose unit is `1`) → exit 2 `usage_error` naming the parameter and its accepted units. Support `--params <handle>` or `--params -` (bounded JSON, 1 MiB, depth 32), with explicit flags overriding. Mark non-handle values of `path_like` parameters as `RawPath` for the gate. Acceptance: the cases in the spec, run against the fake bus. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; never convert units in the CLI (CONSTITUTION §4: one journaled rounding in CORE).
 
 ## Open questions
 
 - **Numbers without a unit (decided with the code):** REQ-003 spoke of every numeric literal. On the bus a number without a unit is a JSON number, which has no trailing zeros, so `1.50` arrives as 1.5. REQ-003 now covers quantities, where the digits carry meaning, and REQ-006 refuses any other number whose value would change. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1.
 - **`--params` reads standard input or a root handle only.** A raw path is refused for every principal. Nothing implements `HandleReader` yet; that belongs to `AUTO.CLI.TARGET`.
+- **Pure numbers (REQ-007, added later):** `--plane-normal "0 1"` was the only way to type a component of a direction. The kind `dimensionless` has one unit in the catalogue, so a number without a unit can mean nothing else. A test fails when the catalogue gives that kind a second unit, or the unit `1` to another kind. The unit still goes to the bus, so the journal holds the same as before. Where a manifest declares another unit for the kind, the number needs its unit. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1 (2026-12-15).
 
 ## Children
 
