@@ -39,6 +39,23 @@ pub const ALG_BISECT_PLANES: &str = "construct.bisect.planes@1.0.0";
 const ROLE_FIRST: &str = "first";
 const ROLE_SECOND: &str = "second";
 
+/// What the bisectors and the symmetry elements measure on their inputs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MidDiagnostics {
+    /// The angle between the two features, from 0 to `pi / 2`, rad.
+    pub angle: f64,
+    /// Where the angle between two lines is halved: the shortest distance between them, m.
+    pub skew_distance: Option<f64>,
+    /// Two circles: how far the centre of the one lies from the axis through the other, m.
+    pub axis_distance: Option<f64>,
+}
+
+impl MidDiagnostics {
+    const fn of(angle: f64) -> Self {
+        Self { angle, skew_distance: None, axis_distance: None }
+    }
+}
+
 /// Bisector branch selection (REQ-KRN.CONS.OPS.MID-004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BisectBranch {
@@ -207,7 +224,14 @@ fn compute_bisect_plane(p1: V3, u1: V3, p2: V3, u2: V3, branch: BisectBranch) ->
     Ok(FittedFeature::Plane { p: p_int, n: normal })
 }
 
-fn compute_bisect_line(p1: V3, u1: V3, p2: V3, u2: V3, branch: BisectBranch) -> Result<FittedFeature, ConstructError> {
+/// The bisector, and the shortest distance between the two lines.
+fn compute_bisect_line(
+    p1: V3,
+    u1: V3,
+    p2: V3,
+    u2: V3,
+    branch: BisectBranch,
+) -> Result<(FittedFeature, f64), ConstructError> {
     const OP: &str = "construct.bisect.lines";
     // Closest points from the common perpendicular n = u1 x u2. The 2x2 normal equations divide by
     // 1 - (u1.u2)^2, which cancels for nearly parallel lines; |n|^2 does not.
@@ -228,7 +252,7 @@ fn compute_bisect_line(p1: V3, u1: V3, p2: V3, u2: V3, branch: BisectBranch) -> 
         BisectBranch::Obtuse => sub3(u1, u2),
     };
     let d = canonical_dir(raw_d)?;
-    Ok(FittedFeature::Line3 { p: p_mid, d })
+    Ok((FittedFeature::Line3 { p: p_mid, d }, norm3(sub3(q2, q1))?))
 }
 
 // ------------------------------------------------------------------ 1. MidpointPoints
@@ -289,12 +313,13 @@ impl SymmetryPlanes {
     }
 }
 
-impl Construction for SymmetryPlanes {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+impl SymmetryPlanes {
+    /// The element, and what was measured on the way.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, MidDiagnostics), ConstructError> {
         const OP: &str = "construct.symmetry.planes";
         let allow_intersecting = read_allow_intersecting(params)?;
         let FittedFeature::Plane { p: p1, n: n1 } =
@@ -319,7 +344,7 @@ impl Construction for SymmetryPlanes {
         let (u1, u2, theta) = align_directions(n1, n2)?;
         if allow_intersecting && theta > params.angular_threshold() {
             let feat = compute_bisect_plane(p1, u1, p2, u2, BisectBranch::Acute)?;
-            return ConstructedElement::feature(&feat);
+            return Ok((ConstructedElement::feature(&feat)?, MidDiagnostics::of(theta)));
         }
         check_parallel_angle(theta, params.angular_threshold())?;
 
@@ -328,7 +353,17 @@ impl Construction for SymmetryPlanes {
         let q2 = sub3(p1, scale3(u2, dist12));
         let p_mid = check_v3(OP, scale3(add3(p1, q2), 0.5))?;
         let n_mid = canonical_dir(add3(u1, u2))?;
-        ConstructedElement::feature(&FittedFeature::Plane { p: p_mid, n: n_mid })
+        Ok((ConstructedElement::feature(&FittedFeature::Plane { p: p_mid, n: n_mid })?, MidDiagnostics::of(theta)))
+    }
+}
+
+impl Construction for SymmetryPlanes {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(element, _)| element)
     }
 }
 
@@ -349,12 +384,13 @@ impl SymmetryLines {
     }
 }
 
-impl Construction for SymmetryLines {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+impl SymmetryLines {
+    /// The element, and what was measured on the way.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, MidDiagnostics), ConstructError> {
         const OP: &str = "construct.symmetry.lines";
         let allow_intersecting = read_allow_intersecting(params)?;
         let FittedFeature::Line3 { p: p1, d: d1 } =
@@ -378,8 +414,9 @@ impl Construction for SymmetryLines {
 
         let (u1, u2, theta) = align_directions(d1, d2)?;
         if allow_intersecting && theta > params.angular_threshold() {
-            let feat = compute_bisect_line(p1, u1, p2, u2, BisectBranch::Acute)?;
-            return ConstructedElement::feature(&feat);
+            let (feat, skew) = compute_bisect_line(p1, u1, p2, u2, BisectBranch::Acute)?;
+            let seen = MidDiagnostics { skew_distance: Some(skew), ..MidDiagnostics::of(theta) };
+            return Ok((ConstructedElement::feature(&feat)?, seen));
         }
         check_parallel_angle(theta, params.angular_threshold())?;
 
@@ -388,7 +425,17 @@ impl Construction for SymmetryLines {
         let q2 = add3(p2, scale3(u2, proj));
         let p_mid = check_v3(OP, scale3(add3(p1, q2), 0.5))?;
         let d_mid = canonical_dir(add3(u1, u2))?;
-        ConstructedElement::feature(&FittedFeature::Line3 { p: p_mid, d: d_mid })
+        Ok((ConstructedElement::feature(&FittedFeature::Line3 { p: p_mid, d: d_mid })?, MidDiagnostics::of(theta)))
+    }
+}
+
+impl Construction for SymmetryLines {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(element, _)| element)
     }
 }
 
@@ -409,12 +456,13 @@ impl SymmetryCircles {
     }
 }
 
-impl Construction for SymmetryCircles {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+impl SymmetryCircles {
+    /// The element, and what was measured on the way.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, MidDiagnostics), ConstructError> {
         const OP: &str = "construct.symmetry.circles";
         let FittedFeature::Circle3 { c: c1, n: n1, r: r1 } =
             *inputs.feature(&self.first, InputKind::Feature(Primitive::Circle3))?
@@ -451,7 +499,18 @@ impl Construction for SymmetryCircles {
 
         let c_mid = check_v3(OP, scale3(add3(c1, c2), 0.5))?;
         let r_mid = check_fin(OP, 0.5 * (r1 + r2))?;
-        ConstructedElement::feature(&FittedFeature::Circle3 { c: c_mid, n: n_mid, r: r_mid })
+        let element = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_mid, n: n_mid, r: r_mid })?;
+        Ok((element, MidDiagnostics { axis_distance: Some(axis_dist), ..MidDiagnostics::of(theta) }))
+    }
+}
+
+impl Construction for SymmetryCircles {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(element, _)| element)
     }
 }
 
@@ -472,12 +531,13 @@ impl BisectLines {
     }
 }
 
-impl Construction for BisectLines {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+impl BisectLines {
+    /// The element, and what was measured on the way.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, MidDiagnostics), ConstructError> {
         let branch = BisectBranch::from_params(params)?;
         let FittedFeature::Line3 { p: p1, d: d1 } =
             *inputs.feature(&self.first, InputKind::Feature(Primitive::Line3))?
@@ -502,8 +562,19 @@ impl Construction for BisectLines {
         if theta <= params.angular_threshold() {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
         }
-        let feat = compute_bisect_line(p1, u1, p2, u2, branch)?;
-        ConstructedElement::feature(&feat)
+        let (feat, skew) = compute_bisect_line(p1, u1, p2, u2, branch)?;
+        let seen = MidDiagnostics { skew_distance: Some(skew), ..MidDiagnostics::of(theta) };
+        Ok((ConstructedElement::feature(&feat)?, seen))
+    }
+}
+
+impl Construction for BisectLines {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(element, _)| element)
     }
 }
 
@@ -524,12 +595,13 @@ impl BisectPlanes {
     }
 }
 
-impl Construction for BisectPlanes {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+impl BisectPlanes {
+    /// The element, and what was measured on the way.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, MidDiagnostics), ConstructError> {
         let branch = BisectBranch::from_params(params)?;
         let FittedFeature::Plane { p: p1, n: n1 } =
             *inputs.feature(&self.first, InputKind::Feature(Primitive::Plane))?
@@ -555,6 +627,16 @@ impl Construction for BisectPlanes {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
         }
         let feat = compute_bisect_plane(p1, u1, p2, u2, branch)?;
-        ConstructedElement::feature(&feat)
+        Ok((ConstructedElement::feature(&feat)?, MidDiagnostics::of(theta)))
+    }
+}
+
+impl Construction for BisectPlanes {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(element, _)| element)
     }
 }

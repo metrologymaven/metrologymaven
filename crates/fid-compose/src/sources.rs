@@ -95,6 +95,11 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
     Ok(())
 }
 
+/// `fid-construct-cmd`: the six construction operations (`KRN.CONS.OPS.CMD`, W2).
+fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_construct_cmd::register(set, parts.namespace, &parts.ids)
+}
+
 /// `fid-fit-cmd`: the least-squares fits (`KRN.LSQ.CMD`, W2).
 fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
@@ -139,10 +144,11 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 23] = [
+pub const HANDLER_SOURCES: [HandlerSource; 24] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
+    src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),

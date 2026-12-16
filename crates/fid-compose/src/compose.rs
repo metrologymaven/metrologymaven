@@ -43,6 +43,7 @@ use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
+use fid_construct_cmd::op_of_event;
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
@@ -95,6 +96,17 @@ const TREE_EVENTS: [&str; 10] = [
     STAGE_REMOVED,
     VISIBILITY_SET,
 ];
+
+/// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
+/// construction commands, which have the names of their commands.
+fn in_tree(kind: &str) -> bool {
+    TREE_EVENTS.contains(&kind) || op_of_event(kind).is_some()
+}
+
+/// Whether an event of this type brings a value.
+fn brings_value(kind: &str) -> bool {
+    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || op_of_event(kind).is_some()
+}
 
 /// The events that change project state and are not applied here. A project whose working branch
 /// holds one is refused at open, and so is a commit with one (module docs).
@@ -668,7 +680,10 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
     let (value, value_kind) = match kind {
         POINT_SET_CREATED => (given::value_of(body), POINT_SET_VALUE_KIND),
         FEATURE_FITTED => (fid_fit_cmd::value_of(body), FEATURE_VALUE_KIND),
-        _ => return Ok(()),
+        _ => match op_of_event(kind) {
+            Some(op) => (fid_construct_cmd::value_of(op, body), FEATURE_VALUE_KIND),
+            None => return Ok(()),
+        },
     };
     let (digest, value) = value.map_err(|e| invariant(&format!("{kind}: {e}")))?;
     let id = EntityId::new(digest.as_str())?;
@@ -689,7 +704,7 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
 /// What the commands up to a state say about the project.
 struct Folded {
     containers: Containers,
-    /// The [`TREE_EVENTS`] of each commit that has any, in commit order.
+    /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
     tree: Vec<Vec<TreeEvent>>,
     /// Whether a `ProjectIdentified` event is among them.
     identified: bool,
@@ -749,7 +764,7 @@ fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
-            } else if TREE_EVENTS.contains(&kind) {
+            } else if in_tree(kind) {
                 without_metadata(&event)?;
                 tree.push(TreeEvent::new(kind, event.body().clone()));
             } else if UNFOLDED_EVENTS.contains(&kind) {
@@ -769,6 +784,7 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
     let mut types = ElementTypeRegistry::new();
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
+    fid_construct_cmd::register_types(&mut types).map_err(bad)?;
     let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
@@ -884,7 +900,7 @@ impl Held {
                 if Arc::make_mut(&mut self.containers).insert(id, entity).is_some() {
                     return Err(invariant(&format!("container {id} already exists")));
                 }
-            } else if TREE_EVENTS.contains(&kind) {
+            } else if in_tree(kind) {
                 without_metadata(e)?;
                 tree.push(e.clone());
             } else if UNFOLDED_EVENTS.contains(&kind) {
@@ -894,7 +910,7 @@ impl Held {
         if !tree.is_empty() {
             Arc::make_mut(&mut self.tree).apply_commit(&tree)?;
         }
-        if tree.iter().any(|e| [POINT_SET_CREATED, FEATURE_FITTED].contains(&e.type_id().as_str())) {
+        if tree.iter().any(|e| brings_value(e.type_id().as_str())) {
             let values = Arc::make_mut(&mut self.values);
             for e in &tree {
                 add_value(values, e.type_id().as_str(), e.body())?;
@@ -1027,7 +1043,8 @@ impl ProjectState {
 
 /// The events that change project state, applied here or not.
 fn state_events() -> Watch {
-    let kinds = [CONTAINER_CREATED].into_iter().chain(TREE_EVENTS).chain(UNFOLDED_EVENTS);
+    let kinds =
+        [CONTAINER_CREATED].into_iter().chain(TREE_EVENTS).chain(fid_construct_cmd::EVENTS).chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
 
