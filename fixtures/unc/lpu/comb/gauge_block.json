@@ -1,0 +1,212 @@
+{
+  "schema": "uncertainty-model/v1",
+  "name": "gauge-block",
+  "semver": "1.0.0",
+  "inputs": [
+    {
+      "id": "block",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3fa9999a456610ab",
+          "sigma": "3e5ad7f29abcaf48"
+        }
+      },
+      "source": {
+        "kind": "certificate",
+        "digest": "sha256:80c3396c67da5a964ea25a59553e28aec37e65386a07f86520298b249ec9828a",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "diff",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3e8cdb57fff13c6e",
+          "sigma": "3e38e92add6b83f1"
+        }
+      },
+      "source": {
+        "kind": "type_a_dataset",
+        "digest": "sha256:f52589ab1d6f913c36ffaa85ca6cc961e81918750ed5ec769b39ab095b7dfc50",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "drift",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "rect",
+        "params": {
+          "a": "be55798ee2308c3a",
+          "b": "3e55798ee2308c3a"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:d56851a64a2197e18e587c9e1c1f571f8a1a5dbb3cec584c4f039554106953a3",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "probe_a",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3e112e0be826d695",
+          "sigma": "3e312e0be826d695"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:5297d83fe61c5f780ddd9630b136c689fdfd32cc19f9e4b7bd1c597834cc2be2",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "probe_b",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "be212e0be826d695",
+          "sigma": "3e29c511dc3a41df"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:385f22e9fe63eb49dfddb1408963b79262bbb1bb08203284205bebf0c669e24f",
+        "author": "metrology-maven fixtures"
+      }
+    }
+  ],
+  "operators": [
+    {
+      "id": "sum",
+      "algorithm_id": "test.lpu.linear",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "3ff0000000000000",
+            "3ff0000000000000",
+            "3ff0000000000000",
+            "3ff0000000000000",
+            "bff0000000000000"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "terms",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "5"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "length",
+      "quantity_kind": "length",
+      "unit": "si:m"
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "node": "block",
+        "port": "value"
+      },
+      "to": {
+        "node": "sum",
+        "port": "terms"
+      }
+    },
+    {
+      "from": {
+        "node": "diff",
+        "port": "value"
+      },
+      "to": {
+        "node": "sum",
+        "port": "terms"
+      }
+    },
+    {
+      "from": {
+        "node": "drift",
+        "port": "value"
+      },
+      "to": {
+        "node": "sum",
+        "port": "terms"
+      }
+    },
+    {
+      "from": {
+        "node": "probe_a",
+        "port": "value"
+      },
+      "to": {
+        "node": "sum",
+        "port": "terms"
+      }
+    },
+    {
+      "from": {
+        "node": "probe_b",
+        "port": "value"
+      },
+      "to": {
+        "node": "sum",
+        "port": "terms"
+      }
+    },
+    {
+      "from": {
+        "node": "sum",
+        "port": "y0"
+      },
+      "to": {
+        "node": "length",
+        "port": "value"
+      }
+    }
+  ],
+  "correlations": [
+    {
+      "inputs": [
+        "probe_a",
+        "probe_b"
+      ],
+      "matrix": [
+        [
+          "3ff0000000000000",
+          "3fe0000000000000"
+        ],
+        [
+          "3fe0000000000000",
+          "3ff0000000000000"
+        ]
+      ]
+    }
+  ]
+}

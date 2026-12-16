@@ -421,6 +421,7 @@ python fixtures/unc/inst/make_fixtures.py --check
 python fixtures/unc/inst/port/make_arm_cases.py --check
 python fixtures/unc/inst/port/make_opt_cases.py --check
 python fixtures/unc/inst/port/make_sph_cases.py --check
+python fixtures/unc/lpu/comb/make_fixtures.py --check
 python fixtures/unc/lpu/tan/make_fixtures.py --check
 python fixtures/unc/mcm/adapt/make_fixtures.py --check
 python fixtures/unc/mcm/block/make_fixtures.py --check
