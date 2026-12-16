@@ -19,6 +19,7 @@ mcp: [construct_relate_elements]
 journal: [construct.relate_elements@1]
 updated: 2026-12-15
 built_in: [fid-construct-cmd]
+built_pr: 888
 ---
 
 # KRN.CONS.REL.CMD: The relationships as a command
