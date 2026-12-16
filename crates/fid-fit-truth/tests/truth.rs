@@ -75,8 +75,19 @@ fn the_program() {
     let (code, out, _) = run(&["--family", "ls.plane", "--cases", "2"]);
     assert_eq!((code, out.lines().count()), (Some(0), 1));
     assert!(out.starts_with("ls.plane ") && out.contains(" 2 position=") && !out.contains('!'), "{out}");
+    // Another seed gives other cases. Above a limit there is a mark, and the exit code is 1.
+    let one = ["--family", "ls.plane", "--cases", "1", "--seed"];
+    let table = |more: &[&str]| run(&[&one[..], more].concat());
+    assert!(table(&["1"]).1 == table(&["1"]).1 && table(&["1"]).1 != table(&["2"]).1);
+    let file = std::env::temp_dir().join(format!("fid-fit-truth-{}.toml", std::process::id()));
+    let limits = "position = 1\nradius = 1\ndirection = 1\nhalf_angle = 1\nrms = 1e-40\n";
+    std::fs::write(&file, limits).unwrap();
+    let (code, out, err) = table(&["1", "--limits", file.to_str().unwrap()]);
+    std::fs::remove_file(&file).unwrap();
+    assert!(code == Some(1) && out.matches('!').count() == 1 && out.contains(" rms="), "{out}{err}");
     for (args, why) in [
-        (&["--family"][..], "missing value for --family"),
+        (&["--limits", "no-such-file"][..], "cannot read no-such-file"),
+        (&["--family"], "missing value for --family"),
         (&["--cases", "0"], "--cases does not take"),
         (&["--sets", "1"], "unknown option"),
     ] {

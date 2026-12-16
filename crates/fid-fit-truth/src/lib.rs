@@ -57,10 +57,11 @@ impl std::error::Error for TruthError {}
 /// What is compared. Lengths in metres, angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Parameter {
-    /// Distance of a centre from the reference, or of a plane or an axis from the reference point.
+    /// Distance from the reference: of a centre, of the point that the fit gives for a plane or an
+    /// axis, which the contract of the fits fixes, or of the reference point from the axis of a cone.
     Position,
     Radius,
-    /// Angle between the two lines, without their sense.
+    /// Angle between the two directions. Only that of a cone has a sense: from the apex into it.
     Direction,
     HalfAngle,
     /// Root mean square of the residuals.
@@ -87,9 +88,15 @@ impl Parameter {
 pub struct Limits(BTreeMap<Parameter, f64>);
 
 impl Limits {
+    /// The internal limits `rdl-mpe@1`.
     pub fn load() -> Result<Limits, TruthError> {
+        Limits::parse(LIMITS)
+    }
+
+    /// Lines of the form `<parameter> = <number>`, one for each parameter, and comments.
+    pub fn parse(text: &str) -> Result<Limits, TruthError> {
         let mut limits = BTreeMap::new();
-        for line in LIMITS.lines().filter(|l| !l.starts_with('#')) {
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
             let entry = line.split_once(" = ").and_then(|(name, value)| {
                 let parameter = Parameter::ALL.into_iter().find(|p| p.name() == name)?;
                 Some((parameter, value.parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)?))
@@ -103,8 +110,7 @@ impl Limits {
         Ok(Limits(limits))
     }
 
-    /// Whether deviation and uncertainty of the reference are together within the limit. Never for
-    /// a NaN.
+    /// Whether deviation and uncertainty are together within the limit. Never for a NaN.
     pub fn hold(&self, d: &Deviation) -> bool {
         self.0.get(&d.parameter).is_some_and(|limit| d.value + d.uncertainty <= *limit)
     }
@@ -116,7 +122,9 @@ pub struct Deviation {
     pub parameter: Parameter,
     /// Not negative.
     pub value: f64,
-    /// Test uncertainty of the reference, for a vector the norm of its components'.
+    /// The generator's test uncertainty, for a vector the norm of its components': how far the
+    /// rounding of the points has moved the optimum from the one they were constructed for. The
+    /// reference is the optimum of the rounded points, so adding this is on the safe side.
     pub uncertainty: f64,
 }
 
@@ -148,7 +156,8 @@ pub struct Plan<'a> {
     pub family: &'a str,
 }
 
-/// The cases of all least-squares families, in a fixed order.
+/// The cases of all least-squares families, in a fixed order. A case that the generator leaves out
+/// because it is ill-posed is an error, so that none is missing without notice.
 pub fn cases(plan: &Plan<'_>) -> Result<Vec<Case>, TruthError> {
     let failed = |name: &str| {
         let name = name.to_owned();
@@ -164,6 +173,9 @@ pub fn cases(plan: &Plan<'_>) -> Result<Vec<Case>, TruthError> {
     for family in geom::GeomFamily::ALL.into_iter().filter(|f| wanted(f.name())) {
         let params = FamilyParams { extent: plan.extent, ..family.default_params() };
         let made = geom::generate(family, &params, plan.seed, plan.cases).map_err(failed(family.name()))?;
+        if let Some(skipped) = made.skipped_ill_posed().first() {
+            return Err(TruthError::Generator(format!("{}/{} is ill-posed", family.name(), skipped.grid_value())));
+        }
         for c in made.cases() {
             out.push(Case { group: format!("{}/{}", family.name(), c.grid_value()), case: c.case().clone() });
         }
@@ -268,7 +280,7 @@ fn deviations(aim: &str, reference: &Reference, answer: &CValue) -> Result<Vec<D
             let ((q, u_q), (dir, u_dir)) = (reference.vector("point")?, reference.vector("dir")?);
             let d = vector(feature, "d")?;
             add(Parameter::Direction, angle(d, dir), u_dir);
-            add(Parameter::Position, from_axis(q, vector(feature, "p")?, d), u_q);
+            add(Parameter::Position, norm(sub(vector(feature, "p")?, q)), u_q);
             if aim == "fit.cylinder.ls" {
                 let (value, u) = radius(scalar(feature, "r")?)?;
                 add(Parameter::Radius, value, u);
@@ -276,9 +288,8 @@ fn deviations(aim: &str, reference: &Reference, answer: &CValue) -> Result<Vec<D
         }
         "fit.plane.ls" => {
             let ((q, u_q), (normal, u_n)) = (reference.vector("point")?, reference.vector("normal")?);
-            let n = vector(feature, "n")?;
-            add(Parameter::Direction, angle(n, normal), u_n);
-            add(Parameter::Position, dot(sub(q, vector(feature, "p")?), n).abs(), u_q);
+            add(Parameter::Direction, angle(vector(feature, "n")?, normal), u_n);
+            add(Parameter::Position, norm(sub(vector(feature, "p")?, q)), u_q);
         }
         "fit.circle3.ls" | "fit.sphere.ls" => {
             if aim == "fit.circle3.ls" {
@@ -293,12 +304,13 @@ fn deviations(aim: &str, reference: &Reference, answer: &CValue) -> Result<Vec<D
         "fit.cone.ls" => {
             let ((q, u_q), (dir, u_dir)) = (reference.vector("point")?, reference.vector("dir")?);
             let (apex, d, half) = (vector(feature, "apex")?, vector(feature, "d")?, scalar(feature, "half_angle")?);
-            add(Parameter::Direction, angle(d, dir), u_dir);
+            add(Parameter::Direction, turn(d, dir), u_dir);
             add(Parameter::Position, from_axis(q, apex, d), u_q);
             let (want, u) = reference.scalar("half_angle")?;
             add(Parameter::HalfAngle, (half - want).abs(), u);
-            // The reference gives the radius at its point of the axis.
-            let there = dot(sub(q, apex), d).abs() * tan(half).unwrap_or(f64::NAN);
+            // The reference gives the radius at its point of the axis. On the other side of the apex
+            // there is no cone, and this is negative.
+            let there = dot(sub(q, apex), d) * tan(half).unwrap_or(f64::NAN);
             let (value, u) = radius(there)?;
             add(Parameter::Radius, value, u);
         }
@@ -323,14 +335,77 @@ fn norm(a: V3) -> f64 {
     sqrt(dot(a, a)).unwrap_or(f64::NAN)
 }
 
-/// Angle between two lines. Not the arc cosine, which cannot tell angles below 1e-8 apart.
+/// Angle between two lines.
 fn angle(a: V3, b: V3) -> f64 {
     atan2(norm(cross(a, b)), dot(a, b).abs()).unwrap_or(f64::NAN)
+}
+
+/// Angle between two directions. Not the arc cosine, which has no value between 0 and 1.5e-8.
+fn turn(a: V3, b: V3) -> f64 {
+    atan2(norm(cross(a, b)), dot(a, b)).unwrap_or(f64::NAN)
 }
 
 /// Distance of `q` from the line through `p` along `d`.
 fn from_axis(q: V3, p: V3, d: V3) -> f64 {
     norm(cross(sub(q, p), d)) / norm(d)
+}
+
+#[derive(Debug, Default)]
+struct Row {
+    compared: u32,
+    worst: BTreeMap<Parameter, (f64, bool)>,
+    refused: BTreeMap<&'static str, u32>,
+}
+
+/// The largest deviation of each parameter, by group of cases.
+#[derive(Debug)]
+pub struct Table {
+    limits: Limits,
+    rows: BTreeMap<String, Row>,
+}
+
+impl Table {
+    pub fn new(limits: Limits) -> Table {
+        Table { limits, rows: BTreeMap::new() }
+    }
+
+    pub fn add(&mut self, group: &str, answer: Answer) {
+        let row = self.rows.entry(group.to_owned()).or_default();
+        let found = match answer {
+            Answer::Refused(code) => return *row.refused.entry(code).or_default() += 1,
+            Answer::Compared(found) => found,
+        };
+        row.compared += 1;
+        for d in found {
+            let worst = row.worst.entry(d.parameter).or_insert((0.0, true));
+            // So that a NaN shows and stays.
+            if d.value > worst.0 || d.value.is_nan() {
+                worst.0 = d.value;
+            }
+            worst.1 &= self.limits.hold(&d);
+        }
+    }
+
+    /// Whether every deviation is within its limit.
+    pub fn holds(&self) -> bool {
+        self.rows.values().flat_map(|r| r.worst.values()).all(|(_, ok)| *ok)
+    }
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (group, row) in &self.rows {
+            write!(f, "{group:30} {:4}", row.compared)?;
+            for (parameter, (value, ok)) in &row.worst {
+                write!(f, " {}={value:.1e}{}", parameter.name(), if *ok { "" } else { "!" })?;
+            }
+            for (code, n) in &row.refused {
+                write!(f, " {n} refused ({code})")?;
+            }
+            f.write_str("\n")?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -344,12 +419,13 @@ mod tests {
         assert!((angle([1.0, 0.0, 0.0], tilted) - 1e-12).abs() < 1e-20);
         assert!((angle([-1.0, 0.0, 0.0], tilted) - 1e-12).abs() < 1e-20);
         assert_eq!(angle([0.0, 0.0, 2.0], [0.0, 0.0, -3.0]), 0.0);
+        assert_eq!(turn([0.0, 0.0, 2.0], [0.0, 0.0, -3.0]), std::f64::consts::PI);
+        assert!((turn([1.0, 0.0, 0.0], tilted) - 1e-12).abs() < 1e-20);
         assert_eq!(angle([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), std::f64::consts::FRAC_PI_2);
         assert_eq!(from_axis([3.0, 4.0, 9.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]), 5.0);
     }
 
-    /// A reference that is wrong by twice the limit is noticed, for every output of every shape.
-    /// Of a vector it is enough that one component is: the axis can be shifted along itself.
+    /// A reference that is wrong by twice the limit is noticed, for every number of every shape.
     #[test]
     fn a_wrong_reference_is_noticed() {
         let table = fid_kernel::table().unwrap();
@@ -361,21 +437,103 @@ mod tests {
             let within = |r: &Reference| deviations(aim, r, &answer).unwrap().iter().all(|d| limits.hold(d));
             let right = Reference::of(&case);
             assert!(within(&right), "{aim}");
-            let mut noticed: BTreeMap<&str, bool> = BTreeMap::new();
-            // The generator also writes how far its rounding of the points has moved the optimum.
-            for name in right.0.keys().filter(|n| !n.contains("_shift")) {
+            let shifted = |name: &str, by: f64| {
                 let mut wrong = Reference(right.0.clone());
-                wrong.0.get_mut(name).unwrap().0 += if name == "rms" { 2e-9 } else { 2e-8 };
-                let of = name.trim_end_matches("_x").trim_end_matches("_y").trim_end_matches("_z");
-                *noticed.entry(of).or_default() |= !within(&wrong);
+                wrong.0.get_mut(name).unwrap().0 += by;
+                !within(&wrong)
+            };
+            // The generator also writes how far its rounding of the points has moved the optimum.
+            let names: Vec<&String> = right.0.keys().filter(|n| !n.contains("_shift")).collect();
+            assert!(names.len() >= 5, "{names:?}");
+            for name in names {
+                let by = if name == "rms" { 2e-9 } else { 2e-8 };
+                let Some(axis) = name.strip_prefix("dir_").or(name.strip_prefix("normal_")) else {
+                    // Along the axis of a cone a shift shows in the radius only, and so less.
+                    let by = if aim == "fit.cone.ls" && name.starts_with("point") { 10.0 * by } else { by };
+                    assert!(shifted(name, by), "{aim} {name}");
+                    continue;
+                };
+                // A component changes the direction only as far as the direction is across it.
+                let whole = if name.starts_with("dir_") { "dir" } else { "normal" };
+                let along = right.0[&format!("{whole}_{axis}")].0;
+                assert!(shifted(name, by / (1.0 - along * along).sqrt()), "{aim} {name}");
             }
-            assert!(noticed.len() >= 3 && noticed.values().all(|n| *n), "{aim}: {noticed:?}");
         }
+    }
+
+    /// The opposite direction is the same line, plane or circle, but another cone. So is the point
+    /// that a fit gives for an axis or a plane, moved along it.
+    #[test]
+    fn a_wrong_answer_is_noticed() {
+        let table = fid_kernel::table().unwrap();
+        let limits = Limits::load().unwrap();
+        for family in Family::ALL {
+            let case = ls::generate(family, &family.default_params(), 5, 1).unwrap().remove(0);
+            let (aim, reference) = (case.family().aim(), Reference::of(&case));
+            let answer = ask(&table, &case).unwrap().unwrap();
+            let within = |answer: &CValue| {
+                let found = deviations(aim, &reference, answer).unwrap();
+                found.iter().all(|d| limits.hold(d))
+            };
+            let changed = |name: &str, change: &dyn Fn(V3) -> V3| {
+                let mut wrong = answer.clone();
+                let CValue::Obj(members) = &mut wrong else { return None };
+                let Some(CValue::Obj(feature)) = members.get_mut("feature") else { return None };
+                let old = vector(&CValue::Obj(feature.clone()), if name == "d" { "d" } else { "p" });
+                let new = match (name, old) {
+                    ("d" | "p", Ok(old)) => change(old),
+                    ("apex", _) => change(vector(&CValue::Obj(feature.clone()), "apex").ok()?),
+                    ("n", _) => change(vector(&CValue::Obj(feature.clone()), "n").ok()?),
+                    _ => return None,
+                };
+                let bits = |x: f64| CValue::Str(format!("{:016x}", x.to_bits()));
+                feature.insert(name.to_owned(), CValue::Arr(new.map(bits).to_vec()));
+                Some(within(&wrong))
+            };
+            assert!(within(&answer), "{aim}");
+            let opposite = |v: V3| v.map(|x| -x);
+            let cone = aim == "fit.cone.ls";
+            assert_eq!(changed("d", &opposite).unwrap_or(true), !cone, "{aim}");
+            assert!(changed("n", &opposite).unwrap_or(true), "{aim}");
+            // 1 mm along the axis, or across the normal.
+            let feature = member(&answer, "feature").unwrap();
+            let along = vector(feature, "d").or_else(|_| {
+                vector(feature, "n").map(|n| cross(n, if n[0].abs() < 0.5 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }))
+            });
+            let Ok(along) = along else { continue };
+            let moved = |v: V3| [0, 1, 2].map(|k| v[k] + 1e-3 * along[k]);
+            assert!(!changed("p", &moved).unwrap_or(false), "{aim}");
+            // The apex mirrored at the reference point.
+            if cone {
+                let (q, _) = reference.vector("point").unwrap();
+                assert_eq!(changed("apex", &|a| [0, 1, 2].map(|k| 2.0 * q[k] - a[k])), Some(false));
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_keeps_the_worst() {
+        let d = |value| Deviation { parameter: Parameter::Radius, value, uncertainty: 0.0 };
+        let mut table = Table::new(Limits::load().unwrap());
+        table.add("a", Answer::Compared(vec![d(2e-9)]));
+        table.add("a", Answer::Compared(vec![d(1e-9)]));
+        table.add("a", Answer::Refused("too_few_points"));
+        assert!(table.holds());
+        assert_eq!(table.to_string(), format!("{:30} {:4} radius=2.0e-9 1 refused (too_few_points)\n", "a", 2));
+        table.add("b", Answer::Compared(vec![d(2e-8)]));
+        table.add("b", Answer::Compared(vec![d(1e-9)]));
+        assert!(!table.holds() && table.to_string().ends_with(" radius=2.0e-8!\n"), "{table}");
+        let mut nan = Table::new(Limits::load().unwrap());
+        nan.add("c", Answer::Compared(vec![d(f64::NAN), d(1.0)]));
+        assert!(!nan.holds() && nan.to_string().contains("radius=NaN!"), "{nan}");
     }
 
     #[test]
     fn limits_include_the_uncertainty_and_refuse_a_nan() {
         let limits = Limits::load().unwrap();
+        for wrong in ["", "rms = 1", &format!("{LIMITS}x = 1"), &LIMITS.replace("rms = ", "rms = -")] {
+            assert_eq!(Limits::parse(wrong), Err(TruthError::Member("limit")), "{wrong}");
+        }
         let rms = |value, uncertainty| limits.hold(&Deviation { parameter: Parameter::Rms, value, uncertainty });
         assert!(rms(1e-9, 0.0) && rms(0.5e-9, 0.5e-9));
         assert!(!rms(1.000_001e-9, 0.0) && !rms(0.6e-9, 0.5e-9) && !rms(f64::NAN, 0.0));

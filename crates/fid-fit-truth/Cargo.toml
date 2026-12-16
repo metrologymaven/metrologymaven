@@ -21,7 +21,7 @@ fid-kernel = { path = "../fid-kernel" }
 fid-num = { path = "../fid-num" }
 # The record of a reference dataset. Layer services.
 fid-rdl = { path = "../fid-rdl" }
-# The generator of the reference datasets. Layer tool.
+# The generator of the reference datasets. Layer app.
 fid-rdl-gen = { path = "../fid-rdl-gen" }
 
 [lints]

@@ -209,7 +209,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-eval-suite" = "tool"
 "fid-qif-gen" = "tool"
 # Tier-G RDL generators (UNC.RDL.GEN): pure-Rust 256-bit Hp, round16, hp_refine. In `app` and not in
-# `tool`, because tools use it (fid-fit-truth) and no crate may depend on a tool. Nothing below may use it.
+# `tool`, because tools use it (fid-fit-truth) and no crate may depend on a tool. Shipped programs are in `app` too: they must not link it.
 "fid-rdl-gen" = "app"
 # Surface generator (AUTO.SURF.GEN): build-time xtask library over fid-surface (services).
 "fid-surface-gen" = "tool"
