@@ -132,8 +132,8 @@ pub enum CompareRule {
     /// Absolute scalar difference `|actual - reference|` (radius, form, etc.).
     Scalar { param: String },
     /// Angle between two directions in radians, `atan2(|u x v|, u . v)` with KNP-1 functions.
-    /// `acos(u . v)` would not do: near 1 its steps are about 1.5e-8 rad, more than the limit of
-    /// 1e-8 rad. When `sign_invariant` is true, uses `|u . v|` so `n` and `-n` have 0 deviation.
+    /// `acos(u . v)` would not do: its smallest value above 0 is 1.5e-8 rad, more than the limit of
+    /// 1e-8 rad, and the rounding of the product moves it by several such steps. When `sign_invariant` is true, uses `|u . v|` so `n` and `-n` have 0 deviation.
     Direction { param: String, sign_invariant: bool },
     /// 3D point Euclidean distance `||p - p_ref||`.
     Point3D { param: String },
