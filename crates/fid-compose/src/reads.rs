@@ -16,10 +16,12 @@ use fid_registry::query::{Audience, DESCRIBE_COMMAND, LIST_COMMANDS};
 use fid_types::PrincipalKind;
 use fid_unc::contrib::command::{list_contributor, show_contributor, LIST_CONTRIBUTOR, SHOW_CONTRIBUTOR};
 use fid_unc::contrib::command::{ContribCtx, ListContributorParams, ShowContributorParams};
-use fid_unc::contrib::{stylus::STYLUS_QUAL_JSON, ContribError, ContributorLibrary, ContributorModel};
+use fid_unc::contrib::stylus::STYLUS_QUAL_JSON;
+use fid_unc::contrib::thermal::{THERMAL_JSON, THERMAL_NO_SCALE_JSON};
+use fid_unc::contrib::{ContribError, ContributorLibrary, ContributorModel};
 
 /// The files of `crates/fid-unc/contributors/`, the shipped library.
-const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON];
+const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON, THERMAL_JSON, THERMAL_NO_SCALE_JSON];
 
 /// The manifest in force of one [`crate::Composition`], the one its buses run by, and its index,
 /// which the first read that asks for it builds.
