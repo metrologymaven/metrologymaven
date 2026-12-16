@@ -1,0 +1,7 @@
+# UNC.PROP.NLIN bit pins: crate output, regenerate with UNC_NLIN_PRINT_BITS=1
+# model sha256 of NlinOutcome::canonical_json
+cosine_error sha256:7f0908976621205f717ebc8bcda1cad1ceeb476a390d89806e95d923047e352a
+linear sha256:14acd45bda0dcdc0f93f0b09131c7b81d1dea2222b7568318c64b85ae0472869
+product sha256:1c42e8ac8b52f68d0db9ba31698ffc9c92038e275a0f2e099b5759137e426628
+quadratic sha256:879e06b8c524c017dcbc3506ad7688f994344d93e6cbca96ed61613084988280
+forty sha256:f582572e333f6793905134a19b351fb2e32151b55c16fb9a451ac454a8e6403a

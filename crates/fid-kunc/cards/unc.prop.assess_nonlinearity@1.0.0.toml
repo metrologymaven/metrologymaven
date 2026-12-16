@@ -1,0 +1,17 @@
+# Spec card (UNC.PROP.NLIN). Cite designators and clause numbers only; never paste standards text.
+id = "unc.prop.assess_nonlinearity@1.0.0"
+title = "Assessment of whether linear propagation of uncertainty is good enough (criteria nlin@1)"
+method = "The model is evaluated one standard uncertainty up and down for every input, at the four corners for every pair among at most 32 inputs (the ones that change the output most), and, if there are more inputs, at 256 pairs of opposite corners of all inputs with fixed pseudo-random signs. Differences of these give, per output, the curvature h along inputs and between them and the cubic terms beside the first-order contributions w_i. The variance that the curvature adds is tr((h R)^2) / 2 with the correlation matrix R, that of the cubic terms is at most the sum of 6 |w_i e_i| + 15 e_i^2 and of 2 |w_i q_ij| + 3 q_ij^2. V2 is their sum and V1 the first-order variance. The outcome is linear_adequate up to V2 / V1 = 0.01, second_order_needed up to 0.1, and use_mcm above, or if V1 is zero or below 1e-6 V2, or if a probe fails. Sensitivities never come from the probes."
+applicability = "Any model that linear propagation accepts. The estimates take the inputs as normal. A kink or step farther away than one standard uncertainty is not seen, and neither is a term in three inputs at once in a model of up to 32 inputs. The thresholds have not been reviewed by an uncertainty expert, and the amendment to the guide has not been compared. Where it matters, validate with a propagation of distributions (unc.prop.validate_lpu)."
+references = [
+  "JCGM 100:2008, clause 5.1.2, note on terms of higher order [unverified: clause numbering]",
+  "JCGM 101:2008, clause 8 (validation against a Monte Carlo method) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A probe without a finite value gives the outcome use_mcm with the reason probe_failed and the input, not an error.",
+  "An estimate that overflows gives use_mcm with the reason not_finite.",
+  "A first-order result of another model returns values; a kernel that is not that of the manifest returns provenance.",
+]
+validation = "Reproduces fixtures/unc/nlin (second derivatives taken symbolically, exact rational arithmetic) within 1e-12, and the closed-form variance of cubic polynomials in one and two normal inputs."

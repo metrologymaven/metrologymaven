@@ -7,7 +7,8 @@
 //! ([`mcm::interval`]), `UNC.PROP.MCM.ADAPT` ([`mcm::adapt`]), `UNC.PROP.MCM.SAMP`
 //! ([`mcm::samples`]), `UNC.PROP.VALID` ([`valid`], [`validate_lpu`]), `UNC.PROP.LPU.TAN`
 //! (the operator tangent contract, [`lpu::tan`]), `UNC.PROP.LPU.COMB` (linear propagation,
-//! [`propagate_lpu`], rules in [`lpu::comb`]), `UNC.PROP.MVAR.PARAM` (feature
+//! [`propagate_lpu`], rules in [`lpu::comb`]), `UNC.PROP.NLIN` (whether that is good enough,
+//! [`nlin`]), `UNC.PROP.MVAR.PARAM` (feature
 //! covariances in `fcov-param@1`, [`mvar::param`]), `UNC.PROP.MVAR.VMCM` (joint Monte Carlo
 //! covariance and coverage region of a group, [`mvar::vmcm`]) and `UNC.PROP.RANK` (contributor
 //! ranking, [`rank`]).
@@ -15,10 +16,12 @@
 pub mod lpu;
 pub mod mcm;
 pub mod mvar;
+pub mod nlin;
 pub mod propagate;
 pub mod rank;
 pub mod valid;
 
+pub use nlin::assess_nonlinearity;
 pub use propagate::{propagate_lpu, Engine, LpuError};
 pub use valid::{
     delta_for_u, validate_lpu, ValidateError, ValidateInput, ValidateOutput, ALGORITHM_ID as VALIDATE_LPU_ALGORITHM_ID,

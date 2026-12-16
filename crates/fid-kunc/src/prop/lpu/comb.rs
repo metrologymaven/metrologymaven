@@ -263,15 +263,15 @@ pub struct LpuResult {
     pub kinks: Vec<KinkHit>,
 }
 
-fn hex(x: f64) -> Json {
+pub(crate) fn hex(x: f64) -> Json {
     Json::Str(format!("{:016x}", (x + 0.0).to_bits()))
 }
 
-fn text(s: &str) -> Json {
+pub(crate) fn text(s: &str) -> Json {
     Json::Str(s.to_owned())
 }
 
-fn object(members: Vec<(&str, Json)>) -> Json {
+pub(crate) fn object(members: Vec<(&str, Json)>) -> Json {
     Json::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
