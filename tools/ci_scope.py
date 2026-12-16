@@ -479,7 +479,9 @@ def compute_scope(
         or run_kernel_repro
         or run_xart
         or any_path("scripts/manifest-gen-ci.sh", "fixtures/man/")
-        or bool({"fid-manifest-gen", "fid-rdl-gen", "fid-val"} & affected)
+        # The tools these steps run, and the reader of reference data. A change of what
+        # else they are built from runs their tests, but not these steps.
+        or bool({"fid-manifest-gen", "fid-rdl", "fid-rdl-gen", "fid-val"} & touched_crates)
     )
 
     if force_full or any_path("ci/wasm32-crates.txt"):

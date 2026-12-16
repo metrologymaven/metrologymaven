@@ -40,7 +40,7 @@ class TestCiScope(unittest.TestCase):
             "fid-overlay": {"fid-types"},
             "fid-geo-nurbs": {"fid-num"},
             "fid-xtask": {"fid-types"},
-            "fid-val": {"fid-types"},
+            "fid-val": {"fid-io-dmis", "fid-types"},
         }
         self.rev_deps = {
             "fid-types": {
@@ -55,6 +55,7 @@ class TestCiScope(unittest.TestCase):
             },
             "fid-num": {"fid-kernel-wasm", "fid-geo-nurbs"},
             "fid-wasm-check": {"fid-xart"},
+            "fid-io-dmis": {"fid-val"},
         }
         self.ext_deps = {
             "fid-kernel-wasm": {"libm"},
@@ -129,7 +130,10 @@ class TestCiScope(unittest.TestCase):
         out = self._run("pull_request", ["crates/fid-val/rdl/mappings.toml"])
         self.assertEqual((out["run_wasm_kernel"], out["run_wasm32"]), ("true", "true"))
         self.assertEqual((out["run_kernel_repro"], out["run_xart"]), ("false", "false"))
-        self.assertEqual(self._run("pull_request", ["crates/fid-report/src/lib.rs"])["run_wasm_kernel"], "false")
+        # A crate that the tool is built from does not start the job by itself.
+        out = self._run("pull_request", ["crates/fid-io-dmis/src/lib.rs"])
+        self.assertIn("fid-val", out["crates"])
+        self.assertEqual(out["run_wasm_kernel"], "false")
 
     def test_wide_core_crate_promotes_to_full_mode(self) -> None:
         out = self._run("pull_request", ["crates/fid-types/src/lib.rs"])
