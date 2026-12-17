@@ -26,7 +26,7 @@
 //!
 //! The same inputs give the same bytes (D0); no clock, no network.
 
-use crate::qual::cra::support::{date, parse_support, Review};
+use crate::qual::cra::support::{date, parse_support, Review, ALWAYS};
 use crate::qual::input::{read, remove_files, text, write_files};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use std::collections::BTreeMap;
@@ -192,7 +192,7 @@ enum Input {
 /// The status file names no path and no message of the system: it is the same on every machine.
 fn load(path: &Path) -> Input {
     match std::fs::metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Input::Missing,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Input::Missing,
         _ => read(path).map_or(Input::Unreadable, Input::Bytes),
     }
 }
@@ -220,15 +220,18 @@ fn fold(input: Input, name: &str, judge: impl Fn(&[u8]) -> Result<Vec<String>, S
     }
 }
 
-/// Why the support statement is not wholly reviewed: each entry that is a draft or names no review.
+/// Why the support statement is not wholly reviewed: a product line that is always there and has no
+/// entry (so an empty statement is never reviewed), and each entry that is a draft or names no
+/// review. Whether every app has an entry is for `qual cra support`, which runs first.
 fn support_reasons(bytes: &[u8]) -> Result<Vec<String>, String> {
     let support = parse_support(bytes).map_err(|e| e.to_string())?;
-    let reasons = support.iter().filter_map(|(id, entry)| match &entry.review {
+    let missing = ALWAYS.iter().filter(|id| !support.contains_key(**id)).map(|id| format!("{id} has no entry"));
+    let reviews = support.iter().filter_map(|(id, entry)| match &entry.review {
         Review::Draft => Some(format!("{id} is a draft")),
         Review::CounselReviewed(None) => Some(format!("{id} names no reviewer_ref")),
         Review::CounselReviewed(Some(_)) => None,
     });
-    Ok(reasons.collect())
+    Ok(missing.chain(reviews).collect())
 }
 
 /// Why the record is not wholly reviewed: each field that is a draft or names no review, and a

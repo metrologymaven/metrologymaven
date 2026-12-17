@@ -7,6 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The head of a support statement.
+const NOTE_FREE: &str = "schema = \"qual-cra-support/1\"\n";
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/qual/cra/class")
 }
@@ -91,6 +94,8 @@ fn ac4_missing_and_unreadable_inputs_fail_closed() {
         ("support.toml", "folder.toml", r#""classification: unreadable""#),
         ("nowhere.toml", "classification.toml", r#""reasons":["support: missing"],"schema""#),
         ("classification.toml", "classification.toml", r#""support: unparsable: CRA-SUPPORT-PARSE: "#),
+        ("folder.toml", "classification.toml", r#""reasons":["support: unreadable"],"schema""#),
+        ("support.toml/x", "classification.toml", r#""reasons":["support: missing"],"schema""#),
     ] {
         let (code, file) = status(&dir, support, class);
         let file = file.unwrap();
@@ -98,6 +103,49 @@ fn ac4_missing_and_unreadable_inputs_fail_closed() {
         assert!(file.contains(reason), "{support} {class}: {file}");
         assert_eq!(file.matches(r#":"draft""#).count(), 1, "{file}");
     }
+    // A file that is there and cannot be read as what it should be still has its digest.
+    let file = status(&dir, "support.toml", "broken.toml").1.unwrap();
+    assert!(file.contains(r#""class_sha256":"sha256:"#), "{file}");
+    assert!(!file.contains("null"), "{file}");
+}
+
+/// An empty statement, or one without the product lines that are always there, is never reviewed.
+#[test]
+fn an_empty_support_statement_is_a_draft() {
+    let dir = case("reviewed", "empty");
+    fs::write(dir.join("empty.toml"), "schema = \"qual-cra-support/1\"\nline = []\n").unwrap();
+    let file = status(&dir, "empty.toml", "classification.toml").1.unwrap();
+    assert!(file.contains(r#""reasons":["support: fid has no entry","support: fid-verify has no entry"]"#), "{file}");
+    assert!(file.contains(r#""support_status":"draft""#), "{file}");
+    // Only `inspect`, reviewed.
+    let text = fixture("reviewed/support.toml");
+    let at = text.find("\n[[line]]\nid = \"inspect\"").unwrap();
+    fs::write(dir.join("only.toml"), format!("{NOTE_FREE}{}", &text[at..])).unwrap();
+    let file = status(&dir, "only.toml", "classification.toml").1.unwrap();
+    assert!(file.contains(r#""reasons":["support: fid has no entry","support: fid-verify has no entry"]"#), "{file}");
+    // Missing lines come before drafts.
+    let drafts = fixture("bad-final/support.toml");
+    let at = drafts.find("\n[[line]]\nid = \"fid-verify\"").unwrap();
+    fs::write(dir.join("drafts.toml"), format!("{NOTE_FREE}{}", &drafts[at..])).unwrap();
+    let file = status(&dir, "drafts.toml", "classification.toml").1.unwrap();
+    let want =
+        r#""reasons":["support: fid has no entry","support: fid-verify is a draft","support: inspect is a draft"]"#;
+    assert!(file.contains(want), "{file}");
+}
+
+/// Both fields draft and the record not final: the reasons in the order of the fields.
+#[test]
+fn reasons_follow_the_fields() {
+    let dir = case("draft", "order");
+    let text = fixture("draft/classification.toml").replacen(
+        "status = \"counsel_reviewed\"\nreviewer_ref = \"LEGAL-7\"\nreviewed_on = \"2027-01-10\"\n",
+        "status = \"draft\"\n",
+        1,
+    );
+    fs::write(dir.join("classification.toml"), text).unwrap();
+    let file = status(&dir, "support.toml", "classification.toml").1.unwrap();
+    let want = r#""reasons":["classification: product_class is a draft","classification: role is a draft","classification: not final"]"#;
+    assert!(file.contains(want), "{file}");
 }
 
 /// A status file of an earlier run does not outlive a run that cannot write one.
@@ -144,7 +192,8 @@ fn a_review_names_its_reference_and_day() {
         "{file}"
     );
     assert!(file.contains(r#""classification_status":"draft""#));
-    assert_eq!(xtask(&["check-class", "--class", "classification.toml"], &dir).0, 1);
+    let want = "CRA-CLASS-REVIEWER(product_class): counsel_reviewed needs reviewer_ref and reviewed_on\n";
+    assert_eq!(xtask(&["check-class", "--class", "classification.toml"], &dir), (1, want.into()));
     // Without the day alone, too.
     fs::write(dir.join("classification.toml"), good.replacen("reviewed_on = \"2027-01-10\"\n", "", 1)).unwrap();
     let file = status(&dir, "support.toml", "classification.toml").1.unwrap();
@@ -204,6 +253,8 @@ fn records_of_another_form_are_refused() {
         assert!(e.exit_code() == 2 && e.to_string().contains(why), "{from}: {e}");
     }
     assert!(parse_class(&[0xff, 0xfe]).is_err());
+    let no_role = "schema = \"qual-cra-class/1\"\nfinal = false\n[product_class]\nvalue = \"a\"\nstatus = \"draft\"\n";
+    assert!(parse_class(no_role.as_bytes()).unwrap_err().to_string().contains("role: must be a table"));
     // 200 characters is the longest text.
     let long = |n: usize| good.replacen("value = \"placeholder-b\"", &format!("value = \"{}\"", "b".repeat(n)), 1);
     assert!(parse_class(long(200).as_bytes()).is_ok());
