@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 922
 satisfies: [REQ-QUAL.CRA-002, REQ-QUAL.CRA-004]
 covers: []
 depends_on: []
@@ -18,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-17
 ---
 
 # QUAL.CRA.CLASS: CRA classification record and distribution-gate status
@@ -59,7 +61,12 @@ Records the project's position under the EU Cyber Resilience Act (product class 
 - **Registry command(s):** none; repository tools `cargo xtask qual cra check-class --class <toml>` (R0) and `cargo xtask qual cra status --support <toml> --class <toml> --out <dir>` (W1).
 - **Data structures:** `Field { value, status, reviewer_ref, reviewed_on }`; `Classification { product_class: Field, role: Field, final }`; `Status { schema: "qual-cra-status/1", support_status, classification_status, reasons, support_sha256, class_sha256 }`.
 - **Algorithm:** parse both files (support with the `qual::cra::support` types); fold statuses; write canonical JSON.
-- **Errors:** `CRA-CLASS-PARSE`, `CRA-CLASS-FINAL`. The status command never exits non-zero on content; it exits 2 only on output failure.
+- **The record.** `schema = "qual-cra-class/1"`, `final` (true or false), and the tables `[product_class]` and `[role]` with `value`, `status`, and for `counsel_reviewed` `reviewer_ref` (a ticket or file number, never a person's name) and `reviewed_on` (`YYYY-MM-DD`). A draft has neither. Texts are one line of at most 200 characters; no other field is read.
+- **check-class** names, field by field, a `counsel_reviewed` field without `reviewer_ref` or `reviewed_on` (`CRA-CLASS-REVIEWER(field)`) and, in a final record, a draft field (`CRA-CLASS-FINAL(field)`). Exit 0, 1 for either, 2 for a record that cannot be read.
+- **The status file.** `{class_sha256, classification_status, reasons, schema, support_sha256, support_status}` as canonical JSON (keys sorted). A digest is the SHA-256 of the file's bytes (`sha256:` and hex), or `null` for a file that is not there. `support_status` is `counsel_reviewed` only when the statement can be read and every entry is reviewed and names its review (`Review::is_counsel_reviewed` of `qual::cra::support`); the statement is not checked against the app list or the LTS policy here, which `qual cra support` does. `classification_status` is `counsel_reviewed` only when both fields are reviewed with reference and day and the record is final.
+- **Reasons**, support first: `<file>: missing`, `<file>: unreadable`, `<file>: unparsable: <error>`, `support: <line> is a draft`, `support: <line> names no reviewer_ref`, `classification: <field> is a draft`, `classification: <field> names no reviewer_ref and reviewed_on`, `classification: not final`; `<file>` is `support` or `classification`. They name no path and no message of the system, so the file is the same on every machine.
+- **Old files.** `status` removes `cra/status.json` from `--out` before it writes, so a file of an earlier run never stands for a run that could not write one.
+- **Errors:** `CRA-CLASS-PARSE`, `CRA-CLASS-FINAL(field)`, `CRA-CLASS-REVIEWER(field)`, `CRA-CLASS-IO`. The status command never exits non-zero on content; it exits 2 only on bad usage or output failure.
 - **Determinism:** D0.
 - **Performance budget:** under 1 s.
 - **Crate:** `fid-xtask` (module `qual::cra::class`).
@@ -75,6 +82,10 @@ Records the project's position under the EU Cyber Resilience Act (product class 
 ## Open questions
 
 - Counsel review is needed for the product class and the project's role before EU distribution; when counsel input exists, maintainers should record it here and, if a choice remains, open a decision.
+- AC-5 is not tested with this pull request: the gate that reads the file (`rel gates`, `ECO.REL.PROC.GATES`) is in a pull request of its own that has not been merged. Its fixture `cra-draft/` holds the two status fields this tool writes; the joint test belongs with whichever of the two lands second.
+- Neither `compliance/cra/classification.toml` nor `compliance/cra/support.toml` exists yet, and no workflow runs `qual cra status`; until one does, gate `qual-cra` finds no file and closes the EU venues.
+- REQ-001 asks for "a reviewer reference and date" for `counsel_reviewed`; the reader takes a field without them and `check-class` names it, so that the status file can still be written (draft) for such a record.
+- Maintainer waiver 2026-12-17 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page was changed in the PR with the code. In substance: the Design names the fields of the record, the form of the status file and its reasons, and the removal of an old file.
 
 ## Children
 
