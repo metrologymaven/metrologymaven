@@ -92,6 +92,29 @@ fn ac1_the_draft_has_the_changes() {
     assert_eq!(fs::read_to_string(dir.join("out/1.3.toml")).unwrap(), expected("expected-1.3.toml"));
 }
 
+/// Any field but the owner and the issue makes a change, not only the vector or the area.
+#[test]
+fn every_field_of_a_threat_counts() {
+    let dir = folder("fields");
+    let register = fs::read_to_string(dir.join("register.toml")).unwrap();
+    let kept = register.find("id = \"TM-001\"").unwrap();
+    for (from, to) in [
+        ("boundary = \"Outside 1 to inside 1\"", "boundary = \"Outside 1 to inside 2\""),
+        (
+            "residual = \"low\"",
+            "residual = \"high\"\nissue = \"https://github.com/metrologymaven/metrologymaven/issues/8\"",
+        ),
+        ("text = \"Control 1.\"", "text = \"Control 1, stronger.\""),
+    ] {
+        let at = kept + register[kept..].find(from).unwrap();
+        let changed = format!("{}{to}{}", &register[..at], &register[at + from.len()..]);
+        fs::write(dir.join("register.toml"), changed).unwrap();
+        let (code, printed) = xtask(&dir, &DRAFT);
+        assert_eq!(code, 0, "{printed}");
+        assert!(printed.contains("1 added, 2 changed, 1 closed"), "{to}: {printed}");
+    }
+}
+
 #[test]
 fn ac2_a_whole_record_passes() {
     let dir = folder("ac2");
