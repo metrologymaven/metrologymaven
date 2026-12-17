@@ -1,65 +1,172 @@
-# Release gates (owned by spec node ECO.REL.PROC.GATES).
+# Release gates (spec node ECO.REL.PROC.GATES): every check that can stop a release.
 #
-# Initial gate IDs, producers and input paths (relative to the gate tool's --inputs) as
-# named in the ECO.REL.PROC.GATES Design. The gate tool (`cargo xtask rel gate`) is not
-# built yet; it will add `applies`, `missing_blocks` and `adapter` to each entry. Today this
-# file is read only by `cargo xtask rel runbook-check` (ECO.REL.PROC.RUNBOOK), which uses the
-# `id` of each [[gate]] and ignores the other fields.
+# Read by `cargo xtask rel gate`, and by `cargo xtask rel runbook-check`, which asks that a step of
+# runbook.toml lists each gate. The fields:
 #
-# Per-app GA gates (`flow-ga-<app>`, FLOW.RUNNER) are added when an app is labelled GA, and
-# listed in the `ga-gate` step of runbook.toml at the same time.
+# - producer: the spec node that writes the file. "Not built" means that nothing writes it yet; the
+#   fields named here are then what the producer will have to write.
+# - path: the file, below the folder that the workflow collects the results in.
+# - kinds: first-minor (patch 0, with any suffix), patch (any later one) or any.
+# - channels: the channels that the gate is for.
+# - stage: approval (as if left out), or publication for a file that exists only after the human
+#   approval. Such a gate is `pending` until `rel gate --stage publication` asks for it.
+# - missing_blocks: whether the release stops when the file is not there.
+# - adapter: how the file is read. `verdict` compares the text in `field` with `pass`; `release`
+#   names the field that says which release the file is for, and `reasons` and `notes` name lists to
+#   copy into the verdict. `expect` gives fields that must have a given text (`<channel>` is the
+#   channel of the release). `closes_venues` names a flag that, when true, closes every venue. The
+#   other adapters are for one file each, see `rel::gates`; at most one gate may use each of them.
+#
+# Taking a gate out of this file takes a check away from every release. A test holds the list to the
+# gates that the spec page asks for.
+#
+# Per-app GA gates (`flow-ga-<app>`, FLOW.RUNNER) are added when an app is labelled GA, and listed in
+# the `ga-gate` step of runbook.toml at the same time.
 
 [[gate]]
 id = "qual-evid"
-producer = "QUAL.EVID"
+producer = "QUAL.EVID.ASSEMBLE"
 path = "evidence/completeness.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "evidence"
 
+# A failed reference case stops the release. The evidence only records it.
 [[gate]]
-id = "qual-threat"
-producer = "QUAL.THREAT"
-path = "threat/reviews/<MAJOR.MINOR>.toml"
+id = "krn-val"
+producer = "KRN.MAN.VAL"
+path = "kernel/validation-report.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "validation"
 
-[[gate]]
-id = "qual-cra"
-producer = "QUAL.CRA"
-path = "cra/status.json"
-
-[[gate]]
-id = "agent-redteam"
-producer = "AGENT.REDTEAM"
-path = "redteam/verdict.json"
-
-[[gate]]
-id = "qual-sbom"
-producer = "QUAL.SBOM"
-path = "sbom/vuln-gate.json"
-
-[[gate]]
-id = "plat-matrix"
-producer = "PLAT.MATRIX.CI"
-path = "platform/gate.json"
-
-[[gate]]
-id = "pkg-plan"
-producer = "ECO.REL.PKG.PLAN"
-path = "packages/gate.json"
-
-[[gate]]
-id = "os-sign"
-producer = "ECO.REL.SIGN.OSSIGN"
-path = "signing/os-readiness.json"
-
-[[gate]]
-id = "i18n"
-producer = "I18N.XLATE"
-path = "i18n/gate.json"
-
+# Every release: the same bits on every system. A patch: the same bits as the release before it.
+# The report has to be about the module that krn-val validated (`wasm_artifact_sha256`).
 [[gate]]
 id = "krn-xart"
 producer = "KRN.MAN.XART"
 path = "kernel/xart-report.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "xart"
 
+# Not built.
+[[gate]]
+id = "qual-threat"
+producer = "QUAL.THREAT.REVIEW"
+path = "threat/reviews/<MAJOR.MINOR>.toml"
+kinds = "first-minor"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "threat-review"
+
+# Not built. Until counsel has reviewed, this closes the venues in the EU and does not stop the
+# release.
+[[gate]]
+id = "qual-cra"
+producer = "QUAL.CRA.CLASS"
+path = "cra/status.json"
+kinds = "any"
+channels = ["nightly", "beta", "stable", "lts"]
+missing_blocks = true
+adapter = "eu-counsel"
+
+# Not built.
+[[gate]]
+id = "agent-redteam"
+producer = "AGENT.REDTEAM.VERDICT"
+path = "redteam/verdict.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "redteam"
+
+# Not built. Nightly tags too: the release workflow runs the scanner with `--mode release` for every
+# tag, so that the file exists (QUAL.SBOM.SCAN).
+[[gate]]
+id = "qual-sbom"
+producer = "QUAL.SBOM.SCAN"
+path = "sbom/vuln-gate.json"
+kinds = "any"
+channels = ["nightly", "beta", "stable", "lts"]
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "pass"
+release = "rc"
+reasons = "reasons"
+
+# Not built.
+[[gate]]
+id = "plat-matrix"
+producer = "PLAT.MATRIX.CI"
+path = "platform/gate.json"
+kinds = "any"
+channels = ["nightly", "beta", "stable", "lts"]
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "PASS"
+reasons = "blocking"
+notes = "tier2_notes"
+
+# Not built. The release notes take the failed Tier 2 builds from the notes of this gate. A package
+# with a placeholder name is `internal` (REQ-ECO.REL.PKG.PLAN-005): it is published nowhere.
+[[gate]]
+id = "pkg-plan"
+producer = "ECO.REL.PKG.PLAN"
+path = "packages/gate.json"
+kinds = "any"
+channels = ["nightly", "beta", "stable", "lts"]
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "pass"
+reasons = "blocked"
+notes = "notes"
+closes_venues = "internal"
+
+# Not built. The systems' signatures are made after the human approval. Test certificates do not do
+# for beta, stable and lts (REQ-ECO.REL.SIGN.OSSIGN-005).
+[[gate]]
+id = "os-sign"
+producer = "ECO.REL.SIGN.OSSIGN"
+path = "signing/os-readiness.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+stage = "publication"
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "pass"
+expect = { channel = "<channel>", mode = "production" }
+
+# Not built.
+[[gate]]
+id = "i18n"
+producer = "I18N.XLATE"
+path = "i18n/gate.json"
+kinds = "any"
+channels = ["beta", "stable", "lts"]
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "pass"
+reasons = "reasons"
+
+# Not built.
 [[gate]]
 id = "lts"
 producer = "ECO.REL.LTS"
 path = "lts/gate.json"
+kinds = "any"
+channels = ["lts"]
+missing_blocks = true
+adapter = "verdict"
+field = "verdict"
+pass = "pass"
+release = "tag"
+reasons = "reasons"

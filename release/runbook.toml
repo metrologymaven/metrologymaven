@@ -39,13 +39,12 @@ id = "build-packages"
 title = "Build the desktop installers"
 performer = "ci"
 job = "build-packages"
-gates = ["pkg-plan", "os-sign"]
+gates = ["pkg-plan"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
 Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` and the OS-signing readiness gate `os-sign` (ECO.REL.SIGN.OSSIGN) are evaluated
-from the files this step and its producers write.
+`pkg-plan` is evaluated from the file this step writes.
 """
 
 [[step]]
@@ -102,10 +101,14 @@ id = "evidence-complete"
 title = "Evidence bundle is complete"
 performer = "ci"
 job = "evidence-complete"
-gates = ["qual-evid"]
+gates = ["qual-evid", "krn-val"]
 channels = ["beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: the completeness file is produced by QUAL.EVID, which is not built yet."
+notes = """
+Planned: `cargo xtask qual evidence assemble` (QUAL.EVID.ASSEMBLE) collects the reports and writes
+the completeness file, but five of the reports have no producer yet. The gate `krn-val` reads the
+validation report (KRN.MAN.VAL): a failed reference case stops the release.
+"""
 
 [[step]]
 id = "threat-review-minor"
@@ -127,7 +130,7 @@ title = "EU distribution counsel gate"
 performer = "ci"
 job = "eu-venue-gate"
 gates = ["qual-cra"]
-channels = ["beta", "stable", "lts"]
+channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
 Planned: the status file comes from QUAL.CRA, which is not built yet. A failing gate
@@ -170,13 +173,17 @@ notes = "Planned: the gate file comes from I18N.XLATE, which is not built yet."
 
 [[step]]
 id = "kernel-patch-gate"
-title = "Kernel bit-identity gate for patch releases"
+title = "Kernel bit-identity gate"
 performer = "ci"
 job = "kernel-patch-gate"
 gates = ["krn-xart"]
-channels = ["stable", "lts"]
+channels = ["beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: the report comes from KRN.MAN.XART, which is not built yet. Patch releases only."
+notes = """
+Planned: `fid-xart` (KRN.MAN.XART) writes the report, but the release workflow does not run it yet.
+The kernel gives the same bits on every system, and a patch release gives the bits of the release
+before it.
+"""
 
 [[step]]
 id = "lts-gate"
@@ -195,11 +202,15 @@ performer = "ci"
 job = "gates-summary"
 gates = []
 channels = ["nightly", "beta", "stable", "lts"]
-status = "planned"
+status = "available"
+tool = "cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --out <dir>"
 notes = """
-Planned: `cargo xtask rel gate` (ECO.REL.PROC.GATES) is not built yet. It reads every gate
-in gates.toml and writes release-gates.json; nobody is asked to approve signing unless the
-verdict is `pass`.
+Spec node ECO.REL.PROC.GATES. Reads every gate in gates.toml and the venues in venues.toml, and
+writes release-gates.json. Exit code 1 when a gate blocks: nobody is asked to approve the signing
+then. A gate with `stage = "publication"` is `pending` here, and the file lists no venue to publish
+to: step `gates-publication` decides that after the signing. Before tagging the first release of a
+MAJOR.MINOR, `--pre-tag` asks for the threat review alone and writes release-gates-pre-tag.json,
+which the release notes refuse.
 """
 
 [[step]]
@@ -232,10 +243,26 @@ id = "os-sign"
 title = "OS code signing and notarisation of the installers"
 performer = "ci"
 job = "os-sign"
-gates = []
+gates = ["os-sign"]
 channels = ["beta", "stable", "lts"]
 status = "planned"
 notes = "Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today."
+
+[[step]]
+id = "gates-publication"
+title = "Evaluate every gate again after the signing"
+performer = "ci"
+job = "gates-publication"
+gates = []
+channels = ["nightly", "beta", "stable", "lts"]
+status = "available"
+tool = "cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --stage publication --out <dir>"
+notes = """
+Spec node ECO.REL.PROC.GATES. The same tool as `gates-summary`, now with the gates whose files
+exist only after the approval (`os-sign`). It writes release-gates-publication.json, the only
+verdict that lists `enabled_venues`, and only when it passes. Exit code 1 when a gate blocks:
+nothing is published then. `publish` uses only the venues of this file.
+"""
 
 [[step]]
 id = "sums"
@@ -273,8 +300,8 @@ gates = []
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues the gate verdict
-enables.
+Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues that
+release-gates-publication.json enables (step `gates-publication`).
 """
 
 [[step]]

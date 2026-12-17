@@ -1,0 +1,1 @@
+{"artifact_sha256":"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb","note":"Synthetic fixture of ECO.REL.PROC.GATES","per_algorithm":[{"id":"toy.circle.ls@1.0.0","status":"passed"}],"schema":"val-report/v1","unmapped":[]}

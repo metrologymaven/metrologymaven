@@ -146,6 +146,7 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("runbook-render") => runbook_render(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("notes") => fid_xtask::rel::notes::cli(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
@@ -167,6 +168,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::evid::assemble::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
+            eprintln!("{}", fid_xtask::rel::gates::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::lint_gate::USAGE);

@@ -25,6 +25,9 @@
 //! `rel sbom`: one SPDX 2.3 JSON SBOM per planned artefact (spec node `ECO.REL.SIGN.SBOM`), in
 //! [`rel::sbom`].
 //!
+//! `rel gate`: one verdict on a release from every check that can stop it (spec node
+//! `ECO.REL.PROC.GATES`), in [`rel::gates`].
+//!
 //! `plat-gpu invariance`: the cross-backend value-of-record invariance harness (spec node
 //! `PLAT.GPU.FALLBK.INVAR`), in [`plat_gpu_invar`].
 //!
