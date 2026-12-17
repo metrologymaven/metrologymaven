@@ -325,6 +325,7 @@ python fixtures/qual/evid/assemble/make_fixtures.py --check
 python fixtures/qual/evid/layout/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
+python fixtures/qual/sbom/vex/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
 python fixtures/qual/threat/review/make_fixtures.py --check
 python fixtures/qual/threat/trigger/make_fixtures.py --check
