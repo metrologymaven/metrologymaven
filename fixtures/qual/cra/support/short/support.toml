@@ -2,14 +2,14 @@
 schema = "qual-cra-support/1"
 
 [[line]]
-id = "fid"
+id = "report"
 months = 36
 fixes = "The latest stable minor and every supported LTS line."
 delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
 review = { status = "draft" }
 
 [[line]]
-id = "fid-verify"
+id = "fid"
 months = 36
 fixes = "The latest stable minor and every supported LTS line."
 delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
@@ -23,7 +23,7 @@ delivery = "A new patch release through the usual channels; nothing is downloade
 review = { status = "counsel_reviewed", reviewer_ref = "LEGAL-7" }
 
 [[line]]
-id = "report"
+id = "fid-verify"
 months = 36
 fixes = "The latest stable minor and every supported LTS line."
 delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."

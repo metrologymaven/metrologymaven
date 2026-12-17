@@ -8,5 +8,5 @@ For each product line: how long it gets security updates, which versions get the
 |---|---|---|---|---|
 | `fid` | 36 months | The latest stable minor and every supported LTS line. | A new patch release through the usual channels; nothing is downloaded from inside the program. | draft |
 | `fid-verify` | 36 months | The latest stable minor and every supported LTS line. | A new patch release through the usual channels; nothing is downloaded from inside the program. | draft |
-| `inspect` | 36 months | The latest stable minor and every supported LTS line. | A new patch release through the usual channels; nothing is downloaded from inside the program. | reviewed by counsel (LEGAL-7) |
+| `inspect` | 36 months | The latest stable minor and every supported LTS line. | A new patch release through the usual channels; nothing is downloaded from inside the program. | reviewed by counsel |
 | `report` | 36 months | The latest stable minor and every supported LTS line. | A new patch release through the usual channels; nothing is downloaded from inside the program. | draft |
