@@ -21,6 +21,7 @@
 //! The same inputs give the same bytes (D0); no clock, no network.
 
 use crate::qual::input::{read, remove_files, text, write_files};
+use crate::qual::threat::{is_reference, ACTIVE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -37,8 +38,6 @@ pub const ALWAYS: [&str; 2] = ["fid", "fid-verify"];
 const MAX_TEXT_CHARS: usize = 500;
 /// Longest period, in months: a hundred years.
 const MAX_MONTHS: i64 = 1200;
-/// Longest product line ID, in bytes.
-const MAX_ID_BYTES: usize = 64;
 
 pub const USAGE: &str =
     "usage: cargo xtask qual cra support --data <support.toml> --apps <apps.toml> --lts <lts.toml> --out <dir>";
@@ -47,8 +46,17 @@ pub const USAGE: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Review {
     Draft,
-    /// With the reference of the review, such as a ticket or a letter.
+    /// With the reference of the review: a ticket or a file number, never a person's name. It is
+    /// not shown on the page.
     CounselReviewed(Option<String>),
+}
+
+impl Review {
+    /// Reviewed, and naming the review. A statement that says `counsel_reviewed` without its
+    /// reference is read, but counts as a draft everywhere.
+    pub fn is_counsel_reviewed(&self) -> bool {
+        matches!(self, Review::CounselReviewed(Some(_)))
+    }
 }
 
 /// The statement for one product line.
@@ -69,8 +77,8 @@ pub type Support = BTreeMap<String, Entry>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lts {
     pub min_window_months: i64,
-    /// Supported LTS lines and their windows in whole months, rounded up.
-    pub supported: BTreeMap<String, i64>,
+    /// Supported LTS lines by `(MAJOR, MINOR)`, and their windows in whole months, rounded up.
+    pub supported: BTreeMap<(u64, u64), i64>,
 }
 
 /// Why there is no page.
@@ -126,9 +134,9 @@ fn table(bytes: &[u8], what: &str) -> Result<Table, SupportError> {
     source.parse().or_else(|e: toml::de::Error| parse_error(format!("{what}: {}", e.message())))
 }
 
-/// The `[[app]]` IDs of the app list of `ECO.APPS.LIST`; its other fields are that node's. The reader
-/// in `fid-app-manifest` is private to that crate, so this is a second one, as strict as that one
-/// about the IDs it reads.
+/// The `[[app]]` IDs of the app list of `ECO.APPS.LIST`; its other fields are that node's. The shared
+/// reader `fid_app_manifest::read_app_ids` takes any token of up to 128 bytes; this one holds the IDs
+/// to the form of REQ-ECO.APPS.LIST-001, since each becomes a row of a public page.
 pub fn parse_app_ids(bytes: &[u8]) -> Result<BTreeSet<String>, SupportError> {
     let doc = table(bytes, "the app list")?;
     let Some(Value::Array(rows)) = doc.get("app") else { return parse_error("the app list needs [[app]] entries") };
@@ -136,18 +144,42 @@ pub fn parse_app_ids(bytes: &[u8]) -> Result<BTreeSet<String>, SupportError> {
     for (i, row) in rows.iter().enumerate() {
         let id = row.get("id").and_then(Value::as_str).filter(|s| is_line_id(s));
         let Some(id) = id else { return parse_error(format!("app {}: id must be like inspect", i + 1)) };
-        if ALWAYS.contains(&id) || !ids.insert(id.to_string()) {
+        if ALWAYS.contains(&id) {
+            return parse_error(format!("app {}: {id} is not an app (it is always a product line)", i + 1));
+        }
+        if !ids.insert(id.to_string()) {
             return parse_error(format!("app {}: {id} is there twice", i + 1));
         }
     }
     Ok(ids)
 }
 
-/// Letters, digits and `-`, as the IDs of the app list.
+/// `^[a-z][a-z0-9-]{1,15}$`, the IDs of the app list (REQ-ECO.APPS.LIST-001).
 fn is_line_id(s: &str) -> bool {
-    (1..=MAX_ID_BYTES).contains(&s.len())
+    (2..=16).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !s.starts_with('-')
+}
+
+/// A text of the page: one line, and nothing that GitHub makes markup, a link or a mention of.
+fn plain(v: Option<&Value>) -> Result<String, String> {
+    let s = text(v, MAX_TEXT_CHARS)?;
+    match ACTIVE.iter().find(|a| s.to_ascii_lowercase().contains(*a)) {
+        Some(a) => Err(format!("must be plain text, without {a:?}")),
+        None if is_reference(&s) => Err("must be plain text, without :name:, GH-1 or a hash".into()),
+        None => Ok(s),
+    }
+}
+
+/// `MAJOR.MINOR`: digits, without a leading zero.
+fn major_minor(s: &str) -> Option<(u64, u64)> {
+    let number = |p: &str| {
+        let ok =
+            !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()) && (p == "0" || !p.starts_with('0'));
+        ok.then(|| p.parse().ok()).flatten()
+    };
+    let (major, minor) = s.split_once('.')?;
+    Some((number(major)?, number(minor)?))
 }
 
 /// A whole number from `low` to `high`.
@@ -185,7 +217,7 @@ fn parse_entry(entry: &Value) -> Result<(String, Entry), String> {
     let id = t.get("id").and_then(Value::as_str).filter(|s| is_line_id(s)).ok_or("id must be like inspect")?;
     let months =
         whole(t.get("months"), 1, MAX_MONTHS).ok_or(format!("months must be a whole number of 1 to {MAX_MONTHS}"))?;
-    let line = |name: &str| text(t.get(name), MAX_TEXT_CHARS).map_err(|m| format!("{name} {m}"));
+    let line = |name: &str| plain(t.get(name)).map_err(|m| format!("{name} {m}"));
     let (fixes, delivery) = (line("fixes")?, line("delivery")?);
     let Some(Value::Table(r)) = t.get("review") else { return Err("review must be a table".into()) };
     if let Some(k) = r.keys().find(|k| !["status", "reviewer_ref"].contains(&k.as_str())) {
@@ -240,6 +272,7 @@ pub fn parse_lts(bytes: &[u8]) -> Result<Lts, SupportError> {
         return parse_error(format!("[policy] min_window_months must be a whole number of 1 to {MAX_MONTHS}"));
     };
     let mut supported = BTreeMap::new();
+    let mut names = BTreeSet::new();
     let none = Vec::new();
     let lines = match doc.get("line") {
         None => &none,
@@ -249,18 +282,21 @@ pub fn parse_lts(bytes: &[u8]) -> Result<Lts, SupportError> {
     for (i, l) in lines.iter().enumerate() {
         let bad = |m: &str| SupportError::Parse(format!("LTS line {}: {m}", i + 1));
         let get = |k: &str| l.get(k).and_then(Value::as_str);
-        let name = get("line").filter(|s| !s.is_empty() && s.len() <= MAX_ID_BYTES).ok_or_else(|| bad("needs line"))?;
-        if get("status").ok_or_else(|| bad("needs status"))? != "supported" {
-            continue;
+        let name = get("line").and_then(major_minor).ok_or_else(|| bad("line must be MAJOR.MINOR"))?;
+        if !names.insert(name) {
+            return Err(bad("is there twice"));
+        }
+        match get("status") {
+            Some("supported") => {}
+            Some("ended") => continue,
+            _ => return Err(bad("status must be supported or ended")),
         }
         let (start, end) = (get("start").and_then(date), get("end").and_then(date));
         let (Some(start), Some(end)) = (start, end) else { return Err(bad("start and end must be YYYY-MM-DD")) };
-        if end < start {
-            return Err(bad("ends before it starts"));
+        if end <= start {
+            return Err(bad("must end after it starts"));
         }
-        if supported.insert(name.to_string(), months_between(start, end)).is_some() {
-            return Err(bad("is there twice"));
-        }
+        supported.insert(name, months_between(start, end));
     }
     Ok(Lts { min_window_months, supported })
 }
@@ -278,8 +314,8 @@ pub fn check(support: &Support, apps: &BTreeSet<String>, lts: &Lts) -> Vec<Suppo
             let m = format!("{} months, and the LTS policy asks for at least {}", e.months, lts.min_window_months);
             out.push(SupportError::Short(line.clone(), m));
         }
-        for (name, window) in lts.supported.iter().filter(|(_, w)| **w > e.months) {
-            let m = format!("{} months, and the supported LTS line {name} runs for {window}", e.months);
+        for ((major, minor), window) in lts.supported.iter().filter(|(_, w)| **w > e.months) {
+            let m = format!("{} months, and the supported LTS line {major}.{minor} runs for {window}", e.months);
             out.push(SupportError::Short(line.clone(), m));
         }
         if e.review == Review::CounselReviewed(None) {
@@ -290,19 +326,8 @@ pub fn check(support: &Support, apps: &BTreeSet<String>, lts: &Lts) -> Vec<Suppo
     out
 }
 
-/// Markdown that shows the text as written.
-fn plain(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '#' | '!' | '~' | '&') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// `SUPPORT.md`: a fixed text and one row for each product line.
+/// `SUPPORT.md`: a fixed text and one row for each product line. The texts have nothing that
+/// Markdown makes something of ([`parse_support`] refuses it), so they go in as they are.
 pub fn render(support: &Support) -> String {
     let mut out = String::from(
         "# Support periods and security updates\n\n\
@@ -314,16 +339,8 @@ pub fn render(support: &Support) -> String {
          |---|---|---|---|---|\n",
     );
     for (line, e) in support {
-        let review = match &e.review {
-            Review::Draft => "draft".to_string(),
-            Review::CounselReviewed(r) => format!("reviewed by counsel ({})", plain(r.as_deref().unwrap_or(""))),
-        };
-        out.push_str(&format!(
-            "| `{line}` | {} months | {} | {} | {review} |\n",
-            e.months,
-            plain(&e.fixes),
-            plain(&e.delivery)
-        ));
+        let review = if e.review.is_counsel_reviewed() { "reviewed by counsel" } else { "draft" };
+        out.push_str(&format!("| `{line}` | {} months | {} | {} | {review} |\n", e.months, e.fixes, e.delivery));
     }
     out
 }

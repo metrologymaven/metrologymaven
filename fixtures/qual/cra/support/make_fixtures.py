@@ -1,5 +1,6 @@
-"""Writes the fixtures of QUAL.CRA.SUPPORT, and the expected page, from the spec page and not from
-the Rust code. All product lines, periods and references are invented. CC-BY-4.0.
+"""Writes the fixtures of QUAL.CRA.SUPPORT, and the expected page from the template of the Design of
+the spec page; it does not run the Rust code. All product lines, periods and references are
+invented. CC-BY-4.0.
 
     python fixtures/qual/cra/support/make_fixtures.py [--check]
 """
@@ -55,7 +56,8 @@ review = {review}
 
 
 REVIEWED = '{ status = "counsel_reviewed", reviewer_ref = "LEGAL-7" }'
-LINES = ["fid", "fid-verify", "inspect", "report"]
+# Not in order: the page sorts them.
+LINES = ["report", "fid", "inspect", "fid-verify"]
 
 
 def support(skip=None, months=None, review=None):
@@ -71,11 +73,6 @@ def support(skip=None, months=None, review=None):
     return out
 
 
-def plain(s):
-    """Markdown that shows the text as written."""
-    return "".join("\\" + c if c in "\\`*_[]<>|#!~&" else c for c in s)
-
-
 def page():
     """The page of the spec node: a fixed text and one row for each line, sorted by line."""
     head = (
@@ -89,8 +86,8 @@ def page():
     )
     rows = ""
     for line in sorted(LINES):
-        review = "reviewed by counsel (LEGAL-7)" if line == "inspect" else "draft"
-        rows += f"| `{line}` | 36 months | {plain(FIXES)} | {plain(DELIVERY)} | {review} |\n"
+        review = "reviewed by counsel" if line == "inspect" else "draft"
+        rows += f"| `{line}` | 36 months | {FIXES} | {DELIVERY} | {review} |\n"
     return head + rows
 
 

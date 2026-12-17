@@ -158,11 +158,12 @@ impl Threat {
 }
 
 /// Characters and strings from which Markdown or the pages of GitHub make something else than text.
-const ACTIVE: [&str; 16] = ["`", "*", "[", "]", "<", ">", "\\", "|", "@", "#", "&", "://", "www.", "_", "~", "$"];
+pub(crate) const ACTIVE: [&str; 16] =
+    ["`", "*", "[", "]", "<", ">", "\\", "|", "@", "#", "&", "://", "www.", "_", "~", "$"];
 
 /// What else GitHub makes something of: `:name:` a picture, `GH-12` an issue, and the start of a
 /// commit's hash a link to it.
-fn is_reference(s: &str) -> bool {
+pub(crate) fn is_reference(s: &str) -> bool {
     let picture = s.split(':').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_alphanumeric()));
     let mut words = s.split(|c: char| !c.is_ascii_alphanumeric());
     let commit = words.any(|w| {
