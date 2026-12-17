@@ -55,6 +55,8 @@ pub const THREAT_FILE: &str = "threat/register-summary.json";
 pub const THREAT_SCHEMA: &str = "qual-threat-summary/1";
 /// The gate whose notes are the Tier 2 build failures (`ECO.REL.PKG.PLAN` package-build gate).
 pub const PKG_GATE: &str = "pkg-plan";
+/// The schema of `release-gates.json` (`ECO.REL.PROC.GATES`).
+pub const GATES_SCHEMA: &str = "release-gates/1";
 /// Labels in group order, with their headings; anything else goes to [`OTHER`].
 pub const GROUPS: [(&str, &str); 6] = [
     ("feature", "Features"),
@@ -421,6 +423,21 @@ pub fn parse_gates(bytes: &[u8], tag: &str, channel: Channel) -> Result<Gates, N
     if verdict != "pass" && verdict != "block" {
         return Err(parse_err(format!("{L}: verdict {} must be pass or block", shown(verdict))));
     }
+    // Only the verdict before the approval: one before the tag evaluates the threat review alone, and
+    // its other gates are `pending`, which would read as a release without failures.
+    let schema = get_short(&o, "schema", L)?;
+    if schema != GATES_SCHEMA {
+        return Err(parse_err(format!("{L}: schema {} is not {GATES_SCHEMA}", shown(schema))));
+    }
+    let stage = get_short(&o, "stage", L)?;
+    if stage != "approval" {
+        return Err(parse_err(format!("{L}: the verdict is for stage {}, not approval", shown(stage))));
+    }
+    if o.get("pre_tag") != Some(&CValue::Bool(false)) {
+        return Err(parse_err(format!(
+            "{L}: pre_tag must be false: a verdict before the tag says nothing about the release"
+        )));
+    }
     let mut ids = BTreeSet::new();
     let mut tier2_failures: Option<Vec<String>> = None;
     for (i, g) in get_arr(&o, "gates", L, MAX_ITEMS)?.iter().enumerate() {
@@ -434,6 +451,10 @@ pub fn parse_gates(bytes: &[u8], tag: &str, channel: Channel) -> Result<Gates, N
             continue;
         }
         let at = format!("{L}: gate {PKG_GATE}");
+        let status = get_short(g, "status", &at)?;
+        if status != "pass" && status != "block" {
+            return Err(parse_err(format!("{at}: status {} must be pass or block", shown(status))));
+        }
         let mut notes = Vec::new();
         for n in get_arr(g, "notes", &at, MAX_ITEMS)? {
             match n {
