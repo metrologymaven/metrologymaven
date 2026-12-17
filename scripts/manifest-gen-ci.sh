@@ -77,8 +77,8 @@ rm "$work/no-rdl/rdl-release.json"
 test ! -e "$work/no-rdl/core.json"
 
 # The real kernel module with the generated constant (WASM through the pinned runner, and the
-# native build of the same shim). There is no real release configuration yet (KRN.SOLV.CONIC
-# publishes no limits file and UNC.RDL.FREEZE is unbuilt), so the module is built with the TOY
+# native build of the same shim). There is no real release configuration yet (no
+# release of reference data is frozen), so the module is built with the TOY
 # core's constant: this checks the embedding path end to end (constant compiled in, self-report
 # through fid-xart, finish), not a release. The resulting manifest pairs the toy core with these
 # artifacts; it stays in RUNNER_TEMP, is never uploaded or published, and is deleted with the
