@@ -74,7 +74,6 @@ producer = "ECO.REL.SIGN.SBOM"
 required = true
 redistribution = "public"
 
-# Not built.
 [[member]]
 kind = "vex"
 input = "sbom/vex.json"

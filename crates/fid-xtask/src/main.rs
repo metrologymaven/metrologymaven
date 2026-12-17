@@ -137,6 +137,7 @@ fn main() -> ExitCode {
             fid_xtask::qual::evid::assemble::cli(&args[3..])
         }
         Some("qual") if args.get(1).map(String::as_str) == Some("threat") => fid_xtask::qual::threat::cli(&args[2..]),
+        Some("qual") if args.get(1).map(String::as_str) == Some("vex") => fid_xtask::qual::vex::cli(&args[2..]),
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -168,6 +169,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::evid::assemble::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
+            eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
