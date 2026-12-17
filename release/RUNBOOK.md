@@ -127,7 +127,7 @@ this tool reads per artefact, so until it does the plan entries must be complete
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: the gate file is produced by QUAL.SBOM, which is not built yet.
+Planned: the gate file is written by `cargo xtask qual vuln-scan --mode release --rc <tag> --inputs <dir> --now <time> --out <dir>` (QUAL.SBOM.SCAN). The job that keeps a copy of the advisory database and runs the scan is not built, so the gate blocks every release until it is.
 
 ### 6. `platform-gate`: Platform matrix gate
 

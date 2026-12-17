@@ -81,7 +81,7 @@ producer = "QUAL.SBOM.VEX"
 required = true
 redistribution = "public"
 
-# Not built.
+# Written by `qual vuln-scan --mode release` (QUAL.SBOM.SCAN); no job runs it yet.
 [[member]]
 kind = "vuln_gate"
 input = "sbom/vuln-gate.json"

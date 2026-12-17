@@ -84,7 +84,7 @@ job = "vuln-gate"
 gates = ["qual-sbom"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: the gate file is produced by QUAL.SBOM, which is not built yet."
+notes = "Planned: the gate file is written by `cargo xtask qual vuln-scan --mode release --rc <tag> --inputs <dir> --now <time> --out <dir>` (QUAL.SBOM.SCAN). The job that keeps a copy of the advisory database and runs the scan is not built, so the gate blocks every release until it is."
 
 [[step]]
 id = "platform-gate"

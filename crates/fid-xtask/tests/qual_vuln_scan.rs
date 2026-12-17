@@ -78,6 +78,35 @@ fn ac1_ac2_every_case_gives_its_gate_file() {
     }
 }
 
+/// A critical finding leaves the gate only by `qual::vex::clears`: "fixed" needs a reviewer too, the
+/// reviewer may not be the author, and a statement from after the scan does not count.
+#[test]
+fn only_a_reviewed_statement_clears_a_critical_finding() {
+    let reviewed = "status = \"not_affected\"\njustification = \"vulnerable_code_not_in_execute_path\"\nauthor = \"ada\"\nreviewer = \"grace\"\ntimestamp = \"2027-03-02T07:30:00Z\"";
+    for (name, to, blocks) in [
+        (
+            "fixed",
+            "status = \"fixed\"\nauthor = \"ada\"\nreviewer = \"grace\"\ntimestamp = \"2027-03-02T07:30:00Z\"",
+            false,
+        ),
+        ("fixed-alone", "status = \"fixed\"\nauthor = \"ada\"\ntimestamp = \"2027-03-02T07:30:00Z\"", true),
+        ("own-review", &reviewed.replace("\"grace\"", "\"ADA\""), true),
+        ("later", &reviewed.replace("07:30:00Z", "09:00:01Z"), true),
+    ] {
+        let inputs = tmp(&format!("clears-{name}"));
+        copy(&fixtures().join("critical-cleared"), &inputs);
+        let path = inputs.join("vex/statements.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches(reviewed).count(), 1);
+        fs::write(&path, text.replace(reviewed, to)).unwrap();
+        let out = tmp(&format!("clears-{name}-out"));
+        let (_, printed, gate, _) = scan(&inputs, &out, &release(), NOW);
+        let gate = gate.unwrap_or_else(|| panic!("{name}: {printed}"));
+        let reason = "critical_finding: TEST-2027-0001 in pkg:cargo/example-png@1.2.3";
+        assert_eq!(gate.contains(reason), blocks, "{name}: {gate}");
+    }
+}
+
 /// AC-3: 25 hours after the copy of the database, a release stops; 24 hours are still good, and a
 /// copy from the future is not.
 #[test]

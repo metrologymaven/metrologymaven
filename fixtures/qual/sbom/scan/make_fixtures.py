@@ -338,7 +338,15 @@ def findings(case):
                 out[(id_, purl)] = f
     for s in statements:
         key = (s["vuln_id"], s["purl"])
-        reviewed = s["status"] != "not_affected" or ("reviewer" in s and "justification" in s)
+        # The review rules of QUAL.SBOM.VEX. The fixtures stand before the time of the scan, so the
+        # rule against a timestamp from the future does not come into play here.
+        needs_review = s["status"] in ("not_affected", "fixed")
+        reviewer = s.get("reviewer", "")
+        reviewed = (
+            (s["status"] != "not_affected" or "justification" in s)
+            and (not needs_review or reviewer != "")
+            and reviewer.lower() != s["author"].lower()
+        )
         if key in out and reviewed:
             out[key]["vex_status"] = s["status"]
     return [out[k] for k in sorted(out)]

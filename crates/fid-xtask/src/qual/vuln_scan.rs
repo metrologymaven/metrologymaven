@@ -147,12 +147,14 @@ pub struct Finding {
     pub unclear: bool,
     /// Our statement, when it keeps the review rules.
     pub vex: Option<vex::Status>,
+    /// [`vex::clears`]: the statement takes the finding out of the gate.
+    pub cleared: bool,
 }
 
 impl Finding {
     /// Whether it stops a release.
     pub fn blocks(&self) -> bool {
-        self.severity == Severity::Critical && !self.vex.is_some_and(vex::Status::clears)
+        self.severity == Severity::Critical && !self.cleared
     }
 }
 
@@ -377,6 +379,7 @@ pub fn scan(components: &Components, snapshot: &Snapshot, statements: &Statement
                         score,
                         unclear: hit == Hit::Unclear,
                         vex: None,
+                        cleared: false,
                     };
                     out.findings.insert((advisory.id.clone(), purl.clone()), finding);
                 }
@@ -393,6 +396,8 @@ pub fn scan(components: &Components, snapshot: &Snapshot, statements: &Statement
         .collect();
     for (key, finding) in &mut out.findings {
         finding.vex = statements.get(key).filter(|_| !wrong.contains(key)).map(|s| s.status);
+        // The one rule of QUAL.SBOM.VEX: the status and every review rule.
+        finding.cleared = vex::clears(statements, key, now);
         if finding.unclear {
             out.notes.push(format!("SCAN-RANGE({}): {} could not be compared and counts as affected", key.0, key.1));
         }
