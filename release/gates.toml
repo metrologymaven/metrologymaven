@@ -53,7 +53,9 @@ channels = ["beta", "stable", "lts"]
 missing_blocks = true
 adapter = "xart"
 
-# Not built.
+# The record is drafted with `qual threat review-draft` and is to be checked in its PR with
+# `qual threat review-check` (QUAL.THREAT.REVIEW); no workflow runs that check yet. The gate
+# itself blocks a draft and a record whose reviewer wrote its PR.
 [[gate]]
 id = "qual-threat"
 producer = "QUAL.THREAT.REVIEW"

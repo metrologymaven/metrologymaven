@@ -119,9 +119,10 @@ gates = ["qual-threat"]
 channels = ["beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: the review record comes from QUAL.THREAT, which is not built yet. The gate only
-applies to the first release of a MAJOR.MINOR; it can be met before tagging with the
-gate tool's pre-tag mode (ECO.REL.PROC.GATES).
+Planned: the record is drafted with `qual threat review-draft` and checked in its own PR with
+`qual threat review-check` (QUAL.THREAT.REVIEW); the workflow that runs the check is not built.
+The gate only applies to the first release of a MAJOR.MINOR; it can be met before tagging with
+the gate tool's pre-tag mode (ECO.REL.PROC.GATES).
 """
 
 [[step]]
