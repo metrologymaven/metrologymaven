@@ -1,0 +1,30 @@
+# Invented data for the tests of `qual cra support` (QUAL.CRA.SUPPORT).
+schema = "qual-cra-support/1"
+
+[[line]]
+id = "fid"
+months = 36
+fixes = "The latest stable minor and every supported LTS line."
+delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
+review = { status = "draft" }
+
+[[line]]
+id = "fid-verify"
+months = 36
+fixes = "The latest stable minor and every supported LTS line."
+delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
+review = { status = "draft" }
+
+[[line]]
+id = "inspect"
+months = 36
+fixes = "The latest stable minor and every supported LTS line."
+delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
+review = { status = "counsel_reviewed" }
+
+[[line]]
+id = "report"
+months = 36
+fixes = "The latest stable minor and every supported LTS line."
+delivery = "A new patch release through the usual channels; nothing is downloaded from inside the program."
+review = { status = "draft" }

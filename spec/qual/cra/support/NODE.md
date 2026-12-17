@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 921
 satisfies: [REQ-QUAL.CRA-001]
 covers: []
 depends_on: []
@@ -18,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-17
 ---
 
 # QUAL.CRA.SUPPORT: Support-period statement and security-update policy
@@ -56,9 +58,13 @@ Publishes, per product line (each focused app and the `fid` CLI and verifier), h
 ## Design
 
 - **Registry command(s):** none; repository tool `cargo xtask qual cra support --data <toml> --apps <toml> --lts <toml> --out <dir>` (W1).
-- **Data structures:** `SupportEntry { line, months, fixes_rule, delivery, review: { status: Draft|CounselReviewed, reviewer_ref } }`.
-- **Algorithm:** load app list (`apps.toml` from `ECO.APPS`), LTS policy; check; render a fixed template.
-- **Errors:** `CRA-SUPPORT-PARSE`, `CRA-SUPPORT-MISSING(line)`, `CRA-SUPPORT-SHORT(line)`, `CRA-SUPPORT-REVIEWER(line)`.
+- **Data structures:** `compliance/cra/support.toml` is `schema = "qual-cra-support/1"` and one `[[line]]` per product line: `id`, `months` (whole, 1 to 1200), `fixes` (which versions get security fixes), `delivery`, `review = { status = "draft" | "counsel_reviewed", reviewer_ref }`. A draft has no `reviewer_ref`. Texts are one line of at most 500 characters.
+- **Algorithm:** load the app list (only the `[[app]]` IDs of `apps.toml` of `ECO.APPS.LIST`; `fid` and `fid-verify` are not apps), the LTS policy (`[policy] min_window_months` and each `[[line]]` with `line`, `start`, `end`, `status`; other fields are not read); check; render a fixed template sorted by product line.
+- **Supported LTS lines.** Every period is at least the window of each LTS line with `status = "supported"`, in whole months from `start` to `end`, a part of a month counting as one. Ended lines do not count.
+- **Other lines.** A statement for a product line that is in no list fails (`CRA-SUPPORT-UNKNOWN`): it would otherwise be published for nothing, or hide a renamed app.
+- **The page.** Every text is escaped for Markdown. The page cites Regulation (EU) 2024/2847, Article 13, by designator and article only. When a check fails, no page is written and an old one in `--out` is removed.
+- **App list reader.** `fid-app-manifest` has a reader of the app list, but it is private to that crate; this module has a second one that is as strict about IDs.
+- **Errors:** `CRA-SUPPORT-PARSE`, `CRA-SUPPORT-MISSING(line)`, `CRA-SUPPORT-UNKNOWN(line)`, `CRA-SUPPORT-SHORT(line)`, `CRA-SUPPORT-REVIEWER(line)`, `CRA-SUPPORT-IO`. Exit 0; 1 when a statement fails the check; 2 when an input cannot be read or is not of its form.
 - **Determinism:** D0.
 - **Performance budget:** under 1 s.
 - **Crate:** `fid-xtask` (module `qual::cra::support`).
@@ -73,7 +79,10 @@ Publishes, per product line (each focused app and the `fid` CLI and verifier), h
 
 ## Open questions
 
-- The actual support periods are maintainer decisions with counsel input; the data file starts with every entry `draft`.
+- The actual support periods are maintainer decisions with counsel input; the data file starts with every entry `draft`. Neither `compliance/cra/support.toml`, nor the app list of `ECO.APPS.LIST`, nor `release/lts.toml` of `ECO.REL.LTS` exists in the repository yet, so the check runs on fixtures only.
+- For counsel: by secondary sources [unverified against the Official Journal], Article 13(8) of Regulation (EU) 2024/2847 asks for a support period of at least five years, unless the product is expected to be in use for less. The LTS minimum of 24 months in `ECO.REL.LTS`, and the 36 months of the fixtures, are shorter. This tool checks only that the statement fits the app list and the LTS policy; it says nothing about the period in law.
+- `QUAL.CRA.CLASS` reads the review status of each statement (through `parse_support`) for the status file of gate `qual-cra`; that is not built.
+- Maintainer waiver 2026-12-17 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page was changed in the PR with the code. In substance: the Design names the fields, the rule for supported LTS lines (from the Scope), the error for an unknown product line, the escaping of the page, and why the module reads the app list itself.
 
 ## Children
 
