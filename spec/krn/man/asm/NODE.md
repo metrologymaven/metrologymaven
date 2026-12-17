@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # KRN.MAN.ASM: Kernel assembly and call encodings
@@ -98,7 +98,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **`depends_on` does not name `KRN.LSQ.TRAIT`,** whose parameters and results the encodings carry. That page depends on `KRN.MAN`, so the spec tree would have a cycle.
 - **Nothing tells a caller that a fit is missing.** A call of one of the 9 gets `unknown_algorithm`, like a misspelled ID.
 - **Running the golden calls through the built module** is the next change: a step in the CI job `wasm32` with `fid-wasm-check golden` and the sealed reference module. Until then the calls run natively on three platforms and through the shim, but not in WebAssembly.
-- **The validation harness (`KRN.MAN.VAL.HARN`) has its own toy encoding.** It should send these bytes to the reference artifact.
+- **The validation harness sends these bytes.** `crates/fid-val/src/call.rs` writes `points@1` and `fit-params@1` from this page, and the CI job `wasm32` puts the reference data to the sealed module with them (`scripts/val-chain-ci.sh`). Its toy artifact for the fixtures of `KRN.MAN.VAL.RUN` still has algorithms of its own.
 - **Nothing in the program makes calls by ID yet.** The fit commands call the functions. Once results of record name their call, they should go through `fits::call` and `evaluate`.
 - **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines. The waiver covers the pages of `KRN.MAN` and `KRN.MAN.WASM` too, where the same pull request corrects what they say about the table and the errors.
 
