@@ -20,6 +20,9 @@
    ]
   }
  ],
+ "database_specific": {
+  "severity": "MODERATE"
+ },
  "id": "TEST-2027-0003",
  "modified": "2027-03-02T06:00:00Z",
  "severity": [

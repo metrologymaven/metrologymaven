@@ -140,6 +140,8 @@ fn ac4_no_database_blocks() {
         ("added-advisory", Some(("TEST-2027-0009.json", renamed.clone()))),
         ("wrong-meta", Some(("meta.json", b"{\"schema\":\"qual-advisory-db/1\"}".to_vec()))),
         ("no-advisories", None),
+        ("same-advisory-twice", Some(("TEST-2027-0009.json", advisory.clone()))),
+        ("time-with-fraction", None),
     ] {
         let _ = fs::remove_dir_all(&db);
         fs::create_dir_all(&db).unwrap();
@@ -148,6 +150,11 @@ fn ac4_no_database_blocks() {
             fs::write(db.join(file), bytes).unwrap();
         }
         // Only the metadata, with the right digest of no files at all.
+        if name == "time-with-fraction" {
+            copy(&fixtures().join("clean/db"), &db);
+            let meta = fs::read_to_string(db.join("meta.json")).unwrap().replace("06:00:00Z", "06:00:00.123Z");
+            fs::write(db.join("meta.json"), meta).unwrap();
+        }
         if name == "no-advisories" {
             let meta = fs::read_to_string(fixtures().join("clean/db/meta.json")).unwrap();
             let at = meta.find("sha256:").unwrap();
@@ -222,9 +229,12 @@ fn ac7_the_same_inputs_give_the_same_bytes() {
     let first = scan(&inputs, &a, &release(), NOW);
     let second = scan(&fixtures().join("critical-open"), &b, &release(), NOW);
     assert_eq!((first.0, &first.2, &first.3), (second.0, &second.2, &second.3));
-    let source = fs::read_to_string(root().join("crates/fid-xtask/src/qual/vuln_scan.rs")).unwrap();
-    for word in ["std::net", "TcpStream", "reqwest", "ureq", "SystemTime"] {
-        assert!(!source.contains(word), "{word}");
+    // No network and no clock in any of the three files. Nothing here runs without a network.
+    for file in ["vuln_scan.rs", "vuln_scan/osv.rs", "vuln_scan/cvss.rs"] {
+        let source = fs::read_to_string(root().join("crates/fid-xtask/src/qual").join(file)).unwrap();
+        for word in ["std::net", "TcpStream", "reqwest", "ureq", "SystemTime", "Instant::now"] {
+            assert!(!source.contains(word), "{file}: {word}");
+        }
     }
 }
 
@@ -240,6 +250,9 @@ fn cvss_scores() {
         ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0),
         ("CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N", 31),
         ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U", 98),
+        // Scope changed and below the cap: these hold the exponent 15 of the formula.
+        ("CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:L", 90),
+        ("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H", 99),
     ] {
         assert_eq!(base_score(vector), Some(tenths), "{vector}");
     }
@@ -313,9 +326,12 @@ fn osv_ranges() {
     assert_eq!(listed.hit("npm", "a-b", "0.3.1").0, Hit::No);
     // Withdrawn advisories do not count; wrong files are errors.
     assert_eq!(Advisory::parse(br#"{"id":"TEST-1","withdrawn":"2027-01-01T00:00:00Z"}"#).unwrap(), None);
-    for bad in
-        [&br#"{"id":"no id"}"#[..], b"[]", br#"{"id":"TEST-1","affected":[{}]}"#, br#"{"id":"TEST-1","aliases":"x"}"#]
-    {
+    for bad in [
+        &br#"{"id":"no id"}"#[..],
+        b"[]",
+        br#"{"id":"TEST-1","affected":[{"package":{}}]}"#,
+        br#"{"id":"TEST-1","aliases":"x"}"#,
+    ] {
         assert!(Advisory::parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
     }
 }
@@ -355,6 +371,26 @@ fn osv_severity() {
     }
 }
 
+/// An ECOSYSTEM range of crates.io is SemVer; of another ecosystem it is unclear. An entry without a
+/// package is about a repository alone and is left out.
+#[test]
+fn osv_ecosystem_ranges_and_entries_without_package() {
+    let entry = |ecosystem: &str| {
+        format!(
+            r#"{{"package":{{"ecosystem":"{ecosystem}","name":"x"}},"ranges":[{{"type":"ECOSYSTEM","events":[{{"introduced":"1.0.0"}},{{"fixed":"1.2.0"}}]}}]}}"#
+        )
+    };
+    let a = advisory(&entry("crates.io"), "");
+    let hits = ["0.9.0", "1.1.0", "1.2.0"].map(|v| a.hit("crates.io", "x", v).0);
+    assert_eq!(hits, [Hit::No, Hit::Yes, Hit::No]);
+    let a = advisory(&entry("npm"), "");
+    assert_eq!(a.hit("npm", "x", "0.9.0").0, Hit::Unclear);
+    let git = r#"{"ranges":[{"type":"GIT","repo":"https://git.example/x","events":[{"introduced":"0"}]}]}"#;
+    let a = advisory(&format!("{git},{}", entry("crates.io")), "");
+    assert_eq!(a.hit("crates.io", "x", "1.1.0").0, Hit::Yes);
+    assert!(Advisory::parse(br#"{"id":"TEST-1","affected":[{"package":{"name":"x"}}]}"#).is_err());
+}
+
 /// Semantic Versioning 2.0.0, section 11: numeric identifiers of a pre-release sort before texts.
 #[test]
 fn osv_pre_releases() {
@@ -366,10 +402,11 @@ fn osv_pre_releases() {
     }
 }
 
-/// A crate from a git repository is no crate of crates.io: an advisory of a crate of the same name
-/// does not apply, and the component is listed as unscanned. Our own crates are not scanned.
+/// `rel sbom` writes a crate from git or another registry as a plain crates.io package URL, so it is
+/// matched as a crates.io crate, which errs on the safe side. A package URL that names another
+/// repository is listed as unscanned; our own crates are not scanned.
 #[test]
-fn crates_from_git_are_not_scanned() {
+fn crates_of_another_repository_are_not_scanned() {
     for (name, qualifier, listed) in [
         ("other-repository", "?repository_url=https://github.com/someone/example-png".to_string(), true),
         ("this-repository", format!("?repository_url={REPO}"), false),

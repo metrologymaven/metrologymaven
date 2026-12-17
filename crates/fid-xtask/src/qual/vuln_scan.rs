@@ -8,7 +8,8 @@
 //! - `db/`: a copy of an advisory database, one OSV file for each advisory, with `db/meta.json`:
 //!   `{"schema":"qual-advisory-db/1","source":"...","snapshot_time":"...","sha256":"sha256:..."}`.
 //!   `sha256` is the digest of the lines `<sha256 of the file>  <name>\n` for every advisory file,
-//!   sorted by name, as `sha256sum` writes them.
+//!   sorted by the bytes of the name (`LC_ALL=C`), as `sha256sum` writes them. `snapshot_time` is
+//!   `YYYY-MM-DDThh:mm:ssZ`.
 //!
 //! Output below `--out`: [`FINDINGS_FILE`] in every mode, and [`GATE_FILE`] in `release` mode, which
 //! the release gate `qual-sbom` reads. Without a whole and fresh database a release is blocked.
@@ -324,6 +325,9 @@ pub fn load_snapshot(dir: &Path) -> Result<Snapshot, String> {
     };
     let meta =
         SnapshotMeta { source: field("source")?, snapshot_time: field("snapshot_time")?, sha256: field("sha256")? };
+    if Moment::parse(&meta.snapshot_time).is_none() {
+        return Err(format!("db/{META}: snapshot_time must be like 2027-03-02T06:00:00Z"));
+    }
     let mut lines = String::new();
     let mut advisories = Vec::new();
     let files = names(dir, ".json")?;
@@ -332,6 +336,11 @@ pub fn load_snapshot(dir: &Path) -> Result<Snapshot, String> {
         let digest = digest_bytes(&bytes).to_string();
         lines.push_str(&format!("{}  {name}\n", digest.strip_prefix("sha256:").unwrap_or(&digest)));
         advisories.extend(Advisory::parse(&bytes).map_err(|m| format!("db/{name} {m}"))?);
+    }
+    // Two files of one advisory: one finding would hide the other.
+    let mut ids = BTreeSet::new();
+    if let Some(twice) = advisories.iter().find(|a| !ids.insert(a.id.as_str())) {
+        return Err(format!("db has {} twice", twice.id));
     }
     if advisories.is_empty() {
         return Err("db has no advisories".into());
@@ -459,9 +468,12 @@ pub struct Run {
 }
 
 /// Reads the inputs, scans, and writes the files for `mode` to `out`.
-pub fn run(mode: &Mode, inputs: &Path, now: Moment, out: &Path) -> Result<Run, ScanError> {
+pub fn run(mode: &Mode, inputs: &Path, checked_at: &str, out: &Path) -> Result<Run, ScanError> {
     // A verdict of an earlier run must not outlive a run that fails.
     remove_files(out, &[GATE_FILE, FINDINGS_FILE]).map_err(ScanError::Io)?;
+    let Some(now) = Moment::parse(checked_at) else {
+        return Err(ScanError::Config("--now must be like 2027-03-02T09:00:00Z".into()));
+    };
     if let Mode::Release(tag) = mode {
         parse_tag(tag).map_err(|e| ScanError::Config(e.to_string()))?;
     }
@@ -502,6 +514,7 @@ pub fn run(mode: &Mode, inputs: &Path, now: Moment, out: &Path) -> Result<Run, S
     if let Mode::Release(tag) = mode {
         let meta = snapshot.as_ref().map(|d| &d.meta);
         let mut fields = vec![
+            ("checked_at", s(checked_at)),
             ("findings", scan.list(meta.map_or("", |m| &m.source))),
             ("rc", s(tag)),
             ("reasons", texts(&scan.reasons)),
@@ -550,7 +563,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
 }
 
-fn arguments(args: &[String]) -> Option<(Mode, &str, Moment, &str)> {
+fn arguments(args: &[String]) -> Option<(Mode, &str, &str, &str)> {
     const NAMES: [&str; 5] = ["--mode", "--rc", "--inputs", "--now", "--out"];
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -566,5 +579,6 @@ fn arguments(args: &[String]) -> Option<(Mode, &str, Moment, &str)> {
         ("release", Some(tag)) => Mode::Release(tag.to_string()),
         _ => return None,
     };
-    Some((mode, get("--inputs")?, Moment::parse(get("--now")?)?, get("--out")?))
+    let now = get("--now").filter(|t| Moment::parse(t).is_some())?;
+    Some((mode, get("--inputs")?, now, get("--out")?))
 }

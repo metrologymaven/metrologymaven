@@ -99,6 +99,8 @@ field = "verdict"
 pass = "pass"
 release = "rc"
 reasons = "reasons"
+# Components that no database of the scan can know: shown, not blocking.
+notes = "unscanned"
 
 # Not built.
 [[gate]]

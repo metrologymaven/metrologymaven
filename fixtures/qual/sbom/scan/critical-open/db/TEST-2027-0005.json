@@ -16,6 +16,19 @@
      "type": "GIT"
     }
    ]
+  },
+  {
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "0"
+      }
+     ],
+     "repo": "https://git.example/tar",
+     "type": "GIT"
+    }
+   ]
   }
  ],
  "id": "TEST-2027-0005",

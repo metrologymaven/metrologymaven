@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "https://github.com/metrologymaven/metrologymaven"
 RC = "v1.4.0-beta.1"
 SNAPSHOT = "2027-03-02T06:00:00Z"
+NOW = "2027-03-02T09:00:00Z"
 SOURCE = "invented OSV snapshot for the tests of qual vuln-scan"
 CRITICAL = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 
@@ -51,7 +52,8 @@ ADVISORIES = {
         "affected": [
             {
                 "package": {"ecosystem": "crates.io", "name": "example-xml"},
-                "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}, {"fixed": "2.0.2"}]}],
+                # crates.io versions are SemVer, so an ECOSYSTEM range is read as one.
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "2.0.0"}, {"fixed": "2.0.2"}]}],
             }
         ],
         "database_specific": {"severity": "HIGH"},
@@ -65,6 +67,8 @@ ADVISORIES = {
             }
         ],
         "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"}],
+        # A label worse than the score: the worse of the two counts.
+        "database_specific": {"severity": "MODERATE"},
     },
     # Withdrawn: it does not count, though it names every version of example-png.
     "TEST-2027-0004": {
@@ -83,7 +87,9 @@ ADVISORIES = {
             {
                 "package": {"ecosystem": "crates.io", "name": "example-tar"},
                 "ranges": [{"type": "GIT", "repo": "https://git.example/tar", "events": [{"introduced": "0"}]}],
-            }
+            },
+            # About the repository alone, without a package: no component can be it.
+            {"ranges": [{"type": "GIT", "repo": "https://git.example/tar", "events": [{"introduced": "0"}]}]},
         ],
     },
     # Of another registry: no component of these SBOMs meets it.
@@ -293,8 +299,10 @@ def band(tenths):
 def severity(adv):
     scores = [cvss31(s["score"]) for s in adv.get("severity", [])]
     label = adv.get("database_specific", {}).get("severity", "").lower().replace("moderate", "medium") or None
+    rank = ["none", "low", "medium", "high", "critical"]
     if scores:
-        return band(max(scores)), max(scores)
+        worse = max([band(max(scores))] + ([label] if label else []), key=rank.index)
+        return worse, max(scores)
     return (label or "unknown"), None
 
 
@@ -316,10 +324,12 @@ def findings(case):
                 continue
             hit = None
             for a in adv["affected"]:
+                if "package" not in a:
+                    continue
                 if a["package"]["ecosystem"] != "crates.io" or plain(a["package"]["name"]) != plain(name):
                     continue
                 for r in a["ranges"]:
-                    if r["type"] != "SEMVER":
+                    if r["type"] not in ("SEMVER", "ECOSYSTEM"):
                         hit = hit or "unclear"
                     elif included(r["events"], semver(version)):
                         hit = "yes"
@@ -364,7 +374,7 @@ def unscanned(case):
     return sorted(names)
 
 
-def gate(case, reasons_first=(), db=True):
+def gate(case, reasons_first=(), db=True, now=NOW):
     files = inputs(case)
     found = findings(case) if db else []
     reasons = list(reasons_first)
@@ -375,6 +385,7 @@ def gate(case, reasons_first=(), db=True):
             if f["severity"] == "critical" and f.get("vex_status") not in ("not_affected", "fixed")
         ]
     doc = {
+        "checked_at": now,
         "findings": found,
         "rc": RC,
         "reasons": reasons,
@@ -398,7 +409,7 @@ def outputs():
         out.update({f"{case}/{n}": b for n, b in inputs(case).items()})
         out[f"expected/{case}.json"] = gate(case)
         out[f"expected/{case}-findings.json"] = jcs({"findings": findings(case), "schema": "qual-findings/1"})
-    out["expected/stale.json"] = gate("clean", ["db_stale"])
+    out["expected/stale.json"] = gate("clean", ["db_stale"], now="2027-03-03T07:00:00Z")
     out["expected/unavailable.json"] = gate("clean", ["db_unavailable"], db=False)
     return out
 

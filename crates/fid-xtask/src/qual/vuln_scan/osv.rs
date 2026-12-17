@@ -80,7 +80,12 @@ impl Advisory {
         let label = label(&doc);
         let mut affected = Vec::new();
         for entry in objects(&doc, "affected").ok_or("affected is no list of objects")? {
-            affected.push(Affected::parse(entry, label).ok_or("has an affected entry without package")?);
+            // An entry without a package is about a git repository alone (`GIT` ranges): no
+            // component of an SBOM can be it.
+            if !entry.contains_key("package") {
+                continue;
+            }
+            affected.push(Affected::parse(entry, label).ok_or("has an affected entry of the wrong form")?);
         }
         let (severity, score) = severity(&doc, label).ok_or("severity is no list of objects")?;
         Ok(Some(Advisory { id: id.to_string(), aliases, severity, score, affected }))
@@ -105,13 +110,14 @@ impl Advisory {
 impl Affected {
     fn parse(entry: &Object, label: Option<Severity>) -> Option<Affected> {
         let Some(CValue::Obj(package)) = entry.get("package") else { return None };
+        let ecosystem = string(package, "ecosystem")?;
         let mut ranges = Vec::new();
         for range in objects(entry, "ranges")? {
-            ranges.push(events(range).map_or(Range::Unknown, Range::Events));
+            ranges.push(events(range, ecosystem).map_or(Range::Unknown, Range::Events));
         }
         let own = entry.contains_key("severity").then(|| severity(entry, label)).flatten();
         Some(Affected {
-            ecosystem: string(package, "ecosystem")?.to_string(),
+            ecosystem: ecosystem.to_string(),
             name: string(package, "name")?.to_string(),
             versions: strings(entry, "versions")?,
             ranges,
@@ -128,7 +134,8 @@ impl Affected {
             return Hit::Yes;
         }
         if self.ranges.is_empty() {
-            // Without versions either the entry names the package and no version at all.
+            // Without versions either the entry names the package and no version at all. The OSV
+            // pseudocode calls that not affected; here it is unclear, and so counts as affected.
             return if self.versions.is_empty() { Hit::Unclear } else { Hit::No };
         }
         let version = Version::parse(version);
@@ -164,10 +171,13 @@ fn inside(events: &[(Version, Event)], v: &Version) -> bool {
     vulnerable
 }
 
-/// The events of a range of type `SEMVER`, sorted. `None` for another type or a wrong event.
-fn events(range: &Object) -> Option<Vec<(Version, Event)>> {
-    if string(range, "type") != Some("SEMVER") {
-        return None;
+/// The events of a range of type `SEMVER`, or of type `ECOSYSTEM` for crates.io, whose versions are
+/// SemVer; sorted. `None` for another type or a wrong event.
+fn events(range: &Object, ecosystem: &str) -> Option<Vec<(Version, Event)>> {
+    match string(range, "type") {
+        Some("SEMVER") => {}
+        Some("ECOSYSTEM") if ecosystem == "crates.io" => {}
+        _ => return None,
     }
     let mut out = Vec::new();
     for event in objects(range, "events")? {
