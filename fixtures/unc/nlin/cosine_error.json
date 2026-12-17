@@ -1,0 +1,110 @@
+{
+ "schema": "uncertainty-model/v1",
+ "name": "cosine-error",
+ "semver": "1.0.0",
+ "inputs": [
+  {
+   "id": "length",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3fb999999999999a",
+     "sigma": "3e7ad7f29abcaf48"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:6318f818684b2f18dd23a29d852fe3dc1f25152a894304032583e282ad74a6a4",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "theta",
+   "quantity_kind": "plane_angle",
+   "unit": "si:rad",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "0000000000000000",
+     "sigma": "3f50624dd2f1a9fc"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:dc75dc54980b69e2e891eed3c552ef67481527e7647628a0c96c420a132204d8",
+    "author": "metrology-maven fixtures"
+   }
+  }
+ ],
+ "operators": [
+  {
+   "id": "f",
+   "algorithm_id": "test.nlin.cosine",
+   "algorithm_version": "1.0.0",
+   "params": {},
+   "ports_in": [
+    {
+     "name": "length",
+     "quantity_kind": "length",
+     "unit": "si:m",
+     "arity": "1"
+    },
+    {
+     "name": "theta",
+     "quantity_kind": "plane_angle",
+     "unit": "si:rad",
+     "arity": "1"
+    }
+   ],
+   "ports_out": [
+    {
+     "name": "y0",
+     "quantity_kind": "length",
+     "unit": "si:m"
+    }
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "id": "y",
+   "quantity_kind": "length",
+   "unit": "si:m"
+  }
+ ],
+ "edges": [
+  {
+   "from": {
+    "node": "length",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "length"
+   }
+  },
+  {
+   "from": {
+    "node": "theta",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "theta"
+   }
+  },
+  {
+   "from": {
+    "node": "f",
+    "port": "y0"
+   },
+   "to": {
+    "node": "y",
+    "port": "value"
+   }
+  }
+ ],
+ "correlations": []
+}

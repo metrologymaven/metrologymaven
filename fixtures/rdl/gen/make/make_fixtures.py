@@ -15,6 +15,7 @@ arcs, all with seed 1. Its records and points come from the generator:
 The Rust test makes release/ again with oracle.json. This script makes oracle.json again: it takes the
 cross-check out of the records in release/, which gives the records of the draft, and runs the oracle
 on them. The version of the oracle is the digest of its code, so oracle.json changes with every change there.
+So do the records, which have the version in them: then make release/ again too, with the last command.
 
 Usage: make_fixtures.py [--check]
 """
