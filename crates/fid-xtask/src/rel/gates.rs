@@ -584,9 +584,15 @@ fn redteam(doc: &BTreeMap<String, CValue>, version: &Version) -> Result<Found, S
     Ok(Found { reasons, ..Found::default() })
 }
 
+/// The schema of the status file of `QUAL.CRA.CLASS`.
+const CRA_STATUS_SCHEMA: &str = "qual-cra-status/1";
+
 /// Never blocks for what the file says: its notes close the EU venues instead
-/// (REQ-ECO.REL.PROC.GATES-004).
+/// (REQ-ECO.REL.PROC.GATES-004). A file of another schema is no status file, and blocks.
 fn eu_counsel(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
+    if field(doc, "schema")? != CRA_STATUS_SCHEMA {
+        return Err(format!("schema is not {CRA_STATUS_SCHEMA:?}"));
+    }
     let mut notes = Vec::new();
     for name in ["support_status", "classification_status"] {
         let status = field(doc, name)?;

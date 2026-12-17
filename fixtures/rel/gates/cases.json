@@ -1915,7 +1915,7 @@
  },
  {
   "changes": {
-   "cra/status.json": "{\"support_status\":\"counsel_reviewed\"}"
+   "cra/status.json": "{\"schema\":\"qual-cra-status/1\",\"support_status\":\"counsel_reviewed\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -1957,7 +1957,7 @@
     },
     {
      "id": "qual-cra",
-     "input_sha256": "sha256:62bb05243854c5fe0162e5ef69377e77178c8a3975ce7ef59a1c68d871234f56",
+     "input_sha256": "sha256:74a3917a902f16b2f36048765befe29d3c52b3884c3c625d48ccf6e043d263a7",
      "notes": [],
      "reasons": [
       "GATE-INPUT-PARSE: classification_status is not there or no text"
@@ -2024,6 +2024,236 @@
   },
   "file": "release-gates.json",
   "name": "cra-without-a-status",
+  "pre_tag": false,
+  "release": "v1.4.0-beta.1",
+  "stage": "approval"
+ },
+ {
+  "changes": {
+   "cra/status.json": "{\"classification_status\":\"counsel_reviewed\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"schema\":\"qual-cra-status/2\",\"support_status\":\"counsel_reviewed\"}"
+  },
+  "channel": "beta",
+  "exit": 1,
+  "expected": {
+   "channel": "beta",
+   "disabled_venues": [
+    "eu-mirror",
+    "gh-releases"
+   ],
+   "enabled_venues": [],
+   "gates": [
+    {
+     "id": "qual-evid",
+     "input_sha256": "sha256:167cdffc341be708029b774814543466b1e9a03b8b69a1956f4c1b0454470ac0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-val",
+     "input_sha256": "sha256:a6baccc95af84545a572bd3deb26a2cf9484fe24f6ed49988a9c30e964e1726b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-xart",
+     "input_sha256": "sha256:5c62b8722e5cbc3a9aafcecb5e36f4e89ff237b8da666258f4c5d4cd7054045c",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-threat",
+     "input_sha256": "sha256:79ec0f3f5365e44b9a1b7eecc1bbc5bb3fd93e18fe83c389aae4c13af998e2d5",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-cra",
+     "input_sha256": "sha256:d624744ffb8f3abc9c4cc34765ba3dbe1f3f5547c3edd1fcc8d166c9f202c224",
+     "notes": [],
+     "reasons": [
+      "GATE-INPUT-PARSE: schema is not \"qual-cra-status/1\""
+     ],
+     "status": "block"
+    },
+    {
+     "id": "agent-redteam",
+     "input_sha256": "sha256:456954c10cd7f69e30c73fc54392fdb207876252ff07a0658cc13fd346769485",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-sbom",
+     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "plat-matrix",
+     "input_sha256": "sha256:6760f734d10b73f6650d79569c652963ead657c3bb920567ae03e4ade860d1b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "pkg-plan",
+     "input_sha256": "sha256:97b7962498613726f249150cbb28bb39f3195bd9f51684374ae235cf1e7c250e",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "os-sign",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "pending"
+    },
+    {
+     "id": "i18n",
+     "input_sha256": "sha256:7e8b02b222b1adf165cf6744bbae785719cc1b3e48d38f27aeb9616d14190476",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "lts",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "not_applicable"
+    }
+   ],
+   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "pre_tag": false,
+   "release": "v1.4.0-beta.1",
+   "schema": "release-gates/1",
+   "stage": "approval",
+   "venues_sha256": "sha256:6febd5dfdfa2ec0a432f50d63882683933750b84c329e02f24bdc2f170881db4",
+   "verdict": "block"
+  },
+  "file": "release-gates.json",
+  "name": "cra-other-schema",
+  "pre_tag": false,
+  "release": "v1.4.0-beta.1",
+  "stage": "approval"
+ },
+ {
+  "changes": {
+   "cra/status.json": "{\"classification_status\":\"counsel_reviewed\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"support_status\":\"counsel_reviewed\"}"
+  },
+  "channel": "beta",
+  "exit": 1,
+  "expected": {
+   "channel": "beta",
+   "disabled_venues": [
+    "eu-mirror",
+    "gh-releases"
+   ],
+   "enabled_venues": [],
+   "gates": [
+    {
+     "id": "qual-evid",
+     "input_sha256": "sha256:167cdffc341be708029b774814543466b1e9a03b8b69a1956f4c1b0454470ac0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-val",
+     "input_sha256": "sha256:a6baccc95af84545a572bd3deb26a2cf9484fe24f6ed49988a9c30e964e1726b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-xart",
+     "input_sha256": "sha256:5c62b8722e5cbc3a9aafcecb5e36f4e89ff237b8da666258f4c5d4cd7054045c",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-threat",
+     "input_sha256": "sha256:79ec0f3f5365e44b9a1b7eecc1bbc5bb3fd93e18fe83c389aae4c13af998e2d5",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-cra",
+     "input_sha256": "sha256:d4cb306957229845e5bdf78a99645997b54d7da0253ac627c66c7b892763416b",
+     "notes": [],
+     "reasons": [
+      "GATE-INPUT-PARSE: schema is not there or no text"
+     ],
+     "status": "block"
+    },
+    {
+     "id": "agent-redteam",
+     "input_sha256": "sha256:456954c10cd7f69e30c73fc54392fdb207876252ff07a0658cc13fd346769485",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-sbom",
+     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "plat-matrix",
+     "input_sha256": "sha256:6760f734d10b73f6650d79569c652963ead657c3bb920567ae03e4ade860d1b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "pkg-plan",
+     "input_sha256": "sha256:97b7962498613726f249150cbb28bb39f3195bd9f51684374ae235cf1e7c250e",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "os-sign",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "pending"
+    },
+    {
+     "id": "i18n",
+     "input_sha256": "sha256:7e8b02b222b1adf165cf6744bbae785719cc1b3e48d38f27aeb9616d14190476",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "lts",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "not_applicable"
+    }
+   ],
+   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "pre_tag": false,
+   "release": "v1.4.0-beta.1",
+   "schema": "release-gates/1",
+   "stage": "approval",
+   "venues_sha256": "sha256:6febd5dfdfa2ec0a432f50d63882683933750b84c329e02f24bdc2f170881db4",
+   "verdict": "block"
+  },
+  "file": "release-gates.json",
+  "name": "cra-without-a-schema",
   "pre_tag": false,
   "release": "v1.4.0-beta.1",
   "stage": "approval"
