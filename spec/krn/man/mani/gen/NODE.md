@@ -14,13 +14,13 @@ built_pr: 323
 satisfies: [REQ-KRN.MAN.MANI-001, REQ-KRN.MAN.MANI-002, REQ-KRN.MAN.MANI-004]
 covers: []
 depends_on: [KRN.MAN.MANI.SCHEMA, KRN.MAN.MANI.IMPL, KRN.MAN.KCI, KRN.MAN.CARD, KRN.MAN.REPRO, KRN.MAN.XART, KRN.NUM.FN]
-uses_artifacts: [KRN.MAN.WASM, KRN.SOLV.CONIC, UNC.RDL.FREEZE]
+uses_artifacts: [KRN.MAN.WASM, KRN.SOLV.CONIC, UNC.RDL.FREEZE.SET]
 side_effect: R1
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-18
+updated: 2026-12-16
 ---
 
 # KRN.MAN.MANI.GEN: Build-time manifest generator and two-stage embedding
@@ -31,7 +31,7 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 
 ## Scope
 
-**In:** the `fid-manifest-gen` binary with subcommands `core` (stage one) and `finish` (stage two); field sources: source-tree digest (sorted committed files), lockfile digest, toolchain and flags digest (from the `KRN.MAN.REPRO` settings), replay runtime configuration digest (from `KRN.MAN.WASM`'s configuration file), algorithms (IDs from the algorithm table, card digests from `KRN.MAN.CARD`, implementation digests from `KRN.MAN.MANI.IMPL`), facade self-test digest (computed by running `KRN.NUM.FN`'s self-test in the tool), solver-limits digest (the limits file published by `KRN.SOLV.CONIC`), reference-suite and reference-results digests (from the frozen RDL release file of `UNC.RDL.FREEZE`), `native_gate` (from a committed policy file, `measured-only` until the steering group changes it); the generated `manifest_core_digest.rs` constant; the `kernel.manifest_core_digest` query in the call interface; the CI double-run check.
+**In:** the `fid-manifest-gen` binary with subcommands `core` (stage one) and `finish` (stage two); field sources: source-tree digest (sorted committed files), lockfile digest, toolchain and flags digest (from the `KRN.MAN.REPRO` settings), replay runtime configuration digest (from `KRN.MAN.WASM`'s configuration file), algorithms (IDs from the algorithm table, card digests from `KRN.MAN.CARD`, implementation digests from `KRN.MAN.MANI.IMPL`), facade self-test digest (computed by running `KRN.NUM.FN`'s self-test in the tool), solver-limits digest (the limits file published by `KRN.SOLV.CONIC`), reference-suite and reference-results digests (from the frozen RDL release file of `UNC.RDL.FREEZE.SET`), `native_gate` (from a committed policy file, `measured-only` until the steering group changes it); the generated `manifest_core_digest.rs` constant; the `kernel.manifest_core_digest` query in the call interface; the CI double-run check.
 **Out:** schema and encoding (`KRN.MAN.MANI.SCHEMA`); implementation-digest computation (`KRN.MAN.MANI.IMPL`); building artifacts (`KRN.MAN.WASM`, `KRN.MAN.REPRO`); signing (`TRUST`); changing `native_gate` (steering group).
 
 ## Requirements
@@ -46,14 +46,15 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 - **AC-1** Given fixture `fixtures/man/gen-toy-v1` (a toy kernel with 2 algorithms, a limits file and an RDL release file), when `fid-manifest-gen core` and `finish` run, then the manifest validates against the schema and equals the expected file.
 - **AC-2** Given the toy artifact built from AC-1, when its call interface is asked for `manifest_core_digest`, then it returns the stage-one core digest without any file access (checked by running under a WASI configuration with no preopened directories).
 - **AC-3** (error path) Given an artifact built from a different core, then `finish` fails with `CoreDigestMismatch{artifact}`.
-- **AC-4** Given two runs of both stages in different directories, then the manifests are byte-identical; given a missing RDL release file, `core` fails with `MissingSource{field: "reference_suite_digest"}`.
+- **AC-4** Given two runs of both stages in different directories, then the manifests are byte-identical; given a missing RDL release file, `core` fails with `MissingSource{field: "reference_suite_digest"}`; given a release whose name has a pre-release part, or a release file with a digest that is not its own, it fails with `SourceInvalid` for that field.
 
 ## Design
 
 - **Registry command(s):** none; build-time tool run by the release pipeline (`ECO`).
 - **Data structures:** inputs listed in Scope; output `kernel-manifest.json` and `manifest_core_digest.rs`.
 - **Algorithm:** stage one: gather, validate, canonicalise, digest, emit constant; build artifacts; stage two: hash artifacts, query each artifact's core digest through the artifact runner of `KRN.MAN.XART`, assemble and write the full manifest.
-- **Errors:** `MissingSource{field}`, `CoreDigestMismatch{artifact}`, `SchemaInvalid`, `Io`.
+- **Reference data:** `core` reads the `release.json` of `UNC.RDL.FREEZE.SET` with the strict reader of `fid-rdl` and computes both digests from it. `reference_suite_digest` is the suite digest, over the data sets and the name of the release. `reference_results_digest` is the digest over the data sets alone (`members_digest`): the reference results are in the records, so it changes when one of them does, and releases with other names and the same data have the same one. So it is derived from the same file and is no evidence of its own. A release whose name has a pre-release part, such as `-candidate.1`, is refused: a kernel release names a final release of reference data. Who froze it is not in the file, so `core` cannot check that; the journal entry of `UNC.RDL.FREEZE.CMD` shows it.
+- **Errors:** `MissingSource{field}`, `SourceInvalid{field, reason}`, `CoreDigestMismatch{artifact}`, `SchemaInvalid`, `Io`.
 - **Determinism:** D0 over the same inputs.
 - **Performance budget:** both stages excluding the artifact build < 30 s on CI [unverified until measured].
 - **Crate:** `fid-manifest-gen` (binary; build-time tool, outside the shipped kernel artifact, file I/O allowed); generated constant in `fid-kernel`.
@@ -67,7 +68,7 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 
 ## Test fixtures
 
-`fixtures/man/gen-toy-v1`: toy kernel workspace, limits file and RDL release file with the expected manifest, CC-BY-4.0.
+`fixtures/man/gen-toy-v1`: toy kernel workspace, limits file and RDL release file with the expected manifest, and two pre-releases that are refused, CC-BY-4.0.
 
 ## Build prompt
 
@@ -89,9 +90,10 @@ As built in PR 323 (2026-11-20):
   - `facade_selftest_digest`: over `{"functions":[{"inputs","name","outputs"},..],"inputs_per_fn":"10000"}` in self-test order, `inputs`/`outputs` being the SHA-256 of the u64 little-endian bit patterns as `fixtures/num/fn-selftest-v1.txt` defines them; computed by running the `fid-num` self-test in the tool.
   - `replay_runtime`: `version` is the file's `wasmtime_version`, `config_digest` the SHA-256 of the canonical `wasm-runtime.toml`; `finish` requires the runtime file the WASM runner uses to have that digest.
   - `toolchain_digest`: the SHA-256 of the canonical `KRN.MAN.REPRO` record (`fid-manifest-gen toolchain-digest --record`), whose `lockfile` must equal `lockfile_digest`.
-- **Provisional source formats.** The solver-limits file must be canonical JSON (strings, arrays, objects) and is digested as its bytes; the RDL release file must be canonical JSON with `suite_digest` and `results_digest` members (other members allowed). Both change when `KRN.SOLV.CONIC` publishes its limits file and `UNC.RDL.FREEZE` defines the release file; `results_digest` is an assumption, since FREEZE defines only `suite_digest`.
-- **Release blocked.** A real release manifest cannot be generated yet: `KRN.SOLV.CONIC` publishes no limits file and `UNC.RDL.FREEZE` is unbuilt, so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
+- **Provisional source format.** The solver-limits file must be canonical JSON (strings, arrays, objects) and is digested as its bytes. This changes when `KRN.SOLV.CONIC` publishes its limits file.
+- **Release blocked.** A real release manifest cannot be generated yet: `KRN.SOLV.CONIC` publishes no limits file and no release of reference data is frozen (a human has to do that, REQ-UNC.RDL.FREEZE-004), so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
 - **Artifact commands.** The artifact list names role, target and file only; the command is derived (native: the file; wasm: `fid-wasm-check run <runtime> <allow> <file>`) and sent through `fid-xart run`, so the file hashed is the file that answers.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the point on reference data in Design and its part of AC-4, the links to `UNC.RDL.FREEZE.SET` and the points above on source formats and the blocked release came in the PR with the code.
 
 ## Children
 

@@ -22,6 +22,9 @@ fid-kci = { path = "../fid-kci" }
 # The facade self-test (KRN.NUM.FN) the manifest's facade_selftest_digest is computed from; already
 # in the graph through fid-kci (layer num).
 fid-num = { path = "../fid-num" }
+# The strict reader of a frozen release of reference data (UNC.RDL.FREEZE.SET), so the digests in the
+# manifest are recomputed from its members and not copied from the file (layer services).
+fid-rdl = { path = "../fid-rdl" }
 # Reads the workspace Cargo.lock (each closure crate's entry is hashed). The same toml 0.8 with the
 # same feature set that fid-xtask and fid-knp1-lint already use, so no new crate enters the graph;
 # it rejects duplicate keys.
