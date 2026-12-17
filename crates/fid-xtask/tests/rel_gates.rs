@@ -173,7 +173,7 @@ fn a_file_of_the_wrong_form_blocks_its_gate() {
 #[test]
 fn the_list_of_this_repository_is_whole() {
     let gates = parse_gates(&fs::read(root().join("release/gates.toml")).unwrap()).unwrap();
-    let release = vec![Channel::Beta, Channel::Stable, Channel::Lts];
+    let release = [Channel::Beta, Channel::Stable, Channel::Lts];
     let verdict = |field: &str, pass: &str, release: Option<&str>| Adapter::Verdict {
         field: field.into(),
         pass: pass.into(),
