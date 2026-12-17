@@ -1,0 +1,17 @@
+# Invented data for the tests of `qual cra support` (QUAL.CRA.SUPPORT).
+[policy]
+min_window_months = 24
+
+[[line]]
+line = "1.2"
+branch = "lts/1.2"
+start = "2027-01-15"
+end = "2029-01-15"
+status = "supported"
+
+[[line]]
+line = "1.0"
+branch = "lts/1.0"
+start = "2025-01-15"
+end = "2026-01-15"
+status = "ended"
