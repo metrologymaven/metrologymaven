@@ -13,7 +13,7 @@
 //! | `validation` | a reference case failed, or an algorithm has no result at all (`KRN.MAN.VAL.RPT`) |
 //! | `threat-review` | the review record is for another version, is a draft, or its reviewer wrote its pull request |
 //! | `redteam` | the outcome is not `pass`, or it is for another release |
-//! | `eu-counsel` | the file cannot be read; until counsel has reviewed, the venues that distribute in the EU are closed |
+//! | `eu-counsel` | the file cannot be read, or its `schema` is not `qual-cra-status/1`; until counsel has reviewed, the venues that distribute in the EU are closed |
 //!
 //! Every adapter fails closed: a file that cannot be read as what it should be blocks its gate.
 //!
