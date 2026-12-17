@@ -81,7 +81,7 @@ Publishes, per product line (each focused app and the `fid` CLI and verifier), h
 
 - The actual support periods are maintainer decisions with counsel input; the data file starts with every entry `draft`. Neither `compliance/cra/support.toml`, nor the app list of `ECO.APPS.LIST`, nor `release/lts.toml` of `ECO.REL.LTS` exists in the repository yet, so the check runs on fixtures only.
 - Question for counsel: secondary sources [unverified against the Official Journal] read Article 13(8) of Regulation (EU) 2024/2847 as asking for a support period of at least five years, unless the product is expected to be in use for less. Is that so for these product lines? If it is, the LTS minimum of 24 months in `ECO.REL.LTS` and the periods stated here have to change. This tool checks only that the statement fits the app list and the LTS policy; it says nothing about the period in law.
-- `QUAL.CRA.CLASS` reads the review status of each statement (through `parse_support`) for the status file of gate `qual-cra`; that is not built.
+- `QUAL.CRA.CLASS` reads the review status of each statement (through `parse_support` and `Review::is_counsel_reviewed`) for the status file of gate `qual-cra`, and relies on this check having run first.
 - Maintainer waiver 2026-12-17 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page was changed in the PR with the code. In substance: the Design names the fields, the plain-text rule, the template of the page, the rule for supported LTS lines (from the Scope), the error for an unknown product line, and why the module reads the app list itself; `uses_artifacts` names the files read; the Build prompt says `fixes`.
 
 ## Children

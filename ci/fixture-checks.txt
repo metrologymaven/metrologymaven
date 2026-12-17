@@ -320,6 +320,7 @@ python fixtures/program/flow/make_fixtures.py --check
 python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
 python fixtures/projects/make_min_project.py --check
+python fixtures/qual/cra/class/make_fixtures.py --check
 python fixtures/qual/cra/support/make_fixtures.py --check
 python fixtures/qual/evid/anom/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check

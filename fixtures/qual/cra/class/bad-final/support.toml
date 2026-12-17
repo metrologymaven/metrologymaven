@@ -1,0 +1,23 @@
+# Invented data for the tests of `qual cra check-class` and `qual cra status` (QUAL.CRA.CLASS).
+schema = "qual-cra-support/1"
+
+[[line]]
+id = "fid"
+months = 36
+fixes = "The latest stable minor."
+delivery = "A new patch release."
+review = { status = "draft" }
+
+[[line]]
+id = "fid-verify"
+months = 36
+fixes = "The latest stable minor."
+delivery = "A new patch release."
+review = { status = "draft" }
+
+[[line]]
+id = "inspect"
+months = 36
+fixes = "The latest stable minor."
+delivery = "A new patch release."
+review = { status = "draft" }
