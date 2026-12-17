@@ -11,7 +11,7 @@
 //! | `evidence` | the evidence of the release is not complete (`QUAL.EVID.ASSEMBLE`) |
 //! | `xart` | the kernel differs between systems; for a patch, from the release before (`KRN.MAN.XART`); it names another WebAssembly module than the validation report |
 //! | `validation` | a reference case failed, or an algorithm has no result at all (`KRN.MAN.VAL.RPT`) |
-//! | `threat-review` | the review record is for another version |
+//! | `threat-review` | the review record is for another version, is a draft, or its reviewer wrote its pull request |
 //! | `redteam` | the outcome is not `pass`, or it is for another release |
 //! | `eu-counsel` | the file cannot be read; until counsel has reviewed, the venues that distribute in the EU are closed |
 //!
@@ -32,6 +32,7 @@
 
 use crate::qual::evid::assemble::COMPLETENESS_SCHEMA;
 use crate::qual::input::{read, remove_files, text, write_files, MAX_INPUT_BYTES};
+use crate::qual::threat::review::{is_account, Review};
 use crate::rel::version::{check_tag, Channel, Version};
 use fid_canon::{digest_bytes, parse_with_budget, to_canonical_bytes, CValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -549,16 +550,22 @@ fn validation(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
     Ok(found)
 }
 
+/// The record of `QUAL.THREAT.REVIEW`, read by its own parser. A draft, or a record in which the
+/// reviewer wrote the pull request, does not open the gate. Whether the lists fit the registers and
+/// the reviewer is a maintainer is for `qual threat review-check` in the record's pull request.
 fn threat_review(bytes: &[u8], version: &Version) -> Result<Found, String> {
-    let source = std::str::from_utf8(bytes).map_err(|_| "the record is not UTF-8".to_string())?;
-    let doc: Table = source.parse().map_err(|e: toml::de::Error| format!("the record: {}", e.message()))?;
-    let get = |name: &str| text(doc.get(name), MAX_TEXT).map_err(|m| format!("{name} {m}"));
-    let schema = get("schema")?;
-    if schema != "qual-threat-review/1" {
-        return Err(format!("schema is {schema:?}, not qual-threat-review/1"));
+    let review = Review::parse(bytes).map_err(|e| e.to_string())?;
+    let minor = review.now.minor.to_string();
+    let mut reasons = Vec::new();
+    if minor != minor_of(version) {
+        reasons.push(format!("the review is for {minor:?}"));
     }
-    let minor = get("minor")?;
-    Ok(if minor == minor_of(version) { Found::default() } else { Found::block(format!("the review is for {minor:?}")) })
+    if !is_account(&review.reviewer) || !is_account(&review.pr_author) {
+        reasons.push("the record names no reviewer or no author of its pull request: it is a draft".to_string());
+    } else if review.reviewer.eq_ignore_ascii_case(&review.pr_author) {
+        reasons.push(format!("{:?} reviewed their own pull request", review.reviewer));
+    }
+    Ok(Found { reasons, ..Found::default() })
 }
 
 fn redteam(doc: &BTreeMap<String, CValue>, version: &Version) -> Result<Found, String> {

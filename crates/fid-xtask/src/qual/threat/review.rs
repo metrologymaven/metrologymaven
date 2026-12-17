@@ -22,8 +22,11 @@
 //!
 //! The tool works out the lists from the registers of the two reviews, so a reviewer confirms them
 //! and does not copy them. `review-draft` leaves `reviewer` and `pr_author` empty, and
-//! `review-check` refuses a record in which they are. The check proves that the record fits the
-//! registers and names a person who may review. It cannot prove that anybody read the model.
+//! `review-check` refuses a record in which either is empty or no single account name. The records
+//! of all reviews lie in one folder: `previous` has to be the record of the greatest earlier
+//! `MAJOR.MINOR` there, signed, and about the register that `--previous-register` gives. The check
+//! proves that the record fits the registers and names a person who may review. It cannot prove
+//! that anybody read the model.
 //!
 //! The same inputs give the same bytes (D0); no network, no clock.
 
@@ -43,6 +46,8 @@ pub const REVIEW_SCHEMA: &str = "qual-threat-review/1";
 const MAX_NOTES_CHARS: usize = 2000;
 /// Longest name of an account, in characters.
 const MAX_NAME_CHARS: usize = 64;
+/// Largest list of maintainers, in bytes, as for `ECO.CI.BOTS.BLOCK`.
+const MAX_MAINTAINERS_BYTES: usize = 64 * 1024;
 
 pub const USAGE: &str = "usage: cargo xtask qual threat review-draft --minor <MAJOR.MINOR> --register <register.toml> \
      [--previous <review.toml> --previous-register <register.toml>] --out <dir>\n       \
@@ -286,6 +291,29 @@ fn record(path: &Path) -> Result<Review, ReviewError> {
     Review::parse(&open(path).map_err(faults)?)
 }
 
+/// One account name: no space, no control character, printable ASCII.
+pub fn is_account(s: &str) -> bool {
+    (1..=MAX_NAME_CHARS).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The record of the greatest `MAJOR.MINOR` before `minor` in the folder of `path`, other than
+/// `path` itself. Files that are not named `<MAJOR.MINOR>.toml` are not records.
+fn earlier(path: &Path, minor: Minor) -> Result<Option<(Minor, PathBuf)>, ReviewError> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let io = |e: std::io::Error| ReviewError::Parse(format!("the folder of the record: {e}"));
+    let own = path.file_name();
+    let mut best: Option<(Minor, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let file = entry.map_err(io)?.path();
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let Some(m) = name.strip_suffix(".toml").and_then(Minor::parse) else { continue };
+        if file.file_name() != own && m < minor && best.as_ref().is_none_or(|(b, _)| m > *b) {
+            best = Some((m, file));
+        }
+    }
+    Ok(best)
+}
+
 /// `review-draft`: writes `<out>/<minor>.toml`. `previous` is the record of the review before and the
 /// register it was about.
 pub fn run_draft(
@@ -299,6 +327,10 @@ pub fn run_draft(
         None => (None, Vec::new()),
         Some((review, old)) => {
             let (review, old) = (record(review)?, register(old)?);
+            if review.reviewer.is_empty() {
+                let m = format!("the review of {} is a draft that nobody signed", review.now.minor);
+                return Err(ReviewError::Mismatch("previous", m));
+            }
             if review.now.minor >= minor {
                 return Err(ReviewError::Mismatch("minor", format!("{minor} is not after {}", review.now.minor)));
             }
@@ -327,8 +359,14 @@ pub fn run_check(
     let review = record(path).map_err(one)?;
     let now = register(now).map_err(one)?;
     let before = previous.map(register).transpose().map_err(one)?;
-    let list = String::from_utf8(open(maintainers).map_err(faults).map_err(one)?)
-        .map_err(|e| one(ReviewError::Parse(format!("the maintainers: {e}"))))?;
+    let bytes = open(maintainers).map_err(faults).map_err(one)?;
+    if bytes.len() > MAX_MAINTAINERS_BYTES {
+        return Err(one(ReviewError::Parse(format!("the maintainers: more than {MAX_MAINTAINERS_BYTES} bytes"))));
+    }
+    if !is_account(pr_author) {
+        return Err(one(ReviewError::Parse(format!("--pr-author {pr_author:?} is no account name"))));
+    }
+    let list = String::from_utf8(bytes).map_err(|e| one(ReviewError::Parse(format!("the maintainers: {e}"))))?;
     let maintainers = parse_maintainers(&list).map_err(|m| one(ReviewError::Parse(m)))?;
 
     let mut errors = Vec::new();
@@ -341,16 +379,43 @@ pub fn run_check(
     if review.now.register_sha256 != now.sha256 {
         wrong("register_sha256", format!("the register has {}", now.sha256));
     }
-    match (&review.previous, &before) {
-        (None, None) => {}
-        (None, Some(_)) => wrong("previous", "is not there, but --previous-register is given".into()),
-        (Some(_), None) => wrong("previous", "is there: give its register with --previous-register".into()),
-        (Some(p), Some(old)) => {
-            if p.register_sha256 != old.sha256 {
-                wrong("previous", format!("the register of the review before has {}", old.sha256));
+    // The record before, from the folder: the record cannot choose it.
+    let before_record = match earlier(path, review.now.minor) {
+        Ok(None) => None,
+        Ok(Some((minor, file))) => match record(&file) {
+            Ok(r) if r.now.minor == minor => Some(r),
+            Ok(_) => {
+                wrong("previous", format!("the record {minor}.toml says another MAJOR.MINOR"));
+                None
             }
-            if p.minor >= review.now.minor {
-                wrong("previous", format!("{} is not before {}", p.minor, review.now.minor));
+            Err(e) => {
+                wrong("previous", format!("the record {minor}.toml cannot be read: {e}"));
+                None
+            }
+        },
+        Err(e) => return Err(vec![e]),
+    };
+    match (&review.previous, &before, &before_record) {
+        (None, None, None) => {}
+        (None, _, Some(r)) => wrong("previous", format!("is not there, but there is the review of {}", r.now.minor)),
+        (None, Some(_), None) => wrong("previous", "is not there, but --previous-register is given".into()),
+        (Some(_), None, _) => wrong("previous", "is there: give its register with --previous-register".into()),
+        (Some(p), Some(_), _) if p.minor >= review.now.minor => {
+            wrong("previous", format!("{} is not before {}", p.minor, review.now.minor));
+        }
+        (Some(p), Some(_), None) => wrong("previous", format!("there is no record of {} beside this one", p.minor)),
+        (Some(p), Some(old), Some(r)) => {
+            if p.minor != r.now.minor {
+                wrong("previous", format!("is {}, and the review before is that of {}", p.minor, r.now.minor));
+            } else if r.reviewer.is_empty() {
+                wrong("previous", format!("the review of {} is a draft that nobody signed", r.now.minor));
+            } else if p.register_sha256 != r.now.register_sha256 {
+                wrong("previous", format!("the review of {} was about {}", r.now.minor, r.now.register_sha256));
+            } else if old.sha256 != r.now.register_sha256 {
+                wrong(
+                    "previous",
+                    format!("--previous-register has {}, not the register of {}", old.sha256, r.now.minor),
+                );
             }
         }
     }
@@ -368,11 +433,15 @@ pub fn run_check(
     }
     // The names of accounts do not differ by case alone.
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    if !same(&review.pr_author, pr_author) {
+    if !is_account(&review.pr_author) {
+        wrong("pr_author", format!("{:?} is no account name", review.pr_author));
+    } else if !same(&review.pr_author, pr_author) {
         wrong("pr_author", format!("is {:?}, and the pull request is by {pr_author:?}", review.pr_author));
     }
     if review.reviewer.is_empty() {
         errors.push(ReviewError::Reviewer("nobody is named".into()));
+    } else if !is_account(&review.reviewer) {
+        errors.push(ReviewError::Reviewer(format!("{:?} is no account name", review.reviewer)));
     } else if same(&review.reviewer, pr_author) || same(&review.reviewer, &review.pr_author) {
         errors.push(ReviewError::Reviewer(format!("{:?} wrote the pull request", review.reviewer)));
     } else if !maintainers.iter().any(|m| same(m, &review.reviewer)) {

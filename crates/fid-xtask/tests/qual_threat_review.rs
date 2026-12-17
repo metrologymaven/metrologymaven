@@ -105,6 +105,19 @@ fn every_field_of_a_threat_counts() {
             "residual = \"high\"\nissue = \"https://github.com/metrologymaven/metrologymaven/issues/8\"",
         ),
         ("text = \"Control 1.\"", "text = \"Control 1, stronger.\""),
+        ("vector = \"Somebody does thing 1.\"", "vector = \"Somebody does thing 1 twice.\""),
+        (
+            "node = \"SYN.N01\"\nrequirements = [\"REQ-SYN.N01-001\"]",
+            "node = \"SYN.N02\"\nrequirements = [\"REQ-SYN.N02-001\"]",
+        ),
+        ("requirements = [\"REQ-SYN.N01-001\"]", "requirements = [\"REQ-SYN.N01-001\", \"REQ-SYN.N01-002\"]"),
+        ("residual = \"low\"", "residual = \"low\"\nadvisory = \"FID-2026-0001\"\nembargoed = true"),
+        ("residual = \"low\"", "residual = \"low\"\nembargoed = true"),
+        (
+            "[[threat.controls]]\ntext = \"Control 1.\"",
+            "[[threat.controls]]\ntext = \"Control 0.\"\nnode = \"SYN.N01\"\nrequirements = [\"REQ-SYN.N01-001\"]\n\n\
+             [[threat.controls]]\ntext = \"Control 1.\"",
+        ),
     ] {
         let at = kept + register[kept..].find(from).unwrap();
         let changed = format!("{}{to}{}", &register[..at], &register[at + from.len()..]);
@@ -154,7 +167,7 @@ fn ac3_a_record_that_does_not_fit_is_refused() {
         (
             good[last_sha..last_sha + 71].to_string(),
             format!("sha256:{}", "0".repeat(64)),
-            "REVIEW-MISMATCH(previous): the register of the review before has",
+            "REVIEW-MISMATCH(previous): the review of 1.3 was about",
         ),
         ("minor = \"1.3\"".into(), "minor = \"1.4\"".into(), "REVIEW-MISMATCH(previous): 1.4 is not before 1.4"),
         (
@@ -209,6 +222,75 @@ fn ac5_the_release_gate_takes_the_record() {
     assert!(code == 0 && printed.contains("qual-threat: pass"), "{printed}");
     fs::copy(dir.join("reviews/1.4.toml"), reviews.join("1.5.toml")).unwrap();
     assert_eq!(gate("v1.5.0-beta.1").0, 1);
+    // A draft is not a review.
+    assert_eq!(xtask(&dir, &DRAFT).0, 0);
+    fs::copy(dir.join("out/1.4.toml"), reviews.join("1.4.toml")).unwrap();
+    let (code, printed) = gate("v1.4.0-beta.1");
+    assert!(code == 1 && printed.contains("it is a draft"), "{printed}");
+}
+
+/// The record cannot choose the review before it: that is the record of the greatest earlier
+/// MAJOR.MINOR beside it, and it has to be signed.
+#[test]
+fn the_review_before_is_the_record_beside_it() {
+    let dir = folder("before");
+    let good = expected("reviews/1.4.toml");
+    let check = |want: &str| {
+        let (code, printed) = xtask(&dir, &CHECK);
+        assert!(code == 1 && printed.contains(want), "{want}: {printed}");
+    };
+    // Files that are not named for a MAJOR.MINOR are no records.
+    fs::write(dir.join("reviews/notes.toml"), "x").unwrap();
+    fs::write(dir.join("reviews/1.3.toml.old"), "x").unwrap();
+    assert_eq!(xtask(&dir, &CHECK).0, 0);
+    // "Nothing changed" since a review of the register of today.
+    let now = fs::read_to_string(dir.join("reviews/1.4.toml")).unwrap();
+    let digest = |name: &str| {
+        let line = now.lines().filter(|l| l.starts_with("register_sha256")).nth(if name == "now" { 0 } else { 1 });
+        line.unwrap().to_string()
+    };
+    let claimed = good.replace(&digest("before"), &digest("now"));
+    fs::write(dir.join("reviews/1.4.toml"), claimed).unwrap();
+    check("REVIEW-MISMATCH(previous): the review of 1.3 was about");
+    let call = with(&CHECK, "--previous-register", "register.toml");
+    let (code, printed) = xtask(&dir, &call);
+    assert!(code == 1 && printed.contains("REVIEW-MISMATCH(previous): the review of 1.3 was about"), "{printed}");
+    // Another review before than the one in the folder.
+    fs::write(dir.join("reviews/1.4.toml"), good.replace("minor = \"1.3\"", "minor = \"1.2\"")).unwrap();
+    check("REVIEW-MISMATCH(previous): is 1.2, and the review before is that of 1.3");
+    // The right register, but given for another review.
+    fs::write(dir.join("reviews/1.4.toml"), &good).unwrap();
+    let (code, printed) = xtask(&dir, &with(&CHECK, "--previous-register", "register.toml"));
+    assert!(code == 1 && printed.contains("--previous-register has"), "{printed}");
+    // No [previous] although there was a review.
+    let cut = good.find("\n[previous]").unwrap();
+    fs::write(dir.join("reviews/1.4.toml"), &good[..=cut]).unwrap();
+    let (code, printed) = xtask(&dir, &without(&CHECK, "--previous-register"));
+    assert!(code == 1 && printed.contains("is not there, but there is the review of 1.3"), "{printed}");
+    // A draft before.
+    fs::write(dir.join("reviews/1.4.toml"), &good).unwrap();
+    let before = expected("reviews/1.3.toml").replace("reviewer = \"bob\"", "reviewer = \"\"");
+    fs::write(dir.join("reviews/1.3.toml"), before).unwrap();
+    check("REVIEW-MISMATCH(previous): the review of 1.3 is a draft that nobody signed");
+    // No review before at all.
+    fs::remove_file(dir.join("reviews/1.3.toml")).unwrap();
+    check("REVIEW-MISMATCH(previous): there is no record of 1.3 beside this one");
+}
+
+/// Names are single account names, and their case does not count.
+#[test]
+fn names_are_accounts() {
+    let dir = folder("names");
+    let good = expected("reviews/1.4.toml");
+    for args in [with(&CHECK, "--pr-author", ""), with(&CHECK, "--pr-author", "al ice")] {
+        assert_eq!(xtask(&dir, &args).0, 2, "{args:?}");
+    }
+    let record = good.replace("pr_author = \"alice\"", "pr_author = \"\"");
+    fs::write(dir.join("reviews/1.4.toml"), record).unwrap();
+    assert_eq!(xtask(&dir, &CHECK), (1, "REVIEW-MISMATCH(pr_author): \"\" is no account name\n".to_string()));
+    let record = good.replace("reviewer = \"bob\"", "reviewer = \"BOB\"").replace("\"alice\"", "\"ALICE\"");
+    fs::write(dir.join("reviews/1.4.toml"), record).unwrap();
+    assert_eq!(xtask(&dir, &CHECK).0, 0);
 }
 
 #[test]
