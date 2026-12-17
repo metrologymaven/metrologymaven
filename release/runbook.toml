@@ -207,9 +207,10 @@ tool = "cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> 
 notes = """
 Spec node ECO.REL.PROC.GATES. Reads every gate in gates.toml and the venues in venues.toml, and
 writes release-gates.json. Exit code 1 when a gate blocks: nobody is asked to approve the signing
-then. A gate with `stage = "publication"` is `pending` here. After the signing, run the tool again
-with `--stage publication` and publish only if that passes, and only to venues that it leaves open.
-Before tagging the first release of a MAJOR.MINOR, `--pre-tag` asks for the threat review alone.
+then. A gate with `stage = "publication"` is `pending` here, and the file lists no venue to publish
+to: step `gates-publication` decides that after the signing. Before tagging the first release of a
+MAJOR.MINOR, `--pre-tag` asks for the threat review alone and writes release-gates-pre-tag.json,
+which the release notes refuse.
 """
 
 [[step]]
@@ -248,6 +249,22 @@ status = "planned"
 notes = "Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today."
 
 [[step]]
+id = "gates-publication"
+title = "Evaluate every gate again after the signing"
+performer = "ci"
+job = "gates-publication"
+gates = []
+channels = ["nightly", "beta", "stable", "lts"]
+status = "available"
+tool = "cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --stage publication --out <dir>"
+notes = """
+Spec node ECO.REL.PROC.GATES. The same tool as `gates-summary`, now with the gates whose files
+exist only after the approval (`os-sign`). It writes release-gates-publication.json, the only
+verdict that lists `enabled_venues`, and only when it passes. Exit code 1 when a gate blocks:
+nothing is published then. `publish` uses only the venues of this file.
+"""
+
+[[step]]
 id = "sums"
 title = "Write SHA256SUMS and the checksum statement"
 performer = "ci"
@@ -283,8 +300,8 @@ gates = []
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues the gate verdict
-enables.
+Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues that
+release-gates-publication.json enables (step `gates-publication`).
 """
 
 [[step]]

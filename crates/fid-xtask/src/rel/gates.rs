@@ -7,9 +7,9 @@
 //!
 //! | Adapter | Blocks when |
 //! |---|---|
-//! | `verdict` | the text in `field` is not the one in `pass`, or `release` names another release; `reasons` and `notes` name lists to copy |
+//! | `verdict` | the text in `field` is not the one in `pass`, `release` names another release, or a field of `expect` has another value; `reasons` and `notes` name lists to copy; `closes_venues` names a flag that closes every venue |
 //! | `evidence` | the evidence of the release is not complete (`QUAL.EVID.ASSEMBLE`) |
-//! | `xart` | the kernel differs between systems; for a patch, from the release before (`KRN.MAN.XART`) |
+//! | `xart` | the kernel differs between systems; for a patch, from the release before (`KRN.MAN.XART`); it names another WebAssembly module than the validation report |
 //! | `validation` | a reference case failed, or an algorithm has no result at all (`KRN.MAN.VAL.RPT`) |
 //! | `threat-review` | the review record is for another version |
 //! | `redteam` | the outcome is not `pass`, or it is for another release |
@@ -21,13 +21,19 @@
 //! operating systems. Their gates have `stage = "publication"`. Before the approval they are
 //! `pending` and do not block; `--stage publication` needs them too.
 //!
-//! The tool reads only the list, `venues.toml` beside it and the files that the list names. It uses
-//! no network and no clock. The same inputs give the same bytes (D0).
+//! Each way of asking writes a file of its own, so that one cannot be taken for another:
+//! [`VERDICT_FILE`] before the approval (its digest is part of what is approved),
+//! [`PUBLICATION_FILE`] after the signing, and [`PRE_TAG_FILE`] before the tag. Only the publication
+//! verdict lists `enabled_venues`, and only when it passes: nothing else may be used to publish. An
+//! earlier file of the same name is removed first, so that it cannot outlive a run that fails.
+//!
+//! The tool reads only the list, `venues.toml` beside it and the files that the list names, and the
+//! verdict holds the digests of both lists. It uses no network and no clock. The same inputs give the same bytes (D0).
 
 use crate::qual::evid::assemble::COMPLETENESS_SCHEMA;
-use crate::qual::input::{read, text, write_files, MAX_INPUT_BYTES};
+use crate::qual::input::{read, remove_files, text, write_files, MAX_INPUT_BYTES};
 use crate::rel::version::{check_tag, Channel, Version};
-use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{digest_bytes, parse_with_budget, to_canonical_bytes, CValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -38,8 +44,14 @@ use toml::{Table, Value};
 pub const GATES_FILE: &str = "gates.toml";
 /// The list of venues, beside it.
 pub const VENUES_FILE: &str = "venues.toml";
-/// The verdict.
+/// The verdict before the approval.
 pub const VERDICT_FILE: &str = "release-gates.json";
+/// The verdict after the signing: the only one that says where to publish.
+pub const PUBLICATION_FILE: &str = "release-gates-publication.json";
+/// The verdict before the tag, on the threat review alone.
+pub const PRE_TAG_FILE: &str = "release-gates-pre-tag.json";
+/// The schema of all three.
+pub const VERDICT_SCHEMA: &str = "release-gates/1";
 /// What stands for `MAJOR.MINOR` of the release in a `path`.
 pub const MINOR: &str = "<MAJOR.MINOR>";
 /// Most reasons and most notes that are copied from one file. More are counted.
@@ -53,6 +65,10 @@ const VALIDATION_SCHEMA: &str = "val-report/v1";
 const MAX_TEXT: usize = 200;
 /// Deepest nesting of a gate file.
 const MAX_DEPTH: usize = 64;
+/// Most values and keys in a gate file: a small file of many tiny values must not grow without end.
+const MAX_ELEMENTS: usize = 200_000;
+/// What stands for the channel of the release in `expect`.
+const CHANNEL: &str = "<channel>";
 
 pub const USAGE: &str = "usage: cargo xtask rel gate --release <tag> --channel nightly|beta|stable|lts --inputs <dir> \
      [--release-dir <dir>] [--stage approval|publication] [--pre-tag] [--out <dir>] [--json]";
@@ -125,7 +141,17 @@ impl Kind {
 /// How a gate file is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Adapter {
-    Verdict { field: String, pass: String, release: Option<String>, reasons: Option<String>, notes: Option<String> },
+    Verdict {
+        field: String,
+        pass: String,
+        release: Option<String>,
+        reasons: Option<String>,
+        notes: Option<String>,
+        /// Fields and the texts that they must have; `<channel>` is the channel of the release.
+        expect: Vec<(String, String)>,
+        /// A flag that, when true, closes every venue.
+        closes_venues: Option<String>,
+    },
     Evidence,
     Xart,
     Validation,
@@ -151,6 +177,7 @@ pub struct Gate {
 pub struct Venue {
     pub id: String,
     pub eu_distribution: bool,
+    pub channels: Vec<Channel>,
 }
 
 /// What a gate says.
@@ -197,6 +224,11 @@ pub struct Verdict {
     /// In the order of the list.
     pub gates: Vec<GateResult>,
     pub disabled_venues: Vec<String>,
+    /// Where the release may be published: only in a publication verdict that passes.
+    pub enabled_venues: Vec<String>,
+    /// Digests of the two lists the verdict was made from.
+    pub gates_sha256: String,
+    pub venues_sha256: String,
 }
 
 // ------------------------------------------------------------------ the lists
@@ -228,7 +260,17 @@ fn id(t: &Table, name: &str, seen: &mut BTreeSet<String>) -> Result<String, Conf
 pub fn parse_gates(bytes: &[u8]) -> Result<Vec<Gate>, ConfigError> {
     let mut seen = BTreeSet::new();
     let rows = table(bytes, GATES_FILE, "gate")?;
-    rows.iter().map(|t| parse_gate(t, id(t, GATES_FILE, &mut seen)?)).collect()
+    let gates: Vec<Gate> =
+        rows.iter().map(|t| parse_gate(t, id(t, GATES_FILE, &mut seen)?)).collect::<Result<_, _>>()?;
+    // Two of them could open the venues in the EU between them.
+    for (adapter, name) in
+        [(Adapter::EuCounsel, "eu-counsel"), (Adapter::Validation, "validation"), (Adapter::Xart, "xart")]
+    {
+        if gates.iter().filter(|g| g.adapter == adapter).count() > 1 {
+            return config(format!("{GATES_FILE}: more than one gate has the adapter {name}"));
+        }
+    }
+    Ok(gates)
 }
 
 fn parse_gate(t: &Table, id: String) -> Result<Gate, ConfigError> {
@@ -265,14 +307,27 @@ fn parse_gate(t: &Table, id: String) -> Result<Gate, ConfigError> {
     };
     let adapter = match line("adapter")?.as_str() {
         "verdict" => {
-            fields.extend(["field", "pass", "release", "reasons", "notes"]);
+            fields.extend(["field", "pass", "release", "reasons", "notes", "expect", "closes_venues"]);
             let list = |name: &str| if t.contains_key(name) { line(name).map(Some) } else { Ok(None) };
+            let expect = match t.get("expect") {
+                None => Vec::new(),
+                Some(Value::Table(e)) => e
+                    .iter()
+                    .map(|(k, v)| match v.as_str() {
+                        Some(v) if !k.is_empty() && !v.is_empty() => Ok((k.clone(), v.to_string())),
+                        _ => Err(wrong("expect must give a text for each field".into())),
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(wrong("expect must be a table".into())),
+            };
             Adapter::Verdict {
                 field: line("field")?,
                 pass: line("pass")?,
                 release: list("release")?,
                 reasons: list("reasons")?,
                 notes: list("notes")?,
+                expect,
+                closes_venues: list("closes_venues")?,
             }
         }
         "evidence" => Adapter::Evidence,
@@ -289,7 +344,7 @@ fn parse_gate(t: &Table, id: String) -> Result<Gate, ConfigError> {
     Ok(Gate { path, kind, channels, stage, missing_blocks: *missing_blocks, adapter, id })
 }
 
-/// Reads [`VENUES_FILE`]. Only `id` and `eu_distribution` matter here; `ECO.REL.PROC.CHANNEL` owns
+/// Reads [`VENUES_FILE`]. Only `id`, `eu_distribution` and `channels` matter here; `ECO.REL.PROC.CHANNEL` owns
 /// the file and its other fields.
 pub fn parse_venues(bytes: &[u8]) -> Result<Vec<Venue>, ConfigError> {
     let mut seen = BTreeSet::new();
@@ -299,7 +354,16 @@ pub fn parse_venues(bytes: &[u8]) -> Result<Vec<Venue>, ConfigError> {
         let Some(Value::Boolean(eu_distribution)) = t.get("eu_distribution") else {
             return config(format!("{VENUES_FILE}: {id}: eu_distribution must be true or false"));
         };
-        venues.push(Venue { id, eu_distribution: *eu_distribution });
+        let channels = match t.get("channels") {
+            Some(Value::Array(list)) => {
+                list.iter().map(|c| c.as_str().and_then(Channel::parse)).collect::<Option<Vec<_>>>()
+            }
+            _ => None,
+        };
+        let Some(channels) = channels.filter(|c| !c.is_empty()) else {
+            return config(format!("{VENUES_FILE}: {id}: channels must list nightly, beta, stable or lts"));
+        };
+        venues.push(Venue { id, eu_distribution: *eu_distribution, channels });
     }
     Ok(venues)
 }
@@ -311,6 +375,10 @@ pub fn parse_venues(bytes: &[u8]) -> Result<Vec<Venue>, ConfigError> {
 struct Found {
     reasons: Vec<String>,
     notes: Vec<String>,
+    /// The WebAssembly module that a kernel report is about.
+    kernel: Option<String>,
+    /// Every venue stays closed.
+    close_all: bool,
 }
 
 impl Found {
@@ -320,7 +388,7 @@ impl Found {
 }
 
 fn json(bytes: &[u8]) -> Result<BTreeMap<String, CValue>, String> {
-    match parse_with_limits(bytes, MAX_INPUT_BYTES, MAX_DEPTH) {
+    match parse_with_budget(bytes, MAX_INPUT_BYTES, MAX_DEPTH, MAX_ELEMENTS) {
         Ok(CValue::Obj(map)) => Ok(map),
         Ok(_) => Err("the file is no JSON object".into()),
         Err(e) => Err(format!("the file cannot be read as JSON: {e}")),
@@ -354,17 +422,34 @@ fn lines(map: &BTreeMap<String, CValue>, name: &str) -> Result<Vec<String>, Stri
 
 impl Adapter {
     /// `Err` is a file that cannot be read as what it should be, which blocks as well.
-    fn read(&self, bytes: &[u8], version: &Version) -> Result<Found, String> {
+    fn read(&self, bytes: &[u8], version: &Version, channel: Channel) -> Result<Found, String> {
         if let Adapter::ThreatReview = self {
             return threat_review(bytes, version);
         }
         let doc = json(bytes)?;
         match self {
-            Adapter::Verdict { field: name, pass, release, reasons, notes } => {
+            Adapter::Verdict { field: name, pass, release, reasons, notes, expect, closes_venues } => {
                 let verdict = field(&doc, name)?;
                 let mut found = Found::default();
+                for (name, want) in expect {
+                    let want = if want == CHANNEL { channel.name() } else { want.as_str() };
+                    let is = field(&doc, name)?;
+                    if is != want {
+                        found.reasons.push(format!("{name} is {is:?}, not {want:?}"));
+                    }
+                }
+                if let Some(flag) = closes_venues {
+                    match doc.get(flag) {
+                        Some(CValue::Bool(true)) => {
+                            found.close_all = true;
+                            found.notes.push(format!("{flag} is true: every venue is closed"));
+                        }
+                        Some(CValue::Bool(false)) => {}
+                        _ => return Err(format!("{flag} is not there or not true or false")),
+                    }
+                }
                 if let Some(notes) = notes {
-                    found.notes = lines(&doc, notes)?;
+                    found.notes.extend(lines(&doc, notes)?);
                 }
                 if let Some(release) = release {
                     found.reasons.extend(other_release(field(&doc, release)?, version));
@@ -430,7 +515,10 @@ fn xart(doc: &BTreeMap<String, CValue>, version: &Version) -> Result<Found, Stri
     if Kind::Patch.covers(version) && status != "pass" {
         reasons.push(format!("comparison with the release before: {status:?}"));
     }
-    Ok(Found { reasons, ..Found::default() })
+    // Without it the report is about no known module; the gate then blocks, see [`evaluate`].
+    let kernel =
+        doc.get("wasm_artifact_sha256").map(|_| field(doc, "wasm_artifact_sha256").map(str::to_string)).transpose()?;
+    Ok(Found { reasons, kernel, ..Found::default() })
 }
 
 /// A failed case blocks, and so does a report in which no algorithm passed. An algorithm without
@@ -440,7 +528,7 @@ fn validation(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
     if schema != VALIDATION_SCHEMA {
         return Err(format!("schema is {schema:?}, not {VALIDATION_SCHEMA}"));
     }
-    let mut found = Found::default();
+    let mut found = Found { kernel: Some(field(doc, "artifact_sha256")?.to_string()), ..Found::default() };
     let mut passed = 0_usize;
     for a in list(doc, "per_algorithm")? {
         let CValue::Obj(a) = a else { return Err("an algorithm is no object".into()) };
@@ -504,17 +592,27 @@ fn eu_counsel(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
 
 // ------------------------------------------------------------------ the verdict
 
+/// The file of a verdict.
+pub fn file_name(stage: Stage, pre_tag: bool) -> &'static str {
+    match (pre_tag, stage) {
+        (true, _) => PRE_TAG_FILE,
+        (false, Stage::Approval) => VERDICT_FILE,
+        (false, Stage::Publication) => PUBLICATION_FILE,
+    }
+}
+
 fn minor_of(v: &Version) -> String {
     format!("{}.{}", v.major, v.minor)
 }
 
-/// At most [`MAX_LINES`] lines of at most [`MAX_LINE_BYTES`] bytes, and how many were left out.
+/// At most [`MAX_LINES`] lines of at most [`MAX_LINE_BYTES`] bytes; the last line says how many
+/// were left out, and a cut line ends in `...`.
 fn bounded(mut all: Vec<String>) -> Vec<String> {
-    let more = all.len().saturating_sub(MAX_LINES);
-    all.truncate(MAX_LINES);
+    let more = if all.len() > MAX_LINES { all.len() - (MAX_LINES - 1) } else { 0 };
+    all.truncate(if more > 0 { MAX_LINES - 1 } else { MAX_LINES });
     for line in &mut all {
         if line.len() > MAX_LINE_BYTES {
-            let end = (0..=MAX_LINE_BYTES).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+            let end = (0..=MAX_LINE_BYTES - 3).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
             line.truncate(end);
             line.push_str("...");
         }
@@ -536,13 +634,37 @@ pub struct Ask<'a> {
     pub inputs: &'a Path,
 }
 
+/// The two lists and their bytes, for the digests in the verdict.
+#[derive(Debug, Clone)]
+pub struct Lists {
+    pub gates: Vec<Gate>,
+    pub venues: Vec<Venue>,
+    pub gates_sha256: String,
+    pub venues_sha256: String,
+}
+
+impl Lists {
+    /// Reads both lists from their bytes.
+    pub fn parse(gates: &[u8], venues: &[u8]) -> Result<Lists, ConfigError> {
+        Ok(Lists {
+            gates: parse_gates(gates)?,
+            venues: parse_venues(venues)?,
+            gates_sha256: digest_bytes(gates).to_string(),
+            venues_sha256: digest_bytes(venues).to_string(),
+        })
+    }
+}
+
 /// Evaluates every gate of the list.
-pub fn evaluate(ask: &Ask<'_>, gates: &[Gate], venues: &[Venue]) -> Result<Verdict, ConfigError> {
+pub fn evaluate(ask: &Ask<'_>, lists: &Lists) -> Result<Verdict, ConfigError> {
     let version = check_tag(ask.tag, ask.channel).or_else(|e| config(e.to_string()))?;
     let mut results = Vec::new();
     // The EU venues open only when the gate on the review by counsel ran and had nothing to say.
     let mut open_eu = false;
-    for gate in gates {
+    let mut close_all = false;
+    // The module that each kernel report that could be read is about, by the index of its result.
+    let mut kernels: Vec<(usize, Adapter, Option<String>)> = Vec::new();
+    for gate in &lists.gates {
         let path = gate.path.replace(MINOR, &minor_of(&version));
         let mut result = GateResult {
             id: gate.id.clone(),
@@ -571,12 +693,20 @@ pub fn evaluate(ask: &Ask<'_>, gates: &[Gate], venues: &[Venue]) -> Result<Verdi
                     Err(_) => Found::block(format!("GATE-INPUT-PARSE: {path} cannot be read, or is too large")),
                     Ok(bytes) => {
                         result.input_sha256 = Some(digest_bytes(&bytes).to_string());
-                        let found = gate.adapter.read(&bytes, &version);
-                        found.unwrap_or_else(|m| Found::block(format!("GATE-INPUT-PARSE: {m}")))
+                        match gate.adapter.read(&bytes, &version, ask.channel) {
+                            Ok(found) => {
+                                if matches!(gate.adapter, Adapter::Validation | Adapter::Xart) {
+                                    kernels.push((results.len(), gate.adapter.clone(), found.kernel.clone()));
+                                }
+                                found
+                            }
+                            Err(m) => Found::block(format!("GATE-INPUT-PARSE: {m}")),
+                        }
                     }
                 },
             };
             open_eu |= gate.adapter == Adapter::EuCounsel && found.reasons.is_empty() && found.notes.is_empty();
+            close_all |= found.close_all;
             if !found.reasons.is_empty() {
                 result.status = Status::Block;
             }
@@ -584,17 +714,47 @@ pub fn evaluate(ask: &Ask<'_>, gates: &[Gate], venues: &[Venue]) -> Result<Verdi
         }
         results.push(result);
     }
-    let closed = venues.iter().filter(|v| !open_eu && v.eu_distribution).map(|v| v.id.clone());
+    // Both reports have to be about the module of this release; the XART report without one cannot be
+    // tied to it at all. When the validation report could not be read, its own gate blocks.
+    let validated = kernels.iter().find(|k| k.1 == Adapter::Validation).and_then(|k| k.2.as_ref());
+    let compared = kernels.iter().find(|k| k.1 == Adapter::Xart);
+    if let (Some(validated), Some((x, _, compared))) = (validated, compared) {
+        let reason = match compared {
+            None => Some("wasm_artifact_sha256: the report names no WebAssembly module".to_string()),
+            Some(c) if c != validated => {
+                Some(format!("wasm_artifact_sha256 is {c:?}, and the validation report is about {validated:?}"))
+            }
+            Some(_) => None,
+        };
+        if let (Some(reason), Some(result)) = (reason, results.get_mut(*x)) {
+            result.status = Status::Block;
+            let mut all = std::mem::take(&mut result.reasons);
+            all.push(reason);
+            result.reasons = bounded(all);
+        }
+    }
+    let closed = lists.venues.iter().filter(|v| close_all || (!open_eu && v.eu_distribution)).map(|v| v.id.clone());
     let mut disabled_venues: Vec<String> = closed.collect();
     disabled_venues.sort_unstable();
-    Ok(Verdict {
+    let mut verdict = Verdict {
         tag: ask.tag.to_string(),
         channel: ask.channel,
         stage: ask.stage,
         pre_tag: ask.pre_tag,
         gates: results,
         disabled_venues,
-    })
+        enabled_venues: Vec::new(),
+        gates_sha256: lists.gates_sha256.clone(),
+        venues_sha256: lists.venues_sha256.clone(),
+    };
+    if ask.stage == Stage::Publication && !ask.pre_tag && verdict.passes() {
+        let open = lists.venues.iter().filter(|v| v.channels.contains(&ask.channel));
+        let mut enabled: Vec<String> =
+            open.filter(|v| !verdict.disabled_venues.contains(&v.id)).map(|v| v.id.clone()).collect();
+        enabled.sort_unstable();
+        verdict.enabled_venues = enabled;
+    }
+    Ok(verdict)
 }
 
 impl Verdict {
@@ -603,7 +763,12 @@ impl Verdict {
         self.gates.iter().all(|g| g.status != Status::Block)
     }
 
-    /// [`VERDICT_FILE`]: RFC 8785 canonical JSON.
+    /// The name of the file: one for each way of asking.
+    pub fn file_name(&self) -> &'static str {
+        file_name(self.stage, self.pre_tag)
+    }
+
+    /// The verdict as RFC 8785 canonical JSON.
     pub fn to_json(&self) -> Result<Vec<u8>, ConfigError> {
         let s = |t: &str| CValue::Str(t.to_string());
         let all = |v: &[String]| CValue::Arr(v.iter().map(|t| s(t)).collect());
@@ -622,19 +787,23 @@ impl Verdict {
         let doc = obj(vec![
             ("channel", s(self.channel.name())),
             ("disabled_venues", all(&self.disabled_venues)),
+            ("enabled_venues", all(&self.enabled_venues)),
             ("gates", CValue::Arr(gates.collect())),
+            ("gates_sha256", s(&self.gates_sha256)),
             ("pre_tag", CValue::Bool(self.pre_tag)),
             ("release", s(&self.tag)),
-            ("schema", s("release-gates/1")),
+            ("schema", s(VERDICT_SCHEMA)),
             ("stage", s(self.stage.name())),
+            ("venues_sha256", s(&self.venues_sha256)),
             ("verdict", s(if self.passes() { "pass" } else { "block" })),
         ]);
-        to_canonical_bytes(&doc).or_else(|e| config(format!("{VERDICT_FILE}: {e}")))
+        to_canonical_bytes(&doc).or_else(|e| config(format!("{}: {e}", self.file_name())))
     }
 
     /// The same for people, one line for each gate and each reason. Texts from files are quoted.
     pub fn to_text(&self) -> String {
-        let mut out = format!("release {}: {}\n", self.tag, if self.passes() { "pass" } else { "BLOCK" });
+        let when = if self.pre_tag { "before the tag".to_string() } else { format!("stage {}", self.stage.name()) };
+        let mut out = format!("release {} ({when}): {}\n", self.tag, if self.passes() { "pass" } else { "BLOCK" });
         for g in &self.gates {
             out.push_str(&format!("{}: {}\n", g.id, g.status.name()));
             for line in g.reasons.iter().chain(&g.notes) {
@@ -643,6 +812,9 @@ impl Verdict {
         }
         if !self.disabled_venues.is_empty() {
             out.push_str(&format!("closed venues: {}\n", self.disabled_venues.join(", ")));
+        }
+        if !self.enabled_venues.is_empty() {
+            out.push_str(&format!("publish to: {}\n", self.enabled_venues.join(", ")));
         }
         out
     }
@@ -689,11 +861,14 @@ fn command(args: &[String]) -> Result<bool, Option<ConfigError>> {
     if ask.pre_tag && ask.stage == Stage::Publication {
         return Err(Some(ConfigError("--pre-tag is for the time before the build, not for publication".into())));
     }
+    // A verdict of an earlier run must not outlive a run that fails.
+    if let Some(out) = given.get("--out") {
+        remove_files(Path::new(out), &[file_name(ask.stage, ask.pre_tag)]).map_err(|m| Some(ConfigError(m)))?;
+    }
     let dir = PathBuf::from(given.get("--release-dir").copied().unwrap_or("release"));
     let open = |name: &str| read(&dir.join(name)).map_err(|m| Some(ConfigError(m)));
-    let gates = parse_gates(&open(GATES_FILE)?).map_err(Some)?;
-    let venues = parse_venues(&open(VENUES_FILE)?).map_err(Some)?;
-    let verdict = evaluate(&ask, &gates, &venues).map_err(Some)?;
+    let lists = Lists::parse(&open(GATES_FILE)?, &open(VENUES_FILE)?).map_err(Some)?;
+    let verdict = evaluate(&ask, &lists).map_err(Some)?;
     let json = verdict.to_json().map_err(Some)?;
     if given.contains_key("--json") {
         println!("{}", String::from_utf8_lossy(&json));
@@ -701,7 +876,7 @@ fn command(args: &[String]) -> Result<bool, Option<ConfigError>> {
         print!("{}", verdict.to_text());
     }
     if let Some(out) = given.get("--out") {
-        write_files(Path::new(out), &[(VERDICT_FILE, json)]).map_err(|m| Some(ConfigError(m)))?;
+        write_files(Path::new(out), &[(verdict.file_name(), json)]).map_err(|m| Some(ConfigError(m)))?;
     }
     Ok(verdict.passes())
 }

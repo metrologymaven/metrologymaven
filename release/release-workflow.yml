@@ -27,6 +27,7 @@ jobs:
   gates-summary: {}
   notes: {}
   os-sign: {}
+  gates-publication: {}
   sums: {}
   sign-statements: {}
   publish: {}

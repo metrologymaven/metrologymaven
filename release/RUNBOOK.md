@@ -60,11 +60,12 @@ nightly key; `beta`, `stable` and `lts` releases stop at sign-approval.
 | 16 | `notes` | Generate the release notes | `ci` | `notes` | - | nightly, beta, stable, lts | planned |
 | 17 | `sign-approval` | Approve signing of the exact pre-sign digest | `role:release-approver` | - | - | beta, stable, lts | planned |
 | 18 | `os-sign` | OS code signing and notarisation of the installers | `ci` | `os-sign` | `os-sign` | beta, stable, lts | planned |
-| 19 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
-| 20 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
-| 21 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
-| 22 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
-| 23 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
+| 19 | `gates-publication` | Evaluate every gate again after the signing | `ci` | `gates-publication` | - | nightly, beta, stable, lts | available |
+| 20 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
+| 21 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
+| 22 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
+| 23 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
+| 24 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
 
 ## Step details
 
@@ -238,9 +239,10 @@ Planned: the gate file comes from ECO.REL.LTS, which is not built yet.
 
 Spec node ECO.REL.PROC.GATES. Reads every gate in gates.toml and the venues in venues.toml, and
 writes release-gates.json. Exit code 1 when a gate blocks: nobody is asked to approve the signing
-then. A gate with `stage = "publication"` is `pending` here. After the signing, run the tool again
-with `--stage publication` and publish only if that passes, and only to venues that it leaves open.
-Before tagging the first release of a MAJOR.MINOR, `--pre-tag` asks for the threat review alone.
+then. A gate with `stage = "publication"` is `pending` here, and the file lists no venue to publish
+to: step `gates-publication` decides that after the signing. Before tagging the first release of a
+MAJOR.MINOR, `--pre-tag` asks for the threat review alone and writes release-gates-pre-tag.json,
+which the release notes refuse.
 
 ### 16. `notes`: Generate the release notes
 
@@ -276,7 +278,21 @@ builds need no approval: they are signed with a separate nightly key.
 
 Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
 
-### 19. `sums`: Write SHA256SUMS and the checksum statement
+### 19. `gates-publication`: Evaluate every gate again after the signing
+
+- Performer: `ci`
+- Workflow job: `gates-publication`
+- Gates: -
+- Channels: nightly, beta, stable, lts
+- Status: available
+- Tool: `cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --stage publication --out <dir>`
+
+Spec node ECO.REL.PROC.GATES. The same tool as `gates-summary`, now with the gates whose files
+exist only after the approval (`os-sign`). It writes release-gates-publication.json, the only
+verdict that lists `enabled_venues`, and only when it passes. Exit code 1 when a gate blocks:
+nothing is published then. `publish` uses only the venues of this file.
+
+### 20. `sums`: Write SHA256SUMS and the checksum statement
 
 - Performer: `ci`
 - Workflow job: `sums`
@@ -288,7 +304,7 @@ Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs 
 Spec node ECO.REL.SIGN.SUMS. Offline; it writes the two files and signs nothing (signing is
 the next step).
 
-### 20. `sign-statements`: Sign SHA256SUMS and the release statements
+### 21. `sign-statements`: Sign SHA256SUMS and the release statements
 
 - Performer: `ci`
 - Workflow job: `sign-statements`
@@ -299,7 +315,7 @@ the next step).
 Planned: signing (ECO.REL.SIGN) is not built yet. Releases are signed with the release key
 after sign-approval; nightly builds with the separate nightly key.
 
-### 21. `publish`: Publish the artefacts to the enabled venues
+### 22. `publish`: Publish the artefacts to the enabled venues
 
 - Performer: `ci`
 - Workflow job: `publish`
@@ -307,10 +323,10 @@ after sign-approval; nightly builds with the separate nightly key.
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues the gate verdict
-enables.
+Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues that
+release-gates-publication.json enables (step `gates-publication`).
 
-### 22. `feeds`: Update and sign the channel feeds
+### 23. `feeds`: Update and sign the channel feeds
 
 - Performer: `ci`
 - Workflow job: `feeds`
@@ -320,7 +336,7 @@ enables.
 
 Planned: ECO.REL.PROC.CHANNEL is not built yet.
 
-### 23. `rebuild-compare`: Rebuild independently and compare the artefacts
+### 24. `rebuild-compare`: Rebuild independently and compare the artefacts
 
 - Performer: `ci`
 - Workflow job: `rebuild-compare`

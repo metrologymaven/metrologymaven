@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # ECO.REL.SIGN.CUSTODY: Release key custody, approval record and statement signing
@@ -46,7 +46,7 @@ Holds the release key where only a human-approved signing job can use it, record
 - **REQ-ECO.REL.SIGN.CUSTODY-001** The release private key shall be available only to jobs running in the `release-signing` environment, and that environment shall require approval by a member of the `release-approver` role before any job starts.
 - **REQ-ECO.REL.SIGN.CUSTODY-002** No agent or bot account shall be a member of the `release-approver` role, and the role check shall fail if a member is flagged as a bot by the code host.
 - **REQ-ECO.REL.SIGN.CUSTODY-003** When an approval is given, the workflow shall write `approval.json` with the approver's account, the UTC time, the tag and the pre-sign digest, and the signing tool shall refuse to run without it.
-- **REQ-ECO.REL.SIGN.CUSTODY-004** If the SHA-256 recomputed over the unsigned artefacts, SBOMs and gate verdict differs from the pre-sign digest in `approval.json`, then the signing tool shall exit with `SIGN-DIGEST-MISMATCH` and sign nothing.
+- **REQ-ECO.REL.SIGN.CUSTODY-004** If the SHA-256 recomputed over the unsigned artefacts, SBOMs and approval gate verdict (`release-gates.json`) differs from the pre-sign digest in `approval.json`, then the signing tool shall exit with `SIGN-DIGEST-MISMATCH` and sign nothing.
 - **REQ-ECO.REL.SIGN.CUSTODY-005** The signing tool shall produce DSSE envelopes (format of `TRUST.SIGN.DSSE`, Ed25519, `keyid` = key fingerprint) over the checksum statement, each channel feed, the release manifest and the evidence statement, plus an SSH signature over `SHA256SUMS` with namespace `fid-release`.
 - **REQ-ECO.REL.SIGN.CUSTODY-006** If the signing tool is asked to sign a beta, stable or lts payload with the nightly key, or a nightly payload with the release key, then it shall exit with `SIGN-KEY-CLASS` and sign nothing.
 - **REQ-ECO.REL.SIGN.CUSTODY-007** The signing tool shall never write private key material to disk or logs, and shall read the key only from a hardware-token handle or the environment secret.
