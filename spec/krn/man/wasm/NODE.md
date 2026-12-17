@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # KRN.MAN.WASM: WASM reference artifact and import check
@@ -83,7 +83,6 @@ The one byte-identical kernel binary that runs on every platform and computes va
 ## Open questions
 
 - The concept doc's manifest example uses `wasm32-wasip2` with an empty import list. This leaf uses a `wasip1` command with an allowlisted minimal WASI import set so no `unsafe` export glue is needed; revisit if the steering group wants a strictly empty import section (that would need a named `unsafe` exception for an export shim).
-- **CI runs only the build with test algorithms through the fixtures.** The reference build has the fits of `KRN.MAN.ASM` since 2026-12-15, but the CI job only checks its imports and that it knows no test algorithm. The golden calls of `fixtures/man/asm` should run through it too.
 - **KRN.NUM.LINT.FLAGS (open PR #182) not used.** Its `KNP1-FLAG-WASMFMA` check also parses the wasm reference module. This leaf does not depend on unmerged code; once #182 merges, the two wasm readers should share one parser (this one is bounded and fail-closed, see Pinned choices) and the CI wasm32 step should run the flags lint on the built module.
 - **Dependency on KRN.MAN.MANI.SCHEMA** (`fid_kci::manifest`, `parse_canonical`) is used for the manifest cross-check but not recorded in `depends_on`/`uses_artifacts`, because MANI already lists this leaf in `uses_artifacts` and adding the reverse edge may form a cycle; a maintainer should decide how to record it.
 - **Cross-platform replay of resource limits** belongs to `KRN.MAN.XART`: native stack use differs between hosts, so a call near the stack limit may be `resource` on one platform and a value on another. XART should decide whether resource outcomes are compared across hosts or the stack limit is replaced by a wasm-level depth measure.
