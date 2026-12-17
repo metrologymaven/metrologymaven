@@ -43,6 +43,7 @@
   "cross_check": [
     {
       "oracle": "oracle.mpmath.lsq",
+      "version": "1.0.0",
       "outcome": "maybe",
       "max_deviation_hex": "0x0000000000000000"
     }

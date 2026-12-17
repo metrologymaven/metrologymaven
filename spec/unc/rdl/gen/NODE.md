@@ -72,6 +72,7 @@ One leaf per family: LSNULL (least-squares null-space), MZEQ (minimum-zone equio
 | UNC.RDL.GEN.GEOM | Partial-coverage and extreme-aspect-ratio families (leaf) | 004 | none |
 | UNC.RDL.GEN.STRESS | Noise-level and outlier stress families (leaf) | 004 | none |
 | UNC.RDL.GEN.XCHECK | Oracle cross-check recording and gating (leaf) | 003 | none |
+| UNC.RDL.GEN.MAKE | From the generator families to a release candidate (leaf) | 001 003 | none |
 | UNC.RDL.GEN.CMD | The rdl.generate_dataset@1 command and family registry (leaf) | 001 | none |
 | UNC.RDL.GEN.MUT | Seeded-fault (mutant) catalogue | 005 | none |
 | UNC.RDL.GEN.SUBST | Substitution-method workpiece generator | 006 | none |

@@ -171,6 +171,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::evid::anom::USAGE);
             eprintln!("{}", fid_xtask::qual::evid::assemble::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::USAGE);
+            eprintln!("{}", fid_xtask::qual::threat::review::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);

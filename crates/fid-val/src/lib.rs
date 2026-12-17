@@ -4,9 +4,11 @@
 //! Outside the kernel graph: performs bounded file I/O and invokes a kernel artifact process
 //! speaking the `fid-kernel-wasm` / `fid-xart` stdin/stdout protocol, compares outputs against
 //! reference results using versioned mapping and pass-criteria data files (never hardcoded
-//! thresholds), and emits deterministic canonical JSON [`run::RunResults`]. Module [`rpt`] makes the
-//! report of a kernel release and the evidence of its spec cards from them.
+//! thresholds), and emits deterministic canonical JSON [`run::RunResults`]. Module [`call`] has the
+//! bytes of a call and its answer. Module [`rpt`] makes the report of a kernel release and the
+//! evidence of its spec cards from the results.
 
+pub mod call;
 pub mod rpt;
 pub mod run;
 

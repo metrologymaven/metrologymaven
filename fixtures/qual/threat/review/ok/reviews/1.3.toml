@@ -1,0 +1,10 @@
+schema = "qual-threat-review/1"
+minor = "1.3"
+reviewer = "bob"
+pr_author = "alice"
+register_sha256 = "sha256:bc1eb684461367341b3f505a9d0e87582888754854287e576f826e1ed013fedb"
+changed_areas = ["mcp", "file_cad_import", "signing_keys"]
+added = ["TM-001", "TM-002", "TM-003", "TM-005"]
+changed = []
+closed = []
+notes = "Synthetic review."

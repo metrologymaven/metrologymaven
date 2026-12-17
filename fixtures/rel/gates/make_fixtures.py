@@ -119,8 +119,13 @@ def redteam(outcome="pass", violations=(), missing=(), rc="1.4.0-beta.1"):
     }
 
 
-def review(minor, schema="qual-threat-review/1"):
-    return f'# {NOTE}\nschema = "{schema}"\nminor = "{minor}"\nreviewer = "reviewer-a"\n'
+def review(minor, schema="qual-threat-review/1", reviewer="reviewer-a", author="author-b"):
+    """A whole record of QUAL.THREAT.REVIEW, signed unless the names are empty."""
+    return (
+        f'# {NOTE}\nschema = "{schema}"\nminor = "{minor}"\nreviewer = "{reviewer}"\npr_author = "{author}"\n'
+        f'register_sha256 = "sha256:{"1" * 64}"\nchanged_areas = []\nadded = []\nchanged = []\nclosed = []\n'
+        'notes = ""\n'
+    )
 
 
 def base(tag):
@@ -264,7 +269,17 @@ def cases():
     yield case(
         "threat-review-of-another-form",
         {REVIEW: review("1.4", "qual-threat-review/2")},
-        {"qual-threat": (['GATE-INPUT-PARSE: schema is "qual-threat-review/2", not qual-threat-review/1'], [])},
+        {"qual-threat": (['GATE-INPUT-PARSE: REVIEW-PARSE: the record: schema must be "qual-threat-review/1"'], [])},
+    )
+    yield case(
+        "threat-review-draft",
+        {REVIEW: review("1.4", reviewer="", author="")},
+        {"qual-threat": (["the record names no reviewer or no author of its pull request: it is a draft"], [])},
+    )
+    yield case(
+        "threat-review-by-its-author",
+        {REVIEW: review("1.4", reviewer="Author-B")},
+        {"qual-threat": (['"Author-B" reviewed their own pull request'], [])},
     )
     yield case(
         "cra-draft",
