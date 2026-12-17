@@ -1,0 +1,21 @@
+# Invented statements for the tests of `qual vuln-scan`.
+
+schema = "qual-vex/1"
+
+[[statement]]
+vuln_id = "TEST-2027-0002"
+purl = "pkg:cargo/example_xml@2.0.1"
+status = "affected"
+action = "Do not open XML files from people you do not trust until 1.4.1 is out."
+author = "ada"
+timestamp = "2027-03-01T10:00:00Z"
+triage_ref = "TRIAGE-9"
+
+[[statement]]
+vuln_id = "TEST-2027-0001"
+purl = "pkg:cargo/example-png@1.2.3"
+status = "not_affected"
+justification = "vulnerable_code_not_in_execute_path"
+author = "ada"
+reviewer = "grace"
+timestamp = "2027-03-02T07:30:00Z"
