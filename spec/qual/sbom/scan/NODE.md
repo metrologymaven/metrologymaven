@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 920
 satisfies: [REQ-QUAL.SBOM-003, REQ-QUAL.SBOM-004, REQ-QUAL.SBOM-008]
 covers: []
 depends_on: [QUAL.SBOM.VEX]
@@ -18,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # QUAL.SBOM.SCAN: Dependency vulnerability scan and release gate
@@ -55,20 +57,21 @@ Matches every SBOM component against an offline mirror of a public advisory data
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/qual/sbom/scan/clean/` (2 SBOMs, a 3-advisory synthetic OSV snapshot taken 2027-03-02T06:00Z, VEX file), when `cargo xtask qual vuln-scan --mode release --rc v1.4.0-rc.1 --inputs clean/ --now 2027-03-02T09:00:00Z --out out/` runs, then it exits 0 and `out/sbom/vuln-gate.json` has verdict `pass` and equals the golden file.
+- **AC-1** Given fixture `fixtures/qual/sbom/scan/clean/` (2 SBOMs, a synthetic OSV snapshot of 6 advisories taken 2027-03-02T06:00Z, VEX file), when `cargo xtask qual vuln-scan --mode release --rc v1.4.0-beta.1 --inputs clean/ --now 2027-03-02T09:00:00Z --out out/` runs, then it exits 0 and `out/sbom/vuln-gate.json` has verdict `pass` and equals the golden file.
 - **AC-2** (error path) Given `critical-open/` (component in the range of a CVSS 9.8 advisory, VEX `under_investigation`), then verdict is `block` naming the finding; after changing the statement to `not_affected` with justification and reviewer, verdict is `pass`.
 - **AC-3** (error path) Given `clean/` with `--now 2027-03-03T07:00:00Z` (25 h after snapshot), then verdict is `block` with reason `db_stale`.
-- **AC-4** (error path) Given an empty snapshot directory, then verdict is `block` with reason `db_unavailable`.
+- **AC-4** (error path) Given an empty snapshot directory, or one whose files do not have the digest that `db/meta.json` gives, then verdict is `block` with reason `db_unavailable`.
 - **AC-5** Given `critical-open/` in `--mode pr`, then the tool exits 1 and no `vuln-gate.json` is written.
 - **AC-6** Given the `ECO.REL.PROC.GATES` fixture adapter for `qual-sbom`, when it reads AC-1's and AC-2's gate files, then it reports `pass` and `block` respectively.
 - **AC-7** (offline) Given AC-1 run in a sandbox without network, then it passes identically.
 
 ## Design
 
-- **Registry command(s):** none; repository tool `cargo xtask qual vuln-scan --mode pr|nightly|release [--rc <tag>] --inputs <dir> --now <rfc3339> --out <dir> [--json]` (W1, local output root). Workflow `ci/qual/vuln-scan.yml` calls the reusable workflows of `ECO.CI.WF.CALL`.
-- **Data structures:** `SnapshotMeta { source, snapshot_time, sha256 }` from `db/meta.json`; `Finding` (shared with `qual::vex`); `GateFile { schema: "qual-sbom-gate/1", rc, verdict: pass|block, reasons, findings, db: SnapshotMeta, sbom_sha256: Vec, vex_sha256 }`.
-- **Algorithm:** load SBOM packages (purl, version); load advisories, index by ecosystem and package name; evaluate semver and ecosystem ranges per OSV rules [unverified range semantics]; band severity; join with VEX; apply mode rules; write canonical JSON sorted by (vuln_id, purl).
-- **Errors:** `SCAN-SBOM-PARSE`, `SCAN-DB-UNAVAILABLE`, `SCAN-DB-STALE`, `SCAN-RANGE(advisory)` (unparsable range counts as affected and is reported). Exit 0 pass, 1 block or new critical, 2 bad config.
+- **Registry command(s):** none; repository tool `cargo xtask qual vuln-scan --mode pr|nightly|release [--rc <tag>] --inputs <dir> --now <rfc3339> --out <dir>` (W1, local output root). `--rc` is the tag of the release candidate in the form of `ECO.REL.PROC.VERSION` (a beta, or the release itself); `--mode release` is for every tag, nightly ones too, because the release gate `qual-sbom` reads the file for every channel. Workflow `ci/qual/vuln-scan.yml` calls the reusable workflows of `ECO.CI.WF.CALL` (not built, see Open questions).
+- **Inputs** below `--inputs`: `sbom/*.spdx.json` (SPDX 2.3, from `rel sbom`), `vex/statements.toml` (`qual::vex`), and `db/`: one OSV file for each advisory and `db/meta.json` `{schema: "qual-advisory-db/1", source, snapshot_time, sha256}`, where `sha256` is the digest of the lines `<sha256 of the file>  <name>\n` of every advisory file sorted by name, as `sha256sum` writes them. A database whose files do not have that digest is not read at all.
+- **Data structures:** `SnapshotMeta { source, snapshot_time, sha256 }` from `db/meta.json`; `Finding` (shared with `qual::vex`); `GateFile { schema: "qual-sbom-gate/1", rc, verdict: pass|block, reasons, findings, db: SnapshotMeta, sbom_sha256: Vec, vex_sha256, unscanned }`; `db` is left out when no database could be read. `findings.json` has schema `qual-findings/1` and each finding `{vuln_id, purl, aliases, severity, score?, unclear, source_db, vex_status?}`; `qual vex check` reads it. `unscanned` lists the components that no database of this scan can know: a package URL of another type than `cargo`, a crate of another registry, and a package without a package URL that is not the download itself. Crates of this repository are skipped.
+- **Algorithm:** load SBOM packages (purl, version); load advisories, index by ecosystem and package name (crates.io names compared without case and with `_` as `-`); evaluate `versions` and `SEMVER` ranges per the pseudocode of the OSV schema (`introduced`, `fixed`, `last_affected`, `limit`; `0` is the first version; SemVer 2.0.0 precedence); a range of another type, or a version that is no SemVer, gives an `unclear` finding, which counts as affected; an advisory with `withdrawn` is skipped; band severity from the highest CVSS 3.0/3.1 base score (formula of CVSS 3.1, section 7.1 and Appendix A, by multiplication), else the database's label (`database_specific.severity`), else `unknown`; a score that cannot be read (CVSS 2 or 4) without a label counts as critical; join with VEX (a statement counts only when it keeps the review rules of `QUAL.SBOM.VEX`); apply mode rules; write canonical JSON sorted by (vuln_id, purl).
+- **Errors:** `SCAN-SBOM-PARSE`, `SCAN-DB-UNAVAILABLE` (in release mode the gate file then says `db_unavailable`; in the other modes exit 2), `SCAN-RANGE(advisory)` (a note: the range counts as affected and is reported), `SCAN-CONFIG`, `SCAN-IO`. A stale database is the reason `db_stale` in release mode and a note in the others. Exit 0 pass, 1 block or open critical, 2 bad call or unreadable input. Each run first removes `sbom/vuln-gate.json` and `sbom/findings.json` from `--out`.
 - **Determinism:** D0; check time explicit.
 - **Performance budget:** under 30 s for 5,000 components against a full-size snapshot [unverified].
 - **Crate:** `fid-xtask` (module `qual::vuln_scan`).
@@ -82,6 +85,12 @@ Matches every SBOM component against an offline mirror of a public advisory data
 > In `fid-xtask`, add module `qual::vuln_scan`: `qual vuln-scan --mode pr|nightly|release [--rc <tag>] --inputs <dir> --now <rfc3339> --out <dir>`. Inputs: SPDX 2.3 SBOMs, an OSV-format advisory snapshot directory with `db/meta.json` (source, snapshot_time, sha256), and the VEX source (`qual::vex` types). Match components by purl ecosystem, name and version ranges; band severity (critical = CVSS base ≥ 9.0, else the database's critical label). Release mode writes `sbom/vuln-gate.json` (canonical JSON, schema `qual-sbom-gate/1`) with verdict block when any critical finding lacks VEX `not_affected` or `fixed`, or when the snapshot is missing or older than 24 h at `--now`; also write `sbom/findings.json`. PR and nightly modes exit 1 on uncleared critical findings and never write the gate file. No network at all. Add `ci/qual/vuln-scan.yml` triggering on lockfile or native-component changes, nightly, and release candidates, using ECO's reusable workflows. No panics, deny unwrap/expect, BTreeMap only. Tests: AC-1..AC-7 of spec node QUAL.SBOM.SCAN.
 
 ## Open questions
+
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page was changed in the PR with the code. In substance: the tag of AC-1 is a beta, since `ECO.REL.PROC.VERSION` has no `-rc` suffix; the Design names the inputs, the database digest, `unscanned` and the rules for withdrawn advisories, unreadable ranges and scores.
+- REQ-001 is not met: there is no `ci/qual/vuln-scan.yml`, because there is no copy of an advisory database to give it (mirroring is `ECO.CI.WF`). Until there is, the release gate `qual-sbom` blocks every release, since its file is missing.
+- REQ-005 says a *new* critical finding. The tool fails on every critical finding without a clearing statement, whether it is new or not: an old one has had the time for a statement.
+- Withdrawn advisories are skipped, which the OSV schema does not say.
+- CVSS 4.0 scores are not computed (a table of 270 groups, not a formula). Such an advisory is critical unless the database gives a label.
 
 - The advisory database (for example the OSV data for crates.io) and how CI mirrors it for air-gapped builds are unverified; mirroring is CI infrastructure (`ECO.CI.WF`).
 - `ECO.REL.PROC.GATES` proposes `sbom/vuln-gate.json`; this leaf adopts that path.

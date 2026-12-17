@@ -1,0 +1,1 @@
+{"findings":[],"rc":"v1.4.0-beta.1","reasons":["db_unavailable"],"sbom_sha256":["sha256:cec06da69013eaf49896639136d843256ccf3db8949de4c63b0a1c6e8a027f3c","sha256:b82fe8ea4736564f473c64385701327a6e290fdfb24d67e1ca4568dbaf7cd866"],"schema":"qual-sbom-gate/1","unscanned":[],"verdict":"block","vex_sha256":"sha256:a7136fd21a8997371601ea68198f286524798d714472f39f9544024f3836d8b9"}

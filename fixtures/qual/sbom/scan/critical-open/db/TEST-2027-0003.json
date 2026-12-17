@@ -1,0 +1,31 @@
+{
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "crates.io",
+    "name": "example-zip"
+   },
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "0.3.0"
+      },
+      {
+       "last_affected": "0.4.0"
+      }
+     ],
+     "type": "SEMVER"
+    }
+   ]
+  }
+ ],
+ "id": "TEST-2027-0003",
+ "modified": "2027-03-02T06:00:00Z",
+ "severity": [
+  {
+   "score": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N",
+   "type": "CVSS_V3"
+  }
+ ]
+}
