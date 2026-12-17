@@ -10,7 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-xtask]
-built_pr: PRNUM
+built_pr: 918
 satisfies: [REQ-QUAL.THREAT-004]
 covers: []
 depends_on: [QUAL.THREAT.REG]
