@@ -206,9 +206,9 @@ jobs:
           test "$fail" = 0
           echo "kernel artifact $(cut -d' ' -f1 $L/SHA256SUMS | head -n 1), toolchain-and-flags digest $(cat $L/toolchain-digest.txt)"
       - name: The reproducible artifact passes the import allowlist, the SIMD check and its golden calls
-        # The shipped (reference) module registers no algorithm, so its golden calls are the
-        # algorithm-independent KRN.MAN.WASM calls (fixtures/man/repro/calls-reference-v1.txt),
-        # run through the pinned wasmtime and runtime settings.
+        # Run through the pinned wasmtime and runtime settings: the KRN.MAN.WASM calls that need no
+        # test algorithm (the reference module has none), then the fits of KRN.MAN.ASM with the bits
+        # that the native builds give.
         shell: bash
         run: |
           set -euo pipefail
@@ -218,6 +218,7 @@ jobs:
           $chk imports $a $c/wasm-imports.allow
           $chk no-simd $a
           $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow $a fixtures/man/repro/calls-reference-v1.txt
+          $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow $a fixtures/man/asm/golden-v1.txt
       - name: An injected build time fails the comparison and names its section (AC-3)
         shell: bash
         run: |
