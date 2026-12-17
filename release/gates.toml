@@ -13,7 +13,9 @@
 # - missing_blocks: whether the release stops when the file is not there.
 # - adapter: how the file is read. `verdict` compares the text in `field` with `pass`; `release`
 #   names the field that says which release the file is for, and `reasons` and `notes` name lists to
-#   copy into the verdict. The other adapters are for one file each, see `rel::gates`.
+#   copy into the verdict. `expect` gives fields that must have a given text (`<channel>` is the
+#   channel of the release). `closes_venues` names a flag that, when true, closes every venue. The
+#   other adapters are for one file each, see `rel::gates`; at most one gate may use each of them.
 #
 # Taking a gate out of this file takes a check away from every release. A test holds the list to the
 # gates that the spec page asks for.
@@ -41,6 +43,7 @@ missing_blocks = true
 adapter = "validation"
 
 # Every release: the same bits on every system. A patch: the same bits as the release before it.
+# The report has to be about the module that krn-val validated (`wasm_artifact_sha256`).
 [[gate]]
 id = "krn-xart"
 producer = "KRN.MAN.XART"
@@ -81,7 +84,8 @@ channels = ["beta", "stable", "lts"]
 missing_blocks = true
 adapter = "redteam"
 
-# Not built.
+# Not built. Nightly tags too: the release workflow runs the scanner with `--mode release` for every
+# tag, so that the file exists (QUAL.SBOM.SCAN).
 [[gate]]
 id = "qual-sbom"
 producer = "QUAL.SBOM.SCAN"
@@ -109,7 +113,8 @@ pass = "PASS"
 reasons = "blocking"
 notes = "tier2_notes"
 
-# Not built. The release notes take the failed Tier 2 builds from the notes of this gate.
+# Not built. The release notes take the failed Tier 2 builds from the notes of this gate. A package
+# with a placeholder name is `internal` (REQ-ECO.REL.PKG.PLAN-005): it is published nowhere.
 [[gate]]
 id = "pkg-plan"
 producer = "ECO.REL.PKG.PLAN"
@@ -122,8 +127,10 @@ field = "verdict"
 pass = "pass"
 reasons = "blocked"
 notes = "notes"
+closes_venues = "internal"
 
-# Not built. The systems' signatures are made after the human approval.
+# Not built. The systems' signatures are made after the human approval. Test certificates do not do
+# for beta, stable and lts (REQ-ECO.REL.SIGN.OSSIGN-005).
 [[gate]]
 id = "os-sign"
 producer = "ECO.REL.SIGN.OSSIGN"
@@ -135,6 +142,7 @@ missing_blocks = true
 adapter = "verdict"
 field = "verdict"
 pass = "pass"
+expect = { channel = "<channel>", mode = "production" }
 
 # Not built.
 [[gate]]

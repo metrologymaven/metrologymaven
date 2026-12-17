@@ -61,8 +61,13 @@ fn put(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-/// Runs the tool in `dir`: the exit code, what it printed, and what it wrote.
+/// Runs the tool in `dir`: the exit code, what it printed, and what it wrote before the approval.
 fn gate(dir: &Path, args: &[&str]) -> (i32, String, Option<Vec<u8>>) {
+    gate_to(dir, args, "release-gates.json")
+}
+
+/// The same, reading the verdict file `name`.
+fn gate_to(dir: &Path, args: &[&str], name: &str) -> (i32, String, Option<Vec<u8>>) {
     let out = Command::new(env!("CARGO_BIN_EXE_fid-xtask"))
         .args(["rel", "gate", "--inputs", "inputs", "--out", "out"])
         .args(args)
@@ -70,7 +75,7 @@ fn gate(dir: &Path, args: &[&str]) -> (i32, String, Option<Vec<u8>>) {
         .output()
         .unwrap();
     let printed = String::from_utf8(if out.stdout.is_empty() { out.stderr } else { out.stdout }).unwrap();
-    (out.status.code().unwrap(), printed, fs::read(dir.join("out/release-gates.json")).ok())
+    (out.status.code().unwrap(), printed, fs::read(dir.join("out").join(name)).ok())
 }
 
 const BETA: [&str; 4] = ["--release", "v1.4.0-beta.1", "--channel", "beta"];
@@ -94,16 +99,28 @@ fn every_case_gives_its_verdict() {
         if obj(case)["pre_tag"] == CValue::Bool(true) {
             args.push("--pre-tag");
         }
-        let (code, printed, written) = gate(&dir, &args);
+        let (code, printed, written) = gate_to(&dir, &args, txt(case, "file"));
+        // No other verdict file: one way of asking writes one file.
+        assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 1, "{name}");
         let expected = String::from_utf8(to_canonical_bytes(&obj(case)["expected"]).unwrap()).unwrap();
         let written = String::from_utf8(written.unwrap_or_else(|| panic!("{name}: {printed}"))).unwrap();
         assert_eq!(written, expected, "{name}");
         assert_eq!(printed, format!("{expected}\n"), "{name}");
         assert_eq!(CValue::Num(code.into()), obj(case)["exit"], "{name}");
     }
-    for name in
-        ["all-pass", "redteam-block", "redteam-other-rc", "evid-missing-member", "threat-no-review", "cra-draft"]
-    {
+    for name in [
+        "all-pass",
+        "redteam-block",
+        "redteam-other-rc",
+        "evid-missing-member",
+        "threat-no-review",
+        "cra-draft",
+        "publication",
+        "publication-with-test-certificates",
+        "internal-packages-are-published-nowhere",
+        "kernel-of-another-build",
+        "lts-of-another-release",
+    ] {
         assert!(cases.iter().any(|c| txt(c, "name") == name), "{name}");
     }
 }
@@ -157,21 +174,81 @@ fn a_file_of_the_wrong_form_blocks_its_gate() {
 fn the_list_of_this_repository_is_whole() {
     let gates = parse_gates(&fs::read(root().join("release/gates.toml")).unwrap()).unwrap();
     let release = vec![Channel::Beta, Channel::Stable, Channel::Lts];
-    for (id, kind, all_channels) in [
-        ("qual-evid", Kind::Any, false),
-        ("krn-val", Kind::Any, false),
-        ("krn-xart", Kind::Any, false),
-        ("qual-threat", Kind::FirstMinor, false),
-        ("qual-cra", Kind::Any, true),
-        ("agent-redteam", Kind::Any, false),
-        ("qual-sbom", Kind::Any, true),
-        ("plat-matrix", Kind::Any, true),
-        ("pkg-plan", Kind::Any, true),
-        ("os-sign", Kind::Any, false),
-        ("i18n", Kind::Any, false),
-        ("lts", Kind::Any, false),
-    ] {
+    let verdict = |field: &str, pass: &str, release: Option<&str>| Adapter::Verdict {
+        field: field.into(),
+        pass: pass.into(),
+        release: release.map(Into::into),
+        reasons: None,
+        notes: None,
+        expect: vec![],
+        closes_venues: None,
+    };
+    let with = |a: Adapter, reasons: Option<&str>, notes: Option<&str>| match a {
+        Adapter::Verdict { field, pass, release, expect, closes_venues, .. } => Adapter::Verdict {
+            field,
+            pass,
+            release,
+            reasons: reasons.map(Into::into),
+            notes: notes.map(Into::into),
+            expect,
+            closes_venues,
+        },
+        other => other,
+    };
+    let pkg = match with(verdict("verdict", "pass", None), Some("blocked"), Some("notes")) {
+        Adapter::Verdict { field, pass, release, reasons, notes, expect, .. } => {
+            Adapter::Verdict { field, pass, release, reasons, notes, expect, closes_venues: Some("internal".into()) }
+        }
+        other => other,
+    };
+    let sign = match verdict("verdict", "pass", None) {
+        Adapter::Verdict { field, pass, release, reasons, notes, closes_venues, .. } => Adapter::Verdict {
+            field,
+            pass,
+            release,
+            reasons,
+            notes,
+            expect: vec![("channel".into(), "<channel>".into()), ("mode".into(), "production".into())],
+            closes_venues,
+        },
+        other => other,
+    };
+    let want = [
+        ("qual-evid", Kind::Any, false, "evidence/completeness.json", Adapter::Evidence),
+        ("krn-val", Kind::Any, false, "kernel/validation-report.json", Adapter::Validation),
+        ("krn-xart", Kind::Any, false, "kernel/xart-report.json", Adapter::Xart),
+        ("qual-threat", Kind::FirstMinor, false, "threat/reviews/<MAJOR.MINOR>.toml", Adapter::ThreatReview),
+        ("qual-cra", Kind::Any, true, "cra/status.json", Adapter::EuCounsel),
+        ("agent-redteam", Kind::Any, false, "redteam/verdict.json", Adapter::Redteam),
+        (
+            "qual-sbom",
+            Kind::Any,
+            true,
+            "sbom/vuln-gate.json",
+            with(verdict("verdict", "pass", Some("rc")), Some("reasons"), None),
+        ),
+        (
+            "plat-matrix",
+            Kind::Any,
+            true,
+            "platform/gate.json",
+            with(verdict("verdict", "PASS", None), Some("blocking"), Some("tier2_notes")),
+        ),
+        ("pkg-plan", Kind::Any, true, "packages/gate.json", pkg),
+        ("os-sign", Kind::Any, false, "signing/os-readiness.json", sign),
+        ("i18n", Kind::Any, false, "i18n/gate.json", with(verdict("verdict", "pass", None), Some("reasons"), None)),
+        (
+            "lts",
+            Kind::Any,
+            false,
+            "lts/gate.json",
+            with(verdict("verdict", "pass", Some("tag")), Some("reasons"), None),
+        ),
+    ];
+    assert_eq!(gates.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), want.iter().map(|w| w.0).collect::<Vec<_>>());
+    for (id, kind, all_channels, path, adapter) in want {
         let g = gates.iter().find(|g| g.id == id).unwrap_or_else(|| panic!("no gate {id}"));
+        assert_eq!((g.path.as_str(), &g.adapter), (path, &adapter), "{id}");
         assert!(g.missing_blocks && g.kind == kind, "{id}");
         assert_eq!(g.stage == Stage::Publication, id == "os-sign", "{id}");
         if id == "lts" {
@@ -180,10 +257,9 @@ fn the_list_of_this_repository_is_whole() {
             assert!(release.iter().all(|c| g.channels.contains(c)), "{id}");
             assert_eq!(g.channels.contains(&Channel::Nightly), all_channels, "{id}");
         }
-        assert_eq!(matches!(g.adapter, Adapter::EuCounsel), id == "qual-cra", "{id}");
     }
     let venues = parse_venues(&fs::read(root().join("release/venues.toml")).unwrap()).unwrap();
-    assert!(venues.iter().any(|v| v.id == "gh-releases" && v.eu_distribution));
+    assert!(venues.iter().any(|v| v.id == "gh-releases" && v.eu_distribution && v.channels.len() == 4));
 }
 
 /// The release notes read the verdict: the tool and the reader agree on the form.
@@ -192,14 +268,69 @@ fn the_release_notes_can_read_the_verdict() {
     const { assert!(MAX_LINE_BYTES + 3 <= MAX_NOTE_BYTES) };
     let dir = folder("notes");
     let text = "Tier 2 build failed: ".to_string() + &"\u{e9}".repeat(600);
-    let doc = format!("{{\"blocked\":[],\"notes\":[\"{text}\"],\"verdict\":\"pass\"}}");
+    let doc = format!("{{\"blocked\":[],\"internal\":false,\"notes\":[\"{text}\"],\"verdict\":\"pass\"}}");
     put(&dir.join("inputs/packages/gate.json"), doc.as_bytes());
     let written = gate(&dir, &BETA).2.unwrap();
     let read = notes::parse_gates(&written, "v1.4.0-beta.1", Channel::Beta).unwrap();
     assert_eq!(read.verdict, "pass");
     assert_eq!(read.tier2_failures.len(), 1);
-    // Cut between two characters: 21 bytes, 489 times 2, and the dots.
-    assert_eq!(read.tier2_failures[0].len(), 21 + 2 * 489 + 3);
+    // Cut between two characters: 21 bytes, 488 times 2, and the dots: at most 1000 bytes.
+    assert_eq!(read.tier2_failures[0].len(), 21 + 2 * 488 + 3);
+    // A verdict before the tag, or after the signing, is not one for the notes.
+    let pre = gate_to(&dir, &[&BETA[..], &["--pre-tag"]].concat(), "release-gates-pre-tag.json").2.unwrap();
+    let e = notes::parse_gates(&pre, "v1.4.0-beta.1", Channel::Beta).unwrap_err().to_string();
+    assert!(e.contains("pre_tag must be false"), "{e}");
+    let late =
+        gate_to(&dir, &[&BETA[..], &["--stage", "publication"]].concat(), "release-gates-publication.json").2.unwrap();
+    let e = notes::parse_gates(&late, "v1.4.0-beta.1", Channel::Beta).unwrap_err().to_string();
+    assert!(e.contains("not approval"), "{e}");
+}
+
+/// A verdict of an earlier run is removed before anything is read, so that it cannot outlive a run
+/// that fails or blocks.
+#[test]
+fn an_old_verdict_does_not_survive() {
+    let dir = folder("stale");
+    for name in ["release-gates.json", "release-gates-publication.json", "release-gates-pre-tag.json"] {
+        put(&dir.join("out").join(name), br#"{"verdict":"pass"}"#);
+    }
+    // A run that blocks: the old file is gone, and the new one says block.
+    fs::remove_file(dir.join("inputs/redteam/verdict.json")).unwrap();
+    let (code, _, written) = gate(&dir, &BETA);
+    assert_eq!(code, 1);
+    assert!(String::from_utf8(written.unwrap()).unwrap().contains(r#""verdict":"block""#));
+    // A run with a wrong list writes nothing, and leaves no verdict of the stage it was asked for.
+    put(&dir.join("release/gates.toml"), b"not toml");
+    let (code, _, written) =
+        gate_to(&dir, &[&BETA[..], &["--stage", "publication"]].concat(), "release-gates-publication.json");
+    assert_eq!((code, written), (2, None));
+    // The other stages are not touched by it.
+    assert!(dir.join("out/release-gates-pre-tag.json").is_file());
+}
+
+/// A key given twice is not read as either of its values.
+#[test]
+fn a_key_given_twice_blocks() {
+    let dir = folder("twice");
+    put(&dir.join("inputs/i18n/gate.json"), br#"{"reasons":[],"verdict":"block","verdict":"pass"}"#);
+    let (code, printed, _) = gate(&dir, &BETA);
+    assert_eq!(code, 1, "{printed}");
+    assert!(printed.contains("i18n: block\n  GATE-INPUT-PARSE: "), "{printed}");
+}
+
+/// The verdict names the two lists it was made from, by their digests.
+#[test]
+fn the_verdict_names_its_lists() {
+    let dir = folder("lists");
+    let first = gate(&dir, &BETA).2.unwrap();
+    let list = fs::read(dir.join("release/gates.toml")).unwrap();
+    let text = String::from_utf8(first.clone()).unwrap();
+    assert!(text.contains(&format!("\"gates_sha256\":\"{}\"", digest_bytes(&list))), "{text}");
+    let venues = fs::read(dir.join("release/venues.toml")).unwrap();
+    assert!(text.contains(&format!("\"venues_sha256\":\"{}\"", digest_bytes(&venues))), "{text}");
+    // A comment more in the list changes the verdict, though no gate changed.
+    put(&dir.join("release/gates.toml"), &[&list[..], b"\n# x\n"].concat());
+    assert_ne!(gate(&dir, &BETA).2.unwrap(), first);
 }
 
 /// The evidence tool writes the file that the gate reads.
@@ -235,7 +366,7 @@ fn a_reason_cannot_forge_a_line() {
     put(&dir.join("inputs/i18n/gate.json"), doc.as_bytes());
     let (code, printed, _) = gate(&dir, &BETA);
     assert_eq!(code, 1);
-    assert!(printed.starts_with("release v1.4.0-beta.1: BLOCK\n"), "{printed}");
+    assert!(printed.starts_with("release v1.4.0-beta.1 (stage approval): BLOCK\n"), "{printed}");
     assert!(printed.contains("  x\\nqual-evid: pass\\u{202e}\n"), "{printed}");
 }
 
@@ -272,6 +403,12 @@ fn wrong_calls_and_lists_give_no_verdict() {
         ("stage = \"publication\"", "stage = \"never\"", "stage must be"),
         ("adapter = \"redteam\"", "adapter = \"none\"", "there is no adapter \"none\""),
         ("pass = \"PASS\"\n", "", "pass must be a text"),
+        ("adapter = \"redteam\"", "adapter = \"eu-counsel\"", "more than one gate has the adapter eu-counsel"),
+        ("adapter = \"evidence\"", "adapter = \"xart\"", "more than one gate has the adapter xart"),
+        ("adapter = \"evidence\"", "adapter = \"validation\"", "more than one gate has the adapter validation"),
+        ("mode = \"production\" }", "mode = 1 }", "expect must give a text"),
+        ("expect = { channel", "expect = \"x\"\nx = { channel", "expect must be a table"),
+        ("closes_venues = \"internal\"", "closes_venues = 1", "closes_venues must be a text"),
         (
             "[[gate]]\nid = \"qual-evid\"",
             "[[gates]]\nid = \"x\"\n[[gate]]\nid = \"qual-evid\"",

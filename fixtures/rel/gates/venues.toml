@@ -5,7 +5,7 @@ id = "internal-mirror"
 kind = "mirror"
 url_prefix = "https://mirror.example/"
 eu_distribution = false
-channels = ["beta"]
+channels = ["beta", "stable"]
 
 [[venue]]
 id = "gh-releases"
@@ -19,4 +19,4 @@ id = "eu-mirror"
 kind = "mirror"
 url_prefix = "https://eu-mirror.example/"
 eu_distribution = true
-channels = ["beta"]
+channels = ["stable", "lts"]
