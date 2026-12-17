@@ -74,6 +74,8 @@ redistribution = "public"
 
 [[member]]
 kind = "vex"
+# Written by `qual vex publish` (QUAL.SBOM.VEX); no workflow runs it yet. Without findings the
+# document has no statements (D-066).
 input = "sbom/vex.json"
 producer = "QUAL.SBOM.VEX"
 required = true

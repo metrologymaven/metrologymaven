@@ -11,7 +11,7 @@
 //! purl = "pkg:cargo/example@1.2.3"
 //! status = "not_affected"          # or "affected", "fixed", "under_investigation"
 //! justification = "vulnerable_code_not_present"   # only and always for "not_affected"
-//! author = "ada"
+//! author = "ada"                  # GitHub account names
 //! reviewer = "grace"               # for "not_affected" and "fixed": they open the release gate
 //! timestamp = "2027-03-01T09:00:00Z"              # since when this status holds
 //! # action = "..."                 # only and always for "affected": what a user should do
@@ -25,14 +25,18 @@
 //! - `check` compares the statements with the findings and writes `sbom/affected.json` for the
 //!   vulnerability process, also when the check fails.
 //! - `publish` writes `sbom/vex.json` for a release: an OpenVEX 0.2.0 document with the statement for
-//!   each finding. It writes nothing when a finding has none, or a review is missing.
+//!   each finding. It writes nothing when a finding has none, or a review is missing. Without
+//!   findings the document has no statements, which the OpenVEX JSON schema does not allow (D-066).
+//! - Both first remove their own file from `--out`, so that an old one does not outlive a failed run.
+//! - [`clears`] says whether a statement takes a finding out of the release gate of `QUAL.SBOM.SCAN`:
+//!   the status and the review rules together.
 //!
 //! The check proves who is named as the reviewer. It cannot prove that this person looked.
 //!
 //! The same inputs give the same bytes (D0). The time is an argument; no clock, no network.
 
 use crate::bots::block::parse_timestamp;
-use crate::qual::input::{read, text, write_files, MAX_INPUT_BYTES};
+use crate::qual::input::{read, remove_files, text, write_files, MAX_INPUT_BYTES};
 use crate::rel::sbom::REPO;
 use crate::rel::version::parse_tag;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
@@ -84,8 +88,9 @@ impl Status {
         }
     }
 
-    /// Whether a critical finding with this status does not stop a release.
-    pub fn clears(self) -> bool {
+    /// Whether this status can take a finding out of the release gate, if the statement keeps the
+    /// review rules too: see [`clears`].
+    fn may_clear(self) -> bool {
         matches!(self, Status::NotAffected | Status::Fixed)
     }
 }
@@ -174,7 +179,8 @@ impl Moment {
     /// `YYYY-MM-DDThh:mm:ssZ`.
     pub fn parse(s: &str) -> Option<Moment> {
         let (days, second, _) = parse_timestamp(s).filter(|_| s.len() == 20)?;
-        let second = i64::from(second);
+        // No leap second: `23:59:60` would be the first second of the next day.
+        let second = Some(i64::from(second)).filter(|s| *s < 86_400)?;
         // 1970-01-01 was a Thursday, so day -3 was a Monday.
         let (week, weekday) = (days.saturating_add(3).div_euclid(7), days.saturating_add(3).rem_euclid(7));
         let today = if weekday < 5 { second } else { 0 };
@@ -186,6 +192,15 @@ impl Moment {
 pub fn is_vuln_id(s: &str) -> bool {
     (1..=MAX_ID_BYTES).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
+}
+
+/// A GitHub account name: 1 to 39 ASCII letters, digits and `-`, not starting or ending with `-`.
+/// Compared without regard to case.
+pub fn is_account(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
 }
 
 /// `pkg:<type>/<name>@<version>` with printable ASCII only.
@@ -268,12 +283,18 @@ fn parse_statement(entry: &Value) -> Result<(Key, Statement), String> {
     }
     let timestamp = line("timestamp")?;
     let at = Moment::parse(&timestamp).ok_or("timestamp must be like 2027-03-01T09:00:00Z")?;
+    let account = |name: &str, v: String| match is_account(&v) {
+        true => Ok(v),
+        false => Err(format!("{name} must be a GitHub account name: letters, digits and -, at most 39")),
+    };
+    let author = account("author", line("author")?)?;
+    let reviewer = optional("reviewer")?.map(|r| account("reviewer", r)).transpose()?;
     let statement = Statement {
         status,
         justification,
         action,
-        author: line("author")?,
-        reviewer: optional("reviewer")?,
+        author,
+        reviewer,
         timestamp,
         work_seconds: at.work_seconds,
         instant: at.instant,
@@ -313,35 +334,49 @@ pub fn parse_findings(bytes: &[u8]) -> Result<BTreeSet<Key>, VexError> {
     Ok(out)
 }
 
+/// What is wrong with one statement at the moment `now`.
+fn faults(key: &Key, s: &Statement, now: Moment) -> Vec<VexError> {
+    let mut out = Vec::new();
+    let mut review = |m: &str| out.push(VexError::Review(key.clone(), m.to_string()));
+    if s.status == Status::NotAffected && s.justification.is_none() {
+        review("not_affected needs a justification");
+    }
+    match &s.reviewer {
+        None if s.status.may_clear() => review("this status needs a reviewer"),
+        // The names of accounts do not differ by case alone.
+        Some(r) if r.eq_ignore_ascii_case(&s.author) => review("the reviewer is the author"),
+        _ => {}
+    }
+    if s.instant > now.instant {
+        review("the timestamp is after the time of the check");
+    }
+    let age = now.work_seconds.saturating_sub(s.work_seconds);
+    if s.status == Status::Affected && s.triage_ref.is_none() && age > TRIAGE_SECONDS {
+        out.push(VexError::TriageLate(key.clone()));
+    }
+    out
+}
+
 /// Everything that is wrong at the moment `now`, sorted by vulnerability and component. All
 /// statements are checked, not only those with a finding.
 pub fn check(statements: &Statements, findings: &BTreeSet<Key>, now: Moment) -> Vec<VexError> {
-    let mut out = Vec::new();
     let all: BTreeSet<&Key> = statements.keys().chain(findings).collect();
-    for key in all {
-        let Some(s) = statements.get(key) else {
-            out.push(VexError::Uncovered(key.clone()));
-            continue;
-        };
-        let mut review = |m: &str| out.push(VexError::Review(key.clone(), m.to_string()));
-        if s.status == Status::NotAffected && s.justification.is_none() {
-            review("not_affected needs a justification");
-        }
-        match &s.reviewer {
-            None if s.status.clears() => review("this status needs a reviewer"),
-            // The names of accounts do not differ by case alone.
-            Some(r) if r.eq_ignore_ascii_case(&s.author) => review("the reviewer is the author"),
-            _ => {}
-        }
-        if s.instant > now.instant {
-            review("the timestamp is after the time of the check");
-        }
-        let age = now.work_seconds.saturating_sub(s.work_seconds);
-        if s.status == Status::Affected && s.triage_ref.is_none() && age > TRIAGE_SECONDS {
-            out.push(VexError::TriageLate(key.clone()));
-        }
-    }
-    out
+    all.into_iter()
+        .flat_map(|key| match statements.get(key) {
+            None => vec![VexError::Uncovered(key.clone())],
+            Some(s) => faults(key, s, now),
+        })
+        .collect()
+}
+
+/// Whether the statement for `key` takes the finding out of the release gate at `now`: it says
+/// `not_affected` or `fixed`, and it keeps every review rule. The only function that `QUAL.SBOM.SCAN`
+/// may ask.
+pub fn clears(statements: &Statements, key: &Key, now: Moment) -> bool {
+    statements.get(key).is_some_and(|s| {
+        let reviewed = faults(key, s, now).iter().all(|e| !matches!(e, VexError::Review(..)));
+        s.status.may_clear() && reviewed
+    })
 }
 
 fn s(v: &str) -> CValue {
@@ -408,6 +443,7 @@ fn load(source: &Path, findings: &Path) -> Result<(Statements, BTreeSet<Key>), V
 /// `qual vex check`. Returns how many findings there are.
 pub fn run_check(source: &Path, findings: &Path, now: Moment, out: &Path) -> Result<usize, Vec<VexError>> {
     let one = |e| vec![e];
+    remove_files(out, &[AFFECTED_FILE]).map_err(|m| one(VexError::Io(m)))?;
     let (statements, findings) = load(source, findings).map_err(one)?;
     let file = affected(&statements).map_err(one)?;
     write_files(out, &[(AFFECTED_FILE, file)]).map_err(|m| one(VexError::Io(m)))?;
@@ -429,6 +465,7 @@ pub fn run_publish(
     out: &Path,
 ) -> Result<usize, Vec<VexError>> {
     let one = |e| vec![e];
+    remove_files(out, &[VEX_FILE]).map_err(|m| one(VexError::Io(m)))?;
     parse_tag(tag).map_err(|e| one(VexError::Parse(e.to_string())))?;
     let Some(at) = Moment::parse(timestamp) else {
         return Err(one(VexError::Parse("--timestamp must be like 2027-03-01T09:00:00Z".into())));
