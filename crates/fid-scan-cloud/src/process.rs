@@ -191,9 +191,16 @@ pub fn remove_outliers(c: &PointCloud, q: &dyn Queries, method: Filter, mask: Op
     filtered(c, &selected, &kept)
 }
 
+struct LocalPca {
+    normal: V3,
+    variation: f64,
+    // The eigensolver receives scatter, so divide its trace by the actual neighbour count.
+    population_trace: f64,
+}
+
 /// Unit normal with canonical sign and surface variation. A deficient
 /// neighbourhood has no vector, even when the eigensolver supplies a basis.
-fn pca(c: &PointCloud, hits: &[Neighbour], threshold: f64) -> Result<Option<(V3, f64)>> {
+fn pca(c: &PointCloud, hits: &[Neighbour], threshold: f64) -> Result<Option<LocalPca>> {
     if hits.len() < 3 {
         return Ok(None);
     }
@@ -227,5 +234,13 @@ fn pca(c: &PointCloud, hits: &[Neighbour], threshold: f64) -> Result<Option<(V3,
     if n[best] < 0. {
         n = n.map(|x| -x);
     }
-    Ok(Some((n, if *lo <= 0. { 0. } else { lo / (lo + mid + hi) })))
+    let trace = lo + mid + hi;
+    if !trace.is_finite() || trace <= 0. {
+        return Err(Error::Numeric);
+    }
+    Ok(Some(LocalPca {
+        normal: n,
+        variation: if *lo <= 0. { 0. } else { lo / trace },
+        population_trace: trace / hits.len() as f64,
+    }))
 }

@@ -117,3 +117,45 @@ fn eight_scan_ring_preserves_markers_and_rotates_partial_normals() {
     replay.replay(&p.journal[0]).unwrap();
     assert_eq!(p.journal, replay.journal);
 }
+
+#[test]
+fn curvature_cli_and_chunked_queries_replay_the_same_surface() {
+    let points = (0..32 * 20)
+        .map(|i| {
+            let x = ((i % 32) as f64 - 16.) * 0.00035;
+            [x, (i / 32) as f64 * 0.00035, x.max(0.).powi(2) / 0.004]
+        })
+        .collect::<Vec<_>>();
+    let cloud = PointCloud::from_points(FrameRef::from_bytes([1; 16]), &points).unwrap();
+    let store = MemStore::new();
+    let manifest = to_chunks(&cloud, &store, &LayoutParams { max_chunk_points: 64 }).unwrap();
+    let mut cli = Project::default();
+    let id = Uuid::MAX;
+    cli.elements.insert(id, Element::Cloud(Box::new(Cloud::new(cloud))));
+    let mut chunks = cli.clone();
+    let mut replay = cli.clone();
+    let params = format!(r#"{{"cloud":"{id}","min_spacing":0.0005,"max_spacing":0.004}}"#);
+    let input = id.to_string();
+    let invoke = |p: &mut Project, min: &str| {
+        p.invoke_cli(
+            "cloud",
+            "subsample-curvature",
+            &["--cloud", &input, "--min-spacing", min, "--max-spacing", "0.004", "--json"],
+        )
+    };
+    assert!(invoke(&mut cli, "0.005").is_err());
+    assert!(cli.journal.is_empty());
+    invoke(&mut cli, "0.0005").unwrap();
+    chunks
+        .invoke_chunked("cloud_subsample_curvature", params.as_bytes(), &manifest, &store, &ChunkCache::new(16 << 20))
+        .unwrap();
+    assert_eq!(cli.journal, chunks.journal);
+    replay.replay(&cli.journal[0]).unwrap();
+    assert_eq!(cli.journal, replay.journal);
+    let out = cli.journal[0].outputs[0].0;
+    let sample = cli.cloud(out).unwrap();
+    assert!((2..points.len() as u64).contains(&sample.data.len()));
+    assert_eq!(sample.digest(), replay.cloud(out).unwrap().digest());
+    assert_eq!(sample.digest(), chunks.cloud(out).unwrap().digest());
+    assert_eq!(fid_geo_types::digest_point_cloud(&cli.cloud(id).unwrap().data), manifest.original_digest);
+}

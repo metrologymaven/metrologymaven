@@ -85,7 +85,7 @@ pub fn estimate_into(
         (0..c.len()).map(|i| c.attributes().normal_at(i)).collect()
     };
     for i in selection(c, mask)? {
-        v[i as usize] = pca(c, &hood.neighbours(c, q, i)?, rank_threshold)?.map(|(n, _)| n);
+        v[i as usize] = pca(c, &hood.neighbours(c, q, i)?, rank_threshold)?.map(|local| local.normal);
     }
     make(c, v, 0, 0)
 }
