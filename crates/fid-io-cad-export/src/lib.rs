@@ -9,10 +9,10 @@
 //!   same bounded geometry and report the same extents. Every refusal is a typed
 //!   [`PlanError`] naming the element; nothing is clamped, defaulted or dropped.
 //!
-//! The STEP and IGES writers (`IO.CAD.EXPORT.STEPW`, `IO.CAD.EXPORT.IGESW`) are not built
-//! yet. The plan does no I/O and has no side effects.
+//! - [stepw] projects the checked plan into deterministic AP242 exchange files.
 
 pub mod bound;
+pub mod stepw;
 
 pub use bound::{
     plan, Bounds, ElementId, ElementInput, ExportPlan, Extent, ExtentFault, ExtentKind, ExtentSource, GeomKind,

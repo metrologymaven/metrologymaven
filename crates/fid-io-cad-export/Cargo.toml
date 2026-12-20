@@ -12,6 +12,10 @@ repository.workspace = true
 # fixed-order dot products, total-order min/max, no HashMap/HashSet) and links only
 # workspace crates of lower layers, no third-party crate of its own:
 [dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
+fid-registry = { path = "../fid-registry" }
 # Analytic curves and surfaces with their placements, NURBS curves and surfaces
 # (GEO.NURBS.ANALYTIC, GEO.NURBS.DATA). Kernel layer.
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
@@ -31,7 +35,7 @@ fid-uuid = { path = "../fid-uuid" }
 [dev-dependencies]
 # The acceptance tests read the JSON fixtures written by the independent Python script
 # `fixtures/io/cad/export/bound/make_cases.py`. Model layer; already in the workspace.
-fid-canon = { path = "../fid-canon" }
+fid-replay = { path = "../fid-replay" }
 
 [lints]
 workspace = true
