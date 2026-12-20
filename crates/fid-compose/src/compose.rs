@@ -279,6 +279,7 @@ impl Composition {
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
+            entries: Arc::new(NoProjectJournal),
             undo: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
@@ -412,6 +413,7 @@ impl Composition {
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
             diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
+            entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             free: self.free.clone(),
         };
@@ -809,6 +811,20 @@ struct History {
     seen: Mutex<Option<(Option<String>, Branches)>>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
+}
+
+impl fid_inbox::EntrySource for History {
+    fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
+        Journal::on_store(&self.store, RECORD_STREAM)
+            .map_err(|e| journal_error(&e))?
+            .for_each_verified_entry(visit)
+            .map_err(|e| journal_error(&e))?
+    }
+}
+impl fid_inbox::EntrySource for NoProjectJournal {
+    fn visit(&self, _: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
 }
 
 impl BranchSource for History {

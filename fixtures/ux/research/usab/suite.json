@@ -1,0 +1,16 @@
+{
+  "format": "acceptance-suite@1",
+  "changed_apps": [
+    "report"
+  ],
+  "jobs": [
+    {
+      "job_id": "JOB.ACC.01",
+      "app": "report"
+    },
+    {
+      "job_id": "JOB.ACC.02",
+      "app": "inspect"
+    }
+  ]
+}

@@ -10,6 +10,7 @@
 //! bounded). Side effects: none in the library except reading corpus files in
 //! [`roundtrip`] (R1). Determinism: D0; no floating point and no hash maps are used.
 
+pub mod ids;
 pub mod norm;
 pub mod roundtrip;
 

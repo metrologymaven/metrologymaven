@@ -230,10 +230,26 @@ fn sources(params: &CValue, _: &Principal) -> Result<CValue, BusError> {
     })
 }
 
+/// The default composition has no import roots. Hosts with roots use the same
+/// probe with their own handle resolver, never an arbitrary path from params.
+fn check_source(params: &CValue, _: &Principal) -> Result<CValue, BusError> {
+    use fid_mig::src::{gate, reg};
+    let sources = reg::embedded().map_err(|_| failed(&"invalid embedded register"))?;
+    gate::check_source::<std::io::Empty>(&sources, &fid_io_reg::Registry::new(), params, |_| Err("root_not_found"))
+        .map_err(|e| bad_params(&e))
+}
+
 /// `fid-mig`: the embedded register. `migrate.generate_coverage@1` reads and writes files.
 pub(crate) fn mig(set: &mut HandlerSet) -> Result<(), BusError> {
-    let defs = fid_mig::src::reg::command_defs().map_err(|e| failed(&e))?;
-    register(set, defs, vec![(fid_mig::src::reg::LIST_SOURCES, Box::new(sources))])
+    let defs = fid_mig::command_defs().map_err(|e| failed(&e))?;
+    register(
+        set,
+        defs,
+        vec![
+            (fid_mig::src::reg::LIST_SOURCES, Box::new(sources)),
+            (fid_mig::src::gate::CHECK_SOURCE, Box::new(check_source)),
+        ],
+    )
 }
 
 #[cfg(test)]

@@ -46,6 +46,8 @@ pub struct ProjectParts {
     pub diffs: Arc<dyn DiffSource>,
     /// The entries of that journal.
     pub history: Arc<dyn HistorySource>,
+    /// Full verified entries for the proposal history.
+    pub entries: Arc<dyn fid_inbox::EntrySource>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.
@@ -107,10 +109,14 @@ fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-geo-cmd`: `geo.create_point_set@1` (`GEO.TYPES.GIVEN`, W2). The other geometry commands
-/// have no handler for this bus yet.
+fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
+}
+
+/// Point creation and stateless curve, surface and inversion commands.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)
+    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
+    fid_geo_cmd::nurbs_cmds::register(set)
 }
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
@@ -146,7 +152,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 24] = [
+pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -156,6 +162,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 24] = [
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
+    src("fid-inbox", inbox),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
     reads!("fid-mig", |set, _| reads::mig(set)),
@@ -185,21 +192,35 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("align.set_parent@1", "no handler in fid-align"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
     ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
+    ("geo.assign_group@1", "no handler in fid-geo-cmd"),
+    ("geo.assign_layer@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
     ("geo.combine_selection@1", "no handler in fid-geo-cmd"),
     ("geo.convert_units@1", "no handler in fid-geo-cmd"),
     ("geo.create_frame@1", "no handler in fid-geo-cmd"),
+    ("geo.create_group@1", "no handler in fid-geo-cmd"),
+    ("geo.create_layer@1", "no handler in fid-geo-cmd"),
     ("geo.create_selection@1", "no handler in fid-geo-cmd"),
     ("geo.delete_frame@1", "no handler in fid-geo-cmd"),
+    ("geo.delete_group@1", "no handler in fid-geo-cmd"),
+    ("geo.delete_layer@1", "no handler in fid-geo-cmd"),
+    ("geo.describe_body@1", "no handler in fid-geo-cmd"),
     ("geo.describe_element@1", "no handler in fid-geo-cmd"),
     ("geo.describe_selection@1", "no handler in fid-geo-cmd"),
+    ("geo.extract_nominal@1", "no handler in fid-geo-cmd"),
     ("geo.grow_selection@1", "no handler in fid-geo-cmd"),
+    ("geo.hide_layer@1", "no handler in fid-geo-cmd"),
+    ("geo.project_points@1", "no handler in fid-geo-cmd"),
     ("geo.query_box@1", "no handler in fid-geo-cmd"),
     ("geo.query_knn@1", "no handler in fid-geo-cmd"),
     ("geo.query_radius@1", "no handler in fid-geo-cmd"),
+    ("geo.rename_group@1", "no handler in fid-geo-cmd"),
+    ("geo.rename_layer@1", "no handler in fid-geo-cmd"),
     ("geo.resolve_selection@1", "no handler in fid-geo-cmd"),
     ("geo.resolve_transform@1", "no handler in fid-geo-cmd"),
     ("geo.set_transform@1", "no handler in fid-geo-cmd"),
+    ("geo.show_layer@1", "no handler in fid-geo-cmd"),
+    ("geo.validate_body@1", "no handler in fid-geo-cmd"),
     ("job.cancel_job@1", "no handler in fid-jobs"),
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),

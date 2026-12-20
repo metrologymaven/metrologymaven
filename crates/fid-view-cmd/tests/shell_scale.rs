@@ -556,6 +556,7 @@ fn ac4_shop_floor_theme_via_bus_enforces_floor_target_size_across_all_scales() {
         title: MessageId::parse("panel.viz.floor_controls.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|ui| {
             use fid_shell::UntrustedText;
             ui.button_sized(

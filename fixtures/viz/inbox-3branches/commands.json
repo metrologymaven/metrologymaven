@@ -1,0 +1,56 @@
+[
+  {
+    "client": "alpha",
+    "model": "<a href=x>[unsafe](https://invalid.example)</a>",
+    "commands": [
+      [
+        "W1",
+        null
+      ]
+    ]
+  },
+  {
+    "client": "bravo",
+    "model": "inspector",
+    "commands": [
+      [
+        "W2",
+        null
+      ]
+    ]
+  },
+  {
+    "client": "charlie",
+    "model": "draft",
+    "commands": [
+      [
+        "W1",
+        "rough"
+      ],
+      [
+        "W2",
+        "rough"
+      ],
+      [
+        "W1",
+        "rough"
+      ],
+      [
+        "W1",
+        "finish"
+      ],
+      [
+        "W1",
+        "finish"
+      ],
+      [
+        "W1",
+        "finish"
+      ],
+      [
+        "W1",
+        "finish"
+      ]
+    ]
+  }
+]

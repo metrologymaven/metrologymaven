@@ -1240,6 +1240,7 @@ impl StatusBar {
             title: MessageId::parse(MSG_PANEL_TITLE)?,
             default_area: DockArea::Bottom,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 let guard = bar.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.render_ui(ui);

@@ -1,0 +1,12 @@
+ISO-10303-21;
+HEADER;
+/* Synthetic project fixture, CC-BY-4.0. */
+FILE_DESCRIPTION(('synthetic PMI fixture'),'2;1');
+FILE_NAME('test.stp','2026-11-24T00:00:00',('Fixture Author'),('Metrology Maven'),'make_cases.py','fid synthetic generator','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#10=DOCUMENT('ref','ASME Y14.5-2018',$,$);
+#11=GEOMETRIC_TOLERANCE_MODIFIER(.COMMON_ZONE.);
+ENDSEC;
+END-ISO-10303-21;

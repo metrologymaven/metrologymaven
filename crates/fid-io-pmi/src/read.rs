@@ -51,7 +51,11 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
             item.class = if item.refs.is_empty() { PmiClass::GraphicOnly } else { PmiClass::Semantic };
         }
     }
-    Ok(PmiGraph { items })
+    let proposed_context = crate::context::propose(file, header);
+    if let Some(context) = &proposed_context {
+        ctx.meter.charge((context.evidence.len() as u64).saturating_mul(128))?;
+    }
+    Ok(PmiGraph { items, proposed_context })
 }
 
 /// Allocation and work accounting.

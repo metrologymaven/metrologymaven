@@ -1,0 +1,2 @@
+id,kind,unit,tolerance,features,datums,standard,material,zone_shape
+POS,position,mm,0.050,A,A|B|C,std:asme:y14.5:2018,REGARDLESS,diametrical

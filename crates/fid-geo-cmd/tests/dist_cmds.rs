@@ -1,0 +1,115 @@
+//! GEO.DIST.CMD AC-1 through AC-5. Exercise the same mesh both through the
+//! command surface and directly through the kernel.
+#![allow(clippy::unwrap_used, clippy::panic)]
+mod geo_common;
+use fid_canon::CValue as V;
+use fid_geo_cmd::{dist_cmds::*, StoredSelection};
+use fid_geo_dist::{project_batch, summary, BatchConfig, MeshTarget, ProjectionOptions, SignTarget};
+use fid_geo_index::PrimitiveBvh;
+use fid_geo_sel::{Domain, EntityId, IndexSet, Selection, SelectionBody};
+use fid_geo_types::{FrameRef, GeometryElement as G, Mesh, PointSet};
+use fid_uuid::Uuid;
+use geo_common::*;
+
+fn input(p: &Project) -> ProjectionInputs<'_> {
+    ProjectionInputs {
+        tree: &p.tree,
+        selections: &p.selections,
+        bodies: &p.blobs,
+        config: BatchConfig::default(),
+        cancel: &p.cancel,
+    }
+}
+fn mesh() -> Mesh {
+    Mesh::from_points(FRAME, &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], &[[0, 1, 2], [1, 3, 2]])
+        .unwrap()
+}
+#[test]
+fn inline_projections_match_library_and_log_conversion() {
+    check_manifest(&[PROJECT_POINTS]);
+    let mut p = Project::new();
+    let mesh = mesh();
+    let id = p.add(G::Mesh(mesh.clone()));
+    let positions = (0..1000).map(|i| [0.25, 0.25, (i as f64 - 500.) / 1e6]).collect::<Vec<_>>();
+    let points = PointSet::from_points(FRAME, &positions).unwrap();
+    let params = V::Obj(
+        [
+            ("target".to_owned(), V::Str(id.to_string())),
+            ("points".to_owned(), V::Arr(positions.iter().map(|p| V::Arr(p.map(V::Num).to_vec())).collect())),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let bvh = PrimitiveBvh::build(&mesh, &[0, 1], 1).unwrap();
+    let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
+    let expected =
+        project_batch(&points, &target, &ProjectionOptions::default(), &BatchConfig::default(), &p.cancel).unwrap();
+    let actual = project_points(&input(&p), &params).unwrap();
+    assert_eq!(actual.summary, summary(&expected).unwrap());
+    assert_eq!(actual.results.unwrap(), expected);
+    let v = p
+        .cli(&[
+            "project-points",
+            "--target",
+            &id.to_string(),
+            "--points",
+            "[[0.2,0.2,0.1],[0.3,0.3,0.0001]]",
+            "--max-distance",
+            "0.5 mm",
+            "--direction",
+            "[0,0,1]",
+            "--json",
+        ])
+        .unwrap();
+    assert_eq!(s(&rows(field(&v, "results"))[0]), "no_hit");
+    let record = p.document.activity[0].conversion.as_ref().unwrap();
+    assert_eq!((&*record.text, &*record.unit), ("0.5", "mm"));
+    assert!(p.document.journal.is_empty());
+}
+#[test]
+fn large_element_summary_and_frame_error() {
+    let mut p = Project::new();
+    let id = p.add(G::Mesh(mesh())).to_string();
+    let pts = PointSet::from_points(FRAME, &vec![[2., 1., 2.]; 1_000_000]).unwrap();
+    let source = p.add(G::PointSet(pts)).to_string();
+    let v = p.cli(&["project-points", "--target", &id, "--points", &source, "--max-distance", "1mm"]).unwrap();
+    let V::Obj(m) = &v else { panic!() };
+    assert!(!m.contains_key("results"));
+    assert_eq!(field(field(&v, "summary"), "no_hits"), &V::Num(1_000_000.));
+    assert_eq!(
+        p.cli(&["project-points", "--target", &id, "--points", &source, "--summary", "false"]).unwrap_err().code(),
+        "result_too_large"
+    );
+    let frame = FrameRef::from_bytes([3; 16]);
+    let other = p.add(G::PointSet(PointSet::from_points(frame, &[[0.; 3]]).unwrap())).to_string();
+    let e = p.cli(&["project-points", "--target", &id, "--points", &other]).unwrap_err();
+    assert_eq!(e.code(), "frame_mismatch");
+    for frame in [FRAME, frame] {
+        assert!(e.detail.contains(&Uuid::from_bytes(frame.to_bytes()).to_string()));
+    }
+}
+#[test]
+fn subset_and_point_selection_are_resolved_before_projection() {
+    let mut p = Project::new();
+    let target = G::Mesh(mesh());
+    let source = G::PointSet(PointSet::from_points(FRAME, &[[0.1, 0.1, 0.], [0.8, 0.8, 0.]]).unwrap());
+    let id = p.add(target.clone());
+    let points = p.add(source.clone());
+    let query = Uuid::from_bytes([5; 16]);
+    let subset = Uuid::from_bytes([6; 16]);
+    for (sid, eid, el, domain, i) in
+        [(query, points, &source, Domain::Points, 0), (subset, id, &target, Domain::Triangles, 1)]
+    {
+        let selection = Selection::new(
+            EntityId::from_bytes(*eid.as_bytes()),
+            fid_geo_types::digest(el),
+            SelectionBody::IndexSet(IndexSet::from_indices(domain, &[i], 2).unwrap()),
+        );
+        p.selections.insert(StoredSelection { id: sid, selection });
+    }
+    let v =
+        p.mcp("geo_project_points", &format!(r#"{{"target":"{id}","points":"{query}","subset":"{subset}"}}"#)).unwrap();
+    let result = rows(field(&v, "results"));
+    assert_eq!(result.len(), 1);
+    assert_eq!(field(&result[0], "entity_id"), &V::Num(1.));
+}

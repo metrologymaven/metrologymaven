@@ -1,0 +1,55 @@
+{
+  "format_id": "csv-results",
+  "id": "csv-points-generic",
+  "namespace": "demo",
+  "record_types": [
+    {
+      "construct_id": "point_set.xyz",
+      "fields": {
+        "frame": "frame",
+        "id": "id",
+        "unit": "unit",
+        "x": "x",
+        "y": "y",
+        "z": "z"
+      },
+      "frame": "from_file",
+      "record_type": "point",
+      "unit": "from_file"
+    },
+    {
+      "construct_id": "result.row",
+      "fields": {
+        "datums": "datums",
+        "features": "features",
+        "frame": "frame",
+        "id": "id",
+        "kind": "kind",
+        "lower": "lower",
+        "qpid": "qpid",
+        "standard": "standard",
+        "tolerance": "tolerance",
+        "unit": "unit",
+        "upper": "upper",
+        "material": "material",
+        "zone_shape": "zone_shape"
+      },
+      "frame": "from_file",
+      "kind_table": {
+        "angle": "Angle",
+        "diameter": "Diameter",
+        "flatness": "Flatness",
+        "height": "Height",
+        "length": "Length",
+        "position": "Position",
+        "radius": "Radius",
+        "width": "Width"
+      },
+      "record_type": "characteristic",
+      "unit": "from_file"
+    }
+  ],
+  "schema": "mig-profile@1",
+  "source_entry": "src.pending",
+  "version": "1.0.0"
+}

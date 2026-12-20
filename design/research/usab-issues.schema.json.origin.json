@@ -1,0 +1,10 @@
+{
+  "artefact": "research/usab-issues.schema.json",
+  "author": "OpenAI Codex, agent author of UX.RESEARCH.USAB",
+  "date": "2026-12-20",
+  "references": [
+    "UX.RESEARCH.USAB and UX.RESEARCH.SUS in this repository",
+    "design/research/protocol.md"
+  ],
+  "statement_version": "originality-statement@1"
+}

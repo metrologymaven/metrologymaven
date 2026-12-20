@@ -1,8 +1,43 @@
-//! Proposal Inbox for Metrology Maven (spec node `VIZ.INBOX`).
-//!
-//! Modules land one spec leaf at a time:
-//! - [`gates::plan`] (`VIZ.INBOX.GATES.PLAN`): pure governance-profile gate plan selection,
-//!   the optional [`gates::plan::CeremonyProvider`] trait so Lean works with no signing crate
-//!   linked, and the all-or-nothing [`gates::plan::GateRunner`].
+//! Journal-backed Proposal Inbox. Only the read and rejection commands are projected.
+//! Applying, editing, explaining and gate dialogs are interactive shell controls.
+#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
+pub mod actions;
+mod command_defs;
+pub mod diff;
 pub mod gates;
+mod handlers;
+pub mod list;
+pub mod panel;
+pub mod stale;
+
+pub use command_defs::command_defs;
+pub use fid_bus::error::Untrusted;
+pub use handlers::register;
+pub use list::EntrySource;
+pub type UntrustedText = Untrusted<String>;
+
+use fid_bus::error::{BusError, Detail, InternalReason, ValidationReason};
+use fid_canon::CValue;
+
+fn obj<const N: usize>(items: [(&str, CValue); N]) -> CValue {
+    CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+fn field<'a>(o: &'a CValue, name: &str) -> Option<&'a CValue> {
+    match o {
+        CValue::Obj(map) => map.get(name),
+        _ => None,
+    }
+}
+fn text<'a>(o: &'a CValue, name: &str) -> Option<&'a str> {
+    match field(o, name) {
+        Some(CValue::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+fn journal_error() -> BusError {
+    BusError::Internal(InternalReason::InvariantViolated, Detail::new("JournalUnavailable"))
+}
+fn validation(msg: &str) -> BusError {
+    BusError::Validation(ValidationReason::Schema, Detail::new(msg))
+}
