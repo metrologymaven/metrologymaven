@@ -261,19 +261,22 @@ fn catalog_reads_every_transcription_from_the_committed_batch_without_the_csv() 
     source(&base, "io/res/csv/in/user_map.json", "map.json");
     let csv = base.join("in/results.csv");
     fs::write(&csv, "characteristic_id;actual;unit\nC01;0,0100;mm\nC02;0,0200;mm\n").unwrap();
-    let imported = send(
-        &mut project(&base),
-        "import.results_csv@1",
-        obj(&[
-            ("source", s("root:src/results.csv")),
-            ("map", s("root:src/map.json")),
-            ("source_software", s("Caliper")),
-            ("source_version", s("1.5")),
-            ("create_missing", CValue::Bool(true)),
-        ]),
-    );
+    let import = || {
+        send(
+            &mut project(&base),
+            "import.results_csv@1",
+            obj(&[
+                ("source", s("root:src/results.csv")),
+                ("map", s("root:src/map.json")),
+                ("source_software", s("Caliper")),
+                ("source_version", s("1.5")),
+                ("create_missing", CValue::Bool(true)),
+            ]),
+        )
+    };
+    let imported = import();
     assert_eq!(imported.outcome, Outcome::Committed, "{imported:?}");
-    fs::remove_file(csv).unwrap();
+    fs::remove_file(&csv).unwrap();
     fs::remove_file(base.join("in/map.json")).unwrap();
     let before = journal_headers(&base.join("p"));
     let session = || {
@@ -283,15 +286,15 @@ fn catalog_reads_every_transcription_from_the_committed_batch_without_the_csv() 
     };
     let registered = send(&mut session(), "stats.register_catalog@1", obj(&[("project", s("root://work/p"))]));
     assert_eq!(registered.outcome, Outcome::Committed, "{registered:?}");
-    let query = || {
+    let query = |count| {
         let reply = send(&mut session(), "stats.query_results@1", obj(&[]));
         assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
         let Some(Obj(page)) = reply.result else { panic!() };
         let Arr(rows) = &page["entries"] else { panic!() };
-        assert_eq!(rows.len(), 2, "{page:?}");
+        assert_eq!(rows.len(), count, "{page:?}");
         rows.clone()
     };
-    let rows = query();
+    let rows = query(2);
     let mut values = std::collections::BTreeSet::new();
     for row in &rows {
         assert_eq!(text_at(row, &["journal_entry_hash"]), imported.journal_entry_hash);
@@ -303,7 +306,28 @@ fn catalog_reads_every_transcription_from_the_committed_batch_without_the_csv() 
     assert_eq!(values, ["0.0100".to_owned(), "0.0200".to_owned()].into_iter().collect());
     let refresh = send(&mut session(), "stats.reindex_catalog@1", obj(&[]));
     assert_eq!(refresh.outcome, Outcome::Committed, "{refresh:?}");
-    assert_eq!(query(), rows);
+    assert_eq!(query(2), rows);
     assert_eq!(journal_headers(&base.join("p")), before);
+    // The source ID is stable across placements. A new target stage
+    // still needs two new rows when the next query catches up.
+    let make = |command: &str, args: &[(&str, CValue)], name: &str| {
+        let reply = send(&mut project(&base), command, obj(args));
+        assert_eq!(reply.outcome, Outcome::Committed, "{reply:?}");
+        text_at(&reply.result.unwrap(), &[name]).unwrap()
+    };
+    let part = make("project.create_part@1", &[("label", s("P"))], "part");
+    let rev = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&rev))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&rev))], "run");
+    let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s("B"))], "stage");
+    make("project.set_active_stage@1", &[("stage", s(&stage))], "stage");
+    fs::write(&csv, "characteristic_id;actual;unit\nC01;0,0100;mm\nC02;0,0200;mm\n").unwrap();
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    let repeated = import();
+    assert_eq!(repeated.outcome, Outcome::Committed, "{repeated:?}");
+    let all = query(4);
+    let ids = all.iter().map(|v| text_at(v, &["record_id"]).unwrap()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(all.iter().filter(|v| text_at(v, &["stage"]).as_deref() == Some(stage.as_str())).count(), 2);
     fs::remove_dir_all(base).unwrap();
 }

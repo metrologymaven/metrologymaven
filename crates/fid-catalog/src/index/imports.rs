@@ -113,9 +113,14 @@ impl Source<'_> {
             return Err(bad());
         }
         let decision = get(result, "decision")?;
+        // IO.RES identifies the source reading independently of its placement.
+        // The same bytes may be placed into multiple stages of one project.
+        // Keep the validated source ID in the evidence, and key the catalog
+        // by the stage-specific project entity from the verified import.
+        uuid(result, "id")?;
         let row = CatalogEntryRow {
             project_id: self.id,
-            record_id: CatalogText::new(&uuid(result, "id")?.to_string()),
+            record_id: CatalogText::new(&result_entity.to_string()),
             part: CatalogText::new(part),
             revision: None,
             // This envelope has no native inspection plan or measurement time.
@@ -224,21 +229,22 @@ impl Catalog {
         if self.schema_version() < 3 || e.rule_id.as_ref().map(CatalogText::raw) != Some(DECISION_RULE) {
             return Ok(None);
         }
-        let bytes: Option<Vec<u8>> = self
+        let bytes: Option<(Vec<u8>, String)> = self
             .connection()
             .query_row(
-                "SELECT document FROM entry_transcription WHERE project_id=?1 AND record_id=?2",
+                "SELECT document,result_entity FROM entry_transcription WHERE project_id=?1 AND record_id=?2",
                 (e.project_id.to_string(), e.record_id.raw()),
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some(bytes) = bytes else { return Ok(None) };
+        let Some((bytes, entity)) = bytes else { return Err(bad()) };
         let document = fid_canon::parse_with_limits(&bytes, 16 << 20, 96).map_err(|_| bad())?;
         let result = get(&document, "result")?;
         let source = get(&document, "source")?;
         verify_claim(result)?;
+        uuid(result, "id")?;
         if e.uec_class != UecClass::Uec0
-            || text(result, "id")? != e.record_id.raw()
+            || entity != e.record_id.raw()
             || text(result, "characteristic")? != e.characteristic.raw()
             || text(result, "evaluation_basis")? != e.evaluation_basis.as_str()
             || text(get(result, "decision")?, "outcome")? != e.decision_outcome.as_str()

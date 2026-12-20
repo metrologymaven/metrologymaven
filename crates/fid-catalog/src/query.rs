@@ -163,9 +163,9 @@ impl CatalogQuery {
         }
         let f = &self.filters;
         for (field, x, bound) in [
-            ("part", &f.part, 1024),
+            ("part", &f.part, 4096),
             ("revision", &f.revision, 256),
-            ("characteristic", &f.characteristic, 1024),
+            ("characteristic", &f.characteristic, 4096),
             ("tag", &f.tag, 128),
             ("stage", &f.stage, 256),
         ] {
@@ -224,7 +224,7 @@ fn compile(q: &CatalogQuery) -> Result<(String, Vec<rusqlite::types::Value>), Qu
         if cur.digest != q.digest()?.as_str() {
             return Err(QueryError::Mismatch);
         }
-        if cur.after.len() != columns.len() || cur.after.iter().any(|v| v.len() > 1024) {
+        if cur.after.len() != columns.len() || cur.after.iter().any(|v| v.len() > 4096) {
             return Err(QueryError::Invalid("cursor"));
         }
         sql.push_str(&format!(" AND ({order}) > ({})", vec!["?"; columns.len()].join(",")));

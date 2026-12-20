@@ -479,6 +479,7 @@ fn every_parameter_of_the_workspace_can_be_read() {
     assert_eq!(
         as_json,
         [
+            "export.mesh_3mf@1 meshes",
             "geo.project_points@1 points",
             "report.add_block@1 payload",
             "settings.set_admin_value@1 value",
