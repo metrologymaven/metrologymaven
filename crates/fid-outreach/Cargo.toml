@@ -21,6 +21,15 @@ path = "src/main.rs"
 # sha2 (site import, OUTR.SITE.GEN.IMPORT): streaming SHA-256 of vendored inputs; sha2 0.10 is
 # already in the graph through fid-canon.
 [dependencies]
+# Offline edition archives, version precedence, and static site rendering and validation.
+crc32fast = "1"
+flate2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+regex = "1"
+roxmltree = "0.21"
+semver = "1"
+tempfile = "3"
+url = "2"
 fid-canon = { path = "../fid-canon" }
 fid-types = { path = "../fid-types" }
 sha2 = "0.10"

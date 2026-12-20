@@ -1,0 +1,4 @@
+# Matches the repository’s pinned kernel toolchain. Applies only from this folder.
+[toolchain]
+channel = "1.89.0"
+profile = "minimal"

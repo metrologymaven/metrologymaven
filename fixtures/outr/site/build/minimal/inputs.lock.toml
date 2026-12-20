@@ -1,0 +1,7 @@
+[[input]]
+name = "tokens.json"
+kind = "tokens"
+source_rev = "abcdef0123456789"
+date = "2026-11-17"
+path = "inputs/tokens.json"
+sha256 = "sha256:2d54aa33d21947c348d9bbb026bf8c8b99ce5451f5d5b6dfd8a7288d273cb9e3"

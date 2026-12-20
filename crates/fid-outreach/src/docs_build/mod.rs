@@ -12,6 +12,7 @@
 //!   and footer.
 //! - Copies `<src>/assets/` once into `<out>/<release>/assets/`, refusing any non-static file
 //!   extension.
+//! - Adds the search form, results page and offline index within the edition's byte budget.
 //! - Ensures every internal link is relative and ends in a file name so the edition browses
 //!   offline from `file://`.
 //! - Fails before writing anything if `nav.toml` names a missing source (`NavSourceMissing`), if
@@ -23,11 +24,12 @@ pub mod frame;
 pub mod markdown;
 
 use crate::ref_pages::valid_release;
+use crate::search_index;
 use frame::{FrameParams, FRAME_CSS, FRAME_CSS_PATH};
 use markdown::render_markdown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Largest single source or asset file read, in bytes (5 MB per source).
@@ -103,6 +105,8 @@ pub struct BuildReport {
 /// Errors produced by [`build`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    /// Generated index exceeds the edition's search budget.
+    SearchOverBudget { limit: u64 },
     /// `nav.toml` named one or more sources that do not exist (exit 1; nothing written).
     NavSourceMissing { missing: Vec<String> },
     /// `<out>/<release>` already exists and is non-empty (exit 1; nothing written).
@@ -123,6 +127,7 @@ impl BuildError {
     /// Stable error code.
     pub fn code(&self) -> &'static str {
         match self {
+            BuildError::SearchOverBudget { .. } => "over_budget",
             BuildError::NavSourceMissing { .. } => "nav_source_missing",
             BuildError::OutputExists { .. } => "output_exists",
             BuildError::NonStaticAsset { .. } => "non_static_asset",
@@ -133,11 +138,12 @@ impl BuildError {
         }
     }
 
-    /// Exit code: 1 for build refusals (`NavSourceMissing`, `OutputExists`, `NonStaticAsset`),
+    /// Exit code: 1 for build refusals (navigation, existing output, non-static asset or search budget),
     /// 2 for unreadable/unparsable inputs, bad release tag, or unwritable output.
     pub fn exit_code(&self) -> u8 {
         match self {
-            BuildError::NavSourceMissing { .. }
+            BuildError::SearchOverBudget { .. }
+            | BuildError::NavSourceMissing { .. }
             | BuildError::OutputExists { .. }
             | BuildError::NonStaticAsset { .. } => 1,
             BuildError::SourceUnreadable { .. }
@@ -151,6 +157,7 @@ impl BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BuildError::SearchOverBudget { limit } => write!(f, "over_budget search-index.js: exceeds {limit} bytes"),
             BuildError::NavSourceMissing { missing } => {
                 write!(f, "nav_source_missing: {}", missing.join(", "))
             }
@@ -457,12 +464,50 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
         pages_written += 1;
     }
 
+    // Every edition needs a file at its root for the version list and offline ZIP.
+    // Keep the authored landing page when present.
+    if !outputs.contains_key("index.html") {
+        let intro = if outputs.is_empty() {
+            "<h1>Documentation</h1>".to_string()
+        } else {
+            format!(
+                "<h1>Documentation</h1>\n<p><a href=\"{}\">Open the guide</a></p>",
+                markdown::escape_html(&markdown::relative_href("index.html", &home_page))
+            )
+        };
+        let landing = frame::render_page(&FrameParams {
+            release: &options.release,
+            title: "Documentation",
+            current_page: "index.html",
+            home_page: &home_page,
+            nav: &nav,
+            body_html: &intro,
+        });
+        outputs.insert("index.html".to_string(), landing.into_bytes());
+        pages_written += 1;
+    }
+    let search = frame::render_page(&FrameParams {
+        release: &options.release,
+        title: "Search",
+        current_page: "search.html",
+        home_page: &home_page,
+        nav: &nav,
+        body_html: include_str!("../../assets/search/search.html"),
+    });
+    outputs.insert("search.html".into(), search.into_bytes());
+    outputs.insert("search.js".into(), include_bytes!("../../assets/search/search.js").to_vec());
+    outputs.insert("search.css".into(), include_bytes!("../../assets/search/search.css").to_vec());
+    pages_written += 1;
+
     // Stylesheet and static brand assets.
     outputs.insert(FRAME_CSS_PATH.to_string(), FRAME_CSS.as_bytes().to_vec());
-    let assets_written = asset_files.len();
+    let assets_written = asset_files.len() + 3; // search.js, search.css and search-index.js
     for (rel, bytes) in asset_files {
         outputs.insert(rel, bytes);
     }
+
+    let index = make_index(&options.src, &edition_dir, &outputs)?;
+    outputs.insert(search_index::INDEX_FILE.into(), index);
 
     // Defense-in-depth static allowlist check on every file to be written (REQ-006).
     for rel in outputs.keys() {
@@ -486,6 +531,32 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
         assets_written,
         files: written_files,
     })
+}
+
+fn make_index(src: &Path, edition: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, BuildError> {
+    let budget = src.join("search-budget.toml");
+    let err = |reason: String| BuildError::SourceUnreadable { path: display_path(edition), reason };
+    let limit = if path_exists_no_follow(&budget)? {
+        search_index::read_budget(&budget).map_err(|e| err(e.to_string()))?
+    } else {
+        5_000_000
+    };
+    let pages: Vec<_> = outputs.keys().filter(|k| k.ends_with(".html")).cloned().collect();
+    let built = search_index::build_pages(edition, &pages, limit, search_index::MAX_TOTAL_INPUT_BYTES, |rel| {
+        outputs.get(rel).ok_or_else(|| search_index::SearchError::EditionUnreadable {
+            path: rel.to_string(),
+            reason: "missing page".into(),
+        })
+    })
+    .map_err(|e| err(e.to_string()))?;
+    let search_index::Built::Index(index) = built else {
+        return Err(BuildError::SearchOverBudget { limit });
+    };
+    let bytes = index.to_script().map_err(err)?;
+    if bytes.len() as u64 > limit {
+        return Err(BuildError::SearchOverBudget { limit });
+    }
+    Ok(bytes)
 }
 
 fn collect_missing_nav(
@@ -597,7 +668,7 @@ fn path_exists_no_follow(p: &Path) -> Result<bool, BuildError> {
     }
 }
 
-fn ensure_real_dir(p: &Path) -> Result<(), BuildError> {
+pub(crate) fn ensure_real_dir(p: &Path) -> Result<(), BuildError> {
     let meta = std::fs::symlink_metadata(p)
         .map_err(|e| BuildError::SourceUnreadable { path: display_path(p), reason: e.to_string() })?;
     if meta.file_type().is_symlink() {
@@ -641,7 +712,7 @@ fn bump_file_count(count: usize, p: &Path) -> Result<usize, BuildError> {
     Ok(next)
 }
 
-fn walk_files(
+pub(crate) fn walk_files(
     dir: &Path,
     prefix: &str,
     depth: usize,
@@ -660,7 +731,16 @@ fn walk_files(
     {
         let entry =
             entry.map_err(|e| BuildError::SourceUnreadable { path: display_path(dir), reason: e.to_string() })?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.file_name().into_string().map_err(|_| BuildError::SourceUnreadable {
+            path: display_path(&entry.path()),
+            reason: "name is not valid UTF-8".into(),
+        })?;
+        if name.contains(['\\', ':']) || name.chars().any(char::is_control) || entries.len() >= MAX_FILES {
+            return Err(BuildError::SourceUnreadable {
+                path: display_path(&entry.path()),
+                reason: "unsafe name or too many directory entries".into(),
+            });
+        }
         entries.push((name, entry.path()));
     }
     entries.sort();
@@ -679,12 +759,17 @@ fn walk_files(
         } else if meta.is_file() {
             *file_count = bump_file_count(*file_count, &path)?;
             out.insert(rel, path);
+        } else {
+            return Err(BuildError::SourceUnreadable {
+                path: display_path(&path),
+                reason: "not a regular file".into(),
+            });
         }
     }
     Ok(())
 }
 
-fn read_bytes_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, BuildError> {
+pub(crate) fn read_bytes_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, BuildError> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| BuildError::SourceUnreadable { path: display_path(path), reason: e.to_string() })?;
     if meta.file_type().is_symlink() {
@@ -717,10 +802,23 @@ fn read_bytes_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, BuildErr
     Ok(buf)
 }
 
-fn read_utf8_bounded(path: &Path, max_bytes: usize) -> Result<String, BuildError> {
+pub(crate) fn read_utf8_bounded(path: &Path, max_bytes: usize) -> Result<String, BuildError> {
     let bytes = read_bytes_bounded(path, max_bytes)?;
     String::from_utf8(bytes)
         .map_err(|e| BuildError::SourceUnreadable { path: display_path(path), reason: format!("invalid UTF-8: {e}") })
+}
+
+/// Each output is replaced by an atomic rename in its own directory.
+pub(crate) fn publish(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    }
+    tmp.persist(path)?;
+    Ok(())
 }
 
 fn write_file_fixed_mode(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {

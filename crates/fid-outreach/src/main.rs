@@ -104,6 +104,8 @@ use fid_outreach::bench::recipe;
 use fid_outreach::copy_guard;
 use fid_outreach::doc_run;
 use fid_outreach::docs_build;
+use fid_outreach::docs_bundle;
+use fid_outreach::docs_editions;
 use fid_outreach::dress;
 use fid_outreach::guide_check;
 use fid_outreach::launch_gate;
@@ -123,6 +125,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: fid-outreach <command> [args]
 commands:
+  site build --site <dir> --out <dir> --revision <sha> --revision-date <YYYY-MM-DD>
+  cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
   review-gate --record <file> --release <id> --author <id>... --roster <file> --checklist <file> [--bots <file>] [--json]
   metric-def check --defs <file> --sources <file> [--json]
@@ -132,6 +136,8 @@ commands:
   qa a11y --root <dir> --tokens <file> --out <file> [--config <file>]
   doc-run --guide <file> --repo <dir> [--json]
   docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>]
+  docs-bundle --edition <dir> --out <dir>
+  docs-editions --site <dir> --support <file> [--json]
   dress-render --list <file> --out <file> [--incumbents <file>]
   guide-check --root <dir> --name <file> [--publish --out <dir>] [--json]
   asset-check --root <dir> --allow <file> --origin <url> [--exclude <glob>]... [--json]
@@ -157,11 +163,15 @@ fn main() -> ExitCode {
         (Some("qa"), Some("a11y")) => qa_a11y(args.get(2..).unwrap_or(&[])),
         (Some("doc-run"), _) => doc_run_cmd(args.get(1..).unwrap_or(&[])),
         (Some("docs-build"), _) => docs_build_cmd(args.get(1..).unwrap_or(&[])),
+        (Some("docs-bundle"), _) => docs_publish(args.get(1..).unwrap_or(&[]), true),
+        (Some("docs-editions"), _) => docs_publish(args.get(1..).unwrap_or(&[]), false),
         (Some("dress-render"), _) => dress_render_cmd(args.get(1..).unwrap_or(&[])),
         (Some("guide-check"), _) => guide_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some("asset-check"), _) => asset_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some(cmd @ ("mod-check" | "mod-stats")), _) => moderation_cmd(cmd, args.get(1..).unwrap_or(&[])),
         (Some(cmd @ ("ref-render" | "ref-check")), _) => ref_pages_cmd(cmd, args.get(1..).unwrap_or(&[])),
+        (Some("site"), Some("build")) => site_cli(args.get(2..).unwrap_or(&[]), true),
+        (Some("cap-check"), _) => site_cli(args.get(1..).unwrap_or(&[]), false),
         (Some("site"), Some("import")) => site_import_cmd(args.get(2..).unwrap_or(&[])),
         (Some("search-index"), _) => search_index_cmd(args.get(1..).unwrap_or(&[])),
         (Some("link-check"), _) => link_check_cmd(args.get(1..).unwrap_or(&[])),
@@ -985,6 +995,70 @@ fn bench_recipe_check(args: &[String]) -> ExitCode {
     }
 }
 
+fn docs_publish(args: &[String], bundle: bool) -> ExitCode {
+    let (source, target) = if bundle { ("--edition", "--out") } else { ("--site", "--support") };
+    let mut opts = BTreeMap::new();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--json" && !bundle && !json {
+            json = true;
+        } else if flag == source || flag == target {
+            let Some(value) = it.next().filter(|v| !v.starts_with("--")) else { return usage() };
+            if opts.insert(flag.as_str(), Path::new(value)).is_some() {
+                return usage();
+            }
+        } else {
+            return usage();
+        }
+    }
+    let (Some(from), Some(to)) = (opts.get(source), opts.get(target)) else { return usage() };
+    if bundle {
+        match docs_bundle::run(from, to) {
+            Ok(checksum) => {
+                print!("{checksum}");
+                ExitCode::SUCCESS
+            }
+            Err(docs_bundle::Error::Refused(message)) => {
+                eprintln!("docs-bundle: {message}");
+                ExitCode::from(1)
+            }
+            Err(docs_bundle::Error::Unreadable(message)) => {
+                eprintln!("docs-bundle: edition_unreadable {message}");
+                ExitCode::from(2)
+            }
+            Err(docs_bundle::Error::Output(e)) => {
+                eprintln!("docs-bundle: output_unwritable {e}");
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        match docs_editions::run(from, to) {
+            Ok(report) => {
+                if json {
+                    emit(&report.to_json());
+                } else {
+                    if let Some(tag) = report.latest {
+                        println!("latest {tag}");
+                    }
+                    for finding in &report.findings {
+                        println!("{finding}");
+                    }
+                }
+                ExitCode::from(u8::from(!report.findings.is_empty()))
+            }
+            Err(e) => {
+                eprintln!("docs-editions: {e}");
+                if json {
+                    let error = docs_editions::Report { latest: None, findings: vec![e] };
+                    emit(&error.to_json());
+                }
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
 fn docs_build_cmd(args: &[String]) -> ExitCode {
     let mut opts = BTreeMap::<&str, &str>::new();
     let mut it = args.iter();
@@ -1148,4 +1222,60 @@ fn dress_render_cmd(args: &[String]) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn site_cli(args: &[String], build: bool) -> ExitCode {
+    let mut flags = BTreeMap::new();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match (build, flag.as_str()) {
+            (false, "--json") if !json => {
+                json = true;
+                continue;
+            }
+            (false, "--src" | "--parity" | "--out") | (true, "--site" | "--out" | "--revision" | "--revision-date") => {
+            }
+            _ => return usage(),
+        }
+        let Some(value) = it.next().filter(|v| !v.is_empty() && !v.starts_with("--")) else { return usage() };
+        if flags.insert(flag.as_str(), value.as_str()).is_some() {
+            return usage();
+        }
+    }
+    let output = flags.get("--out").map(Path::new);
+    if build {
+        let (Some(site), Some(out), Some(revision), Some(date)) =
+            (flags.get("--site"), output, flags.get("--revision"), flags.get("--revision-date"))
+        else {
+            return usage();
+        };
+        return match fid_outreach::site::build::build(Path::new(site), out, revision, date) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(if e.starts_with("BUILD-INPUT") || e.starts_with("BUILD-IO") { 2 } else { 1 })
+            }
+        };
+    }
+    let (Some(src), Some(parity)) = (flags.get("--src"), flags.get("--parity")) else { return usage() };
+    use fid_outreach::cap_check::{self, Parity};
+    let result = Parity::load(Path::new(parity)).and_then(|report| cap_check::check(Path::new(src), &report)).and_then(
+        |report| {
+            let data = report.to_json()?;
+            if let Some(file) = output {
+                std::fs::write(file, &data).map_err(|e| format!("{}: {e}", file.display()))?;
+            }
+            if json {
+                emit(&data);
+            } else {
+                print!("{}", report.render());
+            }
+            Ok(ExitCode::from(u8::from(!report.findings.is_empty())))
+        },
+    );
+    result.unwrap_or_else(|e| {
+        eprintln!("cap-check: {e}");
+        ExitCode::from(2)
+    })
 }
