@@ -140,7 +140,11 @@ impl Machine {
                 instruction_set_level: self.cpu_level.clone(),
             }),
             ram: Known(probe::RamInfo { total_gib: self.ram_gib.into(), available_gib: self.ram_gib.into() }),
-            storage: Known(vec![probe::VolumeInfo { role: probe::VolumeRole::Install, free_gib: free, total_gib: free }]),
+            storage: Known(vec![probe::VolumeInfo {
+                role: probe::VolumeRole::Install,
+                free_gib: free,
+                total_gib: free,
+            }]),
             display: Known(self.display),
             gpu: Known(gpu),
         })
