@@ -1,0 +1,46 @@
+{
+  "width": 50,
+  "height": 10,
+  "panels": [
+    {
+      "type_id": "demo.panel0",
+      "x": 0,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "redact_in_capture": false
+    },
+    {
+      "type_id": "demo.panel1",
+      "x": 10,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "redact_in_capture": true
+    },
+    {
+      "type_id": "demo.panel2",
+      "x": 20,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "redact_in_capture": false
+    },
+    {
+      "type_id": "demo.panel3",
+      "x": 30,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "redact_in_capture": true
+    },
+    {
+      "type_id": "demo.panel4",
+      "x": 40,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "redact_in_capture": false
+    }
+  ]
+}

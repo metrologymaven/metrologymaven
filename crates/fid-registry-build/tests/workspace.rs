@@ -52,23 +52,7 @@ fn sources_are_sorted_unique_and_each_declares_commands() {
 /// The merged workspace catalogue, typed by hand: the GEO.FRAME.UNITS catalogue fixture
 /// (`fixtures/core/reg/def/schema/catalogue/geo_frame_units.json`) plus fid-jobs'
 /// `dimensionless` (unit `1`) and `time` (`s`, `h` = 3600, `min` = 60, `ms` = 1/1000).
-const WORKSPACE_CATALOGUE: &str = concat!(
-    r#"{"format":"fid-quantity-catalogue/1","kinds":["#,
-    r#"{"canonical":"rad","kind":"angle","units":[{"den":"10800","num":"1","pi":true,"symbol":"arcmin"},"#,
-    r#"{"den":"648000","num":"1","pi":true,"symbol":"arcsec"},{"den":"180","num":"1","pi":true,"symbol":"deg"},"#,
-    r#"{"den":"200","num":"1","pi":true,"symbol":"gon"},{"den":"1","num":"1","pi":false,"symbol":"rad"}]},"#,
-    r#"{"canonical":"1","kind":"dimensionless","units":[{"den":"1","num":"1","pi":false,"symbol":"1"}]},"#,
-    r#"{"canonical":"m","kind":"length","units":[{"den":"100","num":"1","pi":false,"symbol":"cm"},"#,
-    r#"{"den":"1250","num":"381","pi":false,"symbol":"ft"},"#,
-    r#"{"den":"5000","num":"127","pi":false,"symbol":"in"},{"den":"1","num":"1","pi":false,"symbol":"m"},"#,
-    r#"{"den":"1000","num":"1","pi":false,"symbol":"mm"},{"den":"1000000000","num":"1","pi":false,"symbol":"nm"},"#,
-    r#"{"den":"5000000","num":"127","pi":false,"symbol":"thou"},"#,
-    r#"{"den":"1000000","num":"1","pi":false,"symbol":"um"}]},"#,
-    r#"{"canonical":"s","kind":"time","units":[{"den":"1","num":"3600","pi":false,"symbol":"h"},"#,
-    r#"{"den":"1","num":"60","pi":false,"symbol":"min"},{"den":"1000","num":"1","pi":false,"symbol":"ms"},"#,
-    r#"{"den":"1","num":"1","pi":false,"symbol":"s"}]}],"#,
-    r#""pi_hex":"c90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22"}"#,
-);
+const WORKSPACE_CATALOGUE: &str = include_str!("../../../fixtures/core/reg/def/schema/catalogue/workspace_units.json");
 
 /// The quantity-catalogue gap is closed: the workspace exports against GEO.FRAME plus the
 /// domain fragments, and the manifest carries the merged catalogue's digest.
@@ -79,6 +63,11 @@ fn workspace_builds_against_the_merged_catalogue() {
     assert_eq!(merged.kind_names(), ["angle", "dimensionless", "length", "time"]);
     assert_ne!(merged.digest(), geo().digest());
     let export = build_workspace(&merged).unwrap();
+    // Include geometry in the order-invariance check even though its directions
+    // require the dimensionless unit from the workspace fragment.
+    let mut reversed = SOURCES;
+    reversed.reverse();
+    assert_eq!(export, build(&reversed, &merged).unwrap());
     assert_eq!(check_manifest(&export.bytes, &merged).unwrap(), export.digest);
     let CValue::Obj(top) = parse(&export.bytes).unwrap() else { panic!() };
     assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(merged.digest().to_string())));
@@ -91,6 +80,9 @@ fn workspace_builds_against_the_merged_catalogue() {
 #[test]
 fn geo_frame_alone_still_refuses_the_job_kinds() {
     let mut expected = vec![
+        unknown("geo.evaluate_curve", "/params_schema/properties/params/items/x-quantity"),
+        unknown("geo.evaluate_surface", "/params_schema/properties/params/items/items/x-quantity"),
+        unknown("geo.project_points", "/params_schema/properties/direction/items/x-quantity"),
         unknown("job.cancel_job", "/result_schema/properties/progress/x-quantity"),
         unknown("job.list_jobs", "/result_schema/properties/jobs/items/properties/progress/x-quantity"),
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
@@ -225,7 +217,11 @@ fn the_workspace_catalogue_digest_is_pinned() {
 
 /// Every crate but those that need the quantity kinds of `fid-jobs`.
 fn without_jobs() -> Vec<Source> {
-    SOURCES.iter().copied().filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd"].contains(&s.krate)).collect()
+    SOURCES
+        .iter()
+        .copied()
+        .filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd", "fid-geo-cmd"].contains(&s.krate))
+        .collect()
 }
 
 #[test]

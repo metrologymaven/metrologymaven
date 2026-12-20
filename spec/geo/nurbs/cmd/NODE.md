@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 926
 satisfies: [REQ-GEO.NURBS-001, REQ-GEO.NURBS-005]
 covers: []
 depends_on: [GEO.NURBS.EVAL, GEO.NURBS.ANALYTIC, GEO.NURBS.INVERT, CORE.REG]

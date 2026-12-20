@@ -347,6 +347,7 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
+        let composition = composition.with_roots(roots.clone());
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;

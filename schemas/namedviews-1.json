@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Named views for reports and web packages",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "views"
+  ],
+  "properties": {
+    "format": {
+      "const": "fid.namedviews"
+    },
+    "version": {
+      "const": 1
+    },
+    "views": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "digest",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/state"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "layout",
+                  "viewports"
+                ],
+                "properties": {
+                  "layout": {
+                    "type": "object"
+                  },
+                  "viewports": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 8,
+                    "additionalProperties": {
+                      "$ref": "#/$defs/state"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "state": {
+      "type": "object",
+      "required": [
+        "camera",
+        "clips",
+        "colormap",
+        "labels",
+        "legend",
+        "schema",
+        "transparency",
+        "viewport",
+        "visibility"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "camera": {
+          "type": "object"
+        },
+        "viewport": {
+          "type": "object"
+        },
+        "clips": {
+          "type": "array"
+        },
+        "visibility": {
+          "type": "array"
+        },
+        "transparency": {
+          "type": "array"
+        },
+        "labels": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "colormap": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "legend": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

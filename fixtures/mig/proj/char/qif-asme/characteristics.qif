@@ -1,0 +1,12 @@
+<QIFDocument xmlns="http://qifstandards.org/xsd/qif3">
+<Characteristics standard="std:asme:y14.5:2018">
+  <DiameterCharacteristicItem id="Q1" qpid="BA15C790-C6E3-5472-8742-9E147DDFC7C1" kind="Diameter" unit="mm" features="A" lower="1.100" upper="1.300"/>
+  <RadiusCharacteristicItem id="Q2" qpid="C49323B3-2795-5021-B2BA-0162F1D4865B" kind="Radius" unit="mm" features="A" lower="1.100" upper="1.300"/>
+  <LengthCharacteristicItem id="Q3" qpid="36A0EA93-EB1B-5562-A479-F10C5897E70C" kind="Length" unit="mm" features="A" lower="1.100" upper="1.300"/>
+  <WidthCharacteristicItem id="Q4" qpid="FB28E85D-48F5-541E-989F-F1E83A9EE3DB" kind="Width" unit="mm" features="A" lower="1.100" upper="1.300"/>
+  <HeightCharacteristicItem id="Q5" qpid="AF159210-5E07-57A6-B90A-6948D1E4B6FE" kind="Height" unit="mm" features="A" lower="1.100" upper="1.300"/>
+  <AngleCharacteristicItem id="Q6" qpid="9AD22036-3C60-5257-9F79-3DA0C4EAD8C5" kind="Angle" unit="deg" features="A" lower="1.100" upper="1.300"/>
+  <FlatnessCharacteristicItem id="Q7" qpid="458DE8FA-D226-5BB4-A30C-154E66403536" kind="Flatness" unit="mm" features="A" tolerance="0.050"/>
+  <PositionCharacteristicItem id="Q8" qpid="600F7299-5090-5BB4-953C-30C7EB837710" kind="Position" unit="mm" features="A" tolerance="0.050" material="REGARDLESS" zone_shape="diametrical" datums="A|B"/>
+</Characteristics>
+</QIFDocument>
