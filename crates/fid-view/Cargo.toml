@@ -18,7 +18,7 @@ publish = false
 #   ViewState digest itself);
 # - fid-uuid: the workspace UUID value type for entity and LabelSet IDs (CONSTITUTION §5).
 [dependencies]
-fid-view-defs = { path = "../fid-view-defs" }
+fid-view-defs = { path = "../fid-view-defs", default-features = false }
 fid-view-state = { path = "../fid-view-state" }
 fid-canon = { path = "../fid-canon" }
 fid-geo-frame = { path = "../fid-geo-frame" }
