@@ -100,6 +100,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("reason", text(2000, "Reason for rejection.")),
         ("span", obj([("anyOf", CValue::Arr(vec![text(128, "Span tag."), obj([("type", s("null"))])]))])),
     ]);
+    let data = || obj([("type", s("object")), ("x-untrusted", CValue::Bool(true))]);
+    let rows = || obj([("type", s("array")), ("items", data())]);
+    let detail = record([
+        ("summary", data()),
+        ("header", data()),
+        ("commands", rows()),
+        ("semantic", data()),
+        ("results", rows()),
+        ("visual", data()),
+    ]);
     [
         (
             "view.list_proposals",
@@ -116,6 +126,14 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             reject,
             record([("entry", entry)]),
             true,
+        ),
+        (
+            "view.show_proposal",
+            "Show proposal",
+            "Read the proposal summary, header, commands, branch diff, result changes and visual descriptor.",
+            record([("id", id())]),
+            detail,
+            false,
         ),
     ]
     .into_iter()

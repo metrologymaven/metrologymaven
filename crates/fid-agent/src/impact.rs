@@ -799,7 +799,7 @@ fn entries_of(
 }
 
 /// The row of one delta, `None` when it is not listed.
-fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
+pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
     if d.source_commands.is_empty() {
         return Ok(None);
     }

@@ -1,0 +1,3 @@
+# Proposal review
+
+This synthetic, deterministic test case uses the uncertainty and defaults profile from the GDT record acceptance suite. No physical measurement or certification is implied. The test builds 20 records and three revised records through ResultRecordBuilder, opens each through gdt.get_result, verifies their addresses, and commits a seven-entry branch with the journal codec. Entity numbers are the low UUID bits. The decision transition is independently specified in scenario.json. The visual test reconstructs both branch heads from event commitments and compares a literal-label mask on software wgpu.

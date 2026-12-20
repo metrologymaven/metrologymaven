@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-inbox, fid-view-defs]
+built_pr: 935
 satisfies: [REQ-VIZ.INBOX.DIFF-001, REQ-VIZ.INBOX.DIFF-003]
 covers: []
 depends_on: [VIZ.INBOX.LIST, VIZ.INBOX.STALE, VIZ.INBOX.DIFF.SEMRES, VIZ.INBOX.DIFF.VISUAL, VIZ.INBOX.DIFF.HEADER, CORE.JRN.BR.DIFF, CORE.REG.QRY]

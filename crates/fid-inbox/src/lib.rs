@@ -3,8 +3,8 @@
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
 pub mod actions;
-#[cfg(feature = "gui")]
 pub mod diff;
+pub use fid_agent::impact::ObjectRead;
 pub mod gates;
 mod handlers;
 pub mod list;

@@ -18,6 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A host with a separate journal tag index may resolve that index by entry hash instead.
 pub trait EntrySource: Send + Sync {
     fn visit(&self, visit: &mut dyn FnMut(VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError>;
+    /// Read an immutable ResultRecord by its content address, respecting the fetch bound.
+    fn read_object(&self, _digest: &Digest, _max_len: usize) -> crate::ObjectRead {
+        crate::ObjectRead::Missing
+    }
+    /// Optional read-only index of agent.show_brief responses pinned to a head.
+    fn show_brief(&self, _head: Digest) -> Result<Option<CValue>, BusError> {
+        Ok(None)
+    }
+    fn bounds(&self, _head: Digest, _id: &str) -> Option<crate::diff::visual::Bounds> {
+        None
+    }
     fn span(&self, entry: &VerifiedEntry) -> Result<Option<String>, BusError> {
         let Some(tag) = entry.payload.values.get(&Field::Args).and_then(|args| field(args, "span_id")) else {
             return Ok(None);

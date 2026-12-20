@@ -37,7 +37,7 @@ use std::{
 use support::*;
 
 #[test]
-fn registry_only_exposes_list_and_request_only_rejection() {
+fn registry_exposes_read_only_review_and_request_only_rejection() {
     let defs = command_defs().unwrap();
     use fid_bus::policy::projection::{authorise_projection, Projected};
     assert_eq!(authorise_projection(ChannelKind::Mcp, &defs[1]).unwrap(), Projected::PendingRequest);
@@ -47,7 +47,11 @@ fn registry_only_exposes_list_and_request_only_rejection() {
     #[cfg(feature = "gui")]
     {
         let names = fid_surface::projection::project(&bytes).unwrap();
-        assert_eq!(names.commands.len(), 2);
+        assert_eq!(names.commands.len(), 3);
+        let show = &names.commands[2];
+        assert_eq!(show.mcp_name, "view_show_proposal");
+        assert_eq!(show.cli_path, ["fid", "view", "show-proposal"]);
+        assert!(!show.human_only);
         let list = &names.commands[0];
         assert_eq!(list.mcp_name, "view_list_proposals");
         assert_eq!(list.cli_path, ["fid", "view", "list-proposals"]);
@@ -61,7 +65,7 @@ fn registry_only_exposes_list_and_request_only_rejection() {
     let mut handlers = HandlerSet::new();
     let source = Source::new();
     fid_inbox::register(&mut handlers, source.clone(), source, "main".into()).unwrap();
-    assert_eq!(handlers.len(), 2);
+    assert_eq!(handlers.len(), 3);
 }
 
 #[cfg(feature = "gui")]
