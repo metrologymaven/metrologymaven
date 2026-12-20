@@ -14,7 +14,8 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 6] = [
+const READS: [&str; 7] = [
+    "migrate.check_source@1",
     "migrate.list_sources@1",
     "registry.describe_command@1",
     "registry.list_commands@1",
@@ -162,6 +163,35 @@ fn ac10_the_migration_sources_are_the_register() {
     assert_eq!(code, ErrorCode::ValidationError);
 }
 
+#[test]
+fn migration_probe_uses_the_hosts_import_roots_and_compares_content_with_extension() {
+    let command = "migrate.check_source@1";
+    let base = temp_dir("migration");
+    let csv = include_bytes!("../../../fixtures/mig/src/gate/points.csv");
+    std::fs::write(base.join("points.csv"), csv).unwrap();
+    std::fs::write(base.join("points.qif"), csv).unwrap();
+    std::fs::write(base.join("unknown.csv"), b"not a point file").unwrap();
+    let params = r#"{"file":"root:qa/points.csv"}"#;
+    // Probe the shipped register. A detection signature is never itself an admission.
+    let direct = computed(ask(PortKind::Cli, command, r#"{"format":"csv-points"}"#));
+    assert_eq!(text(&direct, "format"), "csv-points");
+    for kind in [PortKind::Cli, PortKind::Mcp] {
+        let mut transport = tracker(host(plain_host(), kind, roots("qa", "import", &base)).into_transport());
+        assert_eq!(computed(send(&mut transport, command, json(params))), direct);
+        for name in ["points.qif", "unknown.csv", "../points.csv", "absent.csv", "points.exe"] {
+            let reply = send(&mut transport, command, obj(&[("file", CValue::Str(format!("root:qa/{name}")))]));
+            assert_eq!(reply.outcome, Outcome::Failed, "{name}: {reply:?}");
+        }
+        let raw = CValue::Str(base.join("points.csv").to_string_lossy().into_owned());
+        assert_eq!(send(&mut transport, command, obj(&[("file", raw)])).outcome, Outcome::Failed);
+    }
+    for denied in [Roots::default(), roots("qa", "export", &base)] {
+        let mut transport = tracker(host(plain_host(), PortKind::Cli, denied).into_transport());
+        let reply = send(&mut transport, command, json(params));
+        assert_eq!(detail(&reply, "bus_reason").as_deref(), Some("bad_root"), "{reply:?}");
+    }
+}
+
 /// With a project open the answers are the same, and the project is not touched.
 #[test]
 fn ac10_the_same_with_a_project() {
@@ -170,6 +200,7 @@ fn ac10_the_same_with_a_project() {
     let contributors = computed(ask(PortKind::Cli, "unc.list_contributor@1", "{}"));
     let contributor = format!(r#"{{"id":"{}"}}"#, ids(&contributors, "contributors")[0]);
     let asked = READS.map(|command| match command {
+        "migrate.check_source@1" => (command, r#"{"format":"csv-points"}"#),
         "registry.describe_command@1" => (command, r#"{"id":"project.create_part"}"#),
         "unc.show_contributor@1" => (command, contributor.as_str()),
         _ => (command, "{}"),

@@ -429,7 +429,7 @@ pub(crate) fn is_text(s: &str, max: usize, may_be_empty: bool) -> bool {
 }
 
 /// A real calendar date `YYYY-MM-DD` (proleptic Gregorian, years 1900 to 9999).
-fn is_date(s: &str) -> bool {
+pub(crate) fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
@@ -1049,15 +1049,15 @@ pub fn list_sources(reg: &SourceRegister, params: &ListSources) -> SourceList {
     }
 }
 
-fn s(v: &str) -> CValue {
+pub(crate) fn s(v: &str) -> CValue {
     CValue::Str(v.to_string())
 }
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn route_format(r: &ExportRoute) -> &str {
+pub(super) fn route_format(r: &ExportRoute) -> &str {
     r.format.as_ref().map_or("none", FormatId::as_str)
 }
 
@@ -1177,7 +1177,7 @@ pub fn run_list_sources(register: &[u8], params: &CValue) -> Result<CValue, List
 
 // ------------------------------------------------------------------ registry definition
 
-fn strs(items: &[&str]) -> CValue {
+pub(super) fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|x| s(x)).collect())
 }
 
@@ -1185,7 +1185,7 @@ fn enum_prop(values: &[&str], description: &str) -> CValue {
     obj([("type", s("string")), ("enum", strs(values)), ("description", s(description))])
 }
 
-fn str_prop(description: &str) -> CValue {
+pub(super) fn str_prop(description: &str) -> CValue {
     obj([("type", s("string")), ("description", s(description))])
 }
 

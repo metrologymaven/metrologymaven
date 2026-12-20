@@ -625,6 +625,18 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
     config: &BatchConfig,
     cancel: &AtomicBool,
 ) -> Result<Vec<Projection>, BatchError> {
+    project_batch_checked(points, target, opts, config, &|| cancel.load(Ordering::Acquire))
+}
+
+/// Like [`project_batch`] for callers that own a read-only cancellation
+/// token. The predicate is sampled before each block and before returning.
+pub fn project_batch_checked<T: ProjectionTarget + ?Sized>(
+    points: &PointSet,
+    target: &T,
+    opts: &ProjectionOptions<'_, '_>,
+    config: &BatchConfig,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Projection>, BatchError> {
     require_same_frame_ref(points.frame(), target.frame()).map_err(BatchError::FrameMismatch)?;
     if config.threads == 0 || config.threads > MAX_THREADS {
         return Err(BatchError::InvalidThreads { threads: config.threads });
@@ -661,7 +673,7 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
         }
         .map_err(Some)
     };
-    map_indexed(n, Projection::NoHit, config, cancel, each).map_err(|e| match e {
+    map_indexed_checked(n, Projection::NoHit, config, cancelled, each).map_err(|e| match e {
         MapError::InvalidThreads { threads } => BatchError::InvalidThreads { threads },
         MapError::InvalidBlockSize { block } => BatchError::InvalidBlockSize { block },
         MapError::AllocationFailed { bytes } => BatchError::AllocationFailed { bytes },
@@ -722,6 +734,21 @@ where
     E: Send,
     F: Fn(usize) -> Result<T, E> + Sync,
 {
+    map_indexed_checked(n, fill, config, &|| cancel.load(Ordering::Acquire), f)
+}
+
+fn map_indexed_checked<T, E, F>(
+    n: usize,
+    fill: T,
+    config: &BatchConfig,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    f: F,
+) -> Result<Vec<T>, MapError<E>>
+where
+    T: Copy + Send,
+    E: Send,
+    F: Fn(usize) -> Result<T, E> + Sync,
+{
     if config.threads == 0 || config.threads > MAX_THREADS {
         return Err(MapError::InvalidThreads { threads: config.threads });
     }
@@ -736,6 +763,9 @@ where
     let first_error = AtomicU64::new(u64::MAX);
     let error: Mutex<Option<(u64, E)>> = Mutex::new(None);
     let failed = AtomicBool::new(false);
+    // A caller may supply a one-shot signal. Once any worker has observed
+    // cancellation, no unprocessed (fill-valued) block may escape as output.
+    let stopped = AtomicBool::new(false);
     {
         let mut blocks: Vec<(usize, &mut [T])> = Vec::new();
         let count = n.div_ceil(config.block);
@@ -747,7 +777,8 @@ where
         let queue = Mutex::new(blocks);
 
         let worker = || loop {
-            if cancel.load(Ordering::Acquire) {
+            if stopped.load(Ordering::Acquire) || cancelled() {
+                stopped.store(true, Ordering::Release);
                 return;
             }
             let item = match queue.lock() {
@@ -802,7 +833,7 @@ where
         });
     }
 
-    if cancel.load(Ordering::Acquire) {
+    if stopped.load(Ordering::Acquire) || cancelled() {
         return Err(MapError::Cancelled);
     }
     if failed.load(Ordering::Acquire) {

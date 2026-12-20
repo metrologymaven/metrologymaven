@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-design]
+built_pr: 926
 satisfies: [REQ-UX.RESEARCH-002, REQ-UX.RESEARCH-003, REQ-UX.RESEARCH-005]
 covers: []
 depends_on: [UX.RESEARCH.PROTO]

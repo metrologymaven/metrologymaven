@@ -1,0 +1,14 @@
+<QIFDocument xmlns="urn:example:qif" xmlns:v="urn:example:vendor" xmlns:fx="urn:example:fx" QPId="00000000-1111-4222-8333-000000000001">
+<Feature id="1" QPId="00000000-1111-4222-8333-000000000010"/>
+<Feature id="2" QPId="00000000-1111-4222-8333-000000000011"/>
+<Feature id="3" QPId="00000000-1111-4222-8333-000000000012"/>
+<Feature id="4"/>
+<Feature id="5"/>
+<Feature id="6"/>
+<Feature id="7"/>
+<Feature id="8"/>
+<Feature id="9"/>
+<Feature id="10"/>
+<Feature id="11"/>
+<Feature id="12"/>
+</QIFDocument>

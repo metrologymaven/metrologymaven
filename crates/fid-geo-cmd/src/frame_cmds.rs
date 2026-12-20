@@ -1326,7 +1326,7 @@ fn parse_records(v: &CValue) -> Result<[ConversionRecord; 3], GeoCmdError> {
     Ok([one(&a[0])?, one(&a[1])?, one(&a[2])?])
 }
 
-fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
+pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
     if let Ok(v) = s.parse::<f64>() {
         // Plain numeric zero is unambiguous (0 deg == 0 rad); otherwise treat as radians.
         if !v.is_finite() {

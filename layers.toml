@@ -68,6 +68,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # through fid-canon (model) and sha2, which the kernel graph (KNP-1, zero dependencies) cannot reach.
 "fid-gps" = "model"
 "fid-registry" = "model"
+# Shared inbox and recording declarations for the viewer and the registry collector.
+"fid-view-defs" = "model"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"

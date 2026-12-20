@@ -23,16 +23,23 @@
 //!
 //! [`explain::cat`]: closed factor catalogue (`mig-factors@1`) and typed probe candidates
 //! (spec node `MIG.EXPLAIN.CAT`).
+//!
+//! [`src::gate`] admits detected sources, and [`proj`] maps records and
+//! preserves external identities. [`parallel`] pairs and compares results.
+//! [`study`] reports agreement by characteristic and quantity kind.
 
 pub mod cover;
 pub mod explain;
 pub mod ladder;
+pub mod parallel;
+pub mod proj;
 pub mod src;
+pub mod study;
 
-/// Every command this crate declares (for `fid-registry-build`): `migrate.list_sources@1`
-/// (MIG.SRC.REG) and `migrate.generate_coverage@1` (MIG.COVER.GEN).
+/// Source listing, admission and coverage commands for `fid-registry-build`.
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let mut defs = src::reg::command_defs()?;
     defs.push(cover::gen::command_def()?);
+    defs.push(src::gate::command_def()?);
     Ok(defs)
 }

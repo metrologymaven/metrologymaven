@@ -370,6 +370,7 @@ fn ac1_split_tab_float_multi_window_redock_and_last_viewport() {
         title: MessageId::parse("panel.viz.viewport_aux.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: true,
+        redact_in_capture: false,
         render: Box::new(|ui| ui.viewport_slot("aux", fid_shell::UntrustedText::from_content("Aux Viewport"), "ready")),
     })
     .unwrap();
@@ -387,6 +388,7 @@ fn ac2_duplicate_panel_viz_tree() {
         title: MessageId::parse("panel.viz.tree.title").unwrap(),
         default_area: DockArea::Left,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|_| {}),
     })
     .expect("first viz.tree registration succeeds");
@@ -399,6 +401,7 @@ fn ac2_duplicate_panel_viz_tree() {
         title: MessageId::parse("panel.viz.tree_dup.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|_| {}),
     });
     assert_eq!(dup_err, Err(DockError::DuplicatePanel(tree_id.clone())));

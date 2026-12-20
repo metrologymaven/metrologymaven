@@ -33,6 +33,8 @@ pub fn not_wired_detail(id: &str) -> String {
 
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Committed CAD state at the bus view head.
+    pub geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
@@ -46,6 +48,8 @@ pub struct ProjectParts {
     pub diffs: Arc<dyn DiffSource>,
     /// The entries of that journal.
     pub history: Arc<dyn HistorySource>,
+    /// Full verified entries for the proposal history.
+    pub entries: Arc<dyn fid_inbox::EntrySource>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.
@@ -65,6 +69,7 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
 
@@ -107,10 +112,15 @@ fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-geo-cmd`: `geo.create_point_set@1` (`GEO.TYPES.GIVEN`, W2). The other geometry commands
-/// have no handler for this bus yet.
+fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
+}
+
+/// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)
+    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
+    fid_geo_cmd::nurbs_cmds::register(set)?;
+    fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
@@ -146,7 +156,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 24] = [
+pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -156,9 +166,10 @@ pub const HANDLER_SOURCES: [HandlerSource; 24] = [
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
+    src("fid-inbox", inbox),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
-    reads!("fid-mig", |set, _| reads::mig(set)),
+    reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),

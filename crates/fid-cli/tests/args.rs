@@ -7,6 +7,7 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_cli::args::{raw_paths, Args, HandleReader, RawPath, UNITS};
 use fid_cli::dispatch::{prepare, Gate, Prepared};
+use fid_cli::gate::PreSend;
 use fid_cli::tree::{emit, parse_tree, CliMajor, CliTree};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{project, Envelope, ErrorCode, JsonTypes};
@@ -390,13 +391,77 @@ fn raw_paths_are_marked() {
     assert_eq!(marked(r#"{"file":""}"#), ["file="]);
 }
 
+fn workspace_tree() -> CliTree {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    parse_tree(&emit(&project(&manifest.bytes).unwrap()).unwrap().bytes).unwrap()
+}
+
+/// Exercise the generated flag table and the same pre-send checks used by fid.
+fn geo(tree: &CliTree, args: &[&str], mut stdin: &[u8]) -> Prepared {
+    let argv: Vec<String> = std::iter::once("geo").chain(args.iter().copied()).map(str::to_owned).collect();
+    let mut files = OneFile("root:in/params.json", vec![]);
+    let mut parser = Args { stdin: &mut stdin, handles: &mut files };
+    prepare(tree, PrincipalKind::Script, &argv, &mut parser, &PreSend)
+}
+
+#[test]
+fn project_points_takes_one_json_value_for_either_source() {
+    let tree = workspace_tree();
+    let target = "00112233-4455-6677-8899-aabbccddeeff";
+    let id = "0190a0b0-0000-7000-8000-000000000001";
+    let quoted = format!(r#""{id}""#);
+    for points in ["[[0,1,2],[3,4,5]]", quoted.as_str()] {
+        let call = geo(&tree, &["project-points", "--target", target, "--points", points], b"");
+        let Prepared::Send { invocation, .. } = call else { panic!("{call:?}") };
+        assert_eq!(invocation.command_id.as_str(), "geo.project_points@1");
+        let expected = format!(r#"{{"target":"{target}","points":{points}}}"#);
+        assert_eq!(invocation.params, parse(expected.as_bytes()).unwrap());
+    }
+    let call = geo(&tree, &["project-points", "--target", target, "--points", id], b"");
+    let Prepared::Refused { envelope, .. } = call else { panic!("{call:?}") };
+    assert_eq!(envelope.error.unwrap().code, ErrorCode::UsageError);
+}
+
+#[test]
+fn geometry_wire_names_are_available_through_the_params_document() {
+    let tree = workspace_tree();
+    for (verb, tag, queries) in
+        [("evaluate-curve", "line", "[0.25,0.5]"), ("evaluate-surface", "plane", "[[0.25,0.5]]")]
+    {
+        let def = format!(r#"{{"type":"{tag}","origin":[0,0,0],"axis":[0,0,1],"ref_dir":[1,0,0]}}"#);
+        let args = [verb, "--def", &def, "--order", "1", "--params", "-"];
+        let document = format!(r#"{{"params":{queries},"order":2}}"#);
+        let call = geo(&tree, &args, document.as_bytes());
+        let Prepared::Send { invocation, .. } = call else { panic!("{call:?}") };
+        assert_eq!(invocation.command_id.as_str(), format!("geo.{}@1", verb.replace('-', "_")));
+        let expected = format!(r#"{{"def":{def},"params":{queries},"order":1}}"#);
+        assert_eq!(invocation.params, parse(expected.as_bytes()).unwrap());
+        let missing = geo(&tree, &args, b"{}");
+        let Prepared::Refused { envelope, .. } = missing else { panic!("{missing:?}") };
+        assert!(envelope.error.unwrap().message.contains("given through `--params`"));
+    }
+
+    // The bus preview switch and the optional property are independent.
+    let body = "00112233-4455-6677-8899-aabbccddeeff";
+    let args = ["extract-nominal", "--body", body, "--vertices", "#1", "--dry-run", "--params", "-"];
+    for document in [r#"{"dry_run":true}"#, "{}"] {
+        let call = geo(&tree, &args, document.as_bytes());
+        let Prepared::Send { invocation, .. } = call else { panic!("{call:?}") };
+        assert_eq!(invocation.command_id.as_str(), "geo.extract_nominal@1");
+        assert!(invocation.dry_run);
+        let CValue::Obj(mut expected) = parse(document.as_bytes()).unwrap() else { panic!() };
+        expected.insert("body".into(), CValue::Str(body.into()));
+        expected.insert("vertices".into(), CValue::Arr(vec![CValue::Str("#1".into())]));
+        assert_eq!(invocation.params, CValue::Obj(expected));
+    }
+}
+
 /// Every parameter of the program's own commands can be read: none accepts nothing, and each
 /// path is a single text.
 #[test]
 fn every_parameter_of_the_workspace_can_be_read() {
-    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
-    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
-    let tree = parse_tree(&emit(&project(&manifest.bytes).unwrap()).unwrap().bytes).unwrap();
+    let tree = workspace_tree();
     let (mut params, mut as_json) = (0, Vec::new());
     for major in tree.domains.values().flatten().flat_map(|c| &c.majors) {
         for p in &major.params {
@@ -410,9 +475,14 @@ fn every_parameter_of_the_workspace_can_be_read() {
         }
     }
     assert!(params > 300, "{params}");
-    // These take any JSON value by design. A new entry here needs quotes around a text.
+    // These take multiple JSON types. A text needs its JSON quotes, including a point-set UUID.
     assert_eq!(
         as_json,
-        ["report.add_block@1 payload", "settings.set_admin_value@1 value", "settings.set_value@1 value"]
+        [
+            "geo.project_points@1 points",
+            "report.add_block@1 payload",
+            "settings.set_admin_value@1 value",
+            "settings.set_value@1 value"
+        ]
     );
 }

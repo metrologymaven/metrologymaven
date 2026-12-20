@@ -97,6 +97,7 @@ fn ac2_german_status_bar_point_count_grouped_and_kernel_deviation_verbatim() {
         title: MessageId::parse("panel.viz.results.title").unwrap(),
         default_area: DockArea::Bottom,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(move |ui| {
             let pts_args = Args::new().with_ui_number("count", UiNumber::Count(1_234_567));
             let pts_text = ui.message(&msg_pts, &pts_args);
@@ -163,6 +164,7 @@ fn ac4_missing_message_in_pseudo_locale_renders_fallback_and_records_diagnostic(
         title: present_id,
         default_area: DockArea::Center,
         is_viewport: true,
+        redact_in_capture: false,
         render: Box::new(move |ui| {
             ui.heading("ok_hdr", ok_id.clone(), None);
             ui.text("fallback_en", p_id.clone(), UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase);

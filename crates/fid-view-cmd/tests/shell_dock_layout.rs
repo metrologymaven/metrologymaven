@@ -315,6 +315,7 @@ fn ac2_ac3_live_bus_dual_to_laptop_adaptation_and_rpt_designer_skip() {
             title: MessageId::parse("panel.viz.results.title").unwrap(),
             default_area: DockArea::Right,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(|_| {}),
         })
         .unwrap();

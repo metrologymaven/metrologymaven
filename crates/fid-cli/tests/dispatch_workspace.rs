@@ -3,8 +3,8 @@
 //!
 //! Properties named `major`, `version`, `project`, `params` and `dry_run` would have the flags that
 //! every command shares, so they are given through `--params` (REQ-AUTO.CLI.DISPATCH-015). That is
-//! less handy than a flag, so this test is a ratchet: it pins exactly the known ones, and a new
-//! command has to choose another name.
+//! less handy than a flag, so this test pins exactly the known ones. New entries need an
+//! explicit decision and coverage of the document form.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_cli::dispatch::{check_tree_flags, has_flag};
@@ -13,7 +13,12 @@ use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
 
 /// The properties without a flag, as (command major, property).
-const KNOWN: [(&str, &str); 10] = [
+const KNOWN: [(&str, &str); 13] = [
+    // These wire names are fixed by GEO.NURBS.CMD and GEO.CAD.NOMINAL.CMD.
+    // tests/args.rs checks the generated commands with the real parser and gate.
+    ("geo.evaluate_curve@1", "params"),
+    ("geo.evaluate_surface@1", "params"),
+    ("geo.extract_nominal@1", "dry_run"),
     ("registry.describe_command@1", "major"),
     ("report.apply_template@1", "version"),
     ("report.create_report@1", "project"),

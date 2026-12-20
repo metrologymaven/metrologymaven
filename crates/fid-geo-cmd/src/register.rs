@@ -201,9 +201,34 @@ pub trait ElementTree {
     fn insert(&mut self, id: EntityId, entry: TreeEntry) -> Result<(), GeoCmdError>;
     /// Replaces the entry and returns the old one.
     fn replace(&mut self, id: &EntityId, entry: TreeEntry) -> Result<TreeEntry, GeoCmdError>;
+
+    /// Reserve or release document element IDs as a single transaction. Values
+    /// of these non-primitive elements live in the owning document registry.
+    /// On failure none of the edits are visible. Existing read-only adapters
+    /// fail closed until they support document edits.
+    fn document_edits(&mut self, _edits: BTreeMap<EntityId, Option<&'static str>>) -> Result<(), GeoCmdError> {
+        Err(GeoCmdError::Internal("element tree cannot edit document elements"))
+    }
 }
 
 impl ElementTree for BTreeMap<EntityId, TreeEntry> {
+    fn document_edits(&mut self, edits: BTreeMap<EntityId, Option<&'static str>>) -> Result<(), GeoCmdError> {
+        for (id, kind) in &edits {
+            match (kind, self.get(id)) {
+                (Some(_), Some(_)) => return Err(GeoCmdError::IdCollision(*id)),
+                (None, Some(TreeEntry::Other { .. })) | (Some(_), None) => {}
+                (None, _) => return Err(GeoCmdError::NotFound(*id)),
+            }
+        }
+        for (id, kind) in edits {
+            if let Some(kind) = kind {
+                self.insert(id, TreeEntry::Other { kind: kind.into() });
+            } else {
+                self.remove(&id);
+            }
+        }
+        Ok(())
+    }
     fn get(&self, id: &EntityId) -> Option<&TreeEntry> {
         BTreeMap::get(self, id)
     }

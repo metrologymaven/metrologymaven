@@ -2110,6 +2110,7 @@ impl CommandPalette {
             title: MessageId::parse(MSG_PALETTE_TITLE)?,
             default_area: DockArea::Top,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 let guard = palette.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.render_ui_capped(ui, max_visible_rows);

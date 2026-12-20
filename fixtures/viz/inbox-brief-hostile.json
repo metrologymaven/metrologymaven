@@ -1,0 +1,32 @@
+{
+  "verdict": "stale",
+  "brief": {
+    "goal": "<a href=x>inspect</a> [link](https://invalid.example) A\u200dB\u202e\n",
+    "client": "test",
+    "model": "<img src=x>",
+    "rationale": [
+      "first",
+      "then check the datum"
+    ],
+    "assumptions": [
+      "no scale change"
+    ],
+    "confidence": "high",
+    "confidence_reasons": [
+      "both planes are constrained"
+    ],
+    "claimed_characteristics": [],
+    "skills_used": []
+  },
+  "impact": {},
+  "mismatches": [
+    {
+      "kind": "changed_not_claimed",
+      "id": "C1"
+    },
+    {
+      "kind": "claimed_not_changed",
+      "id": "C3"
+    }
+  ]
+}

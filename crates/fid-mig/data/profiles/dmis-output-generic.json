@@ -1,0 +1,38 @@
+{
+  "schema": "mig-profile@1",
+  "version": "1.0.0",
+  "id": "dmis-output-generic",
+  "source_entry": "src.dmis",
+  "format_id": "dmis-output",
+  "namespace": "demo",
+  "record_types": [
+    {
+      "record_type": "characteristic",
+      "construct_id": "stmt.tol",
+      "fields": {
+        "id": "id",
+        "kind": "kind",
+        "unit": "unit",
+        "frame": "frame",
+        "lower": "lower",
+        "upper": "upper",
+        "features": "features",
+        "datums": "datums",
+        "standard": "standard",
+        "qpid": "qpid",
+        "tolerance": "tolerance",
+        "material": "material",
+        "zone_shape": "zone_shape"
+      },
+      "unit": "from_file",
+      "frame": "from_file",
+      "kind_table": {
+        "DIAM": "Diameter",
+        "FLAT": "Flatness",
+        "POS": "Position",
+        "DIST": "Length",
+        "RADIUS": "Radius"
+      }
+    }
+  ]
+}

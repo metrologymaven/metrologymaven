@@ -9,6 +9,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# Known-transform validation, characteristic identities, transcribed values and D0 reductions.
+fid-align-solve = { path = "../fid-align-solve" }
+fid-gdt = { path = "../fid-gdt" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-io-res = { path = "../fid-io-res" }
+fid-num = { path = "../fid-num" }
+fid-uuid = { path = "../fid-uuid" }
+unicode-normalization = "0.1.24"
 # MIG.EXPLAIN.CAT: principal identification (CORE.BUS.PRIN) and factor setting schema validation
 # (`fid_bus::validate::Compiled`), engine layer, below this crate.
 fid-bus = { path = "../fid-bus" }
@@ -25,6 +33,11 @@ fid-registry = { path = "../fid-registry" }
 # like fid-accept and fid-xtask (same version and feature set, already in the lock). fid-data owns the
 # catalogue's own parser but is a `tool` crate, which this `services` crate may not depend on.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+fid-project = { path = "../fid-project" }
+fid-kunc = { path = "../fid-kunc" }
+fid-xml = { path = "../fid-xml" }
 
 [lints]
 workspace = true

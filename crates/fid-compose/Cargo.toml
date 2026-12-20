@@ -13,6 +13,7 @@ name = "fid"
 path = "src/bin/fid.rs"
 
 [dependencies]
+fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
 fid-bus = { path = "../fid-bus" }
@@ -28,6 +29,7 @@ fid-construct-cmd = { path = "../fid-construct-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
+fid-io-reg = { path = "../fid-io-reg" }
 fid-mig = { path = "../fid-mig" }
 # The Record Journal of a writable project (owns the write lock) and its entry types.
 fid-journal = { path = "../fid-journal", features = ["store"] }
@@ -58,6 +60,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+fid-geo-types = { path = "../fid-geo-types" }
+# Build approved-root snapshots in unit and integration tests without changing machine settings.
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
 # AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).

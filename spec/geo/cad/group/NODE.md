@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 926
 satisfies: [REQ-GEO.CAD-007]
 covers: [GOM.CAD.02, SA.CAD.03]
 depends_on: [GEO.TYPES.REG, CORE.REG, CORE.DEP]

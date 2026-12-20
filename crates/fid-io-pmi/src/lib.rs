@@ -24,6 +24,7 @@
 //! structurally impossible reference is a typed [`PmiError::Malformed`]; nothing panics.
 //! Output is deterministic (D0): items in ascending entity number, lists sorted.
 
+pub mod context;
 pub mod names;
 mod read;
 
@@ -242,6 +243,8 @@ pub struct PmiItem {
 /// The PMI graph of one file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PmiGraph {
+    /// Optional suggestion for operator review, never an adopted interpretation.
+    pub proposed_context: Option<context::ProposedSpecContext>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }

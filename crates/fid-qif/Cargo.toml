@@ -12,6 +12,9 @@ name = "qif-roundtrip"
 path = "src/bin/qif-roundtrip.rs"
 
 [dependencies]
+# CORE entity identity services and canonical derivation inputs.
+fid-project = { path = "../fid-project" }
+fid-canon = { path = "../fid-canon" }
 # The hardened XML pull reader (IO.QIF.XML.PARSE): no DTDs, no entities, bounded. The
 # normaliser never parses XML itself.
 fid-xml = { path = "../fid-xml" }

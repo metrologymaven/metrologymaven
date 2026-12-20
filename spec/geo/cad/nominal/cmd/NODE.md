@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 926
 satisfies: [REQ-GEO.CAD.NOMINAL-003, REQ-GEO.CAD.NOMINAL-005]
 covers: [GOM.CAD.03]
 depends_on: [GEO.CAD.NOMINAL.RECOG, GEO.CAD.NOMINAL.MERGE, GEO.CAD.TOPO.CMD, GEO.SEL.MODEL, GEO.TYPES.REG, CORE.REG, CORE.DEP]

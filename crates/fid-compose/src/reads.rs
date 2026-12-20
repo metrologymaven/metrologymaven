@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
+use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams};
@@ -230,10 +231,66 @@ fn sources(params: &CValue, _: &Principal) -> Result<CValue, BusError> {
     })
 }
 
+/// A probe has the host's immutable approval snapshot and its command's extension policy.
+/// Even a human must supply a handle. The bus resolver repeats its checks on open.
+struct SourceProbe {
+    roots: Arc<Roots>,
+    def: fid_registry::CommandDef,
+    sources: fid_mig::src::reg::SourceRegister,
+    formats: fid_io_reg::Registry,
+}
+
+impl SourceProbe {
+    fn check(&self, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+        use fid_mig::src::gate;
+        if !matches!(params, CValue::Obj(o) if o.len() == 1) {
+            return Err(bad_params(&gate::BAD_PARAMS));
+        }
+        let format = match text(params, "format") {
+            Some(format) => format,
+            None => {
+                let value = text(params, "file").ok_or_else(|| bad_params(&gate::BAD_PARAMS))?;
+                if !is_handle(&value) {
+                    return Err(BusError::Policy(PolicyReason::BadHandle, Detail::new("an import handle is required")));
+                }
+                let resolved = resolve(principal, &self.def, "file", &value, &self.roots)?;
+                let name = resolved
+                    .rel_path()
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| bad_params(&gate::BAD_PARAMS))?;
+                let input = resolved.open_read()?;
+                let size = input
+                    .metadata()
+                    .map_err(|_| {
+                        BusError::Internal(InternalReason::Storage, Detail::new("cannot determine import file length"))
+                    })?
+                    .len();
+                gate::detect(&self.sources, &self.formats, input, size, Some(name)).map_err(|e| bad_params(&e))?
+            }
+        };
+        gate::check_format(&self.sources, &format).map_err(|e| bad_params(&e))
+    }
+}
+
 /// `fid-mig`: the embedded register. `migrate.generate_coverage@1` reads and writes files.
-pub(crate) fn mig(set: &mut HandlerSet) -> Result<(), BusError> {
-    let defs = fid_mig::src::reg::command_defs().map_err(|e| failed(&e))?;
-    register(set, defs, vec![(fid_mig::src::reg::LIST_SOURCES, Box::new(sources))])
+pub(crate) fn mig(set: &mut HandlerSet, roots: &Arc<Roots>) -> Result<(), BusError> {
+    use fid_mig::src::{gate, reg};
+    let defs = fid_mig::command_defs().map_err(|e| failed(&e))?;
+    let probe = SourceProbe {
+        roots: Arc::clone(roots),
+        def: gate::command_def().map_err(|e| failed(&e))?,
+        sources: reg::embedded().map_err(|_| failed(&"invalid embedded register"))?,
+        formats: gate::probe_formats().map_err(|e| failed(&e))?,
+    };
+    register(
+        set,
+        defs,
+        vec![
+            (fid_mig::src::reg::LIST_SOURCES, Box::new(sources)),
+            (gate::CHECK_SOURCE, Box::new(move |params, principal| probe.check(params, principal))),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -243,6 +300,32 @@ mod tests {
     use super::*;
     use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, PrincipalRef, SessionId};
     use fid_bus::principal::{SessionKey, SessionTable};
+
+    #[test]
+    fn an_approved_point_file_matches_the_fixture_register() {
+        use fid_mig::src::{gate, reg};
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("fixtures/mig/src/gate");
+        let root = CValue::Obj(std::collections::BTreeMap::from([
+            ("id".into(), CValue::Str("qa".into())),
+            ("kind".into(), CValue::Str("import".into())),
+            ("path".into(), CValue::Str(dir.to_string_lossy().into_owned())),
+        ]));
+        let probe = SourceProbe {
+            roots: Arc::new(Roots::from_value(&CValue::Arr(vec![root])).unwrap()),
+            def: gate::command_def().unwrap(),
+            sources: reg::load(include_bytes!("../../../fixtures/mig/src/gate/register.json")).unwrap(),
+            formats: gate::probe_formats().unwrap(),
+        };
+        let mut table = SessionTable::new();
+        let key = table.open_session(SessionId::new("probe").unwrap()).unwrap();
+        let principal = table.derive_principal(&Server(key, PrincipalKind::Agent)).unwrap();
+        let params = fid_canon::parse(br#"{"file":"root:qa/points.csv"}"#).unwrap();
+        let reply = probe.check(&params, &principal).unwrap();
+        assert_eq!(reply, gate::check_format(&probe.sources, "csv-points").unwrap());
+        assert_eq!(text(&reply, "register_version").as_deref(), Some("1.2.0"));
+        assert_eq!(text(&reply, "status").as_deref(), Some("OPEN_EXPORT_ONLY"));
+    }
 
     /// A server session that acts for someone.
     struct Server(SessionKey, PrincipalKind);

@@ -17,6 +17,7 @@ use fid_mig::cover::gen::{
     GENERATE_COVERAGE,
 };
 use fid_mig::cover::taxo::SemVer;
+use fid_mig::src::{gate, reg};
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
@@ -438,10 +439,34 @@ fn assert_valid(schema: &Compiled, v: &CValue, what: &str) {
 fn command_definition_and_schemas() {
     let def = command_def().unwrap();
     assert_eq!(format!("{}@{}", def.id, def.major), GENERATE_COVERAGE);
-    let ids: Vec<String> = fid_mig::command_defs().unwrap().iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(ids, ["migrate.list_sources@1", GENERATE_COVERAGE]);
-    let p = Compiled::compile(&def.params_schema).unwrap();
-    let r = Compiled::compile(&def.result_schema).unwrap();
+    let defs = fid_mig::command_defs().unwrap();
+    let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
+    assert_eq!(ids, ["migrate.list_sources@1", GENERATE_COVERAGE, "migrate.check_source@1"]);
+    let [list, coverage, probe] = defs.as_slice() else { panic!("unexpected migration commands: {ids:?}") };
+
+    let list_params = Compiled::compile(&list.params_schema).unwrap();
+    let list_result = Compiled::compile(&list.result_schema).unwrap();
+    let empty = params("{}");
+    assert_valid(&list_params, &empty, reg::LIST_SOURCES);
+    assert_valid(&list_result, &reg::run_list_sources(reg::EMBEDDED, &empty).unwrap(), reg::LIST_SOURCES);
+    assert!(list_params.evaluate(&params(r#"{"unknown":true}"#), &NoHooks).is_err());
+
+    let probe_params = Compiled::compile(&probe.params_schema).unwrap();
+    let probe_result = Compiled::compile(&probe.result_schema).unwrap();
+    for input in [r#"{"format":"csv-points"}"#, r#"{"file":"root:qa/points.csv"}"#] {
+        assert_valid(&probe_params, &params(input), gate::CHECK_SOURCE);
+    }
+    for bad in [r#"{}"#, r#"{"format":"csv-points","file":"root:qa/points.csv"}"#, r#"{"file":1}"#] {
+        assert!(probe_params.evaluate(&params(bad), &NoHooks).is_err(), "{bad}");
+    }
+    let reply = gate::check_format(&reg::embedded().unwrap(), "csv-points").unwrap();
+    assert_valid(&probe_result, &reply, gate::CHECK_SOURCE);
+    assert!(probe_result.evaluate(&empty, &NoHooks).is_err());
+
+    assert_eq!(coverage.params_schema, def.params_schema);
+    assert_eq!(coverage.result_schema, def.result_schema);
+    let p = Compiled::compile(&coverage.params_schema).unwrap();
+    let r = Compiled::compile(&coverage.result_schema).unwrap();
     for text in [
         base_params("csv-points", "corpus.json", "reports.json"),
         base_params("dmis-prog", "corpus.json", "reports.json"),

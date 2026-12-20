@@ -1,0 +1,44 @@
+{
+  "format": "usab-issues@1",
+  "release": "A",
+  "issues": [
+    {
+      "id": "ISS-0",
+      "title": "Label alignment",
+      "severity": 3,
+      "tasks": [
+        "JOB.ACC.01"
+      ],
+      "participants": [
+        "P-synthetic-02"
+      ],
+      "node_id": "UX.RESEARCH.USAB"
+    },
+    {
+      "id": "ISS-1",
+      "title": "Export blocked",
+      "severity": 1,
+      "tasks": [
+        "JOB.ACC.01"
+      ],
+      "participants": [
+        "P-synthetic-02"
+      ],
+      "node_id": "UX.RESEARCH.USAB",
+      "tracker_ref": "TEST-001"
+    },
+    {
+      "id": "ISS-2",
+      "title": "Hard to locate results",
+      "severity": 3,
+      "tasks": [
+        "JOB.ACC.01"
+      ],
+      "participants": [
+        "P-synthetic-01",
+        "P-synthetic-02"
+      ],
+      "node_id": "UX.RESEARCH.USAB"
+    }
+  ]
+}

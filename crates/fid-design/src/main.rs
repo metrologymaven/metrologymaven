@@ -32,6 +32,8 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "usage: fid-design pkg-check --root <dir> [--json]
+       fid-design usab-check --root <dir> --suite <suite.json> [--json]
+       fid-design sus-report --sessions <dir> --history <file> [--issues <file>] [--out <dir>] [--write-history] [--json]
        fid-design pkg-diff --from <dir> --to <dir> [--json]
        fid-design tokens-check --root <design dir> [--json]
        fid-design status-check --root <design dir> [--json]
@@ -163,6 +165,9 @@ fn main() -> ExitCode {
     let Some(cmd) = all.first() else {
         return usage();
     };
+    if matches!(cmd.as_str(), "usab-check" | "sus-report") {
+        return fid_design::usab::run(&all[1..], cmd == "sus-report");
+    }
     let Some(args) = parse_args(&all[1..]) else {
         return usage();
     };

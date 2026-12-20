@@ -1322,7 +1322,9 @@ dependencies = [
  "fid-canon",
  "fid-registry",
  "fid-registry-build",
+ "fid-shell",
  "fid-store",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -1391,6 +1393,9 @@ dependencies = [
  "fid-ctrl-acl",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-types",
+ "fid-inbox",
+ "fid-io-reg",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
@@ -1675,13 +1680,17 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-dep",
+ "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
+ "fid-store",
  "fid-types",
  "fid-uuid",
 ]
@@ -1749,6 +1758,7 @@ name = "fid-geo-sel"
 version = "0.0.1"
 dependencies = [
  "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
  "fid-geo-nurbs",
@@ -1840,12 +1850,19 @@ dependencies = [
 name = "fid-inbox"
 version = "0.0.1"
 dependencies = [
+ "fid-agent",
  "fid-bus",
+ "fid-bus-api",
  "fid-canon",
  "fid-journal",
+ "fid-journal-cmd",
  "fid-profile",
  "fid-profile-cmd",
+ "fid-registry",
+ "fid-shell",
+ "fid-surface",
  "fid-types",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2132,12 +2149,22 @@ dependencies = [
 name = "fid-mig"
 version = "0.0.1"
 dependencies = [
+ "fid-align-solve",
  "fid-bus",
  "fid-canon",
+ "fid-gdt",
+ "fid-geo-frame",
  "fid-io-reg",
+ "fid-io-res",
+ "fid-kunc",
+ "fid-num",
+ "fid-project",
  "fid-registry",
  "fid-types",
+ "fid-uuid",
+ "fid-xml",
  "toml",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2348,7 +2375,9 @@ dependencies = [
 name = "fid-qif"
 version = "0.0.1"
 dependencies = [
+ "fid-canon",
  "fid-io-reg",
+ "fid-project",
  "fid-types",
  "fid-xml",
  "sha2 0.10.9",
@@ -2467,6 +2496,7 @@ dependencies = [
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2975,6 +3005,16 @@ dependencies = [
  "fid-types",
  "fid-uuid",
  "wgpu",
+]
+
+[[package]]
+name = "fid-view-defs"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-store",
+ "fid-types",
 ]
 
 [[package]]

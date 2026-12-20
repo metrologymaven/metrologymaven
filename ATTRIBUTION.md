@@ -141,3 +141,9 @@ licence. No third-party font, font tool or outline was used.
 
 The test fonts `fixtures/rpt/output/text/script-test.ttf` and `composite-test.ttf` come
 from the same script and carry the same licence.
+
+## Recording indicator
+
+The disc icon and 5 by 7 glyphs in `crates/fid-capture/src/rec/indic.rs` are
+original artwork for this project, licensed MIT OR Apache-2.0. The synthetic
+capture layout and golden fixture are licensed CC-BY-4.0.

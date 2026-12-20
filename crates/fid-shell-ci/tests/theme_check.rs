@@ -49,6 +49,7 @@ fn make_single_panel_host(
         title: MessageId::parse(title_msg).expect("valid msg id"),
         default_area: DockArea::Center,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(render),
     })
     .expect("register test panel");

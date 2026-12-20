@@ -942,7 +942,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_cmd(
+pub(crate) fn build_cmd(
     id: &str,
     title: &str,
     description: &str,
