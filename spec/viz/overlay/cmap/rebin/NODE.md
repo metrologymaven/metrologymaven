@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: S
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-overlay]
+built_pr: 931
 satisfies: [REQ-VIZ.OVERLAY.CMAP-004]
 covers: []
 depends_on: [VIZ.OVERLAY.CMAP.SPEC, SCAN.CMP.BAND, CORE.JOB.SCHED]

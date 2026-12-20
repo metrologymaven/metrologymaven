@@ -237,6 +237,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
 "fid-render" = "viewer"
+"fid-scan-preview" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"
 # Status markers, palette guard, provenance badges (VIZ.OVERLAY.STATUS).

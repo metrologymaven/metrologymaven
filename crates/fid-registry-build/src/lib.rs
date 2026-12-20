@@ -151,7 +151,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 26] = [
+pub const SOURCES: [Source; 28] = [
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source { krate: "fid-align", defs: fid_align::command_defs },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
@@ -166,6 +166,7 @@ pub const SOURCES: [Source; 26] = [
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
     Source { krate: "fid-ors", defs: fid_ors::command_defs },
+    Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },
     Source { krate: "fid-program-rec", defs: program_rec_defs },
@@ -175,6 +176,7 @@ pub const SOURCES: [Source; 26] = [
     Source { krate: "fid-report", defs: report_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
+    Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
     Source { krate: "fid-unc-inst", defs: fid_unc_inst::command_defs },

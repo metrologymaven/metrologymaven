@@ -58,7 +58,8 @@ fn bin(p: &Project, a: &Args) -> Result<Pending> {
     let Some(Element::Field { actual, field }) = p.elements.get(&id) else {
         return Err(Error::new("scan.cmp.field_not_found"));
     };
-    let bands = band::BandSet::new(a.numbers("bands")?, None, None).map_err(|e| Error::new(e.code()))?;
+    let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
+        .map_err(|e| Error::new(e.code()))?;
     let selected = p.selection(a, "selection", *actual, "geo.selection.stale")?;
     let weights =
         p.mesh(*actual).ok().map(|m| band::vertex_weights(m.mesh())).transpose().map_err(|e| Error::new(e.code()))?;

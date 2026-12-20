@@ -2259,13 +2259,17 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-gdt",
+ "fid-geo-frame",
  "fid-kdec",
+ "fid-num",
  "fid-project",
  "fid-registry",
  "fid-render",
  "fid-replay",
+ "fid-scan-cmp",
  "fid-types",
  "fid-uuid",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2730,6 +2734,30 @@ dependencies = [
  "fid-geo-types",
  "fid-num",
  "fid-testkit",
+]
+
+[[package]]
+name = "fid-scan-preview"
+version = "0.0.1"
+dependencies = [
+ "fid-gdt",
+ "fid-geo-dist",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-render",
+ "fid-report",
+ "fid-scan-cmd",
+ "fid-scan-cmp",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-defs",
+ "naga 27.0.3",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "trybuild",
+ "wgpu",
 ]
 
 [[package]]
@@ -3418,6 +3446,12 @@ name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gpu-alloc"
@@ -6015,6 +6049,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
+name = "target-triple"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ac9aa371f599d22256307c24a9d748c041e548cbf599f35d890f9d365361790"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6025,6 +6065,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -6174,6 +6223,7 @@ dependencies = [
  "serde",
  "serde_spanned",
  "toml_datetime 0.6.11",
+ "toml_write",
  "winnow 0.7.15",
 ]
 
@@ -6197,6 +6247,12 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow 1.0.5",
 ]
+
+[[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tracing"
@@ -6227,6 +6283,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "trybuild"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c9bf9513a2f4aeef5fdac8677d7d349c79fdbcc03b9c86da6e9d254f1e43be2"
+dependencies = [
+ "glob",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "target-triple",
+ "termcolor",
+ "toml",
 ]
 
 [[package]]

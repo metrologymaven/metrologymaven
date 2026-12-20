@@ -118,3 +118,40 @@ fn spikes_and_component_deletion() {
     assert_eq!(r.triangles_removed, 40);
     assert_eq!(clean.mesh().triangle_count(), 1800);
 }
+
+#[test]
+fn curvature_follows_measured_sphere_ring() {
+    // A twenty millimetre opening. All measured vertices belong to the same
+    // spherical cap, with the outer ring one local edge away.
+    let n = 16usize;
+    let at = |r: f64, i: usize| {
+        let (s, c) = (std::f64::consts::TAU * i as f64 / n as f64).sin_cos();
+        [r * c, r * s, (0.05f64.powi(2) - r * r).sqrt()]
+    };
+    let points = [0.01, 0.0139].into_iter().flat_map(|r| (0..n).map(move |i| at(r, i))).collect::<Vec<_>>();
+    let triangles = (0..n as u64)
+        .flat_map(|i| {
+            let j = (i + 1) % n as u64;
+            let (a, b) = (i + n as u64, j + n as u64);
+            [[i, a, b], [i, b, j]]
+        })
+        .collect::<Vec<_>>();
+    let original = mesh(&points, &triangles);
+    let (out, reports) = flat::fill(
+        view(&original),
+        &params(Action::Fill { which: Which::Loop(0), shape: Shape::Curvature { max_edge_length: None } }),
+    )
+    .unwrap();
+    assert!(reports[0].area > 0.);
+    assert!(out.mesh().vertex_count() > original.vertex_count());
+    for i in 0..original.vertex_count() {
+        assert_eq!(original.vertex(i), out.mesh().vertex(i));
+    }
+    let max_error = (original.vertex_count()..out.mesh().vertex_count())
+        .map(|i| {
+            let p = out.mesh().vertex(i).unwrap();
+            (p.iter().map(|v| v * v).sum::<f64>().sqrt() - 0.05).abs()
+        })
+        .fold(0.0, f64::max);
+    assert!(max_error <= 50e-6, "largest sphere residual: {max_error} m");
+}

@@ -1,0 +1,34 @@
+[package]
+name = "fid-scan-preview"
+description = "Display-only, explicitly marked GPU deviation previews and CPU cross-checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-render = { path = "../fid-render" }
+fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+fid-view-defs = { path = "../fid-view-defs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
+pollster = "0.4"
+
+[dev-dependencies]
+fid-gdt = { path = "../fid-gdt" }
+fid-report = { path = "../fid-report" }
+naga = { version = "27", features = ["wgsl-in"] }
+trybuild = "=1.0.105"
+
+[lints]
+workspace = true

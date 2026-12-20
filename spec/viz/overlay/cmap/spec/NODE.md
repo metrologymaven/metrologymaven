@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-overlay, fid-view-defs, fid-registry-build]
+built_pr: 931
 satisfies: [REQ-VIZ.OVERLAY.CMAP-003, REQ-VIZ.OVERLAY.CMAP-005, REQ-VIZ.OVERLAY.CMAP-006]
 covers: []
 depends_on: [KRN.NUM.KDEC, CORE.JRN.CANON, CORE.REG.DEF, CORE.PRJ.TREE.MODEL]

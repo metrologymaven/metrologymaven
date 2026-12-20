@@ -6,3 +6,5 @@ mod redaction;
 
 pub use inbox::command_defs as inbox_commands;
 pub use redaction::redaction_settings;
+
+pub mod scan;

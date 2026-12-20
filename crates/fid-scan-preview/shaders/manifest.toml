@@ -1,0 +1,56 @@
+schema = 1
+
+[[module]]
+path = "shaders/preview.wgsl"
+[[module.binding]]
+group = 0
+binding = 0
+name = "nodes"
+class = "input"
+[[module.binding]]
+group = 0
+binding = 1
+name = "triangles"
+class = "input"
+[[module.binding]]
+group = 0
+binding = 2
+name = "points"
+class = "input"
+[[module.binding]]
+group = 0
+binding = 3
+name = "ramp_alpha"
+class = "colour"
+[[module.binding]]
+group = 0
+binding = 4
+name = "params"
+class = "input"
+
+[[module]]
+path = "shaders/display.wgsl"
+[[module.binding]]
+group = 0
+binding = 0
+name = "ramp_alpha"
+class = "colour"
+[[module.binding]]
+group = 0
+binding = 1
+name = "clip"
+class = "input"
+[[module.binding]]
+group = 0
+binding = 2
+name = "palette"
+class = "input"
+[[module.binding]]
+group = 0
+binding = 3
+name = "viewport"
+class = "input"
+
+[[target]]
+name = "colour_readback"
+class = "colour"

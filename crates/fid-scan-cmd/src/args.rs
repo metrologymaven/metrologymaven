@@ -106,7 +106,7 @@ impl<'a> Args<'a> {
         Ok(ids)
     }
 }
-fn quantity(key: &str, s: &str) -> Result<f64> {
+pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
     }
