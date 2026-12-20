@@ -1,0 +1,366 @@
+[
+  {
+    "id": "stats.register_catalog",
+    "major": 1,
+    "title": "Register a project in the results catalog",
+    "description": "Register a project in the results catalog.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project"
+      ],
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "project_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "stats.register_catalog@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "stats.unregister_catalog",
+    "major": 1,
+    "title": "Remove a project from the results catalog",
+    "description": "Remove a project from the results catalog.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "removed_entries": {
+          "type": "integer"
+        }
+      }
+    },
+    "side_effect": "W1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "stats.unregister_catalog@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "stats.reindex_catalog",
+    "major": 1,
+    "title": "Read committed project results into the catalog",
+    "description": "Read committed project results into the catalog.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "per_project": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "side_effect": "W1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "stats.reindex_catalog@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "stats.query_results",
+    "major": 1,
+    "title": "Read a page of filtered inspection results",
+    "description": "Read a page of filtered inspection results.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "part": {
+          "type": "string"
+        },
+        "char": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "decision_outcome": {
+          "type": "string"
+        },
+        "evaluation_basis": {
+          "type": "string"
+        },
+        "record_status": {
+          "type": "string"
+        },
+        "entry_status": {
+          "type": "string"
+        },
+        "sort": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "cursor": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "side_effect": "R0",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "stats.save_query_catalog",
+    "major": 1,
+    "title": "Save a version of a catalog query",
+    "description": "Save a version of a catalog query.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "part": {
+          "type": "string"
+        },
+        "char": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "decision_outcome": {
+          "type": "string"
+        },
+        "evaluation_basis": {
+          "type": "string"
+        },
+        "record_status": {
+          "type": "string"
+        },
+        "entry_status": {
+          "type": "string"
+        },
+        "sort": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "cursor": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "stats.save_query_catalog@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]

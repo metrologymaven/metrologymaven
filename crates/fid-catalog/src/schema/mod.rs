@@ -411,6 +411,10 @@ impl Catalog {
     /// that is not registered, or a row a table check refuses is `stats.catalog_constraint`.
     pub fn insert_entry(&mut self, e: &CatalogEntryRow) -> Result<(), CatalogError> {
         self.writable()?;
+        Self::insert_into(&self.conn, e)
+    }
+
+    pub(crate) fn insert_into(conn: &Connection, e: &CatalogEntryRow) -> Result<(), CatalogError> {
         let (literal, unit, si) = match &e.value {
             Some(v) => {
                 if !v.si.is_finite() {
@@ -422,7 +426,7 @@ impl Catalog {
             }
             None => (None, None, None),
         };
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO entry (project_id, record_id, part, revision, plan, run, stage, characteristic, timestamp, \
              value_literal, unit, si_value, decision_outcome, rule_id, evaluation_basis, uec_class, claimed, \
              declared_input, uncharacterized_input, interpretation, record_status, journal_seq, journal_entry_hash, \
@@ -601,6 +605,7 @@ fn decode_entries(mut rows: rusqlite::Rows<'_>) -> Result<Vec<CatalogEntryRow>, 
 }
 
 /// The first page of entries (no starting key).
+pub(crate) const SELECT_ENTRY: &str = concat!("SELECT ", entry_columns!(), " FROM entry");
 pub(crate) const ENTRIES_FIRST_SQL: &str =
     concat!("SELECT ", entry_columns!(), " ", "FROM entry ORDER BY project_id, record_id LIMIT ?1");
 
@@ -694,7 +699,7 @@ fn parse_enum<T>(s: &str, parse: fn(&str) -> Option<T>, name: &str) -> Result<T,
 
 /// The `timestamp` shape of the table check: `YYYY-MM-DDTHH:MM:SS`, then digits, `T`, `Z`,
 /// `:`, `.` or `-`, ending in `Z`; 20 to 40 bytes.
-fn is_timestamp(s: &str) -> bool {
+pub(crate) fn is_timestamp(s: &str) -> bool {
     let b = s.as_bytes();
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let at = |i: usize, c: u8| b.get(i) == Some(&c);
@@ -731,7 +736,7 @@ fn decode_project(r: &rusqlite::Row<'_>) -> Result<ProjectRow, CatalogError> {
     Ok(ProjectRow { project_id, handle, indexed, availability })
 }
 
-fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, CatalogError> {
+pub(crate) fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, CatalogError> {
     let t = |i: usize, max: usize, name: &str| -> Result<CatalogText, CatalogError> { bounded(text(r, i)?, max, name) };
     let ot = |i: usize, max: usize, name: &str| -> Result<Option<CatalogText>, CatalogError> {
         opt_text(r, i)?.map(|s| bounded(s, max, name)).transpose()

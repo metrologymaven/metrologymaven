@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fid-registry = {path="../fid-registry"}
+serde = { version="1", features=["derive"] }
+serde_json="1"
+base64="0.23"
+fid-io-res={path="../fid-io-res"}
+fid-io-reg={path="../fid-io-reg"}
 # The setting value type and canonical JSON. Layer model.
 fid-canon = { path = "../fid-canon" }
 # UUIDv7 for a new catalog ID from an observation source (CORE.PRJ.CONT.ID). Layer model.
