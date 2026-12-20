@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-ooc]
+built_pr: 931
 satisfies: [REQ-GEO.OOC-004, REQ-GEO.OOC-005]
 covers: []
 depends_on: [GEO.OOC.STREAM, CORE.STO]

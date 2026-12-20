@@ -1,0 +1,120 @@
+#![allow(clippy::unwrap_used)]
+use fid_geo_types::{FrameRef, Mesh};
+use fid_scan_mesh::{
+    edit::{Action, Params},
+    holes::flat::{self, Shape, Which},
+    smooth, MeshView, VerifiedMeshView,
+};
+fn mesh(p: &[[f64; 3]], t: &[[u64; 3]]) -> Mesh {
+    Mesh::from_points(FrameRef::from_bytes([1; 16]), p, t).unwrap()
+}
+fn view(m: &Mesh) -> VerifiedMeshView<'_> {
+    let v = MeshView::unflagged(m);
+    v.verified(&v.digest()).unwrap()
+}
+fn params(action: Action) -> Params {
+    Params { action, selection: None }
+}
+fn cube() -> Mesh {
+    mesh(
+        &[
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [1., 1., 1.],
+            [0., 1., 1.],
+        ],
+        &[[0, 2, 1], [0, 3, 2], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+    )
+}
+#[test]
+fn consistent_winding_provenance_and_strict_perimeter() {
+    let m = cube();
+    let fill = |which| flat::fill(view(&m), &params(Action::Fill { which, shape: Shape::Flat }));
+    assert!(fill(Which::Below(4.)).unwrap().1.is_empty());
+    assert!(matches!(fill(Which::Loop(6)),Err(e) if e.code()=="scan.mesh.unknown_loop"));
+    for which in [Which::Below(4.01), Which::Loop(4), Which::Edge([7, 4])] {
+        let (out, reports) = fill(which).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].id, 4);
+        assert_eq!(reports[0].triangles, 2);
+        assert_eq!(reports[0].area, 1.);
+        assert_eq!(out.quality_after().boundary_loops, 0);
+        assert!(out.mesh().facts().oriented);
+        let v = MeshView::of_output(&out).unwrap();
+        assert_eq!(v.synthesized(0), Some(false));
+        assert_eq!(v.synthesized(10), Some(true));
+    }
+}
+#[test]
+fn curvature_interpolates_a_planar_hole() {
+    let m = mesh(
+        &[
+            [0., 0., 0.],
+            [3., 0., 0.],
+            [3., 3., 0.],
+            [0., 3., 0.],
+            [1., 1., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [1., 2., 0.],
+        ],
+        &[[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+    );
+    let (out, holes) = flat::fill(
+        view(&m),
+        &params(Action::Fill { which: Which::Loop(4), shape: Shape::Curvature { max_edge_length: None } }),
+    )
+    .unwrap();
+    assert!(holes[0].triangles > 2);
+    assert!((holes[0].area - 1.).abs() < 1e-12);
+    assert!(out.mesh().vertices().z.iter().all(|z| z.abs() < 1e-12));
+}
+#[test]
+fn smoothing_clamp_and_boundary() {
+    let m = cube();
+    let (out, r) = smooth::run(
+        view(&m),
+        &params(Action::Smooth { max_displacement: 0.001, iterations: 10, lambda: 0.5, mu: -0.53 }),
+        None,
+    )
+    .unwrap();
+    assert!(r.max_displacement <= 0.001);
+    for i in 4..8 {
+        assert_eq!(out.mesh().vertex(i), m.vertex(i));
+    }
+}
+#[test]
+fn spikes_and_component_deletion() {
+    let mut pts = Vec::new();
+    let mut tris = Vec::new();
+    for j in 0..31 {
+        for i in 0..31 {
+            let z = if i % 6 == 3 && j % 6 == 3 { 0.001 } else { 0. };
+            pts.push([i as f64 * 0.01, j as f64 * 0.01, z]);
+            if i < 30 && j < 30 {
+                let a = j * 31 + i;
+                tris.extend([[a, a + 1, a + 32], [a, a + 32, a + 31]]);
+            }
+        }
+    }
+    let m = mesh(&pts, &tris);
+    let (out, r) = smooth::run(view(&m), &params(Action::Spikes { threshold: 0.0002 }), None).unwrap();
+    assert_eq!(r.relocated, 25);
+    assert!(out.mesh().vertices().z.iter().all(|z| z.abs() < 1e-10));
+    for j in 0..40 {
+        let a = pts.len() as u64;
+        let x = j as f64 + 1.;
+        pts.extend([[x, 0., 0.], [x, 0.01, 0.], [x, 0., 0.01]]);
+        tris.push([a, a + 1, a + 2]);
+    }
+    let m = mesh(&pts, &tris);
+    let (clean, r) =
+        smooth::run(view(&m), &params(Action::Noise { min_triangles: Some(50), min_area: None }), None).unwrap();
+    assert_eq!(r.components_removed, 40);
+    assert_eq!(r.triangles_removed, 40);
+    assert_eq!(clean.mesh().triangle_count(), 1800);
+}

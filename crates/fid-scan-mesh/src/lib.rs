@@ -20,3 +20,7 @@ pub use op::{
     MeshOpOutput, MeshView, OpParams, ParamsWriter, Registered, RunOptions, Synthesized, TriRef, VerifiedMeshView,
 };
 pub use quality::{mesh_quality, AngleStats, MeshQualityReport, QualityError, DEFAULT_DEGENERATE_AREA};
+
+pub mod edit;
+pub mod holes;
+pub mod smooth;

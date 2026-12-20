@@ -41,6 +41,8 @@ fid-uuid = { path = "../fid-uuid" }
 # between the state view and the element tree. Layer engine, the same layer as this crate. Both
 # bring SQLite, which does not build for wasm, so the modules `given` and `valued` are left out there.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+fid-jobs = { path = "../fid-jobs" }
+fid-geo-ooc = { path = "../fid-geo-ooc" }
 fid-bus = { path = "../fid-bus" }
 fid-store = { path = "../fid-store" }
 fid-project-cmd = { path = "../fid-project-cmd" }

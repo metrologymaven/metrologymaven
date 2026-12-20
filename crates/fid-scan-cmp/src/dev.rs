@@ -74,6 +74,7 @@
 //! Binary64 `+ - * /` one operation at a time, no FMA, `fid_num::f` for `sqrt`, `acos` and the
 //! clamp, no hash containers. Nothing panics.
 
+pub mod stream;
 use core::f64::consts::PI;
 use core::fmt;
 use core::sync::atomic::AtomicBool;
@@ -200,14 +201,24 @@ pub enum NominalRef<'r, 'n> {
     Cad(&'r FaceSetTarget<'n>),
     /// A triangle mesh with its pseudo-normals.
     Mesh(&'r SignTarget<'n>),
+    ActualMesh(&'r SignTarget<'n>),
+    OrientedCloud(&'r stream::OrientedCloud),
 }
 
 impl NominalRef<'_, '_> {
+    fn sign_rule(self) -> Option<&'static str> {
+        match self {
+            Self::ActualMesh(_) => Some("winding_normal"),
+            Self::OrientedCloud(_) => Some("reference_normal"),
+            _ => None,
+        }
+    }
     /// The frame of the nominal's coordinates.
     pub fn frame(&self) -> FrameRef {
         match self {
             NominalRef::Cad(c) => ProjectionTarget::frame(*c),
-            NominalRef::Mesh(m) => ProjectionTarget::frame(*m),
+            NominalRef::OrientedCloud(c) => c.frame,
+            NominalRef::Mesh(m) | NominalRef::ActualMesh(m) => ProjectionTarget::frame(*m),
         }
     }
 
@@ -215,7 +226,8 @@ impl NominalRef<'_, '_> {
     pub fn kind(&self) -> ElementKind {
         match self {
             NominalRef::Cad(_) => ElementKind::CadBodyRef,
-            NominalRef::Mesh(_) => ElementKind::Mesh,
+            NominalRef::OrientedCloud(_) => ElementKind::PointCloud,
+            NominalRef::Mesh(_) | NominalRef::ActualMesh(_) => ElementKind::Mesh,
         }
     }
 }
@@ -418,13 +430,18 @@ fn evaluate(
 ) -> Result<DevResult, PointError> {
     let beyond = DevResult::NoMatch(NoMatchReason::BeyondDistance);
     let result = match nominal {
-        NominalRef::Mesh(t) => {
+        NominalRef::OrientedCloud(c) => c.compare(p, normal, params)?,
+        NominalRef::Mesh(t) | NominalRef::ActualMesh(t) => {
             let query = MeshQuery { max_distance: Some(params.max_distance), subset: None };
             let hit = match t.target().closest(*p, &query).map_err(PointError::Dist)? {
                 MeshProjection::NoHit => return Ok(beyond),
                 MeshProjection::Hit(h) => h,
             };
-            let foot = Foot { point: hit.foot, distance: hit.dist, side: mesh_side(t, &hit)? };
+            let mut side = mesh_side(t, &hit)?;
+            if let (NominalRef::ActualMesh(_), Side::Border(n)) = (nominal, &side) {
+                side = Side::Normal(*n);
+            }
+            let foot = Foot { point: hit.foot, distance: hit.dist, side };
             at_foot(p, normal, &foot, params, || t.signed(*p, &hit).map(|s| s.status).map_err(PointError::Sign))?
         }
         NominalRef::Cad(c) => {
@@ -507,15 +524,11 @@ pub(crate) fn deviation_batch(
         let p = points.point(i as u64).ok_or(PointError::Inconsistent)?;
         evaluate(&p, points.attributes().normal_at(i as u64).as_ref(), &nominal, &params)
     };
-    let results = map_indexed(n, DevResult::Excluded, config, cancel, each).map_err(|e| match e {
-        MapError::InvalidThreads { .. } => DevError::InvalidParameter { name: "threads" },
-        MapError::InvalidBlockSize { .. } => DevError::InvalidParameter { name: "block" },
-        MapError::AllocationFailed { bytes } => DevError::AllocationFailed { needed: bytes },
-        MapError::Cancelled => DevError::Cancelled,
-        MapError::Item { index, error } => DevError::of_point(index, error),
-        MapError::WorkerFailed => DevError::WorkerFailed,
-    })?;
+    let results = evaluate_batch(n, config, cancel, each)?;
     let mut builder = FieldBuilder::new(n, provenance).map_err(DevError::Field)?;
+    if let Some(rule) = nominal.sign_rule() {
+        builder.actual(rule).map_err(DevError::Field)?;
+    }
     for (i, r) in results.into_iter().enumerate() {
         builder.set(i, r).map_err(DevError::Field)?;
     }
@@ -541,6 +554,22 @@ pub fn deviation_field(
     cancel: &AtomicBool,
 ) -> Result<DeviationField, DevError> {
     deviation_batch(points, nominal, provenance, config, cancel)?.finish().map_err(DevError::Field)
+}
+
+fn evaluate_batch(
+    n: usize,
+    config: &BatchConfig,
+    cancel: &AtomicBool,
+    each: impl Fn(usize) -> Result<DevResult, PointError> + Sync,
+) -> Result<Vec<DevResult>, DevError> {
+    map_indexed(n, DevResult::Excluded, config, cancel, each).map_err(|e| match e {
+        MapError::InvalidThreads { .. } => DevError::InvalidParameter { name: "threads" },
+        MapError::InvalidBlockSize { .. } => DevError::InvalidParameter { name: "block" },
+        MapError::AllocationFailed { bytes } => DevError::AllocationFailed { needed: bytes },
+        MapError::Cancelled => DevError::Cancelled,
+        MapError::Item { index, error } => DevError::of_point(index, error),
+        MapError::WorkerFailed => DevError::WorkerFailed,
+    })
 }
 
 #[cfg(test)]

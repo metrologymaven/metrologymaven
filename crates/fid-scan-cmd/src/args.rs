@@ -1,0 +1,188 @@
+//! One argument description for CLI flags, MCP, and registry schemas.
+use super::*;
+use fid_geo_cmd::{
+    scan_def::{definition, schema},
+    AuthoredLength,
+};
+use fid_geo_frame::{AngleUnit, AuthoredQuantity, Unit};
+pub struct Spec {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub fields: &'static [(&'static str, &'static str)],
+}
+impl Spec {
+    pub fn definition(&self) -> std::result::Result<CommandDef, DefError> {
+        let read = self.id == "compare.surface_bin";
+        definition(
+            self.id,
+            self.title,
+            if read { "R1" } else { "W2" },
+            if self.id == "cloud.subsample_random" { "D2" } else { "D0" },
+            schema(self.fields),
+            if read { obj([("type", text("object"))]) } else { schema(&[("outputs", "array"), ("report", "object")]) },
+        )
+    }
+    fn kind(&self, key: &str) -> Result<&str> {
+        self.fields.iter().find(|(k, _)| k.trim_end_matches('?') == key).map(|(_, kind)| *kind).ok_or_else(bad)
+    }
+}
+pub struct Args<'a>(&'a BTreeMap<String, CValue>);
+impl<'a> Args<'a> {
+    pub fn new(spec: &Spec, v: &'a CValue) -> Result<Self> {
+        let CValue::Obj(map) = v else { return Err(bad()) };
+        for (k, x) in map {
+            let kind = spec.kind(k)?;
+            match (kind, x) {
+                ("id", CValue::Str(s)) => {
+                    Uuid::parse(s).map_err(|_| bad())?;
+                }
+                ("integer", CValue::Num(n)) if (0.0..=9007199254740991.).contains(n) && n.fract() == 0. => {}
+                ("number", CValue::Num(n)) if n.is_finite() => {}
+                ("boolean", CValue::Bool(_)) | ("numbers" | "ids", CValue::Arr(_)) | ("string", CValue::Str(_)) => {}
+                (s, CValue::Str(v)) if s.contains('|') && s.split('|').any(|x| x == v) => {}
+                _ => return Err(bad()),
+            }
+        }
+        if spec.fields.iter().any(|(k, _)| !k.ends_with('?') && !map.contains_key(*k)) {
+            return Err(bad());
+        }
+        Ok(Self(map))
+    }
+    pub fn has(&self, k: &str) -> bool {
+        self.0.contains_key(k)
+    }
+    pub fn get(&self, k: &str) -> Result<&CValue> {
+        self.0.get(k).ok_or_else(bad)
+    }
+    pub fn string(&self, k: &str) -> Result<&str> {
+        match self.get(k)? {
+            CValue::Str(s) => Ok(s),
+            _ => Err(bad()),
+        }
+    }
+    pub fn id(&self, k: &str) -> Result<Uuid> {
+        Uuid::parse(self.string(k)?).map_err(|_| bad())
+    }
+    pub fn ids(&self, k: &str) -> Result<Vec<Uuid>> {
+        let CValue::Arr(arr) = self.get(k)? else { return Err(bad()) };
+        arr.iter()
+            .map(|v| match v {
+                CValue::Str(s) => Uuid::parse(s).map_err(|_| bad()),
+                _ => Err(bad()),
+            })
+            .collect()
+    }
+    pub fn numbers(&self, k: &str) -> Result<Vec<f64>> {
+        let CValue::Arr(arr) = self.get(k)? else { return Err(bad()) };
+        arr.iter()
+            .map(|v| match v {
+                CValue::Num(x) if x.is_finite() => Ok(*x),
+                _ => Err(bad()),
+            })
+            .collect()
+    }
+    pub fn num(&self, k: &str) -> Result<f64> {
+        match self.get(k)? {
+            CValue::Num(n) => Ok(*n),
+            _ => Err(bad()),
+        }
+    }
+    pub fn int(&self, k: &str) -> Result<u64> {
+        Ok(self.num(k)? as u64)
+    }
+    pub fn size(&self, k: &str) -> Result<usize> {
+        usize::try_from(self.int(k)?).map_err(|_| bad())
+    }
+    pub fn flag(&self, k: &str) -> bool {
+        self.0.get(k) == Some(&CValue::Bool(true))
+    }
+    pub fn inputs(&self, primary: Uuid) -> Result<Vec<Uuid>> {
+        let mut ids = vec![primary];
+        for k in ["selection", "boundary_edge", "actual_selection", "nominal_selection"] {
+            if self.has(k) {
+                ids.push(self.id(k)?);
+            }
+        }
+        Ok(ids)
+    }
+}
+fn quantity(key: &str, s: &str) -> Result<f64> {
+    if let Ok(x) = s.parse::<f64>() {
+        return Ok(x);
+    }
+    if key == "max_angle" {
+        for u in AngleUnit::ALL {
+            if let Some(n) = s.strip_suffix(u.symbol()) {
+                return Ok(AuthoredQuantity::parse(n.trim(), Unit::Angle(u)).map_err(|_| bad())?.si());
+            }
+        }
+    }
+    if matches!(
+        key,
+        "resolution"
+            | "max_gap"
+            | "max_deviation"
+            | "max_distance"
+            | "spacing"
+            | "min_spacing"
+            | "max_spacing"
+            | "radius"
+            | "threshold"
+            | "max_displacement"
+            | "max_perimeter"
+            | "max_edge_length"
+            | "overlap_distance"
+            | "max_corr_distance"
+    ) {
+        return Ok(AuthoredLength::parse_str(s).map_err(|_| bad())?.metres);
+    }
+    Err(bad())
+}
+
+pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
+    if flags.len() > 2048 || flags.iter().any(|s| s.len() > 8192) {
+        return Err(bad());
+    }
+    let mut map = BTreeMap::new();
+    let mut iter = flags.iter().copied().filter(|f| *f != "--json").peekable();
+    while let Some(flag) = iter.next() {
+        let mut key = flag.strip_prefix("--").ok_or_else(bad)?.replace('-', "_");
+        let alias = match key.as_str() {
+            "loop" => Some("loop_id"),
+            "edge" => Some("boundary_edge"),
+            "sensor_origin" => Some("origin"),
+            "no_sharp_edges" => Some("sharp_edges"),
+            "propagate" => Some("mode"),
+            _ => None,
+        };
+        if let Some(k) = alias {
+            key = k.into();
+        }
+        let kind = spec.kind(&key)?;
+        let value = match kind {
+            "boolean" => CValue::Bool(flag != "--no-sharp-edges"),
+            "ids" => {
+                let mut ids = vec![];
+                while iter.peek().is_some_and(|s| !s.starts_with("--")) {
+                    ids.push(text(iter.next().ok_or_else(bad)?));
+                }
+                CValue::Arr(ids)
+            }
+            _ if flag == "--propagate" => text("propagate"),
+            _ => {
+                let s = iter.next().ok_or_else(bad)?;
+                match kind {
+                    "number" | "integer" => CValue::Num(quantity(&key, s)?),
+                    "numbers" => {
+                        CValue::Arr(s.split(',').map(|x| quantity(&key, x).map(CValue::Num)).collect::<Result<_>>()?)
+                    }
+                    _ => text(s),
+                }
+            }
+        };
+        if map.insert(key, value).is_some() {
+            return Err(bad());
+        }
+    }
+    Ok(CValue::Obj(map))
+}

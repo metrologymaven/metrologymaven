@@ -74,3 +74,5 @@ mod number;
 pub use dev::{deviation, deviation_field, DevParams, DevResult, Method, NoMatchReason, NominalRef};
 pub use error::{DevError, FieldError, IncompleteKind, PointError};
 pub use field::{DevStatus, DeviationField, FieldProvenance, FieldStats};
+
+pub mod band;

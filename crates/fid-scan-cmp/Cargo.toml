@@ -14,6 +14,7 @@ repository.workspace = true
 # (closest points, signs and the deterministic block loop), fid-geo-cad (topology IDs of a
 # face set's border) and fid-geo-frame (the frame guard).
 [dependencies]
+fid-geo-index = { path = "../fid-geo-index" }
 fid-types = { path = "../fid-types" }
 fid-num = { path = "../fid-num" }
 fid-kci = { path = "../fid-kci" }
@@ -25,8 +26,6 @@ fid-geo-frame = { path = "../fid-geo-frame" }
 [dev-dependencies]
 # Test-support only: the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
-# The hierarchy of the test meshes.
-fid-geo-index = { path = "../fid-geo-index" }
 
 [lints]
 workspace = true

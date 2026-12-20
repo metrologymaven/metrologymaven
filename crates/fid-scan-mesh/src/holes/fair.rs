@@ -1,0 +1,190 @@
+//! Conforming midpoint refinement and a uniform bi-Laplacian solve. Original
+//! boundary edges stay fixed so the patch cannot introduce a T junction.
+use crate::{edit::*, MeshOpError};
+use fid_geo_types::Mesh;
+use fid_num::la::{lstsq, Mat};
+use std::collections::BTreeMap;
+const FAILED: MeshOpError = MeshOpError::Op { code: "scan.mesh.fair_failed" };
+type Edges = BTreeMap<[u64; 2], Vec<(usize, Tri)>>;
+fn incidence(patch: &[Tri]) -> Edges {
+    let mut e = Edges::new();
+    for (i, &t) in patch.iter().enumerate() {
+        for s in sides(t) {
+            e.entry(edge(s[0], s[1])).or_default().push((i, s));
+        }
+    }
+    e
+}
+fn cot(v: &[V], [a, b, c]: Tri) -> Result<f64> {
+    let p = sub(point(v, a)?, point(v, c)?);
+    let q = sub(point(v, b)?, point(v, c)?);
+    let len = norm(cross(p, q))?;
+    if len == 0. {
+        return Err(FAILED);
+    }
+    Ok(dot(p, q) / len)
+}
+fn refine(patch: &mut Vec<Tri>, v: &mut Vec<V>, limit: f64) -> Result<()> {
+    let start = v.len();
+    let mut attempts = 0;
+    loop {
+        let edges = incidence(patch);
+        let mut longest = None;
+        for (&[a, b], pair) in &edges {
+            if pair.len() != 2 {
+                continue;
+            }
+            let length = norm(sub(point(v, a)?, point(v, b)?))?;
+            if length > limit && longest.is_none_or(|(l, _, _, _)| length.total_cmp(&l).is_gt()) {
+                longest = Some((length, a, b, pair));
+            }
+        }
+        if let Some((_, a, b, pair)) = longest {
+            if v.len() - start >= 100_000 {
+                return Err(MeshOpError::LimitExceeded);
+            }
+            let id = v.len() as u64;
+            let mid = scale(add(point(v, a)?, point(v, b)?), 0.5);
+            if mid == point(v, a)? || mid == point(v, b)? {
+                return Err(FAILED);
+            }
+            v.push(mid);
+            for &(i, [x, y, z]) in pair {
+                patch[i] = [x, id, z];
+                patch.push([id, y, z]);
+            }
+            continue;
+        }
+        // An opposite angle sum above pi is equivalent to a negative cotangent sum.
+        let mut flipped = false;
+        for pair in edges.values() {
+            let &[(i, [a, b, c]), (j, [_, _, d])] = pair.as_slice() else { continue };
+            if c == d || edges.contains_key(&edge(c, d)) || norm(sub(point(v, c)?, point(v, d)?))? > limit {
+                continue;
+            }
+            if cot(v, [a, b, c])? + cot(v, [b, a, d])? >= -1e-12 {
+                continue;
+            }
+            let (left, right) = ([c, a, d], [c, d, b]);
+            let axis = add(normal(v, patch[i])?, normal(v, patch[j])?);
+            if dot(normal(v, left)?, axis) <= 0. || dot(normal(v, right)?, axis) <= 0. {
+                continue;
+            }
+            patch[i] = left;
+            patch[j] = right;
+            flipped = true;
+            attempts += 1;
+            break;
+        }
+        if !flipped {
+            return Ok(());
+        }
+        if attempts > patch.len().saturating_mul(16) {
+            return Err(FAILED);
+        }
+    }
+}
+
+type Sparse = Vec<BTreeMap<usize, f64>>;
+fn inner(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+fn cg(a: &Sparse, b: &[f64]) -> Result<Vec<f64>> {
+    let apply = |p: &[f64]| a.iter().map(|row| row.iter().map(|(&j, &x)| x * p[j]).sum::<f64>()).collect::<Vec<_>>();
+    let diagonal = a
+        .iter()
+        .enumerate()
+        .map(|(i, row)| row.get(&i).copied().filter(|d| *d > 0.).ok_or(FAILED))
+        .collect::<Result<Vec<_>>>()?;
+    let pre = |r: &[f64]| r.iter().zip(&diagonal).map(|(&s, &d)| s / d).collect::<Vec<_>>();
+    let mut x = vec![0.; b.len()];
+    let mut r = b.to_vec();
+    let mut p = pre(&r);
+    let mut rho = inner(&r, &p);
+    for _ in 0..500 {
+        if rho == 0. {
+            break;
+        }
+        let ap = apply(&p);
+        let alpha = rho / inner(&p, &ap);
+        if !alpha.is_finite() {
+            return Err(FAILED);
+        }
+        for i in 0..x.len() {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        let z = pre(&r);
+        let next = inner(&r, &z);
+        for i in 0..x.len() {
+            p[i] = z[i] + next / rho * p[i];
+        }
+        rho = next;
+    }
+    Ok(x)
+}
+pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>) -> Result<f64> {
+    if !positive(target) || (v.len() as u64) < mesh.vertex_count() {
+        return Err(BAD);
+    }
+    let base = v.len();
+    for &t in patch.iter() {
+        if t.iter().any(|&i| i >= base as u64) {
+            return Err(BAD);
+        }
+    }
+    refine(patch, v, target * (4. / 3.))?;
+    let n = v.len() - base;
+    if n > 0 {
+        let ring = adjacency(v.len(), mesh.triangles().chain(patch.iter().copied()))?;
+        let mut a = vec![BTreeMap::new(); n];
+        let mut rhs = vec![[0.; 3]; n];
+        // Assemble L^T L from every row touching an interior vertex, including
+        // boundary rows with the outside one-ring held at measured positions.
+        for (i, ns) in ring.iter().enumerate() {
+            if i < base && !ns.iter().any(|&j| j >= base) {
+                continue;
+            }
+            if ns.is_empty() {
+                return Err(FAILED);
+            }
+            let mut fixed = [0.; 3];
+            let mut free = Vec::new();
+            for (j, w) in std::iter::once((i, 1.)).chain(ns.iter().map(|&j| (j, -1. / ns.len() as f64))) {
+                if j < base {
+                    fixed = add(fixed, scale(v[j], w));
+                } else {
+                    free.push((j - base, w));
+                }
+            }
+            for &(k, w) in &free {
+                for &(j, t) in &free {
+                    *a[k].entry(j).or_default() += w * t;
+                }
+                rhs[k] = sub(rhs[k], scale(fixed, w));
+            }
+        }
+        let mat = if n <= 3000 {
+            let mut data = vec![0.; n * n];
+            for (i, row) in a.iter().enumerate() {
+                for (&j, &x) in row {
+                    data[i * n + j] = x;
+                }
+            }
+            Some(Mat::new(n, n, data).map_err(|_| FAILED)?)
+        } else {
+            None
+        };
+        for k in 0..3 {
+            let b = rhs.iter().map(|x| x[k]).collect::<Vec<_>>();
+            let sol = if let Some(m) = &mat { lstsq(m, &b, 1e-14).map_err(|_| FAILED)?.x } else { cg(&a, &b)? };
+            for (p, x) in v[base..].iter_mut().zip(sol) {
+                if !x.is_finite() {
+                    return Err(FAILED);
+                }
+                p[k] = x;
+            }
+        }
+    }
+    patch.iter().try_fold(0., |sum, &t| Ok(sum + area(v, t)?))
+}

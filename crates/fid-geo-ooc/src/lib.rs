@@ -91,6 +91,7 @@ mod cell;
 mod error;
 mod format;
 mod layout;
+pub mod lod;
 pub mod query;
 mod store;
 pub mod stream;

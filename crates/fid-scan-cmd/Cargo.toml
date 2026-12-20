@@ -1,0 +1,30 @@
+[package]
+name = "fid-scan-cmd"
+description = "Native scan command adapters for deterministic cloud, mesh and comparison kernels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fid-kci = { path = "../fid-kci" }
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-types = { path = "../fid-types" }
+fid-canon = { path = "../fid-canon" }
+fid-registry = { path = "../fid-registry" }
+fid-uuid = { path = "../fid-uuid" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-geo-cmd = { path = "../fid-geo-cmd" }
+fid-scan-cloud = { path = "../fid-scan-cloud" }
+fid-scan-poly = { path = "../fid-scan-poly" }
+fid-scan-mesh = { path = "../fid-scan-mesh" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-num = { path = "../fid-num" }
+fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
+
+[lints]
+workspace = true

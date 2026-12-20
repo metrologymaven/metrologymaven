@@ -26,6 +26,7 @@ fid-num = { path = "../fid-num" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
+cap = { version = "0.1.2", features = ["stats"] }
 # Test-support only (never in the kernel graph): the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
 

@@ -1,0 +1,230 @@
+//! Native adapters. A command is resolved and computed against immutable inputs,
+//! then committed with its complete output set and one canonical journal entry.
+mod args;
+mod cloud;
+mod compare;
+mod mesh;
+mod poly;
+use args::{Args, Spec};
+use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
+use fid_geo_cmd::{
+    derive_id,
+    scan_def::{obj, text},
+    Derivation,
+};
+use fid_geo_types::PointCloud;
+use fid_registry::{CommandDef, DefError};
+use fid_scan_cloud::process::normals::Normals;
+use fid_types::{CommandId, Digest};
+use fid_uuid::Uuid;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub code: &'static str,
+    pub detail: String,
+}
+impl Error {
+    fn new(code: &'static str) -> Self {
+        Self { code, detail: String::new() }
+    }
+    fn with(code: &'static str, detail: String) -> Self {
+        Self { code, detail }
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+fn bad() -> Error {
+    Error::new("scan.cloud.invalid_parameter")
+}
+fn hash(v: &CValue) -> Result<Digest> {
+    Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
+}
+fn specs() -> impl Iterator<Item = &'static Spec> {
+    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS).chain(compare::SPECS)
+}
+pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
+    specs().map(Spec::definition).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Cloud {
+    pub data: PointCloud,
+    /// Partial channels live beside the dense GEO element because it requires a
+    /// unit vector at every row. They are included in the version identity.
+    pub sparse: Option<Normals>,
+}
+impl Cloud {
+    pub fn new(data: PointCloud) -> Self {
+        Self { data, sparse: None }
+    }
+    pub fn digest(&self) -> Digest {
+        let base = fid_geo_types::digest_point_cloud(&self.data);
+        let Some(normals) = &self.sparse else { return base.into() };
+        let mut bytes = b"fid.scan.sparse-normals@1".to_vec();
+        bytes.extend(base.0);
+        for n in &normals.vectors {
+            bytes.push(u8::from(n.is_some()));
+            if let Some(v) = n {
+                for &x in v {
+                    bytes.extend(x.to_le_bytes());
+                }
+            }
+        }
+        Digest::from_bytes(digest_bytes(&bytes).0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Element {
+    Cad { body: Box<fid_geo_cad::Body>, frame: fid_geo_types::FrameRef },
+    Alignment { from: fid_geo_types::FrameRef, to: fid_geo_types::FrameRef, pose: fid_geo_frame::Rigid },
+    Field { actual: Uuid, field: Box<fid_scan_cmp::DeviationField> },
+    Cloud(Box<Cloud>),
+    Mesh(Box<fid_geo_types::Mesh>),
+    DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
+}
+impl Element {
+    pub fn digest(&self) -> Digest {
+        match self {
+            Self::Cloud(c) => c.digest(),
+            Self::Cad { body, .. } => fid_geo_cad::body_digest(body),
+            Self::Alignment { from, to, pose } => compare::alignment_digest(*from, *to, *pose),
+            Self::Field { field, .. } => field.digest(),
+            Self::DerivedMesh(m) => m.output_digest(),
+            Self::Mesh(m) => fid_geo_types::digest_mesh(m).into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct JournalEntry {
+    pub command: CommandId,
+    pub params: CValue,
+    pub inputs: Vec<(Uuid, Digest)>,
+    pub outputs: Vec<(Uuid, Digest)>,
+    pub result_digest: Digest,
+}
+#[derive(Clone, Debug)]
+pub struct Selection {
+    pub target: Uuid,
+    pub digest: Digest,
+    pub mask: Vec<bool>,
+}
+
+#[derive(Clone)]
+pub struct Project {
+    pub namespace: Uuid,
+    pub elements: BTreeMap<Uuid, Element>,
+    pub selections: BTreeMap<Uuid, Selection>,
+    pub journal: Vec<JournalEntry>,
+}
+struct Pending {
+    inputs: Vec<Uuid>,
+    outputs: Vec<Element>,
+    report: CValue,
+}
+
+impl Project {
+    pub fn cloud(&self, id: Uuid) -> Result<&Cloud> {
+        match self.elements.get(&id) {
+            Some(Element::Cloud(c)) => Ok(c),
+            _ => Err(Error::new("scan.cloud.not_found")),
+        }
+    }
+    fn selection(&self, args: &Args, key: &str, id: Uuid, stale: &'static str) -> Result<Option<&[bool]>> {
+        if !args.has(key) {
+            return Ok(None);
+        }
+        let s = self.selections.get(&args.id(key)?).ok_or_else(|| Error::new(stale))?;
+        if s.target != id || self.elements.get(&id).is_none_or(|v| v.digest() != s.digest) {
+            return Err(Error::new(stale));
+        }
+        Ok(Some(&s.mask))
+    }
+    pub fn invoke_cli(&mut self, group: &str, sub: &str, flags: &[&str]) -> Result<CValue> {
+        let name = format!("{group}.{}", sub.replace('-', "_"));
+        let spec = specs().find(|s| s.id == name).ok_or_else(bad)?;
+        self.execute(spec, args::cli(spec, flags)?)
+    }
+    pub fn invoke_mcp(&mut self, tool: &str, raw: &[u8]) -> Result<CValue> {
+        let spec = specs().find(|s| s.id.replace('.', "_") == tool).ok_or_else(bad)?;
+        let params = fid_canon::parse_with_limits(raw, 65536, 6).map_err(|_| bad())?;
+        self.execute(spec, params)
+    }
+    pub fn replay(&mut self, entry: &JournalEntry) -> Result<()> {
+        let spec = specs().find(|s| s.id == entry.command.name()).ok_or_else(bad)?;
+        let mut trial = self.clone();
+        trial.execute(spec, entry.params.clone())?;
+        if trial.journal.last() != Some(entry) {
+            return Err(Error::new("scan.replay_mismatch"));
+        }
+        *self = trial;
+        Ok(())
+    }
+    fn execute(&mut self, spec: &Spec, params: CValue) -> Result<CValue> {
+        let a = Args::new(spec, &params)?;
+        let pending = if spec.id == poly::SPEC.id {
+            poly::run(self, &a, None)?
+        } else if spec.id.starts_with("compare.") {
+            compare::run(self, spec.id, &a, None)?
+        } else if spec.id.starts_with("mesh.") {
+            mesh::run(self, spec.id, &a)?
+        } else {
+            cloud::run(self, spec.id, &a, None)?
+        };
+        self.publish(spec, params, pending)
+    }
+    fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
+        if pending.outputs.is_empty() {
+            return Ok(pending.report);
+        }
+        let inputs = pending
+            .inputs
+            .iter()
+            .map(|id| {
+                if let Some(el) = self.elements.get(id) {
+                    return Ok((*id, el.digest()));
+                }
+                let sel = self.selections.get(id).ok_or_else(bad)?;
+                let mut bytes = sel.digest.to_bytes().to_vec();
+                bytes.extend(sel.mask.iter().copied().map(u8::from));
+                Ok((*id, Digest::from_bytes(digest_bytes(&bytes).0)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let command = CommandId::parse(&format!("{}@1", spec.id)).map_err(|_| bad())?;
+        let mut outputs = Vec::new();
+        let mut results = Vec::new();
+        let params_hash = hash(&params)?;
+        for (i, out) in pending.outputs.iter().enumerate() {
+            let id = derive_id(
+                self.namespace,
+                &Derivation {
+                    command: command.clone(),
+                    params: params_hash,
+                    output: format!("scan_{i}"),
+                    inputs: inputs.clone(),
+                },
+            )
+            .map_err(|_| bad())?;
+            if self.elements.contains_key(&id) {
+                return Err(Error::new("scan.id_collision"));
+            }
+            let d = out.digest();
+            outputs.push((id, d));
+            results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
+        }
+        let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
+        let result_digest = hash(&result)?;
+        for ((id, _), el) in outputs.iter().zip(pending.outputs) {
+            self.elements.insert(*id, el);
+        }
+        self.journal.push(JournalEntry { command, params, inputs, outputs, result_digest });
+        Ok(result)
+    }
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self { namespace: Uuid::NIL, elements: BTreeMap::new(), selections: BTreeMap::new(), journal: Vec::new() }
+    }
+}
