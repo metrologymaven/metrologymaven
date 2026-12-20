@@ -22,6 +22,9 @@ use fid_uuid::Uuid;
 use fid_view_state::draw::{Scene, Sprite};
 use std::collections::BTreeSet;
 
+mod common;
+use common::TestDispatch;
+
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
 fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned) {
     let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
@@ -40,7 +43,7 @@ fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned
     let digest = Digest::from_bytes([72; 32]);
     let mut viewport = Viewport::default();
     let request = viewport.change(digest, map).unwrap().unwrap();
-    let bins = request.run(ScalarField { digest, values, status, weights: None }).unwrap();
+    let bins = request.run(&TestDispatch(ScalarField { digest, values, status, weights: None }), &|| false).unwrap();
     assert!(viewport.complete(request, Ok(bins)));
     (Lut::new(map, &catalogue, digest).unwrap(), viewport.shown().unwrap().clone())
 }

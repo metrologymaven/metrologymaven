@@ -525,10 +525,26 @@ fn map_flags(
             )));
         };
         if array {
-            let parsed = args.array_items(param, &raw).map_err(|e| answering(id, e))?;
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
-            if let CValue::Arr(items) = slot {
-                items.extend(parsed);
+            let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
+            let parse = |token: &str| {
+                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, token))
+                    .map_err(|e| answering(id, e))
+            };
+            match (id.as_str(), flag) {
+                ("compare.surface_bin@1", "--bands") | ("cloud.orient_normals@1", "--origin") => {
+                    for token in raw.split(',') {
+                        items.push(parse(token.trim())?);
+                    }
+                }
+                ("cloud.register_global@1", "--scans") => {
+                    items.push(parse(&raw)?);
+                    while let Some(token) = rest.get(i).filter(|v| !v.starts_with('-')) {
+                        items.push(parse(token)?);
+                        i += 1;
+                    }
+                }
+                _ => items.extend(args.array_items(param, &raw).map_err(|e| answering(id, e))?),
             }
         } else {
             let value = if spec.is_object() {
@@ -541,7 +557,8 @@ fn map_flags(
                     read_object(id, flag, &raw)?
                 }
             } else {
-                args.parse_value(param, &raw).map_err(|e| answering(id, e))?
+                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, &raw))
+                    .map_err(|e| answering(id, e))?
             };
             values.insert(spec.property.clone(), value);
         }
