@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-PLAT.HW.SUITE-001, REQ-PLAT.HW.SUITE-002, REQ-PLAT.HW.SUITE-005]
 covers: []
 depends_on: [PLAT.HW.SCHEMA]

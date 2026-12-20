@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-VIZ.RENDER.ORACLE-005]
 covers: []
 depends_on: [VIZ.RENDER.HEADLESS, VIZ.RENDER.FRAME.GRAPH]

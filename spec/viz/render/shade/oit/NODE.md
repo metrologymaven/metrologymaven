@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-VIZ.RENDER.SHADE-003]
 covers: []
 depends_on: [VIZ.RENDER.SHADE.MESH, VIZ.RENDER.FRAME.TIER]
