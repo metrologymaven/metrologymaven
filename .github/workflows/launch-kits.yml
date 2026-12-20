@@ -2,9 +2,9 @@ name: Offline demo kits
 on:
   push:
     branches: [main]
-    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "brand/**", ".github/workflows/launch-kits.yml"]
+    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "fixtures/outr/repro/**", "tools/sync_launch_reviews.py", "tools/tests/test_launch_reviews.py", "brand/**", ".github/workflows/launch-kits.yml"]
   pull_request:
-    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "brand/**", ".github/workflows/launch-kits.yml"]
+    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "fixtures/outr/repro/**", "tools/sync_launch_reviews.py", "tools/tests/test_launch_reviews.py", "brand/**", ".github/workflows/launch-kits.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,3 +41,23 @@ jobs:
             kit="${folder%/}"
             check_kit "$kit" brand/reviewers.txt brand/trade-dress-checklist.toml "$(<"$kit.author")"
           done
+      - name: Test review tracking with mocked GitHub calls
+        run: python3 tools/tests/test_launch_reviews.py
+      - name: Compare offline replay with the reference run
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 fixtures/outr/repro/fid-stub.rs -o "$RUNNER_TEMP/fid-stub"
+          target/debug/fid-outreach content-replay --fid "$RUNNER_TEMP/fid-stub" \
+            --root fixtures/outr/repro/ok --examples fixtures/outr/repro/ex \
+            --release v0.3.0 --out "$RUNNER_TEMP/reports" --json > "$RUNNER_TEMP/host.json"
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user 65534:65534 --pids-limit 128 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            -v "$PWD/target/debug/fid-outreach:/bin/fid-outreach:ro" \
+            -v "$RUNNER_TEMP/fid-stub:/bin/fid-stub:ro" \
+            -v "$PWD/fixtures/outr/repro:/repro:ro" \
+            ubuntu:24.04 /bin/fid-outreach content-replay --fid /bin/fid-stub \
+              --root /repro/ok --examples /repro/ex --release v0.3.0 \
+              --out /tmp/reports --json > "$RUNNER_TEMP/offline.json"
+          cmp "$RUNNER_TEMP/host.json" "$RUNNER_TEMP/offline.json"
