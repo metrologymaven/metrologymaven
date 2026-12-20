@@ -1,3 +1,4 @@
+#![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use fid_canon::CValue::{self, Arr, Num, Obj, Str};
 use fid_geo_frame::{FrameId, FrameTree};

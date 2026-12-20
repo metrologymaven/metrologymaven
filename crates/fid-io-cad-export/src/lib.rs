@@ -9,9 +9,10 @@
 //!   same bounded geometry and report the same extents. Every refusal is a typed
 //!   [`PlanError`] naming the element; nothing is clamped, defaulted or dropped.
 //!
-//! - [stepw] projects the checked plan into deterministic AP242 exchange files.
+//! - `stepw` (native) projects the checked plan into deterministic AP242 exchange files.
 
 pub mod bound;
+#[cfg(not(target_family = "wasm"))]
 pub mod stepw;
 
 pub use bound::{
