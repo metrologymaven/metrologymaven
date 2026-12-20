@@ -78,9 +78,16 @@ const USAGE: &str = "usage: fid-platform plat-matrix validate <file>\n       \
                      --release <v> --os <os> --arch <arch> [--out <file>]\n       \
                      fid-platform plat-deploy bundle-schemas";
 
+mod hw_cmd;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [group, cmd, rest @ ..]
+            if group == "plat-hw"
+                && matches!(cmd.as_str(), "validate-machines" | "machines-page" | "check-suite" | "compare") =>
+        {
+            hw_cmd::cli(cmd, rest)
+        }
         [group, cmd, file] if group == "plat-matrix" && cmd == "validate" => validate(file),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "page" => page_cmd(rest),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "eol-check" => eol_check_cmd(rest),
