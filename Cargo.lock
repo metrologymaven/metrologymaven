@@ -2296,11 +2296,13 @@ dependencies = [
  "fid-project",
  "fid-registry",
  "fid-render",
+ "fid-render-oracle",
  "fid-replay",
  "fid-scan-cmp",
  "fid-types",
  "fid-uuid",
  "fid-view-defs",
+ "fid-view-state",
 ]
 
 [[package]]

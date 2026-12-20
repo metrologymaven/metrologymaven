@@ -30,6 +30,8 @@ fid-project = { path = "../fid-project" }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-view-state = { path = "../fid-view-state" }
 # D-045: the tests feed `fid_gdt::requires_provisional_label_bytes` into the item builder and
 # check the label constants. Test-only, so the viewer's runtime graph stays free of fid-gdt.
 fid-gdt = { path = "../fid-gdt" }

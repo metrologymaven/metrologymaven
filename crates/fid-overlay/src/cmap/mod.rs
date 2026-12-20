@@ -1,3 +1,4 @@
 //! Display definitions and cancellable CPU bin requests.
+pub mod lut;
 pub mod rebin;
 pub mod spec;
