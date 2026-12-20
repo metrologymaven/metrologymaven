@@ -1,0 +1,60 @@
+# Record and publish an example video
+
+This procedure is for a human recorder and a second person who reviews the captions. The command names describe the capture interfaces. Use a build that provides them. The outreach checks do not record or encode video.
+
+## Record and export
+
+1. Open a published example project using only sample data. Note the example dataset ID, release tag and author handle. Close other windows and check the frame for personal information.
+2. Set the capture to 1920 × 1080 at 30 fps. Start with `capture.start_recording`, demonstrate the workflow, then use `capture.stop_recording`. Keep status, units and warnings visible.
+3. Use `capture.export_media` with an approved local export root handle. Export the segments and manifests, view track and journal into that root. Keep the original exports intact. If a build cannot export any of these, stop before publication.
+4. Stage a package in its own directory. Keep the view track under `viewtrack/` and the exported journal in `journal/entries.jsonl`. Use one canonical JSON object per line. A capture attachment identifies `capture.attach_segment` in `header.command.id`, version 1 in `header.command.major` and its digest in `payload.args.segment`. A compact export may carry `command` set to `capture.attach_segment@1` and `segment` directly. Place each unchanged WebM segment in `segments/<hex>.webm`, using the 64 lowercase digits of its SHA-256.
+
+## Choose the playback order
+
+Write `edit.toml` in the package. Only cuts of journaled segments and plain title cards are allowed. Never add an overlay, an outside clip or a composited image. Replace the sample digest with a real attachment. Times are seconds from the start of each segment. Give each cut a positive duration and each title at most ten seconds.
+
+```toml
+version = 1
+
+[[op]]
+kind = "title"
+text = "Inspect the sample plate"
+duration_s = 2
+
+[[op]]
+kind = "cut"
+segment = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+start_s = 0.5
+end_s = 8.0
+```
+
+Run `fid-outreach video-edl --package PACKAGE --json`. Operation numbers start at one. Resolve every finding against the exported recording. The check verifies attachment membership and byte digests. It does not authenticate the journal chain or inspect encoded frames.
+
+## Encode and caption
+
+Use the external encoder **FFmpeg 7.1.1**, pinned for this procedure and installed separately. Trim each source to its listed interval, render plain titles for their listed durations and concatenate in edit order. Encode WebM with VP9 video at 1920 × 1080 and 30 fps and Opus audio as `media.webm`. Watch the result against the edit list from start to finish. A package can also carry `media.mp4` in place of WebM.
+
+Write UTF-8 `captions.vtt` with a `WEBVTT` header, a blank line and cues separated by blank lines. Use `HH:MM:SS.mmm --> HH:MM:SS.mmm` followed by text. Cues must stay in order, never overlap and end within the edited duration. Copy the text in reading order to `transcript.txt`. Paragraph breaks are allowed. Keep each text file under 2 MB.
+
+Have another person on the reviewer roster watch the result and check both files. Record their handle, date and the SHA-256 of the final bytes of each file in `caption-review.toml`. Any change to either file requires a fresh review. Use one handle per line in the roster.
+
+```toml
+reviewer = "bob"
+date = "2026-11-17"
+captions_sha256 = "<64 lowercase hex digits>"
+transcript_sha256 = "<64 lowercase hex digits>"
+```
+
+## Check the package
+
+Create `video.md` with a content manifest and a concise description. Set `kind: video`, `example_project`, `journal: journal/entries.jsonl`, `journal_sha256` (64 lowercase hex digits) and `verified_release`. For a collection, prefix the journal path with the package directory relative to the content root. Use package-relative media, poster and caption paths. Keep all assets on the project's own origin.
+
+Run these commands with the paths, roster and author for this release. The first two checks print machine-readable findings. The last command consumes the release's content status file.
+
+```sh
+fid-outreach video-captions --package PACKAGE --roster roster.txt --author alice --json
+fid-outreach video-package --package PACKAGE --roster roster.txt --author alice --json
+fid-outreach video-embed --package PACKAGE --status content-status-v0.4.0.json --out embed.html
+```
+
+Apply the shared content publication and replay checks before posting. Place the generated figure on a page beside the media, captions and transcript so the relative paths resolve. If the replay is outdated, keep the marker visible.

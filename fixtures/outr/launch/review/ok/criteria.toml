@@ -1,0 +1,10 @@
+version = 1
+[[milestone]]
+id = "report-alpha"
+app = "report"
+level = "alpha"
+announced = { date = "2027-01-10", release = "v0.1.0-alpha.1" }
+[[milestone.criterion]]
+id = "RPT-A-01"
+kind = "signoff"
+role = "release-manager"
