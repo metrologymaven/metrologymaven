@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 926
 satisfies: [REQ-MIG.PROJ-003]
 covers: []
 depends_on: [ALN.XFM.MATRIX, MIG.PROJ.XID, MIG.PROJ.MAPREP, MIG.PROJ.PROFILE]

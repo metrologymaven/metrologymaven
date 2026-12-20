@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-capture]
+built_pr: 926
 satisfies: [REQ-VIZ.CAPTURE.REC-006]
 covers: []
 depends_on: [VIZ.SHELL.DOCK, CORE.STO.SET]

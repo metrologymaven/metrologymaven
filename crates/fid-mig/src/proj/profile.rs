@@ -109,6 +109,9 @@ fn mapping(v: &CValue) -> Option<RecordMapping> {
     let record_type = token(o, "record_type")?;
     let construct_id = token(o, "construct_id")?;
     let unit = Rule::parse(o.get("unit")?)?;
+    if matches!(&unit, Rule::Fixed(symbol) if fid_geo_frame::Unit::from_symbol(symbol).is_none()) {
+        return None;
+    }
     let frame = Rule::parse(o.get("frame")?)?;
     let mut fields = BTreeMap::new();
     for (target, source) in object(o.get("fields")?)? {

@@ -88,7 +88,14 @@ fn map_record(
         index.insert(ExternalId::new("demo", Kind::Feature, name, SOURCE)?);
     }
     let defaults = BTreeMap::from([(ASME.to_string(), reference.clone())]);
-    let mapper = Mapper { profile: p, source: SOURCE, caller_unit: None, file_standard: standard, defaults: &defaults };
+    let mapper = Mapper {
+        principal: Principal::Human,
+        profile: p,
+        source: SOURCE,
+        caller_unit: None,
+        file_standard: standard,
+        defaults: &defaults,
+    };
     let mut rng = CounterRng::new(1, 0);
     let existing = BTreeSet::new();
     let mut assign = QpidAssigner::new(xid::namespace(), &mut rng, &existing);

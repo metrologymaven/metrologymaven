@@ -45,6 +45,8 @@ fn query(r: &Resolver, g: &G, domain: Domain, of: NearRef, mm: &str, threads: us
 }
 #[test]
 fn inclusive_face_and_refusals() {
+    let negative=br#"{"v":1,"domain":"points","where":{"near":{"of":{"element":"00000000-0000-7000-8000-000000000001"},"distance":{"text":"-1","unit":"mm"}}}}"#;
+    assert_eq!(fid_geo_sel::query::parse_query(negative).unwrap_err().code(), "bad_quantity");
     let r = cad("plate_with_hole");
     let queries = points(&[[0.02, 0.02, -0.002], [0.02, 0.02, -0.002001], [0.2, 0.2, 1.]]);
     let face = |s: &str| NearRef::Face { body: TARGET, id: TopologyId::new(s.to_owned()).unwrap() };

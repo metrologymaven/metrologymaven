@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-inbox]
+built_pr: 926
 satisfies: [REQ-VIZ.INBOX.DIFF-003, REQ-VIZ.INBOX.DIFF-004]
 covers: []
 depends_on: [AGENT.PROPOSE.SHOW, VIZ.SHELL.DOCK]

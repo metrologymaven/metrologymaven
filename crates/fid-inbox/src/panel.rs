@@ -243,6 +243,7 @@ impl InboxPanel {
             default_area: DockArea::Right,
             owning_crate: "fid-inbox".into(),
             is_viewport: false,
+            redact_in_capture: true,
             render: Box::new(move |ui| {
                 if let Ok(mut state) = render.try_borrow_mut() {
                     state.render(ui);

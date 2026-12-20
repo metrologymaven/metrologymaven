@@ -4,10 +4,12 @@
 
 pub mod actions;
 mod command_defs;
+#[cfg(feature = "gui")]
 pub mod diff;
 pub mod gates;
 mod handlers;
 pub mod list;
+#[cfg(feature = "gui")]
 pub mod panel;
 pub mod stale;
 

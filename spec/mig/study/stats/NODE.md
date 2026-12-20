@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 926
 satisfies: [REQ-MIG.STUDY-003]
 covers: []
 depends_on: [RPT.STATS.DESC, KRN.NUM]

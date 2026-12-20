@@ -1,13 +1,17 @@
 //! A moved target may be re-executed on a fresh branch by CORE.RPL.RETGT.RUN.
 //! This module never promotes or interprets the commands it delegates.
-use crate::{
-    list::{ProposalSummary, State},
-    obj,
-};
+use crate::list::ProposalSummary;
+#[cfg(feature = "gui")]
+use crate::{list::State, obj};
+#[cfg(feature = "gui")]
 use fid_canon::CValue;
+#[cfg(feature = "gui")]
 use fid_shell::ShellBus;
+#[cfg(feature = "gui")]
 use fid_surface::Envelope;
-use fid_types::{CommandId, Digest, PrincipalKind};
+use fid_types::Digest;
+#[cfg(feature = "gui")]
+use fid_types::{CommandId, PrincipalKind};
 
 pub fn is_stale(p: &ProposalSummary, target_head: Digest) -> bool {
     p.base_head != target_head
@@ -49,6 +53,7 @@ pub fn gate(p: &ProposalSummary, target_head: Digest) -> ApplyGate {
 
 /// Forward exactly the reviewed range. CORE owns recording a retargeted execution;
 /// the stale badge changes only when an updated base arrives through the journal.
+#[cfg(feature = "gui")]
 pub fn re_execute(bus: &mut ShellBus, p: &ProposalSummary) -> Result<Envelope, &'static str> {
     if bus.principal_kind() != PrincipalKind::Human {
         return Err("human required");

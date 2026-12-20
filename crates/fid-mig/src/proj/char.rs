@@ -73,6 +73,8 @@ impl ImportedCharacteristic {
 /// Profile-selected fields after decoding a source record. The file header
 /// can carry a standard with an edition, e.g. std:asme:y14.5:2018.
 pub struct Mapper<'a> {
+    /// The importing principal selects the branch through GDT.CHAR.SPEC.
+    pub principal: Principal,
     pub profile: &'a MappingProfile,
     pub source: Digest,
     pub caller_unit: Option<&'a str>,
@@ -239,7 +241,7 @@ impl Mapper<'_> {
         model.check_limit_order().map_err(|_| Range)?;
         let mut specs = SpecState::new();
         specs
-            .create_characteristic(profiles, Principal::Human, "migration", model.parts().id.as_str(), false)
+            .create_characteristic(profiles, self.principal, "migration", model.parts().id.as_str(), false)
             .map_err(|_| Range)?;
         let mut entity = ImportedCharacteristic { model, identity, external_id, qif, specs };
         let stated = match m.select(v, "standard") {
@@ -248,7 +250,7 @@ impl Mapper<'_> {
             _ => None,
         };
         if let Some((std, defaults)) = stated.and_then(|s| Some((StdRef::parse(s).ok()?, self.defaults.get(s)?))) {
-            if entity.set_spec(profiles, Principal::Human, &std, defaults).is_err() {
+            if entity.set_spec(profiles, self.principal, &std, defaults).is_err() {
                 partial.get_or_insert(Reason::DialectUnset);
             }
         } else {

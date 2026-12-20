@@ -8,16 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# CLI and server composition only need the two journal-backed handlers.
+default = ["gui"]
+gui = ["dep:fid-shell", "dep:fid-agent", "dep:fid-surface"]
+
 [dependencies]
 fid-profile = { path = "../fid-profile" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-journal-cmd = { path = "../fid-journal-cmd" }
 fid-types = { path = "../fid-types" }
 fid-canon = { path = "../fid-canon" }
-fid-agent = { path = "../fid-agent" }
+fid-agent = { path = "../fid-agent", optional = true }
 fid-bus = { path = "../fid-bus" }
-fid-shell = { path = "../fid-shell" }
-fid-surface = { path = "../fid-surface" }
+fid-shell = { path = "../fid-shell", optional = true }
+fid-surface = { path = "../fid-surface", optional = true }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]

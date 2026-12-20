@@ -669,7 +669,7 @@ fn parse_leaf_predicate(name: &str, v: &JsonVal, ptr: &str) -> Result<Predicate,
             let dist_ptr = join_ptr(ptr, "distance");
             let distance = expect_quantity(req_field(obj, "distance", ptr)?, QtyKind::Length, &dist_ptr)?;
             if distance.si() < 0.0 {
-                return Err(bad(dist_ptr, "near distance must be non-negative"));
+                return Err(QueryError::NegativeDistance { pointer: dist_ptr });
             }
             Ok(Predicate::Near { of, distance })
         }

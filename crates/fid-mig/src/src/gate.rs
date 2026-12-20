@@ -209,7 +209,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("additionalProperties", CValue::Bool(false)),
         ])
     };
-    let params = schema(
+    let mut params = schema(
         &[],
         obj([
             (
@@ -225,6 +225,10 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("format", str_prop("A register format ID.")),
         ]),
     );
+    if let CValue::Obj(ref mut properties) = params {
+        properties.insert("minProperties".into(), CValue::Num(1.0));
+        properties.insert("maxProperties".into(), CValue::Num(1.0));
+    }
     let result = schema(
         &["admitted", "register_version", "format"],
         obj([

@@ -13,7 +13,7 @@ name = "fid"
 path = "src/bin/fid.rs"
 
 [dependencies]
-fid-inbox = { path = "../fid-inbox" }
+fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
 fid-bus = { path = "../fid-bus" }

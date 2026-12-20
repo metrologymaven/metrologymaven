@@ -1,25 +1,34 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
+#[cfg(feature = "gui")]
 mod review;
 mod support;
 
 use fid_bus::{handler::HandlerSet, principal::ChannelKind};
-use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_canon::CValue;
+#[cfg(feature = "gui")]
+use fid_canon::{parse, to_canonical_bytes};
 use fid_inbox::{
     actions::reject,
     command_defs,
-    diff::header::ProposalHeader,
     list::{list_proposals, State},
-    panel::InboxPanel,
-    stale::{gate, is_stale, ApplyGate, DisabledReason},
     UntrustedText,
 };
+#[cfg(feature = "gui")]
+use fid_inbox::{
+    diff::header::ProposalHeader,
+    panel::InboxPanel,
+    stale::{gate, is_stale, ApplyGate, DisabledReason},
+};
+#[cfg(feature = "gui")]
 use fid_journal::branch::BranchName;
 use fid_registry::CommandDecl;
+#[cfg(feature = "gui")]
 use fid_shell::{DockHost, JournalHeadEvent, PanelId, PanelUi, UiRole, UiStyleToken};
 use fid_types::{
     Digest,
     SideEffect::{W1, W2},
 };
+#[cfg(feature = "gui")]
 use std::{
     collections::BTreeSet,
     sync::Mutex,
@@ -34,23 +43,28 @@ fn registry_only_exposes_list_and_request_only_rejection() {
     assert_eq!(authorise_projection(ChannelKind::Mcp, &defs[1]).unwrap(), Projected::PendingRequest);
     let decls = defs.iter().map(CommandDecl::from_def).collect::<Vec<_>>();
     let (bytes, _) = fid_registry::manifest::export(&decls).unwrap();
-    let names = fid_surface::projection::project(&bytes).unwrap();
-    assert_eq!(names.commands.len(), 2);
-    let list = &names.commands[0];
-    assert_eq!(list.mcp_name, "view_list_proposals");
-    assert_eq!(list.cli_path, ["fid", "view", "list-proposals"]);
-    assert!(!list.human_only);
-    let reject = &names.commands[1];
-    assert_eq!(reject.mcp_name, "view_reject_proposal");
-    assert_eq!(reject.cli_path, ["fid", "view", "reject-proposal"]);
-    assert_eq!(reject.mcp_projection.as_str(), "request_only");
-    assert!(reject.human_only);
+    assert!(!bytes.is_empty());
+    #[cfg(feature = "gui")]
+    {
+        let names = fid_surface::projection::project(&bytes).unwrap();
+        assert_eq!(names.commands.len(), 2);
+        let list = &names.commands[0];
+        assert_eq!(list.mcp_name, "view_list_proposals");
+        assert_eq!(list.cli_path, ["fid", "view", "list-proposals"]);
+        assert!(!list.human_only);
+        let reject = &names.commands[1];
+        assert_eq!(reject.mcp_name, "view_reject_proposal");
+        assert_eq!(reject.cli_path, ["fid", "view", "reject-proposal"]);
+        assert_eq!(reject.mcp_projection.as_str(), "request_only");
+        assert!(reject.human_only);
+    }
     let mut handlers = HandlerSet::new();
     let source = Source::new();
     fid_inbox::register(&mut handlers, source.clone(), source, "main".into()).unwrap();
     assert_eq!(handlers.len(), 2);
 }
 
+#[cfg(feature = "gui")]
 #[test]
 fn four_rows_sorted_stable_untrusted_and_literal() {
     let source = Source::new();
@@ -73,6 +87,7 @@ fn four_rows_sorted_stable_untrusted_and_literal() {
     assert_eq!(model.role, UiRole::StaticText);
 }
 
+#[cfg(feature = "gui")]
 #[test]
 fn subscription_marks_only_old_work_and_refreshes_new_heads() {
     let source = std::sync::Arc::new(Source(Mutex::new(Record::fixture(1))));
@@ -145,6 +160,7 @@ fn reject_exact_head_one_human_event_replay_then_reopen() {
     assert_eq!(source.rows()[0].state, State::Open);
 }
 
+#[cfg(feature = "gui")]
 #[test]
 fn header_has_only_quoted_agent_text_and_both_system_mismatches() {
     let value = parse(include_bytes!("../../../fixtures/viz/inbox-brief-hostile.json")).unwrap();
