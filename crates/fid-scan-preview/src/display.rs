@@ -9,6 +9,7 @@ use wgpu::{BufferUsages as Usage, RenderPipeline};
 
 pub const HUD: &str = "PREVIEW \u{2014} NOT VALUE OF RECORD";
 
+#[derive(Clone)]
 pub struct GpuDisplay {
     pub(crate) batches: Vec<Batch>,
     pub(crate) count: u32,
@@ -134,5 +135,46 @@ impl Pass for Overlay {
             pass.draw(0..6, 0..*count + u32::from(i + 1 == self.groups.len()));
         }
         Ok(())
+    }
+}
+
+/// Camera-projected point positions in sampled order and the display LUT.
+/// Without a host camera, the offscreen viewport fits the aligned XY extent.
+pub struct Viewport {
+    pub size: [u32; 2],
+    pub clip: Option<Vec<[f32; 2]>>,
+    pub lut: Vec<[f32; 4]>,
+}
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            size: [960, 540],
+            clip: None,
+            lut: vec![[0.06, 0.26, 0.65, 1.], [0.95, 0.95, 0.95, 1.], [0.75, 0.11, 0.03, 1.]],
+        }
+    }
+}
+
+/// Completed viewport texture and compute buffers on the same device. A
+/// presentation sink can composite the texture without mapping either buffer.
+pub struct Resident {
+    pub display: GpuDisplay,
+    pub targets: FrameTargets,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl GpuDisplay {
+    pub fn render(self, graph: &mut FrameGraph, viewport: Viewport) -> Result<Resident> {
+        let [width, height] = viewport.size;
+        if !(178..=8192).contains(&width) || !(11..=8192).contains(&height) {
+            return Err(Error::InvalidInput);
+        }
+        let clip = viewport.clip.ok_or(Error::InvalidInput)?;
+        let targets = FrameTargets::new(graph, width, height).map_err(|_| Error::OOM)?;
+        let pass = self.clone().into_pass(graph, &targets, &clip, &viewport.lut, 999)?;
+        graph.register(pass).map_err(|_| Error::InvalidInput)?;
+        graph.render(&targets, wgpu::Color::BLACK).map_err(|_| Error::DEVICE_LOST)?;
+        Ok(Resident { display: self, targets, device: graph.device().clone(), queue: graph.queue().clone() })
     }
 }

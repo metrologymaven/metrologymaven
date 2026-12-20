@@ -76,6 +76,15 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
             ("nominal_digest", ty("string")),
         ],
     );
+    let resident = rec(
+        &["preview", "badge", "point_count"],
+        [
+            ("preview", obj([("type", s("boolean")), ("const", V::Bool(true))])),
+            ("badge", ty("string")),
+            ("point_count", ty("integer")),
+        ],
+    );
+    let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);
     Ok(vec![def("compare.surface_preview", "Preview surface deviations for display only", false, parameters, result)?])
 }
 pub fn colormap() -> Result<Vec<CommandDef>, DefError> {

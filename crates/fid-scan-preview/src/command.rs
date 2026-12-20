@@ -104,6 +104,49 @@ impl Preview<'_> {
         })
     }
 
+    /// Validate the selection and its requested subsampling bound before
+    /// committing any GPU work or reserving a transport result.
+    pub fn sample_count(&self, q: &Query) -> Result<u32> {
+        Ok(self.resolve(q)?.count)
+    }
+
+    /// Default orthographic camera in the nominal XY plane. The exact
+    /// deterministic sample indexes must match the compute upload.
+    pub fn fit_xy(&self, q: &Query, size: [u32; 2]) -> Result<Vec<[f32; 2]>> {
+        let input = self.resolve(q)?;
+        if size.contains(&0) {
+            return Err(Error::InvalidInput);
+        }
+        let sample = |k: u32| -> Result<[f64; 3]> {
+            let i = (u128::from(k) * u128::from(input.total) / u128::from(input.count)) as u64;
+            let p = match input.actual {
+                Points::Cloud(c) => c.data.point(i),
+                Points::Mesh(m) => m.vertex(i),
+            }
+            .ok_or(Error::InvalidInput)?;
+            input.alignment.apply_point(&p).map_err(|_| Error::InvalidInput)
+        };
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for k in 0..input.count {
+            let p = sample(k)?;
+            for (i, (lower, upper)) in lo.iter_mut().zip(&mut hi).enumerate() {
+                *lower = lower.min(p[i]);
+                *upper = upper.max(p[i]);
+            }
+        }
+        let scale = ((hi[0] - lo[0]) / size[0] as f64).max((hi[1] - lo[1]) / size[1] as f64).max(f64::MIN_POSITIVE);
+        (0..input.count)
+            .map(|k| {
+                let p = sample(k)?;
+                Ok(std::array::from_fn(|axis| {
+                    let mid = lo[axis] * 0.5 + hi[axis] * 0.5;
+                    (1.9 * (p[axis] - mid) / scale / size[axis] as f64) as f32
+                }))
+            })
+            .collect()
+    }
+
     /// Explicit readback. There is no journal or mutable project reference.
     pub fn readback_field(&self, q: &Query) -> Result<PreviewField> {
         if q.mode.as_deref().is_some_and(|mode| mode != "readback_field") {

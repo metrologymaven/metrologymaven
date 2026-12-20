@@ -53,7 +53,47 @@ fn invalid() -> Error {
 fn selection_digest(s: Option<&[bool]>) -> Option<Digest> {
     s.map(|v| Digest::from_bytes(digest_bytes(&v.iter().copied().map(u8::from).collect::<Vec<_>>()).0))
 }
-fn bin(p: &Project, a: &Args) -> Result<Pending> {
+pub const SURFACE_BIN: &str = "compare.surface_bin@1";
+impl Project {
+    /// Typed command entry point shared by the viewer scheduler and the
+    /// serialized CLI/MCP handler. Resolve the field and mesh weights here,
+    /// so display jobs cannot substitute arbitrary scalar data.
+    pub fn compare_surface_bin(
+        &self,
+        id: Uuid,
+        expected: Digest,
+        bands: &band::BandSet,
+        selected: Option<&[bool]>,
+        cancel: &dyn Fn() -> bool,
+    ) -> std::result::Result<band::Binned, band::Error> {
+        if cancel() {
+            return Err(band::Error::Cancelled);
+        }
+        let Some(Element::Field { actual, field }) = self.elements.get(&id) else {
+            return Err(band::Error::InvalidField);
+        };
+        if field.digest() != expected {
+            return Err(band::Error::Stale);
+        }
+        let weights =
+            self.mesh(*actual).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
+        let scalar = band::ScalarField {
+            digest: expected,
+            values: field.values(),
+            status: field.statuses(),
+            weights: weights.as_deref(),
+        };
+        band::surface_bin_cancellable(scalar, bands, selected, cancel)
+    }
+
+    pub fn invoke_surface_bin(&self, raw: &[u8], cancel: &dyn Fn() -> bool) -> Result<CValue> {
+        let spec = specs().find(|s| s.id == "compare.surface_bin").ok_or_else(invalid)?;
+        let params = fid_canon::parse_with_limits(raw, 65536, 6).map_err(|_| invalid())?;
+        Ok(bin(self, &Args::new(spec, &params)?, cancel)?.report)
+    }
+}
+
+fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let id = a.id("field")?;
     let Some(Element::Field { actual, field }) = p.elements.get(&id) else {
         return Err(Error::new("scan.cmp.field_not_found"));
@@ -61,16 +101,8 @@ fn bin(p: &Project, a: &Args) -> Result<Pending> {
     let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
         .map_err(|e| Error::new(e.code()))?;
     let selected = p.selection(a, "selection", *actual, "geo.selection.stale")?;
-    let weights =
-        p.mesh(*actual).ok().map(|m| band::vertex_weights(m.mesh())).transpose().map_err(|e| Error::new(e.code()))?;
-    let scalar = band::ScalarField {
-        digest: field.digest(),
-        values: field.values(),
-        status: field.statuses(),
-        weights: weights.as_deref(),
-    };
     let binned =
-        band::surface_bin(scalar, &bands, selected, &AtomicBool::new(false)).map_err(|e| Error::new(e.code()))?;
+        p.compare_surface_bin(id, field.digest(), &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
     Ok(Pending { inputs: vec![], outputs: vec![], report })
@@ -141,7 +173,7 @@ fn run_target<T>(
 
 pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
     if id == "compare.surface_bin" {
-        return bin(p, a);
+        return bin(p, a, &|| false);
     }
     let actual = a.id("actual")?;
     let is_actual = id == "compare.surface_actual";

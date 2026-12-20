@@ -3,6 +3,7 @@
 mod args;
 mod cloud;
 mod compare;
+pub use compare::SURFACE_BIN;
 mod mesh;
 mod poly;
 use args::{Args, Spec};

@@ -1393,6 +1393,7 @@ dependencies = [
  "fid-ctrl-acl",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-frame",
  "fid-geo-ooc",
  "fid-geo-types",
  "fid-inbox",

@@ -136,8 +136,14 @@ impl Sum {
 }
 
 pub fn vertex_weights(mesh: &Mesh) -> Result<Vec<f64>> {
+    vertex_weights_cancellable(mesh, &|| false)
+}
+pub fn vertex_weights_cancellable(mesh: &Mesh, cancel: &dyn Fn() -> bool) -> Result<Vec<f64>> {
     let mut weights = vec![0.; mesh.vertex_count() as usize];
-    for t in mesh.triangles() {
+    for (row, t) in mesh.triangles().enumerate() {
+        if row % 4096 == 0 && cancel() {
+            return Err(Error::Cancelled);
+        }
         let [a, b, c] = t.map(|i| mesh.vertex(i).ok_or(Error::InvalidField));
         let (a, b, c) = (a?, b?, c?);
         let [x, y, z] = [0, 1, 2].map(|k| b[k] - a[k]);
@@ -163,6 +169,16 @@ pub fn surface_bin(
     selection: Option<&[bool]>,
     cancel: &AtomicBool,
 ) -> Result<Binned> {
+    surface_bin_cancellable(f, bands, selection, &|| cancel.load(Ordering::Relaxed))
+}
+
+/// Poll the scheduler and viewport cancellation sources in one traversal.
+pub fn surface_bin_cancellable(
+    f: ScalarField<'_>,
+    bands: &BandSet,
+    selection: Option<&[bool]>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Binned> {
     let n = f.values.len();
     if f.status.len() != n || f.weights.is_some_and(|w| w.len() != n) {
         return Err(Error::InvalidField);
@@ -175,7 +191,7 @@ pub fn surface_bin(
     let mut total = Sum::default();
     let mut no_data_count = 0;
     for (i, &v) in f.values.iter().enumerate() {
-        if i % 4096 == 0 && cancel.load(Ordering::Relaxed) {
+        if i % 4096 == 0 && cancel() {
             return Err(Error::Cancelled);
         }
         if f.status[i] != DevStatus::Valid || selection.is_some_and(|s| !s[i]) {
