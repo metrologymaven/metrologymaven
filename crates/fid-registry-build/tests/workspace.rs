@@ -661,3 +661,23 @@ fn names_matches_bare_words_only() {
     assert!(names_in(&parse(br#"{"cmm.move_to":1}"#).unwrap(), "cmm.move_to"));
     assert!(!names_in(&parse(br#"{"x":"cmm.move_tool"}"#).unwrap(), "cmm.move_to"));
 }
+
+#[test]
+fn lod_settings_are_display_only_and_have_machine_and_user_defaults() {
+    let registry = workspace_settings(&workspace_catalogue().unwrap()).unwrap();
+    for (key, default) in [
+        ("point_budget", "5000000"),
+        ("gpu_mem_fraction", "0.7"),
+        ("upload_per_frame", "67108864"),
+        ("point_path", r#""auto""#),
+        ("point_splat", r#""pixel""#),
+    ] {
+        let setting = registry.get(&format!("viz.render.{key}")).unwrap();
+        assert_eq!(setting.owner(), "viz");
+        assert!(!setting.admin());
+        assert_eq!(setting.default_value(), &parse(default.as_bytes()).unwrap());
+        assert!(setting.allows(fid_store::settings::Scope::User));
+        assert!(setting.allows(fid_store::settings::Scope::Machine));
+        assert!(!setting.allows(fid_store::settings::Scope::Project));
+    }
+}

@@ -209,11 +209,12 @@ impl fmt::Debug for SettingsSource {
 /// rotation settings `journal.activity_log_*` (CORE.JRN.STREAM.ALOG); `fid-report` the report
 /// designer grid pitch `report.grid_pitch` (RPT.DESIGN.PLACE.FRAME); `fid-store` the telemetry
 /// consent record `privacy.telemetry_consent` (CORE.STO.PRIV).
-pub const SETTINGS_SOURCES: [SettingsSource; 6] = [
+pub const SETTINGS_SOURCES: [SettingsSource; 7] = [
     SettingsSource { krate: "fid-bus", settings: fid_bus::policy::fs::fs_settings },
     SettingsSource { krate: "fid-capture", settings: fid_view_defs::redaction_settings },
     SettingsSource { krate: "fid-catalog", settings: fid_catalog::catalog_settings },
     SettingsSource { krate: "fid-journal", settings: fid_journal::stream::activity_settings },
+    SettingsSource { krate: "fid-render", settings: fid_view_defs::point_settings },
     SettingsSource { krate: "fid-report", settings: fid_report::layout::frame::report_settings },
     SettingsSource { krate: "fid-store", settings: fid_store::privacy::privacy_settings },
 ];
