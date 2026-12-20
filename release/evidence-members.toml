@@ -1,0 +1,106 @@
+# The members of the evidence bundle of a release (spec node QUAL.EVID.ASSEMBLE).
+#
+# Read by `cargo xtask qual evidence assemble`. Beta, stable and lts releases need a required member
+# of each of the eleven kinds. `input` is below the folder that the release workflow collects the
+# reports in, and all of them are JSON; `*` at the start of a name stands for every file that ends like the rest. `names` says
+# which fields of a report have to equal which digest of the bundled kernel manifest, so that a
+# report about another kernel stops the release.
+#
+# "Not built" means: the producer does not write this file yet, and the fields named here are what
+# it will have to write.
+
+schema = "qual-evidence-members/1"
+
+[[member]]
+kind = "kernel_manifest"
+input = "kernel/kernel-manifest.json"
+producer = "KRN.MAN.MANI"
+required = true
+redistribution = "public"
+
+# The report itself leaves out the numbers of every reference set that may not be passed on
+# (KRN.MAN.VAL.RPT, REQ-004). So the file is public. It has to be about the WebAssembly module and
+# not about a native build: that module is the kernel of the release.
+[[member]]
+kind = "validation_report"
+input = "kernel/validation-report.json"
+producer = "KRN.MAN.VAL"
+required = true
+redistribution = "public"
+names = { "/artifact_sha256" = "kernel_wasm", "/rdl_suite_digest" = "rdl_suite" }
+
+[[member]]
+kind = "xart_report"
+input = "kernel/xart-report.json"
+producer = "KRN.MAN.XART"
+required = true
+redistribution = "public"
+status = { field = "/gate", pass = "pass", fail = "fail" }
+names = { "/wasm_artifact_sha256" = "kernel_wasm" }
+
+[[member]]
+kind = "rdl_release"
+input = "kernel/rdl-release.json"
+producer = "UNC.RDL.FREEZE"
+required = true
+redistribution = "public"
+names = { "/suite_digest" = "rdl_suite" }
+
+# Not built.
+[[member]]
+kind = "ors_stats"
+input = "ors/statistics.json"
+producer = "UNC.ORS.RUN"
+required = true
+redistribution = "public"
+names = { "/kernel_manifest_digest" = "kernel_manifest" }
+
+# Not built.
+[[member]]
+kind = "replay_corpus"
+input = "replay/corpus-report.json"
+producer = "TRUST.REPLAY.CORPUS"
+required = true
+redistribution = "public"
+names = { "/kernel_manifest_digest" = "kernel_manifest" }
+
+# One for each download, named after it.
+[[member]]
+kind = "sbom"
+input = "sbom/*.spdx.json"
+producer = "ECO.REL.SIGN.SBOM"
+required = true
+redistribution = "public"
+
+[[member]]
+kind = "vex"
+# Written by `qual vex publish` (QUAL.SBOM.VEX); no workflow runs it yet. Without findings the
+# document has no statements (D-066).
+input = "sbom/vex.json"
+producer = "QUAL.SBOM.VEX"
+required = true
+redistribution = "public"
+
+# Written by `qual vuln-scan --mode release` (QUAL.SBOM.SCAN); no job runs it yet.
+[[member]]
+kind = "vuln_gate"
+input = "sbom/vuln-gate.json"
+producer = "QUAL.SBOM.SCAN"
+required = true
+redistribution = "public"
+status = { field = "/verdict", pass = "pass", fail = "block" }
+
+# Not built.
+[[member]]
+kind = "change_impact"
+input = "evidence/change-impact.json"
+producer = "QUAL.EVID.IMPACT"
+required = true
+redistribution = "public"
+
+[[member]]
+kind = "anomalies"
+input = "evidence/anomalies.json"
+producer = "QUAL.EVID.ANOM"
+required = true
+redistribution = "public"

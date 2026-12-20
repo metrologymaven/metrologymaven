@@ -71,7 +71,7 @@ pub const MAX_TOTAL_POINTS: u64 = 1_000_000;
 /// rounding resolution of the coordinates).
 pub const MIN_RMS_RATIO: &str = "1e-10";
 /// Format tag of the points blob that each record's `inputs` digest names.
-pub const POINTS_FORMAT: &str = "rdl-points/v1";
+pub use fid_rdl::POINTS_FORMAT;
 /// Licence of every generated record.
 pub const LICENCE: &str = "CC-BY-4.0";
 /// Smallest and largest accepted `extent` in metres.

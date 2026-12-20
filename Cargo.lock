@@ -2374,6 +2374,7 @@ dependencies = [
  "fid-canon",
  "fid-journal",
  "fid-registry",
+ "fid-sign-core",
  "fid-surface",
  "fid-types",
  "fid-uuid",

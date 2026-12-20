@@ -15,7 +15,6 @@
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_kci::kci::Sha256;
-use fid_rdl::RdlDataset;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -32,7 +31,7 @@ use crate::call::{kernel_answer, kernel_call, value_at, Answer};
 pub const RUN_RESULTS_SCHEMA: &str = "val-run-results/v1";
 /// Maximum TOML mapping or criteria file size (1 MiB).
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
-/// Maximum release manifest or record file size (16 MiB).
+/// Maximum size of a release that has the cases in it (16 MiB).
 pub const MAX_RELEASE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum JSON nesting depth for release/output parsing.
 pub const MAX_JSON_DEPTH: usize = 32;
@@ -221,6 +220,11 @@ pub struct MappingTable {
 impl MappingTable {
     pub fn lookup(&self, set: &str, primitive: &str, case_type: &str) -> Option<&Mapping> {
         self.entries.get(&(set.to_string(), primitive.to_string(), case_type.to_string()))
+    }
+
+    /// Whether there is a mapping for any shape of `set`.
+    pub fn knows(&self, set: &str) -> bool {
+        self.entries.keys().any(|(of, _, _)| of == set)
     }
 
     pub fn len(&self) -> usize {
@@ -541,7 +545,7 @@ pub struct ReleaseCase {
     pub reference: BTreeMap<String, ReferenceParam>,
 }
 
-/// A frozen RDL release loaded from `release.json`.
+/// A release with its cases.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub release_id: String,
@@ -549,16 +553,35 @@ pub struct Release {
     pub cases: Vec<ReleaseCase>,
 }
 
-/// Loads a frozen release manifest from `path` (bounded `<= 16 MiB`).
-/// Also validates any referenced `rdl_record` file via `fid_rdl::RdlDataset::from_json` when present.
-pub fn load_release(path: &Path) -> Result<Release, ValError> {
-    let raw = read_bounded(path, MAX_RELEASE_BYTES, ValError::ReleaseInvalid)?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    parse_release_json(&raw, Some(base_dir))
+impl Release {
+    /// Whether the cases come from a frozen release. [`parse_release_json`] refuses its name.
+    pub fn is_frozen(&self) -> bool {
+        self.release_id.starts_with(fid_rdl::RELEASE_NAME_PREFIX)
+    }
 }
 
-/// Parses a release manifest from canonical JSON bytes.
-pub fn parse_release_json(bytes: &[u8], base_dir: Option<&Path>) -> Result<Release, ValError> {
+/// Loads a release from `path`: a frozen one (`rdl-release/v1`) with the records and inputs next to
+/// it, or a file that has the cases in it, as the fixtures do.
+pub fn load_release(path: &Path) -> Result<Release, ValError> {
+    let raw = read_bounded(path, fid_rdl::MAX_RELEASE_BYTES, ValError::ReleaseInvalid)?;
+    let schema = parse_with_limits(&raw, fid_rdl::MAX_RELEASE_BYTES, MAX_JSON_DEPTH).ok();
+    let schema = schema.and_then(|v| match v {
+        CValue::Obj(mut o) => o.remove("schema"),
+        _ => None,
+    });
+    if schema == Some(CValue::Str(fid_rdl::RELEASE_SCHEMA.to_string())) {
+        return crate::frozen::load(&raw, path.parent().unwrap_or_else(|| Path::new(".")));
+    }
+    parse_release_json(&raw)
+}
+
+/// Format tag of a release that has the cases in it.
+pub const INLINE_SCHEMA: &str = "val-release/v1";
+
+/// Parses a release that has the cases in it. It is for tests of the harness: nothing ties its cases
+/// to records, so it cannot have the name of a frozen release, and its digest has to be that of the
+/// cases, in canonical JSON.
+pub fn parse_release_json(bytes: &[u8]) -> Result<Release, ValError> {
     let val = parse_with_limits(bytes, MAX_RELEASE_BYTES, MAX_JSON_DEPTH).map_err(|e| match e {
         CanonError::InputLimit => ValError::ReleaseInvalid("release exceeds size/depth limit".into()),
         other => ValError::ReleaseInvalid(format!("invalid release JSON: {other}")),
@@ -566,23 +589,25 @@ pub fn parse_release_json(bytes: &[u8], base_dir: Option<&Path>) -> Result<Relea
     let CValue::Obj(o) = val else {
         return Err(ValError::ReleaseInvalid("release root must be a JSON object".into()));
     };
+    if o.get("schema") != Some(&CValue::Str(INLINE_SCHEMA.into())) {
+        let known = format!("schema is neither {} nor {INLINE_SCHEMA}", fid_rdl::RELEASE_SCHEMA);
+        return Err(ValError::ReleaseInvalid(known));
+    }
     let release_id = match o.get("release_id") {
+        Some(CValue::Str(s)) if s.starts_with(fid_rdl::RELEASE_NAME_PREFIX) => {
+            return Err(ValError::ReleaseInvalid(format!("{INLINE_SCHEMA} cannot have the name of a frozen release")));
+        }
         Some(CValue::Str(s)) if !s.is_empty() => s.clone(),
         _ => return Err(ValError::ReleaseInvalid("missing or empty release_id".into())),
     };
-    let suite_digest = match o.get("suite_digest") {
-        Some(CValue::Str(s)) => {
-            Digest::parse(s).map_err(|_| ValError::ReleaseInvalid("invalid suite_digest".into()))?
-        }
-        _ => {
-            let mut h = Sha256::new();
-            h.update(bytes);
-            Digest::from_bytes(h.finish())
-        }
-    };
-    let Some(CValue::Arr(case_vals)) = o.get("cases") else {
+    let Some(cases @ CValue::Arr(case_vals)) = o.get("cases") else {
         return Err(ValError::ReleaseInvalid("missing cases array".into()));
     };
+    let canonical = to_canonical_bytes(cases).map_err(|e| ValError::ReleaseInvalid(format!("cases: {e}")))?;
+    let suite_digest = crate::call::digest(&canonical);
+    if o.get("suite_digest") != Some(&CValue::Str(suite_digest.as_str().into())) {
+        return Err(ValError::ReleaseInvalid("suite_digest is not that of the cases".into()));
+    }
 
     let mut cases = Vec::with_capacity(case_vals.len());
     for (idx, cv) in case_vals.iter().enumerate() {
@@ -601,13 +626,6 @@ pub fn parse_release_json(bytes: &[u8], base_dir: Option<&Path>) -> Result<Relea
         let set_version = get_s("set_version")?;
         let primitive = get_s("primitive")?;
         let case_type = get_s("case_type")?;
-
-        // If the case points to an `rdl-dataset/v1` record file, validate it through fid-rdl.
-        if let (Some(CValue::Str(rel_rec)), Some(dir)) = (co.get("rdl_record"), base_dir) {
-            let rec_bytes = read_bounded(&dir.join(rel_rec), fid_rdl::MAX_RECORD_BYTES, ValError::ReleaseInvalid)?;
-            let _ds = RdlDataset::from_json(&rec_bytes)
-                .map_err(|e| ValError::ReleaseInvalid(format!("{ctx}.rdl_record: {e}")))?;
-        }
 
         let Some(CValue::Arr(pts_arr)) = co.get("points") else {
             return Err(ValError::ReleaseInvalid(format!("{ctx}: missing points array")));
@@ -1030,6 +1048,11 @@ pub fn run_validation(
         }
         if let Some(mapping) = mappings.lookup(&case.set, &case.primitive, &case.case_type) {
             mapping.covers(case)?;
+        } else if release.is_frozen() && mappings.knows(&case.set) {
+            // The set is one that should be compared, so its record or the table is wrong.
+            let shape = format!("{} {}", case.primitive, case.case_type);
+            let why = format!("{}: the mapping table has no {shape} in the set {}", case.case_id, case.set);
+            return Err(ValError::MappingInvalid(why));
         }
     }
 

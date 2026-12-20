@@ -18,6 +18,7 @@
 pub mod command;
 mod error;
 pub mod ext;
+pub mod points;
 pub mod record;
 pub mod release;
 pub mod tracim;
@@ -29,6 +30,7 @@ pub use command::{
     MAX_ENTRY_BYTES, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH, MAX_RECORDS, MCP_LIST, MCP_SHOW, SHOW_DATASET,
 };
 pub use error::RdlError;
+pub use points::{parse_points, MAX_POINTS_BYTES, POINTS_FORMAT};
 pub use record::{
     aim_ok, generator_id_ok, is_control_or_format, licence_ok, licence_redistributable, parse_id, version_ok, BlobRef,
     CrossCheck, CrossOutcome, GeneratorRecord, HexF64, Kind, Provenance, RdlDataset, RefOutput, Reference, Tier, Unit,
