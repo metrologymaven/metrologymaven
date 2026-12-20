@@ -167,6 +167,13 @@ pub struct EntityRef<'a> {
 /// never depends on the project crate. Read methods only: every method takes `&self` and
 /// returns owned values or shared references.
 pub trait StateView {
+    /// Committed project operations at this head in replay order. Each pair
+    /// carries the actual entry hash and the immutable domain event. Hosts
+    /// without a project expose no operations. No activity or proposal entries
+    /// from another branch are visible here.
+    fn project_events(&self) -> &[(Digest, Arc<Event>)] {
+        &[]
+    }
     /// The entity with this ID, if it exists.
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>;
     /// The hash of the branch head the call runs against.
