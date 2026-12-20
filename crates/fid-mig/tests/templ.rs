@@ -207,7 +207,17 @@ fn forms() {
     let mut compatible = Store::new(id(0));
     fs::write(dir.join("label.json"), bindings.replace("\"number\"", "\"text\"")).unwrap();
     let (labelled, _) = compatible.import_form(&io, &human, req(FORM, "root://out/label.json")).unwrap();
-    exercise_labels(&mut store, &approved, &mut compatible, &labelled, &roots, &dir);
+    let with_companion =
+        bindings.replace(r#""field": "characteristic_id""#, r#""field": "actual", "labels_for": "actual""#);
+    fs::write(dir.join("pair.json"), with_companion.replace(r#""labels_for": "actual""#, r#""labels_for": "h1""#))
+        .unwrap();
+    assert_eq!(
+        compatible.import_form(&io, &human, req(FORM, "root://out/pair.json")).unwrap_err().code,
+        "formmap_invalid_binding"
+    );
+    fs::write(dir.join("pair.json"), with_companion).unwrap();
+    let (paired, _) = compatible.import_form(&io, &human, req(FORM, "root://out/pair.json")).unwrap();
+    exercise_labels(&mut store, &approved, &mut compatible, &labelled, &paired, &roots, &dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -308,6 +318,7 @@ fn exercise_labels(
     v: &Version,
     compatible: &mut Store,
     labelled: &Version,
+    paired: &Version,
     roots: &RootSet,
     dir: &std::path::Path,
 ) {
@@ -357,6 +368,12 @@ fn exercise_labels(
         fields: &Numeric,
         records: BTreeMap::from([(id(8), (&record, &characteristic, &ctx))]),
     };
+    let report = store.check_form_map(v, &run).unwrap();
+    check(&report, "FORM_LABELS_UNSUPPORTED", 1);
+    check(&report, "UNBOUND_REQUIRED", 14);
+    let CValue::Obj(report) = report else { unreachable!() };
+    let CValue::Arr(findings) = &report["findings"] else { unreachable!() };
+    assert!(findings.iter().any(|f| matches!(f,CValue::Obj(e) if e["binding_id"]==CValue::Str("actual[0]".into()) && e["reason"]==CValue::Str("FORM_LABELS_UNSUPPORTED".into()))));
     assert_eq!(store.fill_form(roots, v, &run, fill("unsafe.xlsx")).unwrap_err().code, "form_labels_unsupported");
     assert!(!dir.join("unsafe.xlsx").exists());
     compatible.fill_form(roots, labelled, &run, fill("labelled.xlsx")).unwrap();
@@ -367,4 +384,34 @@ fn exercise_labels(
     .unwrap();
     let shown = output.sheets[1].cells[&(2, 2)].value().unwrap();
     assert!(shown.contains("interpretation: provisional") && shown.contains("mm"), "{shown}");
+    let signed = InterpretationStatus::test_of_record_bytes(br#"{"interpretation":"signed_off","interpretation_rules":[{"status":"signed_off"}],"schema":"fid.gdt-result/2"}"#);
+    let ordinary = ValueRecord { interpretation: signed, record_digest: signed.record_digest(), ..record.clone() };
+    for (record, name, provisional) in [(&record, "pair.xlsx", true), (&ordinary, "signed.xlsx", false)] {
+        let run = Run {
+            id: "r1",
+            head: JournalHead::new(Digest::from_bytes([1; 32])),
+            fields: &Numeric,
+            records: BTreeMap::from([(id(8), (record, &characteristic, &ctx))]),
+        };
+        let check_result = compatible.check_form_map(paired, &run).unwrap();
+        check(&check_result, "MAPPED", 3);
+        compatible.fill_form(roots, paired, &run, fill(name)).unwrap();
+        let book = xlsx::read(
+            &fs::read(dir.join(name)).unwrap(),
+            Budget::new(Principal::Script, &Default::default()).unwrap(),
+        )
+        .unwrap();
+        let cells = &book.sheets[1].cells;
+        assert_eq!(cells[&(2, 2)].kind, xlsx::Kind::Number);
+        assert_eq!(cells[&(2, 2)].value().unwrap().parse::<f64>().unwrap(), 1.0);
+        assert_eq!(cells[&(2, 1)].kind, xlsx::Kind::Str);
+        let text = cells[&(2, 1)].value().unwrap();
+        assert_eq!(text.contains("interpretation: provisional"), provisional, "{text}");
+        assert!(text.starts_with("mm | "), "{}", text);
+        let fmt = fid_report::fmt::fmt_value(record, &characteristic, &ctx).unwrap();
+        let shown = fmt.text();
+        for message in shown.markers.iter().map(|m| &m.text).chain(shown.labels.iter().map(|l| &l.text)) {
+            assert!(text.contains(message.as_str()), "{text}");
+        }
+    }
 }

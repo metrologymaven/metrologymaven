@@ -39,6 +39,10 @@ pub(super) struct Binding {
     pub expected: String,
     pub formats: Vec<Option<String>>,
     pub merged: bool,
+    /// A text binding may carry the displayed unit, markers and all labels of
+    /// a numeric result in the same header group or repetition row.
+    pub labels_for: Option<String>,
+    pub has_companion: bool,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Repeat {
@@ -190,12 +194,44 @@ impl Validation {
             expected: expected.into(),
             formats,
             merged: a != b && repeat.is_none(),
+            labels_for: if o.contains_key("labels_for") {
+                if expected != "text" {
+                    return Err(bad(id));
+                }
+                Some(text(o, "labels_for")?.to_owned())
+            } else {
+                None
+            },
+            has_companion: false,
         })
     }
 }
 fn sheet<'a>(o: &Fields, book: &'a Workbook) -> Result<&'a Sheet> {
     let name = text(o, "sheet")?;
     book.sheets.iter().find(|s| s.name.raw() == name).ok_or_else(|| bad(text(o, "id").unwrap_or("sheet")))
+}
+/// Pair only bindings resolving to the very same result at the same row.
+fn companions(group: &mut [Binding]) -> Result<()> {
+    let mut pending = BTreeMap::new();
+    for b in group.iter() {
+        if let Some(id) = &b.labels_for {
+            if pending.insert(id.clone(), (b.sheet.clone(), b.field.clone())).is_some() {
+                return Err(bad(id));
+            }
+        }
+    }
+    for b in group {
+        if let Some((sheet, field)) = pending.remove(&b.id) {
+            if b.expected != "number" || b.sheet != sheet || b.field != field {
+                return Err(bad(&b.id));
+            }
+            b.has_companion = true;
+        }
+    }
+    if let Some(id) = pending.keys().next() {
+        return Err(bad(id));
+    }
+    Ok(())
 }
 fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMap> {
     let Obj(root) = &mut bindings else { return Err(bad("bindings")) };
@@ -209,6 +245,7 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
         let Obj(o) = h else { return Err(bad("header")) };
         headers.push(check.binding(o, sheet(o, book)?, None)?);
     }
+    companions(&mut headers)?;
     if let Some(Arr(repeats)) = root.get_mut("repetition") {
         for item in repeats {
             let Obj(o) = item else { return Err(bad("repetition")) };
@@ -241,6 +278,7 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
             if columns.is_empty() {
                 return Err(bad(&id));
             }
+            companions(&mut columns)?;
             rules.push(Repeat { id, step, available, order, columns });
             for (key, n) in [("first_row", first), ("last_row", last), ("step", step)] {
                 o.insert(key.into(), s(n));

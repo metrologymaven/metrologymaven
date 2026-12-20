@@ -21,6 +21,7 @@ pub struct Run<'a> {
 pub(super) struct Plan {
     pub patches: BTreeMap<String, BTreeMap<Address, (bool, String)>>,
     pub overflow: bool,
+    pub blocked: Option<Error>,
     findings: Vec<CValue>,
     items: Vec<CValue>,
     summary: BTreeMap<&'static str, usize>,
@@ -82,23 +83,28 @@ impl Plan {
         };
         let mut number = false;
         let text = match value {
+            Some(FieldValue::Text(_)) if b.labels_for.is_some() => None,
             Some(FieldValue::Text(t)) => Some(t.untrusted_value().as_str().to_owned()),
             Some(FieldValue::Result(uuid)) => {
                 if let Some((record, ch, ctx)) = run.records.get(uuid) {
                     let v = fmt_value(record, ch, ctx).map_err(|_| "report.unformattable")?;
                     let shown = v.text();
                     if b.expected == "text" {
-                        let mut cell = format!("{} {}", shown.display, shown.unit.symbol());
+                        let mut cell = if b.labels_for.is_some() {
+                            shown.unit.symbol().to_owned()
+                        } else {
+                            format!("{} {}", shown.display, shown.unit.symbol())
+                        };
                         for message in shown.markers.iter().map(|m| &m.text).chain(shown.labels.iter().map(|l| &l.text))
                         {
                             cell.push_str(" | ");
                             cell.push_str(message);
                         }
                         Some(cell)
-                    } else if !shown.labels.is_empty() || !shown.markers.is_empty() {
-                        // No label cell is defined by a numeric binding. Never drop
-                        // mandatory interpretation, basis, uncertainty or decision text.
-                        return Err(Error { code: "form_labels_unsupported", binding: id });
+                    } else if b.expected == "number" && !b.has_companion {
+                        self.item(&id, kind, "UNSUPPORTED", Some("FORM_LABELS_UNSUPPORTED"), None);
+                        self.blocked.get_or_insert(Error { code: "form_labels_unsupported", binding: id });
+                        return Ok(());
                     } else {
                         number = true;
                         Some(shown.canonical.into())
@@ -138,8 +144,11 @@ pub(super) fn plan(form: &map::FormMap, run: &Run<'_>) -> Result<Plan> {
     if run.id.is_empty() {
         return Err("run_not_found".into());
     }
+    // Query a shared header field only once, including its companion.
+    let mut headers = BTreeMap::new();
     for binding in &form.headers {
-        plan.resolve(run, binding, None, find_field(&[run.fields], &binding.field).as_ref())?;
+        let value = headers.entry(&binding.field).or_insert_with(|| find_field(&[run.fields], &binding.field));
+        plan.resolve(run, binding, None, value.as_ref())?;
     }
     let table = FieldId::new("characteristics").ok_or("run_not_found")?;
     for rule in &form.rules {
@@ -176,6 +185,7 @@ impl Store {
             "REPETITION_OVERFLOW",
         ]
         .into_iter()
+        .chain(p.blocked.is_some().then_some("FORM_LABELS_UNSUPPORTED"))
         .map(|k| (k.to_string(), s(p.summary.get(k).copied().unwrap_or(0))))
         .collect();
         Ok(obj([

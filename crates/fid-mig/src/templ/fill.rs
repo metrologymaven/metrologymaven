@@ -88,6 +88,9 @@ impl Store {
             return Err("extension_refused".into());
         }
         let plan = check::plan(form, run)?;
+        if let Some(error) = plan.blocked {
+            return Err(error);
+        }
         if plan.overflow && !options.allow_truncate {
             return Err("form_overflow".into());
         }
