@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:m="urn:mini" targetNamespace="urn:mini" elementFormDefault="qualified">
+ <xs:simpleType name="MeasureType"><xs:restriction base="xs:decimal"><xs:minInclusive value="-10"/></xs:restriction></xs:simpleType>
+ <xs:complexType name="ItemType"><xs:attribute name="id" type="xs:unsignedInt" use="required"/></xs:complexType>
+ <xs:complexType name="SpecialType"><xs:complexContent><xs:extension base="m:ItemType"><xs:attribute name="note" type="xs:string"/></xs:extension></xs:complexContent></xs:complexType>
+ <xs:complexType name="RefType"><xs:attribute name="target" type="xs:unsignedInt" use="required"/></xs:complexType>
+ <xs:complexType name="ItemsType"><xs:sequence>
+  <xs:element name="Item" type="m:ItemType" maxOccurs="unbounded"/>
+  <xs:element name="Ref" type="m:RefType" maxOccurs="unbounded"/>
+  <xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="A" type="m:MeasureType"/><xs:element name="B" type="xs:string"/></xs:choice>
+ </xs:sequence></xs:complexType>
+ <xs:element name="Items" type="m:ItemsType">
+  <xs:key name="ItemKey"><xs:selector xpath="m:Item"/><xs:field xpath="@id"/></xs:key>
+  <xs:keyref name="Link" refer="m:ItemKey"><xs:selector xpath="m:Ref"/><xs:field xpath="@target"/></xs:keyref>
+ </xs:element>
+</xs:schema>

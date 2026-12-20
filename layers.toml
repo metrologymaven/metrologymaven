@@ -178,6 +178,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-res" = "services"
 "fid-xml" = "services"
 "fid-qif" = "services"
+"fid-qif-model" = "services"
 "fid-ctrl" = "services"
 # Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
 "fid-ctrl-acl" = "services"

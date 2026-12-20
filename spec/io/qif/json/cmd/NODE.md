@@ -8,7 +8,9 @@ status: leaf
 phase: P0
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-qif]
+built_pr: 930
 satisfies: [REQ-IO.QIF.JSON-004, REQ-IO.QIF.JSON-006]
 covers: []
 depends_on: [IO.QIF.JSON.PROJ, IO.QIF.JSON.AGENT, IO.QIF.JSON.DIGEST, IO.QIF.IDS.MAP, IO.REG.ENV.IMPORT, IO.REG.ENV.EXPORT]

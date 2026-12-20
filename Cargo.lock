@@ -2384,8 +2384,13 @@ dependencies = [
  "fid-canon",
  "fid-io-reg",
  "fid-project",
+ "fid-qif-ir",
+ "fid-qif-model",
+ "fid-registry",
+ "fid-replay",
  "fid-types",
  "fid-xml",
+ "regex",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2410,6 +2415,16 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-types",
+ "regex",
+]
+
+[[package]]
+name = "fid-qif-model"
+version = "0.0.1"
+dependencies = [
+ "fid-io-reg",
+ "fid-qif-ir",
+ "fid-xml",
 ]
 
 [[package]]
@@ -2490,6 +2505,7 @@ dependencies = [
  "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
+ "fid-qif",
  "fid-qual",
  "fid-rdl",
  "fid-registry",

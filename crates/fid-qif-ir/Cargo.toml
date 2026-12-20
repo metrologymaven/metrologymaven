@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+regex = "1"
 # RFC 8785 canonical JSON and SHA-256 for qif-ir.json (layer model).
 fid-canon = { path = "../fid-canon" }
 # Shared sha256: digest type (AGENTS.md rule 14, layer num).

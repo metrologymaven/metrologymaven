@@ -1,0 +1,42 @@
+# qif-gen 0.0.1 sha256:25043622bfa1958d1f3ff509a5896dc8039b979bec2cba3f7a24aaa16b44382c
+[package]
+name = "fid-qif-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-xml = { path = "../fid-xml" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-qif-ir = { path = "../fid-qif-ir" }
+
+[lints]
+workspace = true
+
+[features]
+default = ["auxiliary", "characteristics", "expressions", "features", "genericexpressions", "geometry", "intermediatespmi", "primitives", "primitivespd", "primitivespmi", "qifdocument", "qifmeasurementresources", "qifplan", "qifproduct", "qifresults", "qifrules", "qifstatistics", "statistics", "topology", "traceability", "units", "visualization"]
+auxiliary = []
+characteristics = []
+expressions = []
+features = []
+genericexpressions = []
+geometry = []
+intermediatespmi = []
+primitives = []
+primitivespd = []
+primitivespmi = []
+qifdocument = []
+qifmeasurementresources = []
+qifplan = []
+qifproduct = []
+qifresults = []
+qifrules = []
+qifstatistics = []
+statistics = []
+topology = []
+traceability = []
+units = []
+visualization = []

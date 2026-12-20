@@ -1,0 +1,27 @@
+// qif-gen 0.0.1 sha256:25043622bfa1958d1f3ff509a5896dc8039b979bec2cba3f7a24aaa16b44382c
+use super::*;
+model!(ActualProductTraceabilityType, "{http://qifstandards.org/xsd/qif3}ActualProductTraceabilityType");
+simple!(CheckStatusEnumType, "{http://qifstandards.org/xsd/qif3}CheckStatusEnumType");
+model!(EnvironmentType, "{http://qifstandards.org/xsd/qif3}EnvironmentType");
+model!(EnvironmentsType, "{http://qifstandards.org/xsd/qif3}EnvironmentsType");
+model!(ErrorsType, "{http://qifstandards.org/xsd/qif3}ErrorsType");
+simple!(InspectionModeEnumType, "{http://qifstandards.org/xsd/qif3}InspectionModeEnumType");
+model!(InspectionProgramType, "{http://qifstandards.org/xsd/qif3}InspectionProgramType");
+simple!(InspectionScopeEnumType, "{http://qifstandards.org/xsd/qif3}InspectionScopeEnumType");
+model!(InspectionSoftwareItemsType, "{http://qifstandards.org/xsd/qif3}InspectionSoftwareItemsType");
+model!(InspectionTraceabilityType, "{http://qifstandards.org/xsd/qif3}InspectionTraceabilityType");
+model!(ManufacturingProcessTraceabilitiesType, "{http://qifstandards.org/xsd/qif3}ManufacturingProcessTraceabilitiesType");
+model!(ManufacturingProcessTraceabilityType, "{http://qifstandards.org/xsd/qif3}ManufacturingProcessTraceabilityType");
+model!(PartialInspectionType, "{http://qifstandards.org/xsd/qif3}PartialInspectionType");
+model!(PreInspectionTraceabilityType, "{http://qifstandards.org/xsd/qif3}PreInspectionTraceabilityType");
+model!(ProcessParameterType, "{http://qifstandards.org/xsd/qif3}ProcessParameterType");
+model!(ProcessParametersType, "{http://qifstandards.org/xsd/qif3}ProcessParametersType");
+simple!(ProductDataQualityAreaEnumType, "{http://qifstandards.org/xsd/qif3}ProductDataQualityAreaEnumType");
+model!(ProductDataQualityAreaType, "{http://qifstandards.org/xsd/qif3}ProductDataQualityAreaType");
+model!(ProductDataQualityCheckType, "{http://qifstandards.org/xsd/qif3}ProductDataQualityCheckType");
+model!(ProductDataQualityChecksType, "{http://qifstandards.org/xsd/qif3}ProductDataQualityChecksType");
+model!(ProductDataQualityType, "{http://qifstandards.org/xsd/qif3}ProductDataQualityType");
+model!(ProductTraceabilityType, "{http://qifstandards.org/xsd/qif3}ProductTraceabilityType");
+simple!(TimeDescriptionEnumType, "{http://qifstandards.org/xsd/qif3}TimeDescriptionEnumType");
+model!(TimeDescriptionType, "{http://qifstandards.org/xsd/qif3}TimeDescriptionType");
+model!(ValidationCountsType, "{http://qifstandards.org/xsd/qif3}ValidationCountsType");

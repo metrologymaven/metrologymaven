@@ -1,0 +1,21 @@
+# qif-gen 0.0.1 sha256:1e0fa490fafe5df5d7f75843d69543d4bc2556279ddab4421254b7cbd8b592bf
+[package]
+name = "fid-qif-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-xml = { path = "../fid-xml" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-qif-ir = { path = "../fid-qif-ir" }
+
+[lints]
+workspace = true
+
+[features]
+default = ["mini"]
+mini = []

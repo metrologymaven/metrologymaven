@@ -7,6 +7,7 @@
 //!
 //! Pure, deterministic (`D0`), `BTreeMap` only, bounded decoding, zero panics.
 
+pub mod shape;
 use std::collections::BTreeMap;
 use std::fmt;
 

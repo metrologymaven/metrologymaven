@@ -1,0 +1,13 @@
+manifest_version = 1
+licence_path = "LICENSE.txt"
+licence_sha256 = "sha256:9cdd657df8d86a6e0462961bb78f9d8cdf0692a6a1e3dcefd4211a1b3e0f5578"
+
+[source]
+url = "https://example.org/mini-schema-fixture"
+rev = "3333333333333333333333333333333333333333"
+
+[[file]]
+path = "mini.xsd"
+bytes = 1332
+sha256 = "sha256:851d2dd1f4f4b3c7b7e3a949174b4575bb888ce2707f2f02a5207306e03d66bc"
+role = "xsd"

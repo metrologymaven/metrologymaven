@@ -1,0 +1,1 @@
+{"$form":"qif-json/lossless@1","QIFDocument":{"@idMax":1,"@versionQIF":"3.0.0","Attributes":{"$el":[{"AttributeStr":{"$type":"AttributeStrType","@name":"V0","@value":"A"}},{"AttributeD1":{"$type":"AttributeD1Type","@name":"V1","@value":"1.50"}},{"AttributeStr":{"$type":"AttributeStrType","@name":"V2","@value":"A"}}],"@n":3},"QPId":"4fe4bc76-78c7-4bfa-a14f-09e3159df650"}}
