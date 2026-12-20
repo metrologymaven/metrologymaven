@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-view]
+built_pr: 932
 satisfies: [REQ-VIZ.VIEW.NAMED-002]
 covers: []
 depends_on: [VIZ.VIEW.NAMED.STORE]

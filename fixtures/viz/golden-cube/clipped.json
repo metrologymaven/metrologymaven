@@ -1,0 +1,1 @@
+{"camera":{"eye_m":[2.5,2,3.5],"far_m":100,"near_m":0.1,"projection":{"fov_y_rad":0.9272952180016122,"kind":"perspective"},"target_m":[0,0,0],"up":[0,1,0]},"clips":[{"id":1,"normal":[0,0,-1],"offset_m":0}],"colormap":null,"labels":null,"legend":null,"schema":1,"transparency":[],"viewport":{"height_px":480,"width_px":640},"visibility":[]}

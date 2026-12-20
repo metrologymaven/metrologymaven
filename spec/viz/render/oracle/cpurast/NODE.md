@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-render-oracle]
+built_pr: 932
 satisfies: [REQ-VIZ.RENDER.ORACLE-001]
 covers: []
 depends_on: [VIZ.RENDER.SCENE.PROJ, VIZ.VIEW.STATE]

@@ -1,0 +1,19 @@
+# Synthetic CC-BY-4.0 inputs. Timeout proposals are unverified until measured.
+schema_version = 1
+suite_version = "1.0.0"
+
+[[workloads]]
+id = "load_10m"
+dataset = { id = "unknown-fixture", sha256 = "sha256:ddb89ec1a1528689c72abbf8242d0f7dc826de80af904723507a0674c2fc9a9f" }
+repetitions = 3
+timeout_s = 60
+
+[[workloads.metrics]]
+name = "load_s"
+unit = "s"
+better = "lower"
+
+[[workloads.metrics]]
+name = "peak_mem"
+unit = "MiB"
+better = "lower"

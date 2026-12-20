@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-render]
+built_pr: 932
 satisfies: [REQ-VIZ.RENDER-003, REQ-VIZ.RENDER-004]
 covers: []
 depends_on: [VIZ.RENDER.SCENE, VIZ.RENDER.HEADLESS]

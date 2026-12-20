@@ -1,0 +1,148 @@
+//! CPU-side presentation primitives, shared with the independent raster oracle.
+//! Positions and deviations are metres. Colours are linear RGB. Never values of record.
+use crate::state::ViewState;
+use fid_types::Digest;
+use fid_uuid::Uuid;
+use sha2::{Digest as _, Sha256};
+
+pub type Point = [f64; 3];
+pub type Rgb = [f32; 3];
+pub type Id = [u32; 2];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MeshDisplayMode {
+    #[default]
+    Shaded,
+    ShadedEdges,
+    Wireframe,
+    HiddenLine,
+    MatCap,
+    Zebra,
+    Curvature,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Vertex {
+    pub position: Point,
+    pub normal: Point,
+    pub deviation_m: f64,
+}
+impl Vertex {
+    pub fn at(position: Point, normal: Point) -> Self {
+        Self { position, normal, deviation_m: 0.0 }
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Triangle {
+    pub id: Id,
+    pub corners: [u32; 3],
+    pub colour: Rgb,
+}
+
+#[derive(Debug, Clone)]
+pub struct Mesh {
+    pub entity: Uuid,
+    pub vertices: Vec<Vertex>,
+    pub triangles: Vec<Triangle>,
+    pub mode: MeshDisplayMode,
+    /// Some only for closed solids with a ClipCap ID allocated by the scene.
+    pub cap_id: Option<u32>,
+    pub exaggeration: u16,
+}
+
+impl Mesh {
+    pub fn triangle(&self, t: &Triangle) -> Option<[Vertex; 3]> {
+        let [a, b, c] = t.corners.map(|i| self.vertices.get(i as usize).copied());
+        Some([a?, b?, c?])
+    }
+    pub fn digest(&self) -> Digest {
+        let mut hash = Sha256::new();
+        hash.update(self.entity.as_bytes());
+        hash.update(self.exaggeration.to_le_bytes());
+        hash.update((self.mode as u32).to_le_bytes());
+        hash.update(self.cap_id.unwrap_or(0).to_le_bytes());
+        hash.update((self.vertices.len() as u64).to_le_bytes());
+        for v in &self.vertices {
+            for x in v.position.into_iter().chain(v.normal).chain([v.deviation_m]) {
+                hash.update(x.to_le_bytes());
+            }
+        }
+        hash.update((self.triangles.len() as u64).to_le_bytes());
+        for t in &self.triangles {
+            for x in t.corners.into_iter().chain(t.id) {
+                hash.update(x.to_le_bytes());
+            }
+            for c in t.colour {
+                hash.update(c.to_le_bytes());
+            }
+        }
+        Digest::from_bytes(hash.finalize().into())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Sprite {
+    pub id: Id,
+    pub position: Point,
+    pub colour: Rgb,
+    pub size_px: u16,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Scene {
+    pub meshes: Vec<Mesh>,
+    pub points: Vec<(Uuid, Vec<Sprite>)>,
+}
+
+impl Scene {
+    pub fn digest(&self) -> Digest {
+        let mut hash = Sha256::new();
+        hash.update(b"fid.display.1");
+        hash.update((self.meshes.len() as u64).to_le_bytes());
+        for m in &self.meshes {
+            hash.update(m.digest().as_str().as_bytes());
+        }
+        for (id, cloud) in &self.points {
+            hash.update(id.as_bytes());
+            hash.update((cloud.len() as u64).to_le_bytes());
+            for p in cloud {
+                for x in p.id {
+                    hash.update(x.to_le_bytes());
+                }
+                for x in p.position {
+                    hash.update(x.to_le_bytes());
+                }
+                for x in p.colour {
+                    hash.update(x.to_le_bytes());
+                }
+                hash.update(p.size_px.to_le_bytes());
+            }
+        }
+        Digest::from_bytes(hash.finalize().into())
+    }
+}
+
+pub fn opacity(view: &ViewState, entity: Uuid) -> f64 {
+    if view.visibility.iter().any(|v| v.entity == entity && !v.visible) {
+        return 0.0;
+    }
+    view.transparency.iter().find(|v| v.entity == entity).map_or(1.0, |v| v.alpha)
+}
+pub fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn sub(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+pub fn cross(a: Point, b: Point) -> Point {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+pub fn unit(a: Point) -> Point {
+    let len = dot(a, a).sqrt();
+    if len == 0.0 {
+        [0.; 3]
+    } else {
+        a.map(|x| x / len)
+    }
+}

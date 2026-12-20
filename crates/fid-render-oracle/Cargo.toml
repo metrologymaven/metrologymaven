@@ -1,0 +1,21 @@
+[package]
+name = "fid-render-oracle"
+description = "Independent CPU display rasterizer, pixel probes and golden comparisons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-view-state = { path = "../fid-view-state" }
+fid-types = { path = "../fid-types" }
+fid-canon = { path = "../fid-canon" }
+fid-uuid = { path = "../fid-uuid" }
+png = "0.18"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

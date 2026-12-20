@@ -1778,6 +1778,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-golden"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-types",
+ "fid-uuid",
+ "fid-view",
+]
+
+[[package]]
 name = "fid-gps"
 version = "0.0.1"
 dependencies = [
@@ -2282,10 +2294,12 @@ name = "fid-platform"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-doctor",
  "fid-gpu-policy",
  "fid-io-reg",
  "fid-platform-core",
  "fid-types",
+ "serde",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2512,16 +2526,33 @@ dependencies = [
 name = "fid-render"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-types",
  "fid-kci",
  "fid-kdec",
+ "fid-render-oracle",
  "fid-types",
  "fid-uuid",
+ "fid-view",
+ "fid-view-state",
  "pollster 0.4.0",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "fid-render-oracle"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-state",
+ "png",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -2984,6 +3015,8 @@ dependencies = [
  "fid-replay",
  "fid-types",
  "fid-uuid",
+ "fid-view-defs",
+ "fid-view-state",
 ]
 
 [[package]]
@@ -3015,6 +3048,16 @@ dependencies = [
  "fid-registry",
  "fid-store",
  "fid-types",
+]
+
+[[package]]
+name = "fid-view-state"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "fid-uuid",
+ "sha2 0.10.9",
 ]
 
 [[package]]

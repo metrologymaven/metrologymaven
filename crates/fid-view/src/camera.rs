@@ -14,7 +14,7 @@
 //!   (`REQ-004`, `REQ-005`).
 
 use crate::nav::{fit_camera, BoundingSphere, CameraController};
-use crate::state::{Camera, EntityId, Projection, ViewState, ViewStateError, Viewport};
+use crate::state::{Camera, EntityId, Projection, ViewState, ViewStateError};
 use fid_canon::CValue;
 use fid_registry::{fid_command, fid_commands, CommandDef, DefError, FidSchema};
 use fid_replay::ReplayOutcome;
@@ -1324,24 +1324,4 @@ pub fn invoke_cli_fly_to(ctx: &mut CameraCmdCtx<'_>, args: &[&str]) -> Result<CV
     res.to_value()
 }
 
-/// Helper to build a golden-cube `ViewState` with sensible defaults for a `width_px x height_px` viewport.
-pub fn default_view_state(width_px: u32, height_px: u32) -> ViewState {
-    ViewState {
-        schema: crate::state::SCHEMA_VERSION,
-        camera: Camera {
-            eye_m: [2.0, -3.0, 2.0],
-            target_m: [0.0, 0.0, 0.0],
-            up: [0.0, 0.0, 1.0],
-            projection: Projection::Perspective { fov_y_rad: 45.0 * DEG_TO_RAD },
-            near_m: 0.01,
-            far_m: 100.0,
-        },
-        viewport: Viewport { width_px, height_px },
-        clips: Vec::new(),
-        visibility: Vec::new(),
-        transparency: Vec::new(),
-        colormap: None,
-        legend: None,
-        labels: None,
-    }
-}
+pub use crate::state::default_view_state;

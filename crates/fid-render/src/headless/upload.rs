@@ -1,0 +1,308 @@
+//! Stable chunk-local vertex and uniform packing.
+use super::*;
+use crate::shade::clipr;
+use bytemuck::{Pod, Zeroable};
+use fid_view_state::{draw::*, state::Projection};
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub(super) struct GpuVertex {
+    pub pos: [f32; 4],    // local position, deviation
+    pub normal: [f32; 4], // normal, exaggeration
+    pub rgb: [f32; 4],
+    pub meta: [u32; 4],  // render ID, primitive, mode, feature-edge bit mask
+    pub coord: [f32; 4], // barycentrics or point size
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub(super) struct Uniform {
+    pub eye_offset: [f32; 4],
+    pub right: [f32; 4],
+    pub up: [f32; 4],
+    pub forward: [f32; 4],
+    pub projection: [f32; 4],
+    pub screen: [f32; 4],
+    pub planes: [[f32; 4]; 8],
+}
+pub(super) struct Batch {
+    pub camera: Uniform,
+    pub vertices: Vec<GpuVertex>,
+    pub points: bool,
+}
+pub(super) struct Draw {
+    pub batches: Vec<Batch>,
+    pub caps: Vec<Vec<Batch>>,
+    pub stats: ShadeStats,
+    pub points: u64,
+    pub transparent: bool,
+}
+fn vector(p: Point, w: f32) -> [f32; 4] {
+    [p[0] as f32, p[1] as f32, p[2] as f32, w]
+}
+fn camera(view: &ViewState, size: [u32; 2], origin: Point, control: bool) -> Uniform {
+    let c = view.camera;
+    let forward = unit(sub(c.target_m, c.eye_m));
+    let right = unit(cross(forward, c.up));
+    let up = cross(right, forward);
+    let [w, h] = size.map(|v| v as f32);
+    let (scale, persp) = match c.projection {
+        Projection::Perspective { fov_y_rad } => (1.0 / (fov_y_rad * 0.5).tan(), 1.0),
+        Projection::Ortho { height_m } => (2.0 / height_m, 0.0),
+    };
+    let mut planes = [[0., 0., 0., 1.]; 8];
+    for (out, plane) in planes.iter_mut().zip(&view.clips) {
+        *out = clipr::local_plane(plane, origin);
+    }
+    let eye_offset = if control { c.eye_m.map(|v| -(v as f32)) } else { prec::relative(origin, c.eye_m) };
+    Uniform {
+        eye_offset: [eye_offset[0], eye_offset[1], eye_offset[2], 0.],
+        right: vector(right, 0.),
+        up: vector(up, 0.),
+        forward: vector(forward, 0.),
+        projection: [scale as f32 * h / w, scale as f32, c.near_m as f32, c.far_m as f32],
+        screen: [w, h, persp, view.clips.len() as f32],
+        planes,
+    }
+}
+fn colour(c: Rgb, a: f64) -> Result<[f32; 4], HeadlessError> {
+    if c.iter().any(|v| !v.is_finite()) {
+        return Err(HeadlessError::InvalidGeometry);
+    }
+    Ok([c[0], c[1], c[2], a as f32])
+}
+fn origin(points: impl Iterator<Item = Point>) -> Result<Point, HeadlessError> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        for i in 0..3 {
+            if !p[i].is_finite() {
+                return Err(HeadlessError::NonFiniteVertex);
+            }
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    Ok(std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
+}
+
+pub(super) fn prepare(
+    scene: &Scene,
+    view: &ViewState,
+    size: [u32; 2],
+    opts: Options,
+    edges: &mut EdgeCache,
+) -> Result<Draw, HeadlessError> {
+    let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
+    for mesh in &scene.meshes {
+        draw.stats.tri_total += mesh.triangles.len() as u64;
+        let alpha = opacity(view, mesh.entity);
+        if alpha == 0.0 || mesh.triangles.is_empty() {
+            continue;
+        }
+        draw.transparent |= alpha < 1.;
+        if !(1..=500).contains(&mesh.exaggeration) {
+            return Err(HeadlessError::InvalidGeometry);
+        }
+        if mesh.exaggeration > 1 {
+            draw.stats.exaggerated = Some(mesh.exaggeration);
+        }
+        let centre = origin(mesh.vertices.iter().map(|v| v.position))?;
+        if let Some(id) = mesh.cap_id {
+            caps(mesh, view, size, id, &mut draw)?;
+        }
+        let mode = mesh.mode;
+        let features = if matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine) {
+            edges.features(mesh)?
+        } else {
+            &[]
+        };
+        let mut verts = Vec::new();
+        let mut current = centre;
+        for t in &mesh.triangles {
+            let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
+            let mut mask = 0u32;
+            for k in 0..3 {
+                let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
+                pair.sort();
+                if features.binary_search(&pair).is_ok() || mode == MeshDisplayMode::Wireframe {
+                    mask |= 1 << k;
+                }
+            }
+            let mut groups = vec![tri];
+            let mut subdivisions = 0usize;
+            while let Some(triangle) = groups.pop() {
+                let mut p = triangle.map(|v| v.position);
+                if p.iter().any(|&v| sub(v, current).iter().any(|x| x.abs() > 1.)) {
+                    let mid = origin(p.into_iter())?;
+                    if p.iter().any(|&v| sub(v, mid).iter().any(|x| x.abs() > 1.)) {
+                        subdivisions += 1;
+                        if groups.len() > 128 || subdivisions > 16384 {
+                            return Err(HeadlessError::MeshTooLarge);
+                        }
+                        let mut m = triangle;
+                        for i in 0..3 {
+                            let a = triangle[i];
+                            let b = triangle[(i + 1) % 3];
+                            m[i] = Vertex {
+                                position: std::array::from_fn(|k| a.position[k] * 0.5 + b.position[k] * 0.5),
+                                normal: unit(std::array::from_fn(|k| a.normal[k] + b.normal[k])),
+                                deviation_m: (a.deviation_m + b.deviation_m) * 0.5,
+                            };
+                        }
+                        let [a, b, c] = triangle;
+                        groups.extend([[a, m[0], m[2]], [m[0], b, m[1]], [m[2], m[1], c], m]);
+                        continue;
+                    }
+                    if !verts.is_empty() {
+                        draw.batches.push(Batch {
+                            camera: camera(view, size, current, opts.absolute_f32_control),
+                            vertices: std::mem::take(&mut verts),
+                            points: false,
+                        });
+                    }
+                    current = mid;
+                }
+                if verts.len() >= 196608 {
+                    draw.batches.push(Batch {
+                        camera: camera(view, size, current, opts.absolute_f32_control),
+                        vertices: std::mem::take(&mut verts),
+                        points: false,
+                    });
+                }
+                if !opts.absolute_f32_control {
+                    p = p.map(|v| sub(v, current));
+                }
+                for (k, v) in triangle.iter().enumerate() {
+                    if !v.deviation_m.is_finite() || v.normal.iter().any(|x| !x.is_finite()) {
+                        return Err(HeadlessError::NonFiniteVertex);
+                    }
+                    let mut coord = [0.; 4];
+                    coord[k] = 1.;
+                    verts.push(GpuVertex {
+                        pos: vector(p[k], v.deviation_m as f32),
+                        normal: vector(v.normal, mesh.exaggeration as f32),
+                        rgb: colour(t.colour, alpha)?,
+                        meta: [t.id[0], t.id[1], mode as u32, mask],
+                        coord,
+                    });
+                }
+            }
+            draw.stats.tri_displayed += 1;
+        }
+        if !verts.is_empty() {
+            draw.batches.push(Batch {
+                camera: camera(view, size, current, opts.absolute_f32_control),
+                vertices: verts,
+                points: false,
+            });
+        }
+    }
+    for (entity, points) in &scene.points {
+        let alpha = opacity(view, *entity);
+        if alpha == 0. {
+            continue;
+        }
+        draw.transparent |= alpha < 1.;
+        let positions: Vec<_> = points.iter().map(|p| p.position).collect();
+        let mut start = 0;
+        for chunk in prec::chunks(&positions)? {
+            let mut vertices = Vec::with_capacity(chunk.offsets.len());
+            for (d, p) in chunk.offsets.iter().zip(&points[start..]) {
+                let pos = if opts.absolute_f32_control { vector(p.position, 0.) } else { [d[0], d[1], d[2], 0.] };
+                vertices.push(GpuVertex {
+                    pos,
+                    normal: [0., 0., 1., 1.],
+                    rgb: colour(p.colour, alpha)?,
+                    meta: [p.id[0], p.id[1], 7, 0],
+                    coord: [0., 0., 0., f32::from(p.size_px)],
+                });
+            }
+            draw.points += vertices.len() as u64;
+            start += vertices.len();
+            draw.batches.push(Batch {
+                camera: camera(view, size, chunk.origin, opts.absolute_f32_control),
+                vertices,
+                points: true,
+            });
+        }
+    }
+    Ok(draw)
+}
+
+fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw) -> Result<(), HeadlessError> {
+    for (index, plane) in view.clips.iter().enumerate() {
+        let mut segments = Vec::new();
+        for tri in &mesh.triangles {
+            let p = mesh.triangle(tri).ok_or(HeadlessError::InvalidGeometry)?.map(|v| v.position);
+            let d = p.map(|v| dot(v, plane.normal) - plane.offset_m);
+            let mut crossing = Vec::new();
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                if (d[i] >= 0.) != (d[j] >= 0.) {
+                    let t = d[i] / (d[i] - d[j]);
+                    crossing.push(std::array::from_fn::<_, 3, _>(|k| p[i][k] + t * (p[j][k] - p[i][k])));
+                }
+            }
+            if let [a, b] = crossing.as_slice() {
+                segments.push([*a, *b]);
+            }
+        }
+        if segments.is_empty() {
+            continue;
+        }
+        let centre = origin(segments.iter().flatten().copied())?;
+        let distance = dot(plane.normal, centre) - plane.offset_m;
+        let anchor = std::array::from_fn(|k| centre[k] - distance * plane.normal[k]);
+        // Keep every fan of the same cut in ONE stencil parity operation,
+        // even when it spans chunks with separate f64 origins.
+        let mut batches = Vec::new();
+        let mut current = centre;
+        let mut vertices = Vec::new();
+        let mut flush = |at, vertices: &mut Vec<GpuVertex>| {
+            if !vertices.is_empty() {
+                let mut c = camera(view, size, at, false);
+                c.planes[index] = [0., 0., 0., 1.];
+                batches.push(Batch { camera: c, vertices: std::mem::take(vertices), points: false });
+            }
+        };
+        for [a, b] in segments {
+            let mut fan = vec![[anchor, a, b]];
+            let mut subdivisions = 0;
+            while let Some(triangle) = fan.pop() {
+                let fits = |origin| triangle.iter().all(|&p| sub(p, origin).iter().all(|x| x.abs() <= 1.));
+                if !fits(current) {
+                    let mid = origin(triangle.into_iter())?;
+                    if !fits(mid) {
+                        subdivisions += 1;
+                        if fan.len() > 128 || subdivisions > 16384 {
+                            return Err(HeadlessError::MeshTooLarge);
+                        }
+                        let [a, b, c] = triangle;
+                        let half = |x: Point, y: Point| std::array::from_fn(|k| x[k] * 0.5 + y[k] * 0.5);
+                        let (ab, bc, ca) = (half(a, b), half(b, c), half(c, a));
+                        fan.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                        continue;
+                    }
+                    flush(current, &mut vertices);
+                    current = mid;
+                }
+                if vertices.len() >= 196608 {
+                    flush(current, &mut vertices);
+                }
+                for p in triangle {
+                    vertices.push(GpuVertex {
+                        pos: vector(sub(p, current), 0.),
+                        normal: vector(plane.normal, 1.),
+                        rgb: [1.; 4],
+                        meta: [id, plane.id, 8, 0],
+                        coord: [0.; 4],
+                    });
+                }
+            }
+        }
+        flush(current, &mut vertices);
+        draw.caps.push(batches);
+    }
+    Ok(())
+}

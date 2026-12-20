@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "context": {
+    "suite_version": "0.0.0-fixture",
+    "app_version": "0.0.2",
+    "os": "ubuntu",
+    "os_version": "24.04",
+    "arch": "x86_64",
+    "cpu_model": "synthetic fixture CPU",
+    "ram_mib": 16384,
+    "gpu_backend": "vulkan",
+    "adapter_name": "synthetic fixture adapter",
+    "gpu_driver_version": "0.0.0-fixture",
+    "machine": "min-1"
+  },
+  "workloads": [
+    {
+      "id": "mini.load",
+      "metrics": [
+        {
+          "name": "load_time",
+          "unit": "s",
+          "dataset_sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "repetitions": 5,
+          "median": 11.5,
+          "min": 11.5,
+          "max": 11.5,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "mini.render",
+      "metrics": [
+        {
+          "name": "frame_rate",
+          "unit": "fps",
+          "dataset_sha256": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "repetitions": 3,
+          "median": 31,
+          "min": 31,
+          "max": 31,
+          "status": "ok"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+# Provisional placeholders pending host confirmation. No performance measurements.
+schema_version = 1
+
+[[machines]]
+name = "min-1"
+profile = "minimum"
+hosting = "maintainer_owned"
+host = "Maintainer (provisional)"
+cpu_model = "Provisional four-core CPU"
+cpu_level = "x86-64-v2"
+cores = 4
+ram_gib = 16
+gpu_model = "Provisional integrated GPU"
+gpu_class = "integrated"
+vram_gib = 2
+storage_free_gib = 20
+display = [1920,1080]
+os = "windows"
+os_version = "10.0.22631"
+gpu_driver = "provisional-1"
+changes = []
