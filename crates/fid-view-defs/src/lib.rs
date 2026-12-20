@@ -4,7 +4,9 @@
 mod inbox;
 pub mod interaction;
 pub mod named;
+#[cfg(feature = "settings")]
 mod redaction;
 
 pub use inbox::command_defs as inbox_commands;
+#[cfg(feature = "settings")]
 pub use redaction::redaction_settings;
