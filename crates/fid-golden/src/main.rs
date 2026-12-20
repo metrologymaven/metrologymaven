@@ -48,6 +48,51 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden-diffs");
     gate::verify_with_diff(root, entry, &cpu, &out)?;
     if let Some(gpu) = device {
+        use fid_render::{
+            frame::tier::PointRasterPath as Raster,
+            lod::{
+                attr::{Attributes, Material, Style},
+                raster::{Chunk, PointPass},
+            },
+        };
+        let path = match entry.module.as_str() {
+            "points" => Some(Raster::TwoPass32),
+            "compute64" | "subgroup64" => Some(Raster::Compute64),
+            "edl" | "points/sprites" => Some(Raster::Sprites),
+            _ => None,
+        };
+        if let Some(path) = path {
+            if !gpu.supports_points(path)
+                || (path == Raster::Compute64 && gpu.subgroup_points() != (entry.module == "subgroup64"))
+            {
+                eprintln!("{} requires unavailable adapter capabilities, CPU reference checked", entry.id);
+                return Ok(());
+            }
+            let (_, sprites) = scene.points.first().ok_or("point fixture missing")?;
+            let first = sprites.first().ok_or("empty point fixture")?;
+            let pos = sprites.iter().map(|p| p.position).collect::<Vec<_>>();
+            let rgb = sprites
+                .iter()
+                .map(|p| {
+                    let [r, g, b] = p.colour;
+                    [r, g, b, 1.]
+                })
+                .collect();
+            let chunk =
+                Chunk::pack(&pos, None, &vec![Attributes::default(); pos.len()]).map_err(|e| format!("{e:?}"))?;
+            let style = Style { size_px: f32::from(first.size_px), edl: entry.module == "edl", ..Default::default() };
+            let pass = PointPass {
+                view,
+                chunk,
+                style,
+                material: Material::Rgb(rgb),
+                render_id: first.id[0],
+                index_base: 0,
+                total: pos.len() as u64,
+            };
+            let frame = gpu.render_points(pass, Some(path)).map_err(|e| format!("{e:?}"))?;
+            return gate::compare(entry, &cpu, &frame.rgba, &frame.ids, &out);
+        }
         let frame = gpu
             .render(&scene, &view, entry.size, Options { force_software: true, quality, ..Default::default() })
             .map_err(|e| format!("{e:?}"))?;

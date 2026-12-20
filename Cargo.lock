@@ -2579,6 +2579,7 @@ dependencies = [
  "bytemuck",
  "fid-canon",
  "fid-geo-frame",
+ "fid-geo-ooc",
  "fid-geo-types",
  "fid-kci",
  "fid-kdec",
