@@ -10,7 +10,7 @@ Publish the contents of `site/dist/` at any path, including a path such as `/mir
 
 The Field Guide includes static examples. To include its live calculator, use the Rust channel in `kernel-build/rust-toolchain.toml`, install its `wasm32-wasip1` target and run the Field Guide build step in `.github/workflows/site.yml` before running the Python command. Preserve the same binary when comparing two mirrors. Serve `.wasm` as `application/wasm`.
 
-Check the generated files before publishing.
+Check the generated files before publishing. The checker sends requests directly to an in-process file server. It needs neither Node.js nor a running web server.
 
 ```sh
 cargo run --locked -p fid-outreach -- site serve-check --root site/dist --prefix /
@@ -29,7 +29,7 @@ The build reads both colour themes from [style-tokens.json](style-tokens.json). 
 cargo run --locked -p fid-outreach -- qa a11y --root site/dist --tokens site/style-tokens.json --config site/a11y-suppressions.json --out a11y.json
 ```
 
-The optional QA command uses the browser build pinned in [qa-browser.toml](qa-browser.toml). Point `FID_QA_BROWSER` at that executable if it is outside its usual installation directory. The temporary profile, the DevTools connection and the serving origin belong to this run. Requests to the configured public origin use local files. The crawler blocks and reports other origins.
+The optional `qa crawl` and `qa run` commands use Node.js on `PATH` and the browser build pinned in [qa-browser.toml](qa-browser.toml). The browser communicates over private pipes. The local file server answers requests for a loopback origin through DevTools without opening a listening port. Point `FID_QA_BROWSER` at that executable if it is outside its usual installation directory. Each run has its own temporary profile. Requests to the configured public origin use local files. The crawler blocks and reports other origins.
 
 ```sh
 cargo run --locked -p fid-outreach -- qa crawl --root site/dist --public-origin https://metrologymaven.io --out crawl.json
