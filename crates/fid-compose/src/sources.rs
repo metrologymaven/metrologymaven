@@ -33,6 +33,8 @@ pub fn not_wired_detail(id: &str) -> String {
 
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Read the tree at this call's exact head for staged document imports.
+    pub tree: Option<crate::TreeSnapshot>,
     /// Committed CAD state at the bus view head.
     pub geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     /// The project namespace (the identity record's, or the layout UUID of a project whose
@@ -140,6 +142,11 @@ fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_journal_cmd::register_undo(set, &parts.undo)
 }
 
+fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    reads::mig(set, &parts.free.roots)?;
+    crate::interop::forms(set, parts)
+}
+
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
 }
@@ -156,7 +163,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 25] = [
+pub const HANDLER_SOURCES: [HandlerSource; 27] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -167,14 +174,16 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
     src("fid-inbox", inbox),
+    src("fid-io-res", crate::interop::results),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
-    reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
+    HandlerSource { krate: "fid-mig", project: mig, free: Some(|set, parts| reads::mig(set, &parts.roots)) },
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
     src("fid-project-cmd", project_cmd),
+    src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", none),

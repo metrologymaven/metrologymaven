@@ -62,10 +62,20 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
     let bad = || fid_registry::DefError::BadId(ID.into());
     register(&mut reg).map_err(|_| bad())?;
     let f = reg.list(Direction::Import, OriginFilter::FirstParty).first().map(|d| d.id()).ok_or_else(bad)?;
-    Ok(vec![
-        import::command::format_def(&reg, f, &[]).map_err(|_| bad())?,
-        export::command::format_def(&reg, f, &[]).map_err(|_| bad())?,
-    ])
+    // Exactly one document, resolved at the active stage. A generic element
+    // selection cannot represent a lossless QIF document.
+    let mut output = export::command::format_def(&reg, f, &[]).map_err(|_| bad())?;
+    let Obj(schema) = &mut output.params_schema else { return Err(bad()) };
+    let Some(Obj(props)) = schema.get_mut("properties") else { return Err(bad()) };
+    props.insert(
+        "source".into(),
+        obj([
+            ("type", s("string")),
+            ("pattern", s(export::ENTITY_ID_PATTERN)),
+            ("description", s("The imported QIF document ID in the active stage.")),
+        ]),
+    );
+    Ok(vec![import::command::format_def(&reg, f, &[]).map_err(|_| bad())?, output])
 }
 pub struct Codec {
     format: FormatId,

@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod host;
+mod interop;
 pub mod presence;
 mod reads;
 mod sources;
@@ -38,6 +39,7 @@ pub use host::{
     port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
     InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
+pub use interop::TreeSnapshot;
 pub use reads::Commands;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,

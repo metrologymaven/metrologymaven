@@ -200,6 +200,18 @@ pub fn run_export(
     run: &str,
     stages: &[Stage<'_>],
 ) -> Result<ExportOutput> {
+    let (writer, params, rows) = export_plan(id, value, run, stages)?;
+    writer.run(env, &params, &rows).map_err(export_error)
+}
+
+/// Resolve the request without opening the destination. A bus host checks
+/// the concrete output capability and defers placement until after commit.
+pub fn export_plan(
+    id: &str,
+    value: &CValue,
+    run: &str,
+    stages: &[Stage<'_>],
+) -> Result<(export::ExportCommand<aqdef::out::DfqWriter>, ExportParams, Vec<ResultRow>)> {
     let Obj(values) = value else { return Err("bad_params".into()) };
     if ["source", "options", "force_extension"].iter().any(|key| values.contains_key(*key)) {
         return Err("bad_params".into());
@@ -232,5 +244,5 @@ pub fn run_export(
     }
     generic.insert("options".into(), Obj(options));
     let params = ExportParams::from_value(&Obj(generic), false).map_err(|e| e.code())?;
-    writer.run(env, &params, &rows).map_err(export_error)
+    Ok((writer, params, rows))
 }
