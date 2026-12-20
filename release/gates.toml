@@ -86,8 +86,9 @@ channels = ["beta", "stable", "lts"]
 missing_blocks = true
 adapter = "redteam"
 
-# Not built. Nightly tags too: the release workflow runs the scanner with `--mode release` for every
-# tag, so that the file exists (QUAL.SBOM.SCAN).
+# Written by `qual vuln-scan --mode release` (QUAL.SBOM.SCAN). No job runs it yet, and there is no
+# copy of an advisory database for it. Nightly tags too: the release workflow runs the scanner with
+# `--mode release` for every tag, so that the file exists.
 [[gate]]
 id = "qual-sbom"
 producer = "QUAL.SBOM.SCAN"
@@ -100,6 +101,8 @@ field = "verdict"
 pass = "pass"
 release = "rc"
 reasons = "reasons"
+# Components that no database of the scan can know: shown, not blocking.
+notes = "unscanned"
 
 # Not built.
 [[gate]]

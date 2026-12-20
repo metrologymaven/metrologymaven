@@ -21,6 +21,7 @@ python ci/keystore/key-bytes-scan --uv-release-issue
 python ci/trust/check-mapping --self-test
 python crates/fid-io-plugin/abi/gen_abi.py --check
 python crates/fid-report-pdf/fontgen/make_fonts.py --check
+python crates/fid-val/rdl/make_tables.py --check
 python fixtures/agent/harness/runs/make_record_fixtures.py --check
 python fixtures/agent/harness/runs/make_runs.py --check
 python fixtures/agent/local/make_fixtures.py --check
@@ -325,6 +326,7 @@ python fixtures/qual/evid/assemble/make_fixtures.py --check
 python fixtures/qual/evid/layout/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
+python fixtures/qual/sbom/scan/make_fixtures.py --check
 python fixtures/qual/sbom/vex/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
 python fixtures/qual/threat/review/make_fixtures.py --check
