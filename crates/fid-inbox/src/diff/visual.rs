@@ -38,8 +38,8 @@ impl VisualDiffDescriptor {
         Ok(out)
     }
     pub fn extend(&mut self, extent: Bounds) -> Result<(), BusError> {
-        for i in 0..3 {
-            if !extent[0][i].is_finite() || !extent[1][i].is_finite() || extent[0][i] > extent[1][i] {
+        for (low, high) in extent[0].into_iter().zip(extent[1]) {
+            if !low.is_finite() || !high.is_finite() || low > high {
                 return Err(journal_error());
             }
         }
