@@ -71,6 +71,7 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub displays: crate::views::interactive::Displays,
     /// Initial viewport state provided by the host.
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
@@ -161,7 +162,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 29] = [
+pub const HANDLER_SOURCES: [HandlerSource; 30] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -177,6 +178,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 29] = [
     reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
     src("fid-ors", none),
     src("fid-overlay", crate::scan::overlay),
+    src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),

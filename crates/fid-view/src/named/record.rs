@@ -18,6 +18,7 @@ impl Store {
         let event = self.journal.last().ok_or(Error::Malformed)?;
         let mut body = BTreeMap::new();
         let (kind, id) = match event {
+            Event::Layout { .. } => return Err(Error::InvalidParams),
             Event::Save { viewport, element } => {
                 body.insert("name".into(), V::Str(element.name.clone()));
                 body.insert("viewport".into(), V::Str(viewport.clone()));

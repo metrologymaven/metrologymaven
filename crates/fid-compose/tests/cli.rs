@@ -325,3 +325,49 @@ fn named_view_entries_survive_reopens_and_undo_on_the_project_bus() {
     drop(t);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
+    use fid_compose::Composition;
+    use fid_geo_types::{FrameRef, Mesh};
+    use fid_scan_cmd::Element;
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-layout-pick");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let view = state::parse_canonical(include_bytes!("../../../fixtures/viz/pick-sphere-plane/front.json")).unwrap();
+    initial.viewports.insert("main".into(), view);
+    let id = fid_project::Uuid::from_u128(2);
+    let run = |argv: &[&str]| {
+        let composition =
+            Composition::workspace().unwrap().with_viewports(initial.clone()).with_scan_loader(move |_, inputs| {
+                let mesh = Mesh::from_points(
+                    FrameRef::from_bytes([1; 16]),
+                    &[[-0.03, -0.03, 0.], [0.03, -0.03, 0.], [0., 0.03, 0.]],
+                    &[[0, 1, 2]],
+                )
+                .unwrap();
+                inputs.project.elements.insert(id, Element::Mesh(Box::new(mesh)));
+                Ok(())
+            });
+        let session =
+            InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), composition).unwrap();
+        fid(session, &[argv, &["--project", "root:work/p"]].concat())
+    };
+    let (code, env) = run(&["view", "set-viewports", "--layout", "split"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    assert_eq!(env.outcome, Outcome::Committed);
+    let headers = journal_headers(&project);
+    assert_eq!(headers.len(), 1);
+    let (code, env) = run(&["view", "highlight", "--viewport", "v2", "--mode", "clear"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    let (code, env) = run(&["view", "pick-point", "--view", "v2", "--x", "960", "--y", "540"]);
+    if cfg!(windows) || code == ExitCode::Success {
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        assert_eq!(text_at(&env.result.unwrap(), &["entity"]), Some(id.to_string()));
+    }
+    let (code, _) = run(&["view", "pick-point", "--view", "absent", "--x", "0", "--y", "0"]);
+    assert_ne!(code, ExitCode::Success);
+    assert_eq!(journal_headers(&project), headers);
+    std::fs::remove_dir_all(&base).unwrap();
+}

@@ -1403,6 +1403,7 @@ dependencies = [
  "fid-mcp",
  "fid-mig",
  "fid-overlay",
+ "fid-pick",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",

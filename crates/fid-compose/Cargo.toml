@@ -14,6 +14,7 @@ path = "src/bin/fid.rs"
 
 [dependencies]
 fid-view = { path = "../fid-view" }
+fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
 fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
 fid-geo-types = { path = "../fid-geo-types" }

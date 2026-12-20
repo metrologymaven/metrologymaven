@@ -8,11 +8,12 @@ use fid_registry::{CommandDef, DefError};
 use fid_types::SideEffect;
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let integer = || obj([("type", s("integer")), ("minimum", V::Num(0.)), ("maximum", V::Num(u32::MAX as f64))]);
-    let num = || obj([("type", s("number"))]);
+    let num = || obj([("type", s("number")), ("x-quantity", s("dimensionless")), ("x-unit", s("1"))]);
+    let length = || obj([("type", s("number")), ("x-quantity", s("length")), ("x-unit", s("m"))]);
     let view = || text(128, "Saved view or viewport ID.");
     let id = || text(36, "Document entity UUID.");
     let hit =
-        params([("entity", id()), ("sub", integer()), ("point_m", array(num(), 3)), ("uv", array(num(), 2))], &[]);
+        params([("entity", id()), ("sub", integer()), ("point_m", array(length(), 3)), ("uv", array(num(), 2))], &[]);
     let point = params(
         [
             ("view", view()),

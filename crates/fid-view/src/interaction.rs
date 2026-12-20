@@ -95,18 +95,7 @@ impl Handler for Adapter {
             let mut next = session.store.clone();
             let result = multi::set_viewports(&mut next, params.value(), &session.heads)
                 .map_err(|e| invalid(&format!("{e:?}")))?;
-            let Some(ViewEvent::Layout { bytes, digest }) = next.journal().last() else {
-                return Err(invalid("InvalidLayout").into());
-            };
-            let body = V::Obj(BTreeMap::from([
-                ("digest".into(), V::Str(digest.as_str().into())),
-                (
-                    "state".into(),
-                    parse_with_limits(bytes, crate::named::export::MAX_BYTES, 24)
-                        .map_err(|_| invalid("InvalidLayout"))?,
-                ),
-            ]));
-            return Ok((vec![Event::new(EventType::new("ViewportLayoutSet")?, body)], Some(result)));
+            return Ok((vec![layout_event(&next)?], Some(result)));
         }
         let actor = ctx.principal();
         let principal = PrincipalKind::parse(actor.kind().as_str()).ok_or_else(|| invalid("UnknownPrincipal"))?;
@@ -119,6 +108,19 @@ impl Handler for Adapter {
         )?;
         Ok((vec![], Some(result)))
     }
+}
+pub fn layout_event(next: &Store) -> Result<Event, BusError> {
+    let Some(ViewEvent::Layout { bytes, digest }) = next.journal().last() else {
+        return Err(invalid("InvalidLayout").into());
+    };
+    let body = V::Obj(BTreeMap::from([
+        ("digest".into(), V::Str(digest.as_str().into())),
+        (
+            "state".into(),
+            parse_with_limits(bytes, crate::named::export::MAX_BYTES, 24).map_err(|_| invalid("InvalidLayout"))?,
+        ),
+    ]));
+    Ok(Event::new(EventType::new("ViewportLayoutSet")?, body))
 }
 pub struct ViewportHook(Shared);
 struct Staged {
@@ -142,14 +144,7 @@ impl CommitHook for ViewportHook {
 impl StagedFold for Staged {
     fn precommit(&mut self, _: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         for event in events.iter().filter(|e| e.type_id().as_str() == "ViewportLayoutSet") {
-            let V::Obj(body) = event.body() else { return Err(invalid("InvalidLayout")) };
-            let bytes = to_canonical_bytes(body.get("state").ok_or_else(|| invalid("InvalidLayout"))?)
-                .map_err(|_| invalid("InvalidLayout"))?;
-            let result = multi::replay(&mut self.store, &bytes).map_err(|_| invalid("InvalidLayout"))?;
-            let V::Obj(result) = result else { return Err(invalid("InvalidLayout")) };
-            if body.get("digest") != result.get("layout_digest") {
-                return Err(invalid("DigestMismatch"));
-            }
+            fold_layout(&mut self.store, event)?;
         }
         Ok(())
     }
@@ -163,4 +158,16 @@ impl StagedFold for Staged {
         session.store = self.store;
         Ok(())
     }
+}
+
+pub fn fold_layout(store: &mut Store, event: &Event) -> Result<(), BusError> {
+    let V::Obj(body) = event.body() else { return Err(invalid("InvalidLayout")) };
+    let bytes = to_canonical_bytes(body.get("state").ok_or_else(|| invalid("InvalidLayout"))?)
+        .map_err(|_| invalid("InvalidLayout"))?;
+    let result = multi::replay(store, &bytes).map_err(|_| invalid("InvalidLayout"))?;
+    let V::Obj(result) = result else { return Err(invalid("InvalidLayout")) };
+    if body.get("digest") != result.get("layout_digest") {
+        return Err(invalid("DigestMismatch"));
+    }
+    Ok(())
 }

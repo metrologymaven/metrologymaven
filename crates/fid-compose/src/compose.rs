@@ -258,8 +258,12 @@ impl Composition {
         let manifest = ManifestInForce::new(&decls, catalogue.clone())
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
-        let free =
-            FreeParts { viewport: Arc::default(), roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
+        let free = FreeParts {
+            displays: Default::default(),
+            viewport: Arc::default(),
+            roots: Arc::default(),
+            commands: Arc::new(Commands::new(manifest)),
+        };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
@@ -920,6 +924,17 @@ struct History {
 }
 
 impl fid_inbox::EntrySource for History {
+    fn read_object(&self, digest: &fid_types::Digest, max_len: usize) -> fid_inbox::ObjectRead {
+        use fid_inbox::ObjectRead;
+        use fid_store::CasError;
+        match self.store.blobs().read_object(digest, max_len as u64) {
+            Ok(b) => ObjectRead::Bytes(b),
+            Err(CasError::NotFound(_)) => ObjectRead::Missing,
+            Err(CasError::OutOfRange { .. }) => ObjectRead::TooLarge,
+            Err(CasError::Io(e)) => ObjectRead::Unavailable(e.to_string()),
+            Err(e) => ObjectRead::Corrupt(e.to_string()),
+        }
+    }
     fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
         Journal::on_store(&self.store, RECORD_STREAM)
             .map_err(|e| journal_error(&e))?
