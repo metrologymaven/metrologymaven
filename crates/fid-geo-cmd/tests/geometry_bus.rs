@@ -129,11 +129,17 @@ impl Bus {
     }
 }
 
+// The topology script stores the line direction in axis. The distance kernel
+// evaluates a line along ref_dir, as in the GEO.DIST.FACE.BODY cube tests.
+fn unit_cube() -> fid_geo_cad::Body {
+    fixture::builder_with(&fixture::load("cube_labelled.json"), true).build().unwrap()
+}
+
 #[test]
 fn frame_diagnostic_includes_both_uuids() {
     use fid_geo_types::{FrameRef, GeometryElement, PointSet};
     let mut p = Project::new();
-    let target = p.body(fixture::build("cube_labelled"));
+    let target = p.body(unit_cube());
     let other = FrameRef::from_bytes([3; 16]);
     let points = p.add(GeometryElement::PointSet(PointSet::from_points(other, &[[0.; 3]]).unwrap()));
     let bus = Bus::new(p);
@@ -162,7 +168,7 @@ fn cancellation_requested_during_a_projection_returns_no_partial_result() {
         }
     }
     let mut p = Project::new();
-    let id = p.body(fixture::build("cube_labelled"));
+    let id = p.body(unit_cube());
     let stop = CancelSource::new();
     let bus = Bus::with_token(p, stop.token());
     let blobs = Arc::clone(&bus.state().source);
@@ -175,7 +181,7 @@ fn cancellation_requested_during_a_projection_returns_no_partial_result() {
 #[test]
 fn stored_body_commands_read_without_writing_and_extract_replays() {
     let mut p = Project::new();
-    let id = p.body(fixture::build("cube_labelled"));
+    let id = p.body(unit_cube());
     let expected = p.cli(&["validate-body", &id.to_string()]).unwrap();
     let bus = Bus::new(p);
     let body = format!(r#"{{"body":"{id}"}}"#);
@@ -188,7 +194,10 @@ fn stored_body_commands_read_without_writing_and_extract_replays() {
     let (events, results) =
         bus.invoke("project_points", &format!(r#"{{"target":"{id}","points":[[0.5,0.5,2]]}}"#)).unwrap();
     assert!(events.is_empty());
-    assert_eq!(rows(field(&results, "results")).len(), 1);
+    let hits = rows(field(&results, "results"));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(field(&hits[0], "foot"), &V::Arr(vec![V::Num(0.5), V::Num(0.5), V::Num(1.0)]));
+    assert_eq!(field(&hits[0], "signed_distance_m"), &V::Num(1.0));
     let before = bus.state();
     let args = format!(r##"{{"body":"{id}","vertices":["#1","#2"]}}"##);
     let event = bus.commit("extract_nominal", &args);
@@ -240,7 +249,7 @@ fn refusals_keep_bounded_diagnostics_without_echoing_labels_or_names() {
 #[test]
 fn all_collection_commands_replay_exactly_and_bad_proposals_do_not_publish() {
     let mut p = Project::new();
-    let body = p.body(fixture::build("cube_labelled"));
+    let body = p.body(unit_cube());
     let bus = Bus::new(p);
     let mut reopened = (*bus.state()).clone();
     let commands = [
