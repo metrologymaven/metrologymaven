@@ -80,6 +80,13 @@ fn workspace_builds_against_the_merged_catalogue() {
 #[test]
 fn geo_frame_alone_still_refuses_the_job_kinds() {
     let mut expected = vec![
+        unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
+        unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),
+        unknown("cloud.remove_outliers", "/params_schema/properties/multiplier/x-quantity"),
+        unknown("cloud.subsample_random", "/params_schema/properties/fraction/x-quantity"),
+        unknown("mesh.polygonize_cloud", "/params_schema/properties/max_invalid_normal_fraction/x-quantity"),
+        unknown("mesh.smooth", "/params_schema/properties/lambda/x-quantity"),
+        unknown("mesh.smooth", "/params_schema/properties/mu/x-quantity"),
         unknown("geo.evaluate_curve", "/params_schema/properties/params/items/x-quantity"),
         unknown("geo.evaluate_surface", "/params_schema/properties/params/items/items/x-quantity"),
         unknown("geo.project_points", "/params_schema/properties/direction/items/x-quantity"),
@@ -220,7 +227,7 @@ fn without_jobs() -> Vec<Source> {
     SOURCES
         .iter()
         .copied()
-        .filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd", "fid-geo-cmd"].contains(&s.krate))
+        .filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd", "fid-geo-cmd", "fid-scan-cmd"].contains(&s.krate))
         .collect()
 }
 

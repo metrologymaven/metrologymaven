@@ -2,6 +2,7 @@
 //! then committed with its complete output set and one canonical journal entry.
 mod args;
 mod cloud;
+mod mesh;
 mod poly;
 use args::{Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
@@ -38,7 +39,7 @@ fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
 fn specs() -> impl Iterator<Item = &'static Spec> {
-    cloud::SPECS.iter().chain([&poly::SPEC])
+    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -76,11 +77,13 @@ impl Cloud {
 pub enum Element {
     Cloud(Box<Cloud>),
     Mesh(Box<fid_geo_types::Mesh>),
+    DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
 }
 impl Element {
     pub fn digest(&self) -> Digest {
         match self {
             Self::Cloud(c) => c.digest(),
+            Self::DerivedMesh(m) => m.output_digest(),
             Self::Mesh(m) => fid_geo_types::digest_mesh(m).into(),
         }
     }
@@ -153,8 +156,13 @@ impl Project {
     }
     fn execute(&mut self, spec: &Spec, params: CValue) -> Result<CValue> {
         let a = Args::new(spec, &params)?;
-        let pending =
-            if spec.id == poly::SPEC.id { poly::run(self, &a, None)? } else { cloud::run(self, spec.id, &a, None)? };
+        let pending = if spec.id == poly::SPEC.id {
+            poly::run(self, &a, None)?
+        } else if spec.id.starts_with("mesh.") {
+            mesh::run(self, spec.id, &a)?
+        } else {
+            cloud::run(self, spec.id, &a, None)?
+        };
         self.publish(spec, params, pending)
     }
     fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
