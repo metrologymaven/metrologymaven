@@ -217,12 +217,22 @@ fn closing_a_pane_discards_its_ghosts_before_any_other_highlight() {
         let reply = send(t, "view.set_viewports@1", obj(&[("layout", text(value))]));
         assert_eq!(reply.outcome, Outcome::Committed, "{reply:?}");
     };
+    layout(&mut writer, "split");
+    let saved = send(&mut writer, "view.save_view@1", obj(&[("viewport", text("main")), ("name", text("Two panes"))]));
+    assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
+    let view_id = text_at(&saved.result.unwrap(), &["view_id"]).unwrap();
     layout(&mut writer, "quad");
-    for viewport in ["main", "v2"] {
+    for viewport in ["main", "v2", "v3"] {
         let ghost = obj(&[("branch", text("agent/review/1")), ("entity", text(&entity))]);
         read(&mut writer, "view.highlight@1", obj(&[("viewport", text(viewport)), ("ghosts", V::Arr(vec![ghost]))]));
         assert_eq!(displays.frame(namespace, viewport).unwrap().unwrap().labels.len(), 1);
     }
+    let restored = send(&mut writer, "view.restore_view@1", obj(&[("view_id", text(&view_id))]));
+    assert_eq!(restored.outcome, Outcome::Committed, "{restored:?}");
+    assert!(displays.frame(namespace, "v3").unwrap().is_none());
+    assert_eq!(displays.frame(namespace, "v2").unwrap().unwrap().labels.len(), 1);
+    layout(&mut writer, "quad");
+    assert!(displays.frame(namespace, "v3").unwrap().is_none());
     layout(&mut writer, "single");
     assert!(displays.frame(namespace, "v2").unwrap().is_none());
     layout(&mut writer, "quad");

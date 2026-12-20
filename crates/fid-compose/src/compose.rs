@@ -1370,7 +1370,7 @@ impl StagedFold for StagedState<'_> {
                 without_metadata(event)?;
                 Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
             }
-            if !events.iter().any(|e| e.type_id().as_str() == "ViewportLayoutSet") {
+            if !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored")) {
                 return Ok(());
             }
         }
