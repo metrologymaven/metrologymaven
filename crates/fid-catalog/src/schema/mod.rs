@@ -824,21 +824,32 @@ pub(crate) fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, Cat
         (None, None, None) => None,
         _ => return Err(corrupt_value("value_literal")),
     };
+    let plan = t(4, 1024, "plan")?;
+    let rule_id = ot(13, 256, "rule_id")?;
+    let uec_class = parse_enum(&text(r, 15)?, UecClass::parse, "uec_class")?;
+    let limit = if rule_id.as_ref().map(CatalogText::raw) == Some(fid_io_res::trans::model::DECISION_RULE)
+        && uec_class == UecClass::Uec0
+        && matches!(plan.raw(), "import.results_csv@1" | "import.results_aqdef@1")
+    {
+        4096
+    } else {
+        1024
+    };
     let row = CatalogEntryRow {
         project_id: uuid(&text(r, 0)?, "project_id")?,
         record_id: t(1, 256, "record_id")?,
-        part: t(2, 4096, "part")?,
+        part: t(2, limit, "part")?,
         revision: ot(3, 256, "revision")?,
-        plan: t(4, 1024, "plan")?,
+        plan,
         run: t(5, 256, "run")?,
         stage: t(6, 256, "stage")?,
-        characteristic: t(7, 4096, "characteristic")?,
+        characteristic: t(7, limit, "characteristic")?,
         timestamp: t(8, 40, "timestamp")?,
         value,
         decision_outcome: parse_enum(&text(r, 12)?, DecisionOutcome::parse, "decision_outcome")?,
-        rule_id: ot(13, 256, "rule_id")?,
+        rule_id,
         evaluation_basis: parse_enum(&text(r, 14)?, EvaluationBasis::parse, "evaluation_basis")?,
-        uec_class: parse_enum(&text(r, 15)?, UecClass::parse, "uec_class")?,
+        uec_class,
         labels: EvidenceLabels {
             claimed: flag(r, 16, "claimed")?,
             declared_input: flag(r, 17, "declared_input")?,
