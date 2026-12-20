@@ -18,7 +18,7 @@ pub struct Imported {
     pub digest: Digest,
 }
 fn qpid(node: &Node) -> Option<Uuid> {
-    node.children.iter().find(|n| n.name == "QPId").and_then(|n| Uuid::parse(&n.text).ok())
+    node.children.iter().find(|n| n.name == "QPId").and_then(|n| Uuid::parse(shape::xml_trim(&n.text)).ok())
 }
 pub fn import_json(bytes: &[u8]) -> Result<Imported> {
     let value = fid_canon::parse_with_limits(bytes, 64 << 20, 96).map_err(|_| invalid(""))?;

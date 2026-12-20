@@ -69,7 +69,7 @@ impl Frame<'_> {
                         let amount = if let Some(next) = size.path.get(1) {
                             f.sizes.get(&vec![next.local.clone()]).copied()
                         } else if let Some(attr) = &size.attribute {
-                            f.attrs.get(&attr.local).and_then(|v| v.parse().ok())
+                            f.attrs.get(&attr.local).and_then(|v| shape::xml_trim(v).parse().ok())
                         } else {
                             Some(f.text.split_ascii_whitespace().count() as u64)
                         };
@@ -109,7 +109,10 @@ impl Frame<'_> {
             out.push(self.at, "xsd:fixed", &self.name.local)
         }
         let Some(rule) = self.count else { return };
-        let Some(declared) = self.attrs.get(&rule.attribute.local).and_then(|s| s.parse::<u64>().ok()) else { return };
+        let Some(declared) = self.attrs.get(&rule.attribute.local).and_then(|s| shape::xml_trim(s).parse::<u64>().ok())
+        else {
+            return;
+        };
         let mut check = |n: u64, per: u64| {
             if Some(n) != declared.checked_mul(per) {
                 out.push(self.at, "qif:count", &format!("declared {declared}, observed {n} entries at {per} per item"))
@@ -131,7 +134,7 @@ impl Frame<'_> {
                 let size = size_attribute
                     .as_ref()
                     .and_then(|a| self.attrs.get(&a.local))
-                    .and_then(|s| s.parse().ok())
+                    .and_then(|s| shape::xml_trim(s).parse().ok())
                     .unwrap_or(1);
                 check((bytes / 4 * 3).saturating_sub(pad), size)
             }

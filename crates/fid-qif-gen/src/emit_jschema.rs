@@ -20,7 +20,17 @@ fn kind(name: &str) -> CValue {
     obj([("type", s(name))])
 }
 fn array(item: CValue) -> CValue {
-    obj([("type", s("array")), ("items", item)])
+    bounded_array(item, 0, None)
+}
+fn bounded_array(item: CValue, min: u64, max: Option<u64>) -> CValue {
+    let mut props = BTreeMap::from([("type".into(), s("array")), ("items".into(), item)]);
+    if min > 0 {
+        props.insert("minItems".into(), Num(min as f64));
+    }
+    if let Some(n) = max {
+        props.insert("maxItems".into(), Num(n as f64));
+    }
+    Obj(props)
 }
 fn closed(props: BTreeMap<String, CValue>, required: BTreeSet<String>) -> CValue {
     obj([
@@ -55,7 +65,9 @@ fn simple(ir: &SchemaIr, name: &IrQName) -> CValue {
                     members.insert(v.clone());
                 }
                 IrFacet::Pattern(v) => {
-                    out.insert("pattern".into(), s(&format!("^({v})$")));
+                    let pattern =
+                        if p == "string" { format!("^({v})$") } else { format!(r"^[ \t\r\n]*({v})[ \t\r\n]*$") };
+                    out.insert("pattern".into(), Str(pattern));
                 }
                 IrFacet::MaxLength(v) if t.kind != TypeKind::List => {
                     out.insert("maxLength".into(), Num(*v as f64));
@@ -132,19 +144,26 @@ fn definition(ir: &SchemaIr, t: &TypeDef, derived: &Derived) -> CValue {
             if c.required {
                 required.insert(name.clone());
             }
-            props.insert(name, if c.repeated { array(val) } else { val });
+            props.insert(name, if c.repeated { bounded_array(val, u64::from(c.required), None) } else { val });
         }
     }
     if !ordered.is_empty() {
+        if shape.ordered_min > 0 {
+            required.insert("$el".into());
+        }
         props.insert(
             "$el".into(),
-            array(obj([
-                ("type", s("object")),
-                ("properties", Obj(ordered)),
-                ("additionalProperties", Bool(false)),
-                ("minProperties", Num(1.)),
-                ("maxProperties", Num(1.)),
-            ])),
+            bounded_array(
+                obj([
+                    ("type", s("object")),
+                    ("properties", Obj(ordered)),
+                    ("additionalProperties", Bool(false)),
+                    ("minProperties", Num(1.)),
+                    ("maxProperties", Num(1.)),
+                ]),
+                shape.ordered_min,
+                shape.ordered_max,
+            ),
         );
     }
     if shape.extension {

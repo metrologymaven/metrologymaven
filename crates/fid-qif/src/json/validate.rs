@@ -89,6 +89,9 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
                 }
             }
             ("array", Arr(items)) => {
+                if !in_bounds(o, "minItems", "maxItems", items.len() as f64) {
+                    errors.push(path.clone())
+                }
                 let def = o.get("items").ok_or("schema_invalid")?;
                 for (index, value) in items.iter().enumerate().rev() {
                     stack.push((def, value, format!("{path}/{index}"), depth + 1))
@@ -118,4 +121,18 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
 }
 fn in_bounds(o: &Map, min: &str, max: &str, value: f64) -> bool {
     !matches!(o.get(min),Some(Num(n)) if value<*n) && !matches!(o.get(max),Some(Num(n)) if value>*n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_schema_requires_nonempty_substitution_group() -> Result<()> {
+        for attrs in [obj([("@n", Num(5.))]), obj([("@n", Num(5.)), ("$el", Arr(vec![]))])] {
+            let doc = obj([("$form", s(LOSSLESS)), ("Attributes", attrs)]);
+            assert_eq!(validate(&doc, schema()?), Err(invalid("/Attributes/$el")));
+        }
+        Ok(())
+    }
 }
