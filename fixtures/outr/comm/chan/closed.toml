@@ -1,0 +1,13 @@
+[[channel]]
+id = "chat"
+kind = "chat"
+purpose = "Discuss the project."
+provider = "Example"
+url = "https://example.org/chat"
+moderation_rules = "https://example.org/rules"
+abuse_report = "mailto:abuse@example.org"
+readable_without_account = false
+public_archive = "none"
+provider_tracking = "none"
+self_hosted = true
+data_export = true

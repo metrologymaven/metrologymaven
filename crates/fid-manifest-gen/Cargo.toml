@@ -14,7 +14,8 @@ path = "src/main.rs"
 
 # Build-time tool (layer `tool`): never linked into the kernel artifact; it may read files.
 [dependencies]
-# Bounded, duplicate-key-rejecting JSON reader for the `cargo metadata` file (model layer).
+# Bounded, duplicate-key-rejecting JSON reader for the `cargo metadata` file, and the reader and
+# writer for the solver limits (model layer).
 fid-canon = { path = "../fid-canon" }
 # The kernel's SHA-256, canonical JSON writer, AlgorithmId and strict manifest reader
 # (KRN.MAN.KCI, KRN.MAN.MANI.SCHEMA), reused so digests are computed by the kernel's own code.

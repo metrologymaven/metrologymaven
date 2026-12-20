@@ -1,6 +1,6 @@
 //! Edition build, page frame and navigation (spec node `OUTR.DOCS.FRAME.NAV`).
 //!
-//! `fid-outreach docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>]`
+//! `fid-outreach docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>] [--content-status <file>]`
 //! builds one static release edition under `<out>/<release>/`:
 //! - Renders every Markdown source under `<src>/book/`, `<src>/contributor/` (and optional
 //!   `<src>/index.md`) with the bounded CommonMark + tables + fenced-code renderer
@@ -64,6 +64,7 @@ pub struct Options {
     pub out: PathBuf,
     /// Optional guide registration file (`guides.toml`), passed through to `OUTR.DOCS.FRAME.SLOT`.
     pub guides: Option<PathBuf>,
+    pub content_status: Option<PathBuf>,
 }
 
 /// Parsed `nav.toml`.
@@ -105,28 +106,51 @@ pub struct BuildReport {
 /// Errors produced by [`build`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    Guide {
+        reason: String,
+    },
     /// Generated index exceeds the edition's search budget.
-    SearchOverBudget { limit: u64 },
+    SearchOverBudget {
+        limit: u64,
+    },
     /// `nav.toml` named one or more sources that do not exist (exit 1; nothing written).
-    NavSourceMissing { missing: Vec<String> },
+    NavSourceMissing {
+        missing: Vec<String>,
+    },
     /// `<out>/<release>` already exists and is non-empty (exit 1; nothing written).
-    OutputExists { path: String },
+    OutputExists {
+        path: String,
+    },
     /// An asset under `<src>/assets/` has a disallowed extension (exit 1; nothing written).
-    NonStaticAsset { path: String },
+    NonStaticAsset {
+        path: String,
+    },
     /// A source directory or file cannot be read, is a symlink, exceeds the size bound, or is not UTF-8 (exit 2).
-    SourceUnreadable { path: String, reason: String },
+    SourceUnreadable {
+        path: String,
+        reason: String,
+    },
     /// `nav.toml` failed to parse or violated the schema (exit 2).
-    NavParse { path: String, reason: String },
+    NavParse {
+        path: String,
+        reason: String,
+    },
     /// Release tag is not a safe single path segment (exit 2).
-    InvalidRelease { release: String },
+    InvalidRelease {
+        release: String,
+    },
     /// Writing an output directory or file failed (exit 2).
-    OutputUnwritable { path: String, reason: String },
+    OutputUnwritable {
+        path: String,
+        reason: String,
+    },
 }
 
 impl BuildError {
     /// Stable error code.
     pub fn code(&self) -> &'static str {
         match self {
+            BuildError::Guide { .. } => "guide_invalid",
             BuildError::SearchOverBudget { .. } => "over_budget",
             BuildError::NavSourceMissing { .. } => "nav_source_missing",
             BuildError::OutputExists { .. } => "output_exists",
@@ -142,7 +166,8 @@ impl BuildError {
     /// 2 for unreadable/unparsable inputs, bad release tag, or unwritable output.
     pub fn exit_code(&self) -> u8 {
         match self {
-            BuildError::SearchOverBudget { .. }
+            BuildError::Guide { .. }
+            | BuildError::SearchOverBudget { .. }
             | BuildError::NavSourceMissing { .. }
             | BuildError::OutputExists { .. }
             | BuildError::NonStaticAsset { .. } => 1,
@@ -157,6 +182,7 @@ impl BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BuildError::Guide { reason } => write!(f, "{reason}"),
             BuildError::SearchOverBudget { limit } => write!(f, "over_budget search-index.js: exceeds {limit} bytes"),
             BuildError::NavSourceMissing { missing } => {
                 write!(f, "nav_source_missing: {}", missing.join(", "))
@@ -283,7 +309,7 @@ fn parse_nav_item(val: &toml::Value, ctx: &str, depth: usize, path_label: &str) 
 }
 
 /// Validates a `nav.toml` source path and maps it to its rendered output path.
-fn nav_source_to_output(source: &str) -> Option<String> {
+pub(crate) fn nav_source_to_output(source: &str) -> Option<String> {
     if source.is_empty()
         || source.starts_with('/')
         || source.ends_with('/')
@@ -314,11 +340,6 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
     ensure_real_dir(&options.src)?;
     ensure_real_dir(&options.ref_dir)?;
 
-    // If `--guides` is passed, verify bounded readability here (passed through to OUTR.DOCS.FRAME.SLOT).
-    if let Some(guides_path) = &options.guides {
-        let _ = read_utf8_bounded(guides_path, MAX_SOURCE_BYTES)?;
-    }
-
     // Check output edition directory before doing any writes.
     let edition_dir = options.out.join(&options.release);
     check_edition_dir_writable(&edition_dir)?;
@@ -326,7 +347,7 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
     // Parse `<src>/nav.toml`.
     let nav_path = options.src.join("nav.toml");
     let nav_text = read_utf8_bounded(&nav_path, MAX_NAV_BYTES)?;
-    let nav = parse_nav_toml(&nav_text, &display_path(&nav_path))?;
+    let mut nav = parse_nav_toml(&nav_text, &display_path(&nav_path))?;
 
     // Discover sources in deterministic sorted order.
     let mut md_sources: BTreeMap<String, String> = BTreeMap::new(); // source_key -> markdown text
@@ -356,6 +377,11 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
                 }
             }
         }
+    }
+
+    let slots = crate::docs_slots::register(options, &mut nav, &mut md_sources)?;
+    if let Some((name, html)) = slots.report {
+        ref_sources.insert(name, html);
     }
 
     // Reference HTML fragments under `--ref`.
@@ -446,6 +472,15 @@ pub fn build(options: &Options) -> Result<BuildReport, BuildError> {
             nav: &nav,
             body_html: &rendered.html,
         });
+        let page_html = if let Some(note) = slots.notes.get(src_key) {
+            page_html.replacen(
+                frame::EDITION_NOTICE_PLACEHOLDER,
+                &format!("{}\n{note}", frame::EDITION_NOTICE_PLACEHOLDER),
+                1,
+            )
+        } else {
+            page_html
+        };
         outputs.insert(output_path, page_html.into_bytes());
         pages_written += 1;
     }

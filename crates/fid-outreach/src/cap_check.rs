@@ -99,6 +99,12 @@ fn valid(id: &str) -> bool {
 
 /// Scan every marker (including broken ones), then require its complete syntax on that line.
 pub fn check(src: &Path, parity: &Parity) -> Result<Report, String> {
+    scan(src, parity, false)
+}
+pub(crate) fn check_book(src: &Path, parity: &Parity) -> Result<Report, String> {
+    scan(src, parity, true)
+}
+fn scan(src: &Path, parity: &Parity, book: bool) -> Result<Report, String> {
     let md = Regex::new(r"(?i)<!--\s*cap\b").map_err(|e| e.to_string())?;
     let html = Regex::new(r"(?i)(?:^|\s)data-cap\b").map_err(|e| e.to_string())?;
     let mut findings = Vec::new();
@@ -112,12 +118,36 @@ pub fn check(src: &Path, parity: &Parity) -> Result<Report, String> {
             continue;
         };
         let text = build::read(&src.join(&name))?;
+        const PLANNED_LABEL: &str = "Not yet available in this release.";
+        let mut unlabelled = Vec::new();
         for (i, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                findings.append(&mut unlabelled)
+            } else if line.contains(PLANNED_LABEL) {
+                unlabelled.clear()
+            }
             if line.len() > 64 * 1024 {
                 return Err(format!("{name}:{} line too long", i + 1));
             }
             for m in marker.find_iter(line) {
                 let tail = line[m.end()..].trim_start();
+                if book && name.ends_with(".md") {
+                    if let Some((id, after)) = tail
+                        .strip_prefix("-planned:")
+                        .and_then(|s| s.split_once("-->"))
+                        .filter(|(id, _)| valid(id.trim()))
+                    {
+                        if !after.contains(PLANNED_LABEL) {
+                            unlabelled.push(Finding {
+                                file: format!("{base}/{name}"),
+                                line: i + 1,
+                                id: id.trim().into(),
+                                kind: "planned_label_missing",
+                            })
+                        }
+                        continue;
+                    }
+                }
                 let tag = if name.ends_with(".md") {
                     tail.strip_prefix(':').and_then(|s| s.trim_start().split_once("-->")).map(|(id, _)| id.trim_end())
                 } else {
@@ -144,6 +174,7 @@ pub fn check(src: &Path, parity: &Parity) -> Result<Report, String> {
                 });
             }
         }
+        findings.append(&mut unlabelled);
     }
     findings.sort();
     Ok(Report { release: parity.release.clone(), findings })

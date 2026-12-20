@@ -1,0 +1,18 @@
+version = 1
+
+[[op]]
+kind = "overlay"
+text = "Read a sample inspection"
+duration_s = 2.0
+
+[[op]]
+kind = "cut"
+segment = "sha256:5c4aa7c643f7ccd5cafe8a5294341015211faac9d4860d493c41e21b4cf3124c"
+start_s = 0
+end_s = 10
+
+[[op]]
+kind = "cut"
+segment = "sha256:114f82ae326421b17fd47020cf59de12c300a42d5983ccfd4c7f18e40a8f65a9"
+start_s = 0
+end_s = 10

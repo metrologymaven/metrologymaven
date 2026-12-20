@@ -1,0 +1,4 @@
+Synthetic demonstration kits for OUTR.LAUNCH.KIT.CHECK (CC-BY-4.0).
+The shell programs are stubs. Reviewers, demonstration records and releases
+are fictional. Use --author alice, this directory's roster and checklist,
+and the claim rules at crates/fid-brand-lint/rules/claim-rules.toml.

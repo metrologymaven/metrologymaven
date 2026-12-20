@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+test "$1 $2 $3 $5 $7" = "journal replay-cross-version --project --journal --json"
+test -f "$4/example.txt" && test -f "$6" || exit 1
+echo replayed >> "$4/example.txt"
+printf '%s\n' '{"outcome":"DIVERGENT"}'
