@@ -762,18 +762,10 @@ fn entries_of(
     project: &ImpactProject<'_>,
     branch: &str,
     fork_seq: i64,
+    end: i64,
 ) -> Result<(u32, BTreeSet<SideEffect>), ImpactError> {
     let mut n = 0u32;
     let mut classes = BTreeSet::new();
-    // The review may pin a branch to a historical head. Verification still
-    // sees the full stream, but later commands are outside this comparison.
-    let head = project.branches.head(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
-    let end = project
-        .rows
-        .iter()
-        .find(|r| r.hash == head.as_str())
-        .ok_or_else(|| invariant(format!("branch {branch} has an unknown head {head}")))?
-        .seq;
     for r in
         project.rows.iter().filter(|r| r.branch == branch && r.kind == "command" && r.seq > fork_seq && r.seq <= end)
     {
@@ -857,6 +849,35 @@ pub fn compute_impact(
     branch: &str,
     opts: &DiffOptions,
 ) -> Result<ProposalImpact, ImpactError> {
+    // The public command audits all commands on the branch since the fork,
+    // including commands later undone (the pinned impact contract).
+    impact_through(project, branch, opts, i64::MAX)
+}
+
+/// Compare an Inbox proposal pinned to a historical branch head. Leave
+/// later rows available for journal verification and target reconstruction,
+/// but exclude them from the reviewed branch's command audit.
+pub fn compute_impact_at_head(
+    project: &ImpactProject<'_>,
+    branch: &str,
+    opts: &DiffOptions,
+) -> Result<ProposalImpact, ImpactError> {
+    let head = project.branches.head(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
+    let end = project
+        .rows
+        .iter()
+        .find(|r| r.hash == head.as_str())
+        .ok_or_else(|| invariant(format!("branch {branch} has an unknown head {head}")))?
+        .seq;
+    impact_through(project, branch, opts, end)
+}
+
+fn impact_through(
+    project: &ImpactProject<'_>,
+    branch: &str,
+    opts: &DiffOptions,
+    end: i64,
+) -> Result<ProposalImpact, ImpactError> {
     let (target, fork_seq) = target_of(project, branch)?;
     let diff = diff_rows(project.stream, project.rows.iter().cloned().map(Ok), project.branches, branch, &target, opts)
         .map_err(ImpactError::Journal)?;
@@ -882,7 +903,7 @@ pub fn compute_impact(
         }
         characteristics.push(row);
     }
-    let (entry_count, classes) = entries_of(project, branch, fork_seq)?;
+    let (entry_count, classes) = entries_of(project, branch, fork_seq, end)?;
     Ok(ProposalImpact {
         branch: branch.to_string(),
         target,

@@ -2,7 +2,7 @@
 //! formatter once, from the original ResultRecord bits. All object opening,
 //! digest checks, interpretation and classification remain in CORE.AGENT.
 use crate::{journal_error, obj, validation};
-use fid_agent::impact::{compute_impact, row_of, ImpactError, ImpactProject, ImpactRow, RecordFacts};
+use fid_agent::impact::{compute_impact_at_head, row_of, ImpactError, ImpactProject, ImpactRow, RecordFacts};
 use fid_bus::error::BusError;
 use fid_canon::CValue as V;
 use fid_journal::diff::{diff_rows, BranchDiff, DiffOptions};
@@ -61,7 +61,7 @@ pub fn build(project: &ImpactProject<'_>, branch: &str, target: &str) -> Result<
         diff_rows(project.stream, project.rows.iter().cloned().map(Ok), project.branches, branch, target, &options)
             .map_err(|_| journal_error())?;
     let mut rows = Vec::new();
-    match compute_impact(project, branch, &options) {
+    match compute_impact_at_head(project, branch, &options) {
         Ok(impact) if impact.source_head == semantic.source.head && impact.target_head == semantic.target.head => {
             for r in impact.characteristics {
                 rows.push(render(r)?);
