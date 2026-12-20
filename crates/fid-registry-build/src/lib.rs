@@ -126,6 +126,7 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
     defs.extend(fid_report::tmpl::ver::command_defs()?);
+    defs.extend(fid_report::style::commands::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
     defs.extend(fid_report::balloon::char::command_defs()?);
     defs.extend(fid_report::balloon::auto_propose::command_defs()?);
@@ -151,11 +152,26 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 25] = [
+pub const SOURCES: [Source; 27] = [
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
-    Source { krate: "fid-align", defs: fid_align::command_defs },
+    Source {
+        krate: "fid-align",
+        defs: || {
+            let mut defs = fid_align::command_defs()?;
+            defs.extend(fid_align::workspace::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
-    Source { krate: "fid-construct-cmd", defs: fid_construct_cmd::command_defs },
+    Source { krate: "fid-catalog", defs: fid_catalog::commands::definitions },
+    Source {
+        krate: "fid-construct-cmd",
+        defs: || {
+            let mut defs = fid_construct_cmd::command_defs()?;
+            defs.extend(fid_construct_cmd::compound::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-dep", defs: dep_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
@@ -173,6 +189,7 @@ pub const SOURCES: [Source; 25] = [
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
+    Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
@@ -235,8 +252,10 @@ impl fmt::Debug for QuantitySource {
 pub const KINDS_FORMAT: &str = "fid-quantity-kinds/1";
 
 /// Every crate on main that publishes quantity kinds, sorted by crate name; the merge order.
-pub const QUANTITY_SOURCES: [QuantitySource; 1] =
-    [QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue }];
+pub const QUANTITY_SOURCES: [QuantitySource; 2] = [
+    QuantitySource { krate: "fid-construct-cmd", kinds: fid_construct_cmd::compound::area_units },
+    QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue },
+];
 
 /// Why the build failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1221,11 +1221,14 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-dep",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-gps",
  "fid-kci",
+ "fid-num",
  "fid-project",
  "fid-registry",
  "fid-types",
@@ -1331,12 +1334,18 @@ dependencies = [
 name = "fid-catalog"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "fid-canon",
+ "fid-io-reg",
+ "fid-io-res",
  "fid-project",
+ "fid-registry",
  "fid-store",
  "fid-types",
  "fid-uuid",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -1416,6 +1425,7 @@ name = "fid-construct"
 version = "0.0.1"
 dependencies = [
  "fid-fit",
+ "fid-geo-frame",
  "fid-kci",
  "fid-num",
  "fid-types",
@@ -2488,6 +2498,7 @@ dependencies = [
  "fid-registry",
  "fid-registry-build",
  "fid-report",
+ "fid-report-forms",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
  "fid-store",
@@ -2564,6 +2575,9 @@ dependencies = [
  "fid-report",
  "fid-store",
  "fid-types",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -2580,6 +2594,7 @@ dependencies = [
  "fid-replay",
  "fid-report",
  "fid-types",
+ "serde_json",
 ]
 
 [[package]]
