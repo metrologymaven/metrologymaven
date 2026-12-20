@@ -186,6 +186,51 @@ impl Problem<'_> {
 }
 
 pub fn register_global(scans: &[ScanInput<'_>], p: &Params) -> Result<Registered> {
+    solve(scans, scans, p)
+}
+
+/// Valid normals may live beside a measured cloud. Only marked targets are
+/// used by the overlap graph and ICP. The report and registered versions refer
+/// to the original measured clouds, never the dense scratch representation.
+pub fn register_partial(
+    scans: &[ScanInput<'_>],
+    partial: &[Option<&crate::process::normals::Normals>],
+    p: &Params,
+) -> Result<Registered> {
+    if partial.len() != scans.len() {
+        return Err(Error::Invalid);
+    }
+    let mut scratch = Vec::with_capacity(scans.len());
+    for (scan, channel) in scans.iter().zip(partial) {
+        let Some(n) = channel else {
+            scratch.push(None);
+            continue;
+        };
+        let c = scan.cloud;
+        if n.input_digest != fid_geo_types::digest_point_cloud(c).into()
+            || &n.valid != scan.valid
+            || n.vectors.len() as u64 != c.len()
+            || n.vectors.iter().enumerate().any(|(i, v)| v.is_some() != n.valid.get(i as u64))
+        {
+            return Err(Error::Invalid);
+        }
+        // Fill invalid slots only to satisfy the dense channel representation.
+        // Both graph construction and ICP index exactly the set bits.
+        let mut attrs = c.attributes().clone();
+        attrs.normal = Some(std::array::from_fn(|k| n.vectors.iter().map(|v| v.unwrap_or([0., 0., 1.])[k]).collect()));
+        scratch.push(Some(
+            fid_geo_types::PointCloud::new(c.frame(), c.buffer().clone(), attrs).map_err(|_| Error::Invalid)?,
+        ));
+    }
+    let targets = scans
+        .iter()
+        .zip(&scratch)
+        .map(|(scan, data)| ScanInput { cloud: data.as_ref().unwrap_or(scan.cloud), valid: scan.valid })
+        .collect::<Vec<_>>();
+    solve(&targets, scans, p)
+}
+
+fn solve(scans: &[ScanInput<'_>], origins: &[ScanInput<'_>], p: &Params) -> Result<Registered> {
     if scans.len() < 3
         || matches!(p.gauge,Gauge::Fixed(i) if i>=scans.len())
         || !p.max_corr_distance.is_finite()
@@ -238,7 +283,7 @@ pub fn register_global(scans: &[ScanInput<'_>], p: &Params) -> Result<Registered
         }
     };
     let last = problem.evaluate(&poses, true)?;
-    let inputs = scans.iter().map(|s| GeometryElement::PointCloud(s.cloud.clone())).collect::<Vec<_>>();
+    let inputs = origins.iter().map(|s| GeometryElement::PointCloud(s.cloud.clone())).collect::<Vec<_>>();
     let frame = scans[0].cloud.frame();
     let summary = SolverSummary {
         algorithm: AlgorithmId::parse("scan.reg.global_p2plane@1.0.0").map_err(numeric)?,

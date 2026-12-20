@@ -176,12 +176,32 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
     let clouds = ids.iter().map(|id| p.cloud(*id)).collect::<Result<Vec<_>>>()?;
     let masks = clouds
         .iter()
-        .map(|c| Bitmask::filled(c.data.len(), true).map_err(|e| Error::new(e.code())))
+        .map(|c| match &c.sparse {
+            Some(n) => Ok(n.valid.clone()),
+            None => Bitmask::filled(c.data.len(), true).map_err(|e| Error::new(e.code())),
+        })
         .collect::<Result<Vec<_>>>()?;
     let scans = clouds.iter().zip(&masks).map(|(c, valid)| ScanInput { cloud: &c.data, valid }).collect::<Vec<_>>();
-    let result = global::register_global(&scans, &opts).map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
+    let channels = clouds.iter().map(|c| c.sparse.as_ref()).collect::<Vec<_>>();
+    let result =
+        global::register_partial(&scans, &channels, &opts).map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
-    let outputs = result.versions.into_iter().map(|v| Element::Cloud(Box::new(Cloud::new(v.into_parts().0)))).collect();
+    let mut outputs = Vec::with_capacity(clouds.len());
+    for (source, version) in clouds.iter().zip(result.versions) {
+        let (data, input_digest, marker) = version.into_parts();
+        let mut cloud = Cloud::new(data);
+        if let Some(n) = &source.sparse {
+            let transform = fid_geo_frame::Transform::Rigid(marker.pose());
+            let transformed = n
+                .vectors
+                .iter()
+                .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
+                .collect::<Result<Vec<_>>>()?;
+            cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?);
+        }
+        cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
+        outputs.push(Element::Cloud(Box::new(cloud)));
+    }
     Ok(Pending {
         inputs: ids,
         outputs,
@@ -218,7 +238,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 (false, true) => Neighbourhood::Radius(a.num("radius")?),
                 _ => return Err(bad()),
             };
-            normals::estimate(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask)?
+            normals::estimate_into(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask, cloud.sparse.as_ref())?
         } else {
             let mode = if a.string("mode") == Ok("propagate") {
                 Orientation::Propagate {
@@ -254,8 +274,11 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             ("flipped", count(n.flipped)),
             ("components", count(n.components)),
         ]);
-        let out =
-            if n.invalid_count == 0 { Cloud::new(n.dense(c)?) } else { Cloud { data: c.clone(), sparse: Some(n) } };
+        let out = if n.invalid_count == 0 {
+            Cloud::new(n.dense(c)?)
+        } else {
+            Cloud { data: c.clone(), sparse: Some(n), registration: None }
+        };
         return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report });
     }
     let filtered = if id == "cloud.remove_outliers" {
