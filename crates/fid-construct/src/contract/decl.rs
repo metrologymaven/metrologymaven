@@ -74,7 +74,8 @@ impl Declared {
         elements: &[ElementId],
     ) -> Result<Declared, ConstructError> {
         let bad = || ConstructError::InvalidDecl { field: "inputs" };
-        if elements.len() > MAX_INPUTS {
+        let limit = if algorithm.op() == "make_set" { u16::MAX as usize } else { MAX_INPUTS };
+        if elements.len() > limit {
             return Err(bad());
         }
         let mut sorted = elements.to_vec();

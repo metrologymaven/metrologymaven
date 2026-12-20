@@ -67,6 +67,7 @@ use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
 use fid_types::Digest;
 
+pub mod compound;
 pub use defs::command_defs;
 
 /// What the type of every element with a feature starts with.

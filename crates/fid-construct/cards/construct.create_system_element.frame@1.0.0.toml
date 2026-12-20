@@ -1,0 +1,9 @@
+id = "construct.create_system_element.frame@1.0.0"
+title = "Coordinate geometry from a frame"
+method = "Copy the origin and selected rotation columns after checking the rotation matrix."
+applicability = "One named frame."
+references = ["Metrology Maven KRN.CONS.DERIV.SYS."]
+determinism = "D0"
+input_arity = "1"
+failure_modes = ["A non-finite or non-orthonormal frame."]
+validation = "The compounds integration test uses fixtures/cons/sys-frames-v1."

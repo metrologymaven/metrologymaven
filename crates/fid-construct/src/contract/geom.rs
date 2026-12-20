@@ -84,6 +84,7 @@ pub enum InputKind {
     Points,
     /// A scalar of this quantity kind.
     Scalar(QuantityKind),
+    Compound(crate::compound::Kind),
 }
 
 impl InputKind {
@@ -102,6 +103,7 @@ impl fmt::Display for InputKind {
             InputKind::Feature(p) => write!(f, "feature {}", p.slug()),
             InputKind::AnyFeature => f.write_str("any feature"),
             InputKind::Points => f.write_str("points"),
+            InputKind::Compound(k) => write!(f, "{}", k.name()),
             InputKind::Scalar(k) => write!(f, "scalar {}", k.as_str()),
         }
     }
@@ -116,6 +118,7 @@ pub enum ElementGeom<'a> {
     Points(PointsView<'a>),
     /// A scalar (for example a relationship value).
     Scalar(Scalar),
+    Compound(Box<crate::compound::Geometry>),
 }
 
 impl ElementGeom<'_> {
@@ -124,6 +127,7 @@ impl ElementGeom<'_> {
         match self {
             ElementGeom::Feature(f) => InputKind::Feature(f.primitive()),
             ElementGeom::Points(_) => InputKind::Points,
+            ElementGeom::Compound(v) => InputKind::Compound(v.kind()),
             ElementGeom::Scalar(s) => InputKind::Scalar(s.kind()),
         }
     }
@@ -143,6 +147,7 @@ impl ElementGeom<'_> {
 enum Out {
     Feature(FittedFeature),
     Value(Scalar),
+    Compound(Box<crate::compound::Geometry>),
 }
 
 /// The result of a construction: a feature, or a value with quantity kind and unit (a
@@ -154,6 +159,16 @@ pub struct ConstructedElement {
 }
 
 impl ConstructedElement {
+    pub(crate) fn compound(v: crate::compound::Geometry) -> Self {
+        Self { out: Out::Compound(Box::new(v)) }
+    }
+    pub fn as_compound(&self) -> Option<&crate::compound::Geometry> {
+        if let Out::Compound(v) = &self.out {
+            Some(v)
+        } else {
+            None
+        }
+    }
     /// A feature result, canonicalised (`FittedFeature::canonical`), with `+0.0` for every zero:
     /// JSON has one zero, and the digest is over the bits, so it can be made again from a stored
     /// result.
@@ -195,14 +210,14 @@ impl ConstructedElement {
     pub fn as_feature(&self) -> Option<&FittedFeature> {
         match &self.out {
             Out::Feature(f) => Some(f),
-            Out::Value(_) => None,
+            Out::Value(_) | Out::Compound(_) => None,
         }
     }
 
     /// The value, if this is one.
     pub fn as_value(&self) -> Option<Scalar> {
         match &self.out {
-            Out::Feature(_) => None,
+            Out::Feature(_) | Out::Compound(_) => None,
             Out::Value(s) => Some(*s),
         }
     }
@@ -212,6 +227,7 @@ impl ConstructedElement {
         match &self.out {
             Out::Feature(f) => ElementGeom::Feature(f.clone()),
             Out::Value(s) => ElementGeom::Scalar(*s),
+            Out::Compound(v) => ElementGeom::Compound(v.clone()),
         }
     }
 
@@ -219,6 +235,7 @@ impl ConstructedElement {
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let body = match &self.out {
             Out::Feature(f) => ("feature", feature_json(f)),
+            Out::Compound(v) => ("compound", json::s(&v.encode())),
             Out::Value(s) => (
                 "value",
                 J::O(vec![

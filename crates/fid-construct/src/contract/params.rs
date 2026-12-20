@@ -83,6 +83,7 @@ pub struct ConstructParams {
     angular_threshold: f64,
     distance_threshold: f64,
     values: Vec<Named>,
+    ir: Option<Vec<u8>>,
 }
 
 fn threshold(x: f64, field: &'static str, max: f64) -> Result<f64, ConstructError> {
@@ -93,6 +94,9 @@ fn threshold(x: f64, field: &'static str, max: f64) -> Result<f64, ConstructErro
 }
 
 impl ConstructParams {
+    pub(crate) fn formula(ir: Vec<u8>) -> Self {
+        Self { angular_threshold: 0.0, distance_threshold: 0.0, values: Vec::new(), ir: Some(ir) }
+    }
     /// The general thresholds: `angular_threshold` in radians, finite, in `[+0, pi]`;
     /// `distance_threshold` in metres, finite, `>= +0`. A negative zero is refused, so one
     /// threshold has one bit pattern. [`ConstructError::InvalidParams`] names the field.
@@ -101,6 +105,7 @@ impl ConstructParams {
             angular_threshold: threshold(angular_threshold, "angular_threshold", core::f64::consts::PI)?,
             distance_threshold: threshold(distance_threshold, "distance_threshold", f64::MAX)?,
             values: Vec::new(),
+            ir: None,
         })
     }
 
@@ -110,7 +115,7 @@ impl ConstructParams {
     /// [`ConstructError::InvalidParams`] (`values`) otherwise.
     pub fn with(mut self, name: &'static str, kind: QuantityKind, value: f64) -> Result<Self, ConstructError> {
         let bad = ConstructError::InvalidParams { field: "values" };
-        if !name_ok(name) || !value.is_finite() || self.values.len() >= MAX_VALUES {
+        if self.ir.is_some() || !name_ok(name) || !value.is_finite() || self.values.len() >= MAX_VALUES {
             return Err(bad);
         }
         if kind == QuantityKind::Count && (value < 0.0 || value % 1.0 != 0.0) {
@@ -151,6 +156,9 @@ impl ConstructParams {
 
     /// The canonical bytes (module documentation).
     pub fn canonical_bytes(&self) -> Vec<u8> {
+        if let Some(ir) = &self.ir {
+            return ir.clone();
+        }
         let values = self
             .values
             .iter()

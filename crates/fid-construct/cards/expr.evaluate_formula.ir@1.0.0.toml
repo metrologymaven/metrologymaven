@@ -1,0 +1,9 @@
+id = "expr.evaluate_formula.ir@1.0.0"
+title = "Evaluate dimensioned expressions"
+method = "Check dimensions and evaluate the bounded expression in topological order."
+applicability = "SI values and authored decimal literals."
+references = ["Metrology Maven KRN.CONS.DERIV.FORMULA."]
+determinism = "D0"
+input_arity = "0..4096"
+failure_modes = ["Incompatible dimensions, invalid references, domain or range."]
+validation = "The compounds integration test uses fixtures/expr/formula-cases-v1."

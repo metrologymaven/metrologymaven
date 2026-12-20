@@ -1,0 +1,313 @@
+[
+  {
+    "id": "construct.create_system_element",
+    "major": 1,
+    "title": "Coordinate geometry from a frame",
+    "description": "Copy the origin and selected rotation columns after checking the rotation matrix.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inputs"
+      ],
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "string"
+        },
+        "orthonormality": {
+          "type": "number",
+          "x-quantity": "dimensionless"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_digest": {
+          "type": "string"
+        },
+        "output_digest": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "construct.create_system_element@1"
+    ],
+    "algorithms": [
+      "construct.create_system_element.frame@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "construct.make_set",
+    "major": 1,
+    "title": "Ordered set of elements",
+    "description": "Validate distinct element references, then retain caller order.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inputs"
+      ],
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_digest": {
+          "type": "string"
+        },
+        "output_digest": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "construct.make_set@1"
+    ],
+    "algorithms": [
+      "construct.make_set.ordered@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "expr.evaluate_formula",
+    "major": 1,
+    "title": "Evaluate dimensioned expressions",
+    "description": "Check dimensions and evaluate the bounded expression in topological order.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inputs"
+      ],
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ir": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_digest": {
+          "type": "string"
+        },
+        "output_digest": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "expr.evaluate_formula@1"
+    ],
+    "algorithms": [
+      "expr.evaluate_formula.ir@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "construct.auto_from_cad",
+    "major": 1,
+    "title": "Nominal geometry from CAD faces",
+    "description": "Check recognition, area and shape, group by face ID and use the standard point-pairing gates.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inputs"
+      ],
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_area_m2": {
+          "type": "number",
+          "x-quantity": "area",
+          "x-unit": "m2"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_digest": {
+          "type": "string"
+        },
+        "output_digest": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "construct.auto_from_cad@1"
+    ],
+    "algorithms": [
+      "construct.auto_from_cad.gated@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]

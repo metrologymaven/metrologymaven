@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-construct]
+built_pr: 934
 satisfies: [REQ-KRN.CONS.ELEM-003, REQ-KRN.CONS.ELEM-005]
 covers: [PCD.CON.03]
 depends_on: [KRN.CONS.DECL, KRN.MAN.CARD]

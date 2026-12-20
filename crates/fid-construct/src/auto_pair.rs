@@ -269,6 +269,9 @@ pub enum NominalPrimitive {
 }
 
 impl NominalPrimitive {
+    pub(crate) fn validate(&self) -> Result<(), ConstructError> {
+        prepare(0, self).map(|_| ())
+    }
     /// The kind as a wire string.
     pub const fn kind_str(&self) -> &'static str {
         match self {
