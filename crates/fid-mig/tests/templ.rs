@@ -281,8 +281,8 @@ fn verify_projection(dir: &std::path::Path) {
     let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &machine }).unwrap();
     assert!(warnings.is_empty());
     let defs = command_defs().unwrap();
-    let import = defs.iter().find(|d| d.id.to_string() == "migrate.import_form").unwrap();
-    let export = defs.iter().find(|d| d.id.to_string() == "migrate.fill_form").unwrap();
+    let import = defs.iter().find(|d| d.id == "migrate.import_form").unwrap();
+    let export = defs.iter().find(|d| d.id == "migrate.fill_form").unwrap();
     resolve(&role, import, "form", "root:in/acme-form.xlsx", &roots).unwrap();
     resolve(&role, import, "bindings", "root:in/bindings.json", &roots).unwrap();
     assert!(resolve(&role, import, "bindings", "root:in/acme-form.xlsx", &roots).is_err());

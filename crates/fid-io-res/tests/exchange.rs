@@ -212,7 +212,7 @@ fn command_roundtrip() {
     let env = ImportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent, commitment, &before, project);
     let defs = command_defs().unwrap();
     let schema = |id: &str| {
-        let d = defs.iter().find(|d| d.id.to_string() == id).unwrap();
+        let d = defs.iter().find(|d| d.id == id).unwrap();
         String::from_utf8(fid_canon::to_canonical_bytes(&d.params_schema).unwrap()).unwrap()
     };
     for key in ["map", "sheet", "skip_bad_rows", "source_software"] {
