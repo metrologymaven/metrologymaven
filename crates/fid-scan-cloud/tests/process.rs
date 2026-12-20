@@ -84,3 +84,52 @@ fn pca_validity_and_component_orientations() {
     assert_eq!(degenerate.invalid_count, 53);
     assert!(degenerate.vectors.iter().all(Option::is_none));
 }
+
+#[test]
+fn adaptive_spacing_preserves_a_two_mm_cylindrical_fillet() {
+    // Sample two tangent 16 mm faces joined by a quarter cylinder. Small
+    // seeded offsets within cells avoid regular-grid nearest-neighbour ties.
+    use fid_num::rng::{Address, Cursor};
+    let mut rng = Cursor::new(Address { seed: 5, stream: 0 }, 0);
+    let mut points = Vec::new();
+    let mut fillet = Vec::new();
+    let radius = 0.002;
+    let arc = radius * std::f64::consts::FRAC_PI_2;
+    let width = 0.016;
+    for row in 0..64 {
+        for col in 0..112 {
+            let u = (col as f64 + 0.45 + 0.1 * rng.uniform_f64()) * (2. * width + arc) / 112. - width;
+            let y = (row as f64 + 0.45 + 0.1 * rng.uniform_f64()) * 0.0003125;
+            let (x, z) = if u < 0. {
+                (u, 0.)
+            } else if u > arc {
+                (radius, radius + u - arc)
+            } else {
+                let (s, c) = (u / radius).sin_cos();
+                (radius * s, radius * (1. - c))
+            };
+            points.push([x, y, z]);
+            fillet.push((0.0..=arc).contains(&u));
+        }
+    }
+    let c = make(points);
+    let q = PointIndex::build(c.buffer(), 1).unwrap();
+    let sample = subsample(&c, &q, Method::Curvature { min_spacing: 0.0005, max_spacing: 0.004, k: 16 }, None).unwrap();
+    let mut curved = 0;
+    for (i, &id) in sample.indices.iter().enumerate() {
+        let p = c.point(id).unwrap();
+        curved += usize::from(fillet[id as usize]);
+        for &other in &sample.indices[..i] {
+            let b = c.point(other).unwrap();
+            // Far from both tangencies all neighbours are on a flat,
+            // so the local spacing at either such endpoint is the maximum.
+            let flat = |v: V3| v[0] < -0.0015 || v[2] > radius + 0.0015;
+            let s = if flat(p) || flat(b) { 0.004 } else { 0.0005 };
+            assert!(dist2(p, b) >= s * s - 1e-20, "separation between {p:?} and {b:?}");
+        }
+    }
+    let flats = sample.indices.len() - curved;
+    assert!(flats > 0);
+    let density_ratio = (curved as f64 / arc) / (flats as f64 / (2. * width));
+    assert!(density_ratio >= 4., "fillet/flat point density ratio: {density_ratio}");
+}

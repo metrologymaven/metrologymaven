@@ -128,11 +128,22 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
                 ranked.push((variation, i));
             }
             ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            // PCA variation is a variance fraction. Scale its RMS amplitude
+            // over this selection, since even the most curved observed patch
+            // can have a variance far below the isotropic limit of 1/3.
+            // A constant or numerically planar field uses the coarse spacing.
+            let high = ranked.first().map_or(0., |p| p.0);
+            let low = ranked.last().map_or(0., |p| p.0);
             let mut accepted = vec![false; c.len() as usize];
             let mut chosen = Vec::new();
             for (v, i) in ranked {
                 // Earlier choices have no larger spacing. Testing this radius enforces both.
-                let s = min_spacing + (max_spacing - min_spacing) * (1. - 3. * v).clamp(0., 1.);
+                let relative = if high - low > 1e-14 {
+                    fid_num::f::sqrt((v - low) / (high - low)).map_err(|_| Error::Numeric)?
+                } else {
+                    0.
+                };
+                let s = min_spacing + (max_spacing - min_spacing) * (1. - relative);
                 let hits = q.radius(c.point(i).ok_or(BAD)?, s)?;
                 if !hits.iter().any(|h| h.dist2 < s * s && accepted.get(h.index as usize) == Some(&true)) {
                     accepted[i as usize] = true;

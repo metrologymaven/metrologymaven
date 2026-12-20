@@ -239,9 +239,10 @@ pub fn tiled_source(source: &dyn TileSource, p: &ReconParams, budget: Budget) ->
         if normal.is_some() {
             let tile = owner(cell_of(point, origin, h)?);
             let code = morton(tile);
-            if !tiles.contains_key(&code) {
-                budget.check((tiles.len() as u64 + 1).saturating_mul(192))?;
-                tiles.insert(code, tile);
+            let next_len = tiles.len() as u64 + 1;
+            if let std::collections::btree_map::Entry::Vacant(entry) = tiles.entry(code) {
+                budget.check(next_len.saturating_mul(192))?;
+                entry.insert(tile);
             }
         }
         Ok(())

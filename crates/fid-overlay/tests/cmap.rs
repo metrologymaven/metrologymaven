@@ -19,7 +19,7 @@ impl fid_overlay::cmap::rebin::Command for TestDispatch<'_> {
         expected: Digest,
         bands: &fid_scan_cmp::band::BandSet,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<fid_scan_cmp::band::Binned, BinError> {
+    ) -> std::result::Result<fid_scan_cmp::band::Binned, BinError> {
         assert_eq!(field, "dev1");
         assert_eq!(expected, self.0.digest);
         fid_scan_cmp::band::surface_bin_cancellable(self.0, bands, None, cancel)

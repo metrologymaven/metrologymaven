@@ -227,3 +227,63 @@ fn deletion_compacts_every_channel_and_new_patch_rows_have_no_scanner() {
     assert_eq!(t.quality.as_ref().unwrap()[8], NO_QUALITY);
     assert_eq!(&t.quality.as_ref().unwrap()[..8], &[0, 1, 2, 3, 4, 5, 6, 7]);
 }
+
+#[test]
+fn smooth_noisy_sphere_with_measured_radius_and_residual_limits() {
+    use fid_num::rng::{Address, Cursor};
+    use std::collections::BTreeMap;
+    let norm = |p: [f64; 3]| p.iter().map(|x| x * x).sum::<f64>().sqrt();
+    // Split octahedron edges with a shared vertex per midpoint. The final
+    // mesh has 65,538 vertices with roughly 0.7 mm sampling on a 50 mm ball.
+    let mut unit = vec![[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.], [0., 0., 1.], [0., 0., -1.]];
+    let mut triangles = (0..4u64).flat_map(|i| [[i, (i + 1) % 4, 4], [(i + 1) % 4, i, 5]]).collect::<Vec<_>>();
+    for _ in 0..7 {
+        let mut splits = BTreeMap::new();
+        let mut midpoint = |a: u64, b: u64| {
+            *splits.entry([a.min(b), a.max(b)]).or_insert_with(|| {
+                let p = std::array::from_fn(|i| unit[a as usize][i] + unit[b as usize][i]);
+                let n = norm(p);
+                unit.push(p.map(|x| x / n));
+                (unit.len() - 1) as u64
+            })
+        };
+        triangles = triangles
+            .into_iter()
+            .flat_map(|[a, b, c]| {
+                let (ab, bc, ca) = (midpoint(a, b), midpoint(b, c), midpoint(c, a));
+                [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]
+            })
+            .collect();
+    }
+    let mut rng = Cursor::new(Address { seed: 19, stream: 0 }, 0);
+    for p in &mut unit {
+        let noise = ((0..12).map(|_| rng.uniform_f64()).sum::<f64>() - 6.) * 20e-6;
+        *p = p.map(|x| x * (0.05 + noise));
+    }
+    let original = mesh(&unit, &triangles);
+    let (output, _) = smooth::run(
+        view(&original),
+        &params(Action::Smooth { max_displacement: 50e-6, iterations: 10, lambda: 0.5, mu: -0.53 }),
+        None,
+    )
+    .unwrap();
+    let smooth = output.mesh();
+    assert_eq!(smooth.vertex_count(), original.vertex_count());
+    for (i, p) in unit.iter().enumerate() {
+        let q = smooth.vertex(i as u64).unwrap();
+        assert!(norm(std::array::from_fn(|k| q[k] - p[k])) <= 50e-6);
+    }
+    let fit = |m: &Mesh| {
+        // Least squares radius with the known centre and RMS to truth.
+        let n = m.vertex_count() as f64;
+        let (sum, ss) = (0..m.vertex_count()).fold((0., 0.), |(s, q), i| {
+            let r = norm(m.vertex(i).unwrap());
+            (s + r, q + (r - 0.05).powi(2))
+        });
+        (sum / n, (ss / n).sqrt())
+    };
+    let (r0, rms0) = fit(&original);
+    let (r1, rms1) = fit(smooth);
+    assert!(rms1 <= 0.6 * rms0, "RMS residual: {rms0} -> {rms1} m");
+    assert!((r0 - r1).abs() < 2e-6, "fitted radius: {r0} -> {r1} m");
+}
