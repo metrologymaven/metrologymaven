@@ -20,16 +20,35 @@ const MIN_AXIS_NORM: f64 = 1e-12;
 /// Typed evaluation error (`REQ-002`, `REQ-003`, `REQ-004`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalError {
+    BadQuantity,
+    FrameMismatch {
+        query: fid_geo_types::FrameRef,
+        target: fid_geo_types::FrameRef,
+    },
     /// Predicate referenced a missing attribute channel or an out-of-range index (`REQ-002`).
-    UnresolvedReference { channel: Option<&'static str>, index: Option<u64>, detail: String },
+    UnresolvedReference {
+        channel: Option<&'static str>,
+        index: Option<u64>,
+        detail: String,
+    },
     /// Predicate does not apply to the query domain or element kind (`REQ-003`).
-    DomainMismatch { predicate: &'static str, domain: Domain },
+    DomainMismatch {
+        predicate: &'static str,
+        domain: Domain,
+    },
     /// A `near` or CAD predicate was encountered without a matching evaluator in [`EvalContext`] (`REQ-004`).
-    UnsupportedPredicate { predicate: &'static str },
+    UnsupportedPredicate {
+        predicate: &'static str,
+    },
     /// Query domain does not match the element's geometry kind.
-    ElementMismatch { domain: Domain, element_kind: ElementKind },
+    ElementMismatch {
+        domain: Domain,
+        element_kind: ElementKind,
+    },
     /// Predicate parameter is degenerate or non-finite (e.g., zero-length axis or NaN bound).
-    InvalidPredicate { detail: String },
+    InvalidPredicate {
+        detail: String,
+    },
     /// Underlying selection model or algebra error.
     Sel(SelError),
 }
@@ -38,6 +57,8 @@ impl EvalError {
     /// Stable machine-readable error code.
     pub fn code(&self) -> &'static str {
         match self {
+            Self::BadQuantity => "bad_quantity",
+            Self::FrameMismatch { .. } => "frame_mismatch",
             EvalError::UnresolvedReference { .. } => "unresolved_reference",
             EvalError::DomainMismatch { .. } => "domain_mismatch",
             EvalError::UnsupportedPredicate { .. } => "unsupported_predicate",
@@ -51,6 +72,8 @@ impl EvalError {
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::BadQuantity => f.write_str("bad_quantity: expected a finite nonnegative length"),
+            Self::FrameMismatch { query, target } => write!(f, "frame_mismatch: {query:?} and {target:?}"),
             EvalError::UnresolvedReference { channel: Some(ch), .. } => {
                 write!(f, "unresolved_reference: missing attribute channel {ch}")
             }
@@ -417,7 +440,7 @@ fn dispatch_cad(
     cad_eval.eval(ctx.element, domain, &pred, &cb)
 }
 
-fn point_data<'a>(
+pub(super) fn point_data<'a>(
     element: &'a GeometryElement,
     domain: Domain,
     predicate: &'static str,
@@ -677,7 +700,7 @@ fn eval_triangle_in_sphere(mesh: &Mesh, centre: [f64; 3], r2: f64) -> IndexSet {
 // ------------------------------------------------------------------ pure KNP-1 geometric primitives
 
 #[inline]
-fn tri_centroid(v0: [f64; 3], v1: [f64; 3], v2: [f64; 3]) -> [f64; 3] {
+pub(super) fn tri_centroid(v0: [f64; 3], v1: [f64; 3], v2: [f64; 3]) -> [f64; 3] {
     [((v0[0] + v1[0]) + v2[0]) / 3.0, ((v0[1] + v1[1]) + v2[1]) / 3.0, ((v0[2] + v1[2]) + v2[2]) / 3.0]
 }
 

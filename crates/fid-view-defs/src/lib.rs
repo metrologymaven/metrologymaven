@@ -1,0 +1,11 @@
+//! Model-layer declarations for VIZ.INBOX and VIZ.CAPTURE.REC.REDACT.
+//! The registry collector and the viewer use exactly the same schemas.
+
+mod inbox;
+pub mod named;
+#[cfg(feature = "settings")]
+mod redaction;
+
+pub use inbox::command_defs as inbox_commands;
+#[cfg(feature = "settings")]
+pub use redaction::redaction_settings;

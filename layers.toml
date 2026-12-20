@@ -68,6 +68,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # through fid-canon (model) and sha2, which the kernel graph (KNP-1, zero dependencies) cannot reach.
 "fid-gps" = "model"
 "fid-registry" = "model"
+# Shared inbox and recording declarations for the viewer and the registry collector.
+"fid-view-defs" = "model"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"
@@ -176,6 +178,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-res" = "services"
 "fid-xml" = "services"
 "fid-qif" = "services"
+"fid-qif-model" = "services"
 "fid-ctrl" = "services"
 # Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
 "fid-ctrl-acl" = "services"
@@ -233,6 +236,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-brand-lint" = "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
+"fid-golden" = "tool"
+"fid-render-oracle" = "viewer"
 "fid-render" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"
@@ -248,6 +253,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-app-manifest" = "viewer"
 # View state model (VIZ.VIEW.STATE): ViewState, its canonical form and digest.
 "fid-view" = "viewer"
+"fid-view-state" = "viewer"
 # View and render commands on the bus (VIZ.RENDER.FRAME.TIER: view.get_render_info@1).
 "fid-view-cmd" = "viewer"
 "fid-eval-harness" = "tool"

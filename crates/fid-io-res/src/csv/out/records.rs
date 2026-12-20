@@ -24,18 +24,49 @@ pub const RESULT_ID_KEY: &str = "result_id";
 pub struct ResultRow {
     result_id: String,
     values: BTreeMap<Field, String>,
+    // Series metadata for indexed exports, separate from the CSV column vocabulary.
+    pub(crate) source_occurrence: Option<u32>,
+    // Raw field strings cannot attest that a GD&T record is signed off.
+    gdt: Option<crate::ilabel::Interpretation>,
 }
 
 impl ResultRow {
     /// A row with no values yet.
     pub fn new(result_id: &str) -> ResultRow {
-        ResultRow { result_id: result_id.to_owned(), values: BTreeMap::new() }
+        ResultRow { result_id: result_id.to_owned(), values: BTreeMap::new(), gdt: None, source_occurrence: None }
+    }
+
+    /// Attach the original reading number within an imported historical series.
+    pub fn with_source_occurrence(mut self, n: u32) -> Self {
+        self.source_occurrence = Some(n);
+        self
     }
 
     /// Sets `field` to `value` (checked when the row is exported).
     pub fn with(mut self, field: Field, value: &str) -> ResultRow {
+        if field == Field::Interpretation && self.gdt.is_some() {
+            return self;
+        }
         self.values.insert(field, value.to_owned());
         self
+    }
+
+    /// Attach the stored canonical GD&T record, the sole authority for its label.
+    /// Missing rules, malformed records and inconsistent summaries fail closed.
+    pub fn with_gdt_record(mut self, bytes: &[u8]) -> Self {
+        use crate::ilabel::Interpretation;
+        let label = if fid_gdt::requires_provisional_label_bytes(bytes) {
+            Interpretation::Provisional
+        } else {
+            Interpretation::SignedOff
+        };
+        self.gdt = Some(label);
+        self.values.insert(Field::Interpretation, label.as_str().into());
+        self
+    }
+
+    pub(crate) fn interpretation(&self) -> Option<crate::ilabel::Interpretation> {
+        self.gdt.or_else(|| self.get(Field::Interpretation).map(|_| crate::ilabel::Interpretation::Provisional))
     }
 
     /// The result ID.
@@ -45,6 +76,10 @@ impl ResultRow {
 
     /// The value of `field`, if set.
     pub fn get(&self, field: Field) -> Option<&str> {
+        if field == Field::Interpretation && self.gdt.is_none() && self.values.contains_key(&field) {
+            // A user-supplied summary without its stored rules can never clear a provisional label.
+            return Some("provisional");
+        }
         self.values.get(&field).map(String::as_str)
     }
 
@@ -67,7 +102,7 @@ impl ResultRow {
         let mut m = BTreeMap::new();
         m.insert(RESULT_ID_KEY.to_owned(), CValue::Str(self.result_id.clone()));
         for (f, v) in &self.values {
-            m.insert(f.as_str().to_owned(), CValue::Str(v.clone()));
+            m.insert(f.as_str().to_owned(), CValue::Str(self.get(*f).unwrap_or(v).into()));
         }
         CValue::Obj(m)
     }

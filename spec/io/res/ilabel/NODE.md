@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-io-res]
+built_pr: 930
 satisfies: [REQ-IO.RES-013, REQ-IO.RES-014]
 covers: []
 depends_on: [IO.RES.CSV.MAP, IO.RES.AQDEF.KSET]

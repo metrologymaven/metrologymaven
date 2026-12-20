@@ -1322,7 +1322,9 @@ dependencies = [
  "fid-canon",
  "fid-registry",
  "fid-registry-build",
+ "fid-shell",
  "fid-store",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -1391,18 +1393,25 @@ dependencies = [
  "fid-ctrl-acl",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-types",
+ "fid-inbox",
+ "fid-io-reg",
+ "fid-io-res",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
  "fid-mig",
  "fid-project",
  "fid-project-cmd",
+ "fid-qif",
  "fid-registry",
  "fid-registry-build",
+ "fid-report",
  "fid-store",
  "fid-surface",
  "fid-types",
  "fid-unc",
+ "fid-view",
  "rustix",
 ]
 
@@ -1675,13 +1684,17 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-dep",
+ "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
+ "fid-store",
  "fid-types",
  "fid-uuid",
 ]
@@ -1749,6 +1762,7 @@ name = "fid-geo-sel"
 version = "0.0.1"
 dependencies = [
  "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
  "fid-geo-nurbs",
@@ -1765,6 +1779,18 @@ dependencies = [
  "fid-kci",
  "fid-num",
  "fid-types",
+]
+
+[[package]]
+name = "fid-golden"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-types",
+ "fid-uuid",
+ "fid-view",
 ]
 
 [[package]]
@@ -1840,12 +1866,19 @@ dependencies = [
 name = "fid-inbox"
 version = "0.0.1"
 dependencies = [
+ "fid-agent",
  "fid-bus",
+ "fid-bus-api",
  "fid-canon",
  "fid-journal",
+ "fid-journal-cmd",
  "fid-profile",
  "fid-profile-cmd",
+ "fid-registry",
+ "fid-shell",
+ "fid-surface",
  "fid-types",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -1980,14 +2013,19 @@ dependencies = [
 name = "fid-io-res"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-canon",
+ "fid-gdt",
  "fid-io-reg",
  "fid-kunc",
  "fid-project",
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-xml",
+ "flate2",
  "sha2 0.10.9",
+ "toml",
 ]
 
 [[package]]
@@ -2132,12 +2170,25 @@ dependencies = [
 name = "fid-mig"
 version = "0.0.1"
 dependencies = [
+ "fid-align-solve",
  "fid-bus",
  "fid-canon",
+ "fid-gdt",
+ "fid-geo-frame",
  "fid-io-reg",
+ "fid-io-res",
+ "fid-kdec",
+ "fid-kunc",
+ "fid-num",
+ "fid-project",
  "fid-registry",
+ "fid-report",
+ "fid-store",
  "fid-types",
+ "fid-uuid",
+ "fid-xml",
  "toml",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2255,10 +2306,13 @@ name = "fid-platform"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-doctor",
  "fid-gpu-policy",
  "fid-io-reg",
  "fid-platform-core",
  "fid-types",
+ "semver",
+ "serde",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2348,9 +2402,16 @@ dependencies = [
 name = "fid-qif"
 version = "0.0.1"
 dependencies = [
+ "fid-canon",
  "fid-io-reg",
+ "fid-project",
+ "fid-qif-ir",
+ "fid-qif-model",
+ "fid-registry",
+ "fid-replay",
  "fid-types",
  "fid-xml",
+ "regex",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2375,6 +2436,16 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-types",
+ "regex",
+]
+
+[[package]]
+name = "fid-qif-model"
+version = "0.0.1"
+dependencies = [
+ "fid-io-reg",
+ "fid-qif-ir",
+ "fid-xml",
 ]
 
 [[package]]
@@ -2444,6 +2515,7 @@ dependencies = [
  "fid-geo-types",
  "fid-hal-runtime",
  "fid-io-reg",
+ "fid-io-res",
  "fid-jobs",
  "fid-journal",
  "fid-mig",
@@ -2454,6 +2526,7 @@ dependencies = [
  "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
+ "fid-qif",
  "fid-qual",
  "fid-rdl",
  "fid-registry",
@@ -2467,6 +2540,7 @@ dependencies = [
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2482,16 +2556,33 @@ dependencies = [
 name = "fid-render"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-types",
  "fid-kci",
  "fid-kdec",
+ "fid-render-oracle",
  "fid-types",
  "fid-uuid",
+ "fid-view",
+ "fid-view-state",
  "pollster 0.4.0",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "fid-render-oracle"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-state",
+ "png",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -2954,6 +3045,8 @@ dependencies = [
  "fid-replay",
  "fid-types",
  "fid-uuid",
+ "fid-view-defs",
+ "fid-view-state",
 ]
 
 [[package]]
@@ -2975,6 +3068,26 @@ dependencies = [
  "fid-types",
  "fid-uuid",
  "wgpu",
+]
+
+[[package]]
+name = "fid-view-defs"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-store",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-view-state"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "fid-uuid",
+ "sha2 0.10.9",
 ]
 
 [[package]]

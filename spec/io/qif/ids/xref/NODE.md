@@ -9,6 +9,8 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-qif]
+built_pr: 926
 satisfies: [REQ-IO.QIF.IDS-001]
 covers: []
 depends_on: [IO.QIF.IDS.MAP]

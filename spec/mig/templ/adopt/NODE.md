@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 930
 satisfies: [REQ-MIG.TEMPL-005]
 covers: []
 depends_on: [MIG.TEMPL.MAP, CORE.BUS.PRIN, CORE.JRN.CANON]

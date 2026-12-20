@@ -6195,6 +6195,7 @@ impl CommandForm {
             title,
             default_area: DockArea::Right,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 let guard = form.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.render_ui(ui);

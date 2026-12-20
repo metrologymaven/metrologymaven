@@ -1,0 +1,1 @@
+{"commands":[{"id":"migrate.check_source","major":1,"params_schema":{"properties":{"file":{"format":"import_handle"}}}},{"id":"migrate.generate_coverage","major":1}]}

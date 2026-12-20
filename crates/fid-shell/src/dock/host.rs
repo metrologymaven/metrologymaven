@@ -628,6 +628,7 @@ pub struct DockHost {
     generated_menu_bar: Option<crate::palette::keymap::MenuBar>,
     status_bar: Option<Arc<Mutex<crate::dock::statbar::StatusBar>>>,
     active_dialog: Option<DialogSpec>,
+    announcements: std::collections::VecDeque<&'static str>,
 }
 
 impl std::fmt::Debug for DockHost {
@@ -643,6 +644,26 @@ impl std::fmt::Debug for DockHost {
             .field("hidden", &self.hidden)
             .field("has_status_bar", &self.status_bar.is_some())
             .finish()
+    }
+}
+
+impl DockHost {
+    /// Queue one announcement for the next successful tree projection.
+    pub fn announce(&mut self, text: &'static str) {
+        self.announcements.push_back(text);
+    }
+
+    /// Invoke the reserved final composition pass on the primary and all torn-off
+    /// windows. Its target does not expose any panel, theme, layout or skin API.
+    pub fn finish_windows(
+        &self,
+        layer: &impl crate::reserved::ReservedLayer,
+        mono_ns: u64,
+        target: &mut impl crate::reserved::WindowTarget,
+    ) {
+        for id in std::iter::once(WindowId(0)).chain(self.floating.keys().copied()) {
+            layer.draw(id, mono_ns, target);
+        }
     }
 }
 
@@ -663,6 +684,7 @@ impl DockHost {
             generated_menu_bar: None,
             status_bar: None,
             active_dialog: None,
+            announcements: std::collections::VecDeque::new(),
         }
     }
 
@@ -897,7 +919,14 @@ impl DockHost {
             let _ = builder.add_node(&root_id, dlg_spec)?;
         }
 
-        builder.finish(focus, self.focused())
+        if let Some(label) = self.announcements.front() {
+            let mut event = crate::a11y::AxNodeSpec::new("shell.reserved.status", crate::a11y::AxRole::Status, *label);
+            event.state.live = crate::a11y::LiveRegion::Assertive;
+            builder.add_node(&root_id, event)?;
+        }
+        let tree = builder.finish(focus, self.focused())?;
+        self.announcements.pop_front();
+        Ok(tree)
     }
 
     /// Shows and focuses a registered panel while constructing its deterministic
@@ -1320,6 +1349,7 @@ impl DockHost {
             title: vp_title,
             default_area: DockArea::Center,
             is_viewport: true,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 ui.heading("title", vp_title_render.clone(), None);
                 ui.viewport_slot("canvas", vp_canvas.clone(), "active");
@@ -1336,6 +1366,7 @@ impl DockHost {
             title: tree_title,
             default_area: DockArea::Left,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 ui.heading("title", tree_title_render.clone(), None);
                 ui.tree("elements", tree_elements.clone(), "3 items", |tree| {
@@ -1363,6 +1394,7 @@ impl DockHost {
             title: res_title,
             default_area: DockArea::Bottom,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 ui.heading("title", res_title_render.clone(), None);
                 ui.table("characteristics", res_chars.clone(), "3 rows", |tbl| {

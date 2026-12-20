@@ -167,6 +167,7 @@ fn req002_and_ac4_interactive_target_floors_across_all_themes_densities_and_scal
         title: MessageId::parse("panel.viz.hostile.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|ui| {
             use fid_shell::UntrustedText;
             ui.heading("hdr", UntrustedText::from_content("Tiny Widgets"), None);

@@ -306,6 +306,7 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
         title: MessageId::parse("panel.viz.results.title").unwrap(),
         default_area: DockArea::Bottom,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|ui| {
             use fid_shell::{KernelFormattedValue, UntrustedText};
             ui.heading(
@@ -395,6 +396,7 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
         title: MessageId::parse("panel.viz.inspector.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: false,
+        redact_in_capture: false,
         render: Box::new(|ui| {
             use fid_shell::{KernelFormattedValue, UntrustedText};
             ui.heading(
@@ -612,6 +614,7 @@ fn ac3_duplicate_key_ok_triple_collision_preexisting_dup_and_container_rebinding
         title: MessageId::parse("panel.viz.dup.title").unwrap(),
         default_area: DockArea::Center,
         is_viewport: true,
+        redact_in_capture: false,
         render: Box::new(|ui| {
             use fid_shell::UntrustedText;
             ui.heading("title", UntrustedText::from_content("Dup Test"), None);
@@ -964,6 +967,7 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
                 title: MessageId::parse("panel.viz.metrology.title").unwrap(),
                 default_area: DockArea::Right,
                 is_viewport: false,
+                redact_in_capture: false,
                 render: Box::new(|ui| {
                     use fid_shell::{KernelFormattedValue, UntrustedText};
                     ui.heading("title", UntrustedText::from_content("Metrology Audit Panel"), None);

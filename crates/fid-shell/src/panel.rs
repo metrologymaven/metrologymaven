@@ -2048,6 +2048,8 @@ pub struct PanelMeta {
     pub title: MessageId,
     pub default_area: DockArea,
     pub is_viewport: bool,
+    /// Always mask the full panel when recording this window.
+    pub redact_in_capture: bool,
 }
 
 /// Registration payload accepted by [`crate::dock::host::PanelHost::register`] (`NODE.md` Design).
@@ -2057,6 +2059,8 @@ pub struct PanelDecl {
     pub title: MessageId,
     pub default_area: DockArea,
     pub is_viewport: bool,
+    /// Always mask the full panel when recording this window.
+    pub redact_in_capture: bool,
     pub render: Box<dyn FnMut(&mut PanelUi)>,
 }
 
@@ -2069,6 +2073,7 @@ impl PanelDecl {
             title: self.title.clone(),
             default_area: self.default_area,
             is_viewport: self.is_viewport,
+            redact_in_capture: self.redact_in_capture,
         }
     }
 }
