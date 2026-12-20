@@ -1,0 +1,175 @@
+//! Project-authored deterministic scenes. The cube follows golden-cube/make_fixtures.py.
+use fid_uuid::Uuid;
+use fid_view_state::{
+    draw::*,
+    state::{self, Projection, TransparencyEntry, ViewState},
+};
+
+pub fn cube() -> Mesh {
+    let mut m = Mesh {
+        entity: Uuid::from_u128(1),
+        vertices: vec![],
+        triangles: vec![],
+        cap_id: Some(107),
+        mode: MeshDisplayMode::Shaded,
+        exaggeration: 1,
+    };
+    for i in 0..8 {
+        let position = std::array::from_fn(|k| if (i >> k) & 1 == 1 { 1.0 } else { -1.0 });
+        m.vertices.push(Vertex::at(position, unit(position)));
+    }
+    for face in 0..6 {
+        let axis = face / 2;
+        let positive = face % 2 == 0;
+        let ids = [(false, false), (true, false), (true, true), (false, true)].map(|(a, b)| {
+            u32::from(positive) << axis
+                | u32::from(a) << ((axis + 1) % 3)
+                | u32::from(b == positive) << ((axis + 2) % 3)
+        });
+        let colour = [[0.76, 0.28, 0.13], [0.18, 0.67, 0.35], [0.16, 0.4, 0.8]][axis];
+        for corners in [[ids[0], ids[1], ids[2]], [ids[0], ids[2], ids[3]]] {
+            m.triangles.push(Triangle { id: [101 + face as u32, m.triangles.len() as u32], corners, colour });
+        }
+    }
+    m
+}
+
+pub fn plane(id: u32, z: f64, colour: Rgb) -> Mesh {
+    let vertices =
+        [[-1., -1., z], [1., -1., z], [1., 1., z], [-1., 1., z]].map(|p| Vertex::at(p, [0., 0., 1.])).to_vec();
+    let triangles = vec![
+        Triangle { id: [id, 0], corners: [0, 1, 2], colour },
+        Triangle { id: [id, 1], corners: [0, 2, 3], colour },
+    ];
+    Mesh {
+        entity: Uuid::from_u128(id.into()),
+        vertices,
+        triangles,
+        cap_id: None,
+        mode: MeshDisplayMode::Shaded,
+        exaggeration: 1,
+    }
+}
+pub fn ortho(w: u32, h: u32) -> ViewState {
+    let mut view = fid_view_state::state::default_view_state(w, h);
+    view.camera.eye_m = [0., 0., 3.];
+    view.camera.target_m = [0.; 3];
+    view.camera.up = [0., 1., 0.];
+    view.camera.near_m = 0.1;
+    view.camera.far_m = 10.;
+    view.camera.projection = Projection::Ortho { height_m: 3.0 };
+    view
+}
+pub fn lut(i: u32) -> Rgb {
+    let v = (i % 16) as f32 / 15.;
+    [v, 0.25, 1. - v]
+}
+
+pub fn points(n: u32, cols: u32) -> Vec<Sprite> {
+    (0..n)
+        .map(|i| {
+            let x = (i % cols) as f64 + 0.5;
+            let y = (i / cols) as f64 + 0.5;
+            Sprite {
+                id: [7, i],
+                position: [(x / cols as f64 - 0.5) * 3.0, (0.5 - y / n.div_ceil(cols) as f64) * 3.0, 0.],
+                colour: lut(i),
+                size_px: 4,
+            }
+        })
+        .collect()
+}
+
+/// 250 by 200 quads. Seeded height field with two elongated lobes and a rounded body.
+pub fn bunny() -> Mesh {
+    let mut mesh = plane(11, 0., [0.; 3]);
+    mesh.vertices.clear();
+    mesh.triangles.clear();
+    let mut seed = 41u32;
+    let height = |x: f64, y: f64| {
+        let lobe = |x0: f64, y0: f64, a: f64, b: f64| (-((x - x0) / a).powi(2) - ((y - y0) / b).powi(2)).exp();
+        0.5 * lobe(0., -0.3, 0.6, 0.46)
+            + 0.4 * lobe(0., 0.15, 0.34, 0.32)
+            + 0.25 * (lobe(-0.15, 0.55, 0.09, 0.44) + lobe(0.15, 0.55, 0.09, 0.44))
+    };
+    for y in 0..=200 {
+        for x in 0..=250 {
+            let (a, b) = (x as f64 / 125. - 1., y as f64 / 100. - 1.);
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let z = height(a, b) + (seed as f64 / u32::MAX as f64) * 0.0001;
+            let n =
+                unit([height(a - 0.001, b) - height(a + 0.001, b), height(a, b - 0.001) - height(a, b + 0.001), 0.002]);
+            mesh.vertices.push(Vertex::at([a, b, z], n));
+            if x < 250 && y < 200 {
+                let k = y * 251 + x;
+                for corners in [[k, k + 1, k + 252], [k, k + 252, k + 251]] {
+                    mesh.triangles.push(Triangle {
+                        id: [11, mesh.triangles.len() as u32],
+                        corners,
+                        colour: [0.48, 0.62, 0.83],
+                    });
+                }
+            }
+        }
+    }
+    mesh
+}
+
+pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
+    let mut scene = Scene::default();
+    let mut view = ortho(640, 480);
+    match name {
+        "golden-cube" | "cube-clipcap" | "bench-small" => {
+            let bytes = if name == "cube-clipcap" {
+                &include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")[..]
+            } else {
+                &include_bytes!("../../../fixtures/viz/golden-cube/view.json")[..]
+            };
+            view = state::parse_canonical(bytes).map_err(|e| e.to_string())?;
+            scene.meshes.push(cube());
+        }
+        "mesh-bunny-like" => {
+            // At 640 x 600 each grid cell covers 2 x 2.5 px. A quarter-pixel
+            // vertical phase keeps samples clear of shared and diagonal edges.
+            view = ortho(640, 600);
+            view.camera.projection = Projection::Ortho { height_m: 2.4 };
+            view.camera.eye_m[1] = 0.001;
+            view.camera.target_m[1] = 0.001;
+            scene.meshes.push(bunny());
+        }
+        "transp-stack" => {
+            for (i, c) in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].into_iter().enumerate() {
+                let m = plane(i as u32 + 1, i as f64 * 0.25, c);
+                view.transparency.push(TransparencyEntry { entity: m.entity, alpha: 0.5 });
+                scene.meshes.push(m);
+            }
+        }
+        "points-bins" | "points-grid" | "cloud-1m" => {
+            view = ortho(640, 640);
+            let (n, cols) = match name {
+                "points-bins" => (1000, 40),
+                "points-grid" => (100, 10),
+                _ => (1000000, 1000),
+            };
+            scene.points.push((Uuid::from_u128(7), points(n, cols)));
+        }
+        "scene-doc-small" => {
+            for (i, line) in include_str!("../../../fixtures/viz/scene-doc-small/doc.txt").lines().enumerate() {
+                let mut fields = line.split_whitespace();
+                let id = Uuid::parse(fields.next().ok_or("missing ID")?).map_err(|e| e.to_string())?;
+                let p = fields
+                    .skip(4)
+                    .take(3)
+                    .map(|s| s.parse::<f64>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let position = p.try_into().map_err(|_| "missing coordinates")?;
+                scene
+                    .points
+                    .push((id, vec![Sprite { id: [i as u32 + 1, 0], position, colour: lut(i as u32), size_px: 5 }]));
+            }
+        }
+        _ => return Err(format!("unknown fixture {name}")),
+    }
+    Ok((scene, view))
+}

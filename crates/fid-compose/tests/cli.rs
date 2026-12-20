@@ -261,3 +261,67 @@ fn headless_a_project_that_is_not_there() {
     let left: Vec<_> = std::fs::read_dir(base.join("empty")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A fresh host for every command. Only the first sees the clipped camera.
+#[test]
+fn named_view_entries_survive_reopens_and_undo_on_the_project_bus() {
+    use fid_compose::{Composition, ProjectRef};
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-views");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let clipped = state::parse_canonical(include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")).unwrap();
+    let digest = clipped.digest().unwrap();
+    initial.viewports.insert("main".into(), clipped);
+    let open = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let first = || {
+        InProcessHost::with_host(
+            plain_host(),
+            PortKind::Cli,
+            roots("work", "export", &base),
+            Composition::workspace().unwrap().with_viewports(initial.clone()),
+        )
+        .unwrap()
+    };
+    let create = ["view", "save-view", "--viewport", "main", "--name", "Top clip", "--project", "root:work/p"];
+    let (_, dry) = fid(first(), &[&create[..], &["--dry-run"]].concat());
+    assert_eq!(dry.outcome, Outcome::DryRun, "{dry:?}");
+    assert!(journal_headers(&project).is_empty());
+    let (_, saved) = fid(first(), &create);
+    assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
+    let hash = saved.journal_entry_hash.unwrap().to_string();
+    let result = saved.result.unwrap();
+    let id = text_at(&result, &["view_id"]).unwrap();
+    assert_eq!(text_at(&result, &["digest"]).as_deref(), Some(digest.as_str()));
+    assert_eq!(journal_headers(&project).len(), 1);
+    let run = |args: &[&str]| {
+        let (code, env) = fid(open(), &[args, &["--project", "root:work/p"]].concat());
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        env
+    };
+    run(&["view", "rename-view", "--view-id", &id, "--name", "Updated"]);
+    let list = || {
+        let result = run(&["view", "list-views"]).result.unwrap();
+        let fid_canon::CValue::Obj(m) = result else { panic!("object") };
+        let fid_canon::CValue::Arr(items) = &m["views"] else { panic!("list") };
+        items.clone()
+    };
+    let rows = list();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text_at(&rows[0], &["name"]).as_deref(), Some("Updated"));
+    assert_eq!(text_at(&rows[0], &["created_entry"]), Some(hash));
+    let restored = run(&["view", "restore-view", "--view-id", &id]).result.unwrap();
+    assert_eq!(text_at(&restored, &["view_state_digest"]).as_deref(), Some(digest.as_str()));
+    run(&["view", "delete-view", "--view-id", &id]);
+    assert!(list().is_empty());
+    run(&["journal", "undo"]);
+    assert_eq!(list(), rows);
+    let mut reader = host(plain_host(), PortKind::Mcp, roots("work", "export", &base));
+    reader.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let mut t = common::tracker(reader.into_transport());
+    let read = common::send(&mut t, "view.list_views@1", common::obj(&[]));
+    assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
+    assert_eq!(read.result, Some(common::obj(&[("views", fid_canon::CValue::Arr(rows))])));
+    drop(t);
+    std::fs::remove_dir_all(&base).unwrap();
+}

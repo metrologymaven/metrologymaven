@@ -235,6 +235,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-brand-lint" = "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
+"fid-golden" = "tool"
+"fid-render-oracle" = "viewer"
 "fid-render" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"
@@ -250,6 +252,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-app-manifest" = "viewer"
 # View state model (VIZ.VIEW.STATE): ViewState, its canonical form and digest.
 "fid-view" = "viewer"
+"fid-view-state" = "viewer"
 # View and render commands on the bus (VIZ.RENDER.FRAME.TIER: view.get_render_info@1).
 "fid-view-cmd" = "viewer"
 "fid-eval-harness" = "tool"

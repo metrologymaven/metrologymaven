@@ -69,6 +69,8 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    /// Initial viewport state provided by the host.
+    pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
@@ -156,7 +158,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 25] = [
+pub const HANDLER_SOURCES: [HandlerSource; 26] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -182,6 +184,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
+    src("fid-view", crate::views::register),
 ];
 
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
