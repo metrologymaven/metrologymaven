@@ -339,7 +339,7 @@ impl HandlerCtx {
                 .map_err(failed)?;
             Ok((PrincipalCommit { kind: draft.kind, commit, on_behalf_of_commit }, salts))
         });
-        reservation.as_ref().map(|(commit, _)| commit.clone()).map_err(Clone::clone)
+        reservation.as_ref().map(|(commit, _)| *commit).map_err(Clone::clone)
     }
 
     pub(crate) fn entry_salts(&self) -> Option<&fid_journal::RecordedSalts> {
