@@ -4,6 +4,7 @@
 mod inbox;
 pub mod interaction;
 pub mod named;
+pub mod pick;
 #[cfg(feature = "settings")]
 mod redaction;
 

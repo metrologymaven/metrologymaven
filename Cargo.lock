@@ -2285,6 +2285,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-pick"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-dep",
+ "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-sel",
+ "fid-geo-types",
+ "fid-project",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-replay",
+ "fid-shell",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-defs",
+ "fid-view-state",
+]
+
+[[package]]
 name = "fid-pkg"
 version = "0.0.1"
 dependencies = [

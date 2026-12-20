@@ -413,6 +413,12 @@ fn contains_even_odd(px: f64, py: f64, verts: &[(f64, f64)]) -> bool {
 
 // ------------------------------------------------------------------ public helpers
 
+/// The same f64 ray used by the CPU selector. Its parameter is forward
+/// camera-space depth, so a hit can be reconstructed in the input frame.
+pub fn pick_ray(camera: &Camera, pixel: (f64, f64)) -> Result<([f64; 3], [f64; 3]), SelError> {
+    ValidatedCamera::validate(camera)?.unproject_ray(pixel)
+}
+
 /// Projects one element-frame point through `camera` into pixel coordinates and forward depth.
 ///
 /// Returns `Ok(None)` when the point lies outside `[near, far]`.

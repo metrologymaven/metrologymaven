@@ -152,7 +152,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 29] = [
+pub const SOURCES: [Source; 30] = [
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source { krate: "fid-align", defs: fid_align::command_defs },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
@@ -168,6 +168,7 @@ pub const SOURCES: [Source; 29] = [
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
     Source { krate: "fid-ors", defs: fid_ors::command_defs },
     Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
+    Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },
     Source { krate: "fid-program-rec", defs: program_rec_defs },

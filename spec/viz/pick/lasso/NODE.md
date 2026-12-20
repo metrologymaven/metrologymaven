@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-pick, fid-view-defs, fid-registry-build]
+built_pr: 935
 satisfies: [REQ-VIZ.PICK-001, REQ-VIZ.PICK-002, REQ-VIZ.PICK-004, REQ-VIZ.PICK-005, REQ-VIZ.PICK-009]
 covers: []
 depends_on: [VIZ.PICK.RESOLVE, VIZ.VIEW.STATE, GEO.SEL.RESOLVE, GEO.SEL.CMD]
