@@ -1,0 +1,1 @@
+journal replay-cross-version --project {project} --journal {journal} --json

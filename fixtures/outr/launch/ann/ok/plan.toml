@@ -1,0 +1,14 @@
+version = 1
+milestone = "inspect-beta"
+
+[[post]]
+channel = "forum"
+draft = "forum.md"
+owner = "release-manager"
+timing = "release+0d"
+
+[[post]]
+channel = "news"
+draft = "news.html"
+owner = "maintainer"
+timing = "release+1d"

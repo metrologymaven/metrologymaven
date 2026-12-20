@@ -1,0 +1,10 @@
+version = 1
+[[milestone]]
+id = "inspect-beta"
+app = "inspect"
+level = "beta"
+scope_label = "File-based comparison"
+[[milestone.criterion]]
+id = "INS-B-01"
+kind = "signoff"
+role = "release-manager"

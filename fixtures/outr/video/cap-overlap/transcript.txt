@@ -1,0 +1,4 @@
+Open the example project. Choose the sample inspection. Find the first feature.
+Select it in the tree. Look for the highlighted face. Read the feature name aloud.
+Compare it with the table row. Check the units before reading the value. Read the result and its uncertainty.
+Look for a status symbol. Read the text beside the symbol. Return to the overview.
