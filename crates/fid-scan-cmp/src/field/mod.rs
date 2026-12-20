@@ -145,6 +145,9 @@ impl FieldProvenance {
 
     /// The canonical JSON bytes of the provenance (see the module documentation).
     pub fn canonical_json(&self) -> Result<Vec<u8>, FieldError> {
+        self.wire(None)
+    }
+    fn wire(&self, sign: Option<&str>) -> Result<Vec<u8>, FieldError> {
         self.validate()?;
         let num = |name, v| es_number(v).map(Json::Str).ok_or(FieldError::InvalidParameter { name });
         let digest = |d: &Digest| Json::Str(d.as_str().to_string());
@@ -158,8 +161,14 @@ impl FieldProvenance {
             ("max_distance_m".to_string(), num("max_distance_m", self.max_distance_m)?),
             ("method".to_string(), Json::Str(self.method.as_str().to_string())),
             ("nominal_digest".to_string(), digest(&self.nominal_digest)),
-            ("nominal_kind".to_string(), Json::Str(self.nominal_kind.as_str().to_string())),
+            (
+                "nominal_kind".to_string(),
+                Json::Str(if sign.is_some() { "actual" } else { self.nominal_kind.as_str() }.to_string()),
+            ),
         ];
+        if let Some(rule) = sign {
+            members.push(("sign_rule".to_string(), Json::Str(rule.to_string())));
+        }
         if let Some(d) = &self.actual_selection {
             members.push(("actual_selection".to_string(), digest(d)));
         }
@@ -330,6 +339,10 @@ pub(crate) struct FieldBuilder {
 }
 
 impl FieldBuilder {
+    pub(crate) fn actual(&mut self, rule: &str) -> Result<(), FieldError> {
+        self.provenance_json = self.provenance.wire(Some(rule))?;
+        Ok(())
+    }
     /// A builder for `n` points. Fails `scan.cmp.invalid_parameter` on a bad provenance
     /// and `scan.cmp.allocation_failed` if the three columns (10 bytes per point) cannot be
     /// allocated.

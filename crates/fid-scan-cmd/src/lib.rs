@@ -2,6 +2,7 @@
 //! then committed with its complete output set and one canonical journal entry.
 mod args;
 mod cloud;
+mod compare;
 mod mesh;
 mod poly;
 use args::{Args, Spec};
@@ -39,7 +40,7 @@ fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
 fn specs() -> impl Iterator<Item = &'static Spec> {
-    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS)
+    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS).chain(compare::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -75,6 +76,9 @@ impl Cloud {
 
 #[derive(Clone, Debug)]
 pub enum Element {
+    Cad { body: Box<fid_geo_cad::Body>, frame: fid_geo_types::FrameRef },
+    Alignment { from: fid_geo_types::FrameRef, to: fid_geo_types::FrameRef, pose: fid_geo_frame::Rigid },
+    Field { actual: Uuid, field: Box<fid_scan_cmp::DeviationField> },
     Cloud(Box<Cloud>),
     Mesh(Box<fid_geo_types::Mesh>),
     DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
@@ -83,6 +87,9 @@ impl Element {
     pub fn digest(&self) -> Digest {
         match self {
             Self::Cloud(c) => c.digest(),
+            Self::Cad { body, .. } => fid_geo_cad::body_digest(body),
+            Self::Alignment { from, to, pose } => compare::alignment_digest(*from, *to, *pose),
+            Self::Field { field, .. } => field.digest(),
             Self::DerivedMesh(m) => m.output_digest(),
             Self::Mesh(m) => fid_geo_types::digest_mesh(m).into(),
         }
@@ -158,6 +165,8 @@ impl Project {
         let a = Args::new(spec, &params)?;
         let pending = if spec.id == poly::SPEC.id {
             poly::run(self, &a, None)?
+        } else if spec.id.starts_with("compare.") {
+            compare::run(self, spec.id, &a, None)?
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, &a)?
         } else {

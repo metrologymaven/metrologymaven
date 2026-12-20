@@ -124,9 +124,24 @@ impl Project {
         let spec = specs().find(|s| s.id.replace('.', "_") == tool).ok_or_else(bad)?;
         let params = fid_canon::parse_with_limits(raw, 65536, 6).map_err(|_| bad())?;
         let a = Args::new(spec, &params)?;
-        let cloud = self.cloud(a.id("cloud")?)?;
+        let cmp = spec.id.starts_with("compare.");
+        let cloud = self.cloud(a.id(if cmp { "actual" } else { "cloud" })?)?;
         if fid_geo_types::digest_point_cloud(&cloud.data) != m.original_digest {
             return Err(Error::new("integrity_failed"));
+        }
+        if cmp {
+            use fid_geo_ooc::{ChunkStream, StreamConfig, StreamOrder};
+            let mut src = ChunkStream::new(
+                m,
+                store,
+                cache,
+                None,
+                StreamConfig::new(StreamOrder::Original),
+                Provenance::Untrusted,
+            )
+            .map_err(|e| Error::new(e.code()))?;
+            let pending = compare::run(self, spec.id, &a, Some(&mut src))?;
+            return self.publish(spec, params, pending);
         }
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
             .map_err(|e| Error::new(e.code()))?;

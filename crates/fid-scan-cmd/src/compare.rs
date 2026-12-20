@@ -1,0 +1,248 @@
+//! Resolve immutable targets and provenance, then invoke the CPU primitives.
+use super::*;
+use fid_geo_cad::EntityIx;
+use fid_geo_dist::{BatchConfig, FaceSetTarget, MeshTarget, SignTarget};
+use fid_geo_frame::{Rigid, Transform};
+use fid_geo_index::PrimitiveBvh;
+use fid_geo_types::{FrameRef, Mesh, PointSource};
+use fid_scan_cmp::{
+    band,
+    dev::stream::{surface, Actual, Alignment, OrientedCloud},
+    FieldProvenance, Method, NominalRef,
+};
+use std::{num::NonZeroUsize, sync::atomic::AtomicBool};
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        id: "compare.surface_cad",
+        title: "Compare actual points with a CAD or mesh nominal",
+        fields: &[
+            ("actual", "id"),
+            ("nominal", "id"),
+            ("alignment", "id"),
+            ("method", "normal|shortest"),
+            ("max_distance", "number"),
+            ("max_angle", "number"),
+            ("actual_selection?", "id"),
+            ("nominal_selection?", "id"),
+        ],
+    },
+    Spec {
+        id: "compare.surface_actual",
+        title: "Compare two actual surfaces using reference normals",
+        fields: &[
+            ("actual", "id"),
+            ("reference", "id"),
+            ("alignment?", "id"),
+            ("method", "normal|shortest"),
+            ("max_distance", "number"),
+            ("max_angle?", "number"),
+            ("actual_selection?", "id"),
+            ("min_valid_normal_fraction?", "number"),
+        ],
+    },
+    Spec {
+        id: "compare.surface_bin",
+        title: "Assign CPU tolerance bins with area fractions",
+        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id")],
+    },
+];
+fn invalid() -> Error {
+    Error::new("scan.cmp.invalid_parameter")
+}
+fn selection_digest(s: Option<&[bool]>) -> Option<Digest> {
+    s.map(|v| Digest::from_bytes(digest_bytes(&v.iter().copied().map(u8::from).collect::<Vec<_>>()).0))
+}
+fn bin(p: &Project, a: &Args) -> Result<Pending> {
+    let id = a.id("field")?;
+    let Some(Element::Field { actual, field }) = p.elements.get(&id) else {
+        return Err(Error::new("scan.cmp.field_not_found"));
+    };
+    let bands = band::BandSet::new(a.numbers("bands")?, None, None).map_err(|e| Error::new(e.code()))?;
+    let selected = p.selection(a, "selection", *actual, "geo.selection.stale")?;
+    let weights =
+        p.mesh(*actual).ok().map(|m| band::vertex_weights(m.mesh())).transpose().map_err(|e| Error::new(e.code()))?;
+    let scalar = band::ScalarField {
+        digest: field.digest(),
+        values: field.values(),
+        status: field.statuses(),
+        weights: weights.as_deref(),
+    };
+    let binned =
+        band::surface_bin(scalar, &bands, selected, &AtomicBool::new(false)).map_err(|e| Error::new(e.code()))?;
+    let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
+    let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    Ok(Pending { inputs: vec![], outputs: vec![], report })
+}
+fn run_target<T>(
+    p: &Project,
+    id: Uuid,
+    mask: Option<&[bool]>,
+    actual: bool,
+    minimum: f64,
+    run: impl FnOnce(NominalRef<'_, '_>) -> Result<T>,
+) -> Result<T> {
+    let element = p.elements.get(&id).ok_or_else(invalid)?;
+    match element {
+        Element::Cad { body, frame } if !actual => {
+            if mask.is_some_and(|m| m.len() != body.faces().len()) {
+                return Err(invalid());
+            }
+            let mut faces = Vec::new();
+            for (i, face) in body.faces().iter().enumerate() {
+                if mask.is_some_and(|m| !m[i]) {
+                    continue;
+                }
+                let Some(EntityIx::Face(ix)) = body.lookup(face.id()) else { return Err(invalid()) };
+                faces.push(ix);
+            }
+            let target = FaceSetTarget::new(body, *frame, &faces).map_err(|_| invalid())?;
+            run(NominalRef::Cad(&target))
+        }
+        Element::Cloud(c) if actual => {
+            let dense;
+            let valid;
+            let (cloud, bits) = if let Some(n) = &c.sparse {
+                let mut attrs = c.data.attributes().clone();
+                attrs.normal =
+                    Some(std::array::from_fn(|k| n.vectors.iter().map(|v| v.unwrap_or([0., 0., 1.])[k]).collect()));
+                dense = PointCloud::new(c.data.frame(), c.data.buffer().clone(), attrs).map_err(|_| invalid())?;
+                valid = n.vectors.iter().map(Option::is_some).collect::<Vec<_>>();
+                (&dense, Some(valid.as_slice()))
+            } else {
+                (&c.data, None)
+            };
+            let reference = OrientedCloud::new(cloud, bits, minimum).map_err(|e| Error::new(e.code()))?;
+            run(NominalRef::OrientedCloud(&reference))
+        }
+        _ => {
+            let view = p.mesh(id)?;
+            let m = view.mesh();
+            let restricted;
+            let mesh = if let Some(s) = mask {
+                if s.len() as u64 != m.triangle_count() {
+                    return Err(invalid());
+                }
+                let ts = m.triangles().zip(s).filter_map(|(t, &b)| b.then_some(t)).collect();
+                restricted =
+                    Mesh::new(m.frame(), m.vertices().clone(), m.vertex_attrs().clone(), ts).map_err(|_| invalid())?;
+                &restricted
+            } else {
+                m
+            };
+            let ids = (0..mesh.triangle_count()).collect::<Vec<_>>();
+            let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|_| invalid())?;
+            let target = SignTarget::new(MeshTarget::new(mesh, &bvh).map_err(|_| invalid())?).map_err(|_| invalid())?;
+            run(if actual { NominalRef::ActualMesh(&target) } else { NominalRef::Mesh(&target) })
+        }
+    }
+}
+
+pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
+    if id == "compare.surface_bin" {
+        return bin(p, a);
+    }
+    let actual = a.id("actual")?;
+    let is_actual = id == "compare.surface_actual";
+    let nominal = a.id(if is_actual { "reference" } else { "nominal" })?;
+    let mut inputs = a.inputs(actual)?;
+    inputs.push(nominal);
+    let element = p.elements.get(&actual).ok_or_else(invalid)?;
+    let stale = "scan.cmp.stale_selection";
+    let selected = p.selection(a, "actual_selection", actual, stale)?;
+    let target_sel = p.selection(a, "nominal_selection", nominal, stale)?;
+    let block = NonZeroUsize::new(16384).ok_or_else(invalid)?;
+    let points;
+    let mut memory;
+    let mut measured = None;
+    let (attrs, sparse) = if let Element::Cloud(c) = element {
+        memory = c.data.source(block);
+        (c.data.attributes(), c.sparse.as_ref())
+    } else {
+        let view = p.mesh(actual)?;
+        let m = view.mesh();
+        if view.has_attribute() {
+            let mut flags = vec![false; m.vertex_count() as usize];
+            for (i, t) in m.triangles().enumerate() {
+                if view.synthesized(i as u64) == Some(false) {
+                    for j in t {
+                        flags[j as usize] = true;
+                    }
+                }
+            }
+            measured = Some(flags);
+        }
+        points = m.vertices_to_point_set();
+        memory = points.source(block);
+        (m.vertex_attrs(), None)
+    };
+    let source: &mut dyn PointSource = match stream {
+        Some(s) => s,
+        None => &mut memory,
+    };
+    if selected.is_some_and(|s| s.len() as u64 != source.len()) {
+        return Err(Error::new(stale));
+    }
+    let normal =
+        |i: u64| if let Some(n) = sparse { n.vectors.get(i as usize).copied().flatten() } else { attrs.normal_at(i) };
+    let included = |i: u64| {
+        selected.is_none_or(|s| s.get(i as usize) == Some(&true))
+            && measured.as_ref().is_none_or(|s| s.get(i as usize) == Some(&true))
+    };
+    let (alignment, alignment_id, alignment_digest) = if a.has("alignment") {
+        let key = a.id("alignment")?;
+        inputs.push(key);
+        let el = p.elements.get(&key).ok_or_else(invalid)?;
+        let Element::Alignment { from, to, pose } = el else { return Err(invalid()) };
+        (Alignment { from: *from, to: *to, transform: Transform::Rigid(*pose) }, key.to_string(), el.digest())
+    } else {
+        let frame = source.frame();
+        (
+            Alignment { from: frame, to: frame, transform: Transform::Rigid(Rigid::IDENTITY) },
+            "identity".into(),
+            alignment_digest(frame, frame, Rigid::IDENTITY),
+        )
+    };
+    let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
+    let field =
+        run_target(p, nominal, target_sel, is_actual, a.num("min_valid_normal_fraction").unwrap_or(0.95), |target| {
+            let provenance = FieldProvenance {
+                method,
+                max_distance_m: a.num("max_distance")?,
+                max_angle_rad: a.num("max_angle").unwrap_or(std::f64::consts::PI),
+                alignment_id,
+                alignment_digest,
+                actual_digest: element.digest(),
+                nominal_digest: p.elements.get(&nominal).ok_or_else(invalid)?.digest(),
+                nominal_kind: target.kind(),
+                actual_selection: selection_digest(selected),
+                nominal_selection: selection_digest(target_sel),
+                algorithm_id: fid_kci::AlgorithmId::parse(method.algorithm()).map_err(|_| invalid())?,
+                kernel_version: env!("CARGO_PKG_VERSION").into(),
+            };
+            surface(
+                Actual { source, normal: &normal, included: &included, alignment },
+                target,
+                provenance,
+                &BatchConfig::default(),
+                &AtomicBool::new(false),
+            )
+            .map_err(|e| Error::with(e.code(), e.to_string()))
+        })?;
+    let stats = field.stats().map_err(|e| Error::new(e.code()))?;
+    let report = obj([
+        ("valid", CValue::Num(stats.valid as f64)),
+        ("excluded", CValue::Num(stats.excluded as f64)),
+        ("no_match", CValue::Num(stats.no_match as f64)),
+    ]);
+    Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report })
+}
+pub(super) fn alignment_digest(from: FrameRef, to: FrameRef, pose: Rigid) -> Digest {
+    let mut bytes = b"fid.scan.rigid@1".to_vec();
+    bytes.extend(from.to_bytes());
+    bytes.extend(to.to_bytes());
+    for x in pose.r().into_iter().flatten().chain(pose.t()) {
+        bytes.extend(x.to_le_bytes());
+    }
+    Digest::from_bytes(digest_bytes(&bytes).0)
+}

@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-scan-cmp, fid-scan-cmd]
+built_pr: 931
 satisfies: [REQ-SCAN.CMP-006]
 covers: [GOM.SRF.02]
 depends_on: [SCAN.CMP.DEV, SCAN.CLOUD.NORM]
