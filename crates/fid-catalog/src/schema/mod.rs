@@ -5,6 +5,8 @@
 //! ResultRecord summaries of registered projects. Tables: `catalog_meta` (one row: schema
 //! version, catalog ID, owner), `project`, `entry` (one row per ResultRecord, unique on
 //! (project ID, record ID), always carrying the source journal entry hash) and `entry_tag`.
+//! The output and transcription tables link released records to their digests
+//! and keep third-party claims apart from platform uncertainty labels.
 //! Indexes: (part, characteristic, timestamp, record ID) and (project, journal position).
 //!
 //! **Untrusted file.** A catalog file may have been edited by anyone, so every open checks it
@@ -78,12 +80,14 @@ macro_rules! entry_columns {
 pub const V1_SQL: &str = include_str!("v1.sql");
 /// The v1 -> v2 migration (no transaction control).
 pub const V2_SQL: &str = include_str!("v2.sql");
+/// The v2 -> v3 migration adds transcription sources and release lookup.
+pub const V3_SQL: &str = include_str!("v3.sql");
 
 /// Newest schema version this build writes and the newest it opens.
-pub const LATEST: u32 = 2;
+pub const LATEST: u32 = 3;
 
 /// The tables of the latest schema, in DDL order.
-pub const TABLES: [&str; 4] = ["catalog_meta", "project", "entry", "entry_tag"];
+pub const TABLES: [&str; 6] = ["catalog_meta", "project", "entry", "entry_tag", "entry_output", "entry_transcription"];
 
 /// Longest owner label, in bytes (as the `catalog_meta` check).
 pub const MAX_OWNER_BYTES: usize = 256;
@@ -95,8 +99,11 @@ pub const MAX_PAGE: usize = 10_000;
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations compiled into this build: migration `i` goes from version `i` to `i + 1`.
-pub static MIGRATIONS: [Migration; 2] =
-    [Migration { from: 0, to: 1, sql: V1_SQL }, Migration { from: 1, to: 2, sql: V2_SQL }];
+pub static MIGRATIONS: [Migration; 3] = [
+    Migration { from: 0, to: 1, sql: V1_SQL },
+    Migration { from: 1, to: 2, sql: V2_SQL },
+    Migration { from: 2, to: 3, sql: V3_SQL },
+];
 
 /// This build's plan: [`MIGRATIONS`] up to [`LATEST`].
 pub const PLAN: MigrationPlan = MigrationPlan { latest: LATEST, migrations: &MIGRATIONS };
@@ -426,6 +433,38 @@ impl Catalog {
         Ok(())
     }
 
+    /// Reconcile the derived index with the committed registration journal.
+    /// Preserve unchanged positions and replace stale registrations atomically.
+    pub fn reconcile_projects(
+        &mut self,
+        wanted: &std::collections::BTreeMap<Uuid, CatalogText>,
+    ) -> Result<(), CatalogError> {
+        self.writable()?;
+        let current = self.projects()?;
+        if current.len() == wanted.len() && current.iter().all(|p| wanted.get(&p.project_id) == Some(&p.handle)) {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut keep = std::collections::BTreeSet::new();
+        for row in current {
+            if wanted.get(&row.project_id) == Some(&row.handle) {
+                keep.insert(row.project_id);
+            } else {
+                tx.execute("DELETE FROM project WHERE project_id=?1", [row.project_id.to_string()])?;
+            }
+        }
+        for (id, handle) in wanted {
+            if !keep.contains(id) {
+                tx.execute(
+                    "INSERT INTO project(project_id,handle,availability) VALUES (?1,?2,'available')",
+                    params![id.to_string(), handle.raw()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Inserts an `entry` row. A second row with the same (project ID, record ID), a project
     /// that is not registered, or a row a table check refuses is `stats.catalog_constraint`.
     pub fn insert_entry(&mut self, e: &CatalogEntryRow) -> Result<(), CatalogError> {
@@ -730,7 +769,20 @@ pub(crate) fn is_timestamp(s: &str) -> bool {
         && at(13, b':')
         && at(16, b':')
         && b.last() == Some(&b'Z')
-        && b.iter().all(|c| c.is_ascii_digit() || b"TZ:.-".contains(c))
+        && (b.len() == 20 || (b.len() >= 22 && at(19, b'.') && b[20..b.len() - 1].iter().all(u8::is_ascii_digit)))
+        && {
+            let n = |i: usize| (b[i] - b'0') * 10 + (b[i + 1] - b'0');
+            let year = u16::from(n(0)) * 100 + u16::from(n(2));
+            let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+            let days = match n(5) {
+                2 if leap => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                _ => 0,
+            };
+            (1..=days).contains(&n(8)) && n(11) < 24 && n(14) < 60 && n(17) < 60
+        }
 }
 
 /// The `value_literal` shape of the table check: 1 to 64 of `0-9 . e E + -`.

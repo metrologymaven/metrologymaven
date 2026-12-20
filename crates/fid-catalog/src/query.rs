@@ -63,13 +63,25 @@ pub enum SortKey {
     RecordStatus,
     EntryStatus,
 }
+// UTC dates share a 19-byte whole-second prefix. Remove Z and
+// insignificant fractional zeroes so equivalent instants sort together,
+// without rounding away precision or changing the source text.
+const TIME_KEY: &str = "substr(timestamp,1,19)||rtrim(rtrim(substr(timestamp,20,length(timestamp)-20),'0'),'.')";
+fn time_key(s: &str) -> &str {
+    let raw = s.strip_suffix('Z').unwrap_or(s);
+    if raw.contains('.') {
+        raw.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        raw
+    }
+}
 impl SortKey {
     fn sql(self) -> &'static str {
         match self {
             Self::Part => "part",
             Self::Revision => "coalesce(revision,'')",
             Self::Characteristic => "characteristic",
-            Self::Timestamp => "timestamp",
+            Self::Timestamp => TIME_KEY,
             Self::Stage => "stage",
             Self::DecisionOutcome => "decision_outcome",
             Self::EvaluationBasis => "evaluation_basis",
@@ -82,7 +94,7 @@ impl SortKey {
             Self::Part => e.part.raw(),
             Self::Revision => e.revision.as_ref().map_or("", CatalogText::raw),
             Self::Characteristic => e.characteristic.raw(),
-            Self::Timestamp => e.timestamp.raw(),
+            Self::Timestamp => time_key(e.timestamp.raw()),
             Self::Stage => e.stage.raw(),
             Self::DecisionOutcome => e.decision_outcome.as_str(),
             Self::EvaluationBasis => e.evaluation_basis.as_str(),
@@ -169,7 +181,7 @@ impl CatalogQuery {
             return Err(QueryError::Invalid("status"));
         }
         if [&f.from, &f.until].into_iter().flatten().any(|s| !schema::is_timestamp(s))
-            || matches!((&f.from,&f.until),(Some(a),Some(b)) if a>=b)
+            || matches!((&f.from,&f.until),(Some(a),Some(b)) if time_key(a)>=time_key(b))
         {
             return Err(QueryError::Invalid("window"));
         }
@@ -192,11 +204,17 @@ fn compile(q: &CatalogQuery) -> Result<(String, Vec<rusqlite::types::Value>), Qu
     let mut params = Vec::new();
     let f = &q.filters;
     for (clause,val) in [("part=?",&f.part),("revision=?",&f.revision),("characteristic=?",&f.characteristic),
- ("timestamp>=?",&f.from),("timestamp<?",&f.until),("stage=?",&f.stage),("decision_outcome=?",&f.decision_outcome),
+ ("stage=?",&f.stage),("decision_outcome=?",&f.decision_outcome),
  ("evaluation_basis=?",&f.evaluation_basis),("record_status=?",&f.record_status),("entry_status=?",&f.entry_status),
  ("EXISTS (SELECT 1 FROM entry_tag t WHERE t.project_id=entry.project_id AND t.record_id=entry.record_id AND t.tag=?)",&f.tag)]{
  if let Some(v)=val{sql.push_str(" AND ");sql.push_str(clause);params.push(v.clone().into())}
  }
+    for (op, bound) in [(">=", &f.from), ("<", &f.until)] {
+        if let Some(value) = bound {
+            sql.push_str(&format!(" AND ({TIME_KEY}){op}?"));
+            params.push(time_key(value).to_owned().into());
+        }
+    }
     let mut columns: Vec<_> = effective(&q.sort).iter().map(|k| k.sql()).collect();
     columns.extend(["record_id", "project_id"]);
     let order = columns.join(",");

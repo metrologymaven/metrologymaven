@@ -338,3 +338,32 @@ fn historical_map_preserves_source_and_reuses_keys() {
     input[4].characteristic = None;
     assert_eq!(plan(&input, &view).unwrap_err().at, 4);
 }
+
+#[test]
+fn mixed_timestamp_precision_has_consistent_bounds_and_cursor_order() {
+    let dir = Dir::new();
+    let mut catalog = dir.open();
+    seeded(&mut catalog, &Projects::new(), 0);
+    let project = catalog.projects().unwrap()[0].project_id;
+    for (i, fraction) in ["500", "010", "01", ""].iter().enumerate() {
+        let mut row = record(project, (i + 1) as u64);
+        if !fraction.is_empty() {
+            row.timestamp = text(&format!("2026-01-02T00:00:00.{fraction}Z"));
+        }
+        catalog.insert_entry(&row).unwrap();
+    }
+    let mut q = CatalogQuery { sort: vec![SortKey::Timestamp], page_size: 1, ..Default::default() };
+    q.filters.from = Some("2026-01-02T00:00:00Z".into());
+    q.filters.until = Some("2026-01-02T00:00:00.500Z".into());
+    for want in ["00Z", "00.010Z", "00.01Z"] {
+        let page = execute(&catalog, &q).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.entries[0].timestamp.as_display().to_string().ends_with(want));
+        q.cursor = page.next;
+    }
+    assert!(q.cursor.is_none());
+    for date in ["2026-01-02T00:00:00.000Z", "2026-02-29T00:00:00Z", "2026-01-03T00:00:00.Z"] {
+        q.filters.until = Some(date.into());
+        assert!(q.validate().is_err());
+    }
+}

@@ -78,7 +78,7 @@ impl Commands<'_> {
                 let mut entries = vec![];
                 for e in &page.entries {
                     let tags = self.catalog.tags(&e.project_id, &e.record_id)?;
-                    let v = crate::check::entry_value(e, &tags);
+                    let v = crate::check::indexed_value(self.catalog, e, &tags)?;
                     let b = fid_canon::to_canonical_bytes(&v).map_err(|_| invalid())?;
                     entries.push(serde_json::from_slice::<Value>(&b).map_err(|_| invalid())?);
                 }
