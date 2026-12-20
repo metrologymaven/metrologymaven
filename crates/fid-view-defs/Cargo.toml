@@ -8,10 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Pure view projections can use the command schema on WASI without linking
+# the native settings database. The registry collector retains every setting.
+[features]
+default = ["settings"]
+settings = ["dep:fid-store"]
+
 [dependencies]
 fid-canon = { path = "../fid-canon" }
 fid-registry = { path = "../fid-registry" }
-fid-store = { path = "../fid-store" }
+fid-store = { path = "../fid-store", optional = true }
 fid-types = { path = "../fid-types" }
 
 [lints]

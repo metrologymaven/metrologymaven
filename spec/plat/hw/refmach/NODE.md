@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-platform]
+built_pr: 932
 satisfies: [REQ-PLAT.HW-002]
 covers: []
 depends_on: [PLAT.HW.PROFILE, PLAT.DOCTOR.LOOKUP]

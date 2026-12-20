@@ -3,9 +3,13 @@ use super::*;
 use std::cmp::Ordering;
 pub const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 pub const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
-pub const DECIMAL: &str = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$";
-pub const FLOAT: &str = r"^([+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|INF|-INF|NaN)$";
-pub const INTEGER: &str = r"^[+-]?[0-9]+$";
+// Lossless JSON preserves the XML lexeme, including XML whitespace.
+pub const DECIMAL: &str = r"^[ \t\r\n]*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)[ \t\r\n]*$";
+pub const FLOAT: &str = r"^[ \t\r\n]*([+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|INF|-INF|NaN)[ \t\r\n]*$";
+pub const INTEGER: &str = r"^[ \t\r\n]*[+-]?[0-9]+[ \t\r\n]*$";
+pub fn xml_trim(v: &str) -> &str {
+    v.trim_matches([' ', '\t', '\n', '\r'])
+}
 pub fn pattern(name: &str) -> Option<&'static str> {
     match name {
         "decimal" => Some(DECIMAL),
@@ -57,44 +61,62 @@ pub struct Child {
 pub struct Shape {
     pub children: Vec<Child>,
     pub extension: bool,
+    /// Total number of entries in the shared ordered $el array.
+    pub ordered_min: u64,
+    pub ordered_max: Option<u64>,
 }
 impl Shape {
     pub fn new(ir: &SchemaIr, t: &TypeDef) -> Self {
         let mut out = Self::default();
-        out.walk(ir, &t.particles, false, false, true);
+        (out.ordered_min, out.ordered_max) = out.walk(ir, &t.particles, false, false, true, false);
         out
     }
-    fn walk(&mut self, ir: &SchemaIr, particles: &[IrParticle], ordered: bool, repeated: bool, required: bool) {
+    fn walk(
+        &mut self,
+        ir: &SchemaIr,
+        particles: &[IrParticle],
+        ordered: bool,
+        repeated: bool,
+        required: bool,
+        alternatives: bool,
+    ) -> (u64, Option<u64>) {
         use IrParticle::*;
-        for p in particles {
-            match p {
+        let (mut min, mut max) = (0u64, Some(0u64));
+        for (i, p) in particles.iter().enumerate() {
+            let (occurs, lo, hi) = match p {
                 Sequence { occurs, items } | All { occurs, items } | Choice { occurs, items } => {
                     let choice = matches!(p, Choice { .. });
-                    self.walk(
+                    let (lo, hi) = self.walk(
                         ir,
                         items,
                         ordered || choice && (repeated || occurs.is_repeated()),
                         repeated || occurs.is_repeated(),
                         required && occurs.min > 0 && !choice,
-                    )
+                        choice,
+                    );
+                    (occurs, lo, hi)
                 }
-                Element { name, ty, occurs, fixed, .. } => self.children.push(Child {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    ordered,
-                    repeated: repeated || occurs.is_repeated(),
-                    required: required && occurs.min > 0,
-                    substitution: false,
-                    fixed: fixed.clone(),
-                }),
+                Element { name, ty, occurs, fixed, .. } => {
+                    self.children.push(Child {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        ordered,
+                        repeated: repeated || occurs.is_repeated(),
+                        required: required && occurs.min > 0,
+                        substitution: false,
+                        fixed: fixed.clone(),
+                    });
+                    (occurs, u64::from(ordered), Some(u64::from(ordered)))
+                }
                 ElementRef { target, occurs } => {
                     let members = ir.substitution.get(&target.canonical_key());
+                    let ordered = ordered || members.is_some() && (repeated || occurs.is_repeated());
                     for name in std::iter::once(target).chain(members.into_iter().flatten()) {
                         if let Some(e) = ir.elements.get(&name.canonical_key()).filter(|e| e.instantiable) {
                             self.children.push(Child {
                                 name: name.clone(),
                                 ty: e.ty.clone(),
-                                ordered: ordered || members.is_some() && (repeated || occurs.is_repeated()),
+                                ordered,
                                 repeated: repeated || occurs.is_repeated(),
                                 required: required && occurs.min > 0 && members.is_none(),
                                 substitution: name != target,
@@ -102,10 +124,29 @@ impl Shape {
                             });
                         }
                     }
+                    // A substitution consumes one slot regardless of the number of members.
+                    (occurs, u64::from(ordered), Some(u64::from(ordered)))
                 }
-                Any { .. } => self.extension = true,
+                Any { occurs, .. } => {
+                    self.extension = true;
+                    (occurs, 0, Some(0))
+                }
+            };
+            let lo = lo.saturating_mul(occurs.min);
+            let hi = match (hi, occurs.max) {
+                (Some(0), _) | (_, IrMaxOccurs::Bounded(0)) => Some(0),
+                (Some(n), IrMaxOccurs::Bounded(limit)) => n.checked_mul(limit),
+                _ => None,
+            };
+            if alternatives && i > 0 {
+                min = min.min(lo);
+                max = max.zip(hi).map(|(a, b)| a.max(b));
+            } else {
+                min = min.saturating_add(lo);
+                max = max.zip(hi).and_then(|(a, b)| a.checked_add(b));
             }
         }
+        (min, max)
     }
 }
 fn lexical_cmp(a: &str, b: &str) -> Option<Ordering> {
@@ -140,8 +181,35 @@ fn lexical_cmp(a: &str, b: &str) -> Option<Ordering> {
 fn matches(re: &str, value: &str) -> bool {
     regex::RegexBuilder::new(re).size_limit(1 << 20).build().is_ok_and(|r| r.is_match(value))
 }
+// XML Schema 1.0 permits an absent zone and midnight written as 24:00:00.
+// Check the Gregorian date without imposing a machine-sized year limit.
+fn date_time(v: &str) -> bool {
+    static LEXICAL: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let pattern = LEXICAL.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"^-?([0-9]{4}|[1-9][0-9]{4,})-(0[1-9]|1[0-2])-([0-9]{2})T",
+            r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?|24:00:00(?:\.0+)?)",
+            r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))?$"
+        ))
+        .ok()
+    });
+    let Some(caps) = pattern.as_ref().and_then(|p| p.captures(v)) else { return false };
+    let (_, [year, month, day]) = caps.extract();
+    if year == "0000" {
+        return false;
+    }
+    let y = year.bytes().fold(0u16, |n, b| (n * 10 + u16::from(b - b'0')) % 400);
+    let leap = y == 0 || (y % 4 == 0 && y % 100 != 0);
+    let days = match month {
+        "02" => 28 + u8::from(leap),
+        "04" | "06" | "09" | "11" => 30,
+        _ => 31,
+    };
+    day.parse::<u8>().is_ok_and(|d| (1..=days).contains(&d))
+}
 fn builtin(name: &str, v: &str) -> bool {
     match name {
+        "dateTime" => date_time(v),
         "boolean" => matches!(v, "true" | "false" | "1" | "0"),
         "int" => v.parse::<i32>().is_ok(),
         "unsignedInt" => v.parse::<u32>().is_ok(),
@@ -179,7 +247,7 @@ fn checked(ir: &SchemaIr, name: &IrQName, value: &str, depth: u8) -> Result<(), 
         return Err("base_depth");
     }
     let base = primitive(ir, name);
-    let value = if base == "string" { value } else { value.trim_matches([' ', '\t', '\n', '\r']) };
+    let value = if base == "string" { value } else { xml_trim(value) };
     let Some(t) = ty(ir, name) else { return if builtin(base, value) { Ok(()) } else { Err("lexical") } };
     let mut length = value.chars().count() as u64;
     if let Some(item) = &t.item_type {

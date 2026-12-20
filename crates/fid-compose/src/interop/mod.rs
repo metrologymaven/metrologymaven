@@ -209,14 +209,15 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
             let time = crate::host_time();
+            let (by_id, by_name) = records::characteristics(tree, view, args)?;
             let input = exchange::Input {
                 project: host.namespace,
                 imported_at: &time.utc,
                 software: None,
                 version: None,
-                by_id: BTreeSet::new(),
-                by_name: BTreeMap::new(),
-                create_missing: true,
+                by_id,
+                by_name,
+                create_missing: false,
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }

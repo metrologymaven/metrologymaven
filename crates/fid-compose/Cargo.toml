@@ -22,6 +22,7 @@ fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-num = { path = "../fid-num" }
 fid-accept = { path = "../fid-accept" }
+fid-view = { path = "../fid-view" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.

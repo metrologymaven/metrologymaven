@@ -220,6 +220,10 @@ fn decode(ir: &SchemaIr, name: &str, expected: &IrQName, v: &CValue, path: &str,
             return Err(invalid(&pointer(path, &format!("@{}", a.name.local))));
         }
     }
+    let ordered = node.children.len() as u64;
+    if node.blob.is_none() && (ordered < sh.ordered_min || sh.ordered_max.is_some_and(|max| ordered > max)) {
+        return Err(invalid(&pointer(path, "$el")));
+    }
     for c in sh.children.iter().filter(|c| !c.ordered) {
         let key = &c.name.local;
         let p = pointer(path, key);
@@ -231,6 +235,9 @@ fn decode(ir: &SchemaIr, name: &str, expected: &IrQName, v: &CValue, path: &str,
         };
         if c.repeated {
             let Arr(items) = value else { return Err(invalid(&p)) };
+            if c.required && items.is_empty() {
+                return Err(invalid(&p));
+            }
             for (i, v) in items.iter().enumerate() {
                 node.children.push(decode(ir, key, &c.ty, v, &format!("{p}/{i}"), depth + 1)?)
             }

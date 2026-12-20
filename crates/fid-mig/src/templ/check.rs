@@ -1,5 +1,6 @@
 //! Scratch resolution of a run snapshot. No writes or journal changes.
 use super::*;
+use fid_io_res::trans::model::decimal_places;
 use fid_report::{
     bind::{
         resolve::{find_field, FieldSource, FieldValue},
@@ -25,15 +26,6 @@ pub(super) struct Plan {
     findings: Vec<CValue>,
     items: Vec<CValue>,
     summary: BTreeMap<&'static str, usize>,
-}
-fn decimals(s: &str) -> Option<usize> {
-    let s = s.strip_prefix('-').unwrap_or(s);
-    let (a, b) = s.split_once('.').unwrap_or((s, ""));
-    if a.is_empty() || !a.bytes().chain(b.bytes()).all(|b| b.is_ascii_digit()) || s.ends_with('.') {
-        None
-    } else {
-        Some(b.len())
-    }
 }
 fn precision(format: &str) -> Option<usize> {
     let first = format.split(';').next()?;
@@ -130,14 +122,23 @@ impl Plan {
             }
             None => None,
         };
+        // Companion columns can appear in either order. Refuse the entire fill
+        // if either half of a supplied pair cannot be written.
+        let paired = b.has_companion || b.labels_for.is_some();
         let Some(text) = text.filter(|s| !s.is_empty()) else {
             self.item(&id, kind, "UNSUPPORTED", b.required.then_some("UNBOUND_REQUIRED"), None);
+            if paired && value.is_some() {
+                self.blocked.get_or_insert(Error { code: "form_labels_unsupported", binding: id });
+            }
             return Ok(());
         };
-        let digits = decimals(&text);
+        let digits = decimal_places(&text);
         let numeric = b.expected == "number";
         if (numeric && (digits.is_none() || b.field.as_str() == "decision")) || (!numeric && number) {
             self.item(&id, kind, "UNSUPPORTED", Some("TYPE_MISMATCH"), None);
+            if paired {
+                self.blocked.get_or_insert(Error { code: "form_labels_unsupported", binding: id });
+            }
             return Ok(());
         }
         let precision = b.formats.get(index.map_or(0, |t| t.0)).and_then(Option::as_deref).and_then(precision);

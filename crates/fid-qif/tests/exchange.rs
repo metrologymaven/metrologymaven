@@ -61,6 +61,96 @@ fn corpus() {
     assert!(validate(&ir, &String::from_utf8_lossy(xml).replace("-1.50", "1e5").into_bytes()).total > 0);
 }
 #[test]
+fn xml_whitespace_survives_lossless_import_and_count_validation() {
+    let xml = String::from_utf8(data("json/proj/lexical.qif"))
+        .unwrap()
+        .replace("<QPId>", "<QPId> ")
+        .replace("</QPId>", " </QPId>")
+        .replace("1.50", " 1.50 ")
+        .replace("4294967297", " 4294967297 ");
+    assert_eq!(validate(schema().unwrap(), xml.as_bytes()).total, 0);
+    let model = proj::from_xml(xml.as_bytes()).unwrap();
+    let (bytes, _) = cmd::export_json(&model, false).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("\" 1.50 \""));
+    let imported = cmd::import_json(&bytes).unwrap();
+    assert_eq!(imported.model, model);
+    assert_eq!(imported.ids.document().unwrap().to_string(), "4fe4bc76-78c7-4bfa-a14f-09e3159df650");
+
+    let xml = String::from_utf8(data("xml/valid/count_off.qif")).unwrap().replace("n=\"3\"", "n=\" 3 \"");
+    let report = validate(schema().unwrap(), xml.as_bytes());
+    assert_eq!(report.total, 1);
+    assert_eq!(report.listed[0].rule, "qif:count");
+}
+
+#[test]
+fn date_time_facets_check_calendar_and_lexical_space_on_both_paths() {
+    for (value, valid) in [
+        (" 2000-02-29T23:59:59.123Z ", true),
+        ("2024-02-29T24:00:00.000-14:00", true),
+        ("-0001-01-01T00:00:00", true),
+        ("12345-12-31T01:02:03+05:30", true),
+        ("not a timestamp", false),
+        ("1900-02-29T00:00:00", false),
+        ("0000-01-01T00:00:00", false),
+        ("2020-04-31T00:00:00Z", false),
+        ("2020-12-00T00:00:00Z", false),
+        ("2024-02-29 01:02:03", false),
+        ("2024-02-29T24:00:00.1", false),
+        ("2024-02-29T10:00:60Z", false),
+        ("2024-02-29T10:00:00+14:01", false),
+    ] {
+        let xml = format!(r#"<AttributeTime xmlns="http://qifstandards.org/xsd/qif3" name="start" value="{value}"/>"#);
+        let report = validate(schema().unwrap(), xml.as_bytes());
+        assert_eq!(report.total == 0, valid, "{value} {report:?}");
+        if !valid {
+            assert_eq!(report.listed[0].rule, "xsd:facet");
+        }
+        let json =
+            format!(r#"{{"$form":"qif-json/lossless@1","AttributeTime":{{"@name":"start","@value":"{value}"}}}}"#);
+        assert_eq!(cmd::import_json(json.as_bytes()).is_ok(), valid, "{value}");
+    }
+}
+
+#[test]
+fn required_ordered_array_cannot_be_missing_or_empty() {
+    let mut doc = json("json/cmd/ok.json");
+    for empty in [false, true] {
+        let CValue::Obj(root) = &mut doc else { panic!() };
+        let Some(CValue::Obj(qif)) = root.get_mut("QIFDocument") else { panic!() };
+        let Some(CValue::Obj(attrs)) = qif.get_mut("Attributes") else { panic!() };
+        if empty {
+            attrs.insert("$el".into(), CValue::Arr(vec![]));
+        } else {
+            attrs.remove("$el");
+        }
+        let err = proj::from_json(&doc).unwrap_err();
+        assert_eq!(err.pointers, ["/QIFDocument/Attributes/$el"]);
+        assert_eq!(cmd::import_json(&to_canonical_bytes(&doc).unwrap()).err().unwrap(), err);
+    }
+}
+
+#[test]
+fn ordered_choice_counts_each_selected_member_once() {
+    use fid_qif_ir::{IrMaxOccurs, IrParticle};
+    let mut ir = mini();
+    let items = ir.types.get_mut("{urn:mini}ItemsType").unwrap();
+    let Some(IrParticle::Choice { occurs, .. }) = items.particles.last_mut() else { panic!() };
+    occurs.min = 2;
+    occurs.max = IrMaxOccurs::Bounded(3);
+    let xml = br#"<Items xmlns="urn:mini"><Item id="3"/><Ref target="3"/><A>1.2</A><B>x</B></Items>"#;
+    let model = proj::from_xml_with(&ir, xml).unwrap();
+    let mut value = proj::to_json_with(&ir, &model).unwrap();
+    assert_eq!(proj::from_json_with(&ir, &value).unwrap(), model);
+    for count in [1, 3, 4] {
+        let CValue::Obj(root) = &mut value else { panic!() };
+        let Some(CValue::Obj(items)) = root.get_mut("Items") else { panic!() };
+        let Some(CValue::Arr(children)) = items.get_mut("$el") else { panic!() };
+        children.resize(count, children[0].clone());
+        assert_eq!(proj::from_json_with(&ir, &value).is_ok(), count == 3);
+    }
+}
+
+#[test]
 fn extension_and_blob() {
     let xml=br#"<Attributes xmlns="http://qifstandards.org/xsd/qif3" n="1"><AttributeUser name="Demo" nameUserAttribute="custom"><UserDataXML><k:custom xmlns:k="urn:example">content</k:custom></UserDataXML></AttributeUser></Attributes>"#;
     let model = proj::from_xml(xml).unwrap();

@@ -73,6 +73,8 @@ impl fmt::Debug for ProjectParts {
 pub struct FreeParts {
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
+    /// Initial viewport state provided by the host.
+    pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
@@ -166,7 +168,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 30] = [
+pub const HANDLER_SOURCES: [HandlerSource; 31] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -201,6 +203,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 30] = [
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
+    src("fid-view", crate::views::register),
 ];
 
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command

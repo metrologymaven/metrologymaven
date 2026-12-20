@@ -41,6 +41,7 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
     let required = if name.starts_with("import.") {
         props.insert("source_software".into(), string());
         props.insert("source_version".into(), string());
+        props.insert("create_missing".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
         if name == "import.results_csv" {
             props.insert("map".into(), handle(Some("json")));
             props.insert("sheet".into(), string());
@@ -109,6 +110,10 @@ pub fn prepare<'a>(
     input.version = field(values, "source_version").map_err(diagnostic)?.or(input.version);
     generic.remove("source_software");
     generic.remove("source_version");
+    if let Some(value) = generic.remove("create_missing") {
+        let Bool(create) = value else { return Err(ImportError::BadParams("create_missing must be boolean")) };
+        input.create_missing = create;
+    }
     let map;
     let table = match id {
         csv_input::COMMAND => {
@@ -156,29 +161,45 @@ fn select<'a>(stages: &'a [Stage<'_>], range: &str) -> Result<&'a [Stage<'a>]> {
     stages.get(index(start)?..=index(end)?).filter(|s| !s.is_empty()).ok_or_else(|| "invalid_stage_range".into())
 }
 
-/// DFQ numbers values independently within each characteristic. A flattened
-/// range is unambiguous only for one value per characteristic per stage.
+/// A project stage can hold a complete imported series. Each occurrence must
+/// have exactly one reading per characteristic, just like an ordinary stage.
 fn stage_rows(stages: &[Stage<'_>]) -> Result<Vec<ResultRow>> {
     let mut names = BTreeSet::new();
     let mut shape = None;
     let mut ids = BTreeSet::new();
+    let mut rows = Vec::new();
     for stage in stages {
         if !names.insert(stage.name) {
             return Err("stage_ambiguous".into());
         }
-        let mut chars = BTreeSet::new();
+        let mut series = BTreeMap::<u32, Vec<&ResultRow>>::new();
         for row in stage.rows {
-            let key = row.get(Field::CharacteristicId).ok_or("missing_characteristic_id")?;
-            if !chars.insert(key) || !ids.insert(row.result_id()) {
-                return Err(Error { code: "duplicate_stage_result", at: stage.name.into(), column: key.into() });
-            }
+            series.entry(row.source_occurrence.unwrap_or(1)).or_default().push(row);
         }
-        if chars.is_empty() || shape.as_ref().is_some_and(|s| s != &chars) {
+        if series.is_empty() {
             return Err(Error { code: "nonrectangular_stages", at: stage.name.into(), column: String::new() });
         }
-        shape = Some(chars);
+        for group in series.into_values() {
+            let mut chars = BTreeSet::new();
+            for row in group {
+                let key = row.get(Field::CharacteristicId).ok_or("missing_characteristic_id")?;
+                if !chars.insert(key) || !ids.insert(row.result_id()) {
+                    return Err(Error { code: "duplicate_stage_result", at: stage.name.into(), column: key.into() });
+                }
+                let mut output = row.clone();
+                if stages.len() > 1 {
+                    // Joining independent series needs a fresh sequence across the range.
+                    output.source_occurrence = None;
+                }
+                rows.push(output);
+            }
+            if shape.as_ref().is_some_and(|s| s != &chars) {
+                return Err(Error { code: "nonrectangular_stages", at: stage.name.into(), column: String::new() });
+            }
+            shape = Some(chars);
+        }
     }
-    Ok(stages.iter().flat_map(|s| s.rows.iter().cloned()).collect())
+    Ok(rows)
 }
 
 pub(crate) fn export_error(error: export::ExportError) -> Error {

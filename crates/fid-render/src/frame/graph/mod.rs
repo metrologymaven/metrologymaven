@@ -312,6 +312,16 @@ fn target(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::Text
 }
 
 impl FrameTargets {
+    pub fn new_srgb(graph: &FrameGraph, width: u32, height: u32) -> Result<Self, GraphError> {
+        check_size(graph, width, height)?;
+        graph.scoped(|| {
+            Ok(Self::around(
+                graph,
+                target(&graph.device, "offscreen sRGB", width, height, wgpu::TextureFormat::Rgba8UnormSrgb),
+            ))
+        })
+    }
+
     /// Targets of `width` x `height` with a new colour texture of [`COLOUR_FORMAT`].
     pub fn new(graph: &FrameGraph, width: u32, height: u32) -> Result<FrameTargets, GraphError> {
         check_size(graph, width, height)?;
@@ -766,6 +776,53 @@ impl FrameGraph {
             let bytes = self.finish_map(&depth_readback, rx)?;
             let px = crop_rows(&bytes, bytes_per_row, rect, 4).ok_or(bad)?;
             Ok(px.iter().map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
+        })
+    }
+
+    /// Read only presentation colour targets. Strip WebGPU alignment padding.
+    pub fn read_colour(&self, targets: &FrameTargets, rect: Rect) -> Result<Vec<[u8; 4]>, GraphError> {
+        self.scoped(|| {
+            if !matches!(targets.colour_format(), wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm)
+                || !targets.colour().usage().contains(wgpu::TextureUsages::COPY_SRC)
+            {
+                return Err(GraphError::BadTarget("expected readable RGBA8".into()));
+            }
+            let (layout, size) = readback_layout(targets, rect, 4)?;
+            let colour_readback = self.staging(size, "colour readback");
+            self.copy_out(targets.colour(), wgpu::TextureAspect::All, rect, &colour_readback, layout);
+            let (tx, rx) = mpsc::channel();
+            colour_readback.map_async(wgpu::MapMode::Read, .., move |r| {
+                let _ = tx.send(r);
+            });
+            let bytes = self.finish_map(&colour_readback, rx)?;
+            Ok(rows(&bytes, rect, layout, 4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_device_loss(&self) {
+        self.lost_flag.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn reset_passes(&mut self) {
+        self.passes = PassList::new();
+    }
+
+    pub(crate) fn set_displayed_triangles(&mut self, count: u64) {
+        self.last_frame_stats.triangles.displayed = count;
+    }
+    pub(crate) fn visible_ids(&self, ids: &wgpu::Buffer) -> Result<Vec<u32>, GraphError> {
+        self.scoped(|| {
+            let id_readback = self.staging(ids.size(), "meshlet id readback");
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(ids, 0, &id_readback, 0, ids.size());
+            self.queue.submit([encoder.finish()]);
+            let (tx, rx) = mpsc::channel();
+            id_readback.map_async(wgpu::MapMode::Read, .., move |r| {
+                let _ = tx.send(r);
+            });
+            let bytes = self.finish_map(&id_readback, rx)?;
+            Ok(bytes.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
         })
     }
 
