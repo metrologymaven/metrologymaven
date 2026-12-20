@@ -46,7 +46,7 @@ pub(super) enum Payload {
     Layout { layout: V, viewports: BTreeMap<String, ViewState> },
 }
 impl Payload {
-    fn encode(&self) -> Result<Vec<u8>, Error> {
+    pub(super) fn encode(&self) -> Result<Vec<u8>, Error> {
         let bytes = match self {
             Self::Single(s) => s.to_canonical_bytes().map_err(|_| Error::Malformed)?,
             Self::Layout { layout, viewports } => {
@@ -79,7 +79,7 @@ impl Payload {
         }
         Ok(bytes)
     }
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > export::MAX_BYTES {
             return Err(Error::LimitExceeded);
         }
@@ -110,6 +110,7 @@ impl Payload {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    Layout { bytes: Vec<u8>, digest: Digest },
     Save { viewport: String, element: NamedView },
     Rename { id: Uuid, name: String },
     Delete { element: NamedView },
@@ -118,6 +119,7 @@ pub enum Event {
 impl Event {
     pub fn command(&self) -> &'static str {
         match self {
+            Self::Layout { .. } => "view.set_viewports@1",
             Self::Save { .. } => "view.save_view@1",
             Self::Rename { .. } => "view.rename_view@1",
             Self::Delete { .. } => "view.delete_view@1",
@@ -142,7 +144,7 @@ impl Store {
     pub fn journal(&self) -> &[Event] {
         &self.journal
     }
-    fn record(&mut self, event: Event) {
+    pub(super) fn record(&mut self, event: Event) {
         self.journal.push(event);
         self.undone.clear();
     }
@@ -175,6 +177,7 @@ impl Store {
             };
             let mut ctx = Context { store: &mut self, refs, allocate: &mut allocate };
             let ok = match event {
+                Event::Layout { bytes, .. } => crate::multi::replay(ctx.store, bytes).is_ok(),
                 Event::Save { viewport, element } => {
                     save_view(&mut ctx, Save { viewport: viewport.clone(), name: element.name.clone() }).is_ok()
                 }

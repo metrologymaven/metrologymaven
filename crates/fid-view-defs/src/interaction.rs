@@ -1,0 +1,107 @@
+//! Registry declarations shared by the interactive viewport and the manifest collector.
+use crate::inbox::{obj, record, s, strings, text};
+use fid_canon::CValue as V;
+use fid_registry::{CommandDef, DefError};
+use fid_types::SideEffect;
+
+pub(crate) fn array(item: V, max: usize) -> V {
+    obj([("type", s("array")), ("items", item), ("maxItems", V::Num(max as f64))])
+}
+pub(crate) fn params<const N: usize>(fields: [(&str, V); N], required: &[&str]) -> V {
+    obj([
+        ("type", s("object")),
+        ("required", strings(required.iter().copied())),
+        ("additionalProperties", V::Bool(false)),
+        ("properties", obj(fields)),
+    ])
+}
+pub(crate) fn command(
+    id: &str,
+    title: &str,
+    desc: &str,
+    side: SideEffect,
+    args: V,
+    result: V,
+) -> Result<CommandDef, DefError> {
+    let write = side == SideEffect::W2;
+    CommandDef::from_value(obj([
+        ("id", s(id)),
+        ("major", V::Num(1.0)),
+        ("title", s(title)),
+        ("description", s(desc)),
+        ("params_schema", args),
+        ("result_schema", result),
+        ("side_effect", s(side.as_str())),
+        ("mcp_projection", s("exposed")),
+        ("determinism", s("D0")),
+        ("idempotency", s("none")),
+        ("fs_effect", s("none")),
+        ("undo", s(if write { "head_move" } else { "not_undoable" })),
+        ("preconditions", strings([])),
+        ("effects", if write { strings(["ViewportLayoutSet"]) } else { strings([]) }),
+        ("algorithms", strings([])),
+        ("exposure", strings(["cli", "mcp"])),
+        ("lifecycle", obj([("state", s("active")), ("since", s("2026-12-19"))])),
+        ("human_only", V::Bool(false)),
+        ("network", s("none")),
+        ("web", s("available")),
+        ("cli_bare", V::Bool(false)),
+    ]))
+}
+
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let entities = || array(text(36, "Entity UUID."), 100_000);
+    let viewport = || text(64, "Viewport ID.");
+    let ghosts = array(
+        record([("entity", text(36, "Proposed entity UUID.")), ("branch", text(100, "Review branch."))]),
+        100_000,
+    );
+    let highlight = params(
+        [
+            ("viewport", viewport()),
+            ("entities", entities()),
+            ("ghosts", ghosts),
+            ("ghost", text(36, "Proposed entity UUID in the calling branch.")),
+            ("mode", text(5, "set, add or clear.")),
+            ("expiry_s", obj([("type", s("integer")), ("minimum", V::Num(0.)), ("maximum", V::Num(u32::MAX as f64))])),
+        ],
+        &["viewport"],
+    );
+    let sync = record([("group", array(viewport(), 8)), ("mode", text(8, "full or rotation."))]);
+    let binding =
+        record([("viewport", viewport()), ("source", text(128, "working, a branch name or an entry digest."))]);
+    let layout = params(
+        [
+            (
+                "layout",
+                obj([("anyOf", V::Arr(vec![text(16, "single, split or quad."), obj([("type", s("object"))])]))]),
+            ),
+            ("sync", obj([("anyOf", V::Arr(vec![text(8, "full or rotation."), array(sync, 8)]))])),
+            ("bindings", array(binding, 8)),
+        ],
+        &["layout"],
+    );
+    Ok(vec![
+        command(
+            "view.highlight",
+            "Highlight viewport entities",
+            "Highlight resolved entities and mark proposal ghosts without editing the document.",
+            SideEffect::R1,
+            highlight,
+            record([("resolved", entities()), ("unresolved", entities())]),
+        )?,
+        command(
+            "view.set_viewports",
+            "Set viewport layout",
+            "Apply a split or quad layout with document bindings and camera synchronisation.",
+            SideEffect::W2,
+            layout,
+            record([("layout_digest", crate::inbox::hash()), ("viewports", array(viewport(), 8))]),
+        )?,
+    ])
+}
+pub fn view_commands() -> Result<Vec<CommandDef>, DefError> {
+    let mut all = crate::named::command_defs()?;
+    all.extend(command_defs()?);
+    Ok(all)
+}

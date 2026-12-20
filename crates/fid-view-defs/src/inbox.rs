@@ -4,16 +4,16 @@ use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 use fid_types::{Digest, SideEffect};
 
-fn s(value: &str) -> CValue {
+pub(crate) fn s(value: &str) -> CValue {
     CValue::Str(value.to_owned())
 }
-fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> CValue {
+pub(crate) fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> CValue {
     CValue::Arr(items.into_iter().map(s).collect())
 }
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
-fn record<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
+pub(crate) fn record<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     obj([
         ("type", s("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -21,7 +21,7 @@ fn record<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
         ("properties", obj(fields)),
     ])
 }
-fn text(max: usize, description: &str) -> CValue {
+pub(crate) fn text(max: usize, description: &str) -> CValue {
     obj([
         ("type", s("string")),
         ("maxLength", CValue::Num(max as f64)),
@@ -29,7 +29,7 @@ fn text(max: usize, description: &str) -> CValue {
         ("description", s(description)),
     ])
 }
-fn hash() -> CValue {
+pub(crate) fn hash() -> CValue {
     obj([
         ("type", s("string")),
         ("pattern", s(Digest::PATTERN)),
@@ -37,7 +37,7 @@ fn hash() -> CValue {
         ("description", s("Exact committed entry hash.")),
     ])
 }
-fn id() -> CValue {
+pub(crate) fn id() -> CValue {
     obj([
         ("type", s("string")),
         ("pattern", s("^[a-f0-9]{64}$")),
@@ -46,7 +46,7 @@ fn id() -> CValue {
     ])
 }
 
-fn list_schema() -> CValue {
+pub(crate) fn list_schema() -> CValue {
     let class = obj([("type", s("string")), ("enum", strings(SideEffect::ALL.iter().map(|c| c.as_str())))]);
     let author =
         record([("client_id", text(200, "Agent client.")), ("declared_model", text(200, "Self-declared model."))]);

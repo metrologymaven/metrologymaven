@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-view, fid-view-defs, fid-registry-build]
+built_pr: 935
 satisfies: [REQ-VIZ.VIEW-001, REQ-VIZ.VIEW-002]
 covers: [PW.VIZ.02]
 depends_on: [VIZ.VIEW.STATE, VIZ.VIEW.CAMERA.NAV, CORE.JRN.BR, CORE.REG.DEF]
