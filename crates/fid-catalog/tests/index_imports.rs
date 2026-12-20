@@ -33,9 +33,14 @@ fn json_value(v: &V) -> Value {
 }
 
 fn batch(command: &str) -> (V, Value) {
-    let source: Value =
+    at_stage(command, Uuid::from_u128(301))
+}
+fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
+    let mut source: Value =
         serde_json::from_slice(include_bytes!("../../../fixtures/io/res/trans/model/rows_basic.out.json")).unwrap();
-    let stage = Uuid::from_u128(301);
+    // The transcription model accepts 4096 bytes, including multibyte text.
+    source["results"][0]["characteristic"] = json!("é".repeat(2048));
+    source["results"][0]["part"] = json!("P".repeat(4096));
     let input = Digest::parse(source["record"]["file_sha256"].as_str().unwrap()).unwrap();
     let mut entities = Vec::new();
     let mut hashes = Vec::new();
@@ -85,13 +90,27 @@ struct Log {
     length: Cell<u64>,
     reads: Cell<usize>,
     duplicate: Cell<bool>,
+    second_stage: bool,
 }
 impl Log {
     fn new(command: &'static str) -> Self {
-        let (body, source) = batch(command);
-        let ids =
-            source["results"].as_array().unwrap().iter().map(|v| CatalogText::new(v["id"].as_str().unwrap())).collect();
-        Self { command, body, ids, length: Cell::new(1), reads: Cell::new(0), duplicate: Cell::new(false) }
+        let (body, _) = batch(command);
+        let ids = json_value(&body)["record"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|v| CatalogText::new(v.as_str().unwrap()))
+            .collect();
+        Self {
+            command,
+            body,
+            ids,
+            length: Cell::new(1),
+            reads: Cell::new(0),
+            duplicate: Cell::new(false),
+            second_stage: false,
+        }
     }
 }
 impl Sources for Log {
@@ -120,6 +139,10 @@ impl JournalView for &Log {
                 } else {
                     import()?
                 }
+            }
+            2 if self.second_stage => {
+                let (body, _) = at_stage(self.command, Uuid::from_u128(302));
+                index::transcription_changes(project(), self.command, &body)?
             }
             2 => {
                 // A named header output addresses a tree element, whose id
@@ -168,8 +191,12 @@ fn imported_rows_retain_source_claims_and_lexical_values_without_platform_uncert
         let entries = page["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 5);
         for expected in fixture["results"].as_array().unwrap() {
-            let row = entries.iter().find(|row| row["record_id"] == expected["id"]).unwrap();
+            let row = entries.iter().find(|row| row["transcription"]["result"]["id"] == expected["id"]).unwrap();
             assert_eq!(row["transcription"]["result"], *expected);
+            assert_eq!(row["characteristic"], expected["characteristic"]);
+            if !expected["part"].is_null() {
+                assert_eq!(row["part"], expected["part"]);
+            }
             assert_eq!(row["transcription"]["source"]["source_software"], "VendorX");
             assert_eq!(row["timestamp"], fixture["record"]["imported_at"]);
             assert_eq!(row["journal_entry_hash"], Digest::from_bytes([1; 32]).to_string());
@@ -222,4 +249,20 @@ fn malformed_manifest_and_duplicate_commit_do_not_publish_partial_rows_or_cursor
     let mut fresh = self::catalog();
     index::catch_up(&mut fresh, &log).unwrap();
     assert_eq!(content_digest(&fresh).unwrap(), content_digest(&catalog).unwrap());
+}
+
+#[test]
+fn the_same_input_has_distinct_records_at_two_stages_even_after_incremental_indexing() {
+    for command in [CSV, AQDEF] {
+        let mut log = Log::new(command);
+        log.second_stage = true;
+        let mut incremental = catalog();
+        assert_eq!(index::catch_up(&mut incremental, &log).unwrap()[0].added, 5);
+        log.length.set(2);
+        assert_eq!(index::catch_up(&mut incremental, &log).unwrap()[0].added, 5);
+        assert_eq!(log.reads.get(), 2);
+        let mut fresh = catalog();
+        assert_eq!(index::catch_up(&mut fresh, &log).unwrap()[0].added, 10);
+        assert_eq!(content_digest(&fresh).unwrap(), content_digest(&incremental).unwrap());
+    }
 }
