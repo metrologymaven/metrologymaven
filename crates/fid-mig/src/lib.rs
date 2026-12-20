@@ -35,11 +35,13 @@ pub mod parallel;
 pub mod proj;
 pub mod src;
 pub mod study;
+pub mod templ;
 
 /// Source listing, admission and coverage commands for `fid-registry-build`.
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let mut defs = src::reg::command_defs()?;
     defs.push(cover::gen::command_def()?);
     defs.push(src::gate::command_def()?);
+    defs.extend(templ::command_defs()?);
     Ok(defs)
 }

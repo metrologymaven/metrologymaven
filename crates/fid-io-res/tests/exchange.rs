@@ -1,0 +1,326 @@
+#![allow(clippy::unwrap_used)]
+use fid_io_res::{
+    aqdef::{kset, out, r#in as dfq},
+    csv::{
+        map::{load_user_map_bytes, Field},
+        out::{load_records, render, ResultRow},
+        r#in as csv,
+    },
+    exchange::*,
+    ilabel::*,
+    piweb,
+};
+use fid_project::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
+fn data(name: &str) -> Vec<u8> {
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res").join(name)).unwrap()
+}
+fn input() -> Input<'static> {
+    Input {
+        project: Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap(),
+        imported_at: "2026-12-01T00:00:00Z",
+        software: None,
+        version: None,
+        by_id: BTreeSet::new(),
+        by_name: BTreeMap::new(),
+        create_missing: true,
+    }
+}
+#[test]
+fn kset_and_commands() {
+    let t = kset::load(kset::TABLE).unwrap();
+    let docs = t.docs();
+    assert!(docs.contains("not Q-DAS certified"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("aqdef.md");
+    if std::env::var_os("GENERATE_AQDEF_DOC").is_some() {
+        std::fs::write(&path, &docs).unwrap()
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"), docs);
+    for (old, new, code) in [
+        ("source =", "missing =", "kfield_source_missing"),
+        ("\"K0100\"", "\"K9999\"", "kfield_profile_unknown"),
+        ("max_len = 30", "max_len = 31", "kset_version_not_bumped"),
+    ] {
+        let changed = kset::TABLE.replacen(old, new, 1);
+        assert_eq!(kset::load(&changed).err().unwrap().code, code);
+        assert!(!piweb::available(&changed));
+    }
+    assert!(piweb::available(kset::TABLE));
+    assert_eq!(command_defs().unwrap().len(), 4);
+    assert!(import_command(input(), Table::Aqdef).is_ok());
+    assert!(out::command(true).is_ok());
+}
+#[test]
+fn result_tables() {
+    let map = load_user_map_bytes(&data("csv/in/user_map.json")).unwrap();
+    let mut req = input();
+    req.software = Some("VendorC 2");
+    let parse = |name: &str, sheet, skip| csv::import(&data(&format!("csv/in/{name}")), Some(&map), sheet, skip, &req);
+    let a = parse("cmm_export.csv", None, false).unwrap();
+    assert_eq!(a.map, Some(map.identity().to_cvalue()));
+    assert_eq!(a.transcription.results().len(), 40);
+    assert!(a.transcription.results()[0].value().is("0.0100"));
+    assert_eq!(a.normalized, 40);
+    let b = parse("readings.xlsx", Some("Data"), false).unwrap();
+    assert_eq!(b.warnings.len(), 2);
+    for (l, r) in a.transcription.results().iter().zip(b.transcription.results()) {
+        assert_eq!(l.value(), r.value())
+    }
+    assert_eq!(csv::import(&[], None, None, false, &req).unwrap_err().code, "colmap_required");
+    assert_eq!(parse("missing_actual.csv", None, false).unwrap_err(), Error::malformed(7, "actual"));
+    let c = parse("missing_actual.csv", None, true).unwrap();
+    assert_eq!(c.dropped.len(), 1);
+    assert_eq!(c.transcription.results().len(), 39);
+    assert_eq!(
+        a.transcription.to_canonical_json(),
+        parse("cmm_export.csv", None, false).unwrap().transcription.to_canonical_json()
+    );
+}
+#[test]
+fn history() {
+    let read = |name: &str| dfq::import(&data(&format!("aqdef/in/{name}.dfq")), &input());
+    let b = read("history").unwrap();
+    assert_eq!(b.transcription.results().len(), 100);
+    let history = b.transcription.results();
+    assert!(history.iter().all(|r| r.part().is_some_and(|p| p.is("P"))));
+    assert_eq!(history[0].source_occurrence(), Some(1));
+    assert_eq!(history[2].source_occurrence(), Some(2));
+    assert_ne!(history[0].id(), history[2].id());
+    assert!(b.transcription.record().source_software().is("VendorC 2"));
+    assert_eq!(read("no_software").unwrap_err().code, "source_software_required");
+    assert_eq!(read("garbage_line").unwrap_err().at, "12");
+    let extra = read("extra_fields").unwrap();
+    assert_eq!(extra.transcription.record().raw_fields().len(), 4);
+    assert_eq!(extra.warnings.len(), 4);
+    assert_eq!(b.transcription.to_canonical_json(), read("history").unwrap().transcription.to_canonical_json());
+}
+#[test]
+fn exports() {
+    for (folder, file) in [("aqdef/out", "r"), ("piweb", "piweb")] {
+        let records = load_records(&data(&format!("{folder}/records.json"))).unwrap();
+        let r = if folder == "piweb" {
+            assert_eq!(piweb::target("root://out/", &records, "run:1").unwrap(), "root://out/P_1_run_1_2026-11-04.dfq");
+            let r = piweb::render(&records).unwrap();
+            assert!(r.notices.contains(&piweb::NOTICE));
+            r
+        } else {
+            out::render(&records, "default").unwrap()
+        };
+        assert_eq!(r.bytes, data(&format!("{folder}/{file}.golden.dfq")));
+        let b = dfq::import(&r.bytes, &input()).unwrap();
+        assert_eq!(b.transcription.results().len(), records.len());
+        for (a, b) in records.iter().zip(b.transcription.results()) {
+            assert!(b.value().is(a.get(Field::Actual).unwrap()))
+        }
+        let signed = br#"{"interpretation":"signed_off","interpretation_rules":[{"status":"signed_off"}],"schema":"fid.gdt-result/2"}"#;
+        let trusted = records[0].clone().with_gdt_record(signed);
+        assert_eq!(trusted.get(Field::Interpretation), Some("signed_off"));
+        out::render(&[trusted], "default").unwrap();
+        let mut mixed = records.clone();
+        mixed[3] = mixed[3].clone().with(Field::Unit, "in");
+        assert_eq!(out::render(&mixed, "default").unwrap_err().code, "characteristic_metadata_conflict");
+        let long = records[0].clone().with(Field::CharacteristicName, &"x".repeat(100));
+        assert_eq!(out::render(&[long], "default").unwrap().warnings.len(), 1);
+        assert_eq!(
+            out::render(&[records[0].clone().with(Field::Actual, &"1".repeat(80))], "default").unwrap_err().code,
+            "kfield_value_too_long"
+        );
+    }
+}
+#[test]
+fn guards() {
+    let row = ResultRow::new("provisional-result")
+        .with(Field::CharacteristicId, "C1")
+        .with(Field::Actual, "1.50")
+        .with(Field::Unit, "mm")
+        .with(Field::Interpretation, "provisional");
+    use fid_canon::CValue::{Obj, Str};
+    let Obj(cases) = fid_canon::parse(&data("../../gdt/interp/cases.json")).unwrap() else { unreachable!() };
+    let Obj(cases) = &cases["cases"] else { unreachable!() };
+    let Obj(case) = &cases["position_mmc_mixed"] else { unreachable!() };
+    let Obj(mut record) = case["expect"].clone() else { unreachable!() };
+    record.remove("verification");
+    record.insert("schema".into(), Str("fid.gdt-result/2".into()));
+    record.insert("interpretation".into(), Str("signed_off".into()));
+    let bytes = fid_canon::to_canonical_bytes(&Obj(record)).unwrap();
+    let unverified = row.clone().with(Field::Interpretation, "signed_off");
+    assert!(piweb::render(&[unverified]).is_err());
+    let rows = [row.with_gdt_record(&bytes).with(Field::Interpretation, "signed_off")];
+    let map = load_user_map_bytes(&data("csv/in/user_map.json")).unwrap();
+    assert_eq!(render(&rows, &map).unwrap_err().code(), "interpretation_label_unsupported");
+    assert_eq!(out::render(&rows, "default").unwrap_err().at, "provisional-result");
+    assert_eq!(piweb::render(&rows).unwrap_err().code, "interpretation_label_unsupported");
+    let map = load_user_map_bytes(&data("csv/in/labels.json")).unwrap();
+    assert!(String::from_utf8(render(&rows, &map).unwrap().bytes).unwrap().contains("provisional"));
+    let legacy = ResultRow::new("legacy")
+        .with(Field::CharacteristicId, "C1")
+        .with(Field::Actual, "1.50")
+        .with(Field::Unit, "mm");
+    let text = String::from_utf8(render(&[legacy], &map).unwrap().bytes).unwrap();
+    assert!(!text.contains("signed_off"));
+    assert!(ensure_interpretation_label(&rows, LabelCapability::report(None), "report").is_err());
+    assert!(ensure_interpretation_label(&rows, LabelCapability::report(Some("RPT.MODEL.FMT")), "report").is_ok());
+}
+
+use fid_io_reg::{
+    env::{
+        export::{ExportEnv, ExportParams, ExportRun, SourceRef},
+        import::{register_import_events, ImportEnv, ImportParams, ImportRun},
+    },
+    prov::{PrincipalCommit, PrincipalKind},
+    Registry, RootAccess, RootId, RootSet,
+};
+use fid_project::{ElementTypeDef, ElementTypeRegistry, Tree};
+use fid_replay::ReplayOutcome;
+
+#[test]
+fn command_roundtrip() {
+    let project = Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap();
+    let mut registry = Registry::new();
+    register(&mut registry, kset::TABLE).unwrap();
+    let mut opts = input();
+    opts.software = Some("VendorC 2");
+    let writer = out::command(false).unwrap();
+    let expected = data("aqdef/out/r.golden.dfq");
+    let model = load_records(&data("aqdef/out/records.json")).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "fid-interop-res-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut roots = RootSet::new();
+    roots.insert(
+        RootId::new("in").unwrap(),
+        RootAccess::Import,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in"),
+    );
+    roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &dir);
+    let map = csv::load_map(&roots, fid_io_reg::Principal::Agent, Some("root://in/user_map.json")).unwrap();
+    let reader = import_command(opts, Table::Csv { map: &map, sheet: None, skip: false }).unwrap();
+    let history = import_command(input(), Table::Aqdef).unwrap();
+    roots.insert(
+        RootId::new("history").unwrap(),
+        RootAccess::Import,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/aqdef/in"),
+    );
+    let mut types = ElementTypeRegistry::new();
+    for kind in ["results.transcription_record", "results.transcribed_result"] {
+        types
+            .register(ElementTypeDef::new(kind, fid_canon::parse(br#"{"type":"object"}"#).unwrap(), "result").unwrap())
+            .unwrap();
+    }
+    register_import_events(&mut types, &[reader.id(), history.id()]).unwrap();
+    let before = Tree::new(project, std::sync::Arc::new(types)).unwrap();
+    let commitment =
+        PrincipalCommit { kind: PrincipalKind::Agent, commit: fid_canon::Digest([1; 32]), on_behalf_of_commit: None };
+    let env = ImportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent, commitment, &before, project);
+    let defs = command_defs().unwrap();
+    let schema = |id: &str| {
+        let d = defs.iter().find(|d| d.id == id).unwrap();
+        String::from_utf8(fid_canon::to_canonical_bytes(&d.params_schema).unwrap()).unwrap()
+    };
+    for key in ["map", "sheet", "skip_bad_rows", "source_software", "create_missing"] {
+        assert!(schema("import.results_csv").contains(key));
+    }
+    assert!(schema("import.results_aqdef").contains("create_missing"));
+    assert!(schema("export.results_piweb").contains("target_dir"));
+    assert!(!schema("export.results_piweb").contains("\"source\""));
+    let project_import =
+        |json: &[u8]| command::prepare(csv::COMMAND, &env, &fid_canon::parse(json).unwrap(), input(), None);
+    let plan=project_import(br#"{"source":"root:in/missing_actual.csv","map":"root:in/user_map.json","source_software":"VendorC 2","skip_bad_rows":true}"#).unwrap();
+    assert_eq!(plan.report().dropped_total(), 1);
+    let plan=project_import(br#"{"source":"root://in/readings.xlsx","sheet":"Data","map":"root://in/user_map.json","source_software":"VendorC 2"}"#).unwrap();
+    assert_eq!(plan.report().warnings_total(), 2);
+    let err = project_import(br#"{"source":"root://in/readings.xlsx"}"#).unwrap_err();
+    assert_eq!(err.code(), "colmap_required");
+    let bad = ImportParams::new("root://in/missing_actual.csv");
+    let error = reader.prepare(&env, &bad, None).unwrap_err();
+    assert_eq!(error.code(), "malformed");
+    assert!(error.to_string().contains("line 7") && error.to_string().contains("actual"), "{error}");
+    let bad = ImportParams::new("root://history/garbage_line.dfq");
+    assert!(history.prepare(&env, &bad, None).unwrap_err().to_string().contains("line 12"));
+    let missing = ImportParams::new("root://history/no_software.dfq");
+    assert_eq!(history.prepare(&env, &missing, None).unwrap_err().code(), "source_software_required");
+    let params = ImportParams::new("root://in/cmm_export.csv");
+    let plan = reader.prepare(&env, &params, None).unwrap();
+    let normalized = &plan.report().metadata()[&fid_io_reg::Code::new("normalized_decimals").unwrap()];
+    assert_eq!(normalized.text().as_display().to_string(), "40");
+    let event = plan.event().clone();
+    let recorded = String::from_utf8(event.to_json().unwrap()).unwrap();
+    assert!(recorded.contains("example.results"));
+    assert_eq!(reader.replay(&env, &event, plan.events()).unwrap(), ReplayOutcome::Identical);
+    let mut after = before.clone();
+    let committed = plan.commit(&mut after).unwrap();
+    assert_eq!(committed.report.entity_counts().values().sum::<u64>(), 41);
+    let raw = ImportParams::new("C:/untrusted.json");
+    assert_eq!(reader.prepare(&env, &raw, None).unwrap_err().code(), "raw_path_forbidden");
+    let plan = history.prepare(&env, &ImportParams::new("root://history/history.dfq"), None).unwrap();
+    assert_eq!(history.replay(&env, plan.event(), plan.events()).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(plan.commit(&mut before.clone()).unwrap().report.entity_counts().values().sum::<u64>(), 101);
+    let target = "root://out/copy.dfq";
+    let src = SourceRef::One(project.to_string());
+    let export = ExportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent);
+    let params = ExportParams::new(src, None, target);
+    let report = writer.run(&export, &params, &model).unwrap();
+    assert_eq!(std::fs::read(dir.join("copy.dfq")).unwrap(), expected);
+    assert!(writer.run(&export, &params, &model).is_err());
+    std::fs::remove_file(dir.join("copy.dfq")).unwrap();
+    assert_eq!(writer.replay(&export, &report.event, &model).unwrap(), ReplayOutcome::Identical);
+    let rows = load_records(&data("piweb/records.json")).unwrap();
+    let params = ExportParams::new(SourceRef::One(project.to_string()), None, "root://out/");
+    let result = piweb::export_to_dir(&export, params.clone(), &rows, "run:1").unwrap();
+    let path = dir.join("P_1_run_1_2026-11-04.dfq");
+    assert_eq!(std::fs::read(&path).unwrap(), data("piweb/piweb.golden.dfq"));
+    assert_eq!(piweb::export_to_dir(&export, params, &rows, "run:1").err().unwrap().code, "target_exists");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(out::command(true).unwrap().replay(&export, &result.event, &rows).unwrap(), ReplayOutcome::Identical);
+    let req = fid_canon::parse(br#"{"stages":"S1..S2","target":"root:out/ragged.dfq"}"#).unwrap();
+    let ragged = [command::Stage { name: "S1", rows: &model[..1] }, command::Stage { name: "S2", rows: &model[3..5] }];
+    let e = command::run_export(out::COMMAND, &export, &req, "r", &ragged).err().unwrap();
+    assert_eq!((e.code, e.at.as_str()), ("nonrectangular_stages", "S2"));
+    let duplicate = [model[3].clone(), model[6].clone()];
+    let stages = [command::Stage { name: "S1", rows: &model[..1] }, command::Stage { name: "S2", rows: &duplicate }];
+    assert_eq!(
+        command::run_export(out::COMMAND, &export, &req, "r", &stages).err().unwrap().code,
+        "duplicate_stage_result"
+    );
+    assert!(!dir.join("ragged.dfq").exists());
+    let names = ["S1", "S2", "S3", "S4", "S5"];
+    for (id, rows, json, file, expected) in [
+        (
+            out::COMMAND,
+            &model,
+            r#"{"stages":"S1..S5","target":"root:out/stages.dfq","profile":"default"}"#,
+            "stages.dfq",
+            "aqdef/out/r.golden.dfq",
+        ),
+        (
+            piweb::COMMAND,
+            &rows,
+            r#"{"stages":"S1..S4","target_dir":"root://out/"}"#,
+            "P_1_run_2_2026-11-04.dfq",
+            "piweb/piweb.golden.dfq",
+        ),
+    ] {
+        let stages =
+            names.iter().zip(rows.chunks(3)).map(|(name, rows)| command::Stage { name, rows }).collect::<Vec<_>>();
+        let values = fid_canon::parse(json.as_bytes()).unwrap();
+        let mut provisional = rows.clone();
+        provisional[1] = provisional[1].clone().with_gdt_record(b"unreadable");
+        let blocked = names
+            .iter()
+            .zip(provisional.chunks(3))
+            .map(|(name, rows)| command::Stage { name, rows })
+            .collect::<Vec<_>>();
+        let e = command::run_export(id, &export, &values, "run:2", &blocked).err().unwrap();
+        assert_eq!(e.code, "interpretation_label_unsupported");
+        assert_eq!(e.at, provisional[1].result_id());
+        assert_eq!(e.column, if id == out::COMMAND { "aqdef" } else { "piweb" });
+        assert!(!dir.join(file).exists());
+        command::run_export(id, &export, &values, "run:2", &stages).unwrap();
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), data(expected));
+        assert_eq!(command::run_export(id, &export, &values, "run:2", &stages).err().unwrap().code, "target_exists");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

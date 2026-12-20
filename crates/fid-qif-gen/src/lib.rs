@@ -12,6 +12,9 @@
 //! The pinned DMSC QIF 3.0 set is in `xsd/qif3/`: see `xsd/qif3/README.md`.
 
 pub mod counts;
+pub mod emit_jschema;
+pub mod emit_rust;
 pub mod flat;
+pub mod gate;
 pub mod parse;
 pub mod pin;

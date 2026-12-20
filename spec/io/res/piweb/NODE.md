@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-io-res]
+built_pr: 930
 satisfies: [REQ-IO.RES-011]
 covers: [GOM.EXP.05]
 depends_on: [IO.RES.AQDEF.OUT, IO.RES.AQDEF.KSET, IO.RES.TRANS.VIEW, IO.REG.ENV.EXPORT, IO.REG.WRITE]
