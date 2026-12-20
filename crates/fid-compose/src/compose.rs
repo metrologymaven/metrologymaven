@@ -82,6 +82,16 @@ pub const WORKING_BRANCH: &str = "main";
 /// Largest entry payload read while folding a project.
 const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Domain events folded on the active head, including a restored or reopened revision.
+const PROJECT_OPERATIONS: &[&str] = &[
+    "ProjectOperation",
+    "NamedViewSaved",
+    "NamedViewRenamed",
+    "NamedViewDeleted",
+    "NamedViewRestored",
+    "ViewportLayoutSet",
+];
+
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
 const TREE_EVENTS: [&str; 10] = [
@@ -654,7 +664,7 @@ fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
 /// a moved head they are all commands of the branch. Nothing is verified here: a damaged journal
 /// still opens for reading, so that `journal.verify_chain@1` can name the damage.
-fn head_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
+fn head_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>, BusError> {
     let moved = store.read(|conn| {
         let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
         st.exists([RECORD_STREAM, branch])
@@ -671,25 +681,28 @@ fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
 }
 
 /// The payload digests of the commands in `path`.
-fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<String>, BusError> {
+fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
     store
         .read(|conn| {
             let mut st = conn.prepare("SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
-            path.iter().map(|hash| st.query_row([hash.as_str()], |r| r.get::<_, String>(0))).collect()
+            path.iter()
+                .map(|hash| st.query_row([hash.as_str()], |r| Ok((hash.as_str().to_owned(), r.get::<_, String>(0)?))))
+                .collect()
         })
         .map_err(storage)
 }
 
 /// The payload digests of the command entries of `branch`, in sequence order.
-fn command_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
+fn command_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>, BusError> {
     store
         .read(|conn| {
             let mut st = conn.prepare(
-                "SELECT eb.digest FROM entries e JOIN entry_blobs eb ON eb.entry_hash = e.hash \
+                "SELECT e.hash, eb.digest FROM entries e JOIN entry_blobs eb ON eb.entry_hash = e.hash \
                  WHERE e.stream = ?1 AND e.branch = ?2 AND e.kind = 'command' AND eb.role = 'payload' \
                  ORDER BY e.seq ASC",
             )?;
-            let rows = st.query_map([RECORD_STREAM, branch], |r| r.get::<_, String>(0))?;
+            let rows =
+                st.query_map([RECORD_STREAM, branch], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row?);
@@ -733,6 +746,7 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
 
 /// What the commands up to a state say about the project.
 struct Folded {
+    operations: Vec<(Digest, Arc<Event>)>,
     geometry: Vec<Event>,
     containers: Containers,
     /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
@@ -752,7 +766,13 @@ impl Folded {
             Arc::make_mut(&mut geometry).apply(event)?;
         }
         distinct(&self.containers, &tree, &geometry)?;
-        Ok(Held { geometry, containers: Arc::new(self.containers), tree: Arc::new(tree), values: Arc::new(values) })
+        Ok(Held {
+            operations: Arc::new(self.operations),
+            geometry,
+            containers: Arc::new(self.containers),
+            tree: Arc::new(tree),
+            values: Arc::new(values),
+        })
     }
 }
 
@@ -775,9 +795,15 @@ fn without_metadata(event: &Event) -> Result<(), BusError> {
 
 /// Reads the state events in `payloads`, one of each command in commit order; refuses an event of
 /// [`UNFOLDED_EVENTS`] and a container created twice.
-fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
-    let mut out = Folded { geometry: Vec::new(), containers: Containers::new(), tree: Vec::new(), identified: false };
-    for digest in payloads {
+fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusError> {
+    let mut out = Folded {
+        operations: Vec::new(),
+        geometry: Vec::new(),
+        containers: Containers::new(),
+        tree: Vec::new(),
+        identified: false,
+    };
+    for (hash, digest) in payloads {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
         let bytes = store
             .blobs()
@@ -798,6 +824,9 @@ fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
+            } else if PROJECT_OPERATIONS.contains(&kind) {
+                without_metadata(&event)?;
+                out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
                 out.geometry.push(event);
@@ -940,6 +969,7 @@ impl DiffSource for History {
 /// The containers, the element tree and the values of the working branch. A copy shares what it leaves as it is.
 #[derive(Clone)]
 struct Held {
+    operations: Arc<Vec<(Digest, Arc<Event>)>>,
     geometry: Arc<GeometryState>,
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
@@ -1170,6 +1200,9 @@ struct ProjectView {
 }
 
 impl StateView for ProjectView {
+    fn project_events(&self) -> &[(Digest, Arc<Event>)] {
+        &self.held.operations
+    }
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
         if let Some((eid, kind, body)) = Uuid::parse(id.as_str()).ok().and_then(|u| self.held.containers.get(&u)) {
             if eid.as_str() == id.as_str() {
@@ -1203,6 +1236,7 @@ impl CommitHook for StateHook {
         match state_events() {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
+                kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
                 Watch::Effects(kinds)
             }
             all => all,
@@ -1226,7 +1260,14 @@ impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         let header = record.header();
         self.state.on_branch(&header.branch)?;
-        let HeaderBody::HeadMove(moved) = &header.body else { return self.held.apply(events) };
+        let HeaderBody::HeadMove(moved) = &header.body else {
+            self.held.apply(events)?;
+            for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+                without_metadata(event)?;
+                Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
+            }
+            return Ok(());
+        };
         let past = self.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
         self.held = past.after(&header.branch, &moved.from, &moved.to)?;
         Ok(())
@@ -1416,6 +1457,7 @@ mod tests {
         ProjectState {
             cell: Mutex::new(Cell {
                 held: Held {
+                    operations: Arc::new(Vec::new()),
                     geometry: Arc::new(GeometryState::new(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001))),
                     containers: Arc::new(Containers::new()),
                     tree: Arc::new(tree),
@@ -1487,8 +1529,14 @@ mod tests {
         assert!(changed.len() == 2 && changed.contains(&ID) && changed.contains(&list.as_str()), "{changed:?}");
         let replay = |body: CValue| {
             let tree = vec![vec![TreeEvent::new(POINT_SET_CREATED, body)]];
-            Folded { geometry: Vec::new(), containers: Containers::new(), tree, identified: false }
-                .held(namespace, Arc::new(GeometryState::new(namespace)))
+            Folded {
+                operations: Vec::new(),
+                geometry: Vec::new(),
+                containers: Containers::new(),
+                tree,
+                identified: false,
+            }
+            .held(namespace, Arc::new(GeometryState::new(namespace)))
         };
         let replayed = replay(body(&digest)).unwrap();
         // What a handler gets that looks up the digest.
@@ -1508,8 +1556,13 @@ mod tests {
         more.insert("id".to_string(), CValue::Str(ID.replace('1', "2")));
         more.insert("value".to_string(), other.clone());
         let commits = [body(&digest), CValue::Obj(more)].map(|b| vec![TreeEvent::new(POINT_SET_CREATED, b)]);
-        let both =
-            Folded { geometry: Vec::new(), containers: Containers::new(), tree: commits.to_vec(), identified: false };
+        let both = Folded {
+            operations: Vec::new(),
+            geometry: Vec::new(),
+            containers: Containers::new(),
+            tree: commits.to_vec(),
+            identified: false,
+        };
         let both = both.held(namespace, Arc::new(GeometryState::new(namespace))).unwrap();
         there(&both, &digest, &value);
         there(&both, &second, &other);
