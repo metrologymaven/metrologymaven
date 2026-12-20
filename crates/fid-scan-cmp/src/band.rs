@@ -119,9 +119,9 @@ struct Sum {
 impl Sum {
     fn push(&mut self, mut x: f64) {
         let depth = self.count.trailing_ones() as usize;
-        for i in 0..depth {
-            x += self.partials[i];
-            self.partials[i] = 0.;
+        for partial in self.partials.iter_mut().take(depth) {
+            x += *partial;
+            *partial = 0.;
         }
         if depth == self.partials.len() {
             self.partials.push(x);
