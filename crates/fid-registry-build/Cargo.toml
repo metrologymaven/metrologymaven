@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-fid-types = { path = "../fid-types" }
+fid-view-defs = { path = "../fid-view-defs" }
 # Canonical JSON for the error report. Layer model.
 fid-canon = { path = "../fid-canon" }
 # The manifest export, VAL and the quantity-catalogue facade (CORE.REG.MAN, CORE.REG.VAL,

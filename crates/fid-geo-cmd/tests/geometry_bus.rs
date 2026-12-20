@@ -87,9 +87,16 @@ impl Bus {
             .into_iter()
             .filter(|d| handlers.get(&format!("{}@1", d.id)).is_ok())
             .collect();
-        let table =
-            CommandTable::build(View.head(), defs, fid_registry::Catalogue::geo_frame().unwrap(), &Default::default())
-                .unwrap();
+        let table = CommandTable::build(
+            View.head(),
+            defs,
+            fid_registry::Catalogue::from_json(include_bytes!(
+                "../../../fixtures/core/reg/def/schema/catalogue/workspace_units.json"
+            ))
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
         assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
         Self { host, handlers, ctx, table }
     }

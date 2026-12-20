@@ -3,7 +3,6 @@
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
 pub mod actions;
-mod command_defs;
 #[cfg(feature = "gui")]
 pub mod diff;
 pub mod gates;
@@ -13,8 +12,8 @@ pub mod list;
 pub mod panel;
 pub mod stale;
 
-pub use command_defs::command_defs;
 pub use fid_bus::error::Untrusted;
+pub use fid_view_defs::inbox_commands as command_defs;
 pub use handlers::register;
 pub use list::EntrySource;
 pub type UntrustedText = Untrusted<String>;

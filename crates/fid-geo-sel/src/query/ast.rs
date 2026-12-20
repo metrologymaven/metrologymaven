@@ -52,8 +52,6 @@ pub enum QueryError {
     QueryLimit { reason: &'static str },
     /// Authored length or angle failed `GEO.FRAME.UNITS` validation.
     BadQuantity { pointer: String, error: UnitsError },
-    /// A well-formed length cannot be used as a negative distance.
-    NegativeDistance { pointer: String },
 }
 
 impl QueryError {
@@ -61,15 +59,13 @@ impl QueryError {
         match self {
             QueryError::BadQuery { .. } => "bad_query",
             QueryError::QueryLimit { .. } => "query_limit",
-            QueryError::BadQuantity { .. } | QueryError::NegativeDistance { .. } => "bad_quantity",
+            QueryError::BadQuantity { .. } => "bad_quantity",
         }
     }
 
     pub fn pointer(&self) -> Option<&str> {
         match self {
-            QueryError::BadQuery { pointer, .. }
-            | QueryError::BadQuantity { pointer, .. }
-            | QueryError::NegativeDistance { pointer } => Some(pointer),
+            QueryError::BadQuery { pointer, .. } | QueryError::BadQuantity { pointer, .. } => Some(pointer),
             QueryError::QueryLimit { .. } => None,
         }
     }
@@ -81,9 +77,6 @@ impl fmt::Display for QueryError {
             QueryError::BadQuery { pointer, reason } => write!(f, "bad_query at {pointer:?}: {reason}"),
             QueryError::QueryLimit { reason } => write!(f, "query_limit: {reason}"),
             QueryError::BadQuantity { pointer, error } => write!(f, "bad_quantity at {pointer:?}: {error}"),
-            QueryError::NegativeDistance { pointer } => {
-                write!(f, "bad_quantity at {pointer:?}: near distance must be nonnegative")
-            }
         }
     }
 }

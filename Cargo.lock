@@ -1324,6 +1324,7 @@ dependencies = [
  "fid-registry-build",
  "fid-shell",
  "fid-store",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -1861,6 +1862,7 @@ dependencies = [
  "fid-shell",
  "fid-surface",
  "fid-types",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2479,11 +2481,11 @@ dependencies = [
  "fid-sign-core",
  "fid-store",
  "fid-surface",
- "fid-types",
  "fid-unc",
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
+ "fid-view-defs",
 ]
 
 [[package]]
@@ -2992,6 +2994,16 @@ dependencies = [
  "fid-types",
  "fid-uuid",
  "wgpu",
+]
+
+[[package]]
+name = "fid-view-defs"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-store",
+ "fid-types",
 ]
 
 [[package]]

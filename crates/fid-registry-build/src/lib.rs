@@ -29,12 +29,6 @@
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-// The viewer is above services. Share only the pure registry schema, without UI dependencies.
-#[path = "../../fid-inbox/src/command_defs.rs"]
-mod inbox_defs;
-#[path = "../../fid-capture/src/rec/redaction_settings.rs"]
-mod redaction_settings;
-
 use fid_canon::CValue;
 use fid_registry::catalogue::{is_kind_name, MAX_CATALOGUE_BYTES};
 use fid_registry::manifest::{export_with, Export, ManifestError, ManifestInForce};
@@ -167,7 +161,7 @@ pub const SOURCES: [Source; 25] = [
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
-    Source { krate: "fid-inbox", defs: inbox_defs::command_defs },
+    Source { krate: "fid-inbox", defs: fid_view_defs::inbox_commands },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
@@ -211,7 +205,7 @@ impl fmt::Debug for SettingsSource {
 /// consent record `privacy.telemetry_consent` (CORE.STO.PRIV).
 pub const SETTINGS_SOURCES: [SettingsSource; 6] = [
     SettingsSource { krate: "fid-bus", settings: fid_bus::policy::fs::fs_settings },
-    SettingsSource { krate: "fid-capture", settings: redaction_settings::redaction_settings },
+    SettingsSource { krate: "fid-capture", settings: fid_view_defs::redaction_settings },
     SettingsSource { krate: "fid-catalog", settings: fid_catalog::catalog_settings },
     SettingsSource { krate: "fid-journal", settings: fid_journal::stream::activity_settings },
     SettingsSource { krate: "fid-report", settings: fid_report::layout::frame::report_settings },

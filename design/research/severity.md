@@ -14,8 +14,8 @@ submitting a level 1 or 2 finding.
 ## Release check
 
 A human maintainer screens participants using the [protocol](protocol.md) and keeps
-identities separate. In one directory put one [session](usab-session.schema.json) per
-eligible participant plus one [issue log](usab-issues.schema.json). Use coded consent
+identities separate. In one directory put one [session](../schemas/usab-session.schema.json) per
+eligible participant plus one [issue log](../schemas/usab-issues.schema.json). Use coded consent
 references and short, anonymous issue titles. Keep raw responses private.
 
 Run `fid-design usab-check --root sessions --suite suite.json --json`. In

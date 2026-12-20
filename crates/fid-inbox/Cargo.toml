@@ -14,6 +14,7 @@ default = ["gui"]
 gui = ["dep:fid-shell", "dep:fid-agent", "dep:fid-surface"]
 
 [dependencies]
+fid-view-defs = { path = "../fid-view-defs" }
 fid-profile = { path = "../fid-profile" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-journal-cmd = { path = "../fid-journal-cmd" }

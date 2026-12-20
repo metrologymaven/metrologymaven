@@ -1,11 +1,11 @@
 //! VIZ.CAPTURE.REC.REDACT. Only a masked frame can cross the encoder boundary.
-pub use super::redaction_settings::redaction_settings;
 use fid_canon::CValue;
 use fid_shell::{
     dock::host::WindowId,
     panel::{PanelId, PanelMeta},
 };
 use fid_store::settings::{Resolved, Scope, SettingWarning};
+pub use fid_view_defs::redaction_settings;
 use std::collections::BTreeSet;
 pub const KEY: &str = "capture.redacted_panels";
 
