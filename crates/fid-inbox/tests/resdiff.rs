@@ -178,6 +178,45 @@ impl StateView for Case {
 }
 
 #[test]
+fn reviewing_either_span_uses_only_its_commands_and_brief() {
+    let mut c = Case::new();
+    let branch = "agent/review/1";
+    let sample = parse(include_bytes!("../../../fixtures/viz/inbox-brief-hostile.json")).unwrap();
+    let brief = get(&sample, "brief").clone();
+    c.journal.append(
+        branch,
+        "agent.attach_brief",
+        SideEffect::W1,
+        "fixture",
+        obj([("span_id", string("first")), ("brief", brief.clone())]),
+        vec![],
+    );
+    c.journal.append(
+        branch,
+        "project.set_tags",
+        SideEffect::W2,
+        "fixture",
+        obj([("span_id", string("second"))]),
+        vec![],
+    );
+    let rows = c.proposals();
+    assert_eq!(rows.len(), 3);
+    let read = |span: &str| {
+        let row = rows.iter().find(|p| p.span.as_ref().is_some_and(|tag| tag.as_untrusted() == span)).unwrap();
+        show::show(&c.journal.branches, &c, &rows, &row.id).unwrap()
+    };
+    let first = read("first");
+    assert_eq!(first.commands.len(), 1);
+    assert_eq!(get(&first.commands[0], "id"), &string("agent.attach_brief"));
+    assert_eq!(get(&first.header, "brief"), &brief);
+    let second = read("second");
+    assert_eq!(second.commands.len(), 1);
+    assert_eq!(get(&second.commands[0], "id"), &string("project.set_tags"));
+    assert_eq!(get(&second.header, "brief"), &V::Null);
+    assert_eq!(get(&second.header, "verdict"), &string("brief_missing"));
+}
+
+#[test]
 fn format_stored_results_and_recover_detached_rows() {
     let mut c = Case::new();
     let detail = c.detail();
@@ -195,6 +234,9 @@ fn format_stored_results_and_recover_detached_rows() {
             let digest = Digest::parse(str_of(get(cell, "digest"))).unwrap();
             let ObjectRead::Bytes(b) = c.read_object(&digest, 1 << 20) else { panic!() };
             let record = parse(&b).unwrap();
+            assert_eq!(get(cell, "uec"), get(get(&record, "uncertainty"), "class"));
+            let label = if fid_gdt::requires_provisional_label_bytes(&b) { "provisional" } else { "signed_off" };
+            assert_eq!(get(cell, "interpretation"), &string(label));
             let value = get(&record, "value");
             let bits = u64::from_str_radix(str_of(get(value, "value")).trim_start_matches("0x"), 16).unwrap();
             let reported =

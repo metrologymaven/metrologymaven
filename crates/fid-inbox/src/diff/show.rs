@@ -77,8 +77,13 @@ pub fn show(
             return Ok(());
         }
         classes.insert(format!("{}@{}", c.id, c.major), c.class);
+        // Keep the complete prefix for impact verification, then restrict
+        // presentation and brief selection to this contiguous proposal span.
+        if h.seq < p.first_seq {
+            return Ok(());
+        }
         let args = entry.payload.values.get(&Field::Args);
-        if c.id == "agent.attach_brief" {
+        if c.id == "agent.attach_brief" && c.major == 1 {
             brief = args.and_then(|a| crate::field(a, "brief")).cloned().map(|v| (h.seq, v));
         }
         let args = args
@@ -101,7 +106,13 @@ pub fn show(
     };
     let layers = semres::build(&project, p.branch.as_str(), p.target.as_str())?;
     let visual = VisualDiffDescriptor::from_diff(&layers.semantic, entries)?;
-    let header = if let Some(v) = entries.show_brief(p.head)? {
+    // A head-indexed show_brief may return a stale brief from a preceding
+    // span. Use it only if the same payload was attached in this span.
+    let indexed = match brief.as_ref() {
+        Some((_, b)) => entries.show_brief(p.head)?.filter(|h| crate::field(h, "brief") == Some(b)),
+        None => None,
+    };
+    let header = if let Some(v) = indexed {
         v
     } else if let Some((seq, value)) = brief {
         let b = fid_agent::propose::ProposalBrief::from_value(&value).map_err(|_| journal_error())?;

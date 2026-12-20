@@ -32,6 +32,8 @@ fn value(facts: Option<&RecordFacts>) -> Result<V, BusError> {
     Ok(obj([
         ("digest", V::Str(f.digest.to_string())),
         ("outcome", V::Str(f.outcome.as_str().into())),
+        ("uec", V::Str(f.uec.as_str().into())),
+        ("interpretation", V::Str(f.interpretation.as_str().into())),
         ("value", V::Str(reported.value)),
         ("unit", V::Str(reported.unit.to_string())),
         ("formatter", V::Str(reported.formatter.to_string())),
@@ -45,6 +47,7 @@ fn render(r: ImpactRow) -> Result<(bool, String, V), BusError> {
         ("id", V::Str(r.id.clone())),
         ("name", obj([("untrusted", V::Str(r.characteristic))])),
         ("decision_changed", V::Bool(decision_change)),
+        ("interpretation_changed", V::Bool(r.interpretation_changed)),
         ("old", value(r.old.as_ref())?),
         ("new", value(r.new.as_ref())?),
         ("status", V::Str("available".into())),

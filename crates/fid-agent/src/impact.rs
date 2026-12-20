@@ -765,7 +765,18 @@ fn entries_of(
 ) -> Result<(u32, BTreeSet<SideEffect>), ImpactError> {
     let mut n = 0u32;
     let mut classes = BTreeSet::new();
-    for r in project.rows.iter().filter(|r| r.branch == branch && r.kind == "command" && r.seq > fork_seq) {
+    // The review may pin a branch to a historical head. Verification still
+    // sees the full stream, but later commands are outside this comparison.
+    let head = project.branches.head(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
+    let end = project
+        .rows
+        .iter()
+        .find(|r| r.hash == head.as_str())
+        .ok_or_else(|| invariant(format!("branch {branch} has an unknown head {head}")))?
+        .seq;
+    for r in
+        project.rows.iter().filter(|r| r.branch == branch && r.kind == "command" && r.seq > fork_seq && r.seq <= end)
+    {
         let h = parse_with_limits(&r.header, MAX_HEADER_BYTES, MAX_DEPTH)
             .map_err(|e| invariant(format!("verified header {} does not parse: {}", r.seq, e.code())))?;
         let CValue::Obj(h) = h else { return Err(invariant("a verified header is not an object")) };
