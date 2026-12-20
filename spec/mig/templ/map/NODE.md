@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-mig]
+built_pr: 930
 satisfies: [REQ-MIG.TEMPL-001, REQ-MIG.TEMPL-002, REQ-MIG.TEMPL-003]
 covers: []
 depends_on: [IO.RES.CSV.XLSX, RPT.MODEL.TMPL, IO.REG.ROOTS, CORE.BUS.PRIN, MIG.SRC.GATE, CORE.JRN.CANON]

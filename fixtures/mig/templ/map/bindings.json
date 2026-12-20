@@ -1,0 +1,141 @@
+{
+  "headers": [
+    {
+      "id": "h1",
+      "sheet": "Header",
+      "address": "B1",
+      "required": true,
+      "field": "header1",
+      "expected": "text"
+    },
+    {
+      "id": "h2",
+      "sheet": "Header",
+      "address": "B2",
+      "required": true,
+      "field": "header2",
+      "expected": "text"
+    },
+    {
+      "id": "h3",
+      "sheet": "Header",
+      "address": "B3",
+      "required": true,
+      "field": "header3",
+      "expected": "text"
+    },
+    {
+      "id": "h4",
+      "sheet": "Header",
+      "address": "B4",
+      "required": true,
+      "field": "header4",
+      "expected": "text"
+    },
+    {
+      "id": "h5",
+      "sheet": "Header",
+      "address": "B5",
+      "required": true,
+      "field": "header5",
+      "expected": "text"
+    },
+    {
+      "id": "h6",
+      "sheet": "Header",
+      "address": "B6",
+      "required": true,
+      "field": "header6",
+      "expected": "text"
+    },
+    {
+      "id": "h7",
+      "sheet": "Header",
+      "address": "B7",
+      "required": true,
+      "field": "header7",
+      "expected": "text"
+    },
+    {
+      "id": "h8",
+      "sheet": "Header",
+      "address": "B8",
+      "required": true,
+      "field": "header8",
+      "expected": "text"
+    },
+    {
+      "id": "h9",
+      "sheet": "Header",
+      "address": "B9",
+      "required": true,
+      "field": "header9",
+      "expected": "text"
+    },
+    {
+      "id": "h10",
+      "sheet": "Header",
+      "address": "B10",
+      "required": true,
+      "field": "header10",
+      "expected": "text"
+    },
+    {
+      "id": "h11",
+      "sheet": "Header",
+      "address": "B11",
+      "required": true,
+      "field": "header11",
+      "expected": "text"
+    },
+    {
+      "id": "h12",
+      "sheet": "Header",
+      "address": "B12",
+      "required": true,
+      "field": "header12",
+      "expected": "text"
+    },
+    {
+      "id": "h13",
+      "sheet": "Header",
+      "address": "B13",
+      "required": true,
+      "field": "header13",
+      "expected": "text"
+    },
+    {
+      "id": "h14",
+      "sheet": "Header",
+      "address": "B14",
+      "required": true,
+      "field": "header14",
+      "expected": "text"
+    }
+  ],
+  "repetition": [
+    {
+      "id": "table",
+      "sheet": "Results",
+      "first_row": 2,
+      "last_row": 41,
+      "step": 1,
+      "order": "by_char_id",
+      "columns": [
+        {
+          "id": "char",
+          "column": "A",
+          "field": "characteristic_id",
+          "expected": "text"
+        },
+        {
+          "id": "actual",
+          "column": "B",
+          "field": "actual",
+          "expected": "number",
+          "required": true
+        }
+      ]
+    }
+  ]
+}

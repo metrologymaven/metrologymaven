@@ -1,0 +1,68 @@
+//! CLI and MCP projections use the same registry definitions.
+use super::*;
+use fid_registry::{CommandDef, DefError};
+pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
+    let mut defs = vec![];
+    for (id, title, effect, fs, required, optional) in [
+        ("migrate.import_form", "Import a workbook draft", "W2", "read_root", "form name", "bindings"),
+        ("migrate.adopt_form_map", "Adopt a proposed customer form", "W2", "none", "template expected_digest", "note"),
+        ("migrate.check_form_map", "Check a form against a run", "R1", "none", "template run", "head"),
+        (
+            "migrate.fill_form",
+            "Fill a customer workbook copy",
+            "W1",
+            "write_root",
+            "template run form root name",
+            "head allow_truncate release",
+        ),
+    ] {
+        let human = id == "migrate.adopt_form_map";
+        let keys = required.split_whitespace().chain(optional.split_whitespace());
+        let props = keys
+            .map(|key| {
+                let mut prop = BTreeMap::new();
+                if matches!(key, "allow_truncate" | "release") {
+                    prop.insert("type".into(), s("boolean"));
+                } else {
+                    prop.insert("type".into(), s("string"));
+                    prop.insert("maxLength".into(), CValue::Num(4096.0));
+                }
+                if matches!(key, "form" | "bindings" | "root") {
+                    prop.insert("path_like".into(), Bool(true));
+                }
+                (key.to_owned(), Obj(prop))
+            })
+            .collect();
+        let params = obj([
+            ("type", s("object")),
+            ("properties", Obj(props)),
+            ("required", Arr(required.split_whitespace().map(s).collect())),
+            ("additionalProperties", Bool(false)),
+        ]);
+        let result = obj([("type", s("object")), ("properties", obj([])), ("additionalProperties", Bool(true))]);
+        defs.push(CommandDef::from_value(obj([
+            ("id", s(id)),
+            ("major", CValue::Num(1.0)),
+            ("title", s(title)),
+            ("description", s(title)),
+            ("params_schema", params),
+            ("result_schema", result),
+            ("side_effect", s(effect)),
+            ("mcp_projection", s(if human { "request_only" } else { "exposed" })),
+            ("determinism", s("D0")),
+            ("idempotency", s(if effect == "R1" { "natural" } else { "none" })),
+            ("fs_effect", s(fs)),
+            ("undo", s(if effect == "W2" { "head_move" } else { "not_undoable" })),
+            ("preconditions", Arr(vec![])),
+            ("effects", Arr(vec![])),
+            ("algorithms", Arr(vec![])),
+            ("exposure", Arr(vec![s("cli"), s("mcp")])),
+            ("lifecycle", obj([("state", s("active")), ("since", s("2026-12-19"))])),
+            ("human_only", Bool(human)),
+            ("network", s("none")),
+            ("web", s("available")),
+            ("cli_bare", Bool(false)),
+        ]))?);
+    }
+    Ok(defs)
+}

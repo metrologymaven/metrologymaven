@@ -34,8 +34,9 @@ fid-registry = { path = "../fid-registry" }
 # catalogue's own parser but is a `tool` crate, which this `services` crate may not depend on.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
-[dev-dependencies]
+fid-report = { path = "../fid-report" }
 fid-project = { path = "../fid-project" }
+[dev-dependencies]
 fid-kunc = { path = "../fid-kunc" }
 fid-xml = { path = "../fid-xml" }
 

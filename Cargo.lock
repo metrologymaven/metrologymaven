@@ -2163,6 +2163,7 @@ dependencies = [
  "fid-num",
  "fid-project",
  "fid-registry",
+ "fid-report",
  "fid-types",
  "fid-uuid",
  "fid-xml",
