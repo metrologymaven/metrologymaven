@@ -1,0 +1,113 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use fid_geo_frame::LengthUnit;
+use fid_io_mesh::tmf::*;
+use fid_io_reg::{
+    env::{
+        export::ExportEnv,
+        import::{register_import_events, ImportEnv, ImportRun, Reader},
+    },
+    prov::{PrincipalCommit, PrincipalKind},
+    Budget, Principal, Registry, RootAccess, RootId, RootSet,
+};
+use fid_project::{ElementTypeDef, ElementTypeRegistry, Tree, Uuid};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf")
+}
+fn budget() -> Budget {
+    Budget::new(Principal::Script, &Default::default()).unwrap()
+}
+fn load(name: &str) -> TmfResult<Model> {
+    read(&fs::read(dir().join(format!("{name}.3mf"))).unwrap(), None, false, &mut budget())
+}
+#[test]
+fn packages() {
+    let model = load("cube_mm").unwrap();
+    assert_eq!(model.unit, LengthUnit::Mm);
+    let counts = model.items[0].geometry.counts;
+    assert_eq!((counts.vertices, counts.faces), (8, 12));
+    assert_eq!(load("cube_inch").unwrap().items[0].geometry.mesh.vertex(1), Some([0.0254, 0., 0.]));
+    let mut limits = budget();
+    let bomb = read(&fs::read(dir().join("bomb.3mf")).unwrap(), None, false, &mut limits).unwrap_err();
+    assert_eq!((bomb.code, bomb.limit), ("limit_exceeded", Some("compression_ratio")));
+    assert!(limits.alloc_used() < 1 << 20);
+    assert_eq!(load("doctype").unwrap_err().code, "xml_forbidden_construct");
+    assert_eq!(load("cycle").unwrap_err().code, "malformed");
+    let pair = load("two_items_transformed").unwrap();
+    assert_eq!(pair.items.len(), 2);
+    assert_eq!(pair.items[0].frames[0][9], 0.01);
+    assert_eq!(pair.items[1].frames[0][10], 0.015);
+    assert_eq!(pair.items[0].geometry.mesh.vertex(1), Some([0.001, 0., 0.]));
+    assert_eq!(pair.items[1].geometry.mesh.vertex(1), Some([0.001, 0., 0.]));
+    let component = load("component").unwrap();
+    assert_eq!(component.items[0].frames, vec![pair.items[1].frames[0], pair.items[0].frames[0]]);
+    for input in [model, pair, component] {
+        let bytes = write(&input.items, None).unwrap();
+        assert_eq!(write(&input.items, None).unwrap(), bytes);
+        let reread = read(&bytes, None, false, &mut budget()).unwrap();
+        for (a, b) in input.items.iter().zip(reread.items) {
+            assert_eq!(a.frames, b.frames);
+            for i in 0..a.geometry.mesh.vertex_count() {
+                for (x, y) in a.geometry.mesh.vertex(i).unwrap().into_iter().zip(b.geometry.mesh.vertex(i).unwrap()) {
+                    assert!(x.to_bits().abs_diff(y.to_bits()) <= 1);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn registered() {
+    let mut reg = Registry::new();
+    register(&mut reg).unwrap();
+    assert_eq!(fid_io_mesh::command_defs().unwrap().len(), 3);
+    let reader = import_command().unwrap();
+    let p = Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap();
+    let out = std::env::temp_dir().join(format!("fid-tmf-{}", std::process::id()));
+    fs::create_dir(&out).unwrap();
+    let mut roots = RootSet::new();
+    roots.insert(RootId::new("in").unwrap(), RootAccess::Import, dir());
+    roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &out);
+    let mut types = ElementTypeRegistry::new();
+    types
+        .register(ElementTypeDef::new("geo.mesh", fid_canon::parse(br#"{"type":"object"}"#).unwrap(), "mesh").unwrap())
+        .unwrap();
+    register_import_events(&mut types, &[reader.id()]).unwrap();
+    let tree = Tree::new(p, Arc::new(types)).unwrap();
+    let commitment =
+        PrincipalCommit { kind: PrincipalKind::Agent, commit: fid_canon::Digest([1; 32]), on_behalf_of_commit: None };
+    let env = ImportEnv::new(&reg, &roots, Principal::Agent, commitment, &tree, p);
+    let parse = |s: &str| fid_canon::parse(s.as_bytes()).unwrap();
+    let input = |s: &str| prepare(&env, &parse(s), None);
+    let plan = input(r#"{"source":"root://in/cube_mm.3mf"}"#).unwrap();
+    let event = String::from_utf8(plan.event().to_json().unwrap()).unwrap();
+    assert!(event.contains("\"mm\""));
+    assert_eq!(reader.replay(&env, plan.event(), plan.events()).unwrap(), fid_replay::ReplayOutcome::Identical);
+    assert_eq!(input(r#"{"source":"root://in/cube_mm.3mf","unit":"in"}"#).unwrap_err().code, "unit_conflict");
+    assert_eq!(input(r#"{"source":"root://in/doctype.3mf"}"#).unwrap_err().code, "xml_forbidden_construct");
+    assert_eq!(input(r#"{"source":"root://in/bomb.3mf"}"#).unwrap_err().limit, Some("compression_ratio"));
+    let plan = input(r#"{"source":"root:in/cube_mm.3mf","unit":"in","override_unit":true}"#).unwrap();
+    assert!(String::from_utf8(plan.event().to_json().unwrap()).unwrap().contains("\"override\""));
+    plan.commit(&mut tree.clone()).unwrap();
+    let override_value = parse(r#"{"override_unit":true}"#);
+    assert!(!fid_io_mesh::stl::StlReader::new().unwrap().override_unit(&override_value));
+    assert!(!fid_io_mesh::ply::PlyReader::new().unwrap().override_unit(&override_value));
+    let export = ExportEnv::new(&reg, &roots, Principal::Agent);
+    let item = load("cube_mm").unwrap().items.remove(0);
+    let meshes = BTreeMap::from([(p.to_string(), item)]);
+    let values =
+        parse(r#"{"meshes":["018ee362-73fa-7000-8000-000000000001"],"target":"root://out/model.3mf","unit":"mm"}"#);
+    run_export(&export, &values, &meshes).unwrap();
+    assert_eq!(
+        read(&fs::read(out.join("model.3mf")).unwrap(), None, false, &mut budget()).unwrap().items[0]
+            .geometry
+            .counts
+            .faces,
+        12
+    );
+    fs::remove_dir_all(&out).unwrap();
+}

@@ -31,3 +31,11 @@ pub use builder::{
 };
 pub use error::MeshBuildError;
 pub use precision::{f32_rounding_report, f32_rounding_report_buffer, f32_rounding_report_point_set, PrecisionReport};
+
+pub mod score_command;
+pub mod tmf;
+pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
+    let mut defs = tmf::command_defs()?;
+    defs.extend(score_command::command_defs()?);
+    Ok(defs)
+}
