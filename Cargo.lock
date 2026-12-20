@@ -2051,6 +2051,7 @@ dependencies = [
  "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",
+ "fid-io-step",
  "fid-project",
  "fid-qif",
  "fid-types",

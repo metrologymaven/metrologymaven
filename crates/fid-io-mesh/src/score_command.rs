@@ -22,7 +22,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     };
     let props = obj([
         ("format", obj([("type", s("string"))])),
-        ("source", handle(&["stl", "3mf", "ptx", "ply", "obj", "json", "dfq"])),
+        ("source", handle(&["stl", "3mf", "ptx", "ply", "obj", "json", "dfq", "step", "stp", "p21"])),
         ("manifest", handle(&["toml"])),
         ("limits", obj([("type", s("object"))])),
     ]);

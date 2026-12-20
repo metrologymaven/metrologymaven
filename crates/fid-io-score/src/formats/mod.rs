@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fmt::{self, Write};
 mod dfq;
 mod ptx;
+mod step;
 pub struct Formats;
 pub enum Document {
     Stl(Box<BuiltMesh>),
@@ -19,6 +20,7 @@ pub enum Document {
     Ptx(NormalisedDoc),
     Qif(Box<Imported>),
     Dfq(dfq::History),
+    Step(Box<step::Step>),
 }
 struct Output {
     bytes: Vec<u8>,
@@ -91,11 +93,12 @@ impl FormatNormaliser for Formats {
             "qif-json" | "json" | "qif.json" => Ok("qif-json"),
             "results-aqdef" | "dfq" | "results.aqdef" | "aqdef" => Ok("results-aqdef"),
             "ptx" | "cloud-ptx" | "cloud.ptx" => Ok("ptx"),
+            "step" | "stp" | "p21" | "cad-step" | "cad.step" => Ok("step"),
             _ => Err("format_unknown"),
         }
     }
     fn has_writer(&self, id: &str) -> bool {
-        matches!(id, "stl" | "obj" | "ply" | "3mf" | "qif-json" | "results-aqdef")
+        matches!(id, "stl" | "obj" | "ply" | "3mf" | "qif-json" | "results-aqdef" | "step")
     }
     fn read(&self, id: &str, bytes: &[u8], b: &mut Budget) -> Result<Document> {
         let f = FrameRef::from_bytes([0; 16]);
@@ -112,6 +115,7 @@ impl FormatNormaliser for Formats {
             "ply" => Document::Ply(Box::new(ply::read_ply_bytes(bytes, u, f, b).map_err(|e| e.code())?.geometry)),
             "3mf" => Document::ThreeMf(tmf::read(bytes, None, false, b).map_err(|e| e.code)?),
             "ptx" => Document::Ptx(ptx::read(bytes, b)?),
+            "step" => Document::Step(Box::new(step::read(bytes, b)?)),
             _ => return Err("format_unknown"),
         })
     }
@@ -119,6 +123,7 @@ impl FormatNormaliser for Formats {
         let mut out = NormalisedDoc::default();
         match doc {
             Document::Dfq(history) => history.normalise(&mut out)?,
+            Document::Step(step) => step.normalise(&mut out, b)?,
             Document::Qif(imported) => {
                 // The lossless QIF digest covers typed lexical values, IDs,
                 // links and extensions, independent of removable agent hints.
@@ -203,6 +208,7 @@ impl FormatNormaliser for Formats {
                 .write_bytes(&cmd::export_json(&imported.model, false).map_err(|e| e.code)?.0)
                 .map_err(|e| e.code())?,
             Document::Ptx(_) => return Err("not_applicable"),
+            Document::Step(step) => return step.write(max),
         }
         Ok(sink.bytes)
     }
