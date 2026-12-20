@@ -122,7 +122,21 @@ fn step_from_fitted_plane_checks_support_and_unsupported_ids() {
     let event = operation(&base, "export.cad_step@1");
     let stamp = text_at(&event, &["options", "journal_timestamp"]).unwrap();
     assert!(doc.contains(&stamp));
-    assert_eq!(journal_headers(&base.join("p")).len(), 3);
+    let before = journal_headers(&base.join("p"));
+    assert_eq!(before.len(), 3);
+    fs::copy(base.join("plane.step"), base.join("in/plane.step")).unwrap();
+    let params = obj(&[("source", s("root:src/plane.step")), ("format", s("cad-step"))]);
+    let score = send(&mut project(&base), score_command::COMMAND, params);
+    assert_eq!(score.outcome, Outcome::Computed, "{score:?}");
+    assert!(score.journal_entry_hash.is_none());
+    let result = score.result.unwrap();
+    assert_eq!(text_at(&result, &["roundtrip_score"]), Some("1.0".into()));
+    let Obj(report) = result else { panic!() };
+    let Arr(rows) = &report["files"] else { panic!() };
+    for entity in ["plane", "rectangular_trimmed_surface", "cartesian_point"] {
+        assert_eq!(text_at(&rows[0], &["entities", entity, "kept"]), Some("1".into()));
+    }
+    assert_eq!(journal_headers(&base.join("p")), before);
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -193,5 +207,68 @@ fn score_from_cli_matches_the_project_bus_without_moving_its_head() {
     let error = send(&mut project(&base), score_command::COMMAND, obj(&[("manifest", s("root:work/in/stl.toml"))]));
     assert!(error.error.is_some());
     assert_eq!(journal_headers(&base.join("p")), before);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn step_lifts_projected_features_and_uses_the_host_frame_tree() {
+    use fid_compose::{Composition, InProcessHost};
+    use fid_geo_frame::{Frame, FrameId, FrameKind, Rigid, Transform};
+    let base = start("step-projected");
+    let mut selected = Vec::new();
+    let normal = fid_canon::parse(b"[0,1,0]").unwrap();
+    let origin = fid_canon::parse(b"[0,0.02,0]").unwrap();
+    for (name, cmd, raw) in [
+        ("Round", "fit.ls_circle2@1", "[[0.01,0.02,0],[0,0.02,0.01],[-0.01,0.02,0],[0,0.02,-0.01]]"),
+        ("Straight", "fit.ls_line2@1", "[[0,0.02,0],[0.01,0.02,0],[0.02,0.02,0]]"),
+    ] {
+        let points = fid_canon::parse(raw.as_bytes()).unwrap();
+        let made = send(
+            &mut project(&base),
+            "geo.create_point_set@1",
+            obj(&[("name", s(&format!("{name} points"))), ("points", points)]),
+        );
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+        let fit = send(
+            &mut project(&base),
+            cmd,
+            obj(&[
+                ("element", s(&id)),
+                ("name", s(name)),
+                ("plane_point", origin.clone()),
+                ("plane_normal", normal.clone()),
+            ]),
+        );
+        assert_eq!(fit.outcome, Outcome::Committed, "{fit:?}");
+        selected.push(s(&text_at(&fit.result.unwrap(), &["element"]).unwrap()));
+    }
+    let id = FrameId::from_bytes([3; 16]);
+    let composition = Composition::workspace().unwrap().with_geometry_loader(move |_, state| {
+        state
+            .frames
+            .insert(Frame {
+                id,
+                name: "Fixture".into(),
+                kind: FrameKind::User,
+                parent: Some(FrameId::WORLD),
+                to_parent: Transform::Rigid(Rigid::new(fid_geo_frame::xform::IDENTITY, [0., 0.005, 0.]).unwrap()),
+            })
+            .unwrap();
+        Ok(())
+    });
+    let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, approved(&base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let params = obj(&[
+        ("elements", Arr(selected)),
+        ("target", s("root:work/projected.step")),
+        ("unit", s("mm")),
+        ("frame", s(&id.to_string())),
+    ]);
+    let export = send(&mut tracker(h.into_transport()), "export.cad_step@1", params);
+    assert_eq!(export.outcome, Outcome::Committed, "{export:?}");
+    let doc = fs::read_to_string(base.join("projected.step")).unwrap();
+    assert!(doc.contains("CIRCLE(") && doc.contains("LINE("), "{doc}");
+    assert!(doc.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(",15.")), "{doc}");
     fs::remove_dir_all(base).unwrap();
 }

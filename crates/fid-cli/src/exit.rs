@@ -91,6 +91,8 @@ impl ExitCode {
                 Some(ErrorCode::PolicyRefused | ErrorCode::RawPathRefused) => ExitCode::PolicyRefused,
                 Some(ErrorCode::UsageError | ErrorCode::DryRunUnsupported) => ExitCode::Usage,
                 Some(ErrorCode::Cancelled) => ExitCode::Cancelled,
+                // FLOW.DEADEND.CHECK-005 assigns status 1 to a failed catalogue check.
+                Some(ErrorCode::ValidationError) if env.command_id == "accept.check_fixes@1" => ExitCode::Internal,
                 Some(ErrorCode::InternalError) | None => ExitCode::Internal,
                 Some(_) => ExitCode::Failed,
             },

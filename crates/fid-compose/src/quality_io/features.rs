@@ -6,7 +6,7 @@ use fid_bus::handler::EntityId;
 use fid_canon::CValue::Arr;
 use fid_fit::contract::FittedFeature as F;
 use fid_geo_cmd::given::{points_of, POINT_SET_VALUE_KIND};
-use fid_geo_frame::{FrameId, FrameTree};
+use fid_geo_frame::FrameId;
 use fid_geo_nurbs::{AnalyticError, Circle, Cone, Cylinder, Line, Placement, Plane, Sphere};
 use fid_io_cad_export::{
     stepw::{Document, Selected},
@@ -22,6 +22,28 @@ fn perpendicular([x, y, z]: [f64; 3]) -> Result<[f64; 3], BusError> {
         return Err(bad("zero direction"));
     }
     Ok([a / n, b / n, c / n])
+}
+// Fit coordinates are local to the recorded projection plane. A point
+// includes the plane origin and a tangent vector never does.
+fn lift(f: F, body: &Fields) -> Result<F, BusError> {
+    use fid_fit_cmd::shape::{exactly, vector};
+    if !matches!(f, F::Line2 { .. } | F::Circle2 { .. }) {
+        return Ok(f);
+    }
+    let plane = exactly(body.get("frame"), "frame", &["origin", "u", "v"]).map_err(bad)?;
+    let o = vector::<3>(plane, "origin").map_err(bad)?;
+    let u = vector::<3>(plane, "u").map_err(bad)?;
+    let v = vector::<3>(plane, "v").map_err(bad)?;
+    let project = |[x, y]: [f64; 2], origin: [f64; 3]| std::array::from_fn(|i| origin[i] + u[i] * x + v[i] * y);
+    Ok(match f {
+        F::Line2 { p, d } => F::Line3 { p: project(p, o), d: project(d, [0.; 3]) },
+        F::Circle2 { c, r } => F::Circle3 {
+            c: project(c, o),
+            r,
+            n: [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]],
+        },
+        other => other,
+    })
 }
 fn geometry(f: F) -> Result<Option<G>, BusError> {
     let invalid = |e: AnalyticError| bad(e);
@@ -75,7 +97,8 @@ pub(super) fn plan(
         let geom = if e.type_id().starts_with("feature.") {
             let (_, v) = fid_geo_cmd::valued::current_value(view, &id, e.type_id(), &tree.active_stage())?;
             let Obj(body) = v else { return Err(bad("invalid feature")) };
-            let g = geometry(fid_fit_cmd::shape::feature_of(body.get("feature")).map_err(bad)?)?;
+            let feature = fid_fit_cmd::shape::feature_of(body.get("feature")).map_err(bad)?;
+            let g = geometry(lift(feature, body)?)?;
             if g.as_ref().is_some_and(|g| g.kind().extent_kind().is_some()) {
                 support = points(view, body)?;
             }
@@ -102,7 +125,7 @@ pub(super) fn plan(
     // The export event journals this exact UTC with its writer options. The
     // bus independently timestamps the later append under its commit lock.
     let time = crate::host_time();
-    stepw::export_plan(&FrameTree::new(), &available, &time.utc, value).map_err(|e| match e.element {
+    stepw::export_plan(&geometry_state.frames, &available, &time.utc, value).map_err(|e| match e.element {
         Some(id) => bad(format!("{} {id}", e.code)),
         None => bad(e.code),
     })

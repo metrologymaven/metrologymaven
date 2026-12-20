@@ -26,6 +26,13 @@ pub fn nights(store: &AcceptanceStore) -> R<Vec<Night>> {
     for trend in store.load_trends().map_err(|_| REPORT)? {
         store.verify_trend_record(&trend).map_err(|_| REPORT)?;
         let (report, _) = store.get_report(&trend.report).map_err(|_| REPORT)?;
+        let package =
+            report.packages.iter().find(|p| p.job == trend.job && p.variant == trend.variant).ok_or(REPORT)?;
+        // A later promotion cannot turn an assisted or tracked pass into
+        // historical evidence of an unassisted gating run.
+        if package.non_gating {
+            continue;
+        }
         for machine in &report.machines {
             out.push(Night {
                 machine: machine.id.clone(),

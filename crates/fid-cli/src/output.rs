@@ -58,6 +58,26 @@ impl<'a> Output<'a> {
     /// cannot be encoded, stdout stays empty, an `internal_error` envelope goes to stderr
     /// (preceded, without `--json`, by an `error[internal_error]:` line) and the exit code is 1.
     pub fn finish(self, env: &Envelope) -> ExitCode {
+        // FLOW.DEADEND.CHECK has a diagnostic result even on failure.
+        // Preserve both digests and every finding in the public envelope.
+        let failure;
+        let env = if env.command_id == "accept.check_fixes@1"
+            && env.outcome == fid_surface::Outcome::Computed
+            && matches!(&env.result, Some(fid_canon::CValue::Obj(fields))
+                if matches!(fields.get("outcome"),Some(fid_canon::CValue::Str(status)) if status=="failed"))
+        {
+            let mut failed = Envelope::failed(
+                &env.command_id,
+                ErrorCode::ValidationError,
+                "guided fix catalogue check failed",
+                None,
+            );
+            failed.result = env.result.clone();
+            failure = failed;
+            &failure
+        } else {
+            env
+        };
         let Output { json, stdout, stderr } = self;
         let bytes = match env.encode() {
             Ok(b) => b,
