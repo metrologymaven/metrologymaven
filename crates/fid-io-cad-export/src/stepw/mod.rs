@@ -255,6 +255,16 @@ pub fn run(
     timestamp: &str,
     value: &CValue,
 ) -> Result<ExportOutput> {
+    let (params, doc) = export_plan(tree, available, timestamp, value)?;
+    command()?.run(env, &params, &doc).map_err(|e| e.code().into())
+}
+
+pub fn export_plan(
+    tree: &FrameTree,
+    available: &[Selected<'_>],
+    timestamp: &str,
+    value: &CValue,
+) -> Result<(ExportParams, Document)> {
     let Obj(mut args) = value.clone() else { return Err("bad_params".into()) };
     if args.contains_key("source") || args.contains_key("options") || args.contains_key("force_extension") {
         return Err("bad_params".into());
@@ -304,6 +314,7 @@ pub fn run(
         if let Some(raw) = extents.remove(name) {
             let Selected::Element(e) = &mut item else { return Err("invalid_extent".into()) };
             e.extent = Some(extent(&raw, e.geom)?);
+            e.points = None;
         }
         selected.push(item)
     }
@@ -323,5 +334,5 @@ pub fn run(
     let params = ExportParams::from_value(&Obj(args), false).map_err(|e| e.code())?;
     let doc =
         render(tree, &selected, &Options { frame, unit, journal_timestamp: timestamp, margin_m, skip_unsupported })?;
-    command()?.run(env, &params, &doc).map_err(|e| e.code().into())
+    Ok((params, doc))
 }

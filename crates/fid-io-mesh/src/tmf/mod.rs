@@ -43,7 +43,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     let Obj(schema) = &mut write.params_schema else { return Err(err()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
-    let source = props.remove("source").ok_or_else(err)?;
+    let mut source = props.remove("source").ok_or_else(err)?;
+    // The IO.REG layer checks the syntax, the host resolves each original
+    // element ID against the active stage under the journal's head guard.
+    let Obj(inner) = &mut source else { return Err(err()) };
+    let Some(Arr(branches)) = inner.get_mut("anyOf") else { return Err(err()) };
+    for branch in branches {
+        let Obj(fields) = branch else { return Err(err()) };
+        fields.remove("x-ref");
+        fields.remove("x-selector");
+    }
     props.insert("meshes".into(), source);
     props.insert(
         "unit".into(),
@@ -264,6 +273,14 @@ pub fn run_export(
     meshes: &BTreeMap<String, Item>,
 ) -> TmfResult<export::ExportOutput> {
     use export::ExportRun;
+    let p = export_params(value)?;
+    let items = export_ids(&p)
+        .iter()
+        .map(|id| meshes.get(id).cloned().ok_or("mesh_not_found"))
+        .collect::<Result<Vec<_>, _>>()?;
+    export_command()?.run(env, &p, &items).map_err(|e| e.code().into())
+}
+pub fn export_params(value: &CValue) -> TmfResult<export::ExportParams> {
     let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
     let refs = params.remove("meshes").ok_or("bad_params")?;
     if params.insert("source".into(), refs).is_some() {
@@ -279,10 +296,48 @@ pub fn run_export(
     }
     let mut p = export::ExportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
     normalize(&mut p.target);
-    let ids = match &p.source {
+    Ok(p)
+}
+pub fn export_ids(p: &export::ExportParams) -> &[String] {
+    match &p.source {
         export::SourceRef::One(id) => std::slice::from_ref(id),
         export::SourceRef::Selection(ids) => ids.as_slice(),
-    };
-    let items = ids.iter().map(|id| meshes.get(id).cloned().ok_or("mesh_not_found")).collect::<Result<Vec<_>, _>>()?;
-    export_command()?.run(env, &p, &items).map_err(|e| e.code().into())
+    }
+}
+
+/// Rehydrate a checked staged occurrence for export without reopening the source file.
+pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
+    fn take<const N: usize>(bytes: &mut &[u8]) -> TmfResult<[u8; N]> {
+        let (head, rest) = bytes.split_at_checked(N).ok_or("truncated_file")?;
+        *bytes = rest;
+        head.try_into().map_err(|_| "truncated_file".into())
+    }
+    if take::<8>(&mut bytes)? != *b"FID3MF01" {
+        return Err("malformed".into());
+    }
+    let object = u32::from_le_bytes(take(&mut bytes)?);
+    let count = u32::from_le_bytes(take(&mut bytes)?);
+    if !(1..=64).contains(&count) || object == 0 {
+        return Err("malformed".into());
+    }
+    budget.charge_alloc(u64::from(count) * 96, Position::byte(16))?;
+    let mut frames = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut frame = [0_f64; 12];
+        for v in &mut frame {
+            *v = f64::from_le_bytes(take(&mut bytes)?);
+            if !v.is_finite() {
+                return Err("malformed".into());
+            }
+        }
+        frames.push(frame);
+    }
+    let geometry = crate::stl::decode_staged_geometry(
+        bytes,
+        LengthUnit::M,
+        fid_geo_types::FrameRef::from_bytes([0; 16]),
+        crate::SourcePrecision::F64,
+        budget,
+    )?;
+    Ok(Item { object, frames, geometry: std::sync::Arc::new(geometry) })
 }
