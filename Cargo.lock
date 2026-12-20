@@ -1392,6 +1392,7 @@ dependencies = [
 name = "fid-compose"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "fid-accept",
  "fid-bus",
  "fid-bus-api",
@@ -1400,16 +1401,23 @@ dependencies = [
  "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
+ "fid-fit",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-inbox",
+ "fid-io-cad-export",
+ "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",
+ "fid-io-score",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
  "fid-mig",
+ "fid-num",
  "fid-project",
  "fid-project-cmd",
  "fid-qif",
@@ -1966,7 +1974,6 @@ dependencies = [
  "fid-geo-frame",
  "fid-geo-types",
  "fid-io-reg",
- "fid-io-score",
  "fid-project",
  "fid-registry",
  "fid-replay",
@@ -2039,8 +2046,15 @@ name = "fid-io-score"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-types",
+ "fid-io-mesh",
  "fid-io-reg",
+ "fid-io-res",
+ "fid-project",
+ "fid-qif",
  "fid-types",
+ "sha2 0.10.9",
  "toml",
 ]
 

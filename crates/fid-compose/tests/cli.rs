@@ -300,6 +300,8 @@ fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
     };
     let rows = read();
     assert!(!rows.is_empty());
+    let dest = temp_dir("study-copy");
+    common::copy_project(&project, &dest);
     for secret in ["partner_token", "a1a1a1a1", "stopwatch_s"] {
         assert!(!format!("{rows:?}").contains(secret));
         assert!(!format!("{:?}", journal_headers(&project)).contains(secret));
@@ -311,4 +313,11 @@ fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
     assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
     assert!(read().is_empty());
     std::fs::remove_dir_all(base).unwrap();
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &dest)),
+        &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+    assert_eq!(env.result, Some(common::obj(&[("aggregates", V::Arr(rows))])));
+    std::fs::remove_dir_all(dest).unwrap();
 }

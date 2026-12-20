@@ -1,6 +1,6 @@
 //! Acceptance and comparison-study adapters at the active project head.
 //! The journal for timing records holds only a digest, count and flags.
-//! Detailed records are private to the project's acceptance content store.
+//! The acceptance store references private content in the project's blob store.
 use crate::sources::FreeParts;
 use fid_accept::{
     commands::Approved,
@@ -13,7 +13,10 @@ use fid_accept::{
 };
 use fid_bus::{
     error::{BusError, Detail, ValidationReason},
-    handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
+    handler::{
+        Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
+        ValidParams,
+    },
     policy::fs::Roots,
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue as V};
@@ -60,9 +63,15 @@ fn bytes(v: &V) -> Result<Vec<u8>, BusError> {
     to_canonical_bytes(v).map_err(|_| bad("invalid_record"))
 }
 fn operation(command: &str, event: V, data: V) -> Result<Event, BusError> {
+    let blobs = if command == IMPORT { vec![data.clone()] } else { vec![] };
     Ok(Event::new(
         EventType::new("ProjectOperation")?,
-        obj([("command", V::Str(command.into())), ("dispatch", event), ("content", data)]),
+        obj([
+            ("command", V::Str(command.into())),
+            ("dispatch", event),
+            ("content", data),
+            ("blob_refs", V::Arr(blobs)),
+        ]),
     ))
 }
 fn committed<'a>(state: &'a dyn StateView, command: &'static str) -> impl Iterator<Item = &'a V> {
@@ -123,10 +132,7 @@ fn config(root: &Path) -> Result<Vec<package::JobPackage>, BusError> {
     report.packages.into_iter().map(|(_, v)| v.package.ok_or_else(invalid)).collect()
 }
 
-fn real_dir(path: &Path, create: bool) -> Result<(), BusError> {
-    if create && !path.exists() {
-        fs::create_dir(path).map_err(|_| bad("study.store_invalid"))?;
-    }
+fn real_dir(path: &Path) -> Result<(), BusError> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(bad("study.store_invalid"));
     }
@@ -137,9 +143,8 @@ fn timing(state: &dyn StateView, root: &Path) -> Result<StudyStore, BusError> {
     for entry in committed(state, IMPORT) {
         let Some(V::Str(hash)) = field(entry, "content").ok() else { return Err(bad("study.store_invalid")) };
         let digest = Digest::parse(hash).map_err(|_| bad("study.store_invalid"))?;
-        real_dir(root, false)?;
-        real_dir(&root.join("store"), false)?;
-        let blobs = BlobStore::open_existing(&root.join("store/timing")).map_err(|_| bad("study.store_invalid"))?;
+        let blobs = BlobStore::open_existing(&root.join(fid_store::layout::BLOBS_DIR))
+            .map_err(|_| bad("study.store_invalid"))?;
         let raw = blobs.read_object(&digest, MAX_FILE as u64).map_err(|_| bad("study.store_invalid"))?;
         store.replay(&raw, &bytes(field(entry, "dispatch")?)?).map_err(study_error)?;
     }
@@ -156,12 +161,33 @@ impl Handler for Adapter {
         params: &ValidParams,
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        self.dispatch(state, params, ctx, true)
+    }
+    fn run_extended(
+        &self,
+        state: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let (events, result) = self.dispatch(state, params, ctx, !caps.dry_run())?;
+        Ok(HandlerOutcome::with_result(events, result))
+    }
+}
+impl Adapter {
+    fn dispatch(
+        &self,
+        state: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        publish: bool,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
         let args = params.value();
         let mut events = Vec::new();
-        let root = || self.project.as_ref().map(|p| p.join("acceptance")).ok_or_else(|| bad("no project"));
+        let root = || self.project.as_deref().ok_or_else(|| bad("no project"));
         let result = match self.command.as_str() {
             fixes::COMMAND => fixes::check_fixes().map_err(bad)?.result,
             proto::COMMAND => {
@@ -185,32 +211,38 @@ impl Handler for Adapter {
                     return Err(bad("human_only").into());
                 }
                 let base = root()?;
-                let mut store = timing(state, &base)?;
+                let mut store = timing(state, base)?;
                 let handle = text(args, "source").ok_or_else(|| bad("invalid_params"))?;
                 let source = Approved { actor: ctx.principal(), roots: &self.roots };
                 let raw = source.read(handle, MAX_FILE).map_err(study_error)?;
                 let result = store.import_timing(PrincipalKind::Human, &Contents(&raw), handle).map_err(study_error)?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
-                real_dir(&base, true)?;
-                real_dir(&base.join("store"), true)?;
-                let blobs = BlobStore::open(&base.join("store/timing")).map_err(|_| bad("study.store_invalid"))?;
-                let hash = fid_canon::digest_bytes(&raw);
-                blobs.put_bytes(&raw, PutOpts { durable: true }).map_err(|_| bad("study.store_invalid"))?;
-                events.push(operation(IMPORT, parse(event)?, V::Str(hash.to_string()))?);
+                let hash = if publish {
+                    let blobs = BlobStore::open_existing(&base.join(fid_store::layout::BLOBS_DIR))
+                        .map_err(|_| bad("study.store_invalid"))?;
+                    blobs
+                        .put_bytes(&raw, PutOpts { durable: true })
+                        .map_err(|_| bad("study.store_invalid"))?
+                        .digest()
+                        .to_string()
+                } else {
+                    fid_canon::digest_bytes(&raw).to_string()
+                };
+                events.push(operation(IMPORT, parse(event)?, V::Str(hash))?);
                 result
             }
             SHOW => {
-                timing(state, &root()?)?.show_study(text(args, "job"), text(args, "release")).map_err(study_error)?
+                timing(state, root()?)?.show_study(text(args, "job"), text(args, "release")).map_err(study_error)?
             }
             gate::COMMAND => {
-                let base = root()?;
-                real_dir(&base, false)?;
+                let base = root()?.join("acceptance");
+                real_dir(&base)?;
                 let packages = config(&base)?;
                 let release = env!("CARGO_PKG_VERSION");
                 let time = crate::host_time();
                 let today = time.utc.get(..10).ok_or_else(|| bad("GATE-PARAM"))?;
                 let history = gate::nights(&AcceptanceStore::new(base.join("store"))).map_err(bad)?;
-                let aggregates = timing(state, &base)?
+                let aggregates = timing(state, root()?)?
                     .aggregates(None, Some(release))
                     .iter()
                     .map(|v| v.to_value())

@@ -1474,7 +1474,7 @@ impl BusHandle {
         // 2. build.
         let built = self.build(draft, tail_seq, tail_hash, reserved)?;
         // 3. stage and precommit.
-        let blobs = project_blob_refs(&events)?;
+        let blobs = project_blob_refs(events)?;
         let staged = self.hooks.stage(&[(self.record(&built, decided_at)?, events.as_slice())])?;
         // 4. append on the tail of step 1 (atomically with idempotency when present).
         let Built { draft, entry } = built;
