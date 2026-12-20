@@ -52,7 +52,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -93,7 +93,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -165,7 +165,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -206,7 +206,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -278,7 +278,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -319,7 +319,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -390,7 +390,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -431,7 +431,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -502,7 +502,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -543,7 +543,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -614,7 +614,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -655,7 +655,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -726,7 +726,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -767,7 +767,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -838,7 +838,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -879,7 +879,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -897,7 +897,7 @@
   "changes": {
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.5.0-beta.1\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.5.0-beta.1\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.5.0-beta.1\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.5.0-beta.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -952,7 +952,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:72ab810ac04e4b49b5d4431b5e493be1c4fe9cb3bfbf617ed724d66f32742e05",
+     "input_sha256": "sha256:02ce8140382df97339773a91b9acb6607183fa7b1c77d295bc25786dd331361d",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -993,7 +993,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.5.0-beta.1",
    "schema": "release-gates/1",
@@ -1012,7 +1012,7 @@
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.5.1\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.5.1\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.5.1\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.5.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "stable",
   "exit": 0,
@@ -1065,7 +1065,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:1227e5fcdf3b35a22186891434716d810e2d1656fb4e28762c9debae45d13772",
+     "input_sha256": "sha256:04065398330c2b8f5da5eda850618c759223085fa53506bc447c512458468123",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1106,7 +1106,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.5.1",
    "schema": "release-gates/1",
@@ -1177,7 +1177,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1218,7 +1218,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1289,7 +1289,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1330,7 +1330,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1401,7 +1401,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1442,7 +1442,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1513,7 +1513,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1554,7 +1554,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1628,7 +1628,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1669,7 +1669,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1743,7 +1743,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1784,7 +1784,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1858,7 +1858,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -1899,7 +1899,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1973,7 +1973,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2014,7 +2014,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2088,7 +2088,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2129,7 +2129,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2202,7 +2202,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2243,7 +2243,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2315,7 +2315,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2356,7 +2356,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2375,7 +2375,7 @@
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.4.1\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.1\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "stable",
   "exit": 0,
@@ -2428,7 +2428,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:90567bb50aadf56d4d94c0a116b92d39d09eb58ce99c1d931ee0e9d8f650bc3a",
+     "input_sha256": "sha256:5ec451905c1318967f7e8f5b1852db48385147495af52f06f270fbc8a68ae59d",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2469,7 +2469,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -2487,7 +2487,7 @@
   "changes": {
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.4.1\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.1\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "stable",
   "exit": 1,
@@ -2542,7 +2542,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:90567bb50aadf56d4d94c0a116b92d39d09eb58ce99c1d931ee0e9d8f650bc3a",
+     "input_sha256": "sha256:5ec451905c1318967f7e8f5b1852db48385147495af52f06f270fbc8a68ae59d",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2583,7 +2583,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -2599,7 +2599,7 @@
  },
  {
   "changes": {
-   "sbom/vuln-gate.json": "{\"rc\":\"v1.4.0-beta.1\",\"reasons\":[\"db_stale\",{\"id\":\"X-1\"}],\"verdict\":\"block\"}"
+   "sbom/vuln-gate.json": "{\"rc\":\"v1.4.0-beta.1\",\"reasons\":[\"db_stale\",{\"id\":\"X-1\"}],\"unscanned\":[\"zlib-native\"],\"verdict\":\"block\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -2652,8 +2652,10 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:3b76ba1d70b05b467e6f78f8c36c854f632e4db7bf3c62df79a48233431d0bda",
-     "notes": [],
+     "input_sha256": "sha256:0d14c6a861e7a4ba142487b4f00a0f6c901b23af7fabd75cc62eeb8d94553f8e",
+     "notes": [
+      "zlib-native"
+     ],
      "reasons": [
       "verdict is \"block\"",
       "db_stale",
@@ -2697,7 +2699,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2713,7 +2715,7 @@
  },
  {
   "changes": {
-   "sbom/vuln-gate.json": "{\"rc\":\"v1.3.9\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"rc\":\"v1.3.9\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -2766,7 +2768,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:075ac5aca7e825eb014caf93b729a835bb6bfbbd3f5235162866925b52e6bf33",
+     "input_sha256": "sha256:59c073a322e2af45dd840e2185a689f2bcdf203d9a0774cca1fc68e11ce5359b",
      "notes": [],
      "reasons": [
       "candidate_mismatch: the file is for \"v1.3.9\""
@@ -2809,7 +2811,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2878,7 +2880,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -2924,7 +2926,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2993,7 +2995,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3036,7 +3038,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3105,7 +3107,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3247,7 +3249,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3316,7 +3318,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3458,7 +3460,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3531,7 +3533,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3574,7 +3576,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3648,7 +3650,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3691,7 +3693,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3760,7 +3762,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3803,7 +3805,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3874,7 +3876,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -3915,7 +3917,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3986,7 +3988,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4027,7 +4029,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4098,7 +4100,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4139,7 +4141,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4208,7 +4210,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4251,7 +4253,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4323,7 +4325,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4364,7 +4366,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4431,7 +4433,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4474,7 +4476,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4543,7 +4545,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4586,7 +4588,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4655,7 +4657,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4698,7 +4700,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4768,7 +4770,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4812,7 +4814,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4889,7 +4891,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:a38105b38c8c6d23146c718a96f654a766c98b2f05dcce698c050253966b9a47",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4930,7 +4932,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4949,7 +4951,7 @@
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.4.1\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.1\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"verdict\":\"pass\"}",
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}",
    "signing/os-readiness.json": "{\"channel\":\"stable\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
   },
   "channel": "stable",
@@ -5006,7 +5008,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:90567bb50aadf56d4d94c0a116b92d39d09eb58ce99c1d931ee0e9d8f650bc3a",
+     "input_sha256": "sha256:5ec451905c1318967f7e8f5b1852db48385147495af52f06f270fbc8a68ae59d",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5047,7 +5049,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -5067,7 +5069,7 @@
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "lts/gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"reasons\":[],\"tag\":\"v1.4.2\",\"verdict\":\"pass\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.2\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "lts",
   "exit": 0,
@@ -5120,7 +5122,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:11f3370124e4ffecc6a34925738c4f5fa4e6d990f08cd3fa755e0b023aec70b7",
+     "input_sha256": "sha256:2426ab4aca6f45ec8730a8b0af558073baac58e5db7060e771640aa3292ce491",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5161,7 +5163,7 @@
      "status": "pass"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5180,7 +5182,7 @@
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.4.2\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.2\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "lts",
   "exit": 1,
@@ -5233,7 +5235,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:11f3370124e4ffecc6a34925738c4f5fa4e6d990f08cd3fa755e0b023aec70b7",
+     "input_sha256": "sha256:2426ab4aca6f45ec8730a8b0af558073baac58e5db7060e771640aa3292ce491",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5276,7 +5278,7 @@
      "status": "block"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5296,7 +5298,7 @@
    "kernel/xart-report.json": "{\"call_set_digest\":\"sha256:cafb207294ba7136e5978118c492db2680d4795e0a46a005515605ad0f91c66d\",\"failures\":[],\"gate\":\"pass\",\"hosts\":[{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"linux-x86_64\",\"optional\":\"false\",\"runner\":\"ubuntu-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"macos-arm64\",\"optional\":\"false\",\"runner\":\"macos-latest\",\"status\":\"run\"},{\"artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\",\"host\":\"windows-arm64\",\"optional\":\"true\",\"runner\":\"windows-11-arm\",\"status\":\"run\"}],\"native\":[],\"native_gate\":\"measured-only\",\"release\":{\"kind\":\"patch\",\"previous_artifact_sha256\":\"sha256:07bf7932f601226edfe958da87b2e51f9ac19699649304db8b64d2f9da1c2c6b\",\"status\":\"pass\"},\"schema\":\"fid-xart-report@1\",\"wasm_artifact_sha256\":\"sha256:52fba47d2127cb29f34b687e62c0f1e17d83fdf17e8a316ef1b7037cba9f45bb\"}",
    "lts/gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"reasons\":[],\"tag\":\"v1.4.1\",\"verdict\":\"pass\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.2\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.2\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "lts",
   "exit": 1,
@@ -5349,7 +5351,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:11f3370124e4ffecc6a34925738c4f5fa4e6d990f08cd3fa755e0b023aec70b7",
+     "input_sha256": "sha256:2426ab4aca6f45ec8730a8b0af558073baac58e5db7060e771640aa3292ce491",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5392,7 +5394,7 @@
      "status": "block"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5410,7 +5412,7 @@
   "changes": {
    "evidence/completeness.json": "{\"problems\":[],\"release\":\"1.4.0-nightly.20261216\",\"restricted\":[],\"schema\":\"qual-evid-completeness/1\",\"status\":\"complete\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.0-nightly.20261216\",\"violations\":[]}",
-   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.0-nightly.20261216\",\"reasons\":[],\"verdict\":\"pass\"}"
+   "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.0-nightly.20261216\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}"
   },
   "channel": "nightly",
   "exit": 0,
@@ -5463,7 +5465,7 @@
     },
     {
      "id": "qual-sbom",
-     "input_sha256": "sha256:e44fc357f0338a222e96135ba572bf99777532c47f1bf32883eff91374bd5deb",
+     "input_sha256": "sha256:7c270bed3793d4c8530d2dc5c4386fee804f602e79c627da9f2be0fe9f256e42",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5504,7 +5506,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": false,
    "release": "v1.4.0-nightly.20261216",
    "schema": "release-gates/1",
@@ -5625,7 +5627,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": true,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -5740,7 +5742,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:65f7d35b58d9893abfc1c0b25f333665382338d007e5c3b6673961117d9f1f68",
+   "gates_sha256": "sha256:75ca3e553b14e84dc3e0fd641f2cb1c04b6127446a6f54293969e7c411f8507d",
    "pre_tag": true,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",

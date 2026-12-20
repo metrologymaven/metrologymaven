@@ -1,0 +1,87 @@
+{
+ "SPDXID": "SPDXRef-DOCUMENT",
+ "creationInfo": {
+  "created": "2027-03-02T06:00:00Z",
+  "creators": [
+   "Tool: make_fixtures.py"
+  ]
+ },
+ "dataLicense": "CC0-1.0",
+ "documentNamespace": "https://spdx.example/invented/app",
+ "name": "app",
+ "packages": [
+  {
+   "SPDXID": "SPDXRef-fid-app",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/fid-app@1.4.0?repository_url=https://github.com/metrologymaven/metrologymaven",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "fid-app"
+  },
+  {
+   "SPDXID": "SPDXRef-example-png",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/example-png@1.2.3",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "example-png"
+  },
+  {
+   "SPDXID": "SPDXRef-example_xml",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/example_xml@2.0.1",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "example_xml"
+  },
+  {
+   "SPDXID": "SPDXRef-example-zip",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/example-zip@0.4.0",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "example-zip"
+  },
+  {
+   "SPDXID": "SPDXRef-left-pad",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:npm/left-pad@1.3.0",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "left-pad"
+  },
+  {
+   "SPDXID": "SPDXRef-zlib-native",
+   "downloadLocation": "NOASSERTION",
+   "name": "zlib-native"
+  }
+ ],
+ "relationships": [
+  {
+   "relatedSpdxElement": "SPDXRef-fid-app",
+   "relationshipType": "DESCRIBES",
+   "spdxElementId": "SPDXRef-DOCUMENT"
+  }
+ ],
+ "spdxVersion": "SPDX-2.3"
+}

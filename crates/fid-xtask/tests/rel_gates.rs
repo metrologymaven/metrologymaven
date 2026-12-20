@@ -225,7 +225,7 @@ fn the_list_of_this_repository_is_whole() {
             Kind::Any,
             true,
             "sbom/vuln-gate.json",
-            with(verdict("verdict", "pass", Some("rc")), Some("reasons"), None),
+            with(verdict("verdict", "pass", Some("rc")), Some("reasons"), Some("unscanned")),
         ),
         (
             "plat-matrix",

@@ -138,7 +138,7 @@ def base(tag):
         REVIEW: review("1.4"),
         "cra/status.json": cra(),
         "redteam/verdict.json": redteam(rc=version),
-        "sbom/vuln-gate.json": {"note": NOTE, "rc": tag, "reasons": [], "verdict": "pass"},
+        "sbom/vuln-gate.json": {"note": NOTE, "rc": tag, "reasons": [], "unscanned": [], "verdict": "pass"},
         "platform/gate.json": {"blocking": [], "note": NOTE, "tier2_notes": [], "verdict": "PASS"},
         "packages/gate.json": {"blocked": [], "internal": False, "note": NOTE, "notes": [], "verdict": "pass"},
         "i18n/gate.json": {"note": NOTE, "reasons": [], "verdict": "pass"},
@@ -328,12 +328,12 @@ def cases():
     )
     yield case(
         "critical-vulnerability",
-        {"sbom/vuln-gate.json": {"rc": RELEASE, "reasons": ["db_stale", {"id": "X-1"}], "verdict": "block"}},
-        {"qual-sbom": (['verdict is "block"', "db_stale", '{"id":"X-1"}'], [])},
+        {"sbom/vuln-gate.json": {"rc": RELEASE, "reasons": ["db_stale", {"id": "X-1"}], "unscanned": ["zlib-native"], "verdict": "block"}},
+        {"qual-sbom": (['verdict is "block"', "db_stale", '{"id":"X-1"}'], ["zlib-native"])},
     )
     yield case(
         "vulnerability-check-of-another-release",
-        {"sbom/vuln-gate.json": {"rc": "v1.3.9", "reasons": [], "verdict": "pass"}},
+        {"sbom/vuln-gate.json": {"rc": "v1.3.9", "reasons": [], "unscanned": [], "verdict": "pass"}},
         {"qual-sbom": ([absent.format('"v1.3.9"')], [])},
     )
     yield case(
