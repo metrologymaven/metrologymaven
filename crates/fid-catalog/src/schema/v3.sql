@@ -31,6 +31,9 @@ CREATE TABLE entry (
     journal_entry_hash TEXT NOT NULL CHECK (length(journal_entry_hash) = 71 AND substr(journal_entry_hash, 1, 7) = 'sha256:' AND substr(journal_entry_hash, 8) NOT GLOB '*[^0-9a-f]*'),
     entry_status TEXT NOT NULL CHECK (entry_status IN ('ok', 'unverified', 'stale', 'unavailable')),
     PRIMARY KEY (project_id, record_id),
+    CHECK ((length(CAST(part AS BLOB)) <= 1024 AND length(CAST(characteristic AS BLOB)) <= 1024)
+        OR (rule_id IS 'dr:as-reported-by-source@1' AND uec_class = 'UEC-0'
+        AND plan IN ('import.results_csv@1', 'import.results_aqdef@1'))),
     CHECK ((value_literal IS NULL) = (unit IS NULL) AND (value_literal IS NULL) = (si_value IS NULL)),
     CHECK (uec_class <> 'UEC-0' OR value_literal IS NULL),
     CHECK (claimed = 0 OR uec_class = 'UEC-1'),
