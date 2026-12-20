@@ -38,9 +38,12 @@
 
 pub mod asset_check;
 pub mod bench;
+pub mod cap_check;
 pub mod copy_guard;
 pub mod doc_run;
 pub mod docs_build;
+pub mod docs_bundle;
+pub mod docs_editions;
 pub mod dress;
 pub mod guide_check;
 pub mod launch_gate;

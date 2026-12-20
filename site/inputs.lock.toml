@@ -1,0 +1,16 @@
+# App list and palette derived from site/build.py and site/src/style.css at the recorded revision.
+[[input]]
+name = "apps.toml"
+kind = "app_list"
+source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
+date = "2026-12-19"
+path = "inputs/apps.toml"
+sha256 = "sha256:776b4475257f21a5a8c5a61330f675225fe6a0368a02d17d4c374d5c659b689c"
+
+[[input]]
+name = "tokens.json"
+kind = "tokens"
+source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
+date = "2026-12-19"
+path = "inputs/tokens.json"
+sha256 = "sha256:c41c2dadc80e5e428f5abd066a8eae8d240930d136723e33172e583d6d1f7a4c"
