@@ -22,6 +22,20 @@ fid-render = { path = "../fid-render" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
+base64 = "0.23"
+fid-accept = { path = "../fid-accept" }
+fid-align = { path = "../fid-align" }
+fid-catalog = { path = "../fid-catalog" }
+fid-construct = { path = "../fid-construct" }
+fid-fit = { path = "../fid-fit" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-cad-export = { path = "../fid-io-cad-export" }
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-score = { path = "../fid-io-score" }
+fid-num = { path = "../fid-num" }
+fid-report = { path = "../fid-report" }
+fid-report-forms = { path = "../fid-report-forms" }
 fid-view = { path = "../fid-view" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
@@ -40,6 +54,8 @@ fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
 fid-io-reg = { path = "../fid-io-reg" }
+fid-io-res = { path = "../fid-io-res" }
+fid-qif = { path = "../fid-qif" }
 fid-mig = { path = "../fid-mig" }
 # The Record Journal of a writable project (owns the write lock) and its entry types.
 fid-journal = { path = "../fid-journal", features = ["store"] }
@@ -70,7 +86,6 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
-fid-geo-frame = { path = "../fid-geo-frame" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.

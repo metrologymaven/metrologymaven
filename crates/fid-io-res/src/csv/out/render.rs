@@ -137,6 +137,8 @@ fn push_record(out: &mut String, d: &Dialect, cells: &[Cow<'_, str>]) -> Result<
 ///   (`transcription_status_missing`): transcribed values must never look measured.
 pub fn render(rows: &[ResultRow], map: &ColumnMap) -> Result<Rendered, OutError> {
     check_rows(rows)?;
+    crate::ilabel::ensure_interpretation_label(rows, crate::ilabel::LabelCapability::csv(map), "csv")
+        .map_err(OutError::Label)?;
     if rows.is_empty() {
         return Err(OutError::NoResults);
     }

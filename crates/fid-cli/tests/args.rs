@@ -486,3 +486,17 @@ fn every_parameter_of_the_workspace_can_be_read() {
         ]
     );
 }
+
+#[test]
+fn catalog_registration_reads_its_source_without_selecting_a_writable_project() {
+    let tree = workspace_tree();
+    let mut files = OneFile("root:in/params.json", vec![]);
+    let mut stdin = &b""[..];
+    let mut parser = Args { stdin: &mut stdin, handles: &mut files };
+    let argv = ["stats", "register-catalog", "--project", "root://projects/p1", "--json"].map(String::from);
+    let call = prepare(&tree, PrincipalKind::Script, &argv, &mut parser, &PreSend);
+    let Prepared::Send { invocation, reserved, .. } = call else { panic!("{call:?}") };
+    assert!(reserved.project.is_none());
+    let CValue::Obj(values) = invocation.params else { panic!() };
+    assert_eq!(values["project"], CValue::Str("root://projects/p1".into()));
+}

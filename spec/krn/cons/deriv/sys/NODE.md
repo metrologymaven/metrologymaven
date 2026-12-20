@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-construct]
+built_pr: 934
 satisfies: [REQ-KRN.CONS.DERIV-003, REQ-KRN.CONS.DERIV-005]
 covers: [GOM.CON.13]
 depends_on: [KRN.CONS.DECL, GEO.FRAME.XFORM, KRN.MAN.CARD]

@@ -1827,3 +1827,30 @@ fn s(x: &str) -> CValue {
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
+
+/// Proleptic Gregorian date index for comparisons between validated UTC dates.
+pub(crate) fn day_index(date: &str) -> Option<i64> {
+    if !is_iso_date(date) {
+        return None;
+    }
+    let y = date.get(..4)?.parse().ok()?;
+    let m = date.get(5..7)?.parse().ok()?;
+    let d = date.get(8..)?.parse().ok()?;
+    Some(index(y, m, d))
+}
+fn index(y: u32, m: u32, d: u32) -> i64 {
+    let prev = i64::from(y) - 1;
+    365 * prev + prev / 4 - prev / 100
+        + prev / 400
+        + (1..m).map(|mm| i64::from(days_in_month(y, mm))).sum::<i64>()
+        + i64::from(d)
+}
+impl UtcTimestamp {
+    pub(crate) fn nanos_since(&self, earlier: &Self) -> i128 {
+        let stamp = |t: &Self| {
+            let seconds = index(t.year, t.month, t.day) * 86400 + i64::from(t.hour * 3600 + t.minute * 60 + t.second);
+            i128::from(seconds) * 1_000_000_000 + i128::from(t.nanos)
+        };
+        stamp(self) - stamp(earlier)
+    }
+}

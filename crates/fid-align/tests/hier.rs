@@ -537,3 +537,163 @@ fn set_parent_command_def_schemas_validate_params_and_results() {
     let res = fid_align::SetParentResult { alignment: f.c, parent: ParentTarget::Root, marked_outdated: 2 }.to_value();
     assert!(result_schema.evaluate(&res, &hooks).is_ok());
 }
+
+mod edits {
+    use super::*;
+    use fid_align::workspace::{MeasuredCloud, Workspace};
+    use fid_canon::CValue as V;
+    use fid_geo_frame::FrameId;
+    fn project(f: &Chain3Fixture) -> Workspace {
+        let mut w = Workspace::default();
+        w.model = f.model.clone();
+        w.states = f.states.clone();
+        w.edges = f.edges.clone();
+        w
+    }
+    fn params(text: String) -> V {
+        fid_canon::parse(text.as_bytes()).unwrap()
+    }
+    fn replay(before: &Workspace, after: &Workspace) {
+        let mut other = before.clone();
+        other.replay(after.journal().last().unwrap()).unwrap();
+        assert_eq!(other.journal(), after.journal());
+        assert_eq!(other.model, after.model);
+        assert_eq!(other.edges.digest(), after.edges.digest());
+    }
+    const FRAME: &str = "align.create_frame@1";
+    const DELETE: &str = "align.delete_alignment@1";
+    #[test]
+    fn snapshot_survives_source_change_and_cascade() {
+        let f = load_chain3();
+        let mut w = project(&f);
+        let snap = Uuid::from_u128(201);
+        let p = params(format!(r#"{{"mode":"from_alignment","source":"{}","name":"F1"}}"#, f.b));
+        w.execute(FRAME, Some(snap), &p).unwrap();
+        replay(&project(&f), &w);
+        let tree = w.tree().unwrap();
+        let pose = tree.resolve(mirror_frame_id(snap), tree.world()).unwrap();
+        assert_eq!(pose, compose_to_root(&w.model, f.b).unwrap());
+        let recorded = w.frame(snap).unwrap().source.unwrap();
+        assert_eq!(recorded.digest, w.model.get(&f.b).unwrap().digest());
+        assert!(!w.source_changed(snap).unwrap());
+        assert_eq!(w.execute(FRAME, Some(Uuid::from_u128(202)), &p).unwrap_err().code, "frame_name_exists");
+        let reject = params(format!(r#"{{"alignment":"{}"}}"#, f.b));
+        let err = w.execute(DELETE, None, &reject).unwrap_err();
+        assert_eq!(err.code, "has_dependents");
+        assert!(format!("{:?}", err.detail).contains(&f.c.to_string()));
+        assert_eq!(w.journal().len(), 1);
+        let mut changed = w.clone();
+        changed.update_transform(f.b, Transform::IDENTITY).unwrap();
+        assert!(changed.source_changed(snap).unwrap());
+        assert_eq!(changed.frame(snap).unwrap().frame.to_parent, pose);
+        let before = w.clone();
+        let result =
+            w.execute(DELETE, None, &params(format!(r#"{{"mode":"cascade","alignment":"{}"}}"#, f.b))).unwrap();
+        replay(&before, &w);
+        assert_eq!(w.journal().len(), 2);
+        assert_eq!(w.frame(snap).unwrap().source, Some(recorded));
+        assert!(w.source_changed(snap).unwrap());
+        let V::Obj(out) = result else { panic!() };
+        let V::Arr(d) = &out["deleted"] else { panic!() };
+        let deleted: Vec<_> = d.iter().map(parse_uuid).collect();
+        let mut expected = vec![f.b, f.c, f.dependent_result];
+        expected.sort();
+        assert_eq!(deleted, expected);
+        for k in deleted {
+            assert!(!w.edges.contains(&k));
+            assert!(w.states.get(&k).is_none())
+        }
+    }
+    #[test]
+    fn reparent_preserves_world_coordinates() {
+        let f = load_chain3();
+        let mut w = project(&f);
+        let m = Uuid::from_u128(901);
+        let p = params(format!(
+            r#"{{"mode":"nested","parent_alignment":"{}","translate":[10,0,0],"unit":"mm","name":"offset"}}"#,
+            f.b
+        ));
+        w.execute(FRAME, Some(m), &p).unwrap();
+        assert_eq!(w.frame(m).unwrap().frame.to_parent.apply_point(&[0.; 3]).unwrap(), [0.01, 0., 0.]);
+        assert!(String::from_utf8_lossy(&w.journal()[0]).contains("mm"));
+        let before = w.clone();
+        w.execute(DELETE, None, &params(format!(r#"{{"mode":"re_parent","alignment":"{}"}}"#, f.b))).unwrap();
+        replay(&before, &w);
+        assert_eq!(w.model.get(&f.c).unwrap().parent().unwrap().id, f.a);
+        let pre = before.tree().unwrap();
+        let post = w.tree().unwrap();
+        for d in [m, f.c] {
+            for (x, _) in &f.test_points {
+                let apply = |t: &fid_geo_frame::FrameTree| {
+                    t.resolve(mirror_frame_id(d), t.world()).unwrap().apply_point(x).unwrap()
+                };
+                assert!(dist3(apply(&pre), apply(&post)) < 1e-12);
+            }
+        }
+    }
+    #[test]
+    fn membership_placement_results_and_deletion() {
+        let f = load_chain3();
+        let mut w = project(&f);
+        let V::Obj(o) = params(include_str!("../../../fixtures/aln/model/hier/two_scans.fidproj").into()) else {
+            panic!()
+        };
+        let V::Arr(scans) = &o["scans"] else { panic!() };
+        let mut members = Vec::new();
+        for s in scans {
+            let V::Obj(scan) = s else { panic!() };
+            let m = parse_uuid(&scan["id"]);
+            let V::Arr(points) = &scan["points"] else { panic!() };
+            let points = points
+                .iter()
+                .map(|p| {
+                    let V::Arr(t) = p else { panic!() };
+                    let [V::Num(x), V::Num(y), V::Num(z)] = t[..] else { panic!() };
+                    [x, y, z]
+                })
+                .collect();
+            w.clouds.insert(m, MeasuredCloud { frame: FrameId::WORLD, points });
+            members.push(m);
+            w.edges.apply(&[EdgesSet::new(m, vec![]).unwrap()]).unwrap();
+            w.states.insert(m, ElementState::Current);
+        }
+        let (s1, s2) = (members[0], members[1]);
+        let group = Uuid::from_u128(903);
+        let make = params(format!(r#"{{"name":"G","alignment":"{}","members":["{s2}","{s1}"]}}"#, f.a));
+        let cmd = "align.create_group@1";
+        let before = w.clone();
+        let mut other = w.clone();
+        other.clouds.get_mut(&s1).unwrap().frame = mirror_frame_id(f.a);
+        assert_eq!(other.execute(cmd, Some(group), &make).unwrap_err().code, "frame_mismatch");
+        assert!(other.journal().is_empty());
+        w.execute(cmd, Some(group), &make).unwrap();
+        replay(&before, &w);
+        assert_eq!(w.group(group).unwrap().members, members);
+        for m in &members {
+            assert_eq!(w.placement(*m).unwrap(), compose_to_root(&w.model, f.a).unwrap())
+        }
+        let (reference, points) = w.solver_input(group).unwrap();
+        assert_eq!(reference.id, group);
+        assert_eq!(points, vec![[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        assert_eq!(w.execute(cmd, Some(Uuid::from_u128(904)), &make).unwrap_err().code, "element_in_other_group");
+        let edit = "align.edit_group@1";
+        assert_eq!(
+            w.execute(edit, None, &params(format!(r#"{{"group":"{group}","remove":["{s1}","{s2}"]}}"#)))
+                .unwrap_err()
+                .code,
+            "empty_group"
+        );
+        assert_eq!(w.journal().len(), 1);
+        for m in members {
+            w.states.insert(m, ElementState::Current);
+        }
+        let res = Uuid::from_u128(905);
+        w.edges.apply(&[EdgesSet::new(res, vec![s1, s2]).unwrap()]).unwrap();
+        w.states.insert(res, ElementState::Current);
+        w.update_transform(f.a, Transform::IDENTITY).unwrap();
+        assert_eq!(w.states.get(&res), Some(ElementState::Outdated));
+        w.execute(DELETE, None, &params(format!(r#"{{"mode":"cascade","alignment":"{}"}}"#, f.a))).unwrap();
+        assert!(w.group(group).unwrap().alignment.is_none());
+        assert!(w.clouds.contains_key(&s1));
+    }
+}

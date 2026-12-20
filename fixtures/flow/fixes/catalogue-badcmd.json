@@ -1,0 +1,69 @@
+{
+  "version": "fix-catalogue@1",
+  "entries": [
+    {
+      "reason_code": "decide.rule_missing",
+      "state_kind": "not_decidable",
+      "owner": "FLOW.DEADEND.CHECK",
+      "fixes": [
+        {
+          "command": "decide.bind_rules@1",
+          "args": {
+            "chars": [
+              "${characteristic_id}"
+            ]
+          },
+          "label_key": "fix.decide.rule_missing.bind_rule"
+        }
+      ]
+    },
+    {
+      "reason_code": "decide.rule_ambiguous",
+      "state_kind": "not_decidable",
+      "owner": "FLOW.DEADEND.CHECK",
+      "fixes": [
+        {
+          "command": "decide.bind_rule@1",
+          "args": {
+            "chars": [
+              "${characteristic_id}"
+            ]
+          },
+          "label_key": "fix.decide.rule_ambiguous.bind_rule"
+        }
+      ]
+    },
+    {
+      "reason_code": "scan.no_points",
+      "state_kind": "not_decidable",
+      "owner": "FLOW.DEADEND.CHECK",
+      "fixes": [
+        {
+          "command": "decide.bind_rule@1",
+          "args": {
+            "chars": [
+              "${characteristic_id}"
+            ]
+          },
+          "label_key": "fix.scan.no_points.bind_rule"
+        }
+      ]
+    },
+    {
+      "reason_code": "report.no_values",
+      "state_kind": "not_decidable",
+      "owner": "FLOW.DEADEND.CHECK",
+      "fixes": [
+        {
+          "command": "decide.bind_rule@1",
+          "args": {
+            "chars": [
+              "${characteristic_id}"
+            ]
+          },
+          "label_key": "fix.report.no_values.bind_rule"
+        }
+      ]
+    }
+  ]
+}

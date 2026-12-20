@@ -104,6 +104,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
     Ok(SourceRow {
         characteristic: text(o, "characteristic", at)?,
         part: text(o, "part", at)?,
+        source_occurrence: None,
         measurand: text(o, "measurand", at)?,
         value: text(o, "value", at)?,
         unit: text(o, "unit", at)?,

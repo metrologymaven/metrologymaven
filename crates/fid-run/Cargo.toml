@@ -28,5 +28,8 @@ fid-types = { path = "../fid-types" }
 # Streaming SHA-256 of input datasets; the sha2 0.10 already in the lock (fid-canon, fid-io-reg).
 sha2 = "0.10"
 
+[dev-dependencies]
+fid-io-res = { path = "../fid-io-res" }
+
 [lints]
 workspace = true

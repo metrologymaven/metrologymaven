@@ -9,6 +9,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fid-xml = {path="../fid-xml"}
+flate2 = {version="1",default-features=false,features=["rust_backend"]}
+crc32fast = "1"
+
 fid-canon = { path = "../fid-canon" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-types = { path = "../fid-geo-types" }
@@ -16,11 +20,11 @@ fid-io-reg = { path = "../fid-io-reg" }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
+sha2 = "0.10"
 fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }
 fid-project = { path = "../fid-project" }
 fid-replay = { path = "../fid-replay" }
 fid-types = { path = "../fid-types" }
-sha2 = "0.10"
 
 [lints]
 workspace = true

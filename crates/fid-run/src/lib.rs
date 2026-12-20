@@ -26,6 +26,8 @@ pub mod exec;
 pub mod ledger;
 pub mod prepare;
 pub mod record;
+pub mod table;
+pub use table::{bindings_from_table, results_table, CellError, ResultRow, Table};
 
 pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,

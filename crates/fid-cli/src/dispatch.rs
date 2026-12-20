@@ -614,10 +614,17 @@ pub fn prepare(
             return refused(Envelope::failed(command_id.as_str(), ErrorCode::InternalError, &msg, Some(details)));
         }
     };
-    let (reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
+    let (mut reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
         Ok(x) => x,
         Err(e) => return refused(hinted(*e, &params_only_hint(&major, args, &CValue::Null))),
     };
+    // This command runs on the user settings journal. Its project argument
+    // names a read-only source, never a project to open for writing.
+    if command_id.as_str() == "stats.register_catalog@1" {
+        if let Some(handle) = reserved.project.take() {
+            values.insert("project".to_string(), CValue::Str(handle));
+        }
+    }
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,

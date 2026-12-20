@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-run]
+built_pr: 933
 satisfies: [REQ-AUTO.RUN-008]
 covers: [SA.MP.03]
 depends_on: [AUTO.PROG.FAMILY, AUTO.RUN.BIND]

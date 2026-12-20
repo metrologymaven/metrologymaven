@@ -1,0 +1,20 @@
+{
+  "C1": {
+    "value_si": 0.001,
+    "quantity_kind": "length",
+    "expanded_u_si": 0.000001,
+    "uec": "UEC-2"
+  },
+  "C2": {
+    "value_si": 0.002,
+    "quantity_kind": "length",
+    "expanded_u_si": 0.000001,
+    "uec": "UEC-2"
+  },
+  "C3": {
+    "value_si": 0.003,
+    "quantity_kind": "length",
+    "expanded_u_si": 0.000001,
+    "uec": "UEC-2"
+  }
+}

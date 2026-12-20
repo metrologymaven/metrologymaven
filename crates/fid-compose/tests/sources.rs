@@ -161,6 +161,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
     // Composing that project bus fails closed too: two handlers for one major.
     let parts = fid_compose::ProjectParts {
         scan: None,
+        tree: None,
         namespace: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),
         geometry: std::sync::Arc::new(fid_geo_cmd::geometry::bus::GeometryState::new(fid_project::Uuid::from_u128(
             0x0190_0000_0000_4000_8000_0000_0000_0002,

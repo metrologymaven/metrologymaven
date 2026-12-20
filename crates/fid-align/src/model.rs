@@ -126,6 +126,9 @@ enum Skip {
 }
 
 impl AlignmentModel {
+    pub(crate) fn remove(&mut self, id: &Uuid) {
+        self.alignments.remove(id);
+    }
     pub fn new() -> AlignmentModel {
         AlignmentModel::default()
     }
@@ -224,7 +227,14 @@ impl AlignmentModel {
             None => (None, None),
             Some(pid) => {
                 let parent = usable_parent(self, edges, pid)?;
-                let pose = self.alignments.get(&pid).map(|p| *p.transform());
+                let pose = if solver.composed_parent() {
+                    Some(
+                        crate::hier::compose_to_root(self, pid)
+                            .map_err(|_| AlignError::Internal("parent hierarchy invalid"))?,
+                    )
+                } else {
+                    self.alignments.get(&pid).map(|p| *p.transform())
+                };
                 (Some(parent), pose)
             }
         };
@@ -362,6 +372,17 @@ impl AlignmentModel {
             return Err(Skip::Outdated);
         }
         let solver = solvers.get(current.algorithm()).ok_or_else(|| Skip::Failed("method_unavailable".to_string()))?;
+        let pose = if solver.composed_parent() {
+            if let Some(p) = parent {
+                let mut active = self.clone();
+                active.alignments.extend(working.clone());
+                Some(crate::hier::compose_to_root(&active, p.id).map_err(|_| Skip::Outdated)?)
+            } else {
+                None
+            }
+        } else {
+            pose
+        };
         let mut inputs = Vec::with_capacity(current.inputs().len());
         for i in current.inputs() {
             let digest = match latest(&i.id) {

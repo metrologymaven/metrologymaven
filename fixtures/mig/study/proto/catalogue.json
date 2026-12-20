@@ -1,0 +1,10 @@
+[
+  {
+    "catalogue_id": "krn-num-err-special-values-v1",
+    "sha256": "sha256:d4baaf8d7a6431941969727ffae2bb290f83fb38be4d96060a8e0e1a94e4fd97"
+  },
+  {
+    "catalogue_id": "krn-num-rng-philox-kat-v1",
+    "sha256": "sha256:2b8a779c9cf724caee5f9f062245c819b41e2ad3075707af9859357ead3e4153"
+  }
+]

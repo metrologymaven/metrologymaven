@@ -1,0 +1,3 @@
+# Chromium-family build used for the reproducible site crawl.
+product = "Edge"
+version = "159.0.4402.72"

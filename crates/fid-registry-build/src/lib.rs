@@ -126,6 +126,7 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
     defs.extend(fid_report::tmpl::ver::command_defs()?);
+    defs.extend(fid_report::style::commands::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
     defs.extend(fid_report::balloon::char::command_defs()?);
     defs.extend(fid_report::balloon::auto_propose::command_defs()?);
@@ -152,17 +153,36 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies five named view commands through the model-layer schema crate.
-pub const SOURCES: [Source; 29] = [
+pub const SOURCES: [Source; 36] = [
+    Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
-    Source { krate: "fid-align", defs: fid_align::command_defs },
+    Source {
+        krate: "fid-align",
+        defs: || {
+            let mut defs = fid_align::command_defs()?;
+            defs.extend(fid_align::workspace::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
-    Source { krate: "fid-construct-cmd", defs: fid_construct_cmd::command_defs },
+    Source { krate: "fid-catalog", defs: fid_catalog::commands::definitions },
+    Source {
+        krate: "fid-construct-cmd",
+        defs: || {
+            let mut defs = fid_construct_cmd::command_defs()?;
+            defs.extend(fid_construct_cmd::compound::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-dep", defs: dep_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
     Source { krate: "fid-inbox", defs: fid_view_defs::inbox_commands },
+    Source { krate: "fid-io-cad-export", defs: fid_io_cad_export::stepw::command_defs },
+    Source { krate: "fid-io-mesh", defs: fid_io_mesh::command_defs },
+    Source { krate: "fid-io-res", defs: fid_io_res::exchange::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
@@ -172,9 +192,11 @@ pub const SOURCES: [Source; 29] = [
     Source { krate: "fid-program", defs: fid_program::command_defs },
     Source { krate: "fid-program-rec", defs: program_rec_defs },
     Source { krate: "fid-project-cmd", defs: fid_project_cmd::command_defs },
+    Source { krate: "fid-qif", defs: fid_qif::json::cmd::command_defs },
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
+    Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
@@ -240,8 +262,10 @@ impl fmt::Debug for QuantitySource {
 pub const KINDS_FORMAT: &str = "fid-quantity-kinds/1";
 
 /// Every crate on main that publishes quantity kinds, sorted by crate name; the merge order.
-pub const QUANTITY_SOURCES: [QuantitySource; 1] =
-    [QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue }];
+pub const QUANTITY_SOURCES: [QuantitySource; 2] = [
+    QuantitySource { krate: "fid-construct-cmd", kinds: fid_construct_cmd::compound::area_units },
+    QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue },
+];
 
 /// Why the build failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,4 +490,12 @@ pub fn settings(sources: &[SettingsSource], catalogue: &dyn QuantityCatalogue) -
 /// `manifest()` is `settings-manifest.json`.
 pub fn workspace_settings(catalogue: &Catalogue) -> Result<SettingsRegistry, BuildError> {
     settings(&SETTINGS_SOURCES, catalogue)
+}
+
+/// Application command metadata only. Keep the acceptance runner out of the service layer.
+pub fn accept_defs() -> Result<Vec<CommandDef>, DefError> {
+    let CValue::Arr(a) = fid_canon::parse(include_bytes!("accept.json")).map_err(|_| DefError::Json("accept"))? else {
+        return Err(DefError::Json("accept"));
+    };
+    a.into_iter().map(CommandDef::from_value).collect()
 }

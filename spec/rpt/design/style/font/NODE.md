@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 934
 satisfies: [REQ-RPT.DESIGN.STYLE-004, REQ-RPT.DESIGN.STYLE-006]
 covers: []
 depends_on: [CORE.STO.CAS]
