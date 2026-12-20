@@ -42,6 +42,7 @@ const OOXML_PREFIX: &str = "application/vnd.openxmlformats-officedocument.";
 /// Errors returned by [`export_results_report`] and [`replay_results_report`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportExportError {
+    Label(crate::ilabel::ExportError),
     /// `report_not_found`: no blob with this digest exists in the store.
     ReportNotFound {
         /// The requested blob digest.
@@ -77,6 +78,7 @@ impl ReportExportError {
     /// Stable error code.
     pub fn code(&self) -> &'static str {
         match self {
+            ReportExportError::Label(e) => e.code(),
             ReportExportError::ReportNotFound { .. } => "report_not_found",
             ReportExportError::MediaTypeNotReport { .. } => "media_type_not_report",
             ReportExportError::DigestMismatch { .. } => "digest_mismatch",
@@ -99,6 +101,7 @@ impl ReportExportError {
 impl fmt::Display for ReportExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ReportExportError::Label(e) => write!(f, "{} for {}", e.code(), e.record),
             ReportExportError::ReportNotFound { digest } => {
                 write!(f, "report_not_found: {}", digest.as_str())
             }
@@ -175,6 +178,10 @@ pub struct ReportStream<'a> {
 
 /// Read-only view of the project's rendered-report blob store (CORE.STO.CAS + RPT metadata).
 pub trait ReportBlobStore {
+    /// Trusted render metadata for a blob. Legacy report blobs have no attached result rows.
+    fn label_envelope(&self, _digest: &Digest) -> (&[crate::csv::out::ResultRow], Option<&str>) {
+        (&[], None)
+    }
     /// Opens the rendered report blob for `digest`, or returns `Ok(None)` if absent.
     fn open_report(&self, digest: &Digest) -> Result<Option<ReportStream<'_>>, ReportExportError>;
 }
@@ -405,6 +412,9 @@ pub fn export_results_report(
     principal: Principal,
     req: &ReportExportRequest<'_>,
 ) -> Result<ExportedReport, ReportExportError> {
+    let (rows, renderer) = store.label_envelope(&req.report);
+    crate::ilabel::ensure_interpretation_label(rows, crate::ilabel::LabelCapability::report(renderer), "report")
+        .map_err(ReportExportError::Label)?;
     // 1. Enforce root policy (raw_path_forbidden, path_outside_root, root_not_found, root_read_only).
     let target = roots.resolve_export(principal, req.target)?;
     let opts = WriteOptions::overwrite(req.overwrite);

@@ -42,6 +42,7 @@ pub enum Field {
     TimestampText,
     /// Free comment.
     Comment,
+    Interpretation,
 }
 
 /// The value type of a field.
@@ -93,6 +94,7 @@ impl Field {
         Field::PartId,
         Field::TimestampText,
         Field::Comment,
+        Field::Interpretation,
     ];
 
     /// The fields the lossy check looks for (REQ-IO.RES.CSV.MAP-003), in report order.
@@ -120,6 +122,7 @@ impl Field {
             Field::PartId => "part_id",
             Field::TimestampText => "timestamp_text",
             Field::Comment => "comment",
+            Field::Interpretation => "interpretation",
         }
     }
 
@@ -134,6 +137,7 @@ impl Field {
             Field::Nominal | Field::Actual | Field::Deviation | Field::LowerLimit | Field::UpperLimit => {
                 FieldType::Decimal
             }
+            Field::Interpretation => FieldType::Enum(&["provisional", "signed_off"]),
             Field::Status => FieldType::Enum(STATUS_VALUES),
             Field::EvaluationBasis => FieldType::Enum(EVALUATION_BASIS_VALUES),
             Field::Uec => FieldType::Enum(UEC_VALUES),

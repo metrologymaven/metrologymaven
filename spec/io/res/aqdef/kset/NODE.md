@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: S
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-io-res]
+built_pr: 930
 satisfies: [REQ-IO.RES.AQDEF-001]
 covers: []
 depends_on: []

@@ -1,0 +1,168 @@
+//! CSV, TSV and XLSX imports via a versioned column map.
+use crate::{
+    csv::{
+        map::{self, ColumnMap, Field, FieldType, Layout},
+        out, xlsx,
+    },
+    exchange::*,
+};
+use fid_io_reg::{Budget, Principal};
+use std::collections::BTreeMap;
+pub const COMMAND: &str = "import.results_csv@1";
+struct Row {
+    line: usize,
+    cells: BTreeMap<usize, String>,
+}
+fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
+    let d = map.dialect();
+    let text = map::decode_utf8(bytes).map_err(|_| Error::malformed(1, "utf8"))?;
+    if let Some(i) = text.split('\n').position(|s| s.len() > LINE) {
+        return Err(Error::malformed(i + 1, "line_limit"));
+    }
+    let mut line = 1;
+    out::split_records(text, d.line_ending().terminator())
+        .into_iter()
+        .map(|s| {
+            if s.len() > LINE {
+                return Err(Error::malformed(line, "line_limit"));
+            }
+            let cells =
+                d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?.into_iter().enumerate().collect();
+            let row = Row { line, cells };
+            line += 1 + s.bytes().filter(|b| *b == b'\n').count();
+            Ok(row)
+        })
+        .collect()
+}
+fn workbook(bytes: &[u8], name: &str, warnings: &mut Vec<(&'static str, String)>) -> Result<Vec<Row>> {
+    let book = xlsx::read(bytes, Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?)
+        .map_err(|e| e.code())?;
+    let sheet = book.sheets.iter().find(|s| s.name.raw() == name).ok_or("sheet_not_found")?;
+    Ok(sheet
+        .table()
+        .into_iter()
+        .map(|(r, cols)| {
+            let cells = cols
+                .into_iter()
+                .map(|(c, cell)| {
+                    let value = cell.value();
+                    if cell.kind == xlsx::Kind::Formula {
+                        warnings.push((
+                            if value.is_ok() { "formula_cached_value_used" } else { "no_cached_value" },
+                            sheet.position((r, c)),
+                        ))
+                    }
+                    ((c - 1) as usize, value.unwrap_or("").into())
+                })
+                .collect();
+            Row { line: r as usize, cells }
+        })
+        .collect())
+}
+pub fn import(
+    bytes: &[u8],
+    map: Option<&ColumnMap>,
+    sheet: Option<&str>,
+    skip: bool,
+    input: &Input<'_>,
+) -> Result<Batch> {
+    let map = map.ok_or("colmap_required")?;
+    if map.layout() != Layout::Long {
+        return Err("colmap_layout_unsupported".into());
+    }
+    if bytes.len() > MAX_INPUT {
+        return Err("limit_exceeded".into());
+    }
+    let mut warnings = vec![];
+    let mut rows = if bytes.starts_with(b"PK\x03\x04") {
+        workbook(bytes, sheet.ok_or("sheet_required")?, &mut warnings)?
+    } else {
+        delimited(bytes, map)?
+    }
+    .into_iter();
+    let mut headers = vec![];
+    if map.dialect().header() {
+        let row = rows.next().ok_or("malformed")?;
+        for (i, v) in row.cells {
+            headers.resize(i + 1, String::new());
+            if let Some(h) = headers.get_mut(i) {
+                *h = v
+            }
+        }
+    }
+    let hdr = headers.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut slots = vec![];
+    for (i, c) in map.columns().iter().enumerate() {
+        let pos = if map.dialect().header() {
+            c.locate(&hdr, i).map_err(|_| Error::malformed(1, c.field))?
+        } else {
+            c.index.map(|i| i as usize)
+        };
+        if pos.is_none() && c.required {
+            return Err(Error::malformed(1, c.field));
+        }
+        if let Some(pos) = pos {
+            slots.push((c, pos))
+        }
+    }
+    let mut dropped = vec![];
+    let mut values = vec![];
+    let mut normalized = 0;
+    let mut software = None;
+    for row in rows {
+        let mut fields = BTreeMap::new();
+        let mut parse = || -> Result<_> {
+            for &(c, i) in &slots {
+                let fail = || {
+                    Error::malformed(
+                        sheet.map_or_else(
+                            || row.line.to_string(),
+                            |s| format!("{s}!{}", xlsx::a1((row.line as u32, i as u32 + 1))),
+                        ),
+                        c.field,
+                    )
+                };
+                let Some(raw) = row.cells.get(&i).filter(|s| !s.trim().is_empty()) else {
+                    if c.required {
+                        return Err(fail());
+                    }
+                    continue;
+                };
+                let v = if c.field.field_type() == FieldType::Decimal {
+                    let s = if sheet.is_some() && raw.contains('.') {
+                        raw.clone()
+                    } else {
+                        map.dialect().to_point_decimal(raw).map_err(|_| fail())?
+                    };
+                    normalized += usize::from(&s != raw);
+                    s
+                } else {
+                    raw.clone()
+                };
+                fields.insert(c.field, v);
+            }
+            let char_id = input.link(
+                fields.get(&Field::CharacteristicId).map(String::as_str),
+                fields.get(&Field::CharacteristicName).map(String::as_str),
+            )?;
+            if let Some(name) = fields.get(&Field::SourceSoftware) {
+                if software.as_ref().is_some_and(|old| old != name) {
+                    return Err(Error::malformed(row.line, "source_software"));
+                }
+                software = Some(name.clone())
+            }
+            Ok(source_row(&fields, char_id))
+        };
+        match parse() {
+            Ok(r) => values.push(r),
+            Err(e) if skip => dropped.push(e),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![])?;
+    batch.map = Some(map.identity().to_cvalue());
+    batch.dropped = dropped;
+    batch.warnings = warnings;
+    batch.normalized = normalized;
+    Ok(batch)
+}

@@ -174,13 +174,14 @@ fn ac4_builtin_maps_are_never_lossy_and_match_reference() {
 fn ac4_builtin_layouts() {
     let long = builtin(LONG_REF).unwrap();
     assert_eq!(long.layout(), Layout::Long);
-    for f in Field::ALL {
+    // Pinned v1 built-ins predate the optional interpretation column.
+    for f in Field::ALL.iter().filter(|f| **f != Field::Interpretation) {
         assert!(long.has_field(*f), "long lacks {f}");
     }
     let wide = builtin(WIDE_REF).unwrap();
     assert_eq!(wide.layout(), Layout::Wide);
     assert!(!wide.has_field(Field::CharacteristicId));
-    for f in Field::ALL.iter().filter(|f| **f != Field::CharacteristicId) {
+    for f in Field::ALL.iter().filter(|f| !matches!(**f, Field::CharacteristicId | Field::Interpretation)) {
         assert!(wide.has_field(*f), "wide lacks {f}");
     }
     assert_eq!(wide.column(Field::Actual).map(|c| c.field.wide_scope()), Some(Scope::Characteristic));

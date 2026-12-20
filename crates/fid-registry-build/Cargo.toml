@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fid-io-res = { path = "../fid-io-res" }
 fid-view-defs = { path = "../fid-view-defs" }
 # Canonical JSON for the error report. Layer model.
 fid-canon = { path = "../fid-canon" }

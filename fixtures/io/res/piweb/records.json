@@ -1,0 +1,151 @@
+{
+  "schema": "results_csv.records@1",
+  "records": [
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000011",
+      "part_id": "P/1",
+      "characteristic_id": "C1",
+      "characteristic_name": "Feature 1",
+      "unit": "mm",
+      "actual": "1.100",
+      "timestamp_text": "2026-11-01T01:01:01Z",
+      "record_status": "transcribed",
+      "evaluation_basis": "RESULTS_ONLY",
+      "interpretation": "signed_off",
+      "source_software": "VendorC",
+      "source_version": "2"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000012",
+      "part_id": "P/1",
+      "characteristic_id": "C2",
+      "characteristic_name": "Feature 2",
+      "unit": "mm",
+      "actual": "1.200",
+      "timestamp_text": "2026-11-01T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000013",
+      "part_id": "P/1",
+      "characteristic_id": "C3",
+      "characteristic_name": "Feature 3",
+      "unit": "mm",
+      "actual": "1.300",
+      "timestamp_text": "2026-11-01T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000021",
+      "part_id": "P/1",
+      "characteristic_id": "C1",
+      "characteristic_name": "Feature 1",
+      "unit": "mm",
+      "actual": "2.100",
+      "timestamp_text": "2026-11-02T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000022",
+      "part_id": "P/1",
+      "characteristic_id": "C2",
+      "characteristic_name": "Feature 2",
+      "unit": "mm",
+      "actual": "2.200",
+      "timestamp_text": "2026-11-02T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000023",
+      "part_id": "P/1",
+      "characteristic_id": "C3",
+      "characteristic_name": "Feature 3",
+      "unit": "mm",
+      "actual": "2.300",
+      "timestamp_text": "2026-11-02T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000031",
+      "part_id": "P/1",
+      "characteristic_id": "C1",
+      "characteristic_name": "Feature 1",
+      "unit": "mm",
+      "actual": "3.100",
+      "timestamp_text": "2026-11-03T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000032",
+      "part_id": "P/1",
+      "characteristic_id": "C2",
+      "characteristic_name": "Feature 2",
+      "unit": "mm",
+      "actual": "3.200",
+      "timestamp_text": "2026-11-03T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000033",
+      "part_id": "P/1",
+      "characteristic_id": "C3",
+      "characteristic_name": "Feature 3",
+      "unit": "mm",
+      "actual": "3.300",
+      "timestamp_text": "2026-11-03T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000041",
+      "part_id": "P/1",
+      "characteristic_id": "C1",
+      "characteristic_name": "Feature 1",
+      "unit": "mm",
+      "actual": "4.100",
+      "timestamp_text": "2026-11-04T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000042",
+      "part_id": "P/1",
+      "characteristic_id": "C2",
+      "characteristic_name": "Feature 2",
+      "unit": "mm",
+      "actual": "4.200",
+      "timestamp_text": "2026-11-04T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    },
+    {
+      "result_id": "018ee362-73fa-7000-8000-000000000043",
+      "part_id": "P/1",
+      "characteristic_id": "C3",
+      "characteristic_name": "Feature 3",
+      "unit": "mm",
+      "actual": "4.300",
+      "timestamp_text": "2026-11-04T01:01:01Z",
+      "record_status": "measured",
+      "evaluation_basis": "POINTS",
+      "interpretation": "signed_off"
+    }
+  ]
+}

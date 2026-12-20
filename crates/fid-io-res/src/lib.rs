@@ -8,6 +8,10 @@
 //!
 //! Nothing here panics on any input: every outcome is a returned `Result`.
 
+pub mod aqdef;
 pub mod csv;
+pub mod exchange;
+pub mod ilabel;
+pub mod piweb;
 pub mod report;
 pub mod trans;

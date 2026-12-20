@@ -1,0 +1,101 @@
+version = "aqdef-kset@1"
+default = ["K0100", "K1001", "K1002", "K1900", "K2001", "K2002", "K2101", "K2110", "K2111", "K2142", "K0001", "K0009"]
+piweb = ["K0100", "K1001", "K1900", "K2001", "K2002", "K2101", "K2110", "K2111", "K2142", "K0001", "K0009"]
+piweb_support = "https://www.zeiss.com/metrology/us/software/zeiss-piweb.html"
+dfq_import = "https://qualityforum.zeiss.com/topic/18652-can-piweb-planner-or-auto-importer-edit-dfq-files-before-importing/"
+
+[field.K0100]
+level = "part"
+type = "int"
+max_len = 10
+maps_to = "count"
+description = "Number of distinct characteristics in this file"
+source = "https://www.prolinksoftware.com/support_article.aspx?id=202"
+
+[field.K1001]
+level = "part"
+type = "text"
+max_len = 30
+maps_to = "part_id"
+description = "Identifier of the inspected part"
+source = "https://www.aqdef.com/part-fields-k1xxx/"
+
+[field.K1002]
+level = "part"
+type = "text"
+max_len = 80
+maps_to = "part_name"
+description = "Display name for this part"
+source = "https://www.aqdef.com/part-fields-k1xxx/"
+
+[field.K1900]
+level = "part"
+type = "text"
+max_len = 255
+maps_to = "source_software"
+description = "Part note, with a local source_software= prefix for provenance"
+source = "https://www.aqdef.com/part-fields-k1xxx/"
+
+[field.K2001]
+level = "char"
+type = "text"
+max_len = 40
+maps_to = "characteristic_id"
+description = "Identifier for matching this characteristic"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K2002]
+level = "char"
+type = "text"
+max_len = 80
+maps_to = "characteristic_name"
+description = "Readable label for this characteristic"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K2101]
+level = "char"
+type = "decimal"
+max_len = 64
+maps_to = "nominal"
+description = "Authored design target"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K2110]
+level = "char"
+type = "decimal"
+max_len = 64
+maps_to = "lower_limit"
+description = "Minimum permitted by the specification"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K2111]
+level = "char"
+type = "decimal"
+max_len = 64
+maps_to = "upper_limit"
+description = "Maximum permitted by the specification"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K2142]
+level = "char"
+type = "text"
+max_len = 80
+maps_to = "unit"
+description = "Unit label used with readings"
+source = "https://www.aqdef.com/characteristics-fields-k2xxx-and-k8xxx/"
+
+[field.K0001]
+level = "value"
+type = "decimal"
+max_len = 64
+maps_to = "actual"
+description = "Reading as authored decimal text"
+source = "https://www.aqdef.com/value-fields-k00xx/"
+
+[field.K0009]
+level = "value"
+type = "text"
+max_len = 255
+maps_to = "comment"
+description = "Reading note with evidence basis and status"
+source = "https://www.aqdef.com/value-fields-k00xx/"

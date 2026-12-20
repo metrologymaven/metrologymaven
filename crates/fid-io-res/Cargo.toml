@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fid-gdt = { path = "../fid-gdt" }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 fid-xml = { path = "../fid-xml" }
 flate2 = "=1.1.11"
 crc32fast = "1.5"

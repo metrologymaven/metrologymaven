@@ -1,0 +1,2 @@
+*.dfq -text
+/csv/in/*.csv -text

@@ -375,6 +375,7 @@ pub struct Dropped {
 /// One transcription record per source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptionRecord {
+    raw_fields: Vec<SourceText>,
     id: Uuid,
     source_software: SourceText,
     source_version: SourceText,
@@ -384,6 +385,12 @@ pub struct TranscriptionRecord {
 }
 
 impl TranscriptionRecord {
+    pub fn raw_fields(&self) -> &[SourceText] {
+        &self.raw_fields
+    }
+    pub fn to_canonical_json(&self) -> Result<Vec<u8>, TransError> {
+        fid_canon::to_canonical_bytes(&json::record_value(self)).map_err(|_| TransError::Internal("record_json"))
+    }
     /// The record ID.
     pub fn id(&self) -> Uuid {
         self.id
@@ -679,6 +686,7 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
     let id =
         ids.derive_v5(&json::record_id_inputs(&source.file_sha256)).map_err(|_| TransError::Internal("id_service"))?;
     Ok(TranscriptionRecord {
+        raw_fields: vec![],
         id,
         source_software: SourceText::new(&source.software),
         source_version: SourceText::new(version),
@@ -695,10 +703,20 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
 /// `version`, `imported_at`, `format`. Rows are never an error: each unusable row becomes
 /// a [`Dropped`] entry.
 pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcription, TransError> {
-    if rows.len() > MAX_ROWS {
+    transcribe_with_fields(rows, source, ids, Vec::new())
+}
+
+pub fn transcribe_with_fields(
+    rows: &[SourceRow],
+    source: &SourceInfo,
+    ids: &IdService<'_>,
+    raw: Vec<SourceText>,
+) -> Result<Transcription, TransError> {
+    if rows.len() > MAX_ROWS || raw.len() > MAX_ROWS {
         return Err(TransError::TooManyRows);
     }
-    let record = build_record(source, ids)?;
+    let mut record = build_record(source, ids)?;
+    record.raw_fields = raw;
     let record_digest = record.digest()?;
     let uncertainty = uec0_statement()?;
     let mut keys: BTreeSet<(String, Option<String>)> = BTreeSet::new();

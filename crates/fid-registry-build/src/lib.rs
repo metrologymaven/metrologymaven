@@ -165,6 +165,7 @@ pub const SOURCES: [Source; 25] = [
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
+    Source { krate: "fid-io-res", defs: fid_io_res::exchange::command_defs },
     Source { krate: "fid-ors", defs: fid_ors::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },

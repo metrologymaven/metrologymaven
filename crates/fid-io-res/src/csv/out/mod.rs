@@ -53,6 +53,7 @@ pub const FORMAT_ID: &str = "results-csv";
 /// Errors of the export. [`OutError::code`] is the stable code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutError {
+    Label(crate::ilabel::ExportError),
     /// `colmap_invalid` (or a reader-harness code) from the map.
     ColMap(ColMapError),
     /// `no_results`: nothing to export.
@@ -97,6 +98,7 @@ impl OutError {
     pub fn code(&self) -> &'static str {
         match self {
             OutError::ColMap(e) => e.code(),
+            OutError::Label(e) => e.code(),
             OutError::NoResults => "no_results",
             OutError::Records { .. } => "records_invalid",
             OutError::Encode(e) | OutError::Io(e) => e.code(),
