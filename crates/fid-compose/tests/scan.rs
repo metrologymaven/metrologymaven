@@ -40,7 +40,45 @@ fn first(result: V) -> String {
 #[test]
 fn point_sets_and_chunked_outputs_follow_the_working_head() {
     let base = temp_dir("scan-replay");
-    let dir = new_project(&base);
+    // Use the real project identity. A copy gets a different layout UUID
+    // while retaining the entity namespace of the original project.
+    use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
+    use fid_project::SystemSource;
+    use fid_project_cmd::lifecycle::{create_project, open_project, save_project_as, RecentProjects};
+    use std::sync::Arc;
+    struct Desktop(SessionKey);
+    impl Channel for Desktop {
+        fn kind(&self) -> ChannelKind {
+            ChannelKind::Gui
+        }
+        fn authenticated_identity(&self) -> Option<Identity> {
+            Some(Identity::new(PrincipalId::new("scan_fixture").unwrap()))
+        }
+        fn session(&self) -> &SessionKey {
+            &self.0
+        }
+    }
+    let mut table = SessionTable::new();
+    let channel = Desktop(table.open_session(SessionId::new("scan-session").unwrap()).unwrap());
+    let actor = table.derive_principal(&channel).unwrap();
+    let dir = base.join("p");
+    let access = roots("work", "export", &base);
+    let mut recent = RecentProjects::new();
+    let d = fid_canon::digest_bytes(b"scan");
+    let manifests = fid_journal::entry::Manifests { kernel: d, registry: d };
+    let clock = Arc::new(fid_journal::append::SystemClock);
+    let (origin, created) = create_project(
+        &actor,
+        &access,
+        &mut recent,
+        &obj(&[("target", text("root:work/p")), ("label", text("Scan"))]),
+        &mut SystemSource,
+        clock.clone(),
+        manifests,
+    )
+    .unwrap();
+    drop(origin);
+    let initial = journal_headers(&dir).len();
     let session = |mode| open(&base, mode, Composition::workspace().unwrap());
     let mut t = session(OpenMode::Write);
     let coords = (0..256).map(|n| format!("{} {} 0", n % 16, n / 16)).collect::<Vec<_>>().join(";");
@@ -60,7 +98,7 @@ fn point_sets_and_chunked_outputs_follow_the_working_head() {
     let element = [("element", text(&chunked))];
     computed(&mut t, "geo.verify_chunks@1", &element);
     computed(&mut t, "geo.build_lod@1", &element);
-    assert_eq!(journal_headers(&dir).len(), 3);
+    assert_eq!(journal_headers(&dir).len(), initial + 3);
     assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     assert_eq!(send(&mut t, "geo.verify_chunks@1", obj(&element)).outcome, Outcome::Failed);
     assert_eq!(send(&mut t, "journal.redo@1", obj(&[("steps", V::Num(1.))])).outcome, Outcome::Committed);
@@ -74,13 +112,34 @@ fn point_sets_and_chunked_outputs_follow_the_working_head() {
     assert_eq!(text_at(&memory, &["digest"]), text_at(&converted, &["original_digest"]));
     drop(t);
     let headers = journal_headers(&dir);
-    assert_eq!(headers.len(), 7);
-    for (header, output) in headers[1..3].iter().zip([&sample, &chunked]) {
+    assert_eq!(headers.len(), initial + 7);
+    for (header, output) in headers[initial + 1..initial + 3].iter().zip([&sample, &chunked]) {
         let raw = String::from_utf8(fid_canon::to_canonical_bytes(header).unwrap()).unwrap();
         assert!(raw.contains(output), "missing output {output} in {raw}");
     }
     let dest = temp_dir("scan-copy");
-    copy_project(&dir, &dest);
+    let (source, _) = open_project(
+        &actor,
+        &access,
+        &mut recent,
+        &obj(&[("source", text("root:work/p"))]),
+        &mut SystemSource,
+        clock,
+        manifests,
+    )
+    .unwrap();
+    let copied = save_project_as(
+        &source,
+        &actor,
+        &roots("exports", "export", &dest),
+        &mut recent,
+        &obj(&[("target", text("root:exports/p"))]),
+        &mut SystemSource,
+    )
+    .unwrap();
+    assert_eq!(copied.namespace, created.namespace);
+    drop(source);
+    computed(&mut session(OpenMode::Read), "geo.verify_chunks@1", &element);
     std::fs::remove_dir_all(&base).unwrap();
     let mut copy = open(&dest, OpenMode::Read, Composition::workspace().unwrap());
     computed(&mut copy, "geo.verify_chunks@1", &element);

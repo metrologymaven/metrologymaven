@@ -136,7 +136,7 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
         let ran = fid(&[&args[..], &["--json"]].concat(), b"");
         let env = one_envelope(&ran.stdout);
         let err = env.error.unwrap();
-        assert_ne!(err.code, ErrorCode::UsageError, "{args:?} {err:?}");
-        assert!(err.message.contains("no project") || err.message.contains("project is not open"), "{args:?} {err:?}");
+        assert_eq!(err.code, ErrorCode::UsageError, "{args:?} {err:?}");
+        assert!(err.message.starts_with("no_project_selected"), "{args:?} {err:?}");
     }
 }
