@@ -147,7 +147,10 @@ impl HandleReader for CliInputs {
             .map_err(|_| "the approved JSON input could not be opened".to_owned())?;
         Ok(Box::new(file))
     }
-    fn open(&mut self, _: &str) -> Result<Box<dyn Read + '_>, String> {
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        if handle == "root:builtins/cmap-5bin.json" {
+            return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
+        }
         Err("this build reads parameters only from standard input (`--params -`)".to_owned())
     }
 }

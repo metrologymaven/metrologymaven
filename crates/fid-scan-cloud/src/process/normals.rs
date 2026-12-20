@@ -57,11 +57,33 @@ pub fn estimate(
     rank_threshold: f64,
     mask: Option<&[bool]>,
 ) -> Result<Normals> {
+    estimate_into(c, q, hood, rank_threshold, mask, None)
+}
+
+/// Re-estimate only the selection. An existing partial channel is authoritative
+/// outside the selection, even when the underlying cloud has dense normals.
+pub fn estimate_into(
+    c: &PointCloud,
+    q: &dyn Queries,
+    hood: Neighbourhood,
+    rank_threshold: f64,
+    mask: Option<&[bool]>,
+    previous: Option<&Normals>,
+) -> Result<Normals> {
     hood.check(3)?;
     if !(0.0..=1.).contains(&rank_threshold) || rank_threshold == 0. {
         return Err(BAD);
     }
-    let mut v: Vec<_> = (0..c.len()).map(|i| c.attributes().normal_at(i)).collect();
+    let mut v = if let Some(previous) = previous {
+        if previous.input_digest != Digest::from(fid_geo_types::digest_point_cloud(c))
+            || previous.vectors.len() as u64 != c.len()
+        {
+            return Err(BAD);
+        }
+        previous.vectors.clone()
+    } else {
+        (0..c.len()).map(|i| c.attributes().normal_at(i)).collect()
+    };
     for i in selection(c, mask)? {
         v[i as usize] = pca(c, &hood.neighbours(c, q, i)?, rank_threshold)?.map(|(n, _)| n);
     }

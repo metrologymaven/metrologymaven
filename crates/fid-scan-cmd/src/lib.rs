@@ -3,6 +3,7 @@
 mod args;
 mod cloud;
 mod compare;
+pub use compare::SURFACE_BIN;
 mod mesh;
 mod poly;
 use args::{Args, Spec};
@@ -17,6 +18,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use poly::reconstruct_chunks;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,18 +48,40 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
 }
 
+/// Immutable evidence retained on a registered cloud version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Registration {
+    /// GEO content digest as recorded in the registration report.
+    pub input_digest: fid_geo_types::digest::ElementDigest,
+    /// Identity of the source version, including any partial normal channel.
+    pub source_digest: Digest,
+    pub marker: fid_scan_cloud::RegisteredMarker,
+}
+
 #[derive(Debug, Clone)]
 pub struct Cloud {
     pub data: PointCloud,
     /// Partial channels live beside the dense GEO element because it requires a
     /// unit vector at every row. They are included in the version identity.
     pub sparse: Option<Normals>,
+    pub registration: Option<Registration>,
 }
 impl Cloud {
     pub fn new(data: PointCloud) -> Self {
-        Self { data, sparse: None }
+        Self { data, sparse: None, registration: None }
     }
     pub fn digest(&self) -> Digest {
+        let data = self.data_digest();
+        let Some(registration) = &self.registration else { return data };
+        let mut bytes = b"fid.scan.registered-cloud@1".to_vec();
+        bytes.extend(data.to_bytes());
+        bytes.extend(registration.input_digest.0);
+        bytes.extend(registration.source_digest.to_bytes());
+        bytes.extend(registration.marker.group_id());
+        bytes.extend(registration.marker.report_digest().to_bytes());
+        Digest::from_bytes(digest_bytes(&bytes).0)
+    }
+    fn data_digest(&self) -> Digest {
         let base = fid_geo_types::digest_point_cloud(&self.data);
         let Some(normals) = &self.sparse else { return base.into() };
         let mut bytes = b"fid.scan.sparse-normals@1".to_vec();

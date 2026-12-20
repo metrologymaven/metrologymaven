@@ -438,11 +438,19 @@ fn evaluate(
                 MeshProjection::Hit(h) => h,
             };
             let mut side = mesh_side(t, &hit)?;
+            // An open actual is oriented by triangle winding, including the
+            // boundary. A solid inside/outside classifier has no side there.
+            let mut boundary_sign = None;
             if let (NominalRef::ActualMesh(_), Side::Border(n)) = (nominal, &side) {
+                boundary_sign =
+                    Some(if dot(&sub(p, &hit.foot), n) < 0. { SignStatus::Inside } else { SignStatus::Outside });
                 side = Side::Normal(*n);
             }
             let foot = Foot { point: hit.foot, distance: hit.dist, side };
-            at_foot(p, normal, &foot, params, || t.signed(*p, &hit).map(|s| s.status).map_err(PointError::Sign))?
+            at_foot(p, normal, &foot, params, || match boundary_sign {
+                Some(sign) => Ok(sign),
+                None => t.signed(*p, &hit).map(|s| s.status).map_err(PointError::Sign),
+            })?
         }
         NominalRef::Cad(c) => {
             let opts = ProjectionOptions { max_distance: Some(params.max_distance), ..ProjectionOptions::default() };

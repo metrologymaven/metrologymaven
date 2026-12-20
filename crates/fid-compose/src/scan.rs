@@ -17,7 +17,8 @@ use fid_geo_cmd::{
 };
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
-use fid_jobs::Progress;
+use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
@@ -30,16 +31,36 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use std::{sync::Mutex, time::Duration};
 
 const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const COLORMAP: &str = "view.set_colormap@1";
 
+/// The host can inspect and cancel a job through the native scheduler.
+/// Integrity failures arrive here before any size cap on a status message.
+pub trait ChunkObserver: Send + Sync {
+    fn submitted(&self, scheduler: &Jobs<V>, job: JobId);
+    fn failed(&self, _error: &ooc_cmds::Error) {}
+}
+
+/// A host camera may supply projected coordinates for the current selection.
+/// The completed GPU-only frame is handed back without any mapped buffers.
+pub trait PreviewSink: Send + Sync {
+    fn viewport(&self, _query: &fid_scan_preview::Query) -> fid_scan_preview::display::Viewport {
+        Default::default()
+    }
+    fn present(&self, frame: Arc<fid_scan_preview::display::Resident>);
+}
+
 /// Base measurements, selections, CAD, frame transformations and trusted
 /// preview tessellations. The importer supplies the same content on reopen.
 #[derive(Default)]
 pub struct Inputs {
+    pub preview_sink: Option<Arc<dyn PreviewSink>>,
+    pub scheduler: Option<Arc<Jobs<V>>>,
+    pub chunk_observer: Option<Arc<dyn ChunkObserver>>,
     /// Immutable input elements. The namespace is pre-set by the composition.
     pub project: Project,
     /// Meshes keyed by the nominal CAD body digest, used only for display.
@@ -48,6 +69,7 @@ pub struct Inputs {
 
 /// A project-scoped source shared by the registered scan handlers.
 pub struct Host {
+    display: Mutex<Option<(fid_canon::Digest, Arc<fid_scan_preview::display::Resident>)>>,
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
@@ -64,7 +86,65 @@ pub struct Snapshot {
     pub chunks: BTreeMap<Uuid, Version>,
 }
 
+impl rebin::Command for Snapshot {
+    fn compare_surface_bin(
+        &self,
+        field: &str,
+        expected: Digest,
+        bands: &rebin::BandSet,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Binned, rebin::Error> {
+        let id = Uuid::parse(field).map_err(|_| rebin::Error::InvalidField)?;
+        self.project.compare_surface_bin(id, expected, bands, None, cancel)
+    }
+}
+
+impl Snapshot {
+    /// Enqueue the active colour map on the native R1 command scheduler.
+    /// Return the request token so callers can match a late completion to
+    /// the viewport with Viewport::complete. A cache hit enqueues no job.
+    pub fn schedule_rebin(
+        self: &Arc<Self>,
+        field: Uuid,
+        viewport: &mut rebin::Viewport,
+        jobs: &Jobs<Binned>,
+        opts: JobOpts,
+    ) -> Result<Option<(JobId, rebin::Request)>, HandlerError> {
+        let Some(Element::Field { field: value, .. }) = self.project.elements.get(&field) else {
+            return Err(refused("unknown_field"));
+        };
+        let spec = self.color_maps.get(&field).ok_or_else(|| refused("unknown_color_map"))?;
+        let Some(token) = viewport.change(value.digest(), spec).map_err(|_| refused("scan.cmp.bad_band_set"))? else {
+            return Ok(None);
+        };
+        let snapshot = self.clone();
+        let request = token.clone();
+        let command = fid_types::CommandId::parse(fid_scan_cmd::SURFACE_BIN).map_err(|_| invalid())?;
+        let work = fid_jobs::Execution::new(command, move |progress, cancel| {
+            progress.report(0., "binning");
+            request.run(snapshot.as_ref(), &|| cancel.is_cancelled()).map_err(|e| match e {
+                rebin::Error::Cancelled => fid_jobs::HandlerError::Cancelled,
+                _ => fid_jobs::HandlerError::Failed(e.code().into()),
+            })
+        });
+        match jobs.submit(work, opts) {
+            Ok(id) => Ok(Some((id, token))),
+            Err(e) => {
+                viewport.complete(token, Err(rebin::Error::InvalidField));
+                Err(refused(e.code()))
+            }
+        }
+    }
+}
+
 impl Host {
+    /// Last resident presentation at this exact working head. Never supply a
+    /// stale overlay to a restored revision or a different branch.
+    pub fn display(&self, view: &dyn StateView) -> Option<Arc<fid_scan_preview::display::Resident>> {
+        let latest = self.display.lock().ok()?;
+        latest.as_ref().filter(|(head, _)| *head == view.head()).map(|(_, r)| Arc::clone(r))
+    }
+
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
@@ -78,8 +158,10 @@ impl Host {
         }
         let mut state = Projection {
             host: self,
+            head: view.head(),
             cancel,
             project: self.inputs.project.clone(),
+            principal: PrincipalKind::Script,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
         };
@@ -96,7 +178,7 @@ impl Host {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store })
+        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
     }
 }
 
@@ -166,21 +248,24 @@ fn digest(value: &V) -> Result<V, HandlerError> {
 }
 
 struct Projection<'a> {
+    head: fid_canon::Digest,
     host: &'a Host,
     cancel: &'a CancelToken,
     project: Project,
+    principal: PrincipalKind,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
 // must never repair a missing or corrupted chunk by writing its contents back.
-struct Storage<'a> {
-    store: &'a Store,
-    cancel: &'a CancelToken,
+#[derive(Clone)]
+struct Storage {
+    store: Arc<Store>,
+    cancel: CancelToken,
     publish: bool,
 }
-impl ChunkStore for Storage<'_> {
+impl ChunkStore for Storage {
     fn put_blob(&self, payload: &[u8]) -> Result<[u8; 32], OocError> {
         if self.cancel.is_cancelled() {
             return Err(OocError::Cancelled);
@@ -291,14 +376,74 @@ impl Projection<'_> {
             if matches!(command, PREVIEW | BUILD_LOD | VERIFY | "compare.surface_bin@1") {
                 return Err(mismatch());
             }
+            // A copied store can have a new layout UUID. Derive old entity
+            // IDs in the namespace used by their own originating command.
+            let current = self.project.namespace;
+            if member(body, "namespace").is_some() {
+                self.project.namespace = id(body, "namespace")?;
+            }
             self.bind(view, member(body, "bindings").ok_or_else(mismatch)?)?;
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
+            self.project.namespace = current;
+            if member(body, "project_outputs").is_some_and(|saved| saved != &output_rows(&result)) {
+                return Err(mismatch());
+            }
             if member(body, "result_digest") != Some(&digest(&result)?) {
                 return Err(mismatch());
             }
         }
         Ok(())
+    }
+
+    fn preview(&self, raw: &[u8], publish: bool) -> Result<V, HandlerError> {
+        use fid_scan_preview::{Error, Preview, Query};
+        let failure = |e: Error| match e {
+            Error::Unavailable { reason } => refused(&format!("preview_unavailable: {reason}")),
+            Error::FrameMismatch => refused("geo.frame.mismatch"),
+            Error::InvalidInput => invalid(),
+        };
+        let query: Query = serde_json::from_slice(raw).map_err(|_| invalid())?;
+        let display = query.mode.as_deref() == Some("gpu_display");
+        let mut preview =
+            Preview { project: &self.project, frame: None, tessellations: &self.host.inputs.tessellations };
+        let count = preview.sample_count(&query).map_err(failure)?;
+        // Both arrays are sent through the surface envelope. Allow 64 bytes
+        // per value/status pair including canonical float expansion, with
+        // headroom for metadata. Refuse before allocation and GPU dispatch.
+        let limit = (fid_surface::MAX_ENVELOPE_BYTES - 16384) / 64;
+        if !display && count as usize > limit {
+            return Err(refused(&format!(
+                "preview_unavailable: readback_limit, set max_points <= {limit} or use gpu_display"
+            )));
+        }
+        let mut graph =
+            FrameGraph::create(&WgpuSource::new(), &[Backend::Vulkan, Backend::Dx12, Backend::Software], None)
+                .map_err(|_| failure(Error::NO_ADAPTER))?;
+        preview.frame = Some(&graph);
+        let bytes = if display {
+            let sink = self.host.inputs.preview_sink.as_ref();
+            let mut camera = sink.map(|s| s.viewport(&query)).unwrap_or_default();
+            if camera.clip.is_none() {
+                camera.clip = Some(preview.fit_xy(&query, camera.size).map_err(failure)?);
+            }
+            let result = preview.gpu_display(&query).map_err(failure)?;
+            let metadata = serde_json::to_vec(&result).map_err(|_| invalid())?;
+            if publish {
+                let frame = Arc::new(result.render(&mut graph, camera).map_err(failure)?);
+                self.poll()?;
+                *self.host.display.lock().map_err(|_| mismatch())? = Some((self.head, frame.clone()));
+                if let Some(sink) = sink {
+                    sink.present(frame);
+                }
+            }
+            metadata
+        } else {
+            let result = preview.readback_field(&query).map_err(failure)?;
+            serde_json::to_vec(&result).map_err(|_| invalid())?
+        };
+        fid_canon::parse_with_limits(&bytes, fid_surface::MAX_ENVELOPE_BYTES, 6)
+            .map_err(|_| refused("preview_too_large"))
     }
 
     fn apply(&mut self, command: &str, params: &V, publish: bool, manifest: Option<&V>) -> Result<V, HandlerError> {
@@ -307,29 +452,13 @@ impl Projection<'_> {
         let name = command.strip_suffix("@1").ok_or_else(invalid)?;
         let tool = name.replace('.', "_");
         let raw = encoded(params)?;
-        let store = Storage { store: &self.host.store, cancel: self.cancel, publish };
+        let store = Storage { store: Arc::clone(&self.host.store), cancel: self.cancel.clone(), publish };
         let result = match command {
             CONVERT | BUILD_LOD | VERIFY => self.convert(command, params, &store, manifest),
             COLORMAP => self.colormap(params, &raw),
-            PREVIEW => {
-                // Device creation is exclusively on the transient preview path.
-                let graph =
-                    FrameGraph::create(&WgpuSource::new(), &[Backend::Vulkan, Backend::Dx12, Backend::Software], None)
-                        .ok();
-                let preview = fid_scan_preview::Preview {
-                    project: &self.project,
-                    frame: graph.as_ref(),
-                    tessellations: &self.host.inputs.tessellations,
-                };
-                let field = preview.invoke_mcp(&tool, &raw).map_err(|e| match e {
-                    fid_scan_preview::Error::Unavailable { reason } => {
-                        refused(&format!("preview_unavailable: {reason}"))
-                    }
-                    fid_scan_preview::Error::FrameMismatch => refused("geo.frame.mismatch"),
-                    fid_scan_preview::Error::InvalidInput => invalid(),
-                })?;
-                let bytes = serde_json::to_vec(&field).map_err(|_| invalid())?;
-                fid_canon::parse_with_limits(&bytes, 16 * 1024 * 1024, 6).map_err(|_| refused("preview_too_large"))
+            PREVIEW => self.preview(&raw, publish),
+            fid_scan_cmd::SURFACE_BIN => {
+                self.project.invoke_surface_bin(&raw, &|| self.cancel.is_cancelled()).map_err(|e| refused(e.code))
             }
             _ => {
                 let input = id(params, "actual").or_else(|_| id(params, "cloud")).ok();
@@ -351,28 +480,14 @@ impl Projection<'_> {
         result
     }
 
-    fn convert(
-        &mut self,
-        command: &str,
-        params: &V,
-        store: &Storage<'_>,
-        manifest: Option<&V>,
-    ) -> Result<V, HandlerError> {
+    fn convert(&mut self, command: &str, params: &V, store: &Storage, manifest: Option<&V>) -> Result<V, HandlerError> {
         let source = id(params, "element")?;
         let original = self.project.cloud(source).map_err(|e| refused(e.code))?;
         self.chunks.versions.entry(source).or_insert_with(|| Version::Memory(Box::new(original.data.clone())));
-        let progress = Progress::with_system_clock();
         let mut disk = if command == BUILD_LOD && store.publish {
             Cache::for_project(store.store.location(), Default::default())
         } else {
             Cache::disabled()
-        };
-        let mut job = Job {
-            namespace: self.project.namespace,
-            store,
-            disk: &mut disk,
-            progress: progress.sink(),
-            cancel: progress.cancel_token(),
         };
         let result = if let Some(reference) = manifest.filter(|v| !matches!(v, V::Null)) {
             if command != CONVERT {
@@ -380,11 +495,77 @@ impl Projection<'_> {
             }
             let address = Digest::parse(string(reference, "address")?).map_err(|_| mismatch())?.to_bytes();
             let bytes = string(reference, "bytes")?.parse::<u64>().map_err(|_| mismatch())?;
-            self.chunks.restore_chunked(self.project.namespace, params, store, address, bytes)
+            self.chunks
+                .restore_chunked(self.project.namespace, params, store, address, bytes)
+                .map_err(|e| refused(&format!("{} {e:?}", e.code())))?
+        } else if !store.publish {
+            // A history fold or dry run cannot publish blobs, caches or jobs.
+            let progress = Progress::with_system_clock();
+            let mut job = Job {
+                namespace: self.project.namespace,
+                store,
+                disk: &mut disk,
+                progress: progress.sink(),
+                cancel: progress.cancel_token(),
+            };
+            self.chunks
+                .execute(&mut job, command, params.clone())
+                .map_err(|e| refused(&format!("{} {e:?}", e.code())))?
         } else {
-            self.chunks.execute(&mut job, command, params.clone())
-        }
-        .map_err(|e| refused(&format!("{} {e:?}", e.code())))?;
+            let scheduled = match command {
+                CONVERT => CONVERT,
+                BUILD_LOD => BUILD_LOD,
+                VERIFY => VERIFY,
+                _ => return Err(invalid()),
+            };
+            let jobs = match &self.host.inputs.scheduler {
+                Some(pool) => pool.clone(),
+                None => Arc::new(
+                    Jobs::new(
+                        JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
+                        Arc::new(NullLifecycleSink),
+                    )
+                    .map_err(|_| refused("scheduler_unavailable"))?,
+                ),
+            };
+            let state = Arc::new(Mutex::new(ooc_cmds::JobState {
+                project: std::mem::take(&mut self.chunks),
+                namespace: self.project.namespace,
+                store: store.clone(),
+                disk,
+            }));
+            let observer = self.host.inputs.chunk_observer.clone();
+            let work = ooc_cmds::execution_reporting(state.clone(), scheduled, params.clone(), move |err| {
+                if let Some(listener) = observer {
+                    listener.failed(err);
+                }
+            })
+            .map_err(|_| invalid())?;
+            let jid = jobs
+                .submit(work, JobOpts { principal: self.principal, ..Default::default() })
+                .map_err(|e| refused(e.code()))?;
+            if let Some(listener) = &self.host.inputs.chunk_observer {
+                listener.submitted(&jobs, jid);
+            }
+            let done = loop {
+                if self.cancel.is_cancelled() {
+                    let _ = jobs.cancel(jid);
+                }
+                let status = jobs.wait(jid, Duration::from_millis(50)).map_err(|e| refused(e.code()))?;
+                if status.state.is_terminal() {
+                    break status;
+                }
+            };
+            if done.state == JobState::Cancelled || self.cancel.is_cancelled() {
+                return Err(HandlerError::Cancelled);
+            }
+            if done.state != JobState::Succeeded {
+                return Err(refused(done.error_detail.as_deref().unwrap_or("chunk_job_failed")));
+            }
+            let output = jobs.take_result(jid).ok_or_else(mismatch)?;
+            self.chunks = std::mem::take(&mut state.lock().map_err(|_| mismatch())?.project);
+            output
+        };
         if command == CONVERT {
             let output = id(&result, "element")?;
             let cloud = original.clone();
@@ -411,6 +592,17 @@ impl Projection<'_> {
     }
 }
 
+fn output_rows(result: &V) -> V {
+    if let Some(V::Arr(list)) = member(result, "outputs") {
+        return V::Arr(list.clone());
+    }
+    let key = member(result, "element").or_else(|| member(result, "spec_id"));
+    if let (Some(element), Some(hash)) = (key, member(result, "digest")) {
+        return V::Arr(vec![obj([("element", element.clone()), ("digest", hash.clone())])]);
+    }
+    V::Arr(Vec::new())
+}
+
 impl Command {
     fn dispatch(
         &self,
@@ -421,17 +613,27 @@ impl Command {
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let host = self.host.as_ref().ok_or_else(|| invariant("scan project not open"))?;
         let mut state = host.project(view, ctx.cancel())?;
+        state.principal = match ctx.principal().kind() {
+            fid_types::PrincipalKind::Human => PrincipalKind::Human,
+            fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
+            _ => PrincipalKind::Script,
+        };
         let bindings = state.bindings(view, params)?;
         state.bind(view, &bindings)?;
         let result = state.apply(&self.id, params, !dry_run, None)?;
         let mut events = Vec::new();
         if self.write {
+            let mut blobs = Vec::new();
             let manifest = if self.id == CONVERT {
                 match state.chunks.versions.get(&id(&result, "element")?) {
-                    Some(Version::Chunked { address, bytes, .. }) => obj([
-                        ("address", text(Digest::from_bytes(*address).as_str())),
-                        ("bytes", text(&bytes.to_string())),
-                    ]),
+                    Some(Version::Chunked { address, bytes, manifest }) => {
+                        blobs.push(text(Digest::from_bytes(*address).as_str()));
+                        blobs.extend(manifest.chunks.iter().map(|row| text(Digest::from_bytes(row.blob).as_str())));
+                        obj([
+                            ("address", text(Digest::from_bytes(*address).as_str())),
+                            ("bytes", text(&bytes.to_string())),
+                        ])
+                    }
                     Some(Version::Memory(_)) => V::Null,
                     None => return Err(mismatch()),
                 }
@@ -439,6 +641,9 @@ impl Command {
                 V::Null
             };
             let body = obj([
+                ("namespace", text(&state.project.namespace.to_string())),
+                ("project_outputs", output_rows(&result)),
+                ("blob_refs", V::Arr(blobs)),
                 ("manifest", manifest),
                 ("domain", text(DOMAIN)),
                 ("command", text(&self.id)),

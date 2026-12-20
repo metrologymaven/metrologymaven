@@ -71,6 +71,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+fid-geo-frame = { path = "../fid-geo-frame" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.

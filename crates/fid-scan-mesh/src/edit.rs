@@ -2,7 +2,7 @@
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
 };
-use fid_geo_types::Mesh;
+use fid_geo_types::{AttributeSet, Mesh, TriangleAttrs};
 use fid_types::{Determinism, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) type V = [f64; 3];
@@ -70,6 +70,22 @@ pub(crate) fn positive(x: f64) -> bool {
     x > 0. && x.is_finite()
 }
 
+/// Synthetic patch rows have no acquisition provenance. Dense channels
+/// retain every original row. New rows use these missing-value markers,
+/// zero intensity and black RGB. The operation's synthesized-triangle flags
+/// distinguish generated data even if a scanner used the same numeric code.
+pub const NO_SCANNER: u32 = u32::MAX;
+pub const NO_TIMESTAMP: i64 = i64::MIN;
+pub const NO_QUALITY: u16 = u16::MAX;
+
+fn gather<T: Copy>(channel: &Option<Vec<T>>, kept: &[usize], added: usize, missing: T) -> Option<Vec<T>> {
+    let source = channel.as_ref()?;
+    let mut rows = Vec::with_capacity(kept.len() + added);
+    rows.extend(kept.iter().map(|&row| source[row]));
+    rows.resize(kept.len() + added, missing);
+    Some(rows)
+}
+
 pub(crate) struct Plan {
     pub vertices: Vec<V>,
     pub deleted: BTreeSet<usize>,
@@ -85,6 +101,58 @@ impl Plan {
             patches: Vec::new(),
         })
     }
+    fn attributes(&self, mesh: &Mesh, kept: &[usize]) -> Result<AttributeSet> {
+        let source = mesh.vertex_attrs();
+        let original = mesh.vertex_count() as usize;
+        let new = self.vertices.len().checked_sub(original).ok_or(BAD)?;
+        let normal = if source.normal.is_some() {
+            // Keep the exact source normal for each retained, unmoved vertex.
+            // Moved and inserted vertices use incident area-weighted normals.
+            let mut sums = vec![[0.; 3]; self.vertices.len()];
+            for t in mesh
+                .triangles()
+                .enumerate()
+                .filter_map(|(i, t)| (!self.deleted.contains(&i)).then_some(t))
+                .chain(self.patches.iter().copied())
+            {
+                let n = normal(&self.vertices, t)?;
+                for v in t {
+                    sums[v as usize] = add(sums[v as usize], n);
+                }
+            }
+            let mut columns = std::array::from_fn(|_| Vec::with_capacity(kept.len() + new));
+            for i in kept.iter().copied().chain(original..self.vertices.len()) {
+                let before = source.normal_at(i as u64);
+                let n = if mesh.vertex(i as u64) == Some(self.vertices[i]) {
+                    before.ok_or(BAD)?
+                } else {
+                    let len = norm(sums[i])?;
+                    if len > 0. {
+                        scale(sums[i], 1. / len)
+                    } else {
+                        before.ok_or(BAD)?
+                    }
+                };
+                for (column, value) in columns.iter_mut().zip(n) {
+                    column.push(value);
+                }
+            }
+            Some(columns)
+        } else {
+            None
+        };
+        Ok(AttributeSet {
+            normal,
+            intensity: gather(&source.intensity, kept, new, 0.),
+            colour: gather(&source.colour, kept, new, [0; 3]),
+            scanner_id: gather(&source.scanner_id, kept, new, NO_SCANNER),
+            timestamp_ns: gather(&source.timestamp_ns, kept, new, NO_TIMESTAMP),
+            quality: gather(&source.quality, kept, new, NO_QUALITY),
+            scan_origins: source.scan_origins.clone(),
+            grid: if kept.len() == original && new == 0 { source.grid } else { None },
+        })
+    }
+
     fn write(&self, mesh: &Mesh, out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
         let mut used = vec![self.deleted.is_empty(); self.vertices.len()];
         if !self.deleted.is_empty() {
@@ -116,16 +184,14 @@ impl Plan {
         for &t in &self.patches {
             out.create_triangle(t)?;
         }
-        if self.deleted.is_empty() && self.vertices.len() as u64 == mesh.vertex_count() {
-            let mut attrs = mesh.vertex_attrs().clone();
-            if self.vertices.iter().enumerate().any(|(i, p)| mesh.vertex(i as u64) != Some(*p)) {
-                attrs.normal = None;
-            }
-            out.set_vertex_attrs(attrs);
-        }
-        if self.deleted.is_empty() && self.patches.is_empty() {
-            out.set_triangle_attrs(mesh.triangle_attrs().clone());
-        }
+        let kept = (0..mesh.vertex_count() as usize).filter(|&i| used[i]).collect::<Vec<_>>();
+        out.set_vertex_attrs(self.attributes(mesh, &kept)?);
+        let kept = (0..mesh.triangle_count() as usize).filter(|i| !self.deleted.contains(i)).collect::<Vec<_>>();
+        let attrs = mesh.triangle_attrs();
+        out.set_triangle_attrs(TriangleAttrs {
+            scanner_id: gather(&attrs.scanner_id, &kept, self.patches.len(), NO_SCANNER),
+            quality: gather(&attrs.quality, &kept, self.patches.len(), NO_QUALITY),
+        });
         Ok(())
     }
 }

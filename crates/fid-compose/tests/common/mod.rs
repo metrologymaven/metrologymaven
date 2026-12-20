@@ -252,3 +252,24 @@ pub fn smallest(schema: &CValue) -> CValue {
         _ => CValue::Null,
     }
 }
+
+/// Copy only reachable committed content, just as the application does.
+pub fn copy_project(dir: &Path, dest: &Path) {
+    use fid_store::{CopyTarget, FolderId};
+    struct Target<'a>(&'a Path, FolderId);
+    impl CopyTarget for Target<'_> {
+        fn parent_path(&self) -> &Path {
+            self.0
+        }
+        fn parent_id(&self) -> FolderId {
+            self.1
+        }
+        fn target_name(&self) -> &str {
+            "p"
+        }
+    }
+
+    let target = Target(dest, FolderId::of_path(dest).unwrap());
+    let from = Store::open(dir, OpenMode::Read).unwrap();
+    drop(from.copy_to(&target, |_| Ok(()), |rename| rename().map_err(fid_store::TxnError::from)).unwrap());
+}

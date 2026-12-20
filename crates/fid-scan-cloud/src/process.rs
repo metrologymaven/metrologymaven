@@ -95,14 +95,14 @@ fn gather<T: Copy>(v: &[T], idx: &[u64]) -> Vec<T> {
 }
 
 fn filtered(c: &PointCloud, selected: &[u64], kept: &[u64]) -> Result<Filtered> {
-    let mut include = vec![true; c.len() as usize];
+    let mut retained = vec![true; c.len() as usize];
     for &i in selected {
-        include[i as usize] = false;
+        retained[i as usize] = false;
     }
     for &i in kept {
-        include[i as usize] = true;
+        retained[i as usize] = true;
     }
-    let indices: Vec<_> = (0..c.len()).filter(|&i| include[i as usize]).collect();
+    let indices: Vec<_> = (0..c.len()).filter(|&i| retained[i as usize]).collect();
     let a = c.attributes();
     let attrs = AttributeSet {
         normal: a.normal.as_ref().map(|n| std::array::from_fn(|k| gather(&n[k], &indices))),

@@ -12,6 +12,7 @@ use fid_scan_cmp::{DevStatus, Method};
 use std::sync::mpsc;
 use wgpu::{util::DeviceExt, Buffer, BufferUsages as Usage, Device};
 
+#[derive(Clone)]
 pub(crate) struct Batch {
     pub count: u32,
     pub ramp: Buffer,

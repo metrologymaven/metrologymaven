@@ -558,6 +558,23 @@ fn read_branches_and_head(store: &Store) -> Result<(Vec<String>, CanonDigest), B
     Ok((branches.into_iter().collect(), last_hash))
 }
 
+// A lifecycle command extends its branch's active undo path. The stream
+// tail used for the append CAS can belong to a different branch.
+fn branch_parent(store: &Store, branch: &str) -> Result<Option<CanonDigest>, BusError> {
+    let hash = store
+        .read(|conn| {
+            let mut query =
+                conn.prepare("SELECT hash FROM entries WHERE stream=?1 AND branch=?2 ORDER BY seq DESC LIMIT 1")?;
+            let mut rows = query.query_map([RECORD_STREAM, branch], |row| row.get::<_, String>(0))?;
+            rows.next().transpose()
+        })
+        .map_err(txn_error_to_bus)?;
+    hash.map(|value| {
+        parse_digest(&value).ok_or_else(|| BusError::Internal(InternalReason::Storage, d("invalid branch head")))
+    })
+    .transpose()
+}
+
 fn read_project_label(store: &Store) -> String {
     // Recover label from the latest genesis payload's `args.label` (if present).
     let rows: Vec<String> = store
@@ -602,7 +619,9 @@ fn to_journal_principal(p: &Principal) -> PrincipalDraft {
 fn make_time(clock: &dyn Clock, mono_bump: u64) -> EntryTime {
     let now = clock.now();
     EntryTime {
-        utc: format_utc_rfc3339(now.as_secs()),
+        // Bus entries retain nanoseconds. Rounding a lifecycle entry down to
+        // the second can make an immediate reopen regress behind that head.
+        utc: fid_journal::stream::format_utc(now),
         mono_ns: (now.as_nanos() as u64).saturating_add(mono_bump),
         sync: "synced".to_owned(),
     }
@@ -890,7 +909,7 @@ impl ProjectSession {
         let draft = EntryDraft {
             stream: RECORD_STREAM.to_owned(),
             branch: self.branch.clone(),
-            logical_parent: None,
+            logical_parent: branch_parent(&self.store, &self.branch)?,
             time: make_time(&*self.clock, 0),
             principal: to_journal_principal(principal),
             ai_assistance: AiAssistance::None,
@@ -1328,7 +1347,7 @@ pub fn save_project_as_with_hook(
             let g_draft = EntryDraft {
                 stream: RECORD_STREAM.to_owned(),
                 branch: MAIN.to_owned(),
-                logical_parent: None,
+                logical_parent: Some(s_hash),
                 time: make_time(&*clock, 2),
                 principal: j_prin.clone(),
                 ai_assistance: AiAssistance::None,
@@ -1398,7 +1417,7 @@ pub fn save_project_as_with_hook(
                 let sa_draft = EntryDraft {
                     stream: RECORD_STREAM.to_owned(),
                     branch: MAIN.to_owned(),
-                    logical_parent: None,
+                    logical_parent: branch_parent(&session.store, MAIN)?,
                     time: make_time(&*clock, 3),
                     principal: j_prin.clone(),
                     ai_assistance: AiAssistance::None,

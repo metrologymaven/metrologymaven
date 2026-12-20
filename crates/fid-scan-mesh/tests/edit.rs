@@ -155,3 +155,135 @@ fn curvature_follows_measured_sphere_ring() {
         .fold(0.0, f64::max);
     assert!(max_error <= 50e-6, "largest sphere residual: {max_error} m");
 }
+
+fn with_channels(m: &Mesh) -> Mesh {
+    use fid_geo_types::{AttributeSet, MeshOptions, TriangleAttrs};
+    let n = m.vertex_count() as usize;
+    let k = m.triangle_count() as usize;
+    Mesh::with_options(
+        m.frame(),
+        m.vertices().clone(),
+        AttributeSet {
+            intensity: Some((0..n).map(|i| i as f32).collect()),
+            colour: Some((0..n).map(|i| [i as u8; 3]).collect()),
+            normal: Some([vec![0.; n], vec![0.; n], vec![1.; n]]),
+            scanner_id: Some(vec![11; n]),
+            timestamp_ns: Some((0..n as i64).collect()),
+            quality: Some((0..n as u16).collect()),
+            grid: Some((1, n as u64)),
+            scan_origins: vec![(11, [0., 0., 1.])],
+        },
+        m.triangles().collect(),
+        MeshOptions {
+            triangle_attrs: TriangleAttrs { scanner_id: Some(vec![11; k]), quality: Some((0..k as u16).collect()) },
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn deletion_compacts_every_channel_and_new_patch_rows_have_no_scanner() {
+    use fid_scan_mesh::edit::{NO_QUALITY, NO_SCANNER, NO_TIMESTAMP};
+    let m = with_channels(&mesh(
+        &[[2., 0., 0.], [2., 1., 0.], [2., 0., 1.], [0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        &[[0, 1, 2], [3, 4, 5], [3, 5, 6]],
+    ));
+    let (out, _) =
+        smooth::run(view(&m), &params(Action::Noise { min_triangles: Some(2), min_area: None }), None).unwrap();
+    let a = out.mesh().vertex_attrs();
+    assert_eq!(a.colour.as_ref().unwrap()[0], [3; 3]);
+    assert_eq!(a.intensity.as_ref().unwrap(), &[3., 4., 5., 6.]);
+    assert_eq!(a.quality.as_ref().unwrap(), &[3, 4, 5, 6]);
+    assert_eq!(a.timestamp_ns.as_ref().unwrap(), &[3, 4, 5, 6]);
+    assert_eq!(a.scan_origins, m.vertex_attrs().scan_origins);
+    assert_eq!(a.normal_at(2), Some([0., 0., 1.]));
+    assert_eq!(a.grid, None);
+    assert_eq!(out.mesh().triangle_attrs().quality.as_ref().unwrap(), &[1, 2]);
+    let ring = with_channels(&mesh(
+        &[
+            [0., 0., 0.],
+            [3., 0., 0.],
+            [3., 3., 0.],
+            [0., 3., 0.],
+            [1., 1., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [1., 2., 0.],
+        ],
+        &[[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+    ));
+    let (out, _) = flat::fill(
+        view(&ring),
+        &params(Action::Fill { which: Which::Loop(4), shape: Shape::Curvature { max_edge_length: None } }),
+    )
+    .unwrap();
+    let a = out.mesh().vertex_attrs();
+    assert_eq!(a.timestamp_ns.as_ref().unwrap()[8], NO_TIMESTAMP);
+    assert_eq!(a.scanner_id.as_ref().unwrap()[8], NO_SCANNER);
+    assert_eq!(a.normal_at(8), Some([0., 0., 1.]));
+    let t = out.mesh().triangle_attrs();
+    assert_eq!(t.scanner_id.as_ref().unwrap()[8], NO_SCANNER);
+    assert_eq!(t.quality.as_ref().unwrap()[8], NO_QUALITY);
+    assert_eq!(&t.quality.as_ref().unwrap()[..8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn smooth_noisy_sphere_with_measured_radius_and_residual_limits() {
+    use fid_num::rng::{Address, Cursor};
+    use std::collections::BTreeMap;
+    let norm = |p: [f64; 3]| p.iter().map(|x| x * x).sum::<f64>().sqrt();
+    // Split octahedron edges with a shared vertex per midpoint. The final
+    // mesh has 65,538 vertices with roughly 0.7 mm sampling on a 50 mm ball.
+    let mut unit = vec![[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.], [0., 0., 1.], [0., 0., -1.]];
+    let mut triangles = (0..4u64).flat_map(|i| [[i, (i + 1) % 4, 4], [(i + 1) % 4, i, 5]]).collect::<Vec<_>>();
+    for _ in 0..7 {
+        let mut splits = BTreeMap::new();
+        let mut midpoint = |a: u64, b: u64| {
+            *splits.entry([a.min(b), a.max(b)]).or_insert_with(|| {
+                let p = std::array::from_fn(|i| unit[a as usize][i] + unit[b as usize][i]);
+                let n = norm(p);
+                unit.push(p.map(|x| x / n));
+                (unit.len() - 1) as u64
+            })
+        };
+        triangles = triangles
+            .into_iter()
+            .flat_map(|[a, b, c]| {
+                let (ab, bc, ca) = (midpoint(a, b), midpoint(b, c), midpoint(c, a));
+                [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]
+            })
+            .collect();
+    }
+    let mut rng = Cursor::new(Address { seed: 19, stream: 0 }, 0);
+    for p in &mut unit {
+        let noise = ((0..12).map(|_| rng.uniform_f64()).sum::<f64>() - 6.) * 20e-6;
+        *p = p.map(|x| x * (0.05 + noise));
+    }
+    let original = mesh(&unit, &triangles);
+    let (output, _) = smooth::run(
+        view(&original),
+        &params(Action::Smooth { max_displacement: 50e-6, iterations: 10, lambda: 0.5, mu: -0.53 }),
+        None,
+    )
+    .unwrap();
+    let smooth = output.mesh();
+    assert_eq!(smooth.vertex_count(), original.vertex_count());
+    for (i, p) in unit.iter().enumerate() {
+        let q = smooth.vertex(i as u64).unwrap();
+        assert!(norm(std::array::from_fn(|k| q[k] - p[k])) <= 50e-6);
+    }
+    let fit = |m: &Mesh| {
+        // Least squares radius with the known centre and RMS to truth.
+        let n = m.vertex_count() as f64;
+        let (sum, ss) = (0..m.vertex_count()).fold((0., 0.), |(s, q), i| {
+            let r = norm(m.vertex(i).unwrap());
+            (s + r, q + (r - 0.05).powi(2))
+        });
+        (sum / n, (ss / n).sqrt())
+    };
+    let (r0, rms0) = fit(&original);
+    let (r1, rms1) = fit(smooth);
+    assert!(rms1 <= 0.6 * rms0, "RMS residual: {rms0} -> {rms1} m");
+    assert!((r0 - r1).abs() < 2e-6, "fitted radius: {r0} -> {r1} m");
+}

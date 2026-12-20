@@ -11,6 +11,21 @@ use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::BTreeSet;
 
+struct TestDispatch<'a>(ScalarField<'a>);
+impl fid_overlay::cmap::rebin::Command for TestDispatch<'_> {
+    fn compare_surface_bin(
+        &self,
+        field: &str,
+        expected: Digest,
+        bands: &fid_scan_cmp::band::BandSet,
+        cancel: &dyn Fn() -> bool,
+    ) -> std::result::Result<fid_scan_cmp::band::Binned, BinError> {
+        assert_eq!(field, "dev1");
+        assert_eq!(expected, self.0.digest);
+        fid_scan_cmp::band::surface_bin_cancellable(self.0, bands, None, cancel)
+    }
+}
+
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
 fn maps() -> Maps {
     Maps::new(
@@ -72,16 +87,16 @@ fn late_result_cache_and_failure() {
     let mut v = Viewport::default();
     let (a, b, c) = (spec("0.0005"), spec("0.0004"), spec("0.0003"));
     let first = v.change(f.digest, &a).unwrap().unwrap();
-    let saved = first.run(f).unwrap();
+    let saved = first.run(&TestDispatch(f), &|| false).unwrap();
     assert!(v.complete(first, Ok(saved.clone())));
     let late = v.change(f.digest, &b).unwrap().unwrap();
-    let superseded = late.run(f);
+    let superseded = late.run(&TestDispatch(f), &|| false);
     let latest = v.change(f.digest, &c).unwrap().unwrap();
     assert!(late.cancelled());
-    assert_eq!(late.run(f), Err(BinError::Cancelled));
+    assert_eq!(late.run(&TestDispatch(f), &|| false), Err(BinError::Cancelled));
     assert_eq!(v.state(), State::Updating(None));
     assert_eq!(v.shown(), Some(&saved));
-    let newer = latest.run(f).unwrap();
+    let newer = latest.run(&TestDispatch(f), &|| false).unwrap();
     assert_ne!(newer.bins, saved.bins);
     assert!(v.complete(latest, Ok(newer.clone())));
     assert!(!v.complete(late, superseded));
@@ -100,7 +115,7 @@ fn late_result_cache_and_failure() {
     for i in 2..=9 {
         let field = ScalarField { digest: Digest::from_bytes([i; 32]), ..f };
         let r = v.change(field.digest, &a).unwrap().unwrap();
-        let result = r.run(field);
+        let result = r.run(&TestDispatch(field), &|| false);
         assert!(v.complete(r, result));
     }
     assert!(v.change(f.digest, &a).unwrap().is_some());

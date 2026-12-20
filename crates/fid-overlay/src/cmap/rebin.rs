@@ -1,7 +1,7 @@
 //! One cancellable request per viewport. Matching keys alone do not revive
 //! a cancelled request after the user switches A -> B -> A.
 use super::spec::{self, ColorMapSpec};
-use fid_scan_cmp::band::{surface_bin, BandSet, Binned, Error, ScalarField};
+pub use fid_scan_cmp::band::{BandSet, Binned, Error};
 use fid_types::Digest;
 use std::{
     collections::VecDeque,
@@ -22,7 +22,21 @@ pub enum State {
     Updating(Option<Error>),
     Ready,
 }
+/// Host dispatch to compare.surface_bin@1. A viewport owns no measurement
+/// samples and cannot calculate its own bins, mesh weights or status mask.
+pub trait Command {
+    fn compare_surface_bin(
+        &self,
+        field: &str,
+        expected: Digest,
+        bands: &BandSet,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Binned, Error>;
+}
+
+#[derive(Clone)]
 pub struct Request {
+    field: String,
     pub key: Key,
     pub bands: BandSet,
     cancel: Arc<AtomicBool>,
@@ -31,14 +45,12 @@ impl Request {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
-    pub fn run(&self, field: ScalarField<'_>) -> Result<Binned, Error> {
-        if self.cancelled() {
+    pub fn run(&self, executor: &dyn Command, job_cancel: &dyn Fn() -> bool) -> Result<Binned, Error> {
+        let cancelled = || self.cancelled() || job_cancel();
+        if cancelled() {
             return Err(Error::Cancelled);
         }
-        if self.key.field != field.digest {
-            return Err(Error::Stale);
-        }
-        surface_bin(field, &self.bands, None, &self.cancel)
+        executor.compare_surface_bin(&self.field, self.key.field, &self.bands, &cancelled)
     }
 }
 pub struct Viewport {
@@ -97,7 +109,7 @@ impl Viewport {
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancel.clone());
         self.state = State::Updating(None);
-        Ok(Some(Request { key, bands, cancel }))
+        Ok(Some(Request { field: s.field().to_owned(), key, bands, cancel }))
     }
     pub fn complete(&mut self, request: Request, result: Result<Binned, Error>) -> bool {
         if self.active.map(|(_, k)| k) != Some(request.key)
