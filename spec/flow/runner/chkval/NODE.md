@@ -8,7 +8,9 @@ status: leaf
 phase: P0
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-accept]
+built_pr: 933
 satisfies: [REQ-FLOW.RUNNER-002]
 covers: []
 depends_on: [FLOW.RUNNER.PKG, CORE.BUS.PIPE, CORE.JRN.ENTRY]

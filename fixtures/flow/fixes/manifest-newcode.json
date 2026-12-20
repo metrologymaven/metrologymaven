@@ -1,0 +1,78 @@
+{
+  "commands": [
+    {
+      "id": "decide.bind_rule",
+      "major": 1,
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "array"
+          }
+        }
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "x-reason-code": true,
+            "type": "string",
+            "enum": [
+              "rule_missing",
+              "rule_ambiguous"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "scan.align_points",
+      "major": 1,
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "array"
+          }
+        }
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "x-reason-code": true,
+            "type": "string",
+            "enum": [
+              "no_points",
+              "no_overlap"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "report.show_index",
+      "major": 1,
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "array"
+          }
+        }
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "x-reason-code": true,
+            "type": "string",
+            "enum": [
+              "no_values"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

@@ -26,6 +26,7 @@ mod cli;
 mod compose;
 mod host;
 pub mod presence;
+mod quality;
 mod reads;
 mod sources;
 

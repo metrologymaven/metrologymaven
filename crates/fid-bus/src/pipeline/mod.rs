@@ -1549,6 +1549,11 @@ enum Stage3Exec {
 }
 
 impl Bus {
+    /// True only for an installed R0 handler in this exact bus. A caller that
+    /// needs a read-only probe must check before dispatching.
+    pub fn is_r0(&self, command: &CommandId) -> bool {
+        self.handle.handlers.def(command.as_ref()).is_ok_and(|d| d.side_effect == SideEffect::R0)
+    }
     /// A bus over `parts`, with no hooks, branch state, output source, reason parameters, egress config,
     /// handshake hosts, job scheduler, or probe.
     pub fn new(parts: BusParts) -> Bus {

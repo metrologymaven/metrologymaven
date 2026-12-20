@@ -256,7 +256,7 @@ impl Composition {
         let manifest = ManifestInForce::new(&decls, catalogue.clone())
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
-        let free = FreeParts { roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
+        let free = FreeParts { project_root: None, roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
@@ -482,7 +482,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: self.free.clone(),
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;

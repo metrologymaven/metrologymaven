@@ -151,7 +151,8 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 25] = [
+pub const SOURCES: [Source; 28] = [
+    Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source { krate: "fid-align", defs: fid_align::command_defs },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
@@ -162,6 +163,8 @@ pub const SOURCES: [Source; 25] = [
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
     Source { krate: "fid-inbox", defs: fid_view_defs::inbox_commands },
+    Source { krate: "fid-io-cad-export", defs: fid_io_cad_export::stepw::command_defs },
+    Source { krate: "fid-io-mesh", defs: fid_io_mesh::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
@@ -461,4 +464,12 @@ pub fn settings(sources: &[SettingsSource], catalogue: &dyn QuantityCatalogue) -
 /// `manifest()` is `settings-manifest.json`.
 pub fn workspace_settings(catalogue: &Catalogue) -> Result<SettingsRegistry, BuildError> {
     settings(&SETTINGS_SOURCES, catalogue)
+}
+
+/// Application command metadata only. Keep the acceptance runner out of the service layer.
+pub fn accept_defs() -> Result<Vec<CommandDef>, DefError> {
+    let CValue::Arr(a) = fid_canon::parse(include_bytes!("accept.json")).map_err(|_| DefError::Json("accept"))? else {
+        return Err(DefError::Json("accept"));
+    };
+    a.into_iter().map(CommandDef::from_value).collect()
 }

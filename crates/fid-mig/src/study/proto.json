@@ -41,7 +41,7 @@
   "undo": "head_move",
   "preconditions": [],
   "effects": [
-    "correlate.declare_study@1"
+    "ProjectOperation"
   ],
   "algorithms": [],
   "exposure": [

@@ -69,6 +69,8 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    /// Set only by project composition, never from command parameters.
+    pub project_root: Option<Arc<std::path::PathBuf>>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
@@ -156,7 +158,12 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 25] = [
+pub const HANDLER_SOURCES: [HandlerSource; 26] = [
+    HandlerSource {
+        krate: "fid-accept",
+        project: |set, parts| crate::quality::accept(set, &parts.free, true),
+        free: Some(|set, parts| crate::quality::accept(set, parts, false)),
+    },
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -169,7 +176,14 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-inbox", inbox),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
-    reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
+    HandlerSource {
+        krate: "fid-mig",
+        project: |set, parts| {
+            reads::mig(set, &parts.free.roots)?;
+            crate::quality::declare(set, &parts.free)
+        },
+        free: Some(|set, parts| reads::mig(set, &parts.roots)),
+    },
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
