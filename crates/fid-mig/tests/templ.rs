@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_io_reg::{Budget, Principal, Registry, RootAccess, RootId, RootSet};
-use fid_io_res::csv::xlsx;
+use fid_io_res::csv::{map::Field, out::ResultRow, xlsx};
 use fid_mig::{
     src::reg,
     templ::{
@@ -217,6 +217,24 @@ fn forms() {
     );
     fs::write(dir.join("pair.json"), with_companion).unwrap();
     let (paired, _) = compatible.import_form(&io, &human, req(FORM, "root://out/pair.json")).unwrap();
+    let bad_source = InvalidTranscription(
+        ResultRow::new(&id(8).to_string())
+            .with(Field::RecordStatus, "transcribed")
+            .with(Field::SourceSoftware, "Gauge")
+            .with(Field::SourceVersion, "1")
+            .with(Field::Uec, "UEC-0")
+            .with(Field::Unit, "mm")
+            .with(Field::Status, "NOT_DECIDABLE")
+            .with(Field::DecisionRule, "transcription")
+            .with(Field::Actual, "1E-"),
+    );
+    let invalid = Run { fields: &bad_source, ..run(&Fields(1)) };
+    check(&compatible.check_form_map(&paired, &invalid).unwrap(), "TYPE_MISMATCH", 1);
+    assert_eq!(
+        compatible.fill_form(&roots, &paired, &invalid, fill("incomplete.xlsx")).unwrap_err().code,
+        "form_labels_unsupported"
+    );
+    assert!(!dir.join("incomplete.xlsx").exists());
     exercise_labels(&mut store, &approved, &mut compatible, &labelled, &paired, &roots, &dir);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -310,6 +328,19 @@ impl FieldSource for Numeric {
     }
     fn rows(&self, _: &FieldId) -> Vec<RowSource> {
         vec![BTreeMap::from([(field("characteristic_id"), text("C01")), (field("actual"), FieldValue::Result(id(8)))])]
+    }
+}
+
+struct InvalidTranscription(ResultRow);
+impl FieldSource for InvalidTranscription {
+    fn field(&self, _: &FieldId) -> Option<FieldValue> {
+        None
+    }
+    fn rows(&self, table: &FieldId) -> Vec<RowSource> {
+        Numeric.rows(table)
+    }
+    fn transcription(&self, _: &Uuid) -> Option<&ResultRow> {
+        Some(&self.0)
     }
 }
 

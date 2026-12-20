@@ -87,6 +87,9 @@ fn qif_export_after_reopen_does_not_reread_the_source() {
 fn import_transcriptions_check_and_fill_stored_template() {
     let base = start("form-import");
     source(&base, "io/res/csv/in/cmm_export.csv", "measurements.csv");
+    let measurements = base.join("in/measurements.csv");
+    let csv = fs::read_to_string(&measurements).unwrap().replacen("0,0100", "+1,00E-2", 1);
+    fs::write(measurements, csv).unwrap();
     source(&base, "io/res/csv/in/user_map.json", "map.json");
     source(&base, "mig/templ/map/acme-form.xlsx", "blank.xlsx");
     source(&base, "mig/templ/map/bindings.json", "bindings.json");
@@ -102,6 +105,7 @@ fn import_transcriptions_check_and_fill_stored_template() {
             ("source", s("root:src/measurements.csv")),
             ("map", s("root:src/map.json")),
             ("source_software", s("Caliper")),
+            ("create_missing", CValue::Bool(true)),
             ("source_version", s("1.5")),
         ]),
     );
@@ -120,7 +124,9 @@ fn import_transcriptions_check_and_fill_stored_template() {
     let check =
         send(&mut project(&base), "migrate.check_form_map@1", obj(&[("template", s(&template)), ("run", s("active"))]));
     assert_eq!(check.outcome, Outcome::Computed, "{check:?}");
-    assert_eq!(text_at(&check.result.unwrap(), &["summary", "UNBOUND_REQUIRED"]).unwrap(), "14");
+    let report = check.result.unwrap();
+    assert_eq!(text_at(&report, &["summary", "UNBOUND_REQUIRED"]).unwrap(), "14");
+    assert_eq!(text_at(&report, &["summary", "TYPE_MISMATCH"]).unwrap(), "0");
     let mut params = vec![
         ("template", s(&template)),
         ("run", s("active")),
@@ -137,9 +143,74 @@ fn import_transcriptions_check_and_fill_stored_template() {
     let budget = fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).unwrap();
     let book = fid_io_res::csv::xlsx::read(&fs::read(base.join("result.xlsx")).unwrap(), budget).unwrap();
     let cells = &book.sheets[1].cells;
-    assert_eq!(cells[&(2, 2)].value().unwrap(), "0.0100");
+    assert_eq!(cells[&(2, 2)].kind, fid_io_res::csv::xlsx::Kind::Number);
+    assert_eq!(cells[&(2, 2)].value().unwrap(), "+1.00E-2");
     assert!(cells[&(2, 1)].value().unwrap().contains("transcribed from Caliper 1.5"));
     assert_eq!(journal_headers(&base.join("p")).len(), 3);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn dfq_history_keeps_part_identity_and_links_by_id_then_name_after_reopen() {
+    let base = start("dfq-series");
+    let write = |key: &str, name: &str, stage: u32, actual: &str| {
+        let data = format!(
+            "K0100 1\nK1001 P1\nK1900 source_software=Gauge\nK2001/1 {key}\nK2002/1 {name}\nK2142/1 mm\nK0001/1/{stage} {actual}\n"
+        );
+        fs::write(base.join("in/series.dfq"), data).unwrap();
+    };
+    let import = |create: bool| {
+        let mut params = vec![("source", s("root:src/series.dfq"))];
+        if create {
+            params.push(("create_missing", CValue::Bool(true)));
+        }
+        send(&mut project(&base), "import.results_aqdef@1", obj(&params))
+    };
+    let export = |name: &str| {
+        let reply = send(
+            &mut project(&base),
+            "export.results_aqdef@1",
+            obj(&[("stages", s("active")), ("target", s(&format!("root:work/{name}")))]),
+        );
+        assert_eq!(reply.outcome, Outcome::Committed, "{reply:?}");
+        fs::read_to_string(base.join(name)).unwrap()
+    };
+    write("C1", "Bore", 1, "3.500");
+    assert!(import(false).error.is_some());
+    assert!(journal_headers(&base.join("p")).is_empty());
+    let created = import(true);
+    assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
+    let one = export("one.dfq");
+    assert!(one.lines().any(|l| l == "K1001 P1"), "{one}");
+    assert!(one.contains("K0001/1/1 3.500"));
+    write("other", "Bore", 7, "3.510");
+    let linked = import(false);
+    assert_eq!(linked.outcome, Outcome::Committed, "{linked:?}");
+    let history = export("history.dfq");
+    assert!(history.lines().any(|l| l == "K1001 P1"));
+    assert!(history.contains("K0100 1") && history.contains("K2001/1 C1"), "{history}");
+    assert!(history.contains("K0001/1/1 3.500") && history.contains("K0001/1/7 3.510"), "{history}");
+    write("C1", "Renamed", 8, "3.520");
+    let exact = import(false);
+    assert_eq!(exact.outcome, Outcome::Committed, "{exact:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn results_match_characteristic_items_in_a_saved_qif_document() {
+    let base = start("qif-matching");
+    fs::write(base.join("in/item.json"), br#"{"$form":"qif-json/lossless@1","DiameterCharacteristicItem":{"@id":42,"Name":"Bore","CharacteristicNominalId":{"$value":1}}}"#).unwrap();
+    let item =
+        send(&mut project(&base), "import.qif_json@1", obj(&[("source", s("root:src/item.json")), ("unit", s("mm"))]));
+    assert_eq!(item.outcome, Outcome::Committed, "{item:?}");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    fs::write(base.join("in/source.csv"), "characteristic_id;actual;unit\n42;3,50;mm\n").unwrap();
+    let csv = send(
+        &mut project(&base),
+        "import.results_csv@1",
+        obj(&[("source", s("root:src/source.csv")), ("map", s("root:src/map.json")), ("source_software", s("Gauge"))]),
+    );
+    assert_eq!(csv.outcome, Outcome::Committed, "{csv:?}");
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -160,6 +231,7 @@ fn a_stored_transcription_exports_through_both_dfq_project_commands() {
             ("source", s("root:src/input.csv")),
             ("map", s("root:src/map.json")),
             ("source_software", s("Gage")),
+            ("create_missing", CValue::Bool(true)),
             ("source_version", s("2")),
         ]),
     );

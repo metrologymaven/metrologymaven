@@ -19,7 +19,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut rows = vec![];
     let mut warnings = vec![];
     let mut normalized = 0;
-    let mut repetitions = BTreeMap::<u32, usize>::new();
+    let mut repetitions = BTreeMap::<u32, u32>::new();
     let data = crate::csv::map::decode_utf8(bytes).map_err(|_| "malformed")?;
     for (line, s) in data.lines().enumerate() {
         let malformed = || Error::malformed(line + 1, "dfq");
@@ -78,10 +78,11 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
                 fields.get(&Field::CharacteristicName).map(String::as_str),
             )?;
             let n = repetitions.entry(i).or_default();
-            *n += 1;
+            *n = n.checked_add(1).ok_or_else(malformed)?;
             let mut r = exchange::source_row(fields, id);
             r.value = Some(value);
-            r.part = Some(format!("{}#{}", part.as_deref().unwrap_or(""), stage.map_or(*n, |s| s as usize)));
+            r.part = part.clone();
+            r.source_occurrence = Some(stage.unwrap_or(*n));
             rows.push(r)
         } else if row.level == "char" {
             fields.insert(f, value);

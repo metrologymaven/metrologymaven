@@ -129,13 +129,18 @@ pub fn render(rows: &[ResultRow], profile: &str) -> Result<Output> {
         }
     }
     let mut stages = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     let mut expected = vec![];
     for r in rows {
         let key = get(r, Field::CharacteristicId);
         let i = indices.get(key).ok_or("characteristic_missing")?;
         let n = stages.entry(key).or_insert(0usize);
         *n += 1;
-        let index = format!("/{i}/{n}");
+        let occurrence = r.source_occurrence.map_or(*n, |n| n as usize);
+        if !seen.insert((key, occurrence)) {
+            return Err("duplicate_stage_result".into());
+        }
+        let index = format!("/{i}/{occurrence}");
         let value = get(r, Field::Actual);
         if value.is_empty() {
             return Err("value_missing".into());

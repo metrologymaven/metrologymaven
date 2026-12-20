@@ -81,6 +81,11 @@ fn history() {
     let read = |name: &str| dfq::import(&data(&format!("aqdef/in/{name}.dfq")), &input());
     let b = read("history").unwrap();
     assert_eq!(b.transcription.results().len(), 100);
+    let history = b.transcription.results();
+    assert!(history.iter().all(|r| r.part().is_some_and(|p| p.is("P"))));
+    assert_eq!(history[0].source_occurrence(), Some(1));
+    assert_eq!(history[2].source_occurrence(), Some(2));
+    assert_ne!(history[0].id(), history[2].id());
     assert!(b.transcription.record().source_software().is("VendorC 2"));
     assert_eq!(read("no_software").unwrap_err().code, "source_software_required");
     assert_eq!(read("garbage_line").unwrap_err().at, "12");
@@ -215,9 +220,10 @@ fn command_roundtrip() {
         let d = defs.iter().find(|d| d.id == id).unwrap();
         String::from_utf8(fid_canon::to_canonical_bytes(&d.params_schema).unwrap()).unwrap()
     };
-    for key in ["map", "sheet", "skip_bad_rows", "source_software"] {
+    for key in ["map", "sheet", "skip_bad_rows", "source_software", "create_missing"] {
         assert!(schema("import.results_csv").contains(key));
     }
+    assert!(schema("import.results_aqdef").contains("create_missing"));
     assert!(schema("export.results_piweb").contains("target_dir"));
     assert!(!schema("export.results_piweb").contains("\"source\""));
     let project_import =
