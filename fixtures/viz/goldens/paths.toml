@@ -161,3 +161,30 @@ mode = "shaded"
 size = [320, 240]
 tol_rgba = [2, 2, 2, 0]
 exclude = []
+
+[[path]]
+id = "transp-weighted"
+fixture = "transp-stack"
+module = "composite/weighted"
+mode = "shaded"
+size = [320, 240]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "transp-k-buffer"
+fixture = "transp-stack"
+module = "composite/k-buffer"
+mode = "shaded"
+size = [320, 240]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "transp-stochastic"
+fixture = "transp-stack"
+module = "composite/stochastic"
+mode = "shaded"
+size = [320, 240]
+tol_rgba = [2, 2, 2, 0]
+exclude = []

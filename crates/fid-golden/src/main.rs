@@ -1,6 +1,7 @@
 //! GPU bridge kept separate from fid-render-oracle so its dependency tree
 //! remains usable on CPU-only builders.
 use fid_render::headless::{HeadlessError, Options, Renderer};
+use fid_render::shade::oit::Quality;
 use fid_render_oracle::{
     fixtures::fixture,
     gate::{self, Entry},
@@ -18,7 +19,15 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
     for m in &mut scene.meshes {
         m.mode = entry.mode()?;
     }
+    let quality = match entry.module.as_str() {
+        "composite/weighted" => Quality::Weighted,
+        "composite/k-buffer" => Quality::KBuffer(4),
+        "composite/stochastic" => Quality::Stochastic,
+        _ => Quality::REPORT,
+    };
     let route = match entry.fixture.as_str() {
+        "transp-stack" if quality == Quality::Weighted => Route::Weighted,
+        "transp-stack" if quality == Quality::Stochastic => Route::Stochastic,
         "transp-stack" => Route::Transp,
         "points-grid" => Route::Points,
         "points-bins" => Route::Lut,
@@ -36,12 +45,12 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
                 .map_err(|e| e.to_string())?;
         }
     }
-    gate::verify(root, entry, &cpu)?;
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden-diffs");
+    gate::verify_with_diff(root, entry, &cpu, &out)?;
     if let Some(gpu) = device {
         let frame = gpu
-            .render(&scene, &view, entry.size, Options { force_software: true, ..Default::default() })
+            .render(&scene, &view, entry.size, Options { force_software: true, quality, ..Default::default() })
             .map_err(|e| format!("{e:?}"))?;
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden-diffs");
         gate::compare(entry, &cpu, &frame.rgba, &frame.ids, &out)?;
     }
     Ok(())

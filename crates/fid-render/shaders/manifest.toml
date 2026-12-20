@@ -46,6 +46,18 @@ binding = 3
 name = "cap_mask"
 class = "colour"
 
+[[module.binding]]
+group = 1
+binding = 4
+name = "opaque_depth"
+class = "depth"
+
+[[module.binding]]
+group = 1
+binding = 5
+name = "previous_id"
+class = "id"
+
 [[module]]
 path = "shaders/composite.wgsl"
 

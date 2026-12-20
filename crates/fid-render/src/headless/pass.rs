@@ -64,11 +64,7 @@ fn pipeline(
             g::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: !matches!(entry, "gather" | "weighted"),
-                depth_compare: if matches!(entry, "gather" | "weighted") {
-                    g::CompareFunction::Always
-                } else {
-                    g::CompareFunction::Greater
-                },
+                depth_compare: g::CompareFunction::Greater,
                 stencil: Default::default(),
                 bias: Default::default(),
             }
@@ -83,6 +79,7 @@ fn pipeline(
 }
 
 struct Upload {
+    translucent: bool,
     camera: g::Buffer,
     vertex: g::Buffer,
     index: Option<g::Buffer>,
@@ -112,7 +109,9 @@ impl Upload {
                 usage: g::BufferUsages::INDEX,
             })
         });
-        Ok(Self { camera, vertex, index, n })
+        // Each batch belongs to one entity and has one opacity.
+        let translucent = b.vertices.first().is_some_and(|v| v.rgb[3] < 1.);
+        Ok(Self { translucent, camera, vertex, index, n })
     }
     fn bind(&self, rp: &mut g::RenderPass<'_>, device: &g::Device, pipelines: &[g::RenderPipeline; 2]) {
         let pipe = &pipelines[usize::from(self.index.is_none())];
@@ -164,7 +163,7 @@ impl Pass for Surface {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        for b in batches.iter().filter(|b| !self.indirect(b)) {
+        for b in batches.iter().filter(|b| !b.translucent && !self.indirect(b)) {
             b.draw(&mut rp, d, &pipelines);
         }
         drop(rp);
@@ -173,6 +172,20 @@ impl Pass for Surface {
         }
         if self.draw.transparent {
             transparency::render(ctx, &module, &batches, self.quality);
+            // Pick only the nearest qualifying translucent surface. Writing
+            // this depth earlier would incorrectly occlude subsequent layers.
+            let id_pipelines =
+                [false, true].map(|points| pipeline(d, &module, points, "pick", &[output(ID_FORMAT, None)]));
+            let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
+                label: Some("transparent visibility and IDs"),
+                color_attachments: &[attachment(t.id_view())],
+                depth_stencil_attachment: transparency::opaque_depth(t.depth_view()),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            for b in batches.iter().filter(|b| b.translucent) {
+                b.draw(&mut rp, d, &id_pipelines);
+            }
         }
         for batch in &self.draw.caps {
             cap::render(ctx, &module, batch)?;

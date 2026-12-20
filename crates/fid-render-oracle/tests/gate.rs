@@ -11,6 +11,9 @@ const SHADERS: &str = include_str!("../../fid-render/shaders/manifest.toml");
 
 #[test]
 fn unknown_pass_rejected() {
+    assert!(registry(&PATHS.replace("composite/weighted", "composite"), SHADERS)
+        .unwrap_err()
+        .contains("composite/weighted"));
     let extra = format!("{SHADERS}\n[[module]]\npath = \"shaders/debug_heat.wgsl\"\n");
     assert!(registry(PATHS, &extra).unwrap_err().contains("debug_heat"));
 }
@@ -29,6 +32,9 @@ fn shifted_sprites_and_unlogged_edits() {
     let shifted = render(&scene, &view, entry.size, Path::Points).unwrap();
     let report = gate::compare(&entry, &image, &shifted.rgba, &shifted.ids, &scratch).unwrap_err();
     assert!(report.contains("sprites") && scratch.join("sprites-diff.png").exists());
+    let drift = gate::verify_with_diff(&scratch, &entry, &shifted, &scratch).unwrap_err();
+    assert!(drift.contains("failing pixels") && scratch.join("sprites-diff.png").exists());
+    assert!(fs::read_to_string(scratch.join("sprites.txt")).unwrap().contains("failing pixels"));
     let mut changed = entry.clone();
     changed.tol_rgba = [3; 4];
     assert!(gate::verify(&scratch, &changed, &image).unwrap_err().contains("changelog"));
