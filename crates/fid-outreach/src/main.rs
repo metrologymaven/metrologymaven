@@ -202,7 +202,7 @@ fn main() -> ExitCode {
             _,
         ) => fid_outreach::channels::cli(cmd, args.get(1..).unwrap_or_default()),
         (Some("claim-lint"), _) => {
-            let result = fid_brand_lint::run(&args);
+            let result = fid_vocab::claims::run(&args);
             emit(&result.stdout);
             if !result.stderr.is_empty() {
                 eprint!("{}", result.stderr)

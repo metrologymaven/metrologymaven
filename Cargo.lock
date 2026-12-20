@@ -2208,7 +2208,6 @@ name = "fid-outreach"
 version = "0.0.1"
 dependencies = [
  "crc32fast",
- "fid-brand-lint",
  "fid-canon",
  "fid-types",
  "fid-vocab",

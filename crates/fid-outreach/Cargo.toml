@@ -22,7 +22,6 @@ path = "src/main.rs"
 # already in the graph through fid-canon.
 [dependencies]
 shlex = "2"
-fid-brand-lint = { path = "../fid-brand-lint" }
 fid-vocab = { path = "../fid-vocab" }
 # Offline edition archives, version precedence, and static site rendering and validation.
 crc32fast = "1"
