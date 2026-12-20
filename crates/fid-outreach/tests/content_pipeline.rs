@@ -146,6 +146,12 @@ fn preflight_entire_report_before_writing_anything() {
     assert!(check("repro/mark/unknown.json", 1).contains("file_outside_root"));
     assert!(!out.exists());
     assert_eq!(fs::read_to_string(&source).unwrap(), original);
+    let journal = temp.path().join("journal.txt");
+    fs::write(&journal, "modified after replay").unwrap();
+    assert!(check("repro/mark/mixed.json", 1).contains("stale_report"));
+    assert!(!out.exists());
+    assert_eq!(fs::read_to_string(&source).unwrap(), original);
+    fs::copy(dir().join("content/ok/journal.txt"), journal).unwrap();
     let data = check("repro/mark/mixed.json", 0);
     assert_eq!(data.matches("outdated").count(), 2);
     assert_eq!(data.matches("current").count(), 1);
@@ -323,4 +329,122 @@ fn discussion_guard_and_private_routing() {
         fs::read_to_string(temp.path().join("community/gdt/routing.csv")).unwrap(),
         "date,channel,id\n2027-01-12,forum,C-0042\n"
     )
+}
+
+#[test]
+fn replay_to_verified_edition_uses_the_selected_binary_and_rejects_escaping_steps() {
+    let scratch = tempdir().unwrap();
+    let cwd = scratch.path();
+    let stub = format!("demo-fid{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(fid(), cwd.join(&stub)).unwrap();
+    let examples = dir().join("repro/ex");
+    let src = cwd.join("src");
+    fs::create_dir_all(src.join("guides")).unwrap();
+    fs::create_dir(cwd.join("ref")).unwrap();
+    for name in ["nav.toml", "index.md", "guides.toml", "guides/Alpha.md", "guides/Zeta.md", "guides/Migrate.md"] {
+        fs::copy(dir().join("docs/slot/ok").join(name), src.join(name)).unwrap();
+    }
+    // A content collection can be separate from book and reference sources.
+    let root = cwd.join("collection");
+    fs::create_dir_all(root.join("guides")).unwrap();
+    for name in ["Alpha", "Zeta", "Migrate"] {
+        let f = format!("guides/{name}.md");
+        let mut guide = fs::read_to_string(src.join(&f)).unwrap();
+        if name == "Zeta" {
+            guide = guide.replace("journal.txt", "divergent.txt")
+        }
+        fs::write(root.join(f), guide).unwrap();
+    }
+    for name in ["journal.txt", "divergent.txt"] {
+        fs::copy(dir().join("content/ok/journal.txt"), root.join(name)).unwrap();
+    }
+    fs::copy(src.join("guides.toml"), root.join("guides.toml")).unwrap();
+    fs::create_dir(cwd.join("book")).unwrap();
+    for name in ["nav.toml", "index.md"] {
+        fs::copy(src.join(name), cwd.join("book").join(name)).unwrap();
+    }
+    run(
+        cwd,
+        &[
+            "content-replay",
+            "--root",
+            "collection",
+            "--fid",
+            &stub,
+            "--release",
+            "v0.3.0",
+            "--out",
+            "reports",
+            "--examples",
+            s(&examples),
+        ],
+        1,
+    );
+    run(
+        cwd,
+        &[
+            "content-status",
+            "--root",
+            "collection",
+            "--report",
+            "reports/repro-v0.3.0.json",
+            "--out",
+            "reports",
+            "--update-manifests",
+        ],
+        0,
+    );
+    run(
+        &root,
+        &[
+            "docs-build",
+            "--src",
+            "../book",
+            "--guides",
+            "guides.toml",
+            "--content-status",
+            "../reports/content-status-v0.3.0.json",
+            "--release",
+            "v0.3.0",
+            "--ref",
+            "../ref",
+            "--out",
+            "../edition",
+        ],
+        0,
+    );
+    let read = |n: &str| fs::read_to_string(cwd.join(n)).unwrap();
+    assert!(read("collection/guides/Alpha.md").contains("verified_release: v0.3.0"));
+    assert!(read("collection/guides/Zeta.md").contains("verified_release: v0.2.0"));
+    assert!(read("edition/v0.3.0/guides/Zeta.html").contains("DIVERGENT"));
+    assert!(!read("edition/v0.3.0/guides/Alpha.html").contains("class=\"outdated\""));
+
+    fs::create_dir(cwd.join("tut")).unwrap();
+    fs::write(
+        cwd.join("tut/report.md"),
+        file("tut/ok/content/report.md").replace("fid demo", "fid demo --out=/outside"),
+    )
+    .unwrap();
+    fs::write(cwd.join("tut/core.md"), file("tut/ok/content/core.md")).unwrap();
+    let tut = dir().join("tut/ok");
+    let report = run(
+        cwd,
+        &[
+            "tut-check",
+            "--root",
+            "tut",
+            "--apps",
+            s(&tut.join("apps.toml")),
+            "--app-status",
+            s(&tut.join("apps-status.json")),
+            "--fid",
+            &stub,
+            "--examples",
+            s(&examples),
+            "--run",
+            "--json",
+        ],
+        1,
+    );
+    assert!(report.contains("step_failed"))
 }

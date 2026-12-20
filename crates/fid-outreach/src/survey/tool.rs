@@ -78,8 +78,9 @@ fn scan(form: &str, origin: &Url, findings: &mut BTreeSet<String>) -> Result<(),
         return Err("parse form too complex".into());
     }
     let doc = html::parse(form)?;
-    let css_url = Regex::new(r#"(?i)(?:url\s*\(\s*|@import\s+)(?:"([^"]*)"|'([^']*)'|([^)'"\s;]+))"#)
-        .map_err(|e| e.to_string())?;
+    let css_url =
+        Regex::new(r#"(?i)(?:url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s;]+))|@import\s*(?:"([^"]*)"|'([^']*)'))"#)
+            .map_err(|e| e.to_string())?;
     let css = |style: &str, findings: &mut BTreeSet<String>| -> Result<(), String> {
         if style.contains('\\') {
             return Err("parse unsupported CSS escape".into());

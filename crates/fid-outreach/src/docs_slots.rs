@@ -83,20 +83,24 @@ pub(crate) fn register(
                 || !name.ends_with(".md")
                 || name.contains(['#', '?', '%'])
                 || name.starts_with("ref/")
+                || name.starts_with("assets/")
                 || sources.contains_key(name)
             {
                 return Err(invalid_entry("GuideSourceInvalid"));
             }
             let source = inside(&options.src, name)
-                .or_else(|| path.parent().and_then(|dir| inside(dir, name)))
+                .or_else(|| {
+                    inside(path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new(".")), name)
+                })
                 .ok_or_else(|| invalid_entry("GuideSourceMissing"))?;
             let text = read(&source).map_err(|_| invalid_entry("GuideSourceMissing"))?;
             let manifest = parse(&text).map_err(|s| invalid_entry(&s))?;
             if manifest.kind != kind {
                 return Err(invalid_entry("GuideKindMismatch"));
             }
-            let output_path = format!("{}.html", name.trim_end_matches(".md"));
-            if output_path == report {
+            let output_path =
+                crate::docs_build::nav_source_to_output(name).ok_or_else(|| invalid_entry("GuideSourceInvalid"))?;
+            if output_path.eq_ignore_ascii_case(&report) || output_path.eq_ignore_ascii_case("search.html") {
                 return Err(invalid_entry("GuideSourceInvalid"));
             }
             if let Some(marker) = markers.get(name) {

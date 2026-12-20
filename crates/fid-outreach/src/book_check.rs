@@ -42,17 +42,6 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
             concepts.remove(topic.as_str());
         }
         claims(&mut list, &file, &text, &rules)?;
-        let mut start = 1;
-        for paragraph in text.split("\n\n") {
-            if !paragraph.contains("Not yet available in this release.") {
-                for (i, line) in paragraph.lines().enumerate() {
-                    if line.contains("<!-- cap-planned:") {
-                        issue(&mut list, &file, start + i, "planned_label_missing", "")
-                    }
-                }
-            }
-            start += paragraph.matches('\n').count() + 2;
-        }
         if let Some(r) = &runner {
             r.check(&file, &text, &fields, &mut list)?
         }

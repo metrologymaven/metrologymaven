@@ -309,7 +309,7 @@ fn parse_nav_item(val: &toml::Value, ctx: &str, depth: usize, path_label: &str) 
 }
 
 /// Validates a `nav.toml` source path and maps it to its rendered output path.
-fn nav_source_to_output(source: &str) -> Option<String> {
+pub(crate) fn nav_source_to_output(source: &str) -> Option<String> {
     if source.is_empty()
         || source.starts_with('/')
         || source.ends_with('/')

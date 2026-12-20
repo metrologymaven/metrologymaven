@@ -108,11 +108,11 @@ pub fn run(fid: &Path, project: &Path, journal: &Path, timeout: Duration) -> Res
 pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
     let a = Args::parse(args, &["--root", "--fid", "--examples", "--release", "--out", "--timeout"], &["--json"], &[])?;
     let root = Path::new(a.required("--root")?);
-    let binary = Path::new(a.required("--fid")?);
+    let binary = Path::new(a.required("--fid")?).canonicalize().map_err(|_| "BinaryMissing")?;
     let examples = Path::new(a.required("--examples")?);
     let out = Path::new(a.required("--out")?);
     let tag = a.required("--release")?;
-    if !binary.is_file() || std::fs::File::open(binary).is_err() {
+    if !binary.is_file() || std::fs::File::open(&binary).is_err() {
         return Err("BinaryMissing".into());
     }
     if std::fs::read_dir(examples).is_err() {
@@ -136,7 +136,7 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
             let m = manifest.as_ref().ok_or("manifest_invalid")?;
             let input = journal(root, &m.journal, &m.journal_sha256).map_err(|_| "manifest_invalid")?;
             let project = inside(examples, &m.example_project).filter(|p| p.is_dir()).ok_or("example_missing")?;
-            replay(binary, &project, &input, Duration::from_secs(timeout))
+            replay(&binary, &project, &input, Duration::from_secs(timeout))
         };
         let r = play().unwrap_or_else(|reason| Replay::failed(&reason));
         failed |= !current(&r.outcome);

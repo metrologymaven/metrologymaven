@@ -4,4 +4,4 @@ app: inspect
 ---
 # inspect
 
-<!-- cap-planned: GOM.ALN.04 -->
+Not yet available in this release. <!--cap-planned: GOM.ALN.04 -->

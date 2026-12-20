@@ -64,7 +64,9 @@ impl Runner {
                 let (bin, args) = parts.split_first()?;
                 if bin != "fid"
                     || args.iter().any(|s| {
-                        s.contains(['\\', ':']) || s.starts_with('/') || s.split(['=', '/']).any(|p| p == "..")
+                        s.contains(['\\', ':'])
+                            || s.split('=').any(|p| p.starts_with('/'))
+                            || s.split(['=', '/']).any(|p| p == "..")
                     })
                 {
                     return None;

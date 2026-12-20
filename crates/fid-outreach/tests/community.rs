@@ -150,6 +150,15 @@ fn assessment_and_form_privacy_checks() {
         assert!(check(dir, "assessment.toml", "form.html", 1).contains(issue));
     }
     let form = tmp.path().join("form.html");
+    for url in [
+        r#"url("https://cdn.example.org/main.css")"#,
+        "url(https://cdn.example.org/main.css)",
+        "'https://cdn.example.org/main.css'",
+    ] {
+        fs::write(&form, format!("<style>@import {url};</style>")).unwrap();
+        assert!(check("ok", "assessment.toml", path(&form), 1).contains("third_party_resource"));
+    }
+
     fs::write(
         &form,
         r#"<style>@font-face {src:url( '//cdn.example.org/font' )}</style>
@@ -349,4 +358,30 @@ fn deadline_is_strict_and_includes_earlier_gaps() {
     fs::write(tmp.path().join("2027Q3.md"), "third").unwrap();
     let missing = due("2028-01-31", 1);
     assert!(missing.contains("2027Q2") && missing.contains("2027Q4") && !missing.contains("2027Q3"));
+}
+
+#[test]
+fn public_report_rejects_small_counts_and_lone_suppression() {
+    let tmp = tempdir().unwrap();
+    let source = fixtures().join("report/ok");
+    let root = tmp.path();
+    for entry in fs::read_dir(source).unwrap().flatten() {
+        let file = entry.path();
+        let dest = root.join(entry.file_name());
+        if file.is_dir() {
+            fs::create_dir(&dest).unwrap();
+            for f in fs::read_dir(file).unwrap().flatten() {
+                fs::copy(f.path(), dest.join(f.file_name())).unwrap();
+            }
+        } else {
+            fs::copy(file, dest).unwrap();
+        }
+    }
+    let survey = root.join("surveys/2027Q1.json");
+    let original = fs::read_to_string(&survey).unwrap();
+    for (from, cell) in [("36", "1"), (r#""<10""#, "23"), (r#""<10""#, r#""<2""#)] {
+        fs::write(&survey, original.replacen(from, cell, 1)).unwrap();
+        assert!(build(path(root), &root.join("reports"), 2).contains("survey"));
+        assert!(!root.join("reports/2027Q1.md").exists());
+    }
 }

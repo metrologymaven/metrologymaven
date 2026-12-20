@@ -48,6 +48,10 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
             }
         }
         let ok = current(outcome);
+        if ok && journal(root, &m.journal, &m.journal_sha256).is_err() {
+            eprintln!("stale_report {name} journal");
+            return Ok(1);
+        }
         let mut data = BTreeMap::from([
             ("file".into(), V::Str(name.into())),
             ("kind".into(), V::Str(m.kind)),

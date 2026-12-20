@@ -22,7 +22,9 @@ read, including the lint's names list. Use the same root for regeneration.
 - Place `metric-quarter` output in `quarters/YYYYQn.json` for four quarters.
 - Supply [survey aggregates](surveys/README.md) as `surveys/YYYYQn.json`,
   `surveys/YYYYQn-id.json` or `surveys/YYYYQn/id.json`. Never place individual
-  responses here. A threshold marker may also indicate complementary suppression.
+  responses here. Use the default minimum cell size of ten or higher for publication.
+  Mask a second option if the total could reveal a single hidden count.
+  A threshold marker may also indicate complementary suppression.
 - Supply `mod-stats` output as `mod/YYYYQn.json`. Review quarterly counts for
   disclosure risk before release.
 - Only target and announcement dates from the launch criteria appear as

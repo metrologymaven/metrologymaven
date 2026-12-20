@@ -144,14 +144,20 @@ fn surveys(inputs: &mut Inputs, q: Quarter, body: &mut String) -> Result<(), Str
                 return Err("parse survey question".into());
             }
             body.push_str(&format!("**{question}**\n\n"));
-            for (label, value) in object(item(entry, "cells")?)? {
+            let cells = object(item(entry, "cells")?)?;
+            // A single hidden option may be inferred from a total. Recheck imported aggregates.
+            if cells.len() > 1 && cells.values().filter(|v| matches!(v, CValue::Str(_))).count() == 1 {
+                return Err("parse survey complementary suppression".into());
+            }
+            for (label, value) in cells {
                 let count = match value {
                     CValue::Str(s)
-                        if s.starts_with('<') && s.get(1..).is_some_and(|v| v.parse::<u32>().is_ok_and(|n| n > 0)) =>
+                        if s.starts_with('<')
+                            && s.get(1..).is_some_and(|v| v.parse::<u32>().is_ok_and(|n| n >= 10)) =>
                     {
                         s.clone()
                     }
-                    CValue::Num(_) if number(value)? <= n => number(value)?.to_string(),
+                    CValue::Num(_) if (10..=n).contains(&number(value)?) => number(value)?.to_string(),
                     _ => return Err("parse survey cell".into()),
                 };
                 body.push_str(&format!("- {} — {count}\n", prose(label)));
