@@ -19,7 +19,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-20
 ---
 
 # OUTR.SITE.QA.CRAWL: Headless-browser crawl and off-origin request gate
@@ -63,8 +63,8 @@ Loads every HTML page of a built static site in a pinned headless browser served
 
 ## Design
 
-- **Command:** `fid-outreach qa crawl --root <dir> --out <file> [--pages <list file>] [--public-origin <origin>] [--browser <path>]`. Project tooling; nearest class R0 (reads files, drives a local browser, binds loopback, writes only its report). No request leaves the machine because off-origin requests are failed at interception.
-- **Browser control:** DevTools protocol over a pipe or loopback socket; `Fetch.enable` with a catch-all pattern; `Fetch.requestPaused` fails off-origin requests with `BlockedByClient` and continues own-origin ones; `Network.requestWillBeSent` gives the initiator; `Network.loadingFinished` gives encoded sizes. Rust DevTools client crate under the project licence allowlist [unverified which crate qualifies]. Browser pin in `qa-browser.toml` (`product`, `version`).
+- **Command:** `fid-outreach qa crawl --root <dir> --out <file> [--pages <list file>] [--public-origin <origin>] [--browser <path>]`. Project tooling; nearest class R0 (reads files, drives a local browser over pipes, writes only its report). No request leaves the machine because off-origin requests are failed at interception.
+- **Browser control:** follow [D-059](../../../../../decisions/D-059-egress-https-response-handshake-and-ctrl-loopback.md) and use the DevTools protocol over inherited pipes. A Node.js launcher connects the two extra descriptors. The Rust client enables `Fetch.enable` for all requests. On `Fetch.requestPaused`, reject other origins with `BlockedByClient` and answer both the virtual loopback origin and any configured public origin from the local file server via `Fetch.fulfillRequest`. Use `Network.requestWillBeSent` for initiators and `Network.loadingFinished` for encoded sizes. Pin the product and version in `qa-browser.toml`.
 - **Isolation:** fresh browser profile per run, service workers disabled, cache disabled, one tab reused page by page.
 - **Data structures:** `crawl.json`: `{ browser_version, pages: [{ path, status, requests: [{ url, type, own_origin, bytes?, initiator: { type, url?, line? } }] }] }`, canonical JSON.
 - **Errors:** `CRAWL-OFF-ORIGIN(page, url)` (exit 1), `CRAWL-BROWSER(expected, found)`, `CRAWL-LOAD(page)`, `CRAWL-IO` (exit 2).
@@ -80,7 +80,7 @@ Synthetic sites under `fixtures/outr/site/qa/crawl/` (`clean`, `font-cdn`, `scri
 
 > In the `fid-outreach` Rust crate (outreach tooling), add `qa crawl --root <dir> --out <file> [--pages <file>] [--public-origin <origin>] [--browser <path>]` (module `qa::crawl`).
 >
-> Serve `<root>` with the existing loopback file server from `site::host`. Start the pinned headless Chromium-family browser (version from `qa-browser.toml`; exit 2 with CRAWL-BROWSER on mismatch) with a fresh profile, cache and service workers disabled. Over the DevTools protocol enable Fetch interception for all URLs: fail any request whose origin is neither the loopback origin nor `--public-origin` (record it as off-origin, never send it) and continue the rest; use Network events for initiator (type, url, line) and encoded body size. For each page (all `.html` under root, sorted, or the `--pages` list): navigate, wait for load, scroll to the end, wait for 500 ms without in-flight requests (cap 10 s); a load failure or 30 s timeout exits 2 with CRAWL-LOAD.
+> Use the in-process `site::host` file server for `<root>` at its virtual loopback origin. Start the pinned headless Chromium-family browser (version from `qa-browser.toml`; exit 2 with CRAWL-BROWSER on mismatch) with a fresh profile, cache and service workers disabled. Over the DevTools protocol enable Fetch interception for all URLs: fail any request whose origin is neither the loopback origin nor `--public-origin` (record it as off-origin, never send it) and fulfill the rest from local files over the DevTools pipe; use Network events for initiator (type, url, line) and encoded body size. For each page (all `.html` under root, sorted, or the `--pages` list): navigate, wait for load, scroll to the end, wait for 500 ms without in-flight requests (cap 10 s); a load failure or 30 s timeout exits 2 with CRAWL-LOAD.
 >
 > Write `crawl.json` (canonical JSON): browser_version and pages sorted by path, each with requests sorted by URL (url, type, own_origin, bytes for own-origin, initiator). Exit 1 if any off-origin request was recorded, listing per page each URL and initiator; exit 0 otherwise.
 >

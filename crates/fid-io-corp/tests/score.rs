@@ -138,6 +138,18 @@ fn document_and_transcription_use_native_roundtrips() {
     assert_eq!(row["roundtrip_equal"], Bool(false));
 }
 
+#[test]
+fn dfq_preserves_literal_part_ids_and_sparse_reading_numbers() {
+    let source = b"K0100 1\r\nK1001 P#42\r\nK1900 source_software=VendorC 2\r\nK2001/1 A\r\n\
+                   K0001/1/7 2.5\r\nK0001/1/2 1.5\r\n";
+    let mut budget = Budget::new(Principal::Script, &Default::default()).unwrap();
+    let doc = Formats.read("results-aqdef", source, &mut budget).unwrap();
+    let written = String::from_utf8(Formats.write(&doc, 4096).unwrap()).unwrap();
+    for line in ["K1001 P#42", "K0001/1/2 1.5", "K0001/1/7 2.5"] {
+        assert!(written.lines().any(|s| s == line), "missing {line} in {written}");
+    }
+}
+
 const ANALYTIC: &str = include_str!("../../../fixtures/io/cad/step/geom/analytic_set.stp");
 const CONTEXTS: &str = include_str!("../../../fixtures/io/cad/step/geom/contexts.stp");
 

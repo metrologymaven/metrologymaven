@@ -43,13 +43,13 @@ pub fn read(bytes: &[u8], b: &mut Budget) -> Result<History> {
     let mut rows = BTreeMap::new();
     for item in transcription.results() {
         let part = data(item.part().ok_or("missing_part")?)?;
-        let (part, stage) = part.rsplit_once('#').ok_or("missing_stage")?;
-        let stage = stage.parse::<u32>().map_err(|_| "malformed")?;
+        let stage = item.source_occurrence().ok_or("missing_stage")?;
         let id = data(item.characteristic())?;
         let row = ResultRow::new(&item.id().to_string())
+            .with_source_occurrence(stage)
             .with(Field::CharacteristicId, &id)
             .with(Field::Actual, &data(item.value())?)
-            .with(Field::PartId, part)
+            .with(Field::PartId, &part)
             .with(Field::SourceSoftware, &software)
             .with(Field::SourceVersion, &version)
             .with(Field::RecordStatus, item.status())
@@ -67,7 +67,7 @@ pub fn read(bytes: &[u8], b: &mut Budget) -> Result<History> {
                 row = row.with(k, &data(text)?);
             }
         }
-        if rows.insert((part.into(), stage, id), row).is_some() {
+        if rows.insert((part, stage, id), row).is_some() {
             return Err("duplicate_result");
         }
     }
@@ -94,19 +94,8 @@ impl History {
         Ok(())
     }
     pub fn write(&self) -> Result<Vec<u8>> {
-        let mut rows = Vec::new();
-        let mut count = BTreeMap::new();
-        for ((_, stage, id), r) in &self.data {
-            let n = count.entry(id).or_insert(0_u32);
-            *n += 1;
-            if *n != *stage {
-                return Err("stage_gap");
-            }
-            rows.push(r.clone());
-        }
-        if count.values().any(|n| Some(n) != count.values().next()) {
-            return Err("stage_gap");
-        }
+        // The native writer uses each row's source occurrence, even for a sparse history.
+        let rows = self.data.values().cloned().collect::<Vec<_>>();
         Ok(aqdef::out::render(&rows, "default").map_err(|e| e.code)?.bytes)
     }
 }

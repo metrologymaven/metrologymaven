@@ -447,6 +447,7 @@ fn command_definition_and_schemas() {
             "migrate.list_sources@1",
             GENERATE_COVERAGE,
             "migrate.check_source@1",
+            "correlate.declare_study@1",
             "migrate.import_form@1",
             "migrate.adopt_form_map@1",
             "migrate.check_form_map@1",
