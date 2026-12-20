@@ -1,0 +1,36 @@
+{
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "crates.io",
+    "name": "example-tar"
+   },
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "0"
+      }
+     ],
+     "repo": "https://git.example/tar",
+     "type": "GIT"
+    }
+   ]
+  },
+  {
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "0"
+      }
+     ],
+     "repo": "https://git.example/tar",
+     "type": "GIT"
+    }
+   ]
+  }
+ ],
+ "id": "TEST-2027-0005",
+ "modified": "2027-03-02T06:00:00Z"
+}

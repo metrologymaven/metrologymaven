@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "version": "0.1.0-beta.1",
+  "channel": "beta",
+  "commit": "ffffffffffffffffffffffffffffffffffffffff",
+  "apps": [
+    {
+      "id": "inspect",
+      "status": "beta"
+    }
+  ],
+  "venues": [
+    "host"
+  ],
+  "artefacts": [
+    {
+      "name": "SHA256SUMS",
+      "kind": "checksums",
+      "os": "any",
+      "arch": "any",
+      "tier": "1",
+      "size": "100",
+      "sha256": "sha256:130e9f64ba90969ffbb8179aea7c6f6794edac4e77dd2bad9f9ae4bc19dac791",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/SHA256SUMS",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "SHA256SUMS.sig",
+      "kind": "signature",
+      "os": "any",
+      "arch": "any",
+      "tier": 1,
+      "size": 101,
+      "sha256": "c5891aa408e7fb9007513ad406619c3d9c645bfc5635e6bea18f843821ebb4a8",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/SHA256SUMS.sig",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.msi",
+      "kind": "installer",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": "1",
+      "size": "102",
+      "sha256": "sha256:cf8d02b73ad7496f97bbb6abedf03a26561e4f1d830b970a92f9bd818193685a",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.msi?source=site&lang=en",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.msi.spdx.json",
+      "kind": "sbom",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": 1,
+      "size": 103,
+      "sha256": "d87fcb30f6aa8f412f8032eae84517cb8fad1c0b9dd231abdff70246f17fd422",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.msi.spdx.json",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.tar.gz",
+      "kind": "archive",
+      "os": "linux",
+      "arch": "x86_64",
+      "tier": "1",
+      "size": "104",
+      "sha256": "sha256:66d04fff3825087f0210814b99eea59e96b3d3d2c4f5b687452dfedc8db9c128",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.tar.gz",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.wasm",
+      "kind": "web_bundle",
+      "os": "any",
+      "arch": "wasm32",
+      "tier": 1,
+      "size": 105,
+      "sha256": "ec1d2716bd1bd2845f7a1a718b40dbd9f5a0c99cac13f3d36567ce10a2f701cd",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.wasm",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.deb",
+      "kind": "package",
+      "os": "linux",
+      "arch": "aarch64",
+      "tier": "1",
+      "size": "106",
+      "sha256": "sha256:4deb6cfdf050ae5539a8491fded89ce0d3361fbba88ae3a10ff4dab6ca3a799d",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.deb",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.dmg",
+      "kind": "installer",
+      "os": "macos",
+      "arch": "aarch64",
+      "tier": 1,
+      "size": 107,
+      "sha256": "6eb6f2b6cf9e6cb11d148b554602c1f34086d51ceb5ad2cb5a43e8673fe6993a",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid.dmg",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid-src.tar.gz",
+      "kind": "source",
+      "os": "any",
+      "arch": "any",
+      "tier": "1",
+      "size": "108",
+      "sha256": "sha256:06df4336e5cd2f6b1f83d9e0047ec74ffc48060e73f692cdbb3b40d4a9764982",
+      "url": "https://releases.maven.example/v0.1.0-beta.1/fid-src.tar.gz",
+      "signing_key_class": "release"
+    }
+  ],
+  "date": "2026-10-10"
+}

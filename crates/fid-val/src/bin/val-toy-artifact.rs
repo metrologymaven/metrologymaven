@@ -5,58 +5,40 @@
 //! and macOS.
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_kci::kci::Sha256;
-use fid_types::Digest;
+use fid_val::call::{digest, hex, points_of, unhex};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
 const MAX_CALL_BYTES: usize = 8 * 1024 * 1024;
 
-fn emit_error(code: &str) -> ExitCode {
-    let mut o = BTreeMap::new();
-    o.insert("error".into(), CValue::Str(code.into()));
-    if let Ok(bytes) = to_canonical_bytes(&CValue::Obj(o)) {
-        let _ = std::io::stdout().write_all(&bytes);
-    }
-    ExitCode::from(1)
+fn text(s: &str) -> CValue {
+    CValue::Str(s.into())
 }
 
-fn emit_ok(algorithm: &str, output: BTreeMap<String, CValue>) -> ExitCode {
-    let output_val = CValue::Obj(output);
-    let Ok(out_bytes) = to_canonical_bytes(&output_val) else {
-        return emit_error("encode_failed");
-    };
-    let mut h = Sha256::new();
-    h.update(&out_bytes);
-    let digest = Digest::from_bytes(h.finish());
+fn object(members: &[(&str, CValue)]) -> CValue {
+    CValue::Obj(members.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+}
 
-    let mut env = BTreeMap::new();
-    env.insert("algorithm".into(), CValue::Str(algorithm.into()));
-    env.insert("output".into(), output_val);
-    env.insert("output_digest".into(), CValue::Str(digest.as_str().into()));
-    if let Ok(bytes) = to_canonical_bytes(&CValue::Obj(env)) {
-        let _ = std::io::stdout().write_all(&bytes);
-        ExitCode::SUCCESS
-    } else {
-        emit_error("encode_failed")
+fn emit(exit: u8, answer: &CValue) -> ExitCode {
+    match to_canonical_bytes(answer) {
+        Ok(bytes) if std::io::stdout().write_all(&bytes).is_ok() => ExitCode::from(exit),
+        _ => ExitCode::from(3),
     }
 }
 
-fn parse_f64_bits(v: &CValue) -> Option<f64> {
-    match v {
-        CValue::Num(x) if x.is_finite() => Some(*x),
-        CValue::Str(s) => {
-            let hex = s.strip_prefix("0x")?;
-            if hex.len() != 16 {
-                return None;
-            }
-            let bits = u64::from_str_radix(hex, 16).ok()?;
-            let f = f64::from_bits(bits);
-            f.is_finite().then_some(f)
-        }
-        _ => None,
-    }
+/// A call that is not one: exit 2.
+fn malformed() -> ExitCode {
+    emit(2, &object(&[("error", text("malformed_call"))]))
+}
+
+/// The kernel's number format: the bits as 16 hexadecimal digits.
+fn bits(x: f64) -> CValue {
+    CValue::Str(format!("{:016x}", plus_zero(x).to_bits()))
+}
+
+fn vector(v: [f64; 3]) -> CValue {
+    CValue::Arr(v.map(bits).to_vec())
 }
 
 fn abs_f64(x: f64) -> f64 {
@@ -273,65 +255,83 @@ fn fit_circle(pts: &[[f64; 3]]) -> Result<CircleFit, &'static str> {
     Ok(CircleFit { centre, normal, radius: plus_zero(radius), rms: plus_zero(rms) })
 }
 
-fn vec3_val(v: [f64; 3]) -> CValue {
-    CValue::Arr(vec![CValue::F64Bits(v[0]), CValue::F64Bits(v[1]), CValue::F64Bits(v[2])])
+fn output(kind: &str, feature: &[(&str, CValue)], rms: f64) -> CValue {
+    let mut members = feature.to_vec();
+    members.push(("kind", text(kind)));
+    object(&[("feature", object(&members)), ("stats", object(&[("rms", bits(rms))]))])
+}
+
+/// The answer to a call, or `None` if it is malformed.
+fn respond(call: &BTreeMap<String, CValue>) -> Option<ExitCode> {
+    let string = |name: &str| match call.get(name) {
+        Some(CValue::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let (algorithm, params) = (string("algorithm")?, unhex(string("params")?)?);
+    let Some([CValue::Obj(input)]) = call.get("inputs").and_then(|v| match v {
+        CValue::Arr(inputs) => Some(inputs.as_slice()),
+        _ => None,
+    }) else {
+        return None;
+    };
+    let (Some(CValue::Str(bytes)), Some(CValue::Str(claimed))) = (input.get("bytes"), input.get("sha256")) else {
+        return None;
+    };
+    let (bytes, seed) = (unhex(bytes)?, call.get("seed"));
+    if call.len() != 3 + usize::from(seed.is_some()) {
+        return None;
+    }
+
+    let refused = |code: &str, reason: &str| Some(emit(1, &object(&[("error", text(code)), ("reason", text(reason))])));
+    let failed = |reason: &str| refused("algorithm_failed", reason);
+    if digest(&bytes).as_str() != claimed {
+        return Some(emit(1, &object(&[("error", text("digest_mismatch"))])));
+    }
+    let Some(points) = points_of(&bytes) else {
+        return failed("malformed_points");
+    };
+    let wanted: &[u8] = match algorithm {
+        "toy.plane.ls@1.0.0" => br#"{"method":"orthogonal_ls"}"#,
+        "toy.circle.ls@1.0.0" => br#"{"method":"algebraic_ls"}"#,
+        _ => return Some(emit(1, &object(&[("error", text("unknown_algorithm"))]))),
+    };
+    if params != wanted {
+        return refused("invalid_params", "method");
+    }
+    let output = if algorithm == "toy.plane.ls@1.0.0" {
+        match fit_plane(&points) {
+            Ok((point, normal, rms)) => output("plane", &[("p", vector(point)), ("n", vector(normal))], rms),
+            Err(reason) => return failed(reason),
+        }
+    } else {
+        match fit_circle(&points) {
+            Ok(fit) => {
+                let feature = [("c", vector(fit.centre)), ("n", vector(fit.normal)), ("r", bits(fit.radius))];
+                output("circle3", &feature, fit.rms)
+            }
+            Err(reason) => return failed(reason),
+        }
+    };
+    let output = to_canonical_bytes(&output).ok()?;
+    let mut answer = vec![
+        ("algorithm", text(algorithm)),
+        ("input_digests", CValue::Arr(vec![text(claimed)])),
+        ("output", CValue::Str(hex(&output))),
+        ("output_digest", text(digest(&output).as_str())),
+        ("params_digest", text(digest(&params).as_str())),
+    ];
+    answer.extend(seed.map(|s| ("seed", s.clone())));
+    Some(emit(0, &object(&answer)))
 }
 
 fn main() -> ExitCode {
     let mut raw = Vec::new();
-    if std::io::stdin().take((MAX_CALL_BYTES as u64) + 1).read_to_end(&mut raw).is_err() {
-        return emit_error("io_error");
+    let read = std::io::stdin().take((MAX_CALL_BYTES as u64) + 1).read_to_end(&mut raw);
+    if read.is_err() || raw.len() > MAX_CALL_BYTES {
+        return malformed();
     }
-    if raw.len() > MAX_CALL_BYTES {
-        return emit_error("call_too_large");
-    }
-    let Ok(CValue::Obj(o)) = parse_with_limits(&raw, MAX_CALL_BYTES, 16) else {
-        return emit_error("malformed_call");
-    };
-    let Some(CValue::Str(algo)) = o.get("algorithm") else {
-        return emit_error("missing_algorithm");
-    };
-    let Some(CValue::Arr(pts_val)) = o.get("points") else {
-        return emit_error("missing_points");
-    };
-    let mut pts = Vec::with_capacity(pts_val.len());
-    for pv in pts_val {
-        let CValue::Arr(coords) = pv else {
-            return emit_error("bad_point");
-        };
-        if coords.len() != 3 {
-            return emit_error("bad_point");
-        }
-        let (Some(x), Some(y), Some(z)) =
-            (parse_f64_bits(&coords[0]), parse_f64_bits(&coords[1]), parse_f64_bits(&coords[2]))
-        else {
-            return emit_error("bad_point");
-        };
-        pts.push([x, y, z]);
-    }
-
-    match algo.as_str() {
-        "toy.plane.ls@1.0.0" => match fit_plane(&pts) {
-            Ok((point, normal, rms)) => {
-                let mut out = BTreeMap::new();
-                out.insert("normal".into(), vec3_val(normal));
-                out.insert("point".into(), vec3_val(point));
-                out.insert("rms".into(), CValue::F64Bits(rms));
-                emit_ok(algo, out)
-            }
-            Err(code) => emit_error(code),
-        },
-        "toy.circle.ls@1.0.0" => match fit_circle(&pts) {
-            Ok(fit) => {
-                let mut out = BTreeMap::new();
-                out.insert("centre".into(), vec3_val(fit.centre));
-                out.insert("normal".into(), vec3_val(fit.normal));
-                out.insert("radius".into(), CValue::F64Bits(fit.radius));
-                out.insert("rms".into(), CValue::F64Bits(fit.rms));
-                emit_ok(algo, out)
-            }
-            Err(code) => emit_error(code),
-        },
-        _ => emit_error("unknown_algorithm"),
+    match parse_with_limits(&raw, MAX_CALL_BYTES, 16) {
+        Ok(CValue::Obj(call)) => respond(&call).unwrap_or_else(malformed),
+        _ => malformed(),
     }
 }

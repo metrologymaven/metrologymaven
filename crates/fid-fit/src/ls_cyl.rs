@@ -359,6 +359,8 @@ const BLOCK: usize = red::BLOCK;
 /// `5 x 5` normal-equation Cholesky path (`cond(J_s^T J_s) <= 1e10`). Above this threshold,
 /// the solver fails closed to the full pivoted Householder QR path (`solve_rounds`).
 const FAST_COND_LIMIT: f64 = 1e5;
+/// Largest damping at which a step counts as undamped for the polish of [`solve_fast_lm`].
+const POLISH_LAMBDA: f64 = 1e-6;
 
 /// Borrowed Structure-of-Arrays view of centred, scaled points.
 #[derive(Clone, Copy)]
@@ -1164,6 +1166,10 @@ fn solve_fast_lm(
     let mut lambda: Option<f64> = None;
     let mut pending: Option<StopReason> = None;
     let mut last_accepted = false;
+    // Set when the cost has stopped to change: from then on the first rejected step ends the solve. It
+    // is set only once, and the solve needs that to end: a rejected step counts as no iteration, so
+    // `max_iter` would not stop a solve that tried the same undamped step again and again.
+    let mut settling = false;
 
     loop {
         // Column scaling d_j = ||J[:, j]||_2 = sqrt(H[j, j]).
@@ -1214,12 +1220,23 @@ fn solve_fast_lm(
         // Check deferred stop from the previous step. Because `cur` is always freshly evaluated
         // at `geom`, `r_fac`, `cond_ub`, `cfg.cond_limit`, `rank_tol`, and `gmax` are exact at
         // the current iterate. Polish any accepted `Step` stop that is still non-stationary
-        // (`gmax > 1e-8 * rnorm`); unaccepted stops (`!last_accepted`) terminate immediately.
+        // (`gmax > 1e-8 * rnorm`); unaccepted `Step` stops (`!last_accepted`) terminate immediately.
+        // A `Cost` stop under damping says only that rounding hides the cost of so short a step:
+        // before it counts, an undamped step is tried, which the polish below judges by the gradient.
         if let Some(reason) = pending {
-            let need_polish =
-                last_accepted && reason == StopReason::Step && gmax > 1e-8 * rnorm && iterations < cfg.max_iter;
+            let damped = lambda.is_some_and(|l| l > POLISH_LAMBDA);
+            let need_polish = iterations < cfg.max_iter
+                && match reason {
+                    StopReason::Step => last_accepted && gmax > 1e-8 * rnorm,
+                    StopReason::Cost => !settling && damped && gmax > cfg.tol_grad * rnorm,
+                    _ => false,
+                };
             if need_polish {
                 pending = None;
+                if reason == StopReason::Cost {
+                    settling = true;
+                    lambda = Some(POLISH_LAMBDA);
+                }
             } else {
                 if geom.rad <= 0.0 {
                     return Ok(None);
@@ -1415,8 +1432,10 @@ fn solve_fast_lm(
             // 100 mm bore), `cost = sum (rho_i - rad)^2` hits its O(eps * sqrt(n) * ||r||)
             // rounding floor before the normal-equations gradient `g = J^T r` reaches stationarity.
             // Accept a virtually undamped local Newton step when `cost` stays within that rounding
-            // floor and the exact scaled gradient norm strictly contracts by > 4x.
-            if !accepted && trial == 0 && lam_t <= 1e-6 && cond_ub <= 100.0 && max_delta <= 1e-6 && pred > 0.0 {
+            // floor and the exact scaled gradient norm strictly contracts by > 4x. Short arcs need
+            // this most: the larger the condition (here at most `FAST_COND_LIMIT`), the further off
+            // the parameters are that the same rounding of `cost` hides.
+            if !accepted && trial == 0 && lam_t <= POLISH_LAMBDA && max_delta <= 1e-6 && pred > 0.0 {
                 if let Some(ref ne) = trial_ne {
                     let cost_noise = 1e-14 * (cur.cost + rnorm * sqrt_n * (1.0 + geom.rad));
                     let cost_cap = 1e-6 * cur.cost;
@@ -1470,7 +1489,7 @@ fn solve_fast_lm(
                 // not lower the residual norm further.
                 pending = Some(StopReason::Step);
             }
-            if pending.is_none() && pred <= tc && act.abs() <= tc {
+            if pending.is_none() && ((pred <= tc && act.abs() <= tc) || (settling && !accepted)) {
                 pending = Some(StopReason::Cost);
             }
             if accepted || pending.is_some() {

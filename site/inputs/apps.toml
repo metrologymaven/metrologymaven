@@ -1,0 +1,23 @@
+[[app]]
+id = "report"
+job = "Signed FAI, PPAP and SPC reporting from any instrument"
+phase = "P1a"
+owner = "RPT"
+
+[[app]]
+id = "inspect"
+job = "Scan-to-CAD comparison, GD&T evaluation and replayable colour maps"
+phase = "P1b"
+owner = "SCAN"
+
+[[app]]
+id = "probe"
+job = "Open-standard CMM programming, simulation and execution (I++ DME & DMIS)"
+phase = "P2"
+owner = "CMM"
+
+[[app]]
+id = "network"
+job = "Multi-instrument laser-tracker and portable metrology networks with uncertainty"
+phase = "P3"
+owner = "LVM"

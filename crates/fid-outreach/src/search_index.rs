@@ -695,18 +695,38 @@ pub fn build(edition: &Path, max_bytes: u64, max_input: u64) -> Result<Built, Se
     let mut rels = Vec::new();
     walk(edition, "", 0, &mut rels)?;
     rels.sort();
+    build_pages(edition, &rels, max_bytes, max_input, |rel| {
+        let path = edition.join(rel);
+        read_bounded(&path, MAX_PAGE_BYTES).map_err(|e| unreadable(&path, e))
+    })
+}
+
+/// Also used by docs-build to index the sorted pages before publishing any output.
+pub(crate) fn build_pages<B: AsRef<[u8]>>(
+    edition: &Path,
+    rels: &[String],
+    max_bytes: u64,
+    max_input: u64,
+    read_page: impl Fn(&str) -> Result<B, SearchError>,
+) -> Result<Built, SearchError> {
+    if rels.len() > MAX_PAGES {
+        return Err(unreadable(edition, "too many pages"));
+    }
     let mut index = Index::default();
     let mut mcp_unavailable = BTreeSet::new();
     let mut input = 0u64;
     let mut estimate = fixed_bytes();
     for (n, rel) in rels.iter().enumerate() {
-        let path = edition.join(rel);
-        let bytes = read_bounded(&path, MAX_PAGE_BYTES).map_err(|e| unreadable(&path, e))?;
+        let page_bytes = read_page(rel)?;
+        let bytes = page_bytes.as_ref();
+        if bytes.len() > MAX_PAGE_BYTES {
+            return Err(unreadable(&edition.join(rel), "page exceeds size limit"));
+        }
         input += bytes.len() as u64;
         if input > max_input {
             return Err(unreadable(edition, format!("edition holds more than {max_input} bytes of HTML")));
         }
-        let text = String::from_utf8_lossy(&bytes);
+        let text = String::from_utf8_lossy(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if ref_page(rel).is_some_and(|(_, rank)| rank == MCP_RANK) && text.contains(UNAVAILABLE_MARKER) {
             mcp_unavailable.insert(rel.clone());
@@ -752,14 +772,14 @@ pub fn build(edition: &Path, max_bytes: u64, max_input: u64) -> Result<Built, Se
             return Ok(Built::OverBudget { at_least: estimate });
         }
     }
-    index.names = names_table(&rels, &mcp_unavailable);
+    index.names = names_table(rels, &mcp_unavailable);
     Ok(Built::Index(index))
 }
 
 /// Reads `max_bytes` (a positive integer) from the budget TOML file.
 pub fn read_budget(path: &Path) -> Result<u64, SearchError> {
     let bad = |reason: String| SearchError::BudgetParse { path: path.display().to_string(), reason };
-    let bytes = read_bounded(path, MAX_BUDGET_BYTES).map_err(&bad)?;
+    let bytes = read_bounded(path, MAX_BUDGET_BYTES).map_err(bad)?;
     let text = String::from_utf8(bytes).map_err(|_| bad("not valid UTF-8".to_string()))?;
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| bad(e.message().to_string()))?;
     match table.get("max_bytes") {

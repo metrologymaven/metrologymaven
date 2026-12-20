@@ -145,14 +145,26 @@ fn malformed_sources_are_refused() {
     let record = String::from_utf8(read("toolchain-record.json")).unwrap().replace(lock.as_str(), other.as_str());
     fs::write(dir.join("toolchain-record.json"), record).unwrap();
     assert!(matches!(core_in(&dir).unwrap_err(), GenError::SourceInvalid { field: "toolchain_digest", .. }));
-    // An RDL release file without results_digest.
-    let dir = copy("rdl-no-results");
-    fs::write(
-        dir.join("rdl-release.json"),
-        br#"{"suite_digest":"sha256:a30442beb62ae2865d28bbad88d059682d6c77ec797c4dbad2ec56f1de9aded4"}"#,
-    )
-    .unwrap();
-    assert!(matches!(core_in(&dir).unwrap_err(), GenError::SourceInvalid { field: "reference_results_digest", .. }));
+    // Two pre-releases, a name that the suite digest does not cover, and a file that has
+    // only the digest.
+    let release = String::from_utf8(read("rdl-release.json")).unwrap();
+    let renamed = release.replace("rdl-release-0.1.0", "rdl-release-0.2.0");
+    assert_ne!(renamed, release);
+    let early = |file| String::from_utf8(read(file)).unwrap();
+    let digest = &release[release.find("\"suite_digest\"").unwrap()..];
+    let cases = [
+        (early("rdl-candidate.json"), "rdl-release-0.1.0-candidate.1 is a pre-release"),
+        (early("rdl-rc.json"), "rdl-release-0.1.0-rc.1 is a pre-release"),
+        (renamed, "suite_digest is not that of the members and the name"),
+        (format!("{{{digest}"), "schema, name and suite_digest have to be strings"),
+    ];
+    for (text, why) in cases {
+        let dir = copy("rdl-invalid");
+        fs::write(dir.join("rdl-release.json"), text).unwrap();
+        let e = core_in(&dir).unwrap_err();
+        assert!(matches!(e, GenError::SourceInvalid { field: "reference_suite_digest", .. }), "{e}");
+        assert!(e.to_string().ends_with(why), "{e}");
+    }
     // An unknown native_gate value.
     let dir = copy("gate-unknown");
     fs::write(dir.join("native-gate.toml"), "native_gate = \"always\"\n").unwrap();

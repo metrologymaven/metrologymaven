@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # ECO.REL.PROC.NOTES: Release notes generator
@@ -82,7 +82,7 @@ Generates `release-notes.md` for a release from an exported list of merged PRs s
   - **Label precedence.** A PR goes to the group of whichever of its labels comes first in the fixed order (feature, fix, security, breaking, docs, internal), not to its `labels[0]`, because code hosts do not order labels. Labels compare ASCII case-insensitively.
   - **Evidence digest.** The SHA-256 of `<reports>/evidence/statement.json` (the `QUAL.EVID.LAYOUT` statement).
   - **High threat count.** `counts.high` of `<reports>/threat/register-summary.json`, schema `qual-threat-summary/1` (`QUAL.THREAT.REG`); when `high_ids` is present its length must match.
-  - **Tier 2 build failures.** The `notes` strings of the gate with ID `pkg-plan` in `release-gates.json`. This is an assumption about the output of `ECO.REL.PROC.GATES`, which is not built yet; the notes fail closed (exactly one gate `pkg-plan`, exact ID, with a `notes` array, each note at most 1 024 bytes, else `INPUT-PARSE`).
+  - **Tier 2 build failures.** The `notes` strings of the gate with ID `pkg-plan` in `release-gates.json`, the verdict before the approval that `ECO.REL.PROC.GATES` writes. The notes fail closed (`INPUT-PARSE`) unless the file has schema `release-gates/1`, stage `approval` and `pre_tag: false` (a verdict before the tag leaves every other gate `pending`), and exactly one gate `pkg-plan`, exact ID, with status `pass` or `block` and a `notes` array, each note at most 1 024 bytes.
   - **Title rendering.** REQ-005's escaping is done by showing each title (and gate note) as a CommonMark code span with a fence longer than any backtick run in it, after control and format (Cf) characters become spaces and the text is cut to 200 characters. Backslash escapes alone would not stop GitHub's bare-URL, `www.` and e-mail autolinks or `@mention`s.
 
 ## Children

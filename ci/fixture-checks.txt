@@ -13,6 +13,7 @@ cargo run -q -p fid-design -- space-check --root design
 cargo xtask convergence-check --manifest fixtures/aln/bfit/stop-manifest.json
 cargo xtask convergence-doc --manifest fixtures/aln/qa/hist-manifest/fixed.json --check fixtures/aln/qa/hist-manifest/expected-fragment.md
 python -m unittest discover -s tools/house_rules/tests -v
+python -m unittest discover -s tools/rdl/tests
 python -m unittest discover -s tools/repo_template/tests -v
 python -m unittest discover -s tools/tests -v
 python ci/keystore/key-bytes-scan
@@ -20,6 +21,7 @@ python ci/keystore/key-bytes-scan --uv-release-issue
 python ci/trust/check-mapping --self-test
 python crates/fid-io-plugin/abi/gen_abi.py --check
 python crates/fid-report-pdf/fontgen/make_fonts.py --check
+python crates/fid-val/rdl/make_tables.py --check
 python fixtures/agent/harness/runs/make_record_fixtures.py --check
 python fixtures/agent/harness/runs/make_runs.py --check
 python fixtures/agent/local/make_fixtures.py --check
@@ -258,6 +260,7 @@ python fixtures/man/make_implclosure_fixtures.py --check
 python fixtures/man/make_kci_fixtures.py --check
 python fixtures/man/make_manifest_fixtures.py --check
 python fixtures/man/repro/make_fixtures.py --check
+python fixtures/man/val-kernel-v1/make_fixtures.py --check
 python fixtures/man/val-toy-v1/make_fixtures.py --check
 python fixtures/man/wasm/make_fixtures.py --check
 python fixtures/man/xart-calls-v1/make_fixtures.py --check
@@ -319,17 +322,24 @@ python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
 python fixtures/projects/make_min_project.py --check
 python fixtures/qual/evid/anom/make_fixtures.py --check
+python fixtures/qual/evid/assemble/make_fixtures.py --check
+python fixtures/qual/evid/layout/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
+python fixtures/qual/sbom/scan/make_fixtures.py --check
+python fixtures/qual/sbom/vex/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
+python fixtures/qual/threat/review/make_fixtures.py --check
 python fixtures/qual/threat/trigger/make_fixtures.py --check
 python fixtures/qual/vap/proto/make_fixtures.py --check
 python fixtures/qual/vap/tpl/make_cases.py --check
 python fixtures/rdl/ext/lic/make_fixtures.py --check
 python fixtures/rdl/format/make_fixtures.py --check
+python fixtures/rdl/freeze/make_fixtures.py --check
 python fixtures/rdl/gen/geom/make_fixtures.py --check
 python fixtures/rdl/gen/hprec/make_fixtures.py --check
 python fixtures/rdl/gen/lsnull/make_fixtures.py --check
+python fixtures/rdl/gen/make/make_fixtures.py --check
 python fixtures/rdl/gen/stress/make_fixtures.py --check
 python fixtures/rdl/gen/xcheck/make_fixtures.py --check
 python fixtures/rdl/rep/make_cases.py --check
@@ -337,6 +347,7 @@ python fixtures/rdl/tracim/arch/make_fixtures.py --check
 python fixtures/rdl/tracim/mock/make_fixtures.py --check
 python fixtures/rec/adopt/make_fixtures.py --check
 python fixtures/rec/life/make_fixtures.py --check
+python fixtures/rel/gates/make_fixtures.py --check
 python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check

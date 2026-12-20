@@ -1,0 +1,23 @@
+[[app]]
+id = "inspect"
+job = "Check scans against CAD models."
+owner = "vacant"
+phase = "P1b"
+
+[[app]]
+id = "probe"
+job = "Program a measuring machine."
+owner = "vacant"
+phase = "P2"
+
+[[app]]
+id = "network"
+job = "Align multiple instruments."
+owner = "vacant"
+phase = "P3"
+
+[[app]]
+id = "report"
+job = "Prepare inspection reports."
+owner = "vacant"
+phase = "P1a"
