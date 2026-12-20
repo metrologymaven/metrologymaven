@@ -1,0 +1,43 @@
+name: Offline demo kits
+on:
+  push:
+    branches: [main]
+    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "brand/**", ".github/workflows/launch-kits.yml"]
+  pull_request:
+    paths: ["kits/**", "crates/fid-outreach/**", "crates/fid-brand-lint/**", "fixtures/outr/launch/kit/**", "brand/**", ".github/workflows/launch-kits.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p fid-outreach
+      - name: Replay each kit in a fresh container with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_kit() {
+            local kit="$1" roster="$2" checklist="$3" author="$4"
+            test -d "$kit" && test ! -L "$kit" && test -f "$kit/kit.toml"
+            test -f "$roster" && test -f "$checklist" && test -n "$author"
+            docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user 65534:65534 --pids-limit 128 \
+              --tmpfs /tmp:rw,nosuid,nodev,size=2g,mode=1777 \
+              -v "$PWD/target/debug/fid-outreach:/bin/fid-outreach:ro" \
+              -v "$PWD/crates/fid-brand-lint/rules:/rules:ro" -v "$PWD/$kit:/kit:ro" \
+              -v "$PWD/$roster:/roster.txt:ro" -v "$PWD/$checklist:/checklist.toml:ro" \
+              ubuntu:24.04 /bin/fid-outreach kit-check --kit /kit --rules /rules/claim-rules.toml \
+                --roster /roster.txt --checklist /checklist.toml --author "$author" --run
+          }
+          fixture=fixtures/outr/launch/kit
+          check_kit "$fixture/ok" "$fixture/roster.txt" "$fixture/checklist.toml" alice
+          shopt -s nullglob
+          for folder in kits/*/; do
+            kit="${folder%/}"
+            check_kit "$kit" brand/reviewers.txt brand/trade-dress-checklist.toml "$(<"$kit.author")"
+          done
