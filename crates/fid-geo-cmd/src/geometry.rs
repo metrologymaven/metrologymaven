@@ -12,7 +12,7 @@ use crate::{
     ConversionRecord, FramePrincipal, GeoTx, SelectionRegistry, Surface,
 };
 use crate::{ElementTree, GeoCmdError, TreeEntry};
-use std::{collections::BTreeMap, io::Read, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, io::Read};
 
 #[cfg(not(target_family = "wasm"))]
 pub mod bus;
@@ -62,7 +62,7 @@ pub struct Context<'a, 'tx> {
     pub topology: &'a dyn TopologyLookup,
     pub selections: &'a SelectionRegistry,
     pub principal: &'a FramePrincipal,
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a dyn dist_cmds::Cancellation,
     /// True while recording or running a Command Program.
     pub recording: bool,
 }
@@ -93,7 +93,7 @@ impl CadDocument {
     /// A command ID without its major. All commands here implement major 1.
     pub fn execute(&mut self, ctx: &mut Context<'_, '_>, surface: Surface, cmd: &str, params: &V) -> Result<V> {
         let mut conversion = None;
-        if ctx.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        if ctx.cancel.is_cancelled() {
             return Err(error("cancelled", cmd));
         }
         let read = match cmd {
@@ -163,7 +163,18 @@ impl CadDocument {
     /// Replay a sequence against the same starting project, retaining recorded
     /// UUIDv7 observations. Reject divergence without publishing a partial state.
     pub fn replay_exact(&mut self, ctx: &mut Context<'_, '_>, entries: &[JournalEntry]) -> Result<()> {
-        let mut staged = self.clone();
+        self.replay_with(ctx, entries, |_| Ok(()))
+    }
+
+    /// Prepare the bus projection before committing any of the staged edits.
+    fn replay_with<T>(
+        &mut self,
+        ctx: &mut Context<'_, '_>,
+        entries: &[JournalEntry],
+        project: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let mut staged =
+            Self { collections: self.collections.clone(), nominals: self.nominals.clone(), ..Self::default() };
         let mut edges = ctx.tx.edges.clone();
         let mut states = ctx.tx.states.clone();
         let mut tree = ReplayTree { base: ctx.tx.tree, edits: BTreeMap::new(), additions: BTreeMap::new() };
@@ -192,12 +203,15 @@ impl CadDocument {
             }
             staged.journal.push(actual);
         }
+        let projection = project(&staged)?;
         let edits = tree.edits;
         ctx.tx.tree.document_edits(edits)?;
         *ctx.tx.edges = edges;
         *ctx.tx.states = states;
-        *self = staged;
-        Ok(())
+        self.collections = staged.collections;
+        self.nominals = staged.nominals;
+        self.journal.extend(staged.journal);
+        Ok(projection)
     }
 
     pub fn invoke_mcp(&mut self, ctx: &mut Context<'_, '_>, tool: &str, params: &[u8]) -> Result<Vec<u8>> {

@@ -6,9 +6,12 @@ mod geo_common;
 
 use fid_bus::{
     error::{BusError, Code},
-    handler::{effects_check, CancelToken, EntityId, EntityRef, Event, EventType, HandlerCtx, HandlerSet, SettingKey, StateView},
-    validate::{CommandTable, validate_params_json},
+    handler::{
+        effects_check, CancelToken, EntityId, EntityRef, Event, EventType, HandlerCtx, HandlerSet, SettingKey,
+        StateView,
+    },
     principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable},
+    validate::{validate_params_json, CommandTable},
 };
 use fid_canon::{CValue as V, Digest};
 use fid_geo_cmd::geometry::bus::{is_geometry_event, register, GeometryHost, GeometryState};
@@ -26,18 +29,28 @@ impl GeometryHost for Host {
 
 struct View;
 impl StateView for View {
-    fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> { None }
-    fn head(&self) -> Digest { Digest([0;32]) }
-    fn setting(&self, _: &SettingKey) -> Option<V> { None }
+    fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
+        None
+    }
+    fn head(&self) -> Digest {
+        Digest([0; 32])
+    }
+    fn setting(&self, _: &SettingKey) -> Option<V> {
+        None
+    }
 }
 
 struct Desk(SessionKey);
 impl Channel for Desk {
-    fn kind(&self) -> ChannelKind { ChannelKind::Gui }
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Gui
+    }
     fn authenticated_identity(&self) -> Option<Identity> {
         Some(Identity::new(PrincipalId::new("desk").unwrap()))
     }
-    fn session(&self) -> &SessionKey { &self.0 }
+    fn session(&self) -> &SessionKey {
+        &self.0
+    }
 }
 
 struct Bus {
@@ -49,7 +62,7 @@ struct Bus {
 
 impl Bus {
     fn new(p: Project) -> Self {
-        let namespace = Uuid::from_bytes([9;16]);
+        let namespace = Uuid::from_bytes([9; 16]);
         let mut state = GeometryState::new(namespace);
         state.tree = p.tree;
         state.source = Arc::new(p.blobs);
@@ -65,32 +78,40 @@ impl Bus {
         let mut sessions = SessionTable::new();
         let desk = Desk(sessions.open_session(SessionId::new("desk").unwrap()).unwrap());
         let ctx = HandlerCtx::derive(&sessions, &desk, 0, CancelToken::never()).unwrap();
-        let defs = fid_geo_cmd::command_defs().unwrap().into_iter().filter(|d|handlers.get(&format!("{}@1",d.id)).is_ok()).collect();
-        let table = CommandTable::build(View.head(),defs,fid_registry::Catalogue::geo_frame().unwrap(),&Default::default()).unwrap();
-        assert!(table.compile_errors().is_empty(),"{:?}",table.compile_errors());
+        let defs = fid_geo_cmd::command_defs()
+            .unwrap()
+            .into_iter()
+            .filter(|d| handlers.get(&format!("{}@1", d.id)).is_ok())
+            .collect();
+        let table =
+            CommandTable::build(View.head(), defs, fid_registry::Catalogue::geo_frame().unwrap(), &Default::default())
+                .unwrap();
+        assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
         Self { host, handlers, ctx, table }
     }
 
-    fn state(&self) -> Arc<GeometryState> { self.host.snapshot(&View).unwrap() }
+    fn state(&self) -> Arc<GeometryState> {
+        self.host.snapshot(&View).unwrap()
+    }
 
-    fn invoke(&self, command: &str, json: &str) -> Result<(Vec<Event>,V),BusError> {
+    fn invoke(&self, command: &str, json: &str) -> Result<(Vec<Event>, V), BusError> {
         let key = format!("geo.{command}@1");
         let handler = self.handlers.get(&key)?;
         let def = self.handlers.def(&key)?;
-        let resolved = self.table.resolve(&def.id,1,self.ctx.principal())?;
-        let params = validate_params_json(&resolved,json.as_bytes(),&View)?.into_params();
-        let (events, result) = handler.run_with_result(&View,&params,&self.ctx).map_err(|e|e.into_bus_error())?;
-        effects_check(def,&events)?;
+        let resolved = self.table.resolve(&def.id, 1, self.ctx.principal())?;
+        let params = validate_params_json(&resolved, json.as_bytes(), &View)?.into_params();
+        let (events, result) = handler.run_with_result(&View, &params, &self.ctx).map_err(|e| e.into_bus_error())?;
+        effects_check(def, &events)?;
         let result = result.unwrap();
         resolved.validate_result(&result)?;
-        Ok((events,result))
+        Ok((events, result))
     }
 
-    fn apply(&self, event:&Event) -> Result<(),BusError> {
+    fn apply(&self, event: &Event) -> Result<(), BusError> {
         Arc::make_mut(&mut *self.host.0.lock().unwrap()).apply(event)
     }
 
-    fn commit(&self, command:&str, json:&str) -> Event {
+    fn commit(&self, command: &str, json: &str) -> Event {
         let before = self.state();
         let (mut events, result) = self.invoke(command, json).unwrap();
         assert!(Arc::ptr_eq(&before, &self.state()));
@@ -115,19 +136,26 @@ fn stored_body_commands_read_without_writing_and_extract_replays() {
     assert!(!rows(field(&values, "ids")).is_empty());
     let (events, report) = bus.invoke("validate_body", &body).unwrap();
     assert!(events.is_empty());
-    assert!(rows(field(&report,"defects")).is_empty());
-    let (events, results) = bus.invoke("project_points", &format!(r#"{{"target":"{id}","points":[[0.5,0.5,2]]}}"#)).unwrap();
+    assert!(rows(field(&report, "defects")).is_empty());
+    let (events, results) =
+        bus.invoke("project_points", &format!(r#"{{"target":"{id}","points":[[0.5,0.5,2]]}}"#)).unwrap();
     assert!(events.is_empty());
-    assert_eq!(rows(field(&results,"results")).len(),1);
+    assert_eq!(rows(field(&results, "results")).len(), 1);
     let before = bus.state();
     let args = format!(r##"{{"body":"{id}","vertices":["#1","#2"]}}"##);
     let event = bus.commit("extract_nominal", &args);
     assert_eq!(event.type_id().as_str(), "CadNominalsExtracted");
-    assert_eq!(bus.state().document.nominals.elements().len(),2);
-    assert_eq!(bus.state().edges.edge_count(),2);
+    assert_eq!(bus.state().document.nominals.elements().len(), 2);
+    assert_eq!(bus.state().edges.edge_count(), 2);
+    assert_eq!(bus.state().entities().count(), 2);
+    for (id, body) in bus.state().entities() {
+        let key = EntityId::new(&id.to_string()).unwrap();
+        assert_eq!(bus.state().entity(&key).unwrap().kind, "cad_nominal");
+        assert_eq!(bus.state().body(&id), Some(body));
+    }
     let mut reopened = (*before).clone();
     reopened.apply(&event).unwrap();
-    assert_eq!(reopened.document.nominals,bus.state().document.nominals);
+    assert_eq!(reopened.document.nominals, bus.state().document.nominals);
     assert_eq!(reopened.edges, bus.state().edges);
     let missing = Bus::new(Project::new());
     let err = missing.invoke("describe_body", &body).unwrap_err();
@@ -138,42 +166,68 @@ fn stored_body_commands_read_without_writing_and_extract_replays() {
 }
 
 #[test]
+fn refusals_keep_bounded_diagnostics_without_echoing_labels_or_names() {
+    let mut p = Project::new();
+    let id = p.body(fixture::build("../nominal/proj_block/body"));
+    let bus = Bus::new(p);
+    let event = bus.commit("create_group", r#"{"name":"private name"}"#);
+    let gid = Uuid::parse(s(field(field(event.body(), "result"), "id"))).unwrap();
+    let deps =
+        (1..=25).map(|n| fid_dep::EdgesSet::new(Uuid::from_bytes([n; 16]), vec![gid]).unwrap()).collect::<Vec<_>>();
+    Arc::make_mut(&mut *bus.host.0.lock().unwrap()).edges.apply(&deps).unwrap();
+    let e = bus.invoke("delete_group", r#"{"group":"private name"}"#).unwrap_err();
+    let message = e.detail().as_untrusted_str();
+    assert!(message.contains("in_use") && !message.contains("private name"));
+    for n in 1..=25 {
+        assert_eq!(message.contains(&Uuid::from_bytes([n; 16]).to_string()), n <= 20);
+    }
+    let e = bus.invoke("extract_nominal", &format!(r#"{{"body":"{id}","faces":["f.freeform"]}}"#)).unwrap_err();
+    let message = e.detail().as_untrusted_str();
+    assert!(message.contains("nothing_recognised") && message.contains("best_deviation_m="));
+    assert!(message.contains(&fid_project::value_digest(b"f.freeform").to_string()));
+    assert!(!message.contains("f.freeform"));
+    assert_eq!(bus.state().document.journal.len(), 1);
+}
+
+#[test]
 fn all_collection_commands_replay_exactly_and_bad_proposals_do_not_publish() {
     let mut p = Project::new();
     let body = p.body(fixture::build("cube_labelled"));
     let bus = Bus::new(p);
     let mut reopened = (*bus.state()).clone();
     let commands = [
-        ("create_group",r#"{"name":"one"}"#.into()),
-        ("create_layer",r#"{"name":"two"}"#.into()),
-        ("assign_group",format!(r#"{{"group":"one","add":[{{"body":"{body}"}}]}}"#)),
-        ("assign_layer",format!(r#"{{"layer":"two","add":[{{"body":"{body}"}}]}}"#)),
-        ("rename_group",r#"{"group":"one","name":"new group"}"#.into()),
-        ("rename_layer",r#"{"layer":"two","name":"new layer"}"#.into()),
-        ("hide_layer",r#"{"layer":"new layer"}"#.into()),
-        ("show_layer",r#"{"layer":"new layer"}"#.into()),
-        ("delete_group",r#"{"group":"new group"}"#.into()),
-        ("delete_layer",r#"{"layer":"new layer"}"#.into()),
+        ("create_group", r#"{"name":"one"}"#.into()),
+        ("create_layer", r#"{"name":"two"}"#.into()),
+        ("assign_group", format!(r#"{{"group":"one","add":[{{"body":"{body}"}}]}}"#)),
+        ("assign_layer", format!(r#"{{"layer":"two","add":[{{"body":"{body}"}}]}}"#)),
+        ("rename_group", r#"{"group":"one","name":"new group"}"#.into()),
+        ("rename_layer", r#"{"layer":"two","name":"new layer"}"#.into()),
+        ("hide_layer", r#"{"layer":"new layer"}"#.into()),
+        ("show_layer", r#"{"layer":"new layer"}"#.into()),
+        ("delete_group", r#"{"group":"new group"}"#.into()),
+        ("delete_layer", r#"{"layer":"new layer"}"#.into()),
     ];
-    for (cmd,args) in commands {
-        let event = bus.commit(cmd,&args);
+    for (cmd, args) in commands {
+        let event = bus.commit(cmd, &args);
         assert_eq!(event.type_id().as_str(), "CadCollectionsChanged");
-        if cmd=="create_group" {
+        if cmd == "create_group" {
             let mut body = event.body().clone();
-            let V::Obj(fields) = &mut body else {panic!()};
-            let V::Obj(result) = fields.get_mut("result").unwrap() else {panic!()};
-            result.insert("digest".into(),V::Str("wrong".into()));
-            assert!(reopened.apply(&Event::new(event.type_id().clone(),body)).is_err());
-            assert!(reopened.apply(&Event::new(EventType::new("CadNominalsExtracted").unwrap(), event.body().clone())).is_err());
+            let V::Obj(fields) = &mut body else { panic!() };
+            let V::Obj(result) = fields.get_mut("result").unwrap() else { panic!() };
+            result.insert("digest".into(), V::Str("wrong".into()));
+            assert!(reopened.apply(&Event::new(event.type_id().clone(), body)).is_err());
+            assert!(reopened
+                .apply(&Event::new(EventType::new("CadNominalsExtracted").unwrap(), event.body().clone()))
+                .is_err());
             assert!(reopened.document.collections.groups().is_empty());
             assert!(reopened.document.journal.is_empty());
-            assert_eq!(reopened.tree.len(),1);
+            assert_eq!(reopened.tree.len(), 1);
         }
         reopened.apply(&event).unwrap();
-        assert_eq!(reopened.document.collections,bus.state().document.collections);
+        assert_eq!(reopened.document.collections, bus.state().document.collections);
         assert_eq!(reopened.document.journal, bus.state().document.journal);
-        assert_eq!(reopened.edges,bus.state().edges);
+        assert_eq!(reopened.edges, bus.state().edges);
     }
-    assert_eq!(reopened.tree.len(),1);
-    assert!(reopened.document.journal.iter().all(|entry| entry.principal.principal_id()=="desk"));
+    assert_eq!(reopened.tree.len(), 1);
+    assert!(reopened.document.journal.iter().all(|entry| entry.principal.principal_id() == "desk"));
 }

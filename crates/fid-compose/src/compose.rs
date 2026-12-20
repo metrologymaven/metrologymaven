@@ -200,8 +200,11 @@ impl BusEnv for SystemEnv {
 
 // ------------------------------------------------------------------ the composition
 
+type GeometryLoader = dyn Fn(Uuid, &mut GeometryState) -> Result<(), BusError> + Send + Sync;
+
 /// The command table and handler sources every bus of a process is built from.
 pub struct Composition {
+    geometry_loader: Option<Arc<GeometryLoader>>,
     table: Arc<CommandTable>,
     defs: BTreeMap<String, CommandDef>,
     manifests: Manifests,
@@ -248,7 +251,7 @@ impl Composition {
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
-        Ok(Composition { table: Arc::new(table), defs, manifests, sources, unwired, free })
+        Ok(Composition { geometry_loader: None, table: Arc::new(table), defs, manifests, sources, unwired, free })
     }
 
     /// Every major of the manifest, as `name@major`.
@@ -297,6 +300,17 @@ impl Composition {
     pub fn wired_free(&self) -> Result<BTreeSet<String>, BusError> {
         let set = self.free_sources()?;
         Ok(self.defs.keys().filter(|id| set.get(id).is_ok()).cloned().collect())
+    }
+
+    /// Attach immutable imported geometry for a project namespace. Only the trusted host
+    /// supplies this data. Calls cannot choose a file or replace the project's base state.
+    /// The same snapshot is used for normal replay, undo and read-only head refresh.
+    pub fn with_geometry_loader(
+        mut self,
+        load: impl Fn(Uuid, &mut GeometryState) -> Result<(), BusError> + Send + Sync + 'static,
+    ) -> Self {
+        self.geometry_loader = Some(Arc::new(load));
+        self
     }
 
     /// Use the same approved filesystem snapshot as the host that opened the project.
@@ -417,7 +431,12 @@ impl Composition {
         };
         let identified = folded.identified;
         let reads_only = matches!(project.inner, Inner::ReadOnly { .. });
-        let held = folded.held(namespace)?;
+        let mut base = GeometryState::new(namespace);
+        if let Some(load) = &self.geometry_loader {
+            load(namespace, &mut base)?;
+        }
+        let base = Arc::new(base);
+        let held = folded.held(namespace, Arc::clone(&base))?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -440,7 +459,7 @@ impl Composition {
             cell: Mutex::new(Cell { held, pending: 0, at }),
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
-            past: Some(Past { store: scan, namespace, identified }),
+            past: Some(Past { store: scan, namespace, identified, base }),
             reads_only,
         });
         let parts = ProjectParts {
@@ -723,23 +742,17 @@ struct Folded {
 }
 
 impl Folded {
-    fn held(self, namespace: Uuid) -> Result<Held, BusError> {
+    fn held(self, namespace: Uuid, mut geometry: Arc<GeometryState>) -> Result<Held, BusError> {
         let tree = replay_tree(namespace, &self.tree)?;
-        distinct(&self.containers, &tree)?;
         let mut values = Values::new();
         for e in self.tree.iter().flatten() {
             add_value(&mut values, &e.event_type, &e.body)?;
         }
-        let mut geometry = GeometryState::new(namespace);
         for event in &self.geometry {
-            geometry.apply(event)?;
+            Arc::make_mut(&mut geometry).apply(event)?;
         }
-        Ok(Held {
-            geometry: Arc::new(geometry),
-            containers: Arc::new(self.containers),
-            tree: Arc::new(tree),
-            values: Arc::new(values),
-        })
+        distinct(&self.containers, &tree, &geometry)?;
+        Ok(Held { geometry, containers: Arc::new(self.containers), tree: Arc::new(tree), values: Arc::new(values) })
     }
 }
 
@@ -818,7 +831,12 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
 }
 
 /// Refuses an ID that is both a container and an entity of the tree: a call would see only one.
-fn distinct(containers: &Containers, tree: &TreeState) -> Result<(), BusError> {
+fn distinct(containers: &Containers, tree: &TreeState, geometry: &GeometryState) -> Result<(), BusError> {
+    for (id, _) in geometry.entities() {
+        if containers.contains_key(&id) || tree.tree().entity(&id).is_some() {
+            return Err(invariant(&format!("{id} is both a CAD entity and an existing project entity")));
+        }
+    }
     match containers.keys().find(|id| tree.tree().entity(id).is_some()) {
         Some(id) => Err(invariant(&format!("{id} is a container and an entity of the element tree"))),
         None => Ok(()),
@@ -958,11 +976,15 @@ impl Held {
                 add_value(values, e.type_id().as_str(), e.body())?;
             }
         }
-        distinct(&self.containers, &self.tree)
+        distinct(&self.containers, &self.tree, &self.geometry)
     }
 
     fn body(&self, id: &Uuid) -> Option<&CValue> {
-        self.containers.get(id).map(|(_, _, body)| body).or_else(|| self.tree.tree().entity(id).map(|(_, body)| body))
+        self.containers
+            .get(id)
+            .map(|(_, _, body)| body)
+            .or_else(|| self.tree.tree().entity(id).map(|(_, body)| body))
+            .or_else(|| self.geometry.body(id))
     }
 
     /// Every container with its body.
@@ -978,9 +1000,12 @@ impl Held {
         // A commit that leaves the tree or the containers alone shares them with the state before.
         let containers = (!Arc::ptr_eq(&self.containers, &before.containers)).then_some([self, before]);
         let tree = (!Arc::ptr_eq(&self.tree, &before.tree)).then_some([self, before]);
+        let geometry = (!Arc::ptr_eq(&self.geometry, &before.geometry)).then_some([self, before]);
         let of = |i: usize| {
             let containers = containers.iter().flat_map(move |h| h[i].contained());
-            containers.chain(tree.iter().flat_map(move |h| h[i].tree.tree().entities()))
+            containers
+                .chain(tree.iter().flat_map(move |h| h[i].tree.tree().entities()))
+                .chain(geometry.iter().flat_map(move |h| h[i].geometry.entities()))
         };
         for (id, body) in of(0) {
             if before.body(&id) != Some(body) {
@@ -1021,6 +1046,7 @@ struct ProjectState {
 
 /// The entries of an open project and what never changes while it is open.
 struct Past {
+    base: Arc<GeometryState>,
     store: Arc<Store>,
     namespace: Uuid,
     identified: bool,
@@ -1036,7 +1062,7 @@ impl Past {
                 Detail::new("the project was given its identity since it was opened; open it again"),
             ));
         }
-        folded.held(self.namespace)
+        folded.held(self.namespace, Arc::clone(&self.base))
     }
 
     /// The project after the move `from` one state `to` another on `branch`, read again from the
@@ -1055,7 +1081,7 @@ impl Past {
                 Detail::new("the project got its identity in between; that cannot be undone or redone"),
             ));
         }
-        folded.held(self.namespace)
+        folded.held(self.namespace, Arc::clone(&self.base))
     }
 }
 
@@ -1153,7 +1179,7 @@ impl StateView for ProjectView {
         if let Some((id, (kind, body))) = self.held.values.get_key_value(id) {
             return Some(EntityRef { id, kind, body });
         }
-        self.held.tree.entity(id)
+        self.held.tree.entity(id).or_else(|| self.held.geometry.entity(id))
     }
 
     fn head(&self) -> Digest {
@@ -1461,7 +1487,8 @@ mod tests {
         assert!(changed.len() == 2 && changed.contains(&ID) && changed.contains(&list.as_str()), "{changed:?}");
         let replay = |body: CValue| {
             let tree = vec![vec![TreeEvent::new(POINT_SET_CREATED, body)]];
-            Folded { geometry: Vec::new(), containers: Containers::new(), tree, identified: false }.held(namespace)
+            Folded { geometry: Vec::new(), containers: Containers::new(), tree, identified: false }
+                .held(namespace, Arc::new(GeometryState::new(namespace)))
         };
         let replayed = replay(body(&digest)).unwrap();
         // What a handler gets that looks up the digest.
@@ -1483,7 +1510,7 @@ mod tests {
         let commits = [body(&digest), CValue::Obj(more)].map(|b| vec![TreeEvent::new(POINT_SET_CREATED, b)]);
         let both =
             Folded { geometry: Vec::new(), containers: Containers::new(), tree: commits.to_vec(), identified: false };
-        let both = both.held(namespace).unwrap();
+        let both = both.held(namespace, Arc::new(GeometryState::new(namespace))).unwrap();
         there(&both, &digest, &value);
         there(&both, &second, &other);
         // A fit of them has a value of its own kind (KRN.LSQ.CMD).

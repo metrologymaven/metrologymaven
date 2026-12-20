@@ -5,8 +5,8 @@ use crate::{
     ConversionRecord, ElementTree, SelectionRegistry, TreeEntry,
 };
 use fid_geo_dist::{
-    project_batch, summary, BatchConfig, BatchSummary, BodyTarget, FaceSetTarget, MeshTarget, Projection,
-    ProjectionOptions, ProjectionTarget, SignTarget, TriangleSubset,
+    batch::project_batch_checked, summary, BatchConfig, BatchSummary, BodyTarget, FaceSetTarget, MeshTarget,
+    Projection, ProjectionOptions, ProjectionTarget, SignTarget, TriangleSubset,
 };
 use fid_geo_frame::{AuthoredQuantity, Unit};
 use fid_geo_index::PrimitiveBvh;
@@ -17,12 +17,28 @@ use std::sync::atomic::AtomicBool;
 pub const PROJECT_POINTS: &str = "geo.project_points";
 pub const MAX_RESULTS: u64 = 100_000;
 
+/// Read-only cancellation, shared by direct callers and the bus.
+pub trait Cancellation: Sync {
+    fn is_cancelled(&self) -> bool;
+}
+impl Cancellation for AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+impl Cancellation for fid_bus::handler::CancelToken {
+    fn is_cancelled(&self) -> bool {
+        fid_bus::handler::CancelToken::is_cancelled(self)
+    }
+}
+
 pub struct ProjectionInputs<'a> {
     pub tree: &'a dyn ElementTree,
     pub selections: &'a SelectionRegistry,
     pub bodies: &'a dyn BodySource,
     pub config: BatchConfig,
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a dyn Cancellation,
 }
 
 #[derive(Debug, PartialEq)]
@@ -153,7 +169,9 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
     let project = |t: &dyn ProjectionTarget, triangles: Option<&TriangleSubset<'_>>| {
         let opts =
             ProjectionOptions { direction, max_distance: distance.as_ref().map(|q| q.metres), subset: triangles };
-        project_batch(&points, t, &opts, &input.config, input.cancel).map_err(|e| error(e.code(), e))
+        let cancel = input.cancel;
+        project_batch_checked(&points, t, &opts, &input.config, &|| cancel.is_cancelled())
+            .map_err(|e| error(e.code(), e))
     };
     let rows = match target {
         GeometryElement::Mesh(mesh) => {

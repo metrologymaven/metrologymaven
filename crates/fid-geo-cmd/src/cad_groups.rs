@@ -120,6 +120,21 @@ fn member_values(members: &BTreeSet<Member>) -> V {
             .collect(),
     )
 }
+impl CadGroup {
+    pub(crate) fn value(&self) -> V {
+        obj([("id", text(self.id)), ("name", text(&self.name)), ("members", member_values(&self.members))])
+    }
+}
+impl CadLayer {
+    pub(crate) fn value(&self) -> V {
+        obj([
+            ("id", text(self.id)),
+            ("name", text(&self.name)),
+            ("members", member_values(&self.members)),
+            ("visible", V::Bool(self.visible)),
+        ])
+    }
+}
 struct Existing<'a>(&'a EdgeIndex);
 impl IdIndex for Existing<'_> {
     fn contains_id(&self, id: &Uuid) -> bool {
@@ -146,23 +161,8 @@ impl Collections {
         }
     }
     fn value(&self) -> V {
-        let groups = self
-            .groups
-            .values()
-            .map(|g| obj([("id", text(g.id)), ("name", text(&g.name)), ("members", member_values(&g.members))]))
-            .collect();
-        let layers = self
-            .layers
-            .values()
-            .map(|g| {
-                obj([
-                    ("id", text(g.id)),
-                    ("name", text(&g.name)),
-                    ("members", member_values(&g.members)),
-                    ("visible", V::Bool(g.visible)),
-                ])
-            })
-            .collect();
+        let groups = self.groups.values().map(CadGroup::value).collect();
+        let layers = self.layers.values().map(CadLayer::value).collect();
         obj([("groups", V::Arr(groups)), ("layers", V::Arr(layers))])
     }
     fn name(&self, m: &Fields, current: Option<Uuid>) -> Result<String> {

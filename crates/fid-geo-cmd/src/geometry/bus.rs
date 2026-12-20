@@ -13,8 +13,8 @@ use crate::{
 use fid_bus::{
     error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason},
     handler::{
-        EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
-        ValidParams,
+        EntityId, EntityRef, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
+        StateView, ValidParams,
     },
 };
 use fid_dep::{EdgeIndex, ElementStates, RecomputeMode};
@@ -29,6 +29,47 @@ use std::{
 const COLLECTIONS: &str = "CadCollectionsChanged";
 const NOMINALS: &str = "CadNominalsExtracted";
 
+type Entities = BTreeMap<Uuid, (EntityId, &'static str, V)>;
+
+// The same collection bodies contribute to both the domain digest and the
+// bus's changed-entity digests. Include both sides of any layer transfer.
+fn project(document: &CadDocument) -> Result<Entities, CommandError> {
+    let mut out = Entities::new();
+    let mut add = |id: Uuid, kind: &'static str, value: V| -> Result<(), CommandError> {
+        let eid = EntityId::new(&id.to_string()).map_err(|_| bad("invalid projected CAD entity ID"))?;
+        if out.insert(id, (eid, kind, value)).is_some() {
+            return Err(bad("duplicate projected CAD entity ID"));
+        }
+        Ok(())
+    };
+    for group in document.collections.groups().values() {
+        add(group.id, "cad_group", group.value())?;
+    }
+    for layer in document.collections.layers().values() {
+        add(layer.id, "cad_layer", layer.value())?;
+    }
+    for (&id, nominal) in document.nominals.elements() {
+        let derived = &nominal.derivation;
+        let sources = nominal.element.sources().iter().map(cad_topo::id_value).collect();
+        let inputs =
+            derived.inputs.iter().map(|(id, digest)| obj([("id", text(id)), ("digest", text(digest))])).collect();
+        add(
+            id,
+            "cad_nominal",
+            obj([
+                ("id", text(id)),
+                ("body", text(nominal.body)),
+                ("kind", text(&derived.output)),
+                ("sources", V::Arr(sources)),
+                ("command", text(&derived.command)),
+                ("parameters", text(derived.params)),
+                ("inputs", V::Arr(inputs)),
+            ]),
+        )?;
+    }
+    Ok(out)
+}
+
 pub fn is_geometry_event(kind: &str) -> bool {
     matches!(kind, COLLECTIONS | NOMINALS)
 }
@@ -38,6 +79,7 @@ pub fn is_geometry_event(kind: &str) -> bool {
 #[derive(Clone)]
 pub struct GeometryState {
     namespace: Uuid,
+    entities: Entities,
     pub tree: BTreeMap<Uuid, TreeEntry>,
     pub edges: EdgeIndex,
     pub states: ElementStates,
@@ -57,6 +99,7 @@ impl GeometryState {
     pub fn new(namespace: Uuid) -> Self {
         Self {
             namespace,
+            entities: BTreeMap::new(),
             tree: BTreeMap::new(),
             edges: EdgeIndex::new(),
             states: ElementStates::new(),
@@ -65,6 +108,18 @@ impl GeometryState {
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),
         }
+    }
+
+    /// Every canonical document entity, in UUID order.
+    pub fn entities(&self) -> impl Iterator<Item = (Uuid, &V)> {
+        self.entities.iter().map(|(id, (_, _, body))| (*id, body))
+    }
+    pub fn body(&self, id: &Uuid) -> Option<&V> {
+        self.entities.get(id).map(|(_, _, body)| body)
+    }
+    pub fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
+        let (key, kind, body) = self.entities.get(&Uuid::parse(id.as_str()).ok()?)?;
+        (key == id).then_some(EntityRef { id: key, kind, body })
     }
 
     /// Refuse malformed events, missing dependencies and replay divergence
@@ -88,7 +143,8 @@ impl GeometryState {
             cancel: &AtomicBool::new(false),
             recording: false,
         };
-        self.document.replay_exact(&mut ctx, std::slice::from_ref(&entry)).map_err(refusal)
+        self.entities = self.document.replay_with(&mut ctx, std::slice::from_ref(&entry), project).map_err(refusal)?;
+        Ok(())
     }
 }
 
@@ -152,7 +208,43 @@ fn invariant(detail: impl ToString) -> BusError {
 }
 
 fn refusal(e: CommandError) -> BusError {
-    let detail = Detail::new(&e.to_string());
+    // Never copy an authored name or an imported label into a diagnostic.
+    // Use canonical UUIDs or a stable label digest to distinguish entities.
+    let mut message = e.code.to_owned();
+    if let Ok(id) = Uuid::parse(&e.detail) {
+        message.push_str(&format!(" {id}"));
+    }
+    if let Some(index) = e.index {
+        message.push_str(&format!(" at index {index}"));
+    }
+    match e.code {
+        "in_use" => {
+            message.push_str(" dependents");
+            for id in e.items.iter().take(20).filter_map(|v| uuid(v).ok()) {
+                message.push_str(&format!(" {id}"));
+            }
+        }
+        "nothing_recognised" => {
+            message.push_str(&format!(" ({} entities)", e.items.len()));
+            for item in e.items.iter().take(12) {
+                let V::Obj(row) = item else { continue };
+                let Some(V::Str(label)) = row.get("entity") else { continue };
+                let id = Uuid::parse(label)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| fid_project::value_digest(label.as_bytes()).to_string());
+                let deviation = match row.get("best_deviation_m") {
+                    Some(V::Num(value)) if value.is_finite() => format!("{value:e}"),
+                    _ => "null".into(),
+                };
+                message.push_str(&format!(" entity={id} best_deviation_m={deviation}"));
+            }
+        }
+        "unknown_entity" | "unknown_member" | "not_found" if Uuid::parse(&e.detail).is_err() => {
+            message.push_str(&format!(" {}", fid_project::value_digest(e.detail.as_bytes())));
+        }
+        _ => {}
+    }
+    let detail = Detail::new(&message);
     match e.code {
         "not_found" | "unknown_entity" | "unknown_member" => BusError::NotFound(NotFoundReason::UnknownEntity, detail),
         "id_collision" => BusError::Conflict(ConflictReason::IdCollision, detail),
@@ -190,7 +282,11 @@ impl Handler for Adapter {
             && !caps.dry_run()
             && matches!(params.value(), V::Obj(v) if v.get("dry_run") == Some(&V::Bool(true)))
         {
-            return Err(refusal(bad("use the bus dry-run option for nominal previews")).into());
+            return Err(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("use the bus dry-run option for nominal previews"),
+            )
+            .into());
         }
         self.run_with_result(view, params, ctx).map(|(events, result)| HandlerOutcome::with_result(events, result))
     }
@@ -244,10 +340,14 @@ impl Handler for Adapter {
             topology: state.topology.as_ref(),
             selections: &state.selections,
             principal: &principal,
-            cancel: &AtomicBool::new(false),
+            cancel: ctx.cancel(),
             recording: false,
         };
-        let result = document.execute(&mut local, Surface::Mcp, &self.cmd, params.value()).map_err(refusal)?;
+        let result = match document.execute(&mut local, Surface::Mcp, &self.cmd, params.value()) {
+            Ok(result) => result,
+            Err(e) if e.code == "cancelled" => return Err(HandlerError::Cancelled),
+            Err(e) => return Err(refusal(e).into()),
+        };
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }

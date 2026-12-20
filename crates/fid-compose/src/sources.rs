@@ -116,7 +116,7 @@ fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
 }
 
-/// Point creation and stateless curve, surface and inversion commands.
+/// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
