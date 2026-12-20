@@ -692,9 +692,37 @@ pub fn generate(manifest: &[u8], emitters: &[&dyn SurfaceEmitter], out: &Path) -
 }
 
 /// The emitter list, in its fixed run order. Each surface node adds its emitter here when it
-/// is built: [`McpEmitter`] (`AUTO.MCP.PROJ`), [`DocsEmitter`] (`AUTO.SURF.DOCS`), [`CliEmitter`] (`AUTO.CLI.TREE`).
+/// is built: [`McpEmitter`] (`AUTO.MCP.PROJ`), [`DocsEmitter`] (`AUTO.SURF.DOCS`), [`CliEmitter`] (`AUTO.CLI.TREE`),
+/// [`CompletionsEmitter`] (`AUTO.CLI.COMP`).
 pub fn registered() -> Vec<Box<dyn SurfaceEmitter>> {
-    vec![Box::new(McpEmitter), Box::new(DocsEmitter), Box::new(CliEmitter)]
+    vec![Box::new(McpEmitter), Box::new(DocsEmitter), Box::new(CliEmitter), Box::new(CompletionsEmitter)]
+}
+
+/// The shell completion scripts (spec node `AUTO.CLI.COMP`): `completions/fid.bash`, `_fid`,
+/// `fid.fish` and `fid.ps1` from [`fid_cli::completion::scripts`] over the same tree as
+/// [`CliEmitter`], each with the header as `#` comment lines at the top. Each script covers
+/// every command of the tree.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompletionsEmitter;
+
+impl SurfaceEmitter for CompletionsEmitter {
+    fn surface(&self) -> &'static str {
+        fid_cli::completion::SURFACE
+    }
+
+    fn emit(&self, p: &Projection) -> Result<Vec<GeneratedFile>, EmitError> {
+        let fail = |e: fid_cli::CliTreeError| EmitError { detail: e.to_string() };
+        let (tree, covers) = fid_cli::tree::build(p).map_err(fail)?;
+        let scripts = fid_cli::completion::scripts(&tree).map_err(fail)?;
+        Ok(scripts
+            .into_iter()
+            .map(|s| GeneratedFile { rel_path: s.file.to_string(), bytes: s.text.into_bytes(), covers: covers.clone() })
+            .collect())
+    }
+
+    fn comment_syntax(&self, _path: &str) -> CommentSyntax {
+        CommentSyntax::HASH
+    }
 }
 
 /// The CLI surface (spec node `AUTO.CLI.TREE`): `cli/cli-tree.json` from [`fid_cli::tree::emit`],

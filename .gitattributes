@@ -279,3 +279,7 @@ fixtures/slice/*.pdf binary
 fixtures/rdl/freeze/** -text
 # UNC.RDL.GEN.MAKE fixtures: records and inputs are named by their SHA-256.
 fixtures/rdl/gen/make/** -text
+# AUTO.CLI.COMP completion scripts: compared byte for byte with the generator's LF output, so the
+# CRLF rule for *.ps1 must not apply to these fixtures.
+fixtures/cli/completions/** -text
+fixtures/surfaces/*/completions/** -text

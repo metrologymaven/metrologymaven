@@ -466,6 +466,15 @@ impl std::error::Error for CliTreeError {}
 /// Builds `cli-tree.json` canonical bytes and covered command IDs from a [`Projection`]
 /// (REQ-AUTO.CLI.TREE-001).
 pub fn emit(p: &Projection) -> Result<CliEmitOutput, CliTreeError> {
+    let (tree, covered) = build(p)?;
+    let bytes = to_canonical_bytes(&tree.to_value())
+        .map_err(|e| CliTreeError::Emit(format!("canonical json failed: {}", e.code())))?;
+    Ok(CliEmitOutput { bytes, commands: covered })
+}
+
+/// The [`CliTree`] of a [`Projection`] and the command IDs it covers, as [`emit`] writes them.
+/// The completion scripts (`AUTO.CLI.COMP`) are generated from this same tree.
+pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> {
     let mut grouped: BTreeMap<(String, String), CliCommand> = BTreeMap::new();
     let mut covered: Vec<CommandId> = Vec::with_capacity(p.commands.len());
 
@@ -514,9 +523,7 @@ pub fn emit(p: &Projection) -> Result<CliEmitOutput, CliTreeError> {
     }
 
     let tree = CliTree { schema: TREE_SCHEMA.to_string(), manifest_digest: p.manifest_digest, domains };
-    let bytes = to_canonical_bytes(&tree.to_value())
-        .map_err(|e| CliTreeError::Emit(format!("canonical json failed: {}", e.code())))?;
-    Ok(CliEmitOutput { bytes, commands: covered })
+    Ok((tree, covered))
 }
 
 /// Parses a `cli-tree.json` byte slice into a [`CliTree`] (tolerating `_header`).

@@ -62,6 +62,8 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
         assert!(stdout.contains("mcp: 2 files, 10 commands"), "{stdout}");
         assert!(stdout.contains("docs: 25 files, 13 commands"), "{stdout}");
         assert!(stdout.contains("cli: 2 files, 13 commands"), "{stdout}");
+        // And the completion scripts (AUTO.CLI.COMP): four scripts and the index.
+        assert!(stdout.contains("completions: 5 files, 13 commands"), "{stdout}");
         trees.push(tree(&out));
     }
     assert_eq!(trees[0], trees[1]);
@@ -69,7 +71,9 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
         trees[0].clone().into_iter().partition(|(k, _)| k.starts_with("echo/"));
     assert_eq!(echo, expected());
     let (mcp, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = rest.into_iter().partition(|(k, _)| k.starts_with("mcp/"));
-    let (docs, cli): (BTreeMap<_, _>, BTreeMap<_, _>) = rest.into_iter().partition(|(k, _)| k.starts_with("docs/"));
+    let (docs, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = rest.into_iter().partition(|(k, _)| k.starts_with("docs/"));
+    let (completions, cli): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        rest.into_iter().partition(|(k, _)| k.starts_with("completions/"));
     // AUTO.MCP.PROJ AC-1: the MCP tool list equals the golden of `fixtures/mcp/make_fixtures.py`.
     let golden = fs::read(repo_root().join("fixtures/mcp/min-classes.tools.json")).unwrap();
     assert_eq!(mcp.get("mcp/mcp-tools.json"), Some(&golden), "mcp/mcp-tools.json differs from the golden");
@@ -89,6 +93,12 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
     let cli_golden = fs::read(repo_root().join("fixtures/cli/min-classes.tree.json")).unwrap();
     assert_eq!(cli.get("cli/cli-tree.json"), Some(&cli_golden), "cli/cli-tree.json differs from the golden");
     assert_eq!(cli.len(), 2, "{:?}", cli.keys().collect::<Vec<_>>());
+    // AUTO.CLI.COMP AC-1: the scripts and index equal the `complete` surface fixture.
+    assert_eq!(completions.len(), 5, "{:?}", completions.keys().collect::<Vec<_>>());
+    for (path, bytes) in &completions {
+        let want = fs::read(repo_root().join("fixtures/surfaces/complete").join(path)).unwrap();
+        assert_eq!(bytes, &want, "{path}");
+    }
     for (path, bytes) in &trees[0] {
         assert!(!bytes.contains(&b'\r'), "{path} has a CR byte");
     }
