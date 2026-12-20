@@ -1,0 +1,19 @@
+error[E0603]: struct `FieldBuilder` is private
+ --> tests/ui/builder.rs:2:33
+  |
+  2 |     let _: fid_scan_cmp::field::FieldBuilder = preview.into();
+    |                                 ^^^^^^^^^^^^ private struct
+    |
+note: the struct `FieldBuilder` is defined here
+   --> $WORKSPACE/crates/fid-scan-cmp/src/field/mod.rs
+    |
+    | pub(crate) struct FieldBuilder {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `fid_scan_cmp::field::FieldBuilder: From<PreviewField>` is not satisfied
+ --> tests/ui/builder.rs:2:56
+  |
+2 |     let _: fid_scan_cmp::field::FieldBuilder = preview.into();
+  |                                                        ^^^^ the trait `From<PreviewField>` is not implemented for `fid_scan_cmp::field::FieldBuilder`
+  |
+  = note: required for `PreviewField` to implement `Into<fid_scan_cmp::field::FieldBuilder>`

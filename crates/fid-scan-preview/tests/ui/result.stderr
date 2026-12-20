@@ -1,0 +1,7 @@
+error[E0277]: the trait bound `ResultRecord: From<PreviewField>` is not satisfied
+ --> tests/ui/result.rs:2:59
+  |
+2 |     let _: fid_gdt::chars::record::ResultRecord = preview.into();
+  |                                                           ^^^^ the trait `From<PreviewField>` is not implemented for `ResultRecord`
+  |
+  = note: required for `PreviewField` to implement `Into<ResultRecord>`
