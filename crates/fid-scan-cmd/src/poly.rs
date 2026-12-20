@@ -5,7 +5,7 @@ use fid_geo_types::Aabb;
 use fid_scan_cloud::process::Queries;
 use fid_scan_mesh::{mesh_quality, DEFAULT_DEGENERATE_AREA};
 use fid_scan_poly::{
-    ooc::{self, Budget, TileIndex},
+    ooc::{self, Budget, TileSource, Visitor},
     PolyError, PrepParams, ReconParams,
 };
 
@@ -20,6 +20,7 @@ pub const SPEC: Spec = Spec {
         ("sharp_edges?", "boolean"),
         ("max_invalid_normal_fraction?", "number"),
         ("max_deviation?", "number"),
+        ("memory_budget_bytes?", "integer"),
     ],
 };
 impl From<PolyError> for Error {
@@ -27,12 +28,81 @@ impl From<PolyError> for Error {
         Self::with(e.code(), e.to_string())
     }
 }
-impl<S: fid_geo_ooc::ChunkStore> TileIndex for cloud::Index<'_, S> {
-    fn query(&self, b: &Aabb) -> std::result::Result<Vec<u64>, PolyError> {
-        self.0.in_box(b).map_err(|e| PolyError::View { code: e.code() })
+impl<S: fid_geo_ooc::ChunkStore> TileSource for cloud::Index<'_, S> {
+    fn frame(&self) -> fid_geo_types::FrameRef {
+        self.0.manifest().frame
+    }
+    fn origin(&self) -> std::result::Result<[f64; 3], PolyError> {
+        Ok(self.0.manifest().aabb.min())
+    }
+    fn visit(&self, bounds: Option<&Aabb>, emit: &mut Visitor<'_>) -> std::result::Result<(), PolyError> {
+        if !self.0.verified() {
+            return Err(PolyError::Inconsistent);
+        }
+        let manifest = self.0.manifest();
+        for slot in 0..manifest.chunks.len() {
+            if let Some(b) = bounds {
+                let (lo, hi) = self.0.chunk_bounds(slot).ok_or(PolyError::Inconsistent)?;
+                if (0..3).any(|k| lo[k] > b.max()[k] || hi[k] < b.min()[k]) {
+                    continue;
+                }
+            }
+            // A single verified chunk is pinned while visiting rows. Positions
+            // and dense normals come from its payload, not the original cloud.
+            let chunk = self.2.get(self.1, manifest, slot).map_err(|e| PolyError::View { code: e.code() })?;
+            for (i, &source) in chunk.index.iter().enumerate() {
+                let point = chunk.points.point(i as u64).ok_or(PolyError::Inconsistent)?;
+                if bounds.is_some_and(|b| !b.contains(point)) {
+                    continue;
+                }
+                let normal = if let Some(channel) = self.3 {
+                    *channel.vectors.get(source as usize).ok_or(PolyError::Inconsistent)?
+                } else {
+                    chunk.attrs.normal_at(i as u64)
+                };
+                emit(source, point, normal)?;
+            }
+        }
+        Ok(())
     }
 }
-pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileIndex, &dyn Queries)>) -> Result<Pending> {
+
+struct Partial<'a>(&'a PointCloud, &'a Normals);
+impl TileSource for Partial<'_> {
+    fn frame(&self) -> fid_geo_types::FrameRef {
+        self.0.frame()
+    }
+    fn origin(&self) -> std::result::Result<[f64; 3], PolyError> {
+        Ok(self.0.aabb().map_err(|_| PolyError::Inconsistent)?.min())
+    }
+    fn visit(&self, bounds: Option<&Aabb>, emit: &mut Visitor<'_>) -> std::result::Result<(), PolyError> {
+        for (id, n) in self.1.vectors.iter().enumerate() {
+            let p = self.0.point(id as u64).ok_or(PolyError::Inconsistent)?;
+            if bounds.is_none_or(|b| b.contains(p)) {
+                emit(id as u64, p, *n)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reconstruct directly from a chunk manifest. No source cloud or original
+/// point buffer is needed. The caller separately bounds the decoded cache.
+pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
+    manifest: &fid_geo_ooc::ChunkManifest,
+    store: &S,
+    cache: &fid_geo_ooc::ChunkCache,
+    params: &ReconParams,
+    budget: Budget,
+) -> Result<fid_scan_poly::Stitched> {
+    use fid_geo_ooc::{ChunkedIndex, Provenance};
+    let mut index = ChunkedIndex::new(manifest, store, cache, Default::default(), Provenance::Untrusted)
+        .map_err(|e| Error::new(e.code()))?;
+    index.verify().map_err(|e| Error::new(e.code()))?;
+    Ok(ooc::tiled_source(&cloud::Index(index, store, cache, None), params, budget)?)
+}
+
+pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
     let c = &cloud.data;
@@ -43,44 +113,63 @@ pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileIndex, &dyn Queries
     if !(0.0..=1.).contains(&max_invalid) || limit < 0. || c.is_empty() {
         return Err(Error::new("scan.poly.invalid_parameter"));
     }
-    let valid: Vec<_> = (0..c.len())
-        .map(|i| cloud.sparse.as_ref().map_or_else(|| c.attributes().normal.is_some(), |n| n.valid.get(i)))
-        .collect();
-    let fraction = valid.iter().filter(|v| !**v).count() as f64 / c.len() as f64;
+    let budget = Budget { bytes: a.int("memory_budget_bytes").unwrap_or(Budget::default().bytes), ..Budget::default() };
+    let invalid = cloud
+        .sparse
+        .as_ref()
+        .map_or_else(|| if c.attributes().normal.is_some() { 0 } else { c.len() }, |n| n.invalid_count);
+    let fraction = invalid as f64 / c.len() as f64;
     if fraction > max_invalid || fraction == 1. {
         return Err(Error::with("scan.poly.normals_insufficient", fraction.to_string()));
     }
-    // Dense scratch layout is used only behind the mask. Invalid entries never
-    // participate in PREP, and no fabricated normal is stored on an element.
-    let dense;
-    let c = if let Some(n) = &cloud.sparse {
-        let mut attrs = c.attributes().clone();
-        attrs.normal = Some(std::array::from_fn(|k| n.vectors.iter().map(|v| v.unwrap_or([0., 0., 1.])[k]).collect()));
-        dense = PointCloud::new(c.frame(), c.buffer().clone(), attrs).map_err(|_| bad())?;
-        &dense
-    } else {
-        c
-    };
     let mut prep = PrepParams::new(h);
     prep.smoothing = a.flag("smoothing");
     prep.sharp_edges = !a.has("sharp_edges") || a.flag("sharp_edges");
     let params = ReconParams { prep, g };
     let out = if let Some((tiles, _)) = q {
-        ooc::tiled(c, &valid, &params, 32, tiles)?
+        ooc::tiled_source(tiles, &params, budget)?
+    } else if let Some(channel) = &cloud.sparse {
+        ooc::tiled_source(&Partial(c, channel), &params, budget)?
     } else {
-        ooc::reconstruct(c, &valid, &params, Budget::default())?
+        if c.len() > budget.bytes {
+            return Err(Error::with("budget_exceeded", format!("need at least {} bytes", c.len())));
+        }
+        ooc::reconstruct(c, &vec![true; c.len() as usize], &params, budget)?
     };
     let index;
     let queries = if let Some((_, query)) = q {
-        query
-    } else {
+        Some(query)
+    } else if ooc::memory_estimate(c.len()) <= budget.bytes {
         index = PointIndex::build(c.buffer(), 1).map_err(|e| Error::new(e.code()))?;
-        &index
+        Some(&index as &dyn Queries)
+    } else {
+        None
     };
     let mut max: f64 = 0.;
     for i in 0..out.mesh.vertex_count() {
-        let hits = queries.knn(out.mesh.vertex(i).ok_or_else(bad)?, 1)?;
-        let d = fid_num::f::sqrt(hits.first().ok_or_else(bad)?.dist2).map_err(|_| bad())?;
+        let point = out.mesh.vertex(i).ok_or_else(bad)?;
+        let squared = if let Some(queries) = queries {
+            queries.knn(point, 1)?.first().ok_or_else(bad)?.dist2
+        } else {
+            // No full-cloud index can fit here. The representative is itself
+            // a measured point unless PREP moved it. Only moved vertices
+            // need a nearest-point scan.
+            let source = out.report.vertex_sources[i as usize];
+            if c.point(source) == Some(point) {
+                continue;
+            }
+            let mut nearest = f64::INFINITY;
+            for row in 0..c.len() {
+                let p = c.point(row).ok_or_else(bad)?;
+                let [x, y, z] = [0, 1, 2].map(|k| p[k] - point[k]);
+                let d = (x * x + y * y) + z * z;
+                if d.total_cmp(&nearest).is_lt() {
+                    nearest = d;
+                }
+            }
+            nearest
+        };
+        let d = fid_num::f::sqrt(squared).map_err(|_| bad())?;
         if d.total_cmp(&max).is_gt() {
             max = d;
         }

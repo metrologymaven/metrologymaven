@@ -223,6 +223,13 @@ pub enum PolyError {
     Numeric(NumError),
     /// A buffer sized from the input could not be allocated.
     Allocation,
+    /// The requested reconstruction working set cannot fit its memory budget.
+    BudgetExceeded {
+        /// Conservative peak estimate for the next operation in bytes.
+        needed: u64,
+        /// Supplied working memory limit in bytes.
+        limit: u64,
+    },
     /// A worker thread ended without a result.
     WorkerFailed,
     /// An internal invariant does not hold (unreachable for a validated cloud).
@@ -251,6 +258,7 @@ impl PolyError {
             PolyError::Index(_) => "scan.poly.index",
             PolyError::Numeric(_) => "scan.poly.numeric",
             PolyError::Allocation => "scan.poly.allocation",
+            PolyError::BudgetExceeded { .. } => "budget_exceeded",
             PolyError::WorkerFailed => "scan.poly.worker_failed",
             PolyError::Inconsistent => "scan.poly.inconsistent",
             PolyError::View { .. } => "scan.poly.view",
@@ -264,6 +272,9 @@ impl fmt::Display for PolyError {
         match self {
             PolyError::InvalidParameter { name, reason } => write!(f, "{}: {name}: {reason}", self.code()),
             PolyError::OutOfRange { index } => write!(f, "{}: cell of point {index}", self.code()),
+            PolyError::BudgetExceeded { needed, limit } => {
+                write!(f, "budget_exceeded: need {needed} bytes, limit {limit}")
+            }
             PolyError::Index(e) => write!(f, "{}: {e}", self.code()),
             PolyError::Numeric(e) => write!(f, "{}: {e}", self.code()),
             PolyError::View { code } => write!(f, "{}: {code}", self.code()),

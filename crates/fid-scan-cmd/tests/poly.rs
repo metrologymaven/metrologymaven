@@ -25,9 +25,13 @@ fn tiled_reconstruction_and_fidelity() {
     let mut params = ReconParams { prep: PrepParams::new(0.0005), g: 0.0015 };
     params.prep.smoothing = true;
     let memory = reconstruct(&c, &valid, &params, Budget::default()).unwrap();
+    let impossible = reconstruct(&c, &valid, &params, Budget { tile_cells: 8, bytes: 1 }).unwrap_err();
+    assert_eq!(impossible.code(), "budget_exceeded");
+    let forced = 4 << 20;
+    assert!(forced < fid_scan_poly::ooc::memory_estimate(c.len()));
     for tile_cells in [8, 32] {
         params.prep.threads = 2;
-        let other = reconstruct(&c, &valid, &params, Budget { tile_cells, bytes: 1 }).unwrap();
+        let other = reconstruct(&c, &valid, &params, Budget { tile_cells, bytes: forced }).unwrap();
         assert_eq!(digest_mesh(&other.mesh), digest_mesh(&memory.mesh));
         assert_eq!(other.report, memory.report);
     }
@@ -62,4 +66,68 @@ fn tiled_reconstruction_and_fidelity() {
         "scan.poly.normals_insufficient"
     );
     assert_eq!(p.journal.len(), 1);
+}
+
+fn fibonacci_sphere(n: usize) -> PointCloud {
+    let (cc, ss) = (-0.7373688780783197, 0.6754902942615238);
+    let mut pts = Vec::with_capacity(n);
+    let mut normals = [Vec::new(), Vec::new(), Vec::new()];
+    let (mut c, mut s) = (1., 0.);
+    for i in 0..n {
+        let z = 1. - (2. * i as f64 + 1.) / n as f64;
+        let r = (1. - z * z).sqrt();
+        let q = [r * c, r * s, z];
+        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+        let unit = q.map(|x| x / len);
+        for (column, x) in normals.iter_mut().zip(unit) {
+            column.push(x);
+        }
+        pts.push(unit.map(|x| x * 0.05));
+        (c, s) = (c * cc - s * ss, s * cc + c * ss);
+    }
+    PointCloud::new(
+        FrameRef::from_bytes([1; 16]),
+        PointBuffer::from_points(&pts),
+        AttributeSet { normal: Some(normals), ..Default::default() },
+    )
+    .unwrap()
+}
+
+fn check_sphere(n: usize, h: f64, g: f64) {
+    let cloud = fibonacci_sphere(n);
+    let store = MemStore::new();
+    let manifest = to_chunks(&cloud, &store, &LayoutParams { max_chunk_points: 128 }).unwrap();
+    let cache = ChunkCache::new(32 << 20);
+    let mut p = ReconParams { prep: PrepParams::new(h), g };
+    let original = reconstruct(&cloud, &vec![true; n], &p, Budget { bytes: u64::MAX, ..Default::default() }).unwrap();
+    drop(cloud);
+    assert_eq!(
+        fid_scan_cmd::reconstruct_chunks(&manifest, &store, &cache, &p, Budget { bytes: 32, tile_cells: 8 })
+            .unwrap_err()
+            .code,
+        "budget_exceeded"
+    );
+    for edge in [8, 32] {
+        p.prep.threads = if edge == 8 { 1 } else { 2 };
+        let mesh = fid_scan_cmd::reconstruct_chunks(
+            &manifest,
+            &store,
+            &cache,
+            &p,
+            Budget { bytes: n as u64 * 10000, tile_cells: edge },
+        )
+        .unwrap();
+        assert_eq!(digest_mesh(&original.mesh), digest_mesh(&mesh.mesh));
+        assert_eq!(original.report, mesh.report);
+    }
+}
+
+#[test]
+fn streamed_sphere_without_original_cloud() {
+    check_sphere(1256, 0.002, 0.015);
+}
+#[test]
+#[ignore = "full sphere_points scale, run explicitly for OOC parity"]
+fn full_sphere_points() {
+    check_sphere(125664, 0.00025, 0.0015);
 }

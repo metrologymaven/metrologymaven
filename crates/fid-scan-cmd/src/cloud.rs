@@ -102,7 +102,12 @@ impl From<process::Error> for Error {
         Self::new(e.code())
     }
 }
-pub(super) struct Index<'a, S: ChunkStore>(pub(super) ChunkedIndex<'a, S>);
+pub(super) struct Index<'a, S: ChunkStore>(
+    pub(super) ChunkedIndex<'a, S>,
+    pub(super) &'a S,
+    pub(super) &'a ChunkCache,
+    pub(super) Option<&'a Normals>,
+);
 impl<S: ChunkStore> Queries for Index<'_, S> {
     fn knn(&self, p: [f64; 3], k: usize) -> process::Result<Vec<Neighbour>> {
         self.0.knn(p, k).map_err(|_| process::Error::Query)
@@ -146,7 +151,7 @@ impl Project {
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
             .map_err(|e| Error::new(e.code()))?;
         index.verify().map_err(|e| Error::new(e.code()))?;
-        let index = Index(index);
+        let index = Index(index, store, cache, cloud.sparse.as_ref());
         let pending = if spec.id == poly::SPEC.id {
             poly::run(self, &a, Some((&index, &index)))?
         } else {

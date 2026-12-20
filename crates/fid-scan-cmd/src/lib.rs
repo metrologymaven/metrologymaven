@@ -17,6 +17,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use poly::reconstruct_chunks;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
