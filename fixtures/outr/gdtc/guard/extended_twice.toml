@@ -1,0 +1,10 @@
+[[rule]]
+id = "R0"
+deadline_set = 2026-12-01
+deadline = 2027-02-01
+[[rule.note]]
+date = 2027-01-01
+text = "extended: review"
+[[rule.note]]
+date = 2027-01-02
+text = "extended: review"

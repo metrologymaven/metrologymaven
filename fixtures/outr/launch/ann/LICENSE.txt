@@ -1,0 +1,4 @@
+Synthetic announcement inputs for OUTR.LAUNCH.ANN (CC-BY-4.0). No actual release.
+A case inherits any missing input from ok/. Drafts are siblings of their plan.
+The empty unpublished/docs directory intentionally lacks a release edition.
+Use the claim rules at crates/fid-brand-lint/rules/claim-rules.toml.

@@ -21,6 +21,9 @@ path = "src/main.rs"
 # sha2 (site import, OUTR.SITE.GEN.IMPORT): streaming SHA-256 of vendored inputs; sha2 0.10 is
 # already in the graph through fid-canon.
 [dependencies]
+shlex = "2"
+fid-brand-lint = { path = "../fid-brand-lint" }
+fid-vocab = { path = "../fid-vocab" }
 # Offline edition archives, version precedence, and static site rendering and validation.
 crc32fast = "1"
 flate2 = "1"

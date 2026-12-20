@@ -86,7 +86,7 @@
 //! canonical JSON report with `--json`. Exits 0 when every recipe is valid, 1 on any finding, and
 //! 2 on unreadable or unparsable input or bad usage.
 
-//! `docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>]` (spec node
+//! `docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>] [--content-status <file>]` (spec node
 //! `OUTR.DOCS.FRAME.NAV`): renders the Markdown sources and wraps them and `--ref` fragments in
 //! the shared page frame under `<out>/<release>/`, with the release banner, notice placeholder and
 //! navigation tree from `nav.toml`. Exits 0 after writing, 1 (writing nothing) on missing nav
@@ -125,6 +125,34 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: fid-outreach <command> [args]
 commands:
+  claim-lint --rules <file> [--bench-prefix <url>]... [--json] <paths>...
+  content-check --root <dir> --rules <file> [--bench-prefix <url>]... [--json]
+  content-replay --root <dir> --fid <binary> --examples <dir> --release <tag> --out <dir> [--timeout <s>] [--json]
+  content-status --report <file> --root <dir> --out <dir> [--update-manifests] [--json]
+  tut-check --root <dir> --apps <file> --app-status <file> [--fid <binary> --examples <dir> --run] [--json]
+  book-check --src <dir> --apps <file> --parity <file> --rules <file> [--fid <binary> --examples <dir> --run] [--json]
+  video-edl --package <dir> [--json]
+  video-captions --package <dir> --roster <file> --author <id> [--json]
+  video-package --package <dir> --roster <file> --author <id> [--json]
+  video-embed --package <dir> --status <file> --out <file>
+  shot-check --root <dir> [--json]
+  chan-check <inventory> [--json]
+  chan-render <inventory> --out <file>
+  survey-tool check --assessment <file> --form <file> --origin <url> [--json]
+  survey-def check --survey <file> --channels <file> [--json]
+  survey-def render --survey <file> --out <file>
+  survey-agg --survey <file> --raw <file> --out <file> [--min-cell <n>] [--repo-root <dir>]
+  survey-retention check --deletions <file> --today <date> [--json]
+  adoption-report build --quarter <YYYYQn> --defs <file> --quarters <dir> --surveys <dir> --moderation <dir> --milestones <file> --lint-rules <file> --out <dir>
+  adoption-report regen-check --report <file> --inputs-root <dir>
+  adoption-report due --reports <dir> --today <date>
+  ann-check --milestone <id> --release <tag> --plan <file> --channels <file> --gate <file> --criteria <file> --site <dir> --docs <dir> --rules <file> [--json]
+  review-due --criteria <file> --reviews <dir> --rules <file> --today <date> [--json]
+  kit-check --kit <dir> --rules <file> --roster <file> --checklist <file> --author <handle> [--run] [--json]
+  gdt-text-lint <paths...> [--json]
+  gdt-overdue --governance <file> --status <file> --as-of <date> [--json]
+  gdt-template-check <file> [--json]
+  gdt-route --kind <post|case> --id <id> --channel <id> --date <date> [--json]
   site build --site <dir> --out <dir> --revision <sha> --revision-date <YYYY-MM-DD>
   cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
@@ -135,7 +163,7 @@ commands:
   gate-check --milestone <id> --release <tag> --author <handle> --criteria <file> --tree <dir> --trace <file> --status <file> --tests <file> --signoffs <dir> --roster <file> --out <dir> [--json]
   qa a11y --root <dir> --tokens <file> --out <file> [--config <file>]
   doc-run --guide <file> --repo <dir> [--json]
-  docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>]
+  docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>] [--content-status <file>]
   docs-bundle --edition <dir> --out <dir>
   docs-editions --site <dir> --support <file> [--json]
   dress-render --list <file> --out <file> [--incumbents <file>]
@@ -154,6 +182,33 @@ commands:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some(cmd @ ("content-check" | "content-replay" | "content-status" | "tut-check" | "book-check")), _) => {
+            fid_outreach::content_check::cli(cmd, args.get(1..).unwrap_or_default())
+        }
+        (Some(cmd @ ("video-edl" | "video-package" | "video-captions" | "video-embed" | "shot-check")), _) => {
+            fid_outreach::video_package::cli(cmd, args.get(1..).unwrap_or_default())
+        }
+        (Some(cmd @ ("ann-check" | "review-due" | "kit-check")), _) => {
+            fid_outreach::ann_check::cli(cmd, args.get(1..).unwrap_or_default())
+        }
+        (Some(cmd @ ("gdt-route" | "gdt-overdue" | "gdt-text-lint" | "gdt-template-check")), _) => {
+            fid_outreach::gdtc::guard::cli(cmd, args.get(1..).unwrap_or_default())
+        }
+        (
+            Some(
+                cmd @ ("chan-check" | "chan-render" | "survey-def" | "survey-agg" | "survey-retention" | "survey-tool"
+                | "adoption-report"),
+            ),
+            _,
+        ) => fid_outreach::channels::cli(cmd, args.get(1..).unwrap_or_default()),
+        (Some("claim-lint"), _) => {
+            let result = fid_brand_lint::run(&args);
+            emit(&result.stdout);
+            if !result.stderr.is_empty() {
+                eprint!("{}", result.stderr)
+            }
+            ExitCode::from(result.code)
+        }
         (Some("copy-guard"), _) => copy_guard_cmd(args.get(1..).unwrap_or(&[])),
         (Some("review-gate"), _) => review_gate_cmd(args.get(1..).unwrap_or(&[])),
         (Some("metric-def"), Some("check")) => metric_def_check(args.get(2..).unwrap_or(&[])),
@@ -1064,7 +1119,7 @@ fn docs_build_cmd(args: &[String]) -> ExitCode {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            flag @ ("--src" | "--ref" | "--release" | "--out" | "--guides") => {
+            flag @ ("--src" | "--ref" | "--release" | "--out" | "--guides" | "--content-status") => {
                 let Some(v) = it.next() else { return usage() };
                 if opts.insert(flag, v.as_str()).is_some() {
                     return usage();
@@ -1084,6 +1139,7 @@ fn docs_build_cmd(args: &[String]) -> ExitCode {
         release: (*release).to_string(),
         out: PathBuf::from(out),
         guides: opts.get("--guides").map(PathBuf::from),
+        content_status: opts.get("--content-status").map(PathBuf::from),
     };
     match docs_build::build(&options) {
         Ok(report) => {

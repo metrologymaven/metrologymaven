@@ -1,0 +1,6 @@
+# Light-theme proposal using existing UX.TOKENS.COLOR bindings.
+status = "proposal"
+"sem.brand.accent" = "{prim.color.blue.600}"
+"sem.brand.accent-hover" = "{prim.color.blue.700}"
+"sem.brand.on-accent" = "{prim.color.neutral.0}"
+"sem.brand.subtle" = "{prim.color.blue.50}"

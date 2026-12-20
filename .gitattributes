@@ -279,3 +279,9 @@ fixtures/slice/*.pdf binary
 fixtures/rdl/freeze/** -text
 # UNC.RDL.GEN.MAKE fixtures: records and inputs are named by their SHA-256.
 fixtures/rdl/gen/make/** -text
+# Public content and media fixtures include byte-exact journals and caption digests.
+fixtures/outr/video/** -text
+fixtures/outr/content/** -text
+fixtures/outr/repro/** -text
+fixtures/outr/launch/kit/** -text
+fixtures/outr/tut/** -text

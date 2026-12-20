@@ -36,23 +36,42 @@
 //! - [`site::import`]: generated-input lock file, fetch, digest check and build manifest of the
 //!   website (spec node `OUTR.SITE.GEN.IMPORT`).
 
+pub mod adoption_report;
+pub mod ann_check;
 pub mod asset_check;
 pub mod bench;
+pub mod book_check;
 pub mod cap_check;
+pub mod channels;
+pub mod cli_util;
+pub mod content_check;
+pub mod content_replay;
+pub mod content_status;
 pub mod copy_guard;
 pub mod doc_run;
 pub mod docs_build;
 pub mod docs_bundle;
 pub mod docs_editions;
+pub mod docs_slots;
 pub mod dress;
+pub mod gdtc;
 pub mod guide_check;
+pub mod kit_check;
 pub mod launch_gate;
 pub mod launch_plan;
 pub mod link_check;
 pub mod metrics;
 pub mod moderation;
+pub mod normalise;
 pub mod qa;
 pub mod ref_pages;
+pub mod review_due;
 pub mod review_gate;
 pub mod search_index;
+pub mod shot_check;
 pub mod site;
+pub mod survey;
+pub mod tut_check;
+pub mod video_captions;
+pub mod video_edl;
+pub mod video_package;
