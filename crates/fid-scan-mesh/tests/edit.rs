@@ -155,3 +155,75 @@ fn curvature_follows_measured_sphere_ring() {
         .fold(0.0, f64::max);
     assert!(max_error <= 50e-6, "largest sphere residual: {max_error} m");
 }
+
+fn with_channels(m: &Mesh) -> Mesh {
+    use fid_geo_types::{AttributeSet, MeshOptions, TriangleAttrs};
+    let n = m.vertex_count() as usize;
+    let k = m.triangle_count() as usize;
+    Mesh::with_options(
+        m.frame(),
+        m.vertices().clone(),
+        AttributeSet {
+            intensity: Some((0..n).map(|i| i as f32).collect()),
+            colour: Some((0..n).map(|i| [i as u8; 3]).collect()),
+            normal: Some([vec![0.; n], vec![0.; n], vec![1.; n]]),
+            scanner_id: Some(vec![11; n]),
+            timestamp_ns: Some((0..n as i64).collect()),
+            quality: Some((0..n as u16).collect()),
+            grid: Some((1, n as u64)),
+            scan_origins: vec![(11, [0., 0., 1.])],
+        },
+        m.triangles().collect(),
+        MeshOptions {
+            triangle_attrs: TriangleAttrs { scanner_id: Some(vec![11; k]), quality: Some((0..k as u16).collect()) },
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn deletion_compacts_every_channel_and_new_patch_rows_have_no_scanner() {
+    use fid_scan_mesh::edit::{NO_QUALITY, NO_SCANNER, NO_TIMESTAMP};
+    let m = with_channels(&mesh(
+        &[[2., 0., 0.], [2., 1., 0.], [2., 0., 1.], [0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        &[[0, 1, 2], [3, 4, 5], [3, 5, 6]],
+    ));
+    let (out, _) =
+        smooth::run(view(&m), &params(Action::Noise { min_triangles: Some(2), min_area: None }), None).unwrap();
+    let a = out.mesh().vertex_attrs();
+    assert_eq!(a.colour.as_ref().unwrap()[0], [3; 3]);
+    assert_eq!(a.intensity.as_ref().unwrap(), &[3., 4., 5., 6.]);
+    assert_eq!(a.quality.as_ref().unwrap(), &[3, 4, 5, 6]);
+    assert_eq!(a.timestamp_ns.as_ref().unwrap(), &[3, 4, 5, 6]);
+    assert_eq!(a.scan_origins, m.vertex_attrs().scan_origins);
+    assert_eq!(a.normal_at(2), Some([0., 0., 1.]));
+    assert_eq!(a.grid, None);
+    assert_eq!(out.mesh().triangle_attrs().quality.as_ref().unwrap(), &[1, 2]);
+    let ring = with_channels(&mesh(
+        &[
+            [0., 0., 0.],
+            [3., 0., 0.],
+            [3., 3., 0.],
+            [0., 3., 0.],
+            [1., 1., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [1., 2., 0.],
+        ],
+        &[[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+    ));
+    let (out, _) = flat::fill(
+        view(&ring),
+        &params(Action::Fill { which: Which::Loop(4), shape: Shape::Curvature { max_edge_length: None } }),
+    )
+    .unwrap();
+    let a = out.mesh().vertex_attrs();
+    assert_eq!(a.timestamp_ns.as_ref().unwrap()[8], NO_TIMESTAMP);
+    assert_eq!(a.scanner_id.as_ref().unwrap()[8], NO_SCANNER);
+    assert_eq!(a.normal_at(8), Some([0., 0., 1.]));
+    let t = out.mesh().triangle_attrs();
+    assert_eq!(t.scanner_id.as_ref().unwrap()[8], NO_SCANNER);
+    assert_eq!(t.quality.as_ref().unwrap()[8], NO_QUALITY);
+    assert_eq!(&t.quality.as_ref().unwrap()[..8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+}
