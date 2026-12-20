@@ -215,9 +215,15 @@ impl Store {
                 let (val, why) = match latest.get(&(*part, b.characteristic)) {
                     Some(r) => {
                         let formatted = formatter.format_result(&r.id).map_err(|_| Error::Layout)?;
-                        let value = &formatted.text().canonical;
-                        let unit = formatted.unit().symbol();
-                        (if unit == "1" { text(value)? } else { text(&format!("{value} {unit}"))? }, r.outcome.wire())
+                        let shown = formatted.text();
+                        let mut fragments = vec![shown.display];
+                        let symbol = shown.unit.symbol();
+                        if symbol != "1" {
+                            fragments.push(symbol);
+                        }
+                        fragments.extend(shown.markers.iter().map(|m| m.text.as_str()));
+                        fragments.extend(shown.labels.iter().map(|l| l.text.as_str()));
+                        (text(&fragments.join(" "))?, r.outcome.wire())
                     }
                     None => (text("no result")?, "missing"),
                 };

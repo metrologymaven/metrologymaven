@@ -173,6 +173,11 @@ pub trait Connector {
     /// Opens the project and moves the session to it. Dropping the transport closes the session and
     /// then releases the project with its lock.
     fn open(self: Box<Self>, project: ProjectRef, mode: OpenMode) -> Result<Box<dyn TargetTransport>, OpenError>;
+    /// Commit a pending presence confirmation to the user's separate
+    /// settings journal before checking the principal and dispatching.
+    fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
+        Err(OpenError::Store { code: "no_user_settings".into(), detail: "user settings are unavailable".into() })
+    }
     /// The session without a project.
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport>;
 }
@@ -239,7 +244,9 @@ fn connect(
             let m = "this build cannot reach the running app (`--app`); nothing was run";
             return Err(Box::new(Envelope::failed(id, ErrorCode::PreconditionFailed, m, None)));
         }
-        Target::None if flags.confirm_human => return Err(usage(TargetError::ConfirmNeedsProject)),
+        Target::None if flags.confirm_human && id != "stats.register_catalog@1" => {
+            return Err(usage(TargetError::ConfirmNeedsProject));
+        }
         Target::None => None,
         Target::Headless { project } if is_handle(&project) => Some(ProjectRef::Handle(project)),
         Target::Headless { project } if may_pass_raw_path(kind) => Some(ProjectRef::RawPath(project)),
@@ -257,6 +264,7 @@ fn connect(
     let mode = if flags.confirm_human { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
         Some(project) => connector.open(project, mode).map_err(|e| Box::new(e.envelope(command)))?,
+        None if flags.confirm_human => connector.open_settings().map_err(|e| Box::new(e.envelope(command)))?,
         None => connector.without_project(),
     };
     if transport.principal_kind() == kind {

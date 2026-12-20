@@ -382,10 +382,7 @@
           "type": "string"
         },
         "threshold": {
-          "type": [
-            "number",
-            "string"
-          ],
+          "type": "number",
           "x-quantity": "length"
         },
         "max_iterations": {
@@ -527,10 +524,7 @@
           }
         },
         "search_length": {
-          "type": [
-            "string",
-            "number"
-          ],
+          "type": "number",
           "x-quantity": "length"
         },
         "parent": {
@@ -540,10 +534,7 @@
           "type": "string"
         },
         "threshold": {
-          "type": [
-            "number",
-            "string"
-          ],
+          "type": "number",
           "x-quantity": "length"
         },
         "max_iterations": {

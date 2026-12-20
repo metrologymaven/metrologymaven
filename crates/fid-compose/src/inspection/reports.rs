@@ -136,7 +136,19 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
         verify(old, &value, &ids)?;
     }
     let mut ids = Recording::new(SystemSource);
-    let head = view.project_events().len() as u64;
+    // Result positions count verified journal entries. Report events alone
+    // skip intervening measurements and project operations.
+    let wanted = view.head();
+    let mut position = (wanted == fid_journal::GENESIS_PREV).then_some(0);
+    if position.is_none() {
+        a.entries.visit(&mut |entry| {
+            if entry.header.hash == wanted {
+                position = Some(entry.header.seq)
+            }
+            Ok(())
+        })?;
+    }
+    let head = position.ok_or_else(|| bad("missing report head"))?;
     let cmd = a.command.as_str();
     let result = store.execute(cmd, args, snapshot, head, formatter, &mut ids).map_err(|e| bad(e.code()))?;
     let events = if cmd == ppap::GENERATE {

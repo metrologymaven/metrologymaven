@@ -2595,6 +2595,7 @@ dependencies = [
  "fid-gdt",
  "fid-io-reg",
  "fid-kdec",
+ "fid-kunc",
  "fid-num",
  "fid-project",
  "fid-registry",

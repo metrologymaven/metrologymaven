@@ -265,6 +265,7 @@ impl Composition {
         let manifest_digest = Digest(manifest.digest().to_bytes());
         let free = FreeParts {
             inspection: Arc::default(),
+            catalog_path: None,
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
         };
@@ -338,6 +339,10 @@ impl Composition {
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
         self
+    }
+
+    pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
+        self.free.catalog_path = Some(path);
     }
 
     /// Supply the immutable, approved inspection inputs for this project.
@@ -632,6 +637,9 @@ impl fmt::Debug for ProjectGuard {
 }
 
 impl ProjectGuard {
+    pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
+        self.bus.clone()
+    }
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {
         matches!(self.hold, Some(ProjectHold::Writable(_)))
@@ -902,10 +910,7 @@ struct History {
 
 impl fid_inbox::EntrySource for History {
     fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
-        Journal::on_store(&self.store, RECORD_STREAM)
-            .map_err(|e| journal_error(&e))?
-            .for_each_verified_entry(visit)
-            .map_err(|e| journal_error(&e))?
+        Journal::visit_verified_store(&self.store, RECORD_STREAM, visit).map_err(|e| journal_error(&e))?
     }
 }
 impl fid_inbox::EntrySource for NoProjectJournal {
@@ -1323,7 +1328,7 @@ impl JournalAppend for UpgradeAppend {
 struct ReadOnlyJournal(Arc<Store>);
 
 /// The last entry `(seq, hash)` of the record stream, or of `branch` on it.
-fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
+pub(crate) fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
     store
         .read(|conn| match branch {
             None => {

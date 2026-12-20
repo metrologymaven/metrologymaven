@@ -84,6 +84,11 @@ impl Connector for HostConnector {
         Ok(Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::Headless }))
     }
 
+    fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
+        let transport = self.host.into_settings_transport().map_err(open_error)?;
+        Ok(Box::new(Session { transport, kind: TargetKind::None }))
+    }
+
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
         Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
     }

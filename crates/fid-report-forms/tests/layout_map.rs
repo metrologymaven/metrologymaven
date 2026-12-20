@@ -617,6 +617,12 @@ fn dimensional_results_use_locked_layout_and_latest_outcomes() {
         report.canonical_digest.as_str(),
         include_str!("../../../fixtures/rpt/forms/golden/ppap-dim.digest").trim()
     );
+    let warned = store.generate_ppap(ppap, &snapshot, 10, &Provisional).unwrap();
+    let cell = &warned.layout.column_groups[0].rows[0]["part_1"];
+    assert!(cell.starts_with("57,3 "), "{cell}");
+    assert!(cell.contains("interpretation: provisional"), "{cell}");
+    assert!(cell.contains("side of the limit undecidable"), "{cell}");
+    assert!(cell.contains(Unit::Deg.symbol()));
     let gap: serde_json::Value =
         serde_json::from_str(include_str!("../../../fixtures/rpt/forms/ppap_6parts_gap/changes.json")).unwrap();
     let n = gap["balloon"].as_u64().unwrap() as u32;
@@ -656,4 +662,51 @@ fn dimensional_results_use_locked_layout_and_latest_outcomes() {
     }
     assert_eq!(store.journal().len(), 2);
     assert_eq!(Store::replay_exact(store.journal(), &snapshot).unwrap(), store);
+}
+
+struct Provisional;
+impl FormNumericFormatter for Provisional {
+    fn format_result(&self, id: &Uuid) -> Result<ValueText, LayoutError> {
+        use fid_kdec::{Catalog as Rules, Decision, EvidenceBasis, Outcome, RuleRef};
+        use fid_kunc::UncertaintyStatement;
+        use fid_num::fmt::ang::{format_with_ladder, PiEnclosure};
+        use fid_num::kdec::Decimal;
+        use fid_report::fmt::{fmt_value_with, InterpretationStatus, LimitSet, LimitUnit, ValueRecord};
+        let statement =
+            UncertaintyStatement::parse_canonical(include_bytes!("../../../fixtures/unc/stmt/valid/uec1_lpu.json"))
+                .unwrap();
+        let rule = Rules::builtin().unwrap().resolve(&RuleRef::parse("dr:simple-acceptance@1").unwrap()).unwrap();
+        let decision =
+            Decision::new(Some(&rule), Outcome::Indeterminate, Some(EvidenceBasis::of(&statement).unwrap())).unwrap();
+        let bytes = br#"{"interpretation":"provisional"}"#;
+        let record = ValueRecord {
+            id: id.to_string(),
+            value: SiValue::new(1.0),
+            basis: fid_gdt::chars::record::EvaluationBasis::Points,
+            decision: &decision,
+            statement: &statement,
+            acceptance: None,
+            transcription: None,
+            gauge: None,
+            record_digest: fid_types::Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
+            interpretation: InterpretationStatus::test_of_record_bytes(bytes),
+        };
+        let ch = Characteristic {
+            id: id.to_string(),
+            kind: Some(ValueKind::Angle),
+            nominal: None,
+            unit: Unit::Deg,
+            decimals: Some(1),
+            limits: Some(LimitSet { lower: None, upper: Some(Decimal::parse("57.29").unwrap()), unit: LimitUnit::Deg }),
+        };
+        let ctx = FmtContext {
+            locale: LocaleRules::new("de", "test-1", ',', Some('.'), 3, 3, "-").unwrap(),
+            units: UnitOverride::NONE,
+            default_decimals: DefaultDecimals::initial(),
+            catalog: &Catalog::english(),
+        };
+        let ladder = [PiEnclosure { lo: "3.141", hi: "3.142", digits: 3 }];
+        fmt_value_with(&record, &ch, &ctx, &|value, spec| format_with_ladder(value, spec, &ladder))
+            .map_err(|e| LayoutError::FormatterFailed(e.to_string()))
+    }
 }

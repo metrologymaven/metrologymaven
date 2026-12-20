@@ -2,8 +2,16 @@
 //! supply a project snapshot. Callers cannot supply paths or identity
 //! information in lieu of a verified document.
 mod kernel;
+pub(crate) mod registered;
 mod reports;
 mod results;
+pub(crate) const SETTINGS_COMMANDS: [&str; 5] = [
+    fid_catalog::register::REGISTER,
+    fid_catalog::register::UNREGISTER,
+    fid_catalog::index::COMMAND,
+    fid_catalog::query::COMMAND,
+    fid_catalog::saved::COMMAND,
+];
 
 use crate::sources::ProjectParts;
 use fid_align::{
@@ -105,9 +113,15 @@ struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
     namespace: Uuid,
+    entries: Arc<dyn fid_inbox::EntrySource>,
+    roots: Arc<fid_bus::policy::fs::Roots>,
+    catalog_path: Option<std::path::PathBuf>,
     execute: Execute,
 }
 impl Handler for Adapter {
+    fn unchanged(&self, result: &V) -> bool {
+        self.command == fid_catalog::register::REGISTER && text(result, "status") == Some("already_registered")
+    }
     fn run(&self, v: &dyn StateView, p: &ValidParams, c: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(v, p, c).map(|(e, _)| e)
     }
@@ -147,7 +161,15 @@ fn register(
         let command = format!("{}@{}", d.id, d.major);
         set.register(
             d,
-            Box::new(Adapter { command, inputs: p.free.inspection.clone(), namespace: p.namespace, execute }),
+            Box::new(Adapter {
+                command,
+                inputs: p.free.inspection.clone(),
+                namespace: p.namespace,
+                entries: p.entries.clone(),
+                roots: p.free.roots.clone(),
+                catalog_path: p.free.catalog_path.clone(),
+                execute,
+            }),
         )?;
     }
     Ok(())

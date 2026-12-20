@@ -70,6 +70,7 @@ impl fmt::Debug for ProjectParts {
 #[derive(Debug, Clone)]
 pub struct FreeParts {
     pub inspection: Arc<crate::inspection::Inputs>,
+    pub(crate) catalog_path: Option<std::path::PathBuf>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
