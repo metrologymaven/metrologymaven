@@ -23,6 +23,12 @@ Fetch `build-manifest.json` from both deployments. Compare `site_revision`, `rev
 
 ## Auditing the build
 
+The build reads both colour themes from [style-tokens.json](style-tokens.json). The accessibility check verifies the resulting stylesheet against the same tokens.
+
+```sh
+cargo run --locked -p fid-outreach -- qa a11y --root site/dist --tokens site/style-tokens.json --config site/a11y-suppressions.json --out a11y.json
+```
+
 The optional QA command uses the browser build pinned in [qa-browser.toml](qa-browser.toml). Point `FID_QA_BROWSER` at that executable if it is outside its usual installation directory. The temporary profile, the DevTools connection and the serving origin belong to this run. Requests to the configured public origin use local files. The crawler blocks and reports other origins.
 
 ```sh

@@ -6,5 +6,5 @@ size_overrides = []
 lint_sources = ["pages/**/*.md"]
 lint_rules = "../crates/fid-brand-lint/rules/claim-rules.toml"
 lint_benchmark_prefix = "https://metrologymaven.io/benchmarks/"
-tokens = "inputs/tokens.json"
+tokens = "style-tokens.json"
 a11y_suppressions = "a11y-suppressions.json"

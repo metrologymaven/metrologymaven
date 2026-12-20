@@ -231,14 +231,14 @@ def app_counts(a, d) -> tuple[int, int]:
     return built, leaves
 
 
-def app_card(a, d) -> str:
+def app_card(a, d, heading="h3") -> str:
     built, leaves = app_counts(a, d)
     if built > 0:
         pill = f'<span class="pill p">in build · {built}/{leaves} leaves</span>'
     else:
         pill = '<span class="pill spec">specification</span>'
     return (f'<a class="card" href="/apps/{a["slug"]}/"><span class="tag">App {a["order"]} · starts {a["phase"]}</span>'
-            f'<h3>Metrology Maven {e(a["name"])}</h3><p>{e(a["workflow"])}</p>'
+            f'<{heading} class="card-title">Metrology Maven {e(a["name"])}</{heading}><p>{e(a["workflow"])}</p>'
             f'{pill}</a>')
 
 
@@ -302,7 +302,7 @@ def apps_index(d):
 <section class="hero">{fcf("A", "APPS")}
 <h1>The app family</h1>
 <p class="lead">Report and Inspect come first, because they help shops that run several brands of equipment straight away. Probe and Network follow.</p>{notice(d)}</section>
-<section class="sheet"><div class="grid">{"".join(app_card(a, d) for a in APPS)}</div></section>
+<section class="sheet"><div class="grid">{"".join(app_card(a, d, "h2") for a in APPS)}</div></section>
 <section class="sheet">{fcf("C", "SHARED CORE", "FOUNDATION")}
 <h2>Shared core &amp; platform domains</h2>
 <p class="muted">All four apps sit on the same deterministic kernel, geometry engine, command registry, journal, CLI and MCP surfaces.</p>
@@ -454,10 +454,10 @@ def contribute(d):
 <div class="btns"><a class="btn primary" href="{REPO}">Open repository</a><a class="btn" href="{REPO}/blob/main/generated/milestones/launch-1.md">Launch-1 build waves</a><a class="btn" href="{REPO}/blob/main/CONTRIBUTING.md">Contributing guide</a></div></section>
 <section class="sheet">{fcf("1", "SELF-SERVICE WORKFLOWS")}
 <div class="grid">
-<div class="card"><h3>Build Rust leaves</h3><p>Pick an unbuilt leaf from the earliest waves in <code>generated/milestones/launch-1.md</code>. Each leaf's build prompt is self-contained and checked by CI.</p></div>
-<div class="card"><h3>Expand open spec nodes</h3><p>Run <code>python tools/scope.py open</code> and follow <code>prompts/expand-node.md</code> with a coding agent or by hand. Name your agent tool in the PR.</p></div>
-<div class="card"><h3>Improve fixtures &amp; workflow rows</h3><p>Add clean-room mathematical fixtures under <code>fixtures/</code> or refine workflow coverage rows in <code>seeds/</code>.</p></div>
-<div class="card"><h3>Optional GD&amp;T rule sign-off</h3><p>Unreviewed GD&amp;T rules carry <code>interpretation: provisional</code> (<a href="{REPO}/blob/main/decisions/D-045-provisional-gdt-interpretation.md">D-045</a>). Reviewers may optionally sign off rules via PR, without ever blocking development.</p></div>
+<div class="card"><h2 class="card-title">Build Rust leaves</h2><p>Pick an unbuilt leaf from the earliest waves in <code>generated/milestones/launch-1.md</code>. Each leaf's build prompt is self-contained and checked by CI.</p></div>
+<div class="card"><h2 class="card-title">Expand open spec nodes</h2><p>Run <code>python tools/scope.py open</code> and follow <code>prompts/expand-node.md</code> with a coding agent or by hand. Name your agent tool in the PR.</p></div>
+<div class="card"><h2 class="card-title">Improve fixtures &amp; workflow rows</h2><p>Add clean-room mathematical fixtures under <code>fixtures/</code> or refine workflow coverage rows in <code>seeds/</code>.</p></div>
+<div class="card"><h2 class="card-title">Optional GD&amp;T rule sign-off</h2><p>Unreviewed GD&amp;T rules carry <code>interpretation: provisional</code> (<a href="{REPO}/blob/main/decisions/D-045-provisional-gdt-interpretation.md">D-045</a>). Reviewers may optionally sign off rules via PR, without ever blocking development.</p></div>
 </div>
 <p class="muted">All commits are DCO signed-off (<code>git commit -s</code>). Never paste text from ISO, ASME, or VDA standards: cite the designator and clause in your own words.</p>
 </section>"""
@@ -470,8 +470,8 @@ def company(d):
 <h1>Metrology Maven, the company</h1>
 <p class="lead">Metrology Maven stewards the open-source core platform and funds its infrastructure. The four base apps, deterministic kernel and verifier are free and open source. The company builds commercial enterprise, industry-pack, AI-fleet and regulated-assurance products on top.</p></section>
 <section class="sheet">{fcf("1", "OPEN-CORE BOUNDARY")}<div class="two">
-<div class="col free"><h3>Open core (MIT OR Apache-2.0)</h3><ul class="clean"><li>All four base apps (Report, Inspect, Probe, Network), the deterministic math kernel and QIF/STEP/DMIS formats</li><li>The CLI, MCP servers, Python scripting and vendor-neutral HAL</li><li>The independent verifier (<code>fid-verify</code>)</li><li>Open validation templates (<code>QUAL.VAP</code>), IQ/OQ runner and the <code>IND.CONTRACT</code> plugin SDK</li></ul></div>
-<div class="col"><h3>Commercial products &amp; services (D-053)</h3><ul class="clean"><li>Multi-site Enterprise server: SSO/SAML, RBAC, sync, cross-site dashboards and PLM/MES/ERP connectors (<code>ENT</code>)</li><li>Commercial industry packs built on <code>IND.CONTRACT</code> (airfoil, gear, sheet metal, gap &amp; flush, tube, pattern, portable)</li><li>Hosted verification, evidence archive and OEM supplier quality verification portal</li><li>On-premises private machine-adapter LoRA fine-tuning, fleet drift monitoring and autonomous AI auto-programming (D-049)</li><li>Pre-built certified regulated LTS builds, release dossiers, support SLAs and OEM hardware integration packs</li></ul></div>
+<div class="col free"><h2 class="card-title">Open core (MIT OR Apache-2.0)</h2><ul class="clean"><li>All four base apps (Report, Inspect, Probe, Network), the deterministic math kernel and QIF/STEP/DMIS formats</li><li>The CLI, MCP servers, Python scripting and vendor-neutral HAL</li><li>The independent verifier (<code>fid-verify</code>)</li><li>Open validation templates (<code>QUAL.VAP</code>), IQ/OQ runner and the <code>IND.CONTRACT</code> plugin SDK</li></ul></div>
+<div class="col"><h2 class="card-title">Commercial products &amp; services (D-053)</h2><ul class="clean"><li>Multi-site Enterprise server: SSO/SAML, RBAC, sync, cross-site dashboards and PLM/MES/ERP connectors (<code>ENT</code>)</li><li>Commercial industry packs built on <code>IND.CONTRACT</code> (airfoil, gear, sheet metal, gap &amp; flush, tube, pattern, portable)</li><li>Hosted verification, evidence archive and OEM supplier quality verification portal</li><li>On-premises private machine-adapter LoRA fine-tuning, fleet drift monitoring and autonomous AI auto-programming (D-049)</li><li>Pre-built certified regulated LTS builds, release dossiers, support SLAs and OEM hardware integration packs</li></ul></div>
 </div>
 <p>No feature of the four open base apps will ever be moved behind a licence check (<a href="{REPO}/blob/main/decisions/D-036-funding-alignment.md">D-036</a>, <a href="{REPO}/blob/main/decisions/D-053-open-core-commercial-boundary.md">D-053</a>).</p></section>"""
     return page("/company/", "Company", "Metrology Maven stewards the open-source metrology platform and defines a clear open-core and commercial boundary (D-053).", body, d)
@@ -715,6 +715,24 @@ def not_found(d):
 
 # ---------------------------------------------------------------- build
 
+def stylesheet(path: Path) -> str:
+    """Share the light and dark colour source with the accessibility gate."""
+    themes = json.loads((SITE / "style-tokens.json").read_text(encoding="utf-8"))["themes"]
+
+    def theme(name):
+        props = []
+        for key, value in sorted(themes[name].items()):
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", key) or not re.fullmatch(r"#[a-fA-F0-9]{3}(?:[a-fA-F0-9]{3})?", value):
+                raise ValueError(f"Invalid colour token {name}.{key}")
+            props.append(f"--{key}:{value};")
+        return ":root{" + "".join(props) + "}"
+
+    if themes["light"].keys() != themes["dark"].keys():
+        raise ValueError("Light and dark themes require the same colour tokens")
+    return (theme("light") + "\n@media (prefers-color-scheme:dark){" + theme("dark") + "}\n"
+            + path.read_text(encoding="utf-8"))
+
+
 def main() -> int:
     d = load()
     pages = [home(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
@@ -724,7 +742,10 @@ def main() -> int:
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
     for f in (SITE / "src").iterdir():
-        shutil.copy2(f, DIST / f.name)
+        if f.name == "style.css":
+            (DIST / f.name).write_text(stylesheet(f), encoding="utf-8", newline="\n")
+        else:
+            shutil.copy2(f, DIST / f.name)
     if WASM_SRC.exists():
         wasm_out = DIST / "guide" / "fid-guide-wasm.wasm"
         wasm_out.parent.mkdir(parents=True, exist_ok=True)

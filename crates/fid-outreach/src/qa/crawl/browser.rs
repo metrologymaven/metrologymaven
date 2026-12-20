@@ -81,7 +81,10 @@ impl Browser {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
+            // Edge's Windows compatibility launcher otherwise detaches and exits
+            // successfully before writing DevToolsActivePort. Keep ownership of
+            // the process so the profile can be closed even on startup failure.
+            command.creation_flags(0x08000000).arg("--edge-skip-compat-layer-relaunch");
         }
         let child = command
             .args([
@@ -121,8 +124,13 @@ impl Browser {
                     }
                 }
             }
-            if process.child.try_wait().map_err(|e| e.to_string())?.is_some() || Instant::now() > until {
-                return Err("browser did not start".into());
+            if let Some(status) = process.child.try_wait().map_err(|e| e.to_string())? {
+                if !status.success() {
+                    return Err(format!("browser exited before startup ({status})"));
+                }
+            }
+            if Instant::now() > until {
+                return Err("timed out waiting for DevToolsActivePort".into());
             }
             thread::sleep(Duration::from_millis(50));
         };
