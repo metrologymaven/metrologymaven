@@ -1,0 +1,172 @@
+[
+  {
+    "id": "report.create_ppap",
+    "major": 1,
+    "title": "Create a dimensional results record",
+    "description": "Create a dimensional results record.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "part_rev",
+        "drawing_rev"
+      ],
+      "properties": {
+        "part_rev": {
+          "type": "string"
+        },
+        "drawing_rev": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "ppap": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.create_ppap@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.set_header_ppap",
+    "major": 1,
+    "title": "Set dimensional report header and sample order",
+    "description": "Set dimensional report header and sample order.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ppap",
+        "parts"
+      ],
+      "properties": {
+        "ppap": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 300
+        },
+        "header": {
+          "type": "object"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "ppap": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.set_header_ppap@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.generate_ppap",
+    "major": 1,
+    "title": "Generate a dimensional draft from journaled results",
+    "description": "Generate a dimensional draft from journaled results.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ppap"
+      ],
+      "properties": {
+        "ppap": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "draft": {
+          "type": "object"
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "R1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]

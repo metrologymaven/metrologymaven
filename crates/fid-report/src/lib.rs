@@ -21,4 +21,5 @@ pub mod doc;
 pub mod fmt;
 mod json_num;
 pub mod layout;
+pub mod style;
 pub mod tmpl;

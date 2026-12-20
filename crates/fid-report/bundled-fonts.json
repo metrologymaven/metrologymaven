@@ -1,0 +1,30 @@
+[
+  {
+    "file": "MavenReportMono-Bold.ttf",
+    "family": "Maven Report Mono",
+    "style": "Bold",
+    "licence": "MIT",
+    "digest": "sha256:01e943e9a54a08ba8b1bc8487ef8cd0b0fde91cd571ad54738301326f4201fb0"
+  },
+  {
+    "file": "MavenReportMono-Regular.ttf",
+    "family": "Maven Report Mono",
+    "style": "Regular",
+    "licence": "MIT",
+    "digest": "sha256:055e0b9797a2dc28f79ee9c56a94ccc9f28c50fd59bc60f9275430e3bea76c5f"
+  },
+  {
+    "file": "MavenReportSans-Bold.ttf",
+    "family": "Maven Report Sans",
+    "style": "Bold",
+    "licence": "MIT",
+    "digest": "sha256:d6ca575f93d6b050e205908fa5c54e5ebdeb27516d4fbd700203ff6dc91fe843"
+  },
+  {
+    "file": "MavenReportSans-Regular.ttf",
+    "family": "Maven Report Sans",
+    "style": "Regular",
+    "licence": "MIT",
+    "digest": "sha256:00f2fe03ad5d918ad455ff3cc04c88759952a20c4804fb424afa3d75a9b1f719"
+  }
+]

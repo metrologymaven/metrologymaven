@@ -117,7 +117,7 @@ impl State<'_> {
         let latest = self.index.latest(&id);
         if self.index.next_version(&id).ok() != Some(template.version)
             || template.builtin
-            || latest.is_some_and(|l| l.digest == template.digest)
+            || latest.is_some_and(|l| l.digest == template.digest) != matches!(source, SaveSource::Style { .. })
         {
             return Err(Miss::Divergent);
         }

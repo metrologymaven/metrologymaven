@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fid-kdec = { path = "../fid-kdec" }
 # RFC 8785 canonical JSON, bounded parsing and SHA-256 digests (CORE.JRN.CANON).
 fid-canon = { path = "../fid-canon" }
 # Characteristic model IDs (GDT.CHAR.MODEL). Layer services.
@@ -27,7 +28,7 @@ fid-types = { path = "../fid-types" }
 # IO principal & roots for AC-2 locked template save rejection test.
 fid-io-reg = { path = "../fid-io-reg" }
 # Kernel decision and unit formatting types for AC-4 RPT.MODEL.FMT integration tests only.
-fid-kdec = { path = "../fid-kdec" }
+serde_json = "1"
 fid-num = { path = "../fid-num" }
 
 [lints]

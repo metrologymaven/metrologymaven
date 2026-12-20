@@ -529,3 +529,109 @@ fn ac6_cleanroom_label_check_catches_forbidden_hash_naming_label_key() {
         "expected CleanroomViolation naming report.forms.bad_label, got {err:?}"
     );
 }
+
+#[test]
+fn dimensional_results_use_locked_layout_and_latest_outcomes() {
+    use fid_kdec::Outcome;
+    use fid_report_forms::{hdr::PartRevisionId, ppap::*};
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(0x018f0000000070008000000000000000 + n)
+    }
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/rpt/forms/ppap_6parts_complete/ppap_6parts_complete.json"
+    ))
+    .unwrap();
+    let header: BTreeMap<String, String> = serde_json::from_value(data["header"].clone()).unwrap();
+    let rev = PartRevisionId::new(id(930)).unwrap();
+    let drawing = id(931);
+    let mut snapshot = Snapshot::default();
+    let parts = (1..=6).map(id).collect::<Vec<_>>();
+    for p in &parts {
+        snapshot.revisions.insert(*p, rev);
+    }
+    let mut formatter = StubFormatter { records: BTreeMap::new() };
+    for row in data["ppap_rows"].as_array().unwrap().iter().rev() {
+        let n = row["balloon"].as_str().unwrap().parse::<u32>().unwrap();
+        let characteristic = id(u128::from(n) + 100);
+        snapshot.drawings.entry(drawing).or_default().push(Balloon {
+            number: n,
+            characteristic,
+            specification: Untrusted::text(row["spec"].as_str().unwrap()).unwrap(),
+        });
+        for (i, part) in parts.iter().enumerate() {
+            let key = format!("part_{}", i + 1);
+            let value = row[&key].as_str().unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap();
+            let result = id(u128::from(n) * 10 + i as u128 + 500);
+            formatter.records.insert(result, (value / 1000.0, Unit::Mm, 3));
+            snapshot.readings.push(Reading {
+                id: result,
+                part: *part,
+                characteristic,
+                position: 5,
+                outcome: Outcome::Conforms,
+            });
+        }
+    }
+    let mut store = Store::default();
+    let ppap = store.create_ppap(rev, drawing, &mut fid_project::live_source()).unwrap();
+    store.set_header_ppap(ppap, parts.clone(), &header, &snapshot).unwrap();
+    assert_eq!(store.get(ppap).unwrap().parts, parts);
+    assert_eq!(command_defs().unwrap().len(), 3);
+    let report = store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap();
+    assert_eq!(report.outcomes[&1], RowOutcome::Ok);
+    let report = report.layout;
+    assert_eq!(report.logical_name, "tmpl:ppap-dim");
+    let rows = &report.column_groups[0].rows;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["balloon"], "1");
+    assert_eq!(rows[0]["outcome"], "CONFORMS");
+    assert_eq!(report.column_groups[0].sample_parts.len(), 6);
+    assert_eq!(report.fields["part_number"], header["part_number"]);
+    assert_eq!(
+        report.canonical_digest,
+        store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap().layout.canonical_digest
+    );
+    assert_eq!(
+        report.canonical_digest.as_str(),
+        include_str!("../../../fixtures/rpt/forms/golden/ppap-dim.digest").trim()
+    );
+    let gap: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/rpt/forms/ppap_6parts_gap/changes.json")).unwrap();
+    let n = gap["balloon"].as_u64().unwrap() as u32;
+    let characteristic = id(777);
+    snapshot.drawings.get_mut(&drawing).unwrap().push(Balloon {
+        number: n,
+        characteristic,
+        specification: Untrusted::text("Slot width").unwrap(),
+    });
+    for (idx, p) in parts.iter().enumerate() {
+        let pos = idx as u64 + 1;
+        let result = id(800 + u128::from(pos));
+        formatter.records.insert(result, (0.004, Unit::Mm, 3));
+        let mut r = Reading { id: result, part: *p, characteristic, position: 1, outcome: Outcome::Conforms };
+        if pos == gap["missing"].as_u64().unwrap() {
+            r.position = 12
+        }
+        snapshot.readings.push(r);
+        if pos == gap["nonconforms"].as_u64().unwrap() {
+            snapshot.readings.push(Reading { outcome: Outcome::Nonconforms, position: 10, ..r });
+        }
+    }
+    let draft = store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap();
+    let last = draft.layout.column_groups[0].rows.last().unwrap();
+    assert_eq!(last["balloon"], "7");
+    assert_eq!(last["part_4"], "no result");
+    assert_eq!(last["outcome"], "not OK: NONCONFORMS [2], missing [4]");
+    assert_eq!(store.set_header_ppap(ppap, vec![parts[0]; 301], &header, &snapshot), Err(Error::PartsInvalid));
+    let wrong = id(999);
+    snapshot.revisions.insert(wrong, PartRevisionId::new(id(928)).unwrap());
+    assert_eq!(store.set_header_ppap(ppap, vec![wrong], &header, &snapshot), Err(Error::PartsInvalid));
+    for value in ["x".repeat(513), "a\0b".to_string()] {
+        assert_eq!(
+            store.set_header_ppap(ppap, parts.clone(), &BTreeMap::from([("part_name".into(), value)]), &snapshot),
+            Err(Error::TextInvalid)
+        );
+    }
+    assert_eq!(store.journal().len(), 2);
+    assert_eq!(Store::replay_exact(store.journal(), &snapshot).unwrap(), store);
+}

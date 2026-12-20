@@ -1,0 +1,305 @@
+[
+  {
+    "id": "report.set_style",
+    "major": 1,
+    "title": "Change the report presentation",
+    "description": "Change the report presentation.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report",
+        "role"
+      ],
+      "properties": {
+        "report": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "size": {
+          "type": "string"
+        },
+        "colour": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "font": {
+          "type": "object"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "style": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.set_style@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.save_style",
+    "major": 1,
+    "title": "Save a style to a new template version",
+    "description": "Save a style to a new template version.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template"
+      ],
+      "properties": {
+        "report": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "template": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.save_style@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.show_style",
+    "major": 1,
+    "title": "Read the effective report style",
+    "description": "Read the effective report style.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report"
+      ],
+      "properties": {
+        "report": {
+          "type": "string"
+        },
+        "block": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "style": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "R0",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.apply_style",
+    "major": 1,
+    "title": "Apply an existing style to a report",
+    "description": "Apply an existing style to a report.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report",
+        "style"
+      ],
+      "properties": {
+        "report": {
+          "type": "string"
+        },
+        "style": {
+          "type": "object"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "style": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.apply_style@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "report.set_block_style",
+    "major": 1,
+    "title": "Set or clear a presentation override",
+    "description": "Set or clear a presentation override.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block"
+      ],
+      "properties": {
+        "report": {
+          "type": "string"
+        },
+        "block": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "size": {
+          "type": "string"
+        },
+        "colour": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "clear": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "style": {
+          "type": "object"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "report.set_block_style@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]

@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-report]
+built_pr: 934
 satisfies: [REQ-RPT.DESIGN.STYLE-001, REQ-RPT.DESIGN.STYLE-002, REQ-RPT.DESIGN.STYLE-003, REQ-RPT.DESIGN.STYLE-005]
 covers: []
 depends_on: [RPT.MODEL.TMPL, RPT.DESIGN.STYLE.FONT]

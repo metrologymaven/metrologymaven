@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-report-forms]
+built_pr: 934
 satisfies: [REQ-RPT.FORMS-002]
 covers: []
 depends_on: [RPT.BALLOON.REG, RPT.MODEL.FMT, RPT.MODEL.BIND.GEN, RPT.FORMS.LAYOUT.MAP, CORE.PRJ.CONT, GDT.CHAR.RECORD]

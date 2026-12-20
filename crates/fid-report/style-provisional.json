@@ -1,0 +1,76 @@
+{
+  "format": "report-style@1",
+  "roles": {
+    "title": {
+      "size": 1800,
+      "font": "Maven Report Sans",
+      "style": "Bold",
+      "colour": "{sem.text.primary}"
+    },
+    "heading": {
+      "size": 1400,
+      "font": "Maven Report Sans",
+      "style": "Bold",
+      "colour": "{sem.text.primary}"
+    },
+    "body": {
+      "size": 1000,
+      "font": "Maven Report Sans",
+      "style": "Regular",
+      "colour": "{sem.text.primary}"
+    },
+    "table_header": {
+      "size": 900,
+      "font": "Maven Report Sans",
+      "style": "Bold",
+      "colour": "{sem.text.primary}"
+    },
+    "table_body": {
+      "size": 900,
+      "font": "Maven Report Sans",
+      "style": "Regular",
+      "colour": "{sem.text.primary}"
+    },
+    "footnote": {
+      "size": 800,
+      "font": "Maven Report Sans",
+      "style": "Regular",
+      "colour": "{sem.text.primary}"
+    },
+    "balloon_number": {
+      "size": 900,
+      "font": "Maven Report Mono",
+      "style": "Regular",
+      "colour": "{sem.text.primary}"
+    },
+    "characteristic_id": {
+      "size": 900,
+      "font": "Maven Report Mono",
+      "style": "Regular",
+      "colour": "{sem.text.primary}"
+    }
+  },
+  "table": {
+    "rule": "{sem.border.default}",
+    "header_fill": "{sem.surface.quiet}",
+    "zebra": true
+  },
+  "outcomes": {
+    "CONFORMS": {
+      "colour": "{sem.status.success}",
+      "symbol": "Pass"
+    },
+    "NONCONFORMS": {
+      "colour": "{sem.status.danger}",
+      "symbol": "Fail"
+    },
+    "INDETERMINATE": {
+      "colour": "{sem.status.warning}",
+      "symbol": "Indeterminate"
+    },
+    "NOT_DECIDABLE": {
+      "colour": "{sem.status.neutral}",
+      "symbol": "No decision"
+    }
+  }
+}
