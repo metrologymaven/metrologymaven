@@ -23,11 +23,12 @@
 //! Determinism: D0, except fetch outcomes, which are `N` and fail closed.
 
 mod check;
-mod error;
+use fid_io_score::error;
 mod fetch;
 pub mod fuzz;
 mod hostile;
-mod manifest;
+use fid_io_score::manifest;
+pub use fid_io_score::score;
 
 pub use check::{
     check_corpus, is_redistributable, load_manifests, CheckOptions, Fetching, Report, DEFAULT_MAX_BYTES,

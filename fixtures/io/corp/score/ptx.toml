@@ -1,0 +1,8 @@
+format = "ptx"
+
+[[entry]]
+path = "scan.ptx"
+source = "synthetic, make.py"
+licence = "CC-BY-4.0"
+sha256 = "sha256:708968c2cf03d162c2bd7a712712404591b0a0d3a894ea27e1feb411dc0013f8"
+expect = { accept = { counts = { point_sets = 1, points = 3, missing_returns = 1 } } }

@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fid-io-score = { path = "../fid-io-score" }
 fid-xml = {path="../fid-xml"}
 flate2 = {version="1",default-features=false,features=["rust_backend"]}
 crc32fast = "1"

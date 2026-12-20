@@ -1,0 +1,18 @@
+[package]
+name = "fid-io-score"
+description = "Offline format manifest parsing and scratch fidelity comparison (IO.CORP.SCORE)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-types = { path = "../fid-types" }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[lints]
+workspace = true
