@@ -102,7 +102,7 @@ impl From<process::Error> for Error {
         Self::new(e.code())
     }
 }
-struct Index<'a, S: ChunkStore>(ChunkedIndex<'a, S>);
+pub(super) struct Index<'a, S: ChunkStore>(pub(super) ChunkedIndex<'a, S>);
 impl<S: ChunkStore> Queries for Index<'_, S> {
     fn knn(&self, p: [f64; 3], k: usize) -> process::Result<Vec<Neighbour>> {
         self.0.knn(p, k).map_err(|_| process::Error::Query)
@@ -121,7 +121,7 @@ impl Project {
         store: &S,
         cache: &ChunkCache,
     ) -> Result<CValue> {
-        let spec = SPECS.iter().find(|s| s.id.replace('.', "_") == tool).ok_or_else(bad)?;
+        let spec = specs().find(|s| s.id.replace('.', "_") == tool).ok_or_else(bad)?;
         let params = fid_canon::parse_with_limits(raw, 65536, 6).map_err(|_| bad())?;
         let a = Args::new(spec, &params)?;
         let cloud = self.cloud(a.id("cloud")?)?;
@@ -131,7 +131,12 @@ impl Project {
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
             .map_err(|e| Error::new(e.code()))?;
         index.verify().map_err(|e| Error::new(e.code()))?;
-        let pending = run(self, spec.id, &a, Some(&Index(index)))?;
+        let index = Index(index);
+        let pending = if spec.id == poly::SPEC.id {
+            poly::run(self, &a, Some((&index, &index)))?
+        } else {
+            run(self, spec.id, &a, Some(&index))?
+        };
         self.publish(spec, params, pending)
     }
 }

@@ -313,6 +313,15 @@ struct Moved {
 /// `i` has a valid normal (SCAN.CLOUD.NORM).
 pub fn prepare(cloud: &PointCloud, valid: &[bool], params: &PrepParams) -> Result<VertexSet, PolyError> {
     check_params(params)?;
+    let origin = if cloud.is_empty() { [0.; 3] } else { cloud.aabb().map_err(|_| PolyError::Inconsistent)?.min() };
+    prepare_at(cloud, valid, params, origin)
+}
+pub(crate) fn prepare_at(
+    cloud: &PointCloud,
+    valid: &[bool],
+    params: &PrepParams,
+    origin: [f64; 3],
+) -> Result<VertexSet, PolyError> {
     let n = usize::try_from(cloud.len()).map_err(|_| invalid("cloud", "more points than this target addresses"))?;
     if valid.len() != n {
         return Err(invalid("valid", "not one flag per cloud point"));
@@ -327,7 +336,7 @@ pub fn prepare(cloud: &PointCloud, valid: &[bool], params: &PrepParams) -> Resul
             max_displacement_m: 0.0,
         });
     }
-    let origin = cloud.aabb().map_err(|_| PolyError::Inconsistent)?.min();
+
     let buf = cloud.buffer();
     let reps = select(buf, valid, origin, params.h)?;
 
@@ -366,7 +375,7 @@ pub fn prepare(cloud: &PointCloud, valid: &[bool], params: &PrepParams) -> Resul
     Ok(VertexSet { vertices, h: params.h, smoothing: params.smoothing, max_displacement_m: max_d })
 }
 
-fn check_params(p: &PrepParams) -> Result<(), PolyError> {
+pub(crate) fn check_params(p: &PrepParams) -> Result<(), PolyError> {
     if !(p.h.is_finite() && p.h > 0.0 && p.h <= MAX_H) {
         return Err(invalid("h", "not a finite value in (0, 2^400] m"));
     }
@@ -380,7 +389,7 @@ fn check_params(p: &PrepParams) -> Result<(), PolyError> {
 }
 
 /// The cell of `p` (module documentation, Selection).
-fn cell_of(p: [f64; 3], o: [f64; 3], h: f64) -> Result<[u32; 3], PolyError> {
+pub(crate) fn cell_of(p: [f64; 3], o: [f64; 3], h: f64) -> Result<[u32; 3], PolyError> {
     let mut c = [0u32; 3];
     for ((slot, &pa), &oa) in c.iter_mut().zip(p.iter()).zip(o.iter()) {
         let f = ((pa - oa) / h).floor();
@@ -395,7 +404,7 @@ fn cell_of(p: [f64; 3], o: [f64; 3], h: f64) -> Result<[u32; 3], PolyError> {
 }
 
 /// The 96-bit Morton key: bit `b` of x, y, z at bits `3b`, `3b + 1`, `3b + 2`.
-fn morton(c: [u32; 3]) -> u128 {
+pub(crate) fn morton(c: [u32; 3]) -> u128 {
     let mut key = 0u128;
     for b in 0..32 {
         for (axis, &v) in c.iter().enumerate() {

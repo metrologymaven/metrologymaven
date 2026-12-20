@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-scan-poly, fid-scan-cmd]
+built_pr: 931
 satisfies: [REQ-SCAN.POLY.SURF-003, REQ-SCAN.POLY.SURF-007]
 covers: []
 depends_on: [SCAN.POLY.SURF.PREP, SCAN.POLY.SURF.FAN, SCAN.POLY.SURF.STITCH, GEO.OOC.STREAM, GEO.OOC.QUERY]

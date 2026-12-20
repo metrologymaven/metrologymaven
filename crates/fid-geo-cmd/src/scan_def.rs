@@ -27,9 +27,10 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                 ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
             ]),
             "integer" => obj([("type", text(kind)), ("minimum", CValue::Num(0.))]),
+            "number" => quantity(name),
             "numbers" | "ids" => obj([
                 ("type", text("array")),
-                ("items", obj([("type", text(if kind == "ids" { "string" } else { "number" }))])),
+                ("items", if kind == "ids" { obj([("type", text("string"))]) } else { quantity(name) }),
             ]),
             k if k.contains('|') => obj([("type", text("string")), ("enum", strs(&k.split('|').collect::<Vec<_>>()))]),
             _ => obj([("type", text(kind))]),
@@ -76,4 +77,20 @@ pub fn definition(
         ("undo", text(if write { "head_move" } else { "not_undoable" })),
         ("web", text("available")),
     ]))
+}
+
+fn quantity(name: &str) -> CValue {
+    let (kind, unit) = match name {
+        "max_angle" => ("angle", "rad"),
+        "multiplier"
+        | "fraction"
+        | "rank_threshold"
+        | "min_overlap"
+        | "max_invalid_normal_fraction"
+        | "min_valid_normal_fraction"
+        | "lambda"
+        | "mu" => ("dimensionless", "1"),
+        _ => ("length", "m"),
+    };
+    obj([("type", text("number")), ("x-quantity", text(kind)), ("x-unit", text(unit))])
 }
