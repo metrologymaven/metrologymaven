@@ -110,12 +110,14 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// The events that change project state and are not applied here. A project whose working branch
@@ -289,6 +291,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            tree: None,
             geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
@@ -475,6 +478,19 @@ impl Composition {
         let parts = ProjectParts {
             namespace,
             geometry: state.clone(),
+            tree: Some({
+                let source = Arc::clone(&state);
+                Arc::new(move |view| {
+                    let mut cell = source.cell.lock().map_err(|_| poisoned())?;
+                    if cell.pending > 0 || source.current(&mut cell)? != view.head() {
+                        return Err(BusError::Conflict(
+                            ConflictReason::HeadMoved,
+                            Detail::new("the element tree has changed"),
+                        ));
+                    }
+                    Ok(Arc::clone(&cell.held.tree))
+                })
+            }),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
@@ -720,6 +736,12 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
+    if crate::interop::IMPORTS.contains(&kind) {
+        for (id, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+        }
+        return Ok(());
+    }
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
@@ -848,6 +870,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
+    crate::interop::register_types(&mut types).map_err(bad)?;
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
@@ -1145,6 +1168,7 @@ fn state_events() -> Watch {
         .into_iter()
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
+        .chain(crate::interop::IMPORTS)
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }

@@ -43,7 +43,7 @@ pub(super) fn result_id_inputs(file: &Digest, characteristic: &str, part: Option
 }
 
 pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
-    obj([
+    let mut value = obj([
         ("schema", s(RECORD_SCHEMA)),
         ("id", s(&r.id.to_string())),
         ("source_software", t(&r.source_software)),
@@ -51,7 +51,13 @@ pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
         ("file_sha256", d(&r.file_sha256)),
         ("imported_at", s(&r.imported_at)),
         ("format", s(&r.format)),
-    ])
+    ]);
+    if let CValue::Obj(ref mut fields) = value {
+        if !r.raw_fields.is_empty() {
+            fields.insert("raw_fields".into(), CValue::Arr(r.raw_fields.iter().map(t).collect()));
+        }
+    }
+    value
 }
 
 /// The statement as `fid-kunc` wrote it, embedded as a JSON object.

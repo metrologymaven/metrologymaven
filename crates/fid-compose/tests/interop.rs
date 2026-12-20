@@ -1,0 +1,184 @@
+//! Cold reopen between commands forces ordinary journal replay, including
+//! authenticated provenance, entity data, and formula-safe template output.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+use common::*;
+use fid_bus::{handler::Event, policy::fs::Roots};
+use fid_bus_api::PortKind;
+use fid_canon::CValue::{self, Arr, Obj, Str};
+use fid_compose::ProjectRef;
+use fid_store::{OpenMode, Store};
+use fid_surface::Outcome;
+use std::{fs, path::Path};
+fn s(t: &str) -> CValue {
+    Str(t.into())
+}
+fn root(dir: &Path, id: &str, kind: &str) -> CValue {
+    obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+}
+fn project(base: &Path) -> Track {
+    let roots =
+        Roots::from_value(&Arr(vec![root(base, "work", "export"), root(&base.join("in"), "src", "import")])).unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+fn import_record(base: &Path, kind: &str) -> String {
+    use fid_journal::{Field, Journal};
+    let store = Store::open(&base.join("p"), OpenMode::Write).unwrap();
+    let mut result = String::new();
+    Journal::on_store(&store, "record")
+        .unwrap()
+        .for_each_verified_entry::<()>(|entry| {
+            let Some(Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+            for event in events {
+                let event = Event::from_value(event.clone()).unwrap();
+                if event.type_id().as_str() != kind {
+                    continue;
+                }
+                let Obj(o) = event.body() else { panic!() };
+                let record = fid_io_reg::env::import::ImportEvent::from_value(&o["record"]).unwrap();
+                let principal = entry.header.principal;
+                assert_eq!(text_at(&record.provenance, &["principal", "kind"]).unwrap(), principal.kind.as_str());
+                assert_eq!(
+                    text_at(&record.provenance, &["principal", "commit"]).unwrap(),
+                    principal.commit.to_string()
+                );
+                result = record.entities[0].to_string();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!result.is_empty());
+    result
+}
+fn source(base: &Path, name: &str, target: &str) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(name);
+    fs::copy(from, base.join("in").join(target)).unwrap();
+}
+fn start(name: &str) -> std::path::PathBuf {
+    let base = temp_dir(name);
+    new_project(&base);
+    fs::create_dir(base.join("in")).unwrap();
+    base
+}
+#[test]
+fn qif_export_after_reopen_does_not_reread_the_source() {
+    let base = start("qif-import");
+    source(&base, "io/qif/json/cmd/ok.json", "data.json");
+    let import = send(&mut project(&base), "import.qif_json@1", obj(&[("source", s("root:src/data.json"))]));
+    assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
+    let expected = text_at(&import.result.unwrap(), &["metadata", "qif_digest", "text"]).unwrap();
+    let id = import_record(&base, "import.qif_json@1");
+    fs::remove_file(base.join("in/data.json")).unwrap();
+    let params = obj(&[("source", s(&id)), ("target", s("root:work/copy.json"))]);
+    let export = send(&mut project(&base), "export.qif_json@1", params.clone());
+    assert_eq!(export.outcome, Outcome::Committed, "{export:?}");
+    let data = fs::read(base.join("copy.json")).unwrap();
+    assert_eq!(fid_qif::json::cmd::import_json(&data).unwrap().digest.as_str(), expected);
+    let refused = send(&mut project(&base), "export.qif_json@1", params);
+    assert!(refused.error.is_some());
+    assert_eq!(journal_headers(&base.join("p")).len(), 2);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn import_transcriptions_check_and_fill_stored_template() {
+    let base = start("form-import");
+    source(&base, "io/res/csv/in/cmm_export.csv", "measurements.csv");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    source(&base, "mig/templ/map/acme-form.xlsx", "blank.xlsx");
+    source(&base, "mig/templ/map/bindings.json", "bindings.json");
+    let file = base.join("in/bindings.json");
+    let bindings = fs::read_to_string(&file)
+        .unwrap()
+        .replace(r#""field": "characteristic_id""#, r#""field": "actual", "labels_for": "actual""#);
+    fs::write(&file, bindings).unwrap();
+    let import = send(
+        &mut project(&base),
+        "import.results_csv@1",
+        obj(&[
+            ("source", s("root:src/measurements.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Caliper")),
+            ("source_version", s("1.5")),
+        ]),
+    );
+    assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
+    assert_eq!(text_at(&import.result.unwrap(), &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
+    import_record(&base, "import.results_csv@1");
+    fs::remove_file(base.join("in/measurements.csv")).unwrap();
+    let save = send(
+        &mut project(&base),
+        "migrate.import_form@1",
+        obj(&[("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))]),
+    );
+    assert_eq!(save.outcome, Outcome::Committed, "{save:?}");
+    let template = text_at(&save.result.unwrap(), &["template_version"]).unwrap();
+    fs::remove_file(file).unwrap();
+    let check =
+        send(&mut project(&base), "migrate.check_form_map@1", obj(&[("template", s(&template)), ("run", s("active"))]));
+    assert_eq!(check.outcome, Outcome::Computed, "{check:?}");
+    assert_eq!(text_at(&check.result.unwrap(), &["summary", "UNBOUND_REQUIRED"]).unwrap(), "14");
+    let mut params = vec![
+        ("template", s(&template)),
+        ("run", s("active")),
+        ("form", s("root://src/blank.xlsx")),
+        ("target", s("root:work/result.xlsx")),
+    ];
+    params.push(("release", CValue::Bool(true)));
+    let blocked = send(&mut project(&base), "migrate.fill_form@1", obj(&params));
+    assert!(blocked.error.is_some());
+    assert!(!base.join("result.xlsx").exists());
+    params.pop();
+    let filled = send(&mut project(&base), "migrate.fill_form@1", obj(&params));
+    assert_eq!(filled.outcome, Outcome::Committed, "{filled:?}");
+    let budget = fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).unwrap();
+    let book = fid_io_res::csv::xlsx::read(&fs::read(base.join("result.xlsx")).unwrap(), budget).unwrap();
+    let cells = &book.sheets[1].cells;
+    assert_eq!(cells[&(2, 2)].value().unwrap(), "0.0100");
+    assert!(cells[&(2, 1)].value().unwrap().contains("transcribed from Caliper 1.5"));
+    assert_eq!(journal_headers(&base.join("p")).len(), 3);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_stored_transcription_exports_through_both_dfq_project_commands() {
+    let base = start("dfq-project");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    let map = base.join("in/map.json");
+    let mapped = fs::read_to_string(&map)
+        .unwrap()
+        .replace(r#""columns": ["#, r#""columns": [{"field":"part_id","header":"part_id","required":true},"#);
+    fs::write(map, mapped).unwrap();
+    fs::write(base.join("in/input.csv"), "part_id;characteristic_id;actual;unit\nP1;C01;3,500;mm\n").unwrap();
+    let import = send(
+        &mut project(&base),
+        "import.results_csv@1",
+        obj(&[
+            ("source", s("root:src/input.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Gage")),
+            ("source_version", s("2")),
+        ]),
+    );
+    assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
+    let dfq = send(
+        &mut project(&base),
+        "export.results_aqdef@1",
+        obj(&[("stages", s("active")), ("target", s("root:work/out.dfq"))]),
+    );
+    assert_eq!(dfq.outcome, Outcome::Committed, "{dfq:?}");
+    let text = fs::read_to_string(base.join("out.dfq")).unwrap();
+    assert!(text.contains("K0001/1/1 3.500") && text.contains("transcribed|RESULTS_ONLY|Gage|2"), "{text}");
+    fs::create_dir(base.join("piweb")).unwrap();
+    let piweb = send(
+        &mut project(&base),
+        "export.results_piweb@1",
+        obj(&[("stages", s("active")), ("target_dir", s("root:work/piweb"))]),
+    );
+    assert_eq!(piweb.outcome, Outcome::Committed, "{piweb:?}");
+    assert_eq!(fs::read_dir(base.join("piweb")).unwrap().count(), 1);
+    fs::remove_dir_all(base).unwrap();
+}
