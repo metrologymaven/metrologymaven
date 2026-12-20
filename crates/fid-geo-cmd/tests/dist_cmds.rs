@@ -26,6 +26,25 @@ fn mesh() -> Mesh {
 }
 
 #[test]
+fn a_one_shot_cancellation_cannot_return_unprocessed_points() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct OneShot(AtomicBool);
+    impl Cancellation for OneShot {
+        fn is_cancelled(&self) -> bool {
+            self.0.swap(false, Ordering::AcqRel)
+        }
+    }
+    let mut p = Project::new();
+    let target = p.add(G::Mesh(mesh()));
+    let once = OneShot(AtomicBool::new(true));
+    let inputs = ProjectionInputs { cancel: &once, ..input(&p) };
+    let json = format!(r#"{{"target":"{target}","points":[[0.1,0.1,1]]}}"#);
+    let params = fid_canon::parse(json.as_bytes()).unwrap();
+    assert_eq!(project_points(&inputs, &params).unwrap_err().code(), "cancelled");
+    assert!(!once.is_cancelled());
+}
+
+#[test]
 fn agent_cli_does_not_open_raw_file_arguments() {
     let mut p = Project::new();
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/geo/cad/topo/cube_labelled.json");

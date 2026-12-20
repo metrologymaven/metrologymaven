@@ -199,7 +199,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("defects", array_of(ty("object"))),
             ("unchecked", array_of(ty("object"))),
             ("truncated", ty("integer")),
-            ("tolerance_m", ty("number")),
+            ("tolerance_m", length_schema()),
         ]),
     );
     Ok(vec![

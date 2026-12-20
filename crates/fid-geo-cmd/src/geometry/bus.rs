@@ -218,6 +218,13 @@ fn refusal(e: CommandError) -> BusError {
         message.push_str(&format!(" at index {index}"));
     }
     match e.code {
+        "frame_mismatch" => {
+            for (role, item) in ["expected", "found"].into_iter().zip(&e.items) {
+                if let Ok(id) = uuid(item) {
+                    message.push_str(&format!(" {role}={id}"));
+                }
+            }
+        }
         "in_use" => {
             message.push_str(" dependents");
             for id in e.items.iter().take(20).filter_map(|v| uuid(v).ok()) {
@@ -248,8 +255,10 @@ fn refusal(e: CommandError) -> BusError {
     match e.code {
         "not_found" | "unknown_entity" | "unknown_member" => BusError::NotFound(NotFoundReason::UnknownEntity, detail),
         "id_collision" => BusError::Conflict(ConflictReason::IdCollision, detail),
-        "stale_selection" | "body_corrupt" | "not_cad_body" | "in_use" | "name_taken" | "nothing_recognised"
-        | "unsupported_target" | "replay_mismatch" => BusError::Precondition(PreconditionReason::False, detail),
+        "frame_mismatch" | "stale_selection" | "body_corrupt" | "not_cad_body" | "in_use" | "name_taken"
+        | "nothing_recognised" | "unsupported_target" | "replay_mismatch" => {
+            BusError::Precondition(PreconditionReason::False, detail)
+        }
         "too_many_queries" | "result_too_large" => BusError::Validation(ValidationReason::InputLimit, detail),
         "bad_name" => BusError::Validation(ValidationReason::Name, detail),
         _ => BusError::Validation(ValidationReason::Schema, detail),

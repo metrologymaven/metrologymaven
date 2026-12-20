@@ -62,6 +62,10 @@ struct Bus {
 
 impl Bus {
     fn new(p: Project) -> Self {
+        Self::with_token(p, CancelToken::never())
+    }
+
+    fn with_token(p: Project, token: CancelToken) -> Self {
         let namespace = Uuid::from_bytes([9; 16]);
         let mut state = GeometryState::new(namespace);
         state.tree = p.tree;
@@ -77,7 +81,7 @@ impl Bus {
         assert_eq!(handlers.len(), 14);
         let mut sessions = SessionTable::new();
         let desk = Desk(sessions.open_session(SessionId::new("desk").unwrap()).unwrap());
-        let ctx = HandlerCtx::derive(&sessions, &desk, 0, CancelToken::never()).unwrap();
+        let ctx = HandlerCtx::derive(&sessions, &desk, 0, token).unwrap();
         let defs = fid_geo_cmd::command_defs()
             .unwrap()
             .into_iter()
@@ -126,9 +130,53 @@ impl Bus {
 }
 
 #[test]
+fn frame_diagnostic_includes_both_uuids() {
+    use fid_geo_types::{FrameRef, GeometryElement, PointSet};
+    let mut p = Project::new();
+    let target = p.body(fixture::build("cube_labelled"));
+    let other = FrameRef::from_bytes([3; 16]);
+    let points = p.add(GeometryElement::PointSet(PointSet::from_points(other, &[[0.; 3]]).unwrap()));
+    let bus = Bus::new(p);
+    let args = format!(r#"{{"target":"{target}","points":"{points}"}}"#);
+    let error = bus.invoke("project_points", &args).unwrap_err();
+    let detail = error.detail().as_untrusted_str();
+    assert!(detail.contains("frame_mismatch"));
+    for frame in [FRAME, other] {
+        assert!(detail.contains(&Uuid::from_bytes(frame.to_bytes()).to_string()));
+    }
+}
+
+#[test]
+fn cancellation_requested_during_a_projection_returns_no_partial_result() {
+    use fid_bus::handler::CancelSource;
+    use fid_geo_cmd::cad_topo::BodySource;
+    struct CancelOnRead {
+        blobs: Arc<dyn BodySource + Send + Sync>,
+        stop: CancelSource,
+    }
+    impl BodySource for CancelOnRead {
+        fn read_blob(&self, digest: &fid_types::Digest) -> Result<Vec<u8>, fid_geo_cmd::CommandError> {
+            let bytes = self.blobs.read_blob(digest)?;
+            self.stop.cancel();
+            Ok(bytes)
+        }
+    }
+    let mut p = Project::new();
+    let id = p.body(fixture::build("cube_labelled"));
+    let stop = CancelSource::new();
+    let bus = Bus::with_token(p, stop.token());
+    let blobs = Arc::clone(&bus.state().source);
+    Arc::make_mut(&mut *bus.host.0.lock().unwrap()).source = Arc::new(CancelOnRead { blobs, stop });
+    let error = bus.invoke("project_points", &format!(r#"{{"target":"{id}","points":[[0.5,0.5,2]]}}"#)).unwrap_err();
+    assert_eq!(error.code(), Code::Cancelled);
+    assert!(bus.state().document.journal.is_empty());
+}
+
+#[test]
 fn stored_body_commands_read_without_writing_and_extract_replays() {
     let mut p = Project::new();
     let id = p.body(fixture::build("cube_labelled"));
+    let expected = p.cli(&["validate-body", &id.to_string()]).unwrap();
     let bus = Bus::new(p);
     let body = format!(r#"{{"body":"{id}"}}"#);
     let (events, values) = bus.invoke("describe_body", &body).unwrap();
@@ -136,7 +184,7 @@ fn stored_body_commands_read_without_writing_and_extract_replays() {
     assert!(!rows(field(&values, "ids")).is_empty());
     let (events, report) = bus.invoke("validate_body", &body).unwrap();
     assert!(events.is_empty());
-    assert!(rows(field(&report, "defects")).is_empty());
+    assert_eq!(report, expected);
     let (events, results) =
         bus.invoke("project_points", &format!(r#"{{"target":"{id}","points":[[0.5,0.5,2]]}}"#)).unwrap();
     assert!(events.is_empty());

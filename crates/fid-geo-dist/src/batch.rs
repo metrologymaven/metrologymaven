@@ -763,6 +763,9 @@ where
     let first_error = AtomicU64::new(u64::MAX);
     let error: Mutex<Option<(u64, E)>> = Mutex::new(None);
     let failed = AtomicBool::new(false);
+    // A caller may supply a one-shot signal. Once any worker has observed
+    // cancellation, no unprocessed (fill-valued) block may escape as output.
+    let stopped = AtomicBool::new(false);
     {
         let mut blocks: Vec<(usize, &mut [T])> = Vec::new();
         let count = n.div_ceil(config.block);
@@ -774,7 +777,8 @@ where
         let queue = Mutex::new(blocks);
 
         let worker = || loop {
-            if cancelled() {
+            if stopped.load(Ordering::Acquire) || cancelled() {
+                stopped.store(true, Ordering::Release);
                 return;
             }
             let item = match queue.lock() {
@@ -829,7 +833,7 @@ where
         });
     }
 
-    if cancelled() {
+    if stopped.load(Ordering::Acquire) || cancelled() {
         return Err(MapError::Cancelled);
     }
     if failed.load(Ordering::Acquire) {

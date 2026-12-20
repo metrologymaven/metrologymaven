@@ -333,11 +333,11 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
         ]);
         let width = if name == INVERT_POINT { 3.0 } else { 2.0 };
         let rows = if name == EVALUATE_CURVE {
-            ty("number")
+            scalar_schema()
         } else {
             obj([
                 ("type", text("array")),
-                ("items", ty("number")),
+                ("items", if name == INVERT_POINT { length_schema() } else { scalar_schema() }),
                 ("minItems", V::Num(width)),
                 ("maxItems", V::Num(width)),
             ])

@@ -149,7 +149,9 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
     let target = geometry(input.tree, id)?;
     let points = positions(input, get(m, "points")?, target.frame())?;
     if target.frame() != points.frame() {
-        return Err(crate::GeoCmdError::FrameMismatch { expected: target.frame(), found: points.frame() }.into());
+        let (expected, found) = (target.frame(), points.frame());
+        let ids = [expected, found].map(|frame| text(Uuid::from_bytes(frame.to_bytes())));
+        return Err(CommandError::from(crate::GeoCmdError::FrameMismatch { expected, found }).with_items(ids.into()));
     }
     let summary_only = m.get("summary").map(flag).transpose()?.unwrap_or(points.len() > MAX_RESULTS);
     if points.len() > MAX_RESULTS && !summary_only {
@@ -213,7 +215,7 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
 
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let points = obj([
-        ("oneOf", V::Arr(vec![ty("string"), array_of(array_of(ty("number")))])),
+        ("oneOf", V::Arr(vec![ty("string"), array_of(array_of(length_schema()))])),
         (
             "description",
             text("Point element or selection UUID, or at most 10,000 points in metres in the target frame."),
@@ -225,7 +227,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("points", points),
             ("target", ty("string")),
             ("max_distance", ty("string")),
-            ("direction", array_of(ty("number"))),
+            ("direction", array_of(scalar_schema())),
             ("subset", ty("string")),
             ("summary", ty("boolean")),
         ]),

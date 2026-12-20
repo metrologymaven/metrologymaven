@@ -60,6 +60,15 @@ pub(crate) fn text(value: impl ToString) -> V {
 pub(crate) fn strings(items: &[&str]) -> V {
     V::Arr(items.iter().map(text).collect())
 }
+/// Numeric schema fields must carry the registry's canonical quantity and unit.
+pub(crate) fn length_schema() -> V {
+    obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))])
+}
+
+pub(crate) fn scalar_schema() -> V {
+    obj([("type", text("number")), ("x-quantity", text("dimensionless")), ("x-unit", text("1"))])
+}
+
 pub(crate) fn ty(name: &str) -> V {
     obj([("type", text(name))])
 }
