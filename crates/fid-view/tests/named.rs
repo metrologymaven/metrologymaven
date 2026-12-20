@@ -152,3 +152,28 @@ fn layout_roundtrip() {
     assert_eq!(ctx.store.viewports.len(), 2);
     assert!(ctx.store.layout.is_some());
 }
+
+#[test]
+fn restore_one_view_after_splitting_records_only_the_resolved_viewport() {
+    let mut store = initial();
+    let mut allocate = next();
+    let mut ctx = Context { store: &mut store, refs: &Doc(None), allocate: &mut allocate };
+    let saved = save_view(&mut ctx, Save { viewport: "main".into(), name: "solo".into() }).unwrap();
+    let (kind, body) = ctx.store.operation().unwrap();
+    let mut reopened = initial();
+    let entry = Digest::from_bytes([1; 32]);
+    reopened.fold_operation(kind, &body, entry).unwrap();
+    for s in [&mut *ctx.store, &mut reopened] {
+        s.layout = Some(V::Obj(BTreeMap::from([("layout".into(), V::Str("split".into()))])));
+        s.viewports.get_mut("main").unwrap().visibility.clear();
+        s.viewports.insert("other".into(), s.viewports["main"].clone());
+    }
+    let other = reopened.viewports["other"].digest().unwrap();
+    let result = restore_view(&mut ctx, Restore { viewport: None, view_id: saved.view_id }).unwrap();
+    let (kind, body) = ctx.store.operation().unwrap();
+    assert_eq!(field(&body, "digest"), result.view_state_digest);
+    reopened.fold_operation(kind, &body, Digest::from_bytes([2; 32])).unwrap();
+    assert_eq!(reopened.layout, ctx.store.layout);
+    assert_eq!(reopened.viewports["main"].digest().unwrap().as_str(), saved.digest);
+    assert_eq!(reopened.viewports["other"].digest().unwrap(), other);
+}

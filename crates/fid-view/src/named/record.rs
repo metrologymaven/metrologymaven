@@ -36,18 +36,14 @@ impl Store {
                 body.insert("state".into(), state_value(&element.payload)?);
                 ("NamedViewDeleted", element.id)
             }
-            Event::Restore { id, viewport, restored, missing_count } => {
-                let bytes = if self.layout.is_some() && !self.viewports.contains_key(viewport) {
-                    let id = self.viewports.keys().next().ok_or(Error::UnknownViewport)?;
-                    self.capture(id)?.encode()?
-                } else {
-                    self.capture(viewport)?.encode()?
-                };
-                if digest(&bytes) != *restored {
+            Event::Restore { id, viewport, restored, payload, missing_count } => {
+                // A saved single viewport may now live inside a multi-view layout.
+                // Journal exactly the resolved state that produced the digest.
+                if digest(payload) != *restored {
                     return Err(Error::DigestMismatch);
                 }
                 body.insert("viewport".into(), V::Str(viewport.clone()));
-                body.insert("state".into(), state_value(&bytes)?);
+                body.insert("state".into(), state_value(payload)?);
                 body.insert("digest".into(), V::Str(restored.to_string()));
                 body.insert("missing_count".into(), V::Str(missing_count.to_string()));
                 ("NamedViewRestored", *id)
