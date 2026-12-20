@@ -35,6 +35,7 @@ fid-registry = { path = "../fid-registry" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-project = { path = "../fid-project" }
 fid-kunc = { path = "../fid-kunc" }
 fid-xml = { path = "../fid-xml" }
