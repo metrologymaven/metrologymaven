@@ -27,6 +27,7 @@ mod compose;
 mod host;
 pub mod presence;
 mod reads;
+pub mod scan;
 mod sources;
 mod views;
 
