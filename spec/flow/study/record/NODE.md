@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-FLOW.STUDY-002, REQ-FLOW.STUDY-003, REQ-FLOW.STUDY-004, REQ-FLOW.STUDY-007]
 covers: [JOB.USE.02, JOB.USE.03]
 depends_on: [CORE.BUS.PIPE, CORE.JRN.CANON, AUTO.SURF.ROOTS]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.CAD.EXPORT-001, REQ-IO.CAD.EXPORT-003, REQ-IO.CAD.EXPORT-004, REQ-IO.CAD.EXPORT-005]
 covers: [GOM.EXP.07]
 depends_on: [IO.CAD.EXPORT.BOUND, IO.CAD.STEP.P21, IO.CAD.STEP.GEOM, IO.REG.ENV, IO.REG.WRITE]

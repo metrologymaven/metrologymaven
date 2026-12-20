@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-AUTO.RUN-008]
 covers: [SA.MP.03]
 depends_on: [AUTO.PROG.FAMILY, AUTO.RUN.BIND]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-FLOW.DEADEND-001, REQ-FLOW.DEADEND-002]
 covers: [JOB.USE.05]
 depends_on: [FLOW.DEADEND.CATALOG, CORE.REG.MAN, CORE.BUS.PIPE]

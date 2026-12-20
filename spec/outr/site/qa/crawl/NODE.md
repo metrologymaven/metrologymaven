@@ -8,7 +8,7 @@ status: leaf
 phase: P0
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-OUTR.SITE.QA-001, REQ-OUTR.SITE.QA-002]
 covers: []
 depends_on: [OUTR.SITE.GEN.HOST]

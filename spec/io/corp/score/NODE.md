@@ -8,7 +8,7 @@ status: leaf
 phase: P0
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.CORP-005, REQ-IO.CORP-006, REQ-IO.CORP-009]
 covers: []
 depends_on: [IO.CORP.MANIF, IO.REG.ENV]
