@@ -8,7 +8,6 @@ use browser::Browser;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     net::SocketAddr,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -84,18 +83,17 @@ pub fn origin(raw: &str) -> Result<String> {
     }
     Ok(url.origin().ascii_serialization())
 }
-struct Site<'a> {
-    root: &'a Path,
-    local: &'a str,
+struct Site {
+    server: Server,
     public: Option<String>,
 }
-impl Site<'_> {
+impl Site {
     fn classify(&self, raw: &str) -> (String, bool) {
         let Ok(url) = Url::parse(raw) else {
             return (raw.into(), false);
         };
         let o = url.origin().ascii_serialization();
-        if o == self.local {
+        if o == self.server.origin {
             (url[url::Position::BeforePath..].into(), true)
         } else {
             (url.to_string(), self.public.as_deref() == Some(&o))
@@ -115,31 +113,30 @@ impl Site<'_> {
     }
     fn intercept(&self, b: &mut Browser, params: &Value) -> Result<()> {
         let raw = text(&params["request"]["url"]);
-        let (url, own) = self.classify(raw);
+        let (_, own) = self.classify(raw);
         let id = &params["requestId"];
         if !own {
             b.send("Fetch.failRequest", json!({"requestId":id,"errorReason":"BlockedByClient"}))?;
-        } else if url.starts_with('/') {
-            b.send("Fetch.continueRequest", json!({"requestId":id}))?;
         } else {
-            // Never transmit a QA request to a production origin. Fulfil the
-            // allowlisted public URL from the same immutable build instead.
-            let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
-            let (code, kind, data) = if let Some(path) = host::file(self.root, "/", parsed.path()) {
-                let mut bytes = Vec::new();
-                std::fs::File::open(&path)
-                    .and_then(|f| f.take(64 * 1024 * 1024).read_to_end(&mut bytes))
-                    .map_err(|e| e.to_string())?;
-                (200, host::mime(&path), bytes)
-            } else {
-                (404, "text/plain", Vec::new())
-            };
+            // Local and allowlisted public origins use the same snapshot.
+            // Never continue a request, even for the virtual loopback URL.
+            let parsed = Url::parse(raw).map_err(|e| e.to_string())?;
+            let method = text(&params["request"]["method"]);
+            let mut data = Vec::new();
+            let response = self.server.serve(method, &parsed[url::Position::BeforePath..], &mut data)?;
             b.send(
                 "Fetch.fulfillRequest",
-                json!({"requestId":id,"responseCode":code,"responseHeaders":[
- {"name":"Content-Length","value":data.len().to_string()},{"name":"Content-Type","value":kind},
- {"name":"Access-Control-Allow-Origin","value":self.local}
- ],"body":BASE64_STANDARD.encode(data)}),
+                json!({
+                    "requestId":id,
+                    "responseCode":response.status,
+                    "responseHeaders":[
+                        {"name":"Content-Length","value":response.length.to_string()},
+                        {"name":"Content-Type","value":response.mime},
+                        {"name":"Cache-Control","value":"no-store"},
+                        {"name":"Access-Control-Allow-Origin","value":self.server.origin}
+                    ],
+                    "body":BASE64_STANDARD.encode(data)
+                }),
             )?;
         }
         Ok(())
@@ -155,7 +152,7 @@ struct Network {
     transferred: BTreeMap<String, u64>,
 }
 impl Network {
-    fn track(&mut self, site: &Site<'_>, method: &str, p: &Value, page: &str) -> Result<()> {
+    fn track(&mut self, site: &Site, method: &str, p: &Value, page: &str) -> Result<()> {
         let id = text(&p["requestId"]);
         match method {
             "Fetch.requestPaused" | "Network.requestWillBeSent" => {
@@ -223,8 +220,8 @@ impl Network {
         Ok(())
     }
 }
-fn page(browser: &mut Browser, site: &Site<'_>, path: &str) -> Result<Page> {
-    let url = host::page_url(site.local, "/", path)?;
+fn page(browser: &mut Browser, site: &Site, path: &str) -> Result<Page> {
+    let url = host::page_url(&site.server.origin, "/", path)?;
 
     let nav = browser.send("Page.navigate", json!({"url":url.as_str()}))?;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -321,14 +318,12 @@ pub fn run_pinned(opts: &Options, pin: &str, test_proxy: Option<SocketAddr>) -> 
     if pages.is_empty() || pages.len() > MAX_PAGES {
         return Err("CRAWL-IO invalid page count".into());
     }
-    let server = Server::start(&root, "/").map_err(io)?;
     let site = Site {
-        root: &root,
-        local: &server.origin,
+        server: Server::start(&root, "/").map_err(io)?,
         public: opts.public_origin.as_deref().map(origin).transpose().map_err(io)?,
     };
-    let mut browser = Browser::start(opts.browser.as_deref(), test_proxy.unwrap_or(server.addr), pin)
-        .map_err(|e| format!("CRAWL-BROWSER {e}"))?;
+    let mut browser =
+        Browser::start(opts.browser.as_deref(), test_proxy, pin).map_err(|e| format!("CRAWL-BROWSER {e}"))?;
     let mut report = Report { browser_version: browser.version.clone(), pages: Vec::new() };
     let context = browser.open().map_err(|e| format!("CRAWL-BROWSER {e}"))?;
     for path in pages {

@@ -74,7 +74,7 @@ fn audit_intercepts_requests_before_the_proxy_and_has_stable_logs() {
                 let mut buf = [0u8; 4096];
                 let n = conn.read(&mut buf).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]);
-                if request.contains(".example") {
+                if request.contains(".example") || request.contains("http://127.0.0.1:") {
                     received.push(request.into_owned());
                 }
                 let _ = conn.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

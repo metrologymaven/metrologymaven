@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-20
 ---
 
 # OUTR.SITE.GEN.HOST: Self-hosting guide and generic static-server test
@@ -57,8 +57,8 @@ Lets anyone mirror the project website: a short guide in the site repository tha
 
 ## Design
 
-- **Command:** `fid-outreach site serve-check --root <dir> --prefix <path> [--json]`. Project tooling; nearest class R0 (reads files, binds a loopback port, writes only its report to stdout).
-- **Server:** an in-process HTTP/1.1 file server bound to `127.0.0.1` on an ephemeral port; maps `<prefix><path>` to `<root>/<path>`; serves `index.html` for directory paths; no rewrites, no fallbacks; rejects `..` segments.
+- **Command:** `fid-outreach site serve-check --root <dir> --prefix <path> [--json]`. Project tooling; nearest class R0 (reads files, serves local requests in process, writes only its report to stdout).
+- **Server:** use the loopback origin `http://127.0.0.1:<port>` for URL resolution. Dispatch each request directly to the in-process server for the duration of the run. [D-059](../../../../../decisions/D-059-egress-https-response-handshake-and-ctrl-loopback.md) reserves product listeners for approved network boundaries. The server opens no socket. Map `<prefix><path>` to `<root>/<path>`, serve `index.html` for directories, reject `..` segments and provide no rewrites or fallbacks.
 - **Algorithm:** parse every `.html` file for `href`, `src`, `srcset` and inline `style` URLs, and every `.css` file for `url()` and `@import`; skip references with a scheme or `//` (left to the crawl gate) and `#fragment`-only links; resolve relative to the page URL under the prefix; request each unique URL once; collect failures; sort.
 - **Errors:** `SERVE-UNRESOLVED(file, ref, status)`, `SERVE-IO`.
 - **Determinism:** D0 for the report (sorted, no timing data).
@@ -73,7 +73,7 @@ Reuses the golden output of `fixtures/outr/site/build/minimal`; adds `fixtures/o
 
 > In the `fid-outreach` Rust crate (outreach tooling), add `site serve-check --root <dir> --prefix <path> [--json]` and write `SELF-HOSTING.md` at the site repository root.
 >
-> serve-check: start an in-process HTTP/1.1 file server on 127.0.0.1 (ephemeral port) that maps `<prefix><path>` to files under `<root>`, serves `index.html` for directories, has no rewrites and rejects `..`. Parse every HTML file for href, src, srcset and inline style URLs and every CSS file for url() and @import; skip scheme, protocol-relative and fragment-only references; resolve the rest relative to the page under the prefix; request each unique URL once; exit 1 listing every non-200 reference (source file, reference, status) sorted by file then reference; exit 0 otherwise. Add a CI step that runs it with prefixes `/` and `/mirror/site/`.
+> serve-check: start an in-process file server with a virtual 127.0.0.1 origin and direct request dispatch that maps `<prefix><path>` to files under `<root>`, serves `index.html` for directories, has no rewrites and rejects `..`. Parse every HTML file for href, src, srcset and inline style URLs and every CSS file for url() and @import; skip scheme, protocol-relative and fragment-only references; resolve the rest relative to the page under the prefix; request each unique URL once; exit 1 listing every non-200 reference (source file, reference, status) sorted by file then reference; exit 0 otherwise. Add a CI step that runs it with prefixes `/` and `/mirror/site/`.
 >
 > SELF-HOSTING.md: the exact build command used in CI, the output folder, that any static server works if it serves index.html for directories, that no server-side code, rewrite rule, database or third-party service is needed, a section "Optional headers" (for example a content-security policy allowing only the same origin), and how to compare a mirror's build-manifest.json with the project's.
 >

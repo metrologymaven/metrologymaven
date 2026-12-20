@@ -14,7 +14,9 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 7] = [
+const READS: [&str; 9] = [
+    "accept.check_fixes@1",
+    "import.score_fidelity@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
     "registry.describe_command@1",
@@ -199,6 +201,8 @@ fn ac10_the_same_with_a_project() {
     let dir = new_project(&base);
     let contributors = computed(ask(PortKind::Cli, "unc.list_contributor@1", "{}"));
     let contributor = format!(r#"{{"id":"{}"}}"#, ids(&contributors, "contributors")[0]);
+    // The approved-file success path for scoring is also exercised through the CLI
+    // and project bus in quality_io.rs. Here a missing source must fail the same way.
     let asked = READS.map(|command| match command {
         "migrate.check_source@1" => (command, r#"{"format":"csv-points"}"#),
         "registry.describe_command@1" => (command, r#"{"id":"project.create_part"}"#),
