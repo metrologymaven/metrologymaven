@@ -17,7 +17,32 @@ pub struct BundledFont {
     pub bytes: &'static [u8],
 }
 pub fn bundled() -> &'static [BundledFont] {
-    include!(concat!(env!("OUT_DIR"), "/print_fonts.rs"))
+    &[
+        BundledFont {
+            family: env!("REPORT_FONT_0_FAMILY"),
+            style: env!("REPORT_FONT_0_STYLE"),
+            digest: env!("REPORT_FONT_0_DIGEST"),
+            bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("REPORT_FONT_0_ASSET"))),
+        },
+        BundledFont {
+            family: env!("REPORT_FONT_1_FAMILY"),
+            style: env!("REPORT_FONT_1_STYLE"),
+            digest: env!("REPORT_FONT_1_DIGEST"),
+            bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("REPORT_FONT_1_ASSET"))),
+        },
+        BundledFont {
+            family: env!("REPORT_FONT_2_FAMILY"),
+            style: env!("REPORT_FONT_2_STYLE"),
+            digest: env!("REPORT_FONT_2_DIGEST"),
+            bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("REPORT_FONT_2_ASSET"))),
+        },
+        BundledFont {
+            family: env!("REPORT_FONT_3_FAMILY"),
+            style: env!("REPORT_FONT_3_STYLE"),
+            digest: env!("REPORT_FONT_3_DIGEST"),
+            bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("REPORT_FONT_3_ASSET"))),
+        },
+    ]
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontError {

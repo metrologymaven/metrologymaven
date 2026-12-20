@@ -20,12 +20,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .filter_map(|s| s.as_str())
         .collect();
     let rows: Vec<Value> = serde_json::from_slice(&fs::read(manifest)?)?;
-    let mut fonts = String::from("&[\n");
     let mut keys = std::collections::BTreeSet::new();
-    if rows.is_empty() {
-        return Err("empty print font set".into());
+    if rows.len() != 4 {
+        return Err("expected four bundled print font faces".into());
     }
-    for row in rows {
+    for (i, row) in rows.into_iter().enumerate() {
         let get = |key: &str| row[key].as_str().ok_or("missing font manifest key");
         let (file, family, style, licence, digest) =
             (get("file")?, get("family")?, get("style")?, get("licence")?, get("digest")?);
@@ -42,10 +41,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let bytes = fs::read(&p)?;
         font_check::check(&ids, licence, digest, &bytes)?;
-        fonts.push_str(&format!("BundledFont{{family:{family:?},style:{style:?},digest:{digest:?},bytes:include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"),\"/\",{p:?}))}},\n"));
+        for (key, v) in [("FAMILY", family), ("STYLE", style), ("DIGEST", digest), ("ASSET", &p)] {
+            if v.contains(['\n', '\r']) {
+                return Err("invalid font metadata".into());
+            }
+            println!("cargo:rustc-env=REPORT_FONT_{i}_{key}={v}");
+        }
     }
-    fonts.push(']');
-    fs::write(out.join("print_fonts.rs"), fonts)?;
     let provisional = !std::path::Path::new(ux).try_exists()?;
     let raw = fs::read(if provisional { "style-provisional.json" } else { ux })?;
     let mut style: Value = serde_json::from_slice(&raw)?;
