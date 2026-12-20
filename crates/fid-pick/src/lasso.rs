@@ -23,12 +23,33 @@ pub struct LassoQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub entity: Uuid,
+    pub domain: Domain,
     pub count: u64,
     pub digest: Digest,
     pub indices: Option<Vec<u64>>,
 }
 
 impl LassoQuery {
+    /// Encode the exact camera and stamps GEO will journal on commit.
+    pub fn value(&self) -> V {
+        use fid_geo_cmd::sel_cmds::{encode_camera_value, encode_lasso_value};
+        let mut fields = BTreeMap::from([
+            ("camera".into(), encode_camera_value(&self.camera)),
+            ("polygons".into(), V::Arr(self.polygons.iter().map(encode_lasso_value).collect())),
+            ("targets".into(), V::Arr(self.targets.iter().map(|id| V::Str(id.to_string())).collect())),
+        ]);
+        let mode = match self.mode {
+            ResolveMode::Through => "through",
+            ResolveMode::Visible { depth_tol } => {
+                if let Some(tol) = depth_tol {
+                    fields.insert("depth_tol".into(), V::Str(format!("0x{:016x}", tol.to_bits())));
+                }
+                "visible"
+            }
+        };
+        fields.insert("mode".into(), V::Str(mode.into()));
+        V::Obj(fields)
+    }
     pub fn new(view: &ViewState, shape: Shape, mode: ResolveMode, targets: BTreeSet<Uuid>) -> Result<Self, Error> {
         let paths = match shape {
             Shape::Polygon(p) => vec![p],
@@ -70,7 +91,10 @@ impl LassoQuery {
         }
         let mut set = selected.ok_or(Error::InvalidParams)?;
         if let Some(depth) = depth {
-            let tol = self.camera.default_depth_tol().map_err(|_| Error::InvalidCamera)?;
+            let tol = match self.mode {
+                ResolveMode::Visible { depth_tol: Some(tol) } => tol,
+                _ => self.camera.default_depth_tol().map_err(|_| Error::InvalidCamera)?,
+            };
             let mut keep = vec![];
             for idx in set.iter() {
                 let p = match &target.geometry {
@@ -96,15 +120,28 @@ impl LassoQuery {
         }
         let hash = set.digest(digest(&target.geometry));
         let indices = if set.len() <= 1_000_000 { Some(set.iter().collect()) } else { None };
-        Ok(Selection { entity: id, count: set.len(), digest: Digest::from_bytes(hash.0), indices })
+        Ok(Selection {
+            entity: id,
+            domain: target.domain(),
+            count: set.len(),
+            digest: Digest::from_bytes(hash.0),
+            indices,
+        })
     }
     pub fn resolve(&self, targets: &Targets) -> Result<Vec<Selection>, Error> {
+        self.resolve_with_visibility(targets, |_| true)
+    }
+    pub(crate) fn resolve_with_visibility(
+        &self,
+        targets: &Targets,
+        visible: impl Fn(Uuid) -> bool,
+    ) -> Result<Vec<Selection>, Error> {
         let keys: Vec<_> = self.targets.iter().copied().collect();
         if keys.is_empty() {
             return Err(Error::InvalidParams);
         }
         let depth = if matches!(self.mode, ResolveMode::Visible { .. }) && targets.len() > 1 {
-            Some(shared_depth(&self.camera, targets)?)
+            Some(shared_depth(&self.camera, targets.iter().filter_map(|(&id, t)| visible(id).then_some(t)))?)
         } else {
             None
         };
@@ -173,10 +210,10 @@ impl LassoQuery {
     }
 }
 
-fn shared_depth(cam: &Camera, targets: &Targets) -> Result<DepthBuffer, Error> {
+fn shared_depth<'a>(cam: &Camera, targets: impl Iterator<Item = &'a Target>) -> Result<DepthBuffer, Error> {
     let mut depth = DepthBuffer::new(cam.viewport.0, cam.viewport.1).map_err(|_| Error::InvalidCamera)?;
     let project = |p| project_point(cam, p).map_err(|_| Error::InvalidCamera);
-    for t in targets.values() {
+    for t in targets {
         match &t.geometry {
             GeometryElement::Mesh(mesh) => {
                 for tri in mesh.triangles() {

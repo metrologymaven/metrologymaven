@@ -9,7 +9,6 @@ use fid_replay::ReplayOutcome;
 pub use fid_view_defs::pick::command_defs;
 use std::{
     collections::BTreeSet,
-    io::Read,
     sync::{Arc, RwLock},
 };
 
@@ -82,8 +81,9 @@ impl Session {
                     .map(|f| &f.view)
                     .or_else(|| self.saved_views.get(view))
                     .ok_or(Error::UnknownView)?;
+                let visible = |id| fid_view_state::draw::opacity(state, id) > 0.;
                 let ids: BTreeSet<_> = match key(p, "targets") {
-                    None => self.targets.keys().copied().collect(),
+                    None => self.targets.keys().copied().filter(|&id| visible(id)).collect(),
                     Some(V::Arr(rows)) => rows
                         .iter()
                         .map(|v| Uuid::parse(text(Some(v))?).map_err(|_| Error::UnknownEntity))
@@ -108,11 +108,12 @@ impl Session {
                 };
                 let q = lasso::LassoQuery::new(state, shape, mode, ids)?;
                 let rows = q
-                    .resolve(&self.targets)?
+                    .resolve_with_visibility(&self.targets, visible)?
                     .into_iter()
                     .map(|r| {
                         let mut row = BTreeMap::from([
                             ("entity".into(), V::Str(r.entity.to_string())),
+                            ("domain".into(), V::Str(r.domain.as_str().into())),
                             ("count".into(), V::Num(r.count as f64)),
                             ("digest".into(), V::Str(r.digest.to_string())),
                         ]);
@@ -125,7 +126,7 @@ impl Session {
                         V::Obj(row)
                     })
                     .collect();
-                Ok(V::Obj(BTreeMap::from([("targets".into(), V::Arr(rows))])))
+                Ok(V::Obj(BTreeMap::from([("query".into(), q.value()), ("results".into(), V::Arr(rows))])))
             }
             _ => Err(Error::InvalidParams),
         }
@@ -152,11 +153,9 @@ impl Session {
                 "x" | "y" | "radius" => V::Num(raw.parse().map_err(|_| Error::InvalidParams)?),
                 "targets" => V::Arr(raw.split(',').map(|s| V::Str(s.into())).collect()),
                 "polygon" if *cmd == "resolve-lasso" => {
-                    let mut bytes = vec![];
-                    std::fs::File::open(raw)
-                        .and_then(|f| f.take(524289).read_to_end(&mut bytes))
-                        .map_err(|_| Error::InvalidParams)?;
-                    fid_canon::parse_with_limits(&bytes, 524288, 4).map_err(|_| Error::InvalidParams)?
+                    // The generated CLI reads approved handles before dispatch.
+                    // This in-memory adapter accepts inline JSON only.
+                    fid_canon::parse_with_limits(raw.as_bytes(), 524288, 4).map_err(|_| Error::InvalidParams)?
                 }
                 _ => return Err(Error::InvalidParams),
             };

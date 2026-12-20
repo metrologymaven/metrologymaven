@@ -51,6 +51,10 @@ const REASON_CHARS: usize = 300;
 pub trait HandleReader {
     /// The file's content, or why it cannot be read.
     fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String>;
+    /// A generated array flag may have a narrower permission than --params.
+    fn open_array(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        self.open(handle)
+    }
 }
 
 /// The parser, with the two places a `--params` document can come from.
@@ -71,6 +75,44 @@ impl ArgParser for Args<'_> {
             None => plain_value(raw, accepts),
         };
         value.map_err(|why| usage(format!("parameter `{}`: {why}", param.name)))
+    }
+
+    fn array_items(&mut self, param: &CliParam, raw: &str) -> Result<Vec<CValue>, Box<Envelope>> {
+        use fid_surface::ArrayInput;
+        match param.array_input {
+            Some(ArrayInput::Csv) => raw
+                .split(',')
+                .map(|part| {
+                    let item = part.trim();
+                    if item.is_empty() {
+                        return Err(usage(format!("parameter `{}` has an empty list item", param.name)));
+                    }
+                    self.parse_value(param, item)
+                })
+                .collect(),
+            Some(ArrayInput::JsonFile) => {
+                let handle = raw.strip_prefix('@').unwrap_or(raw);
+                if !is_handle(handle) {
+                    // Repeated JSON elements remain valid. Never open a raw path.
+                    return self.parse_value(param, raw).map(|item| vec![item]);
+                }
+                let file = self.handles.open_array(handle).map_err(|why| cannot_read(handle, &why))?;
+                let mut bytes = vec![];
+                file.take(MAX_OBJECT_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| cannot_read(handle, &e.to_string()))?;
+                let value = read_json(&bytes).map_err(|e| e.refusal(CLI_COMMAND_ID, &param.name))?;
+                match value {
+                    CValue::Arr(items)
+                        if !items.is_empty() && items.iter().all(|item| matches!(item, CValue::Arr(_))) =>
+                    {
+                        Ok(items)
+                    }
+                    _ => Err(usage(format!("parameter `{}` requires an array of arrays", param.name))),
+                }
+            }
+            None => self.parse_value(param, raw).map(|item| vec![item]),
+        }
     }
 
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {

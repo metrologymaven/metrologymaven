@@ -1,7 +1,7 @@
-//! CPU-resolved picks. Screen arguments are deliberately absent from the result.
+//! Single hits return model coordinates. Lasso previews also return the lossless GEO query.
 use crate::{
     inbox::{hash, obj, record, s, text},
-    interaction::{array, command, params},
+    interaction::{array, array_input, command, params},
 };
 use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
@@ -25,15 +25,46 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         &["view", "x", "y"],
     );
     let selection = params(
-        [("entity", id()), ("count", integer()), ("digest", hash()), ("indices", array(integer(), 1_000_000))],
-        &["entity", "count", "digest"],
+        [
+            ("entity", id()),
+            ("domain", text(16, "GEO index domain.")),
+            ("count", integer()),
+            ("digest", hash()),
+            ("indices", array(integer(), 1_000_000)),
+        ],
+        &["entity", "domain", "count", "digest"],
+    );
+    let bits = || obj([("type", s("string")), ("pattern", s("^0x[0-9a-f]{16}$")), ("maxLength", V::Num(18.))]);
+    let camera = params(
+        [
+            ("projection", text(16, "Perspective or ortho.")),
+            ("aspect", bits()),
+            ("near", bits()),
+            ("far", bits()),
+            ("height", bits()),
+            ("fov_y", bits()),
+            ("view_r", array(array(bits(), 3), 3)),
+            ("view_t", array(bits(), 3)),
+            ("viewport", array(integer(), 2)),
+        ],
+        &["projection", "aspect", "near", "far", "view_r", "view_t", "viewport"],
+    );
+    let query = params(
+        [
+            ("camera", camera),
+            ("polygons", array(record([("pixels", array(array(bits(), 2), 4096))]), 64)),
+            ("mode", text(7, "through or visible.")),
+            ("depth_tol", bits()),
+            ("targets", array(id(), 100_000)),
+        ],
+        &["camera", "polygons", "mode", "targets"],
     );
     let lasso = params(
         [
             ("view", view()),
-            ("polygon", array(array(num(), 2), 4096)),
+            ("polygon", array_input(array(num(), 2), 4096, "json_file")),
             ("mode", text(7, "through or visible.")),
-            ("targets", array(id(), 100_000)),
+            ("targets", array_input(id(), 100_000, "csv")),
             ("shape", text(9, "polygon, rectangle or brush.")),
             ("radius", num()),
         ],
@@ -54,7 +85,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "Preview selection membership using CPU geometry and depth.",
             SideEffect::R1,
             lasso,
-            record([("targets", array(selection, 100_000))]),
+            record([("query", query), ("results", array(selection, 100_000))]),
         )?,
     ])
 }

@@ -143,6 +143,29 @@ impl fmt::Display for McpProjection {
     }
 }
 
+/// Explicit array shorthands for the generated CLI. Both forms produce the
+/// same typed array as repeated arguments; neither changes the bus schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayInput {
+    Csv,
+    JsonFile,
+}
+impl ArrayInput {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::JsonFile => "json_file",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "csv" => Some(Self::Csv),
+            "json_file" => Some(Self::JsonFile),
+            _ => None,
+        }
+    }
+}
+
 /// One parameter of a command, read from `params_schema.properties`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamSpec {
@@ -165,6 +188,7 @@ pub struct ParamSpec {
     pub items: Option<ItemSpec>,
     /// Unambiguous named presets alongside structured JSON alternatives.
     pub presets: Vec<String>,
+    pub array_input: Option<ArrayInput>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -424,7 +448,21 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
                 }
             }
         }
+        let items = (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema));
+        let array_input = if let (Some(item), Some(CValue::Obj(hints))) = (&items, p.get("x-ui")) {
+            let input = match hints.get("cli_array") {
+                Some(CValue::Str(s)) => ArrayInput::parse(s),
+                _ => None,
+            };
+            match (input, item.accepts.names().as_slice()) {
+                (Some(ArrayInput::Csv), ["string"]) | (Some(ArrayInput::JsonFile), ["array"]) if !path_like => input,
+                _ => None,
+            }
+        } else {
+            None
+        };
         out.push(ParamSpec {
+            array_input,
             presets,
             name: name.clone(),
             ty: type_of(p, &pat)?,
@@ -434,7 +472,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             required: required.contains(&name.as_str()),
             path_like,
             accepts,
-            items: (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema)),
+            items,
         });
     }
     Ok(out)

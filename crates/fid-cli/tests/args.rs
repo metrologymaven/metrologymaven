@@ -505,3 +505,66 @@ fn structured_unions_accept_only_declared_text_presets_without_quotes() {
     assert!(matches!(attempt("madeup"), Prepared::Refused { .. }));
     assert!(matches!(attempt(r#"{"dir":"H","a":"single","b":"single","ratio":"0.25"}"#), Prepared::Send { .. }));
 }
+
+fn viewer_call(tree: &CliTree, args: &[&str], input: &[u8]) -> Prepared {
+    let mut files = OneFile("root:input/shape.json", input.to_vec());
+    let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut files };
+    let argv: Vec<_> = std::iter::once("view").chain(args.iter().copied()).map(str::to_owned).collect();
+    prepare(tree, PrincipalKind::Script, &argv, &mut parser, &PreSend)
+}
+
+#[test]
+fn generated_array_shortcuts_keep_typed_parameters() {
+    let tree = workspace_tree();
+    let a = "00112233-4455-6677-8899-aabbccddeeff";
+    let b = "11112233-4455-6677-8899-aabbccddeeff";
+    let both = format!("{a},{b}");
+    let highlight =
+        |entities: &str| viewer_call(&tree, &["highlight", "--viewport", "main", "--entities", entities], b"");
+    let Prepared::Send { invocation, .. } = highlight(&both) else { panic!("expected a pair of references") };
+    let CValue::Obj(params) = invocation.params else { panic!() };
+    let refs = CValue::Arr([a, b].map(|id| CValue::Str(id.to_owned())).to_vec());
+    assert_eq!(params["entities"], refs);
+    assert!(matches!(highlight(&format!("{a},,{b}")), Prepared::Refused { .. }));
+
+    let polygon = include_bytes!("../../../fixtures/viz/pick/lasso-cloud/polygon.json");
+    let lasso = |path: &str, content: &[u8]| {
+        viewer_call(
+            &tree,
+            &["resolve-lasso", "--view", "main", "--polygon", path, "--mode", "through", "--targets", &both, "--json"],
+            content,
+        )
+    };
+    for handle in ["root:input/shape.json", "@root:input/shape.json"] {
+        let Prepared::Send { invocation, .. } = lasso(handle, polygon) else { panic!("expected approved polygon") };
+        let CValue::Obj(params) = invocation.params else { panic!() };
+        assert_eq!(params["polygon"], parse(polygon).unwrap());
+        assert_eq!(params["targets"], refs);
+    }
+    let repeated = viewer_call(
+        &tree,
+        &[
+            "resolve-lasso",
+            "--view",
+            "main",
+            "--polygon",
+            "[1,1]",
+            "--polygon",
+            "[3,5]",
+            "--polygon",
+            "[2,9]",
+            "--mode",
+            "visible",
+        ],
+        b"",
+    );
+    let Prepared::Send { invocation, .. } = repeated else { panic!("repeated positions") };
+    let CValue::Obj(params) = invocation.params else { panic!() };
+    assert_eq!(params["polygon"], parse(b"[[1,1],[3,5],[2,9]]").unwrap());
+    for path in ["/tmp/shape.json", "root:missing/shape.json", "@../shape.json"] {
+        assert!(matches!(lasso(path, polygon), Prepared::Refused { .. }));
+    }
+    for bad in [b"{}".as_slice(), b"[1,2]", b"[]", b"[[1,2],", &vec![b' '; 1_048_577]] {
+        assert!(matches!(lasso("root:input/shape.json", bad), Prepared::Refused { .. }));
+    }
+}

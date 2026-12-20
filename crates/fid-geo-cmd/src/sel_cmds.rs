@@ -1415,7 +1415,8 @@ fn encode_create_args(target: EntityId, domain: Domain, indices: &[u64]) -> CVal
     ])
 }
 
-fn encode_camera_value(cam: &Camera) -> CValue {
+/// Lossless f64 encoding shared by selection previews and journal commands.
+pub fn encode_camera_value(cam: &Camera) -> CValue {
     let r = cam.view.r();
     let t = cam.view.t();
     let mut m = BTreeMap::new();
@@ -1447,6 +1448,13 @@ fn encode_camera_value(cam: &Camera) -> CValue {
     CValue::Obj(m)
 }
 
+/// Keep the exact pixel coordinates used by the CPU resolver.
+pub fn encode_lasso_value(lasso: &Lasso) -> CValue {
+    let pts =
+        CValue::Arr(lasso.pixels.iter().map(|&(x, y)| CValue::Arr(vec![hex_f64_val(x), hex_f64_val(y)])).collect());
+    obj([("pixels", pts)])
+}
+
 fn encode_resolve_args(params: &ResolveSelectionParams, domain: Domain) -> CValue {
     let mut m = BTreeMap::new();
     m.insert("camera".to_owned(), encode_camera_value(&params.camera));
@@ -1459,9 +1467,7 @@ fn encode_resolve_args(params: &ResolveSelectionParams, domain: Domain) -> CValu
             );
         }
         ResolveInput::Lasso(l) => {
-            let pts =
-                CValue::Arr(l.pixels.iter().map(|&(x, y)| CValue::Arr(vec![hex_f64_val(x), hex_f64_val(y)])).collect());
-            m.insert("lasso".to_owned(), obj([("pixels", pts)]));
+            m.insert("lasso".to_owned(), encode_lasso_value(l));
         }
     }
     match params.mode {

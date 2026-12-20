@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_surface::{ItemSpec, JsonTypes, ParamSpec, Projection};
+use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
 use crate::dispatch::{flag_of, has_flag, params_only};
@@ -53,6 +53,7 @@ pub struct CliParam {
     pub items: Option<ItemSpec>,
     /// String enum options of a string-or-structure schema.
     pub presets: Vec<String>,
+    pub array_input: Option<ArrayInput>,
 }
 
 impl CliParam {
@@ -68,11 +69,15 @@ impl CliParam {
             accepts: spec.accepts,
             items: spec.items.clone(),
             presets: spec.presets.clone(),
+            array_input: spec.array_input,
         }
     }
 
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
+        if let Some(input) = self.array_input {
+            o.insert("array_input".into(), CValue::Str(input.as_str().into()));
+        }
         if !self.presets.is_empty() {
             o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
         }
@@ -122,7 +127,13 @@ impl CliParam {
                 .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(invalid()),
         };
-        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets })
+        let array_input = match opt_str_val(o, "array_input", at)?.as_deref() {
+            None => None,
+            Some(key) => {
+                Some(ArrayInput::parse(key).ok_or_else(|| CliTreeError::Parse(format!("{at}: bad array input")))?)
+            }
+        };
+        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets, array_input })
     }
 }
 

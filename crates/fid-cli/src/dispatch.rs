@@ -301,6 +301,11 @@ pub trait ArgParser {
     /// Parses one value token of `param` into its typed JSON value. For an array property it
     /// is called once per occurrence and returns one element.
     fn parse_value(&self, param: &CliParam, raw: &str) -> Result<CValue, Box<Envelope>>;
+    /// One ordinary occurrence is one element. Explicitly annotated
+    /// arrays may accept a list or a bounded input document instead.
+    fn array_items(&mut self, param: &CliParam, raw: &str) -> Result<Vec<CValue>, Box<Envelope>> {
+        self.parse_value(param, raw).map(|item| vec![item])
+    }
     /// Reads the `--params` document named by `source` (`-` is stdin) as an object keyed by
     /// property name, with the bounded reader of REQ-AUTO.CLI.ARGS-004.
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>>;
@@ -439,7 +444,7 @@ fn map_flags(
     major: &CliMajor,
     table: &FlagTable,
     rest: &[String],
-    args: &dyn ArgParser,
+    args: &mut dyn ArgParser,
     command_path: &str,
 ) -> Result<(ReservedFlags, BTreeMap<String, CValue>), Box<Envelope>> {
     let id = &major.command_id;
@@ -505,25 +510,26 @@ fn map_flags(
             return Err(usage_box(id, format!("flag `{flag}` given more than once")));
         }
         let raw = take_value(&mut i)?;
-        let value = if spec.is_object() {
-            read_object(id, flag, &raw)?
-        } else {
-            let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
-                return Err(Box::new(Envelope::failed(
-                    id.as_str(),
-                    ErrorCode::InternalError,
-                    "flag table and parameters disagree",
-                    None,
-                )));
-            };
-            args.parse_value(param, &raw).map_err(|e| answering(id, e))?
+        let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
+            return Err(Box::new(Envelope::failed(
+                id.as_str(),
+                ErrorCode::InternalError,
+                "flag table and parameters disagree",
+                None,
+            )));
         };
         if array {
+            let parsed = args.array_items(param, &raw).map_err(|e| answering(id, e))?;
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
             if let CValue::Arr(items) = slot {
-                items.push(value);
+                items.extend(parsed);
             }
         } else {
+            let value = if spec.is_object() {
+                read_object(id, flag, &raw)?
+            } else {
+                args.parse_value(param, &raw).map_err(|e| answering(id, e))?
+            };
             values.insert(spec.property.clone(), value);
         }
     }

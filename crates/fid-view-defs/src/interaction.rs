@@ -7,6 +7,16 @@ use fid_types::SideEffect;
 pub(crate) fn array(item: V, max: usize) -> V {
     obj([("type", s("array")), ("items", item), ("maxItems", V::Num(max as f64))])
 }
+/// Additional CLI spellings for explicitly annotated array fields. On the
+/// wire the argument is always the typed array, including for MCP clients.
+pub(crate) fn array_input(item: V, max: usize, input: &str) -> V {
+    obj([
+        ("type", s("array")),
+        ("items", item),
+        ("maxItems", V::Num(max as f64)),
+        ("x-ui", obj([("cli_array", s(input))])),
+    ])
+}
 pub(crate) fn params<const N: usize>(fields: [(&str, V); N], required: &[&str]) -> V {
     obj([
         ("type", s("object")),
@@ -59,7 +69,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let highlight = params(
         [
             ("viewport", viewport()),
-            ("entities", entities()),
+            ("entities", array_input(text(36, "Entity UUID."), 100_000, "csv")),
             ("ghosts", ghosts),
             ("ghost", text(36, "Proposed entity UUID in the calling branch.")),
             ("mode", text(5, "set, add or clear.")),

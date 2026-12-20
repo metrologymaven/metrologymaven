@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use fid_canon::CValue as V;
 use fid_dep::{EdgeIndex, ElementStates, RecomputeMode};
 use fid_geo_cmd::{self as geo, FramePrincipal, GeoTx, SelectionRegistry, TreeEntry};
 use fid_geo_sel::ResolveMode;
@@ -60,7 +61,7 @@ fn million_points_and_retarget() {
         }
         assert_eq!(rows, q.resolve(&session.targets).unwrap());
         if seed == 31 {
-            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/viz/pick/lasso-cloud/polygon.json");
+            let encoded = include_str!("../../../fixtures/viz/pick/lasso-cloud/polygon.json");
             let result = session
                 .invoke_cli(&[
                     "fid",
@@ -69,14 +70,24 @@ fn million_points_and_retarget() {
                     "--view",
                     "main",
                     "--polygon",
-                    file,
+                    encoded,
                     "--mode",
                     "through",
                     "--json",
                 ])
                 .unwrap();
-            let fid_canon::CValue::Obj(o) = result else { panic!() };
-            assert!(o.contains_key("targets"));
+            let V::Obj(o) = result else { panic!() };
+            assert_eq!(o.len(), 2);
+            assert_eq!(o["query"], q.value());
+            let V::Arr(results) = &o["results"] else { panic!() };
+            let [V::Obj(row)] = results.as_slice() else { panic!() };
+            assert_eq!(row["entity"], V::Str(id.to_string()));
+            assert_eq!(row["domain"], V::Str("points".into()));
+            assert_eq!(row["digest"], V::Str(rows[0].digest.to_string()));
+            assert_eq!(row["count"], V::Num(members.len() as f64));
+            let V::Arr(indices) = &row["indices"] else { panic!() };
+            assert_eq!(indices.len(), members.len());
+            assert!(indices.iter().zip(members).all(|(i, &j)| *i == V::Num(j as f64)));
         }
     }
 }
@@ -102,6 +113,25 @@ fn visible_uses_cpu_occluders() {
     let rows = q.resolve(&targets).unwrap();
     assert_eq!(rows[0].count, 1);
     assert_eq!(rows[1].count, 0);
+    let mut hidden = view();
+    hidden.visibility.push(fid_view_state::state::VisibilityRule { entity: Uuid::from_u128(1), visible: false });
+    let session = Session { targets, saved_views: BTreeMap::from([("main".into(), hidden)]), ..Default::default() };
+    let params =
+        fid_canon::parse(br#"{"view":"main","polygon":[[300,300],[700,700]],"shape":"rectangle","mode":"visible"}"#)
+            .unwrap();
+    let response = session.invoke_mcp("view_resolve_lasso", &params).unwrap();
+    let repeat = session.invoke_mcp("view_resolve_lasso", &params).unwrap();
+    assert_eq!(fid_canon::to_canonical_bytes(&response).unwrap(), fid_canon::to_canonical_bytes(&repeat).unwrap());
+    let V::Obj(o) = response else { panic!() };
+    let V::Obj(query) = &o["query"] else { panic!() };
+    let id = V::Str(Uuid::from_u128(2).to_string());
+    assert_eq!(query["targets"], V::Arr(vec![id.clone()]));
+    assert_eq!(query["mode"], V::Str("visible".into()));
+    let V::Arr(results) = &o["results"] else { panic!() };
+    let [V::Obj(row)] = results.as_slice() else { panic!() };
+    assert_eq!(row["entity"], id);
+    assert_eq!(row["domain"], V::Str("triangles".into()));
+    assert_eq!(row["indices"], V::Arr(vec![V::Num(0.)]));
 }
 #[test]
 fn brush_uses_native_geo_commands() {
@@ -140,6 +170,15 @@ fn brush_uses_native_geo_commands() {
         .commit(&mut SelectionRegistry::new(), &mut tx, &mut journal, &FramePrincipal::Human { id: "user:alex".into() })
         .unwrap();
     assert!(result[0].count > 0);
+    let V::Obj(query) = q.value() else { panic!() };
+    let V::Arr(polygons) = &query["polygons"] else { panic!() };
+    assert_eq!(polygons.len(), 2);
+    for (entry, poly) in journal.iter().zip(polygons) {
+        let V::Obj(params) = &entry.args else { panic!() };
+        assert_eq!(params["camera"], query["camera"]);
+        assert_eq!(&params["lasso"], poly);
+        assert_eq!(params["mode"], query["mode"]);
+    }
     assert_eq!(
         journal.iter().map(|e| e.command.as_str()).collect::<Vec<_>>(),
         [geo::RESOLVE_SELECTION, geo::RESOLVE_SELECTION, geo::COMBINE_SELECTION]
