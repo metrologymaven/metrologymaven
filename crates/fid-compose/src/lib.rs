@@ -28,6 +28,7 @@ mod host;
 mod interop;
 pub mod presence;
 mod quality;
+mod quality_io;
 mod reads;
 mod sources;
 

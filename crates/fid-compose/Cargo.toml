@@ -13,6 +13,14 @@ name = "fid"
 path = "src/bin/fid.rs"
 
 [dependencies]
+base64 = "0.23"
+fid-io-cad-export = { path = "../fid-io-cad-export" }
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-score = { path = "../fid-io-score" }
+fid-fit = { path = "../fid-fit" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-num = { path = "../fid-num" }
 fid-accept = { path = "../fid-accept" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the

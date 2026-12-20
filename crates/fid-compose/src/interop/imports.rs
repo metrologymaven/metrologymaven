@@ -1,12 +1,15 @@
-//! Imported entity documents are canonical JSON. Store them in the bounded
+//! Document values are canonical JSON, binary values use base64. Store them in the bounded
 //! command payload by content address, so no separate CAS write can outlive
 //! an aborted commit. Verify the manifest, slot digests and body on cold fold.
 use super::*;
+use base64::prelude::*;
+use fid_io_mesh::tmf;
 use fid_io_reg::env::import::{ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
 use fid_types::Digest;
-pub(crate) const IMPORTS: [&str; 3] = [cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND];
-const KINDS: [&str; 4] = ["qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
+pub(crate) const IMPORTS: [&str; 4] = [tmf::IMPORT, cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND];
+const KINDS: [&str; 5] =
+    ["geo.mesh", "qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 
 fn hash(v: &CValue) -> Result<Digest, BusError> {
     let bytes = to_canonical_bytes(v).map_err(bad)?;
@@ -71,7 +74,13 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
     fields(get(o, "values")?)?
         .iter()
         .map(|(key, v)| {
-            if hash(v)?.as_str() != key {
+            let computed = if kind == tmf::IMPORT {
+                let bytes = mesh_blob(v)?;
+                Digest::from_bytes(fid_canon::digest_bytes(&bytes).0)
+            } else {
+                hash(v)?
+            };
+            if computed.as_str() != key {
                 return Err(failure("import payload mismatch"));
             }
             Ok((EntityId::new(key)?, v))
@@ -79,6 +88,10 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
         .collect()
 }
 
+pub(crate) fn mesh_blob(v: &CValue) -> Result<Vec<u8>, BusError> {
+    let Str(value) = v else { return Err(failure("binary occurrence expected")) };
+    BASE64_STANDARD.decode(value).map_err(|_| failure("invalid mesh encoding"))
+}
 pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Reply {
     let report = wire(&plan.report().to_cvalue())?;
     if plan.events().is_empty() {
@@ -87,11 +100,21 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
     let record = plan.event();
     let manifest = fid_canon::parse(plan.manifest()).map_err(failure)?;
     blobs.blobs.remove(&record.blob_manifest);
+    // Leave room for the event tree, provenance, parameters and report in the
+    // project's bounded 16 MiB command payload. Refuse before the append.
+    let binary = record.command.as_str() == tmf::IMPORT;
+    if binary && blobs.blobs.values().map(Vec::len).sum::<usize>() > 10 << 20 {
+        return Err(bad("limit_exceeded: mesh payload"));
+    }
     let values = blobs
         .blobs
         .into_iter()
         .map(|(digest, bytes)| {
-            let value = fid_canon::parse_with_limits(&bytes, 16 << 20, 96).map_err(bad)?;
+            let value = if binary {
+                Str(BASE64_STANDARD.encode(&bytes))
+            } else {
+                fid_canon::parse_with_limits(&bytes, 16 << 20, 96).map_err(bad)?
+            };
             Ok((digest.to_string(), value))
         })
         .collect::<Result<Fields, BusError>>()?;
@@ -99,6 +122,9 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
         plan.events().iter().filter(|ev| ev.event_type != record.command.as_str()).map(|ev| ev.body.clone()).collect();
     let body =
         obj([("record", record.to_value()), ("values", Obj(values)), ("manifest", manifest), ("tree", Arr(tree))]);
+    if binary && to_canonical_bytes(&body).map_err(bad)?.len() > 15 << 20 {
+        return Err(bad("limit_exceeded: mesh event"));
+    }
     let event = Event::new(EventType::new(record.command.as_str())?, body);
     Ok(HandlerOutcome::with_result(vec![event], Some(report)))
 }
