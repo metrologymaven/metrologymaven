@@ -3,6 +3,17 @@ use super::*;
 use crate::src::{gate, reg::SourceRegister};
 use fid_report::bind::FieldId;
 use xlsx::{Address, Sheet, Workbook};
+
+/// A snapshot stores the per-binding formats after the workbook checks.
+enum Layout<'a> {
+    Workbook(&'a Workbook),
+    Stored(&'a Fields),
+}
+struct SheetSource<'a> {
+    name: &'a str,
+    live: Option<&'a Sheet>,
+    stored: Option<&'a Fields>,
+}
 pub const COMMAND: &str = "migrate.import_form@1";
 const INVALID: &str = "formmap_invalid_binding";
 fn bad(id: &str) -> Error {
@@ -148,9 +159,9 @@ impl Validation {
         }
         Ok(id)
     }
-    fn binding(&mut self, o: &Fields, sheet: &Sheet, repeat: Option<(u32, u32, u32)>) -> Result<Binding> {
+    fn binding(&mut self, o: &Fields, source: &SheetSource<'_>, repeat: Option<(u32, u32, u32)>) -> Result<Binding> {
         let id = self.id(o)?;
-        let name = sheet.name.raw();
+        let name = source.name;
         let (a, b, step) = if let Some((first, last, step)) = repeat {
             let col = xlsx::address(&format!("{}1", text(o, "column")?)).map_err(|_| bad(id))?.1;
             ((first, col), (last, col), step)
@@ -177,11 +188,24 @@ impl Validation {
                 if repeat.is_none() {
                     self.rows.insert((name.into(), row));
                 }
+                let Some(sheet) = source.live else { continue };
                 if let Some(cell) = sheet.cells.get(&(row, col)) {
                     formats.push(cell.format.as_ref().map(|t| t.raw().to_owned()));
                 } else if repeat.is_some() || (row, col) == a || !sheet.merged.contains(&(a, b)) {
                     return Err(bad(id));
                 }
+            }
+        }
+        if let Some(stored) = source.stored {
+            for cell in items(stored, id)? {
+                formats.push(match cell {
+                    Str(s) => Some(s.clone()),
+                    Null => None,
+                    _ => return Err(bad(id)),
+                });
+            }
+            if formats.is_empty() || (repeat.is_some() && formats.len() != ((b.0 - a.0) / step + 1) as usize) {
+                return Err(bad(id));
             }
         }
         self.formats.insert(id.into(), Arr(formats.iter().map(|f| f.as_ref().map_or(Null, s)).collect()));
@@ -206,9 +230,19 @@ impl Validation {
         })
     }
 }
-fn sheet<'a>(o: &Fields, book: &'a Workbook) -> Result<&'a Sheet> {
+fn sheet<'a>(o: &'a Fields, book: &Layout<'a>) -> Result<SheetSource<'a>> {
     let name = text(o, "sheet")?;
-    book.sheets.iter().find(|s| s.name.raw() == name).ok_or_else(|| bad(text(o, "id").unwrap_or("sheet")))
+    match book {
+        Layout::Workbook(book) => {
+            let live = book
+                .sheets
+                .iter()
+                .find(|s| s.name.raw() == name)
+                .ok_or_else(|| bad(text(o, "id").unwrap_or("sheet")))?;
+            Ok(SheetSource { name, live: Some(live), stored: None })
+        }
+        Layout::Stored(formats) => Ok(SheetSource { name, live: None, stored: Some(formats) }),
+    }
 }
 /// Pair only bindings resolving to the very same result at the same row.
 fn companions(group: &mut [Binding]) -> Result<()> {
@@ -233,8 +267,19 @@ fn companions(group: &mut [Binding]) -> Result<()> {
     }
     Ok(())
 }
-fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMap> {
-    let Obj(root) = &mut bindings else { return Err(bad("bindings")) };
+pub(super) fn restore(value: &CValue) -> Result<FormMap> {
+    let Obj(o) = value else { return Err(bad("form_map")) };
+    let source = Digest::parse(text(o, "source_workbook_sha256")?).map_err(|_| bad("digest"))?;
+    let Some(Obj(formats)) = o.get("formats") else { return Err(bad("formats")) };
+    let mut bindings = o.get("bindings").ok_or_else(|| bad("bindings"))?.clone();
+    let (headers, rules, checked) = validate(Layout::Stored(formats), &mut bindings)?;
+    if &checked != formats {
+        return Err(bad("formats"));
+    }
+    Ok(FormMap { source, digest: digest(&canonical(value)?), json: value.clone(), headers, rules })
+}
+fn validate(book: Layout<'_>, bindings: &mut CValue) -> Result<(Vec<Binding>, Vec<Repeat>, Fields)> {
+    let Obj(root) = bindings else { return Err(bad("bindings")) };
     if root.keys().any(|k| !matches!(k.as_str(), "headers" | "repetition")) {
         return Err(bad("bindings"));
     }
@@ -243,24 +288,24 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
     let mut rules = vec![];
     for h in items(root, "headers")? {
         let Obj(o) = h else { return Err(bad("header")) };
-        headers.push(check.binding(o, sheet(o, book)?, None)?);
+        headers.push(check.binding(o, &sheet(o, &book)?, None)?);
     }
     companions(&mut headers)?;
     if let Some(Arr(repeats)) = root.get_mut("repetition") {
         for item in repeats {
             let Obj(o) = item else { return Err(bad("repetition")) };
             let id = check.id(o)?.to_owned();
-            let sheet = sheet(o, book)?;
+            let sheet = sheet(o, &book)?;
             let (first, last, step) = (number(o, "first_row")?, number(o, "last_row")?, number(o, "step")?);
             if last < first {
                 return Err(bad(&id));
             }
             let available = ((last - first) / step + 1) as usize;
-            if available > sheet.cells.len() {
+            if available > 200000 || sheet.live.is_some_and(|s| available > s.cells.len()) {
                 return Err(bad(&id));
             }
             for row in (first..=last).step_by(step as usize) {
-                if !check.rows.insert((sheet.name.raw().into(), row)) {
+                if !check.rows.insert((sheet.name.into(), row)) {
                     return Err(bad(&id));
                 }
             }
@@ -273,7 +318,7 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
             let mut columns = vec![];
             for c in items(o, "columns")? {
                 let Obj(c) = c else { return Err(bad(&id)) };
-                columns.push(check.binding(c, sheet, Some((first, last, step)))?);
+                columns.push(check.binding(c, &sheet, Some((first, last, step)))?);
             }
             if columns.is_empty() {
                 return Err(bad(&id));
@@ -287,6 +332,10 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
     } else if root.contains_key("repetition") {
         return Err(bad("repetition"));
     }
+    Ok((headers, rules, check.formats))
+}
+fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMap> {
+    let (headers, rules, formats) = validate(Layout::Workbook(book), &mut bindings)?;
     let layout = Arr(book
         .sheets
         .iter()
@@ -319,7 +368,7 @@ fn build(book: &Workbook, source: Digest, mut bindings: CValue) -> Result<FormMa
         ("source_workbook_sha256", s(source.as_str())),
         ("bindings", bindings),
         ("layout", layout),
-        ("formats", Obj(check.formats)),
+        ("formats", Obj(formats)),
     ]);
     Ok(FormMap { digest: digest(&canonical(&json)?), source, json, headers, rules })
 }

@@ -93,6 +93,35 @@ fn unformattable(record: &str, reason: &'static str) -> FmtError {
     FmtError::Unformattable { record: record.to_owned(), reason }
 }
 
+/// Authored decimal and mandatory companion for a transcribed value. Keep
+/// source precision and unit: a transcription is never re-evaluated in SI.
+pub fn fmt_transcription(row: &fid_io_res::csv::out::ResultRow) -> Result<(&str, String), FmtError> {
+    use fid_io_res::{
+        csv::map::Field,
+        trans::{model::SourceText, view::TranscriptionMark},
+    };
+    let get = |field| {
+        row.get(field).filter(|s| !s.is_empty()).ok_or_else(|| unformattable(row.result_id(), "transcription_missing"))
+    };
+    if !row.is_transcribed() || row.get(Field::Interpretation).is_some() || get(Field::Uec)? != "UEC-0" {
+        return Err(unformattable(row.result_id(), "not_a_transcription"));
+    }
+    let mark = TranscriptionMark::transcribed(
+        SourceText::new(get(Field::SourceSoftware)?),
+        SourceText::new(get(Field::SourceVersion)?),
+    );
+    let uec = Label::Uec(fid_kunc::EvidenceClass::Uec0).text(&Catalog::english());
+    let label = format!(
+        "{} | {} | {} | {} | {}",
+        get(Field::Unit)?,
+        get(Field::Status)?,
+        get(Field::DecisionRule)?,
+        uec,
+        mark.one_line_label()
+    );
+    Ok((get(Field::Actual)?, label))
+}
+
 /// Formats a value of record (see the module documentation).
 pub fn fmt_value(record: &ValueRecord<'_>, ch: &Characteristic, ctx: &FmtContext<'_>) -> Result<ValueText, FmtError> {
     fmt_value_inner(record, ch, ctx, &kfmt::format)

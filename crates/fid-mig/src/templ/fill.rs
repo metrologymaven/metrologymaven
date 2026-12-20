@@ -63,7 +63,33 @@ fn replacement(c: &Cell, numeric: bool, text: &str) -> Result<String> {
     out.push_str(&format!("</{prefix}c>"));
     Ok(out)
 }
+pub struct PreparedFill {
+    pub result: CValue,
+    writer: AtomicWriter,
+}
+impl PreparedFill {
+    pub fn place(self) -> Result<CValue> {
+        let receipt = self.writer.commit()?;
+        if !matches!(&self.result,Obj(m) if m.get("sha256")==Some(&s(receipt.sha256.as_str()))) {
+            return Err("digest_mismatch".into());
+        }
+        Ok(self.result)
+    }
+}
 impl Store {
+    pub fn prepare_fill(
+        &self,
+        roots: &RootSet,
+        v: &Version,
+        run: &check::Run<'_>,
+        options: Fill<'_>,
+    ) -> Result<PreparedFill> {
+        let (target, output, result) = self.render_fill(roots, v, run, options)?;
+        let mut writer =
+            AtomicWriter::create(roots.resolve_export(Principal::Script, &target)?, WriteOptions::overwrite(false))?;
+        writer.write_bytes(&output)?;
+        Ok(PreparedFill { result, writer })
+    }
     pub fn fill_form(
         &mut self,
         roots: &RootSet,
@@ -71,6 +97,17 @@ impl Store {
         run: &check::Run<'_>,
         options: Fill<'_>,
     ) -> Result<CValue> {
+        let result = self.prepare_fill(roots, v, run, options)?.place()?;
+        self.journal.push(obj([("type", s(COMMAND)), ("output", result.clone())]));
+        Ok(result)
+    }
+    pub fn render_fill(
+        &self,
+        roots: &RootSet,
+        v: &Version,
+        run: &check::Run<'_>,
+        options: Fill<'_>,
+    ) -> Result<(String, Vec<u8>, CValue)> {
         let form = self.draft(v)?.form();
         if options.release && self.form_map_release_block(v)?.is_some() {
             return Err("form_map_not_adopted".into());
@@ -125,20 +162,16 @@ impl Store {
         }
         let output = pkg.replace(replacements)?;
         let target = format!("root://{}/{}", options.root, options.name);
-        let mut writer =
-            AtomicWriter::create(roots.resolve_export(Principal::Script, &target)?, WriteOptions::overwrite(false))?;
-        writer.write_bytes(&output)?;
-        let receipt = writer.commit()?;
+
         let result = obj([
             ("file", s(&target)),
-            ("sha256", s(receipt.sha256.as_str())),
+            ("sha256", s(digest(&output).as_str())),
             ("truncated", Bool(plan.overflow)),
             ("release", Bool(options.release)),
             ("run", s(run.id)),
             ("head", s(run.head.digest().as_str())),
             ("form_map_digest", s(form.digest.as_str())),
         ]);
-        self.journal.push(obj([("type", s(COMMAND)), ("output", result.clone())]));
-        Ok(result)
+        Ok((target, output, result))
     }
 }

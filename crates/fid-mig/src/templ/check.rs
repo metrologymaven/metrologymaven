@@ -86,6 +86,11 @@ impl Plan {
             Some(FieldValue::Text(_)) if b.labels_for.is_some() => None,
             Some(FieldValue::Text(t)) => Some(t.untrusted_value().as_str().to_owned()),
             Some(FieldValue::Result(uuid)) => {
+                if b.expected == "number" && !b.has_companion {
+                    self.item(&id, kind, "UNSUPPORTED", Some("FORM_LABELS_UNSUPPORTED"), None);
+                    self.blocked.get_or_insert(Error { code: "form_labels_unsupported", binding: id });
+                    return Ok(());
+                }
                 if let Some((record, ch, ctx)) = run.records.get(uuid) {
                     let v = fmt_value(record, ch, ctx).map_err(|_| "report.unformattable")?;
                     let shown = v.text();
@@ -101,13 +106,23 @@ impl Plan {
                             cell.push_str(message);
                         }
                         Some(cell)
-                    } else if b.expected == "number" && !b.has_companion {
-                        self.item(&id, kind, "UNSUPPORTED", Some("FORM_LABELS_UNSUPPORTED"), None);
-                        self.blocked.get_or_insert(Error { code: "form_labels_unsupported", binding: id });
-                        return Ok(());
                     } else {
                         number = true;
                         Some(shown.canonical.into())
+                    }
+                } else if let Some(record) = run.fields.transcription(uuid) {
+                    if record.result_id() != uuid.to_string() {
+                        return Err("report.binding_mismatch".into());
+                    }
+                    let (actual, label) =
+                        fid_report::fmt::fmt_transcription(record).map_err(|_| "report.unformattable")?;
+                    if b.labels_for.is_some() {
+                        Some(label)
+                    } else if b.expected == "text" {
+                        Some(format!("{actual} {label}"))
+                    } else {
+                        number = true;
+                        Some(actual.into())
                     }
                 } else {
                     None

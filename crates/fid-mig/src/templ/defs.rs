@@ -62,13 +62,21 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("fs_effect", s(fs)),
             ("undo", s(if effect == "W2" { "head_move" } else { "not_undoable" })),
             ("preconditions", Arr(vec![])),
-            ("effects", Arr(vec![])),
+            (
+                "effects",
+                Arr(match effect {
+                    "W2" => vec![s("ProjectOperation")],
+                    "W1" => vec![s(format!("{id}@1"))],
+                    _ => vec![],
+                }),
+            ),
             ("algorithms", Arr(vec![])),
             ("exposure", Arr(vec![s("cli"), s("mcp")])),
             ("lifecycle", obj([("state", s("active")), ("since", s("2026-12-19"))])),
             ("human_only", Bool(human)),
             ("network", s("none")),
-            ("web", s("available")),
+            ("web", s("unavailable")),
+            ("web_note", s("Uses native project templates and approved workbook roots.")),
             ("cli_bare", Bool(false)),
         ]))?);
     }

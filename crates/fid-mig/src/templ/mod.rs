@@ -5,6 +5,7 @@ pub mod check;
 mod defs;
 pub mod fill;
 pub mod map;
+mod snapshot;
 use adopt::Provenance;
 pub use defs::command_defs;
 use fid_canon::CValue::{self, Arr, Bool, Null, Obj, Str};
