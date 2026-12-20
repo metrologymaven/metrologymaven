@@ -1,16 +1,66 @@
+header nav { align-items: center; }
+header nav::before {
+  content: "Metrology Maven";
+  background-image: url("favicon.svg");
+  background-repeat: no-repeat;
+  background-size: contain;
+  background-position: left center;
+  padding-inline-start: var(--space-logo);
+  margin-inline-end: auto;
+  font-size: var(--type-logo);
+  font-weight: bold;
+  white-space: nowrap;
+}
+nav a { text-underline-offset: var(--space-small); }
+nav a:not([aria-current]):not(:hover) { text-decoration: none; }
+nav a[aria-current] { text-decoration-color: var(--focus-ring); }
 main:has(> article) {
   display: grid;
   gap: var(--space-gap);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--space-card)), 1fr));
+  counter-reset: app;
 }
 main > :not(article) { grid-column: 1 / -1; }
+main > h1 { margin-block-end: 0; }
+main > p { max-width: var(--space-copy); }
+main:has(> article) > p { margin-block: 0 var(--space-gap); }
 article {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--space-gap);
+  align-items: center;
   border: thin solid var(--border-rule);
-  padding: var(--space-gap);
-  border-radius: var(--space-radius);
+  padding: var(--space-pad);
+  background: var(--surface-card);
+  counter-increment: app;
 }
-article h2 { margin-block-start: 0; }
-article p:last-child { margin-block-end: 0; }
+article h2, article p { margin: 0; }
+article h2 { grid-column: 1 / -1; }
+article h2 a { text-decoration: none; }
+article h2 a:hover { text-decoration: underline; }
+article h2::before {
+  content: counter(app, decimal-leading-zero);
+  color: var(--focus-ring);
+  font-family: var(--type-mono);
+  font-size: var(--type-note);
+  vertical-align: middle;
+  margin-inline-end: var(--space-gap);
+}
+article h2::after { content: "↗"; float: right; color: var(--brand-link); }
+article p:first-of-type { grid-column: 1 / -1; align-self: start; }
+article p:nth-of-type(2), article p:nth-of-type(3) { font-size: var(--type-note); }
+article p:nth-of-type(2) {
+  justify-self: start;
+  background: var(--surface-label);
+  color: var(--brand-link);
+  padding: var(--space-small) var(--space-label);
+  text-transform: uppercase;
+  font-family: var(--type-mono);
+  font-weight: bold;
+}
 article:focus-within { outline: solid var(--focus-ring); }
-nav a { text-underline-offset: var(--space-radius); }
+article:hover { border-color: var(--brand-link); }
+footer { font-size: var(--type-note); }
 footer code { overflow-wrap: anywhere; }
+@media (max-width: 36rem) { header nav::before { flex-basis: 100%; } }
