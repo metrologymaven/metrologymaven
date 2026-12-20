@@ -2110,6 +2110,7 @@ dependencies = [
  "fid-canon",
  "fid-kci",
  "fid-num",
+ "fid-rdl",
  "toml",
 ]
 
