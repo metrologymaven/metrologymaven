@@ -58,7 +58,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 
 #[derive(Debug, Clone)]
 pub enum Version {
-    Memory(Box<PointCloud>),
+    Memory(std::sync::Arc<PointCloud>),
     Chunked { manifest: Box<ChunkManifest>, address: [u8; 32], bytes: u64 },
 }
 impl Version {
@@ -308,7 +308,7 @@ impl Clouds {
                     (Version::Chunked { .. }, "memory") => {
                         let m = source.checked(&store)?;
                         (
-                            Version::Memory(Box::new(to_memory(
+                            Version::Memory(std::sync::Arc::new(to_memory(
                                 m,
                                 &store,
                                 number("memory_budget_bytes", DEFAULT_CACHE_BUDGET)?,

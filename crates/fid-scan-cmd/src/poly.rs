@@ -9,6 +9,9 @@ use fid_scan_poly::{
     PolyError, PrepParams, ReconParams,
 };
 
+mod scratch;
+use scratch::Scratch;
+
 pub const SPEC: Spec = Spec {
     id: "mesh.polygonize_cloud",
     title: "Polygonize a cloud and check vertex fidelity",
@@ -99,7 +102,7 @@ pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
     let mut index = ChunkedIndex::new(manifest, store, cache, Default::default(), Provenance::Untrusted)
         .map_err(|e| Error::new(e.code()))?;
     index.verify().map_err(|e| Error::new(e.code()))?;
-    Ok(ooc::tiled_source(&cloud::Index(index, store, cache, None), params, budget)?)
+    Ok(ooc::tiled_source_with::<Scratch>(&cloud::Index(index, store, cache, None), params, budget)?)
 }
 
 pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
@@ -127,14 +130,11 @@ pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Querie
     prep.sharp_edges = !a.has("sharp_edges") || a.flag("sharp_edges");
     let params = ReconParams { prep, g };
     let out = if let Some((tiles, _)) = q {
-        ooc::tiled_source(tiles, &params, budget)?
+        ooc::tiled_source_with::<Scratch>(tiles, &params, budget)?
     } else if let Some(channel) = &cloud.sparse {
-        ooc::tiled_source(&Partial(c, channel), &params, budget)?
+        ooc::tiled_source_with::<Scratch>(&Partial(c, channel), &params, budget)?
     } else {
-        if c.len() > budget.bytes {
-            return Err(Error::with("budget_exceeded", format!("need at least {} bytes", c.len())));
-        }
-        ooc::reconstruct(c, &vec![true; c.len() as usize], &params, budget)?
+        ooc::dense_with::<Scratch>(c, &params, budget)?
     };
     let index;
     let queries = if let Some((_, query)) = q {

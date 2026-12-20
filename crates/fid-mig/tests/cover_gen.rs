@@ -441,8 +441,19 @@ fn command_definition_and_schemas() {
     assert_eq!(format!("{}@{}", def.id, def.major), GENERATE_COVERAGE);
     let defs = fid_mig::command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(ids, ["migrate.list_sources@1", GENERATE_COVERAGE, "migrate.check_source@1"]);
-    let [list, coverage, probe] = defs.as_slice() else { panic!("unexpected migration commands: {ids:?}") };
+    assert_eq!(
+        ids,
+        [
+            "migrate.list_sources@1",
+            GENERATE_COVERAGE,
+            "migrate.check_source@1",
+            "migrate.import_form@1",
+            "migrate.adopt_form_map@1",
+            "migrate.check_form_map@1",
+            "migrate.fill_form@1"
+        ]
+    );
+    let [list, coverage, probe, ..] = defs.as_slice() else { panic!("unexpected migration commands: {ids:?}") };
 
     let list_params = Compiled::compile(&list.params_schema).unwrap();
     let list_result = Compiled::compile(&list.result_schema).unwrap();

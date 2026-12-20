@@ -26,7 +26,7 @@ fn tiled_reconstruction_and_fidelity() {
     params.prep.smoothing = true;
     let memory = reconstruct(&c, &valid, &params, Budget::default()).unwrap();
     let impossible = reconstruct(&c, &valid, &params, Budget { tile_cells: 8, bytes: 1 }).unwrap_err();
-    assert_eq!(impossible.code(), "budget_exceeded");
+    assert_eq!(impossible.code(), "scan.poly.budget_exceeded");
     let forced = 4 << 20;
     assert!(forced < fid_scan_poly::ooc::memory_estimate(c.len()));
     for tile_cells in [8, 32] {
@@ -105,7 +105,7 @@ fn check_sphere(n: usize, h: f64, g: f64) {
         fid_scan_cmd::reconstruct_chunks(&manifest, &store, &cache, &p, Budget { bytes: 32, tile_cells: 8 })
             .unwrap_err()
             .code,
-        "budget_exceeded"
+        "scan.poly.budget_exceeded"
     );
     for edge in [8, 32] {
         p.prep.threads = if edge == 8 { 1 } else { 2 };
@@ -130,4 +130,36 @@ fn streamed_sphere_without_original_cloud() {
 #[ignore = "full sphere_points scale, run explicitly for OOC parity"]
 fn full_sphere_points() {
     check_sphere(125664, 0.00025, 0.0015);
+}
+
+#[test]
+fn forced_external_command_is_d0_and_replays_identically() {
+    let defs = fid_scan_cmd::command_defs().unwrap();
+    let def = defs.iter().find(|d| d.id == "mesh.polygonize_cloud").unwrap();
+    assert_eq!(def.determinism.as_str(), "D0");
+    let id = Uuid::from_u128(101);
+    let c = plate();
+    let store = MemStore::new();
+    let m = to_chunks(&c, &store, &LayoutParams { max_chunk_points: 71 }).unwrap();
+    let mut dense = Project::default();
+    dense.elements.insert(id, Element::Cloud(Box::new(Cloud::new(c))));
+    let mut chunked = dense.clone();
+    let mut replay = dense.clone();
+    let params = |limit: u64| {
+        format!(
+            r#"{{"cloud":"{id}","resolution":0.0005,"max_gap":0.0015,"smoothing":true,"memory_budget_bytes":{limit}}}"#
+        )
+    };
+    let raw = params(4 << 20);
+    let refusal = dense.invoke_mcp("mesh_polygonize_cloud", params(50000).as_bytes()).unwrap_err();
+    assert_eq!(refusal.code, "scan.poly.budget_exceeded");
+    assert!(dense.journal.is_empty());
+    assert_eq!(dense.elements.len(), 1);
+    let report = dense.invoke_mcp("mesh_polygonize_cloud", raw.as_bytes()).unwrap();
+    let second =
+        chunked.invoke_chunked("mesh_polygonize_cloud", raw.as_bytes(), &m, &store, &ChunkCache::new(8 << 20)).unwrap();
+    assert_eq!(report, second);
+    assert_eq!(dense.journal, chunked.journal);
+    replay.replay(&chunked.journal[0]).unwrap();
+    assert_eq!(replay.journal, dense.journal);
 }

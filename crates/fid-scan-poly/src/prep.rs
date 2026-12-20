@@ -258,7 +258,7 @@ impl PolyError {
             PolyError::Index(_) => "scan.poly.index",
             PolyError::Numeric(_) => "scan.poly.numeric",
             PolyError::Allocation => "scan.poly.allocation",
-            PolyError::BudgetExceeded { .. } => "budget_exceeded",
+            PolyError::BudgetExceeded { .. } => "scan.poly.budget_exceeded",
             PolyError::WorkerFailed => "scan.poly.worker_failed",
             PolyError::Inconsistent => "scan.poly.inconsistent",
             PolyError::View { .. } => "scan.poly.view",
@@ -273,7 +273,7 @@ impl fmt::Display for PolyError {
             PolyError::InvalidParameter { name, reason } => write!(f, "{}: {name}: {reason}", self.code()),
             PolyError::OutOfRange { index } => write!(f, "{}: cell of point {index}", self.code()),
             PolyError::BudgetExceeded { needed, limit } => {
-                write!(f, "budget_exceeded: need {needed} bytes, limit {limit}")
+                write!(f, "scan.poly.budget_exceeded: need {needed} bytes, limit {limit}")
             }
             PolyError::Index(e) => write!(f, "{}: {e}", self.code()),
             PolyError::Numeric(e) => write!(f, "{}: {e}", self.code()),

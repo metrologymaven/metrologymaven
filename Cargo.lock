@@ -883,6 +883,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
+
+[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1192,6 +1198,8 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-fixes",
+ "fid-geo-frame",
  "fid-registry",
  "fid-registry-build",
  "fid-types",
@@ -1221,11 +1229,14 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-dep",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-gps",
  "fid-kci",
+ "fid-num",
  "fid-project",
  "fid-registry",
  "fid-types",
@@ -1331,12 +1342,18 @@ dependencies = [
 name = "fid-catalog"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "fid-canon",
+ "fid-io-reg",
+ "fid-io-res",
  "fid-project",
+ "fid-registry",
  "fid-store",
  "fid-types",
  "fid-uuid",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -1384,32 +1401,47 @@ dependencies = [
 name = "fid-compose"
 version = "0.0.1"
 dependencies = [
+ "base64",
+ "fid-accept",
+ "fid-align",
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
+ "fid-catalog",
  "fid-cli",
+ "fid-construct",
  "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
+ "fid-fit",
  "fid-fit-cmd",
  "fid-geo-cmd",
  "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-geo-ooc",
  "fid-geo-types",
  "fid-inbox",
+ "fid-io-cad-export",
+ "fid-io-mesh",
  "fid-io-reg",
+ "fid-io-res",
+ "fid-io-score",
  "fid-jobs",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
  "fid-mig",
+ "fid-num",
  "fid-overlay",
  "fid-pick",
  "fid-project",
  "fid-project-cmd",
+ "fid-qif",
  "fid-registry",
  "fid-registry-build",
  "fid-render",
+ "fid-report",
+ "fid-report-forms",
  "fid-scan-cmd",
  "fid-scan-preview",
  "fid-store",
@@ -1426,6 +1458,7 @@ name = "fid-construct"
 version = "0.0.1"
 dependencies = [
  "fid-fit",
+ "fid-geo-frame",
  "fid-kci",
  "fid-num",
  "fid-types",
@@ -1906,7 +1939,11 @@ dependencies = [
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-nurbs",
+ "fid-io-reg",
+ "fid-io-step",
  "fid-num",
+ "fid-registry",
+ "fid-replay",
  "fid-types",
  "fid-uuid",
 ]
@@ -1917,7 +1954,9 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-io-e57",
+ "fid-io-mesh",
  "fid-io-reg",
+ "fid-io-score",
  "fid-num",
  "fid-types",
  "fid-xml",
@@ -1977,6 +2016,7 @@ dependencies = [
 name = "fid-io-mesh"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-types",
@@ -1985,6 +2025,8 @@ dependencies = [
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-xml",
+ "flate2",
  "sha2 0.10.9",
 ]
 
@@ -2031,14 +2073,37 @@ dependencies = [
 name = "fid-io-res"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-canon",
+ "fid-gdt",
  "fid-io-reg",
  "fid-kunc",
  "fid-project",
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-xml",
+ "flate2",
  "sha2 0.10.9",
+ "toml",
+]
+
+[[package]]
+name = "fid-io-score"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-types",
+ "fid-io-mesh",
+ "fid-io-reg",
+ "fid-io-res",
+ "fid-io-step",
+ "fid-project",
+ "fid-qif",
+ "fid-types",
+ "sha2 0.10.9",
+ "toml",
 ]
 
 [[package]]
@@ -2190,10 +2255,13 @@ dependencies = [
  "fid-geo-frame",
  "fid-io-reg",
  "fid-io-res",
+ "fid-kdec",
  "fid-kunc",
  "fid-num",
  "fid-project",
  "fid-registry",
+ "fid-report",
+ "fid-store",
  "fid-types",
  "fid-uuid",
  "fid-xml",
@@ -2269,19 +2337,23 @@ dependencies = [
 name = "fid-outreach"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "crc32fast",
  "fid-canon",
  "fid-types",
  "fid-vocab",
  "flate2",
+ "glob",
  "pulldown-cmark",
  "regex",
  "roxmltree 0.21.2",
  "semver",
+ "serde_json",
  "sha2 0.10.9",
  "shlex",
  "tempfile",
  "toml",
+ "tungstenite",
  "url",
 ]
 
@@ -2444,8 +2516,13 @@ dependencies = [
  "fid-canon",
  "fid-io-reg",
  "fid-project",
+ "fid-qif-ir",
+ "fid-qif-model",
+ "fid-registry",
+ "fid-replay",
  "fid-types",
  "fid-xml",
+ "regex",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2470,6 +2547,16 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-types",
+ "regex",
+]
+
+[[package]]
+name = "fid-qif-model"
+version = "0.0.1"
+dependencies = [
+ "fid-io-reg",
+ "fid-qif-ir",
+ "fid-xml",
 ]
 
 [[package]]
@@ -2538,7 +2625,10 @@ dependencies = [
  "fid-geo-cmd",
  "fid-geo-types",
  "fid-hal-runtime",
+ "fid-io-cad-export",
+ "fid-io-mesh",
  "fid-io-reg",
+ "fid-io-res",
  "fid-jobs",
  "fid-journal",
  "fid-mig",
@@ -2549,11 +2639,13 @@ dependencies = [
  "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
+ "fid-qif",
  "fid-qual",
  "fid-rdl",
  "fid-registry",
  "fid-registry-build",
  "fid-report",
+ "fid-report-forms",
  "fid-scan-cmd",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
@@ -2649,6 +2741,9 @@ dependencies = [
  "fid-report",
  "fid-store",
  "fid-types",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -2659,12 +2754,14 @@ dependencies = [
  "fid-gdt",
  "fid-io-reg",
  "fid-kdec",
+ "fid-kunc",
  "fid-num",
  "fid-project",
  "fid-registry",
  "fid-replay",
  "fid-report",
  "fid-types",
+ "serde_json",
 ]
 
 [[package]]
@@ -2701,6 +2798,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-io-res",
  "fid-journal",
  "fid-program",
  "fid-program-rec",
@@ -2746,6 +2844,7 @@ dependencies = [
  "fid-scan-poly",
  "fid-types",
  "fid-uuid",
+ "tempfile",
 ]
 
 [[package]]
@@ -3929,6 +4028,12 @@ dependencies = [
  "bytes",
  "http",
 ]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
@@ -6398,6 +6503,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "tungstenite"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8628dcc84e5a09eb3d8423d6cb682965dea9133204e8fb3efee74c2a0c259442"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.9.5",
+ "sha1",
+ "thiserror 2.0.21",
+ "utf-8",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6505,6 +6627,12 @@ dependencies = [
  "unicode-vo",
  "xmlwriter",
 ]
+
+[[package]]
+name = "utf-8"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
 
 [[package]]
 name = "utf8_iter"

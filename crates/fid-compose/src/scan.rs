@@ -482,14 +482,14 @@ impl Projection<'_> {
 
     fn convert(&mut self, command: &str, params: &V, store: &Storage, manifest: Option<&V>) -> Result<V, HandlerError> {
         let source = id(params, "element")?;
-        let original = self.project.cloud(source).map_err(|e| refused(e.code))?;
-        self.chunks.versions.entry(source).or_insert_with(|| Version::Memory(Box::new(original.data.clone())));
+        let original = self.project.cloud(source).map_err(|e| refused(e.code))?.clone();
+        self.chunks.versions.entry(source).or_insert_with(|| Version::Memory(original.data.clone()));
         let mut disk = if command == BUILD_LOD && store.publish {
             Cache::for_project(store.store.location(), Default::default())
         } else {
             Cache::disabled()
         };
-        let result = if let Some(reference) = manifest.filter(|v| !matches!(v, V::Null)) {
+        let mut result = if let Some(reference) = manifest.filter(|v| !matches!(v, V::Null)) {
             if command != CONVERT {
                 return Err(mismatch());
             }
@@ -512,68 +512,146 @@ impl Projection<'_> {
                 .execute(&mut job, command, params.clone())
                 .map_err(|e| refused(&format!("{} {e:?}", e.code())))?
         } else {
-            let scheduled = match command {
-                CONVERT => CONVERT,
-                BUILD_LOD => BUILD_LOD,
-                VERIFY => VERIFY,
-                _ => return Err(invalid()),
-            };
-            let jobs = match &self.host.inputs.scheduler {
-                Some(pool) => pool.clone(),
-                None => Arc::new(
-                    Jobs::new(
-                        JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
-                        Arc::new(NullLifecycleSink),
-                    )
-                    .map_err(|_| refused("scheduler_unavailable"))?,
-                ),
-            };
-            let state = Arc::new(Mutex::new(ooc_cmds::JobState {
-                project: std::mem::take(&mut self.chunks),
-                namespace: self.project.namespace,
-                store: store.clone(),
-                disk,
-            }));
-            let observer = self.host.inputs.chunk_observer.clone();
-            let work = ooc_cmds::execution_reporting(state.clone(), scheduled, params.clone(), move |err| {
-                if let Some(listener) = observer {
-                    listener.failed(err);
-                }
-            })
-            .map_err(|_| invalid())?;
-            let jid = jobs
-                .submit(work, JobOpts { principal: self.principal, ..Default::default() })
-                .map_err(|e| refused(e.code()))?;
-            if let Some(listener) = &self.host.inputs.chunk_observer {
-                listener.submitted(&jobs, jid);
-            }
-            let done = loop {
-                if self.cancel.is_cancelled() {
-                    let _ = jobs.cancel(jid);
-                }
-                let status = jobs.wait(jid, Duration::from_millis(50)).map_err(|e| refused(e.code()))?;
-                if status.state.is_terminal() {
-                    break status;
-                }
-            };
-            if done.state == JobState::Cancelled || self.cancel.is_cancelled() {
-                return Err(HandlerError::Cancelled);
-            }
-            if done.state != JobState::Succeeded {
-                return Err(refused(done.error_detail.as_deref().unwrap_or("chunk_job_failed")));
-            }
-            let output = jobs.take_result(jid).ok_or_else(mismatch)?;
-            self.chunks = std::mem::take(&mut state.lock().map_err(|_| mismatch())?.project);
-            output
+            self.scheduled(command, params, store, disk)?
         };
         if command == CONVERT {
             let output = id(&result, "element")?;
-            let cloud = original.clone();
+            // The layout authenticates the dense GEO buffer. Sidecars are
+            // immutable project state and must travel with either representation.
+            let mut cloud = original.clone();
+            let version = self.chunks.versions.get(&output).ok_or_else(mismatch)?;
+            if let Version::Memory(data) = version {
+                cloud.data = Arc::clone(data);
+            }
+            if original.sparse.is_some() || original.registration.is_some() {
+                let identity = original.digest();
+                let converted = match version {
+                    Version::Memory(_) => cloud.digest(),
+                    Version::Chunked { manifest, .. } => {
+                        let mut data = b"fid.scan.chunked-cloud@1".to_vec();
+                        data.extend(manifest.manifest_digest);
+                        data.extend(identity.to_bytes());
+                        Digest::from_bytes(digest_bytes(&data).0)
+                    }
+                };
+                let V::Obj(fields) = &mut result else { return Err(mismatch()) };
+                fields.insert("original_digest".into(), text(identity.as_str()));
+                fields.insert("digest".into(), text(converted.as_str()));
+            }
             if self.project.elements.insert(output, Element::Cloud(Box::new(cloud))).is_some() {
                 return Err(refused("scan.id_collision"));
             }
         }
         Ok(result)
+    }
+
+    fn scheduled(&mut self, command: &str, params: &V, store: &Storage, disk: Cache) -> Result<V, HandlerError> {
+        let scheduled = match command {
+            CONVERT => CONVERT,
+            BUILD_LOD => BUILD_LOD,
+            VERIFY => VERIFY,
+            _ => return Err(invalid()),
+        };
+        let jobs = match &self.host.inputs.scheduler {
+            Some(pool) => pool.clone(),
+            None => Arc::new(
+                Jobs::new(
+                    JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
+                    Arc::new(NullLifecycleSink),
+                )
+                .map_err(|_| refused("scheduler_unavailable"))?,
+            ),
+        };
+        let state = Arc::new(Mutex::new(ooc_cmds::JobState {
+            project: std::mem::take(&mut self.chunks),
+            namespace: self.project.namespace,
+            store: store.clone(),
+            disk,
+        }));
+        let observer = self.host.inputs.chunk_observer.clone();
+        // The scheduler's status text is intentionally bounded. Keep the
+        // complete machine-readable diagnosis for the calling transport.
+        let failures = Arc::new(Mutex::new(None));
+        let report = Arc::clone(&failures);
+        let work = ooc_cmds::execution_reporting(state.clone(), scheduled, params.clone(), move |err| {
+            if let ooc_cmds::Error::IntegrityFailed(cells) = err {
+                let rows = cells
+                    .iter()
+                    .map(|(cell, digest)| {
+                        obj([("cell", text(&cell.raw().to_string())), ("digest", text(digest.as_str()))])
+                    })
+                    .collect();
+                *report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(V::Arr(rows));
+            }
+            if let Some(listener) = observer {
+                listener.failed(err);
+            }
+        })
+        .map_err(|_| invalid())?;
+        let jid = jobs
+            .submit(work, JobOpts { principal: self.principal, ..Default::default() })
+            .map_err(|e| refused(e.code()))?;
+        if let Some(listener) = &self.host.inputs.chunk_observer {
+            listener.submitted(&jobs, jid);
+        }
+        let done = loop {
+            if self.cancel.is_cancelled() {
+                let _ = jobs.cancel(jid);
+            }
+            let status = jobs.wait(jid, Duration::from_millis(50)).map_err(|e| refused(e.code()))?;
+            if status.state.is_terminal() {
+                break status;
+            }
+        };
+        if done.state == JobState::Cancelled || self.cancel.is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        if done.state != JobState::Succeeded {
+            if scheduled == VERIFY {
+                if let Some(rows) = failures.lock().map_err(|_| mismatch())?.take() {
+                    return Ok(obj([("ok", V::Bool(false)), ("failures", rows)]));
+                }
+            }
+            return Err(refused(done.error_detail.as_deref().unwrap_or("chunk_job_failed")));
+        }
+        let output = jobs.take_result(jid).ok_or_else(mismatch)?;
+        self.chunks = std::mem::take(&mut state.lock().map_err(|_| mismatch())?.project);
+        Ok(output)
+    }
+
+    // A verification must remain available when a later job depends on
+    // damaged data. Resolve only the requested conversion in the verified
+    // working history. The caller can never supply a manifest or blob address.
+    fn verify_target(&mut self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
+        let key = id(params, "element")?;
+        let store = Storage { store: self.host.store.clone(), cancel: self.cancel.clone(), publish: true };
+        for (_, event) in view.project_events() {
+            self.poll()?;
+            let body = event.body();
+            if event.type_id().as_str() != OPERATION
+                || string(body, "domain").ok() != Some(DOMAIN)
+                || string(body, "command").ok() != Some(CONVERT)
+            {
+                continue;
+            }
+            let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
+            let [output] = outputs.as_slice() else { return Err(mismatch()) };
+            if id(output, "element")? != key {
+                continue;
+            }
+            let reference =
+                member(body, "manifest").filter(|v| !matches!(v, V::Null)).ok_or_else(|| refused("wrong_kind"))?;
+            let address = Digest::parse(string(reference, "address")?).map_err(|_| mismatch())?.to_bytes();
+            let bytes = string(reference, "bytes")?.parse::<u64>().map_err(|_| mismatch())?;
+            let manifest = match fid_geo_ooc::get_manifest(&store, &address, bytes) {
+                Ok(m) => m,
+                Err(OocError::Cancelled) => return Err(HandlerError::Cancelled),
+                Err(_) => return Ok(obj([("ok", V::Bool(false)), ("failures", V::Arr(Vec::new()))])),
+            };
+            self.chunks.versions.insert(key, Version::Chunked { manifest: Box::new(manifest), address, bytes });
+            return self.scheduled(VERIFY, params, &store, Cache::disabled());
+        }
+        Err(refused("not_found"))
     }
 
     fn colormap(&mut self, params: &V, raw: &[u8]) -> Result<V, HandlerError> {
@@ -612,12 +690,29 @@ impl Command {
         dry_run: bool,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let host = self.host.as_ref().ok_or_else(|| invariant("scan project not open"))?;
-        let mut state = host.project(view, ctx.cancel())?;
+        let mut state = if self.id == VERIFY {
+            Projection {
+                host,
+                head: view.head(),
+                cancel: ctx.cancel(),
+                project: Project { namespace: host.inputs.project.namespace, ..Default::default() },
+                principal: PrincipalKind::Script,
+                chunks: Clouds::default(),
+                maps: BTreeMap::new(),
+            }
+        } else {
+            host.project(view, ctx.cancel())?
+        };
         state.principal = match ctx.principal().kind() {
             fid_types::PrincipalKind::Human => PrincipalKind::Human,
             fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
             _ => PrincipalKind::Script,
         };
+        if self.id == VERIFY {
+            let report = state.verify_target(view, params)?;
+            state.poll()?;
+            return Ok((vec![], Some(report)));
+        }
         let bindings = state.bindings(view, params)?;
         state.bind(view, &bindings)?;
         let result = state.apply(&self.id, params, !dry_run, None)?;
@@ -628,7 +723,27 @@ impl Command {
                 match state.chunks.versions.get(&id(&result, "element")?) {
                     Some(Version::Chunked { address, bytes, manifest }) => {
                         blobs.push(text(Digest::from_bytes(*address).as_str()));
-                        blobs.extend(manifest.chunks.iter().map(|row| text(Digest::from_bytes(row.blob).as_str())));
+                        if manifest.chunks.len() < fid_journal::append::MAX_BLOBS {
+                            blobs.extend(manifest.chunks.iter().map(|row| text(Digest::from_bytes(row.blob).as_str())));
+                        } else {
+                            // Keep the manifest and a bounded set of verified
+                            // reference groups reachable from this one entry.
+                            let store =
+                                Storage { store: host.store.clone(), cancel: ctx.cancel().clone(), publish: !dry_run };
+                            let mut refs: Vec<_> =
+                                manifest.chunks.iter().map(|row| Digest::from_bytes(row.blob)).collect();
+                            refs.sort_unstable();
+                            refs.dedup();
+                            for group in refs.chunks(fid_store::cas::MAX_REFERENCES) {
+                                state.poll()?;
+                                if blobs.len() == fid_journal::append::MAX_BLOBS {
+                                    return Err(refused("too_many_chunks"));
+                                }
+                                let encoded = fid_store::cas::reference_group(group).map_err(|_| mismatch())?;
+                                let key = store.put_blob(&encoded).map_err(|_| refused("chunk_staging_failed"))?;
+                                blobs.push(text(Digest::from_bytes(key).as_str()));
+                            }
+                        }
                         obj([
                             ("address", text(Digest::from_bytes(*address).as_str())),
                             ("bytes", text(&bytes.to_string())),

@@ -579,3 +579,8 @@ mod tests {
         assert!(!is_domain_command("Report.export_pdf@1"));
     }
 }
+
+mod batches;
+pub use batches::show_cli;
+pub mod records;
+pub use records::{ImportRoot, StudyAggregate, StudyError, StudyRecord, StudyStore};

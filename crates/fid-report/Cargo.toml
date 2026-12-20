@@ -7,7 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[build-dependencies]
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+fid-canon = { path = "../fid-canon" }
+
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # RFC 8785 canonical JSON, bounded parsing and SHA-256 of stored reports and events (CORE.JRN.CANON).
 fid-canon = { path = "../fid-canon" }
 # UUIDv7 construction and the observation sources that record or replay its clock and random

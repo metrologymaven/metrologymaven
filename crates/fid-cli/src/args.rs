@@ -32,8 +32,9 @@ use crate::tree::{CliMajor, CliParam};
 
 /// The units of each quantity kind, for messages only: the bus decides what it accepts.
 /// `fid-cli` may not link the unit catalogue (REQ-CORE.BUS.LINT-004); a test compares the two.
-pub const UNITS: [(&str, &[&str]); 4] = [
+pub const UNITS: [(&str, &[&str]); 5] = [
     ("angle", &["arcmin", "arcsec", "deg", "gon", "rad"]),
+    ("area", &["m2"]),
     ("dimensionless", &["1"]),
     ("length", &["cm", "ft", "in", "m", "mm", "nm", "thou", "um"]),
     ("time", &["h", "min", "ms", "s"]),

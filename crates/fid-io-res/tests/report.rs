@@ -238,3 +238,21 @@ fn path_outside_root_corrupt_blob_dry_run_and_media_type_allowlist() {
     assert_eq!(err.code(), "digest_mismatch");
     assert!(!root_dir.path.join("corrupt.pdf").exists(), "corrupt blob must not be committed");
 }
+
+#[test]
+fn report_export_requires_the_rendered_envelope_for_provisional_rows() {
+    use fid_io_res::csv::out::ResultRow;
+    let root = TempDir::new("labels");
+    let roots = export_roots(&root.path);
+    let rows = vec![ResultRow::new("r1").with_gdt_record(b"unreadable")];
+    let mut store = MemoryReportStore::new();
+    let html = b"<p>1.00 mm interpretation: provisional</p>";
+    let digest = store.insert_rendered("text/html", html.to_vec(), rows.clone(), None);
+    let req = ReportExportRequest { report: digest, target: "root://exp/r.html", overwrite: false, dry_run: false };
+    let err = export_results_report(&store, &roots, Principal::Agent, &req).err().unwrap();
+    assert_eq!(err.code(), "interpretation_label_unsupported");
+    assert!(!root.path.join("r.html").exists());
+    store.insert_rendered("text/html", html.to_vec(), rows, Some("RPT.MODEL.FMT"));
+    export_results_report(&store, &roots, Principal::Agent, &req).unwrap();
+    assert_eq!(fs::read(root.path.join("r.html")).unwrap(), html);
+}

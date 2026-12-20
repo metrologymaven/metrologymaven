@@ -67,7 +67,8 @@ fn numbers(o: &Members, key: &str) -> Result<Vec<f64>, TreeError> {
         .collect()
 }
 
-fn vector<const N: usize>(o: &Members, key: &str) -> Result<[f64; N], TreeError> {
+/// Read a finite, fixed-size coordinate vector from a recorded fit.
+pub fn vector<const N: usize>(o: &Members, key: &str) -> Result<[f64; N], TreeError> {
     numbers(o, key)?.try_into().map_err(|_| wrong(&format!("{key} does not have {N} numbers")))
 }
 

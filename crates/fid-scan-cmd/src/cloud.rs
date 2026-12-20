@@ -151,7 +151,7 @@ impl Project {
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
             .map_err(|e| Error::new(e.code()))?;
         index.verify().map_err(|e| Error::new(e.code()))?;
-        let index = Index(index, store, cache, cloud.sparse.as_ref());
+        let index = Index(index, store, cache, cloud.sparse.as_deref());
         let pending = if spec.id == poly::SPEC.id {
             poly::run(self, &a, Some((&index, &index)))?
         } else {
@@ -187,7 +187,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
         })
         .collect::<Result<Vec<_>>>()?;
     let scans = clouds.iter().zip(&masks).map(|(c, valid)| ScanInput { cloud: &c.data, valid }).collect::<Vec<_>>();
-    let channels = clouds.iter().map(|c| c.sparse.as_ref()).collect::<Vec<_>>();
+    let channels = clouds.iter().map(|c| c.sparse.as_deref()).collect::<Vec<_>>();
     let result =
         global::register_partial(&scans, &channels, &opts).map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
@@ -202,7 +202,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
                 .iter()
                 .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
                 .collect::<Result<Vec<_>>>()?;
-            cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?);
+            cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
         }
         cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
         outputs.push(Element::Cloud(Box::new(cloud)));
@@ -243,7 +243,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 (false, true) => Neighbourhood::Radius(a.num("radius")?),
                 _ => return Err(bad()),
             };
-            normals::estimate_into(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask, cloud.sparse.as_ref())?
+            normals::estimate_into(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask, cloud.sparse.as_deref())?
         } else {
             let mode = if a.string("mode") == Ok("propagate") {
                 Orientation::Propagate {
@@ -265,7 +265,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 }
             };
             let raw;
-            let original = if let Some(n) = &cloud.sparse {
+            let original = if let Some(n) = cloud.sparse.as_deref() {
                 n
             } else {
                 raw = Normals::from_cloud(c)?;
@@ -282,7 +282,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         let out = if n.invalid_count == 0 {
             Cloud::new(n.dense(c)?)
         } else {
-            Cloud { data: c.clone(), sparse: Some(n), registration: None }
+            Cloud { data: c.clone(), sparse: Some(n.into()), registration: None }
         };
         return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report });
     }
@@ -330,7 +330,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             .iter()
             .map(|&i| n.vectors.get(i as usize).copied().ok_or_else(bad))
             .collect::<Result<Vec<_>>>()?;
-        out.sparse = Some(Normals::from_vectors(&out.data, vectors)?);
+        out.sparse = Some(Normals::from_vectors(&out.data, vectors)?.into());
     }
     Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report })
 }

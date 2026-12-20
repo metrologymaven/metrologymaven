@@ -143,7 +143,7 @@ fn run_target<T>(
                 valid = n.vectors.iter().map(Option::is_some).collect::<Vec<_>>();
                 (&dense, Some(valid.as_slice()))
             } else {
-                (&c.data, None)
+                (c.data.as_ref(), None)
             };
             let reference = OrientedCloud::new(cloud, bits, minimum).map_err(|e| Error::new(e.code()))?;
             run(NominalRef::OrientedCloud(&reference))
@@ -190,7 +190,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
     let mut measured = None;
     let (attrs, sparse) = if let Element::Cloud(c) = element {
         memory = c.data.source(block);
-        (c.data.attributes(), c.sparse.as_ref())
+        (c.data.attributes(), c.sparse.as_deref())
     } else {
         let view = p.mesh(actual)?;
         let m = view.mesh();

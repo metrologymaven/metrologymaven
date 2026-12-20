@@ -15,7 +15,7 @@ use fid_geo_cmd::{
 };
 use fid_geo_types::PointCloud;
 use fid_registry::{CommandDef, DefError};
-use fid_scan_cloud::process::normals::Normals;
+pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
 pub use poly::reconstruct_chunks;
@@ -60,15 +60,15 @@ pub struct Registration {
 
 #[derive(Debug, Clone)]
 pub struct Cloud {
-    pub data: PointCloud,
+    pub data: std::sync::Arc<PointCloud>,
     /// Partial channels live beside the dense GEO element because it requires a
     /// unit vector at every row. They are included in the version identity.
-    pub sparse: Option<Normals>,
+    pub sparse: Option<std::sync::Arc<Normals>>,
     pub registration: Option<Registration>,
 }
 impl Cloud {
     pub fn new(data: PointCloud) -> Self {
-        Self { data, sparse: None, registration: None }
+        Self { data: data.into(), sparse: None, registration: None }
     }
     pub fn digest(&self) -> Digest {
         let data = self.data_digest();

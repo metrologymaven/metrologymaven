@@ -25,6 +25,9 @@
 //! manifest digest it returns the manifest bytes. A consumer that must send exactly the bytes
 //! of a digest (egress) also checks that the result hashes to it.
 
+mod refs;
+pub use refs::{reference_group, MAX_REFERENCES};
+
 use crate::layout::{ProjectLocation, BLOBS_DIR};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -497,6 +500,10 @@ impl BlobStore {
     /// Reads in small pieces (no whole-blob buffer) and writes nothing. On success returns the
     /// digests to flush with [`BlobStore::flush_stored`]: the blob, then its chunks.
     pub(crate) fn check_stored(&self, digest: &Digest) -> Result<Stored, CasError> {
+        self.check_stored_inner(digest, true)
+    }
+
+    fn check_stored_inner(&self, digest: &Digest, allow_groups: bool) -> Result<Stored, CasError> {
         let len = match fs::symlink_metadata(self.path_of(digest)) {
             Ok(m) if m.is_file() => m.len(),
             Ok(_) => return Err(not_regular()),
@@ -514,6 +521,9 @@ impl BlobStore {
         }
         let mut head = [0u8; 14];
         let n = fill(&mut self.open_blob(digest)?, &mut head)?;
+        if &head == refs::MAGIC {
+            return self.check_group(digest, allow_groups);
+        }
         if head.get(..n) != Some(b"{\"chunk_size\":".as_slice()) {
             return Ok(Stored::Sound(flush));
         }

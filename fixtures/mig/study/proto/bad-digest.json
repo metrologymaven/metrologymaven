@@ -1,0 +1,48 @@
+{
+  "schema": "mig-study-decl@1",
+  "study_id": "REF-001",
+  "protocol_version": "1.0.0",
+  "comparator": {
+    "kind": "REFERENCE_DATA",
+    "provenance": "Project-owned synthetic declaration validation sample"
+  },
+  "parts": [
+    "sample-a",
+    "sample-b"
+  ],
+  "datasets": [
+    {
+      "catalogue_id": "krn-num-err-special-values-v1",
+      "sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "catalogue_id": "krn-num-rng-philox-kat-v1",
+      "sha256": "sha256:2b8a779c9cf724caee5f9f062245c819b41e2ad3075707af9859357ead3e4153"
+    }
+  ],
+  "char_types": [
+    "length",
+    "diameter",
+    "angle"
+  ],
+  "flag_threshold": 0.1,
+  "statistics": [
+    "mean",
+    "sd",
+    "agreement"
+  ],
+  "thresholds": {
+    "length": {
+      "value": 0.01,
+      "unit": "mm"
+    },
+    "diameter": {
+      "fraction_of_tolerance": 0.1
+    },
+    "angle": {
+      "value": 0.01,
+      "unit": "deg"
+    }
+  },
+  "publication_intent": "internal validation only"
+}

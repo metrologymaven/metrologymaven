@@ -549,3 +549,18 @@ fn non_gating_consistency_and_tamper_detection() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_promoted_package_does_not_inherit_assisted_or_tracked_passes() {
+    let (dir, store) = temp_project("promotion");
+    let report = r1();
+    store.record_report(&report).unwrap();
+    let evidence = fid_accept::gate::nights(&store).unwrap();
+    assert!(!evidence.is_empty());
+    assert_eq!(evidence.len(), report.machines.len());
+    for package in &report.packages {
+        let present = evidence.iter().any(|n| n.job == package.job && n.variant == package.variant);
+        assert_eq!(present, !package.non_gating);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

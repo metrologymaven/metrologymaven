@@ -137,7 +137,7 @@ impl Interactive {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             for (id, e) in snapshot.project.elements {
                 let element = match e {
-                    Element::Cloud(c) => GeometryElement::PointCloud(c.data),
+                    Element::Cloud(c) => GeometryElement::PointCloud(std::sync::Arc::unwrap_or_clone(c.data)),
                     Element::Mesh(m) => GeometryElement::Mesh(*m),
                     Element::DerivedMesh(m) => GeometryElement::Mesh(m.mesh().clone()),
                     _ => continue,

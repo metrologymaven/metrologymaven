@@ -1,0 +1,4 @@
+hole_spacing [mm],hole_count,scan
+120,4,input:scans/bracket-120.ply
+120.00,four,input:scans/bracket-120-shifted.ply
+120.001,5,

@@ -636,6 +636,22 @@ pub fn map_geometry(file: &P21File, header: &StepHeaderInfo, opts: &GeomOptions)
     if !opts.approx_tol_m.is_finite() || opts.approx_tol_m <= 0.0 {
         return Err(GeomError::BadOption { name: "approx_tol_m" });
     }
+    Ok(map_selected(file, header, opts, |_| true))
+}
+
+/// Map only model-space Cartesian points, using the same contextual units and
+/// skip reasons as [`map_geometry`]. A fidelity check needs the point positions
+/// without constructing curves, control nets or offset approximations.
+pub fn map_points(file: &P21File, header: &StepHeaderInfo) -> GeomMap {
+    map_selected(file, header, &GeomOptions::default(), |kind| kind == Kind::Point)
+}
+
+fn map_selected(
+    file: &P21File,
+    header: &StepHeaderInfo,
+    opts: &GeomOptions,
+    include: impl Fn(Kind) -> bool,
+) -> GeomMap {
     let ctx = context_table(file, header);
     let assigned = assign_contexts(file, &ctx);
     // Units for entities no representation reaches: those of all 3D contexts, if they agree.
@@ -655,7 +671,7 @@ pub fn map_geometry(file: &P21File, header: &StepHeaderInfo, opts: &GeomOptions)
     let mut out = GeomMap::default();
     for (&n, inst) in &file.data {
         let kind = classify(inst);
-        if kind == Kind::Other {
+        if kind == Kind::Other || !include(kind) {
             continue;
         }
         let units = match assigned.get(&n) {
@@ -674,7 +690,7 @@ pub fn map_geometry(file: &P21File, header: &StepHeaderInfo, opts: &GeomOptions)
     }
     out.warnings.sort_by(|a, b| (a.entity, a.code).cmp(&(b.entity, b.code)));
     out.warnings.dedup_by(|a, b| a.entity == b.entity && a.code == b.code);
-    Ok(out)
+    out
 }
 
 fn map_one(
