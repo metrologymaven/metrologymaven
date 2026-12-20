@@ -573,8 +573,30 @@ fn dimensional_results_use_locked_layout_and_latest_outcomes() {
         }
     }
     let mut store = Store::default();
-    let ppap = store.create_ppap(rev, drawing, &mut fid_project::live_source()).unwrap();
-    store.set_header_ppap(ppap, parts.clone(), &header, &snapshot).unwrap();
+    let call = |store: &mut Store, cmd: &str, p: serde_json::Value| {
+        let params = fid_canon::parse(&serde_json::to_vec(&p).unwrap()).unwrap();
+        store.execute(cmd, &params, &snapshot, 10, &formatter, &mut fid_project::live_source())
+    };
+    let CValue::Obj(created) =
+        call(&mut store, CREATE, serde_json::json!({"part_rev":id(930).to_string(),"drawing_rev":drawing.to_string()}))
+            .unwrap()
+    else {
+        panic!("expected record")
+    };
+    let CValue::Str(key) = &created["ppap"] else { panic!("expected id") };
+    let ppap: Uuid = key.parse().unwrap();
+    let set=call(&mut store,SET,serde_json::json!({"ppap":key,"parts":parts.iter().map(ToString::to_string).collect::<Vec<_>>(),"header":header})).unwrap();
+    assert_eq!(set, CValue::Obj(created.clone()));
+    let CValue::Obj(output) = call(&mut store, GENERATE, serde_json::json!({"ppap":key})).unwrap() else {
+        panic!("expected draft")
+    };
+    assert_eq!(
+        output["digest"],
+        CValue::Str(include_str!("../../../fixtures/rpt/forms/golden/ppap-dim.digest").trim().into())
+    );
+    let digest = fid_canon::digest_bytes(&fid_canon::to_canonical_bytes(&output["draft"]).unwrap());
+    assert_eq!(output["digest"], CValue::Str(fid_types::Digest::from_bytes(digest.0).to_string()));
+    assert_eq!(store.journal().len(), 2);
     assert_eq!(store.get(ppap).unwrap().parts, parts);
     assert_eq!(command_defs().unwrap().len(), 3);
     let report = store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap();

@@ -278,3 +278,75 @@ impl FieldSource for BoundRecord<'_> {
         }
     }
 }
+
+use fid_canon::CValue;
+
+fn identifier(v: &CValue) -> Result<Uuid, Error> {
+    let CValue::Str(s) = v else { return Err(Error::InvalidRecord) };
+    let id: Uuid = s.parse().map_err(|_| Error::InvalidRecord)?;
+    if !is_v7(&id) || id.to_string() != *s {
+        return Err(Error::InvalidRecord);
+    }
+    Ok(id)
+}
+
+impl Store {
+    /// Handle the CLI and MCP projection with the caller's immutable head.
+    /// The draft object is the same canonical form hashed by the locked layout.
+    pub fn execute(
+        &mut self,
+        command: &str,
+        params: &CValue,
+        snapshot: &Snapshot,
+        head: u64,
+        formatter: &dyn FormNumericFormatter,
+        source: &mut dyn ObservationSource,
+    ) -> Result<CValue, Error> {
+        let CValue::Obj(p) = params else { return Err(Error::InvalidRecord) };
+        let allowed: &[&str] = match command {
+            CREATE => &["part_rev", "drawing_rev"],
+            SET => &["ppap", "parts", "header"],
+            GENERATE => &["ppap"],
+            _ => return Err(Error::InvalidRecord),
+        };
+        if p.keys().any(|k| !allowed.contains(&k.as_str())) {
+            return Err(Error::InvalidRecord);
+        }
+        let id = |k: &str| identifier(p.get(k).ok_or(Error::InvalidRecord)?);
+        let ppap = match command {
+            CREATE => {
+                let rev = PartRevisionId::new(id("part_rev")?).ok_or(Error::InvalidRecord)?;
+                self.create_ppap(rev, id("drawing_rev")?, source)?
+            }
+            SET => {
+                let ppap = id("ppap")?;
+                let Some(CValue::Arr(list)) = p.get("parts") else { return Err(Error::PartsInvalid) };
+                if !(1..=300).contains(&list.len()) {
+                    return Err(Error::PartsInvalid);
+                }
+                let parts = list.iter().map(identifier).collect::<Result<_, _>>().map_err(|_| Error::PartsInvalid)?;
+                let mut header = BTreeMap::new();
+                if let Some(field) = p.get("header") {
+                    let CValue::Obj(map) = field else { return Err(Error::TextInvalid) };
+                    for (k, value) in map {
+                        let CValue::Str(v) = value else { return Err(Error::TextInvalid) };
+                        header.insert(k.clone(), v.clone());
+                    }
+                }
+                self.set_header_ppap(ppap, parts, &header, snapshot)?;
+                ppap
+            }
+            GENERATE => {
+                let report = self.generate_ppap(id("ppap")?, snapshot, head, formatter)?.layout;
+                let draft =
+                    crate::layout::ppap::ppap_resolved_to_value(&report.fields, &report.column_groups, &report.pages);
+                return Ok(CValue::Obj(BTreeMap::from([
+                    ("draft".into(), draft),
+                    ("digest".into(), CValue::Str(report.canonical_digest.to_string())),
+                ])));
+            }
+            _ => return Err(Error::InvalidRecord),
+        };
+        Ok(CValue::Obj(BTreeMap::from([("ppap".into(), CValue::Str(ppap.to_string()))])))
+    }
+}

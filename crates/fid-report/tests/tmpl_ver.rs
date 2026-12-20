@@ -1064,7 +1064,7 @@ fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
         style::{
             commands, defaults,
             ovr::{Edit, Styles},
-            set::{points, save_style, Patch},
+            set::{points, Patch},
         },
         tmpl::format::TemplateId,
     };
@@ -1096,12 +1096,30 @@ fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
     assert!(styles.set_style(vec![Patch::Size("body".into(), 500)]).is_err());
     assert!(styles.set_style(vec![Patch::Colour("body".into(), "blue".into())]).is_err());
     assert!(styles.journal().is_empty());
-    let edit = commands::field("body", "size", "9.5pt").unwrap();
-    styles.set_style(vec![edit]).unwrap();
+    let run = |w: &mut World, styles: &mut Styles, cmd: &str, params: CValue| {
+        commands::execute(cmd, &params, &report, styles, &mut w.backend, &w.builtins)
+    };
+    for args in [
+        obj([("report", s(acme)), ("role", s("body")), ("size", s("9.5pt"))]),
+        obj([("report", s(r)), ("role", s("body")), ("payload", s("changed"))]),
+    ] {
+        assert!(run(&mut w, &mut styles, "report.set_style@1", args).is_err());
+    }
+    assert!(styles.journal().is_empty());
+    let changed = run(
+        &mut w,
+        &mut styles,
+        "report.set_style@1",
+        obj([("report", s(r)), ("role", s("body")), ("size", s("9.5pt"))]),
+    )
+    .unwrap();
+    assert_eq!(changed, run(&mut w, &mut styles, "report.show_style@1", obj([("report", s(r))])).unwrap());
+    assert_eq!(get(&changed, "style.roles.body.size"), &CValue::Num(950.0));
     let last = w.journal_len();
     let template = TemplateId::new(uuid(acme)).unwrap();
-    let next = save_style(&mut w.backend, &w.builtins, template, "Inspection", styles.show_style()).unwrap();
-    assert_eq!(next.version, 2);
+    let next = run(&mut w, &mut styles, "report.save_style@1", obj([("template", s(acme)), ("name", s("Inspection"))]))
+        .unwrap();
+    assert_eq!(get(&next, "template.version"), &CValue::U64(2));
     assert_eq!(w.journal_len(), last + 1);
     assert_eq!(w.backend.stored(&id).unwrap().digest, before);
     let applied = apply_template(
@@ -1117,15 +1135,27 @@ fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
     let b = report.pages()[0].blocks()[1].id();
     assert!(styles.set_block_style(a, vec![Edit::Set(bad)], false).is_err());
     let change = vec![Edit::Set(Patch::Size("body".into(), points("14pt").unwrap()))];
-    let view = styles.set_block_style(a, change.clone(), true).unwrap();
+    let view = styles.set_block_style(a, change, true).unwrap();
     assert_eq!(view.roles["body"].size, 1400);
     assert_eq!(styles.journal().len(), 1);
-    styles.set_block_style(a, change, false).unwrap();
+    let target = s(&a.uuid().to_string());
+    let change = run(
+        &mut w,
+        &mut styles,
+        "report.set_block_style@1",
+        obj([("block", target.clone()), ("role", s("body")), ("size", s("14pt"))]),
+    )
+    .unwrap();
+    assert_eq!(
+        change,
+        run(&mut w, &mut styles, "report.show_style@1", obj([("report", s(r)), ("block", target.clone())])).unwrap()
+    );
     assert_eq!(styles.effective_style(a).unwrap().roles["body"].size, 1400);
     assert_eq!(styles.effective_style(b).unwrap().roles["body"].size, 950);
-    styles.set_block_style(a, vec![Edit::Clear("body.size".into())], false).unwrap();
+    run(&mut w, &mut styles, "report.set_block_style@1", obj([("block", target), ("clear", s("body.size"))])).unwrap();
     assert_eq!(styles.effective_style(a), styles.effective_style(b));
-    styles.apply_style(defaults::built_in().unwrap()).unwrap();
+    let default_value = parse(defaults::built_in().unwrap().encode().unwrap().as_bytes()).unwrap();
+    run(&mut w, &mut styles, "report.apply_style@1", obj([("report", s(r)), ("style", default_value)])).unwrap();
     assert_eq!(Styles::replay(initial, styles.journal()).unwrap(), styles);
     styles.remove_block(b);
     assert!(styles.effective_style(b).is_err());
