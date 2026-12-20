@@ -1,0 +1,6 @@
+{
+ "schema": "qual-advisory-db/1",
+ "sha256": "sha256:e10e252b95ba7ae8d48cc3b9ea78240d251fa134eec1d3ad8c795b0feefdbc1a",
+ "snapshot_time": "2027-03-02T06:00:00Z",
+ "source": "invented OSV snapshot for the tests of qual vuln-scan"
+}

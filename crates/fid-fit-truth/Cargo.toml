@@ -1,0 +1,28 @@
+[package]
+name = "fid-fit-truth"
+description = "Measures the kernel's least-squares fits against the generated reference datasets (spec node KRN.MAN.VAL.TRUTH)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Reading the fit result that the kernel answers with. Layer model.
+fid-canon = { path = "../fid-canon" }
+# Types of a typed fit call. Layer kernel.
+fid-fit = { path = "../fid-fit" }
+# `evaluate`, the only way the kernel is called. Layer kernel.
+fid-kci = { path = "../fid-kci" }
+# The kernel's table and the encodings of points and parameters. Layer kernel.
+fid-kernel = { path = "../fid-kernel" }
+# Portable square root and arc tangent of the comparison. Layer num.
+fid-num = { path = "../fid-num" }
+# The record of a reference dataset. Layer services.
+fid-rdl = { path = "../fid-rdl" }
+# The generator of the reference datasets. Layer app.
+fid-rdl-gen = { path = "../fid-rdl-gen" }
+
+[lints]
+workspace = true

@@ -1,0 +1,239 @@
+{
+ "schema": "uncertainty-model/v1",
+ "name": "quadratic",
+ "semver": "1.0.0",
+ "inputs": [
+  {
+   "id": "a",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3ff8000000000000",
+     "sigma": "3fb999999999999a"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:86c2e720fbe967dbb21cccd1acc43948ff6f77ef5a935f575c12366c939d3568",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "b",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "bfe6666666666666",
+     "sigma": "3fc999999999999a"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:de86b919162921dcba998cf0ebbdc224fd13b9f5b7bb2323e111cde8272b1ff8",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "c",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3fd3333333333333",
+     "sigma": "3fc3333333333333"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:cb0a16c05a438cba80e22012744a43723469dba3c6fa4f95be48621190b22483",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "d",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "4000cccccccccccd",
+     "sigma": "3fa999999999999a"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:490f7ef95d5d554baf784f52bcce7dc9477da454828945ac6d582eec17f732f8",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "e",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "0000000000000000",
+     "sigma": "3fd3333333333333"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:125f33474c65dbae934a0373c21aaad3a105aa3716c2c45e406e0aa5df036c06",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "g",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3ff0000000000000",
+     "sigma": "3fbeb851eb851eb8"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:1e2130bc744bf444a8ee6fdbec986de949e4bfbf6af6e9ee479cb73200730217",
+    "author": "metrology-maven fixtures"
+   }
+  }
+ ],
+ "operators": [
+  {
+   "id": "f",
+   "algorithm_id": "test.nlin.poly",
+   "algorithm_version": "1.0.0",
+   "params": {
+    "terms": "3feccccccccccccd*0 bff199999999999a*1 3fd999999999999a*0*0 3fe6666666666666*0*2 bfd6666666666666*1*1 3fd0000000000000*2*4 3ff4cccccccccccd*3 3fe3333333333333*3*5 bfc999999999999a*4*4 3fc3333333333333*1*3"
+   },
+   "ports_in": [
+    {
+     "name": "x",
+     "quantity_kind": "length",
+     "unit": "si:m",
+     "arity": "6"
+    }
+   ],
+   "ports_out": [
+    {
+     "name": "y0",
+     "quantity_kind": "length",
+     "unit": "si:m"
+    }
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "id": "y",
+   "quantity_kind": "length",
+   "unit": "si:m"
+  }
+ ],
+ "edges": [
+  {
+   "from": {
+    "node": "a",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "b",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "c",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "d",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "e",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "g",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "f",
+    "port": "y0"
+   },
+   "to": {
+    "node": "y",
+    "port": "value"
+   }
+  }
+ ],
+ "correlations": [
+  {
+   "inputs": [
+    "b",
+    "c",
+    "e"
+   ],
+   "matrix": [
+    [
+     "3ff0000000000000",
+     "3fe3333333333333",
+     "bfd3333333333333"
+    ],
+    [
+     "3fe3333333333333",
+     "3ff0000000000000",
+     "3fc999999999999a"
+    ],
+    [
+     "bfd3333333333333",
+     "3fc999999999999a",
+     "3ff0000000000000"
+    ]
+   ]
+  }
+ ]
+}

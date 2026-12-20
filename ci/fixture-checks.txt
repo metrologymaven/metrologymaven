@@ -322,9 +322,14 @@ python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
 python fixtures/projects/make_min_project.py --check
 python fixtures/qual/evid/anom/make_fixtures.py --check
+python fixtures/qual/evid/assemble/make_fixtures.py --check
+python fixtures/qual/evid/layout/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
+python fixtures/qual/sbom/scan/make_fixtures.py --check
+python fixtures/qual/sbom/vex/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
+python fixtures/qual/threat/review/make_fixtures.py --check
 python fixtures/qual/threat/trigger/make_fixtures.py --check
 python fixtures/qual/vap/proto/make_fixtures.py --check
 python fixtures/qual/vap/tpl/make_cases.py --check
@@ -342,6 +347,7 @@ python fixtures/rdl/tracim/arch/make_fixtures.py --check
 python fixtures/rdl/tracim/mock/make_fixtures.py --check
 python fixtures/rec/adopt/make_fixtures.py --check
 python fixtures/rec/life/make_fixtures.py --check
+python fixtures/rel/gates/make_fixtures.py --check
 python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check
@@ -431,6 +437,7 @@ python fixtures/unc/inst/make_fixtures.py --check
 python fixtures/unc/inst/port/make_arm_cases.py --check
 python fixtures/unc/inst/port/make_opt_cases.py --check
 python fixtures/unc/inst/port/make_sph_cases.py --check
+python fixtures/unc/lpu/comb/make_fixtures.py --check
 python fixtures/unc/lpu/tan/make_fixtures.py --check
 python fixtures/unc/mcm/adapt/make_fixtures.py --check
 python fixtures/unc/mcm/block/make_fixtures.py --check
@@ -445,6 +452,7 @@ python fixtures/unc/model/graph/store/make_store_fixtures.py --check
 python fixtures/unc/model/subst/make_fixtures.py --check
 python fixtures/unc/mvar/param/make_fixtures.py --check
 python fixtures/unc/mvar/vmcm/make_fixtures.py --check
+python fixtures/unc/nlin/make_fixtures.py --check
 python fixtures/unc/qif/make_fixtures.py --check
 python fixtures/unc/rank/make_fixtures.py --check
 python fixtures/unc/stmt/make_fixtures.py --check

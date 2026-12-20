@@ -33,12 +33,14 @@
 mod corr;
 mod normal;
 mod sample;
+mod student;
 
-pub use corr::{validate_correlation, Correlation, MvNormal, CORR_EPS_FACTOR, MV_REL_TOL_FACTOR};
+pub use corr::{validate_correlation, Correlation, MvNormal, CORR_EPS_FACTOR, CORR_TAU_FACTOR, MV_REL_TOL_FACTOR};
 pub use normal::{ppnd16, AS241_A, AS241_B, AS241_C, AS241_D, AS241_E, AS241_F};
 pub use sample::{
     open_unit, GAMMA_ATTEMPTS, GAMMA_STREAM_BIT, MAX_GAMMA_INDEX, MAX_MV_INDEX, MV_STREAM_BIT, STREAM_LIMIT,
 };
+pub use student::{coverage_factor, P_MAX, P_MIN, REL_BOUND as COVERAGE_REL_BOUND};
 
 use core::fmt;
 use core::ops::Range;

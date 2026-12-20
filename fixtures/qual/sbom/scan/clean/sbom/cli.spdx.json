@@ -1,0 +1,51 @@
+{
+ "SPDXID": "SPDXRef-DOCUMENT",
+ "creationInfo": {
+  "created": "2027-03-02T06:00:00Z",
+  "creators": [
+   "Tool: make_fixtures.py"
+  ]
+ },
+ "dataLicense": "CC0-1.0",
+ "documentNamespace": "https://spdx.example/invented/cli",
+ "name": "cli",
+ "packages": [
+  {
+   "SPDXID": "SPDXRef-fid-cli",
+   "downloadLocation": "NOASSERTION",
+   "name": "fid-cli"
+  },
+  {
+   "SPDXID": "SPDXRef-example-tar",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/example-tar@1.0.0",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "example-tar"
+  },
+  {
+   "SPDXID": "SPDXRef-example-png",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceLocator": "pkg:cargo/example-png@1.2.4",
+     "referenceType": "purl"
+    }
+   ],
+   "name": "example-png"
+  }
+ ],
+ "relationships": [
+  {
+   "relatedSpdxElement": "SPDXRef-fid-cli",
+   "relationshipType": "DESCRIBES",
+   "spdxElementId": "SPDXRef-DOCUMENT"
+  }
+ ],
+ "spdxVersion": "SPDX-2.3"
+}
