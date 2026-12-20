@@ -17,7 +17,7 @@ determinism: D2
 cli: [fid cloud subsample-grid, fid cloud subsample-count, fid cloud subsample-random, fid cloud subsample-curvature]
 mcp: [cloud_subsample_grid, cloud_subsample_count, cloud_subsample_random, cloud_subsample_curvature]
 journal: [cloud.subsample_grid@1, cloud.subsample_count@1, cloud.subsample_random@1, cloud.subsample_curvature@1]
-updated: 2026-11-16
+updated: 2026-12-20
 ---
 
 # SCAN.CLOUD.SUBS: Point cloud subsampling
@@ -67,7 +67,7 @@ Reduces the number of points in a cloud while keeping its shape: by spatial grid
 - **Grid:** cell index = floor((p − origin)/s) with origin the cloud's bounding-box minimum; cells visited in Morton order of their integer index; nearest-to-centre point per cell with lowest-index tie-break.
 - **Count:** bisection on spacing (fixed 48 iterations) for the largest grid spacing whose output count is ≥ N, then keep the first N kept points in Morton cell order.
 - **Random:** key_i = RNG(seed, i) from the `fid-num` counter-based generator; keep the N points with the smallest keys (ties by index); output in input index order.
-- **Curvature:** surface variation λ₀/(λ₀+λ₁+λ₂) from the k-neighbour covariance (deterministic 3×3 symmetric eigen-solver from `fid-num`); local spacing linearly interpolated between s_max and s_min over the variation range [0, 1/3]; greedy Poisson-disk acceptance in descending variation order, ties by index.
+- **Curvature** ([D-067](../../../../decisions/D-067-curvature-spacing-at-the-output-scale.md)): compute surface variation v = max(0, λ₀)/T from k neighbours excluding the point itself, using the deterministic 3×3 symmetric eigen-solver from `fid-num`. T is the trace of the population covariance. Use f = clamp(3v max(1, s_max²/T), 0, 1), or zero for degenerate neighbourhoods. Interpolate spacing s = s_min + (s_max − s_min)(1 − f). Visit by descending f with ties by index and accept greedily when every earlier kept point is at least s away. This enforces both local radii.
 - **Errors:** `scan.cloud.invalid_parameter`, `scan.cloud.empty_cloud`.
 - **Determinism:** frontmatter states D2, the weakest class among the four commands; grid, count and curvature are D0 (REQ-006).
 - **Performance budget:** REQ-008 [unverified].
