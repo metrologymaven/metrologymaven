@@ -38,7 +38,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.create_ppap@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -101,7 +101,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.set_header_ppap@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [

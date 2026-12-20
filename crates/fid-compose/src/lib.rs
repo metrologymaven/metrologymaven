@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod host;
+pub mod inspection;
 pub mod presence;
 mod reads;
 mod sources;

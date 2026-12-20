@@ -347,6 +347,25 @@ impl Catalog {
         Ok(Catalog { conn, path: file, mode, version, catalog_id: meta.catalog_id, owner: meta.owner })
     }
 
+    /// Ephemeral projection for previews and head-scoped registration lists.
+    /// Uses the same schema, foreign-key rules and migration hooks as the store.
+    pub fn scratch() -> Result<Catalog, CatalogError> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+        let mut source = SystemSource;
+        let mut hooks = CatalogHooks { source: &mut source, owner: None };
+        let version = migrate_with(&mut conn, &PLAN, &mut hooks)?.0;
+        let meta = read_meta(&conn)?;
+        Ok(Catalog {
+            conn,
+            path: PathBuf::new(),
+            mode: Mode::ReadWrite,
+            version,
+            catalog_id: meta.catalog_id,
+            owner: meta.owner,
+        })
+    }
+
     /// Schema version after open (and after migrations, for a write open).
     pub fn schema_version(&self) -> u32 {
         self.version

@@ -50,7 +50,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.set_style@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -107,7 +107,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.save_style@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -214,7 +214,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.apply_style@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -286,7 +286,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "report.set_block_style@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [

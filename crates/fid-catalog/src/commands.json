@@ -37,7 +37,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "stats.register_catalog@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -88,7 +88,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "stats.unregister_catalog@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -140,7 +140,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "stats.reindex_catalog@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -347,7 +347,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "stats.save_query_catalog@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [

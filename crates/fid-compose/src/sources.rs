@@ -69,6 +69,7 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub inspection: Arc<crate::inspection::Inputs>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
@@ -104,7 +105,8 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
 /// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`) and the five builds by
 /// definition (`KRN.CONS.ELEM.PRIM`), all W2.
 fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_construct_cmd::register(set, parts.namespace, &parts.ids)
+    fid_construct_cmd::register(set, parts.namespace, &parts.ids)?;
+    crate::inspection::compound(set, parts)
 }
 
 /// `fid-fit-cmd`: the least-squares fits (`KRN.LSQ.CMD`, W2).
@@ -156,10 +158,11 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 25] = [
+pub const HANDLER_SOURCES: [HandlerSource; 27] = [
     src("fid-agent", none),
-    src("fid-align", none),
+    src("fid-align", crate::inspection::align),
     src("fid-bus", none),
+    src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),
     src("fid-esig", none),
@@ -177,7 +180,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-project-cmd", project_cmd),
     src("fid-qual", none),
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
-    src("fid-report", none),
+    src("fid-report", crate::inspection::report),
+    src("fid-report-forms", crate::inspection::forms),
     src("fid-scan-mesh-cmd", none),
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
@@ -234,36 +238,26 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("rdl.list_suite@1", "no handler in fid-ors"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
-    ("report.add_block@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
-    ("report.add_page@1", "no handler in fid-report"),
-    ("report.apply_template@1", "no handler in fid-report"),
     ("report.carry_drawing_balloon@1", "no handler in fid-report"),
     ("report.check_gauge@1", "no handler in fid-report"),
-    ("report.create_report@1", "no handler in fid-report"),
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),
     ("report.list_reading@1", "no handler in fid-report"),
-    ("report.list_template@1", "no handler in fid-report"),
     ("report.move_balloon@1", "no handler in fid-report"),
     ("report.move_block_layout@1", "no handler in fid-report"),
     ("report.propose_balloons@1", "no handler in fid-report"),
     ("report.relink_balloon@1", "no handler in fid-report"),
     ("report.remove_balloon@1", "no handler in fid-report"),
-    ("report.remove_block@1", "no handler in fid-report"),
-    ("report.remove_page@1", "no handler in fid-report"),
     ("report.renumber_balloon@1", "no handler in fid-report"),
-    ("report.save_template@1", "no handler in fid-report"),
     ("report.set_drawing_balloon@1", "no handler in fid-report"),
     ("report.set_page_layout@1", "no handler in fid-report"),
     ("report.set_size_drawing_balloon@1", "no handler in fid-report"),
     ("report.show_page_layout@1", "no handler in fid-report"),
-    ("report.show_report@1", "no handler in fid-report"),
-    ("report.show_template@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
     ("request.file_request@1", "no handler in fid-bus"),
     ("request.list_requests@1", "no handler in fid-bus"),

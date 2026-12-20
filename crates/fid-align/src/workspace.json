@@ -89,7 +89,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.create_frame@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -168,7 +168,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.create_group@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -258,7 +258,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.edit_group@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -327,7 +327,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.delete_alignment@1"
+      "ProjectOperation"
     ],
     "algorithms": [],
     "exposure": [
@@ -490,7 +490,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.run_321_iterative@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "align.rps.iterative_321@1.0.0"
@@ -648,7 +648,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "align.run_rps_vector@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "align.rps.vector_points@1.0.0"

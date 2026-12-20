@@ -1393,15 +1393,19 @@ dependencies = [
 name = "fid-compose"
 version = "0.0.1"
 dependencies = [
+ "fid-align",
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
+ "fid-catalog",
  "fid-cli",
+ "fid-construct",
  "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-frame",
  "fid-geo-types",
  "fid-inbox",
  "fid-io-reg",
@@ -1413,11 +1417,14 @@ dependencies = [
  "fid-project-cmd",
  "fid-registry",
  "fid-registry-build",
+ "fid-report",
+ "fid-report-forms",
  "fid-store",
  "fid-surface",
  "fid-types",
  "fid-unc",
  "rustix",
+ "serde_json",
 ]
 
 [[package]]

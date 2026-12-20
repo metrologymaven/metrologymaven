@@ -40,7 +40,20 @@
         "inputs": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "role"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
           }
         },
         "params_digest": {
@@ -62,7 +75,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "construct.create_system_element@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "construct.create_system_element.frame@1.0.0"
@@ -114,7 +127,20 @@
         "inputs": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "role"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
           }
         },
         "params_digest": {
@@ -136,7 +162,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "construct.make_set@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "construct.make_set.ordered@1.0.0"
@@ -188,7 +214,20 @@
         "inputs": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "role"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
           }
         },
         "params_digest": {
@@ -210,7 +249,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "expr.evaluate_formula@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "expr.evaluate_formula.ir@1.0.0"
@@ -270,7 +309,20 @@
         "inputs": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "role"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
           }
         },
         "params_digest": {
@@ -292,7 +344,7 @@
     "undo": "head_move",
     "preconditions": [],
     "effects": [
-      "construct.auto_from_cad@1"
+      "ProjectOperation"
     ],
     "algorithms": [
       "construct.auto_from_cad.gated@1.0.0"

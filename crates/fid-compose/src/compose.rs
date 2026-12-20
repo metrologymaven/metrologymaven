@@ -85,6 +85,13 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "report.add_block@1",
+    "report.add_page@1",
+    "report.apply_template@1",
+    "report.create_report@1",
+    "report.remove_block@1",
+    "report.remove_page@1",
+    "report.save_template@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -256,7 +263,11 @@ impl Composition {
         let manifest = ManifestInForce::new(&decls, catalogue.clone())
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
-        let free = FreeParts { roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
+        let free = FreeParts {
+            inspection: Arc::default(),
+            roots: Arc::default(),
+            commands: Arc::new(Commands::new(manifest)),
+        };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
@@ -326,6 +337,12 @@ impl Composition {
     /// Use the same approved filesystem snapshot as the host that opened the project.
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
+        self
+    }
+
+    /// Supply the immutable, approved inspection inputs for this project.
+    pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
+        self.free.inspection = Arc::new(inputs);
         self
     }
 
