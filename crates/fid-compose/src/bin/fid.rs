@@ -137,11 +137,14 @@ fn main() -> ExitCode {
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// `--params` from a file: the program reads only standard input yet.
-struct NoHandles;
+/// The one bundled example is addressable as an immutable resource.
+struct BuiltinHandles;
 
-impl HandleReader for NoHandles {
-    fn open(&mut self, _: &str) -> Result<Box<dyn Read + '_>, String> {
+impl HandleReader for BuiltinHandles {
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        if handle == "root:builtins/cmap-5bin.json" {
+            return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
+        }
         Err("this build reads parameters only from standard input (`--params -`)".to_owned())
     }
 }
@@ -159,7 +162,7 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     };
     let project = std::env::var(PROJECT_VARIABLE).ok();
     let mut stdin = std::io::stdin().lock();
-    let mut parser = Args { stdin: &mut stdin, handles: &mut NoHandles };
+    let mut parser = Args { stdin: &mut stdin, handles: &mut BuiltinHandles };
     let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let mut stdout = std::io::stdout().lock();

@@ -439,7 +439,7 @@ fn map_flags(
     major: &CliMajor,
     table: &FlagTable,
     rest: &[String],
-    args: &dyn ArgParser,
+    args: &mut dyn ArgParser,
     command_path: &str,
 ) -> Result<(ReservedFlags, BTreeMap<String, CValue>), Box<Envelope>> {
     let id = &major.command_id;
@@ -449,12 +449,18 @@ fn map_flags(
     while i < rest.len() {
         let arg = &rest[i];
         i += 1;
-        if !arg.starts_with('-') || arg == "-" {
+        let positional = crate::scan_args::positional(id.as_str()) && !arg.starts_with('-');
+        if (!arg.starts_with('-') || arg == "-") && !positional {
             return Err(usage_box(id, format!("unexpected argument `{arg}` for `{command_path}`")));
         }
         let (flag, inline) = match arg.split_once('=') {
             Some((f, v)) => (f, Some(v)),
             None => (arg.as_str(), None),
+        };
+        let (flag, inline) = if positional {
+            ("--element", Some(arg.as_str()))
+        } else {
+            crate::scan_args::alias(id.as_str(), flag, inline, rest.get(i))
         };
         let take_value = |i: &mut usize| -> Result<String, Box<Envelope>> {
             if let Some(v) = inline {
@@ -506,7 +512,14 @@ fn map_flags(
         }
         let raw = take_value(&mut i)?;
         let value = if spec.is_object() {
-            read_object(id, flag, &raw)?
+            if id.as_str() == "view.set_colormap@1" && flag == "--spec" && !raw.trim_start().starts_with('{') {
+                // The named example is the distributed preset. Other files
+                // use exactly the approved handle/standard input reader.
+                let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
+                CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
+            } else {
+                read_object(id, flag, &raw)?
+            }
         } else {
             let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
                 return Err(Box::new(Envelope::failed(
@@ -516,7 +529,32 @@ fn map_flags(
                     None,
                 )));
             };
-            args.parse_value(param, &raw).map_err(|e| answering(id, e))?
+            let parse = |token: &str| {
+                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, token))
+                    .map_err(|e| answering(id, e))
+            };
+            if array {
+                let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
+                let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
+                if matches!(
+                    (id.as_str(), flag),
+                    ("compare.surface_bin@1", "--bands") | ("cloud.orient_normals@1", "--origin")
+                ) {
+                    for token in raw.split(',') {
+                        items.push(parse(token.trim())?);
+                    }
+                } else {
+                    items.push(parse(&raw)?);
+                    if id.as_str() == "cloud.register_global@1" && flag == "--scans" {
+                        while let Some(token) = rest.get(i).filter(|v| !v.starts_with('-')) {
+                            items.push(parse(token)?);
+                            i += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            parse(&raw)?
         };
         if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));

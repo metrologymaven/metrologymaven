@@ -120,3 +120,23 @@ fn a_command_needs_a_project_it_may_open() {
     failed_with(&list(&["--project", "part.fid", "--confirm-human"]), ErrorCode::PolicyRefused, 3);
     failed_with(&list(&["--project", "root:a/p", "--app"]), ErrorCode::UsageError, 2);
 }
+
+#[test]
+fn documented_scan_forms_reach_the_real_project_boundary() {
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    for args in [
+        vec!["geo", "verify-chunks", id],
+        vec!["cloud", "orient-normals", "--cloud", id, "--propagate", "--axis", "z"],
+        vec!["compare", "surface-bin", "--field", id, "--bands", "-0.0003,-0.0001,0.0001,0.0003"],
+        vec!["cloud", "subsample-grid", "--cloud", id, "--spacing", "0.002"],
+        vec!["mesh", "fill-hole", "--mesh", id, "--loop", "1"],
+        vec!["view", "set-colormap", "--field", id, "--spec", "cmap-5bin.json"],
+        vec!["cloud", "register-global", "--scans", id, id, id],
+    ] {
+        let ran = fid(&[&args[..], &["--json"]].concat(), b"");
+        let env = one_envelope(&ran.stdout);
+        let err = env.error.unwrap();
+        assert_ne!(err.code, ErrorCode::UsageError, "{args:?} {err:?}");
+        assert!(err.message.contains("no project") || err.message.contains("project is not open"), "{args:?} {err:?}");
+    }
+}

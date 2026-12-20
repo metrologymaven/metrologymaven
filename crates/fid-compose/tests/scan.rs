@@ -72,7 +72,20 @@ fn point_sets_and_chunked_outputs_follow_the_working_head() {
     assert_ne!(sample, repeated);
     let memory = commit(&mut t, "geo.convert_chunks@1", &[("element", text(&chunked)), ("to", text("memory"))]);
     assert_eq!(text_at(&memory, &["digest"]), text_at(&converted, &["original_digest"]));
-    assert_eq!(journal_headers(&dir).len(), 7);
+    drop(t);
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), 7);
+    for (header, output) in headers[1..3].iter().zip([&sample, &chunked]) {
+        let raw = String::from_utf8(fid_canon::to_canonical_bytes(header).unwrap()).unwrap();
+        assert!(raw.contains(output), "missing output {output} in {raw}");
+    }
+    let dest = temp_dir("scan-copy");
+    copy_project(&dir, &dest);
+    std::fs::remove_dir_all(&base).unwrap();
+    let mut copy = open(&dest, OpenMode::Read, Composition::workspace().unwrap());
+    computed(&mut copy, "geo.verify_chunks@1", &element);
+    drop(copy);
+    std::fs::remove_dir_all(dest).unwrap();
 }
 
 #[test]
@@ -131,4 +144,50 @@ fn approved_measurements_and_mesh_feed_a_durable_field_and_colour_map() {
     drop(t);
     assert_eq!(computed(&mut session(OpenMode::Read), "compare.surface_bin@1", &params), bins);
     assert_eq!(journal_headers(&dir).len(), 2);
+}
+
+#[test]
+fn a_cancelled_scheduled_conversion_cannot_publish_an_element() {
+    use fid_jobs::{Execution, JobId, JobOpts, Jobs, JobsConfig, NullLifecycleSink};
+    use std::sync::{mpsc, Arc};
+    struct Cancel;
+    impl fid_compose::scan::ChunkObserver for Cancel {
+        fn submitted(&self, jobs: &Jobs<V>, id: JobId) {
+            jobs.status(id).unwrap();
+            jobs.cancel(id).unwrap();
+        }
+    }
+    let base = temp_dir("scan-cancel");
+    let dir = new_project(&base);
+    let pool =
+        Arc::new(Jobs::new(JobsConfig { max_running: 1, ..Default::default() }, Arc::new(NullLifecycleSink)).unwrap());
+    // Occupy the one worker so cancellation is independent of CPU speed.
+    let (tx, rx) = mpsc::channel();
+    let (started, wait) = mpsc::channel();
+    let blocker = Execution::new(fid_types::CommandId::parse("geo.build_lod@1").unwrap(), move |_, _| {
+        started.send(()).unwrap();
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(120));
+        Ok(V::Null)
+    });
+    pool.submit(blocker, JobOpts::default()).unwrap();
+    wait.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    let composition = Composition::workspace().unwrap().with_scan_loader(move |_, inputs| {
+        inputs.scheduler = Some(pool.clone());
+        inputs.chunk_observer = Some(Arc::new(Cancel));
+        Ok(())
+    });
+    let mut t = open(&base, OpenMode::Write, composition);
+    let original = commit(
+        &mut t,
+        "geo.create_point_set@1",
+        &[("name", text("source")), ("coordinates", text("0 0 0;1 0 0;0 1 0")), ("unit", text("mm"))],
+    );
+    let key = text_at(&original, &["element"]).unwrap();
+    let reply = send(&mut t, "geo.convert_chunks@1", obj(&[("element", text(&key)), ("to", text("chunked"))]));
+    tx.send(()).unwrap();
+    assert_ne!(reply.outcome, Outcome::Committed, "{reply:?}");
+    assert!(format!("{reply:?}").to_ascii_lowercase().contains("cancel"), "{reply:?}");
+    assert_eq!(journal_headers(&dir).len(), 1);
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
 }

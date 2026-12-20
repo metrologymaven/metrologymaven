@@ -392,6 +392,17 @@ pub fn execution<S: ChunkStore + Send + 'static>(
     cmd: &'static str,
     params: CValue,
 ) -> Result<fid_jobs::Execution<CValue>, Error> {
+    execution_reporting(state, cmd, params, |_| {})
+}
+
+/// Report all failing cells to the host before the scheduler bounds its
+/// human-readable status detail. The callback cannot change the outcome.
+pub fn execution_reporting<S: ChunkStore + Send + 'static>(
+    state: std::sync::Arc<std::sync::Mutex<JobState<S>>>,
+    cmd: &'static str,
+    params: CValue,
+    report: impl FnOnce(&Error) + Send + 'static,
+) -> Result<fid_jobs::Execution<CValue>, Error> {
     if !matches!(cmd, CONVERT | VERIFY | BUILD_LOD) {
         return Err(BAD);
     }
@@ -399,7 +410,7 @@ pub fn execution<S: ChunkStore + Send + 'static>(
         let mut guard = state.lock().map_err(|_| fid_jobs::HandlerError::Failed("store_unavailable".into()))?;
         let JobState { project, namespace, store, disk } = &mut *guard;
         let mut job = Job { namespace: *namespace, store, disk, progress: progress.clone(), cancel: cancel.clone() };
-        project.execute(&mut job, cmd, params).map_err(|e| match e {
+        project.execute(&mut job, cmd, params).inspect_err(report).map_err(|e| match e {
             Error::Cancelled => fid_jobs::HandlerError::Cancelled,
             _ => fid_jobs::HandlerError::Failed(format!("{} {e:?}", e.code())),
         })
