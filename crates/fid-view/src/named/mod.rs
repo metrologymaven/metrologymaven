@@ -114,7 +114,7 @@ pub enum Event {
     Save { viewport: String, element: NamedView },
     Rename { id: Uuid, name: String },
     Delete { element: NamedView },
-    Restore { id: Uuid, viewport: String, restored: Digest, missing_count: usize },
+    Restore { id: Uuid, viewport: String, restored: Digest, payload: Vec<u8>, missing_count: usize },
 }
 impl Event {
     pub fn command(&self) -> &'static str {

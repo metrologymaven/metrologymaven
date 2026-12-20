@@ -60,7 +60,8 @@ impl NamedCommands for Context<'_> {
         let id = parse_id(&p.view_id)?;
         let element = self.store.views.get(&id).ok_or(Error::UnknownView)?;
         let (state, missing) = restore::resolved(element, self.refs)?;
-        let restored = digest(&state.encode()?);
+        let payload = state.encode()?;
+        let restored = digest(&payload);
         match state {
             Payload::Single(s) => *self.store.viewports.get_mut(&viewport).ok_or(Error::UnknownViewport)? = *s,
             Payload::Layout { layout, viewports } => {
@@ -69,7 +70,7 @@ impl NamedCommands for Context<'_> {
             }
         }
         let out = Restored { view_state_digest: restored.to_string(), missing };
-        self.store.record(Event::Restore { id, viewport, restored, missing_count: out.missing.len() });
+        self.store.record(Event::Restore { id, viewport, restored, payload, missing_count: out.missing.len() });
         Ok(out)
     }
 }
