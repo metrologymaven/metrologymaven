@@ -165,7 +165,66 @@ impl ChunkStore for Monitored<'_> {
 }
 
 const BAD: Error = Error::InvalidParameter;
+fn converted_id(namespace: Uuid, params: &CValue, element: Uuid, input: Digest) -> Result<Uuid, Error> {
+    let hash = Digest::from_bytes(digest_bytes(&to_canonical_bytes(params).map_err(|_| BAD)?).0);
+    derive_id(
+        namespace,
+        &Derivation {
+            command: CommandId::parse(CONVERT).map_err(|_| BAD)?,
+            params: hash,
+            output: "cloud".into(),
+            inputs: vec![(element, input)],
+        },
+    )
+    .map_err(|_| BAD)
+}
+
+fn conversion_result(id: Uuid, result: Digest, original: Digest) -> CValue {
+    obj([
+        ("element", text(&id.to_string())),
+        ("digest", text(result.as_str())),
+        ("original_digest", text(original.as_str())),
+    ])
+}
+
 impl Clouds {
+    /// Reattach a committed conversion on cold replay. A replay never writes a
+    /// blob and never re-partitions the original cloud. The caller checks the
+    /// returned result against the journal before publishing the projection.
+    pub fn restore_chunked(
+        &mut self,
+        namespace: Uuid,
+        params: &CValue,
+        store: &dyn ChunkStore,
+        address: [u8; 32],
+        bytes: u64,
+    ) -> Result<CValue, Error> {
+        let CValue::Obj(map) = params else { return Err(BAD) };
+        let Some(CValue::Str(source)) = map.get("element") else { return Err(BAD) };
+        let element = Uuid::parse(source).map_err(|_| BAD)?;
+        if map.get("to") != Some(&text("chunked")) {
+            return Err(BAD);
+        }
+        let max = match map.get("max_chunk_points") {
+            None => DEFAULT_MAX_CHUNK_POINTS,
+            Some(CValue::Num(n)) if n.fract() == 0. && (1.0..=4294967296.).contains(n) => *n as u64,
+            _ => return Err(BAD),
+        };
+        let Some(Version::Memory(source)) = self.versions.get(&element) else { return Err(Error::WrongKind) };
+        let manifest = get_manifest(store, &address, bytes).map_err(|_| Error::IntegrityFailed(vec![]))?;
+        if manifest.max_chunk_points != max || manifest.original_digest != digest_point_cloud(source) {
+            return Err(Error::IntegrityFailed(vec![]));
+        }
+        let input = Digest::from(manifest.original_digest);
+        let result = Digest::from_bytes(manifest.manifest_digest);
+        let id = converted_id(namespace, params, element, input)?;
+        if self.versions.contains_key(&id) {
+            return Err(Error::Collision);
+        }
+        self.versions.insert(id, Version::Chunked { manifest: Box::new(manifest), address, bytes });
+        Ok(conversion_result(id, result, input))
+    }
+
     pub fn invoke_mcp(&mut self, job: &mut Job<'_>, tool: &str, input: &[u8]) -> Result<CValue, Error> {
         let params = parse_with_limits(input, 4096, 2).map_err(|_| BAD)?;
         let cmd = match tool {
@@ -261,27 +320,13 @@ impl Clouds {
                     _ => return Err(BAD),
                 };
                 let input = source.digest();
-                let hash = Digest::from_bytes(digest_bytes(&to_canonical_bytes(&params).map_err(|_| BAD)?).0);
-                let id = derive_id(
-                    job.namespace,
-                    &Derivation {
-                        command: CommandId::parse(CONVERT).map_err(|_| BAD)?,
-                        params: hash,
-                        output: "cloud".into(),
-                        inputs: vec![(element, input)],
-                    },
-                )
-                .map_err(|_| BAD)?;
+                let id = converted_id(job.namespace, &params, element, input)?;
                 if self.versions.contains_key(&id) {
                     return Err(Error::Collision);
                 }
                 let result = version.digest();
                 commit = Some((Entry { params, input, result, id }, version));
-                obj([
-                    ("element", text(&id.to_string())),
-                    ("digest", text(result.as_str())),
-                    ("original_digest", text(original.as_str())),
-                ])
+                conversion_result(id, result, original)
             }
             VERIFY => {
                 let m = source.checked(&store)?;

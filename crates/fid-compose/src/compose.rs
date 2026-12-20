@@ -122,7 +122,7 @@ fn brings_value(kind: &str) -> bool {
 /// holds one is refused at open, and so is a commit with one (module docs).
 pub const UNFOLDED_EVENTS: [&str; 4] = [ELEMENT_CREATED, ELEMENT_SLOT_SET, METADATA_SET, TAGS_SET];
 
-fn invariant(detail: &str) -> BusError {
+pub(crate) fn invariant(detail: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(detail))
 }
 
@@ -210,10 +210,12 @@ impl BusEnv for SystemEnv {
 
 // ------------------------------------------------------------------ the composition
 
+type ScanLoader = dyn Fn(Uuid, &mut crate::scan::Inputs) -> Result<(), BusError> + Send + Sync;
 type GeometryLoader = dyn Fn(Uuid, &mut GeometryState) -> Result<(), BusError> + Send + Sync;
 
 /// The command table and handler sources every bus of a process is built from.
 pub struct Composition {
+    scan_loader: Option<Arc<ScanLoader>>,
     geometry_loader: Option<Arc<GeometryLoader>>,
     table: Arc<CommandTable>,
     defs: BTreeMap<String, CommandDef>,
@@ -261,7 +263,16 @@ impl Composition {
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
-        Ok(Composition { geometry_loader: None, table: Arc::new(table), defs, manifests, sources, unwired, free })
+        Ok(Composition {
+            scan_loader: None,
+            geometry_loader: None,
+            table: Arc::new(table),
+            defs,
+            manifests,
+            sources,
+            unwired,
+            free,
+        })
     }
 
     /// Every major of the manifest, as `name@major`.
@@ -289,6 +300,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            scan: None,
             geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
@@ -310,6 +322,16 @@ impl Composition {
     pub fn wired_free(&self) -> Result<BTreeSet<String>, BusError> {
         let set = self.free_sources()?;
         Ok(self.defs.keys().filter(|id| set.get(id).is_ok()).cloned().collect())
+    }
+
+    /// Supply native scan inputs from the trusted project importer at open. Commands
+    /// cannot choose files, replace this snapshot or inject preview data as measurements.
+    pub fn with_scan_loader(
+        mut self,
+        load: impl Fn(Uuid, &mut crate::scan::Inputs) -> Result<(), BusError> + Send + Sync + 'static,
+    ) -> Self {
+        self.scan_loader = Some(Arc::new(load));
+        self
     }
 
     /// Attach immutable imported geometry for a project namespace. Only the trusted host
@@ -445,7 +467,13 @@ impl Composition {
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
         }
+        let mut inputs = crate::scan::Inputs::default();
+        inputs.project.namespace = namespace;
+        if let Some(load) = &self.scan_loader {
+            load(namespace, &mut inputs)?;
+        }
         let base = Arc::new(base);
+        let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
@@ -474,6 +502,7 @@ impl Composition {
         });
         let parts = ProjectParts {
             namespace,
+            scan: Some(Arc::new(scan_host)),
             geometry: state.clone(),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),

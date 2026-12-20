@@ -59,7 +59,7 @@ pub fn definition(
         ("cli_bare", CValue::Bool(false)),
         ("description", text(title)),
         ("determinism", text(determinism)),
-        ("effects", if write { strs(&["ElementCreated"]) } else { strs(&[]) }),
+        ("effects", if write { strs(&["ProjectOperation"]) } else { strs(&[]) }),
         ("exposure", strs(&["cli", "mcp"])),
         ("fs_effect", text("none")),
         ("human_only", CValue::Bool(false)),

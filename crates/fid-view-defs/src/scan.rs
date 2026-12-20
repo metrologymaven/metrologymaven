@@ -34,7 +34,7 @@ fn def(id: &str, title: &str, write: bool, params: V, result: V) -> Result<Comma
         ("side_effect", s(if write { "W2" } else { "R1" })),
         ("idempotency", s(if write { "none" } else { "natural" })),
         ("undo", s(if write { "head_move" } else { "not_undoable" })),
-        ("effects", if write { list(&["ColorMapChanged"]) } else { list(&[]) }),
+        ("effects", if write { list(&["ProjectOperation"]) } else { list(&[]) }),
         ("algorithms", list(&[])),
         ("preconditions", list(&[])),
         ("exposure", list(&["cli", "mcp"])),

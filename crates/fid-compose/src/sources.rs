@@ -33,6 +33,8 @@ pub fn not_wired_detail(id: &str) -> String {
 
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// The host-owned scan snapshot and project store. Absent only when checking coverage.
+    pub scan: Option<Arc<crate::scan::Host>>,
     /// Committed CAD state at the bus view head.
     pub geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     /// The project namespace (the identity record's, or the layout UUID of a project whose
@@ -118,6 +120,7 @@ fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 
 /// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    crate::scan::chunks(set, parts)?;
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
@@ -156,7 +159,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 25] = [
+pub const HANDLER_SOURCES: [HandlerSource; 28] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -171,6 +174,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-journal", journal_cmd),
     reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
     src("fid-ors", none),
+    src("fid-overlay", crate::scan::overlay),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
@@ -178,7 +182,9 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-qual", none),
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", none),
+    src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
+    src("fid-scan-preview", crate::scan::preview),
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
