@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-ALN.MODEL.HIER-003]
 covers: [PW.ALN.08]
 depends_on: [ALN.MODEL.ELEM, ALN.MODEL.HIER.CHAIN, GEO.FRAME.APPLY, CORE.DEP.EDGE]

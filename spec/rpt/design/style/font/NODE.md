@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-RPT.DESIGN.STYLE-004, REQ-RPT.DESIGN.STYLE-006]
 covers: []
 depends_on: [CORE.STO.CAS]

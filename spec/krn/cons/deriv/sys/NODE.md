@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-KRN.CONS.DERIV-003, REQ-KRN.CONS.DERIV-005]
 covers: [GOM.CON.13]
 depends_on: [KRN.CONS.DECL, GEO.FRAME.XFORM, KRN.MAN.CARD]

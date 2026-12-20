@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-KRN.CONS.AUTO-001, REQ-KRN.CONS.AUTO-003, REQ-KRN.CONS.AUTO-004]
 covers: [GOM.CON.22]
 depends_on: [KRN.CONS.DECL, KRN.CONS.AUTO.PAIR, KRN.LSQ.TRAIT, KRN.MAN.CARD]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-RPT.CATALOG.IMPORT-001]
 covers: []
 depends_on: [IO.RES.TRANS.MODEL, CORE.PRJ.CONT]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-ALN.RPS.VECTOR-003, REQ-ALN.RPS.VECTOR-004]
 covers: [PCD.ALN.03]
 depends_on: [ALN.RPS.VECTOR.LOOP, ALN.MODEL.ELEM, ALN.QA.REPORT, ALN.QA.HIST]

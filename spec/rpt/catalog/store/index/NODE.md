@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-RPT.CATALOG.STORE-001, REQ-RPT.CATALOG.STORE-002, REQ-RPT.CATALOG.STORE-006]
 covers: [PW.MSP.04, PCD.RPT.07]
 depends_on: [RPT.CATALOG.STORE.SCHEMA, CORE.JRN.CHAIN, GDT.CHAR.RECORD]
