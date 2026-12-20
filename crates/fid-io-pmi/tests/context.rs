@@ -36,3 +36,17 @@ fn evidence_is_explicit_attributed_and_proposed() {
     assert_eq!(header.evidence[0].source, Source::OriginatingSystem);
     assert_eq!(header.status(), "proposed");
 }
+
+#[test]
+fn evidence_scan_respects_allocation_and_work_budgets() {
+    use fid_io_pmi::{read_pmi_with, PmiBound, PmiError, PmiOptions};
+    let file = parse(include_bytes!("../../../fixtures/io/cad/pmi/ctx/none.stp")).unwrap();
+    let mut header = resolve_header(&file, &HeaderOptions::default()).unwrap();
+    header.originating_system = StepText::new(&"ISO GPS ".repeat(8192));
+    for (bound, options) in [
+        (PmiBound::Alloc, PmiOptions { max_alloc_bytes: 65536, ..Default::default() }),
+        (PmiBound::Work, PmiOptions { max_work: 65536, ..Default::default() }),
+    ] {
+        assert!(matches!(read_pmi_with(&file,&header,&options),Err(PmiError::LimitExceeded{bound:b,..}) if b==bound));
+    }
+}

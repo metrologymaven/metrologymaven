@@ -14,6 +14,9 @@ use crate::{
 use crate::{ElementTree, GeoCmdError, TreeEntry};
 use std::{collections::BTreeMap, io::Read, sync::atomic::AtomicBool};
 
+#[cfg(not(target_family = "wasm"))]
+pub mod bus;
+
 /// Replay stages document IDs alongside the dependency index. The immutable
 /// geometry can be very large, so keep the original tree borrowed.
 struct ReplayTree<'a> {
@@ -203,20 +206,23 @@ impl CadDocument {
     }
 
     pub fn invoke_cli(&mut self, ctx: &mut Context<'_, '_>, args: &[&str]) -> Result<Vec<u8>> {
-        let (cmd, params) = parse_cli(args)?;
+        let (cmd, params) = parse_cli(args, ctx.principal)?;
         json(&self.execute(ctx, Surface::Cli, &cmd, &params)?)
     }
 }
 
-fn json_argument(s: &str) -> Result<V> {
+fn json_argument(s: &str, principal: &FramePrincipal) -> Result<V> {
     if s.trim_start().starts_with(['[', '{']) {
         return parse(s.as_bytes());
+    }
+    if !matches!(principal, FramePrincipal::Human { .. }) {
+        return Err(error("raw_path_refused", "agents must provide inline geometry or an element ID"));
     }
     let mut bytes = vec![];
     std::fs::File::open(s).map_err(bad)?.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(bad)?;
     parse(&bytes)
 }
-fn parse_cli(args: &[&str]) -> Result<(String, V)> {
+fn parse_cli(args: &[&str], principal: &FramePrincipal) -> Result<(String, V)> {
     if args.len() > 100_000 {
         return Err(bad("too many arguments"));
     }
@@ -240,13 +246,13 @@ fn parse_cli(args: &[&str]) -> Result<(String, V)> {
                     _ => V::Bool(true),
                 },
                 "page" | "cap" | "grid" | "order" => V::Num(take()?.parse::<u32>().map_err(bad)?.into()),
-                "def" | "params" | "direction" => json_argument(take()?)?,
+                "def" | "params" | "direction" => json_argument(take()?, principal)?,
                 "points" => {
                     let s = take()?;
                     if Uuid::parse(s).is_ok() {
                         text(s)
                     } else {
-                        json_argument(s)?
+                        json_argument(s, principal)?
                     }
                 }
                 "faces" | "edges" | "vertices" | "add" | "remove" => {

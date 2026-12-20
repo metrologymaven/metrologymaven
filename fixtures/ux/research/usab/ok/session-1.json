@@ -14,6 +14,13 @@
       "time_s": 31.5,
       "errors": 0,
       "assists": 0
+    },
+    {
+      "job_id": "JOB.ACC.02",
+      "completion": "success",
+      "time_s": 31.5,
+      "errors": 0,
+      "assists": 0
     }
   ],
   "sus": [

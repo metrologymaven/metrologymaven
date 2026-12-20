@@ -11,6 +11,23 @@ use fid_geo_sel::{query::CadMembership, EntityId};
 use fid_uuid::Uuid;
 use geo_common::*;
 
+#[test]
+fn uuid_reference_wins_over_another_collections_name() {
+    let mut p = Project::new();
+    for kind in ["group", "layer"] {
+        let create = format!("create-{kind}");
+        let delete = format!("delete-{kind}");
+        let first = p.cli(&[&create, "--name", "original"]).unwrap();
+        let id = s(field(&first, "id"));
+        let other = p.cli(&[&create, "--name", id]).unwrap();
+        let deleted = p.cli(&[&delete, id]).unwrap();
+        assert_eq!(s(field(&deleted, "id")), id);
+        let survivor = Uuid::parse(s(field(&other, "id"))).unwrap();
+        assert!(p.tree.contains_key(&survivor));
+        assert!(!p.tree.contains_key(&Uuid::parse(id).unwrap()));
+    }
+}
+
 struct Bracket(Uuid, Vec<String>);
 impl TopologyLookup for Bracket {
     fn body_exists(&self, id: Uuid) -> bool {

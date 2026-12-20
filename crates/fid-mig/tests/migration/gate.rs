@@ -12,21 +12,43 @@ use std::cell::Cell;
 use std::io::{Cursor, Read};
 
 fn formats() -> Test<Registry> {
-    let mut registry = Registry::new();
-    for (id, prefix) in [("csv-points", "id,x,y,z"), ("democmm-program", "DEMO-CMM")] {
-        let desc = FormatDescriptor::new(
-            FormatId::new(id)?,
-            VersionRange::new("1", "1")?,
-            vec![Signature::new(0, Matcher::Bytes(prefix.as_bytes().to_vec()), 10)?],
-            Vec::new(),
-            fid_canon::parse(b"{}")?,
-            Phase::new(1).ok_or("phase")?,
-            Origin::FirstParty,
-            Direction::Import,
-        )?;
-        registry.register(desc)?;
-    }
+    let mut registry = probe_formats()?;
+    // DemoCMM is fictional. Only the test catalogue contains this signature.
+    registry.register(FormatDescriptor::new(
+        FormatId::new("democmm-program")?,
+        VersionRange::new("1", "1")?,
+        vec![Signature::new(0, Matcher::Bytes(b"DEMO-CMM".to_vec()), 10)?],
+        vec!["bin".to_string()],
+        fid_canon::parse(b"{}")?,
+        Phase::new(1).ok_or("phase")?,
+        Origin::FirstParty,
+        Direction::Import,
+    )?)?;
     Ok(registry)
+}
+
+#[test]
+fn probe_catalogue_requires_a_signature_and_respects_the_extension() -> Test {
+    let formats = probe_formats()?;
+    let reg = register()?;
+    for (name, input, expected) in [
+        ("document.qif", "<?xml version=\"1.0\"?>\n<QIFDocument/>", "qif-project"),
+        ("points.csv", "\u{feff}X,Y,Z\n1,2,3\n", "csv-points"),
+        (
+            "results.dmo",
+            "DMISMN/'measure',05.3\nFILNAM/'results',05.3\nTA(D1)=TOL/DIAM,0.012,INTOL\nENDFIL\n",
+            "dmis-output",
+        ),
+    ] {
+        assert_eq!(detect(&reg, &formats, input.as_bytes(), input.len() as u64, Some(name))?, expected);
+    }
+    for unknown in ["not points", "DEMO-CMM", "DMISMN/'program',05.3\nFILNAM/'features',05.3\nF(PT1)=FEAT/POINT"] {
+        assert_eq!(
+            detect(&reg, &formats, unknown.as_bytes(), unknown.len() as u64, Some("points.csv")),
+            Err("format_unknown")
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -42,6 +64,10 @@ fn check_source_uses_only_handles_or_a_format() -> Test {
     assert_eq!(get(&value, "admitted")?, &CValue::Bool(true));
     assert_eq!(string(&value, "status")?, "OPEN_EXPORT_ONLY");
     assert_eq!(string(&value, "register_version")?, "1.2.0");
+    let mismatch = check_source(&reg, &formats, &fid_canon::parse(br#"{"file":"root://qa/sub/points.bin"}"#)?, |_| {
+        Ok((csv.as_slice(), csv.len() as u64))
+    });
+    assert_eq!(mismatch, Err("format_mismatch"));
     let direct = |v: &CValue| check_source::<std::io::Empty>(&reg, &formats, v, |_| Err("unexpected read"));
     assert_eq!(value, direct(&fid_canon::parse(br#"{"format":"csv-points"}"#)?)?);
     for input in [r#"{}"#, r#"{"file":"points.csv"}"#, r#"{"file":"root://qa/file","format":"qif"}"#] {
@@ -62,7 +88,7 @@ fn refusal_never_reads_beyond_detection() -> Test {
     let size = bytes.len() as u64;
     let mut input = Cursor::new(bytes);
     let reg = register()?;
-    let detected = detect(&reg, &formats()?, &mut input, size)?;
+    let detected = detect(&reg, &formats()?, &mut input, size, Some("native.bin"))?;
     assert_eq!(detected, "native:democmm-program");
     let result = after_detection(&reg, &detected, None, |_| input.read_to_end(&mut Vec::new()));
     let refusal = result.err().ok_or("admitted")?;

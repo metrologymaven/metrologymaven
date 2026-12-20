@@ -33,6 +33,8 @@ pub fn not_wired_detail(id: &str) -> String {
 
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Committed CAD state at the bus view head.
+    pub geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
@@ -67,6 +69,7 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
 
@@ -116,7 +119,8 @@ fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// Point creation and stateless curve, surface and inversion commands.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
-    fid_geo_cmd::nurbs_cmds::register(set)
+    fid_geo_cmd::nurbs_cmds::register(set)?;
+    fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
@@ -165,7 +169,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-inbox", inbox),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
-    reads!("fid-mig", |set, _| reads::mig(set)),
+    reads!("fid-mig", |set, parts: &FreeParts| reads::mig(set, &parts.roots)),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
@@ -192,35 +196,21 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("align.set_parent@1", "no handler in fid-align"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
     ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
-    ("geo.assign_group@1", "no handler in fid-geo-cmd"),
-    ("geo.assign_layer@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
     ("geo.combine_selection@1", "no handler in fid-geo-cmd"),
     ("geo.convert_units@1", "no handler in fid-geo-cmd"),
     ("geo.create_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.create_group@1", "no handler in fid-geo-cmd"),
-    ("geo.create_layer@1", "no handler in fid-geo-cmd"),
     ("geo.create_selection@1", "no handler in fid-geo-cmd"),
     ("geo.delete_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.delete_group@1", "no handler in fid-geo-cmd"),
-    ("geo.delete_layer@1", "no handler in fid-geo-cmd"),
-    ("geo.describe_body@1", "no handler in fid-geo-cmd"),
     ("geo.describe_element@1", "no handler in fid-geo-cmd"),
     ("geo.describe_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.extract_nominal@1", "no handler in fid-geo-cmd"),
     ("geo.grow_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.hide_layer@1", "no handler in fid-geo-cmd"),
-    ("geo.project_points@1", "no handler in fid-geo-cmd"),
     ("geo.query_box@1", "no handler in fid-geo-cmd"),
     ("geo.query_knn@1", "no handler in fid-geo-cmd"),
     ("geo.query_radius@1", "no handler in fid-geo-cmd"),
-    ("geo.rename_group@1", "no handler in fid-geo-cmd"),
-    ("geo.rename_layer@1", "no handler in fid-geo-cmd"),
     ("geo.resolve_selection@1", "no handler in fid-geo-cmd"),
     ("geo.resolve_transform@1", "no handler in fid-geo-cmd"),
     ("geo.set_transform@1", "no handler in fid-geo-cmd"),
-    ("geo.show_layer@1", "no handler in fid-geo-cmd"),
-    ("geo.validate_body@1", "no handler in fid-geo-cmd"),
     ("job.cancel_job@1", "no handler in fid-jobs"),
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),

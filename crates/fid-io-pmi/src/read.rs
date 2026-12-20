@@ -51,22 +51,19 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
             item.class = if item.refs.is_empty() { PmiClass::GraphicOnly } else { PmiClass::Semantic };
         }
     }
-    let proposed_context = crate::context::propose(file, header);
-    if let Some(context) = &proposed_context {
-        ctx.meter.charge((context.evidence.len() as u64).saturating_mul(128))?;
-    }
+    let proposed_context = crate::context::propose(file, header, ctx.meter)?;
     Ok(PmiGraph { items, proposed_context })
 }
 
 /// Allocation and work accounting.
-struct Meter {
+pub(crate) struct Meter {
     alloc: u64,
     work: u64,
     opts: PmiOptions,
 }
 
 impl Meter {
-    fn charge(&mut self, bytes: u64) -> Result<(), PmiError> {
+    pub(crate) fn charge(&mut self, bytes: u64) -> Result<(), PmiError> {
         self.alloc = self.alloc.saturating_add(bytes);
         if self.alloc > self.opts.max_alloc_bytes {
             return Err(PmiError::LimitExceeded { bound: PmiBound::Alloc, value: self.opts.max_alloc_bytes });
@@ -74,11 +71,11 @@ impl Meter {
         Ok(())
     }
 
-    fn release(&mut self, bytes: u64) {
+    pub(crate) fn release(&mut self, bytes: u64) {
         self.alloc = self.alloc.saturating_sub(bytes);
     }
 
-    fn step(&mut self, n: u64) -> Result<(), PmiError> {
+    pub(crate) fn step(&mut self, n: u64) -> Result<(), PmiError> {
         self.work = self.work.saturating_add(n);
         if self.work > self.opts.max_work {
             return Err(PmiError::LimitExceeded { bound: PmiBound::Work, value: self.opts.max_work });

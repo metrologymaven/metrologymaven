@@ -24,6 +24,36 @@ fn mesh() -> Mesh {
     Mesh::from_points(FRAME, &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], &[[0, 1, 2], [1, 3, 2]])
         .unwrap()
 }
+
+#[test]
+fn agent_cli_does_not_open_raw_file_arguments() {
+    let mut p = Project::new();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/geo/cad/topo/cube_labelled.json");
+    for arg in ["--points", "--def", "--params", "--direction"] {
+        for input in [path, "nonexistent-geometry.json"] {
+            assert_eq!(p.cli(&["project-points", arg, input]).unwrap_err().code(), "raw_path_refused");
+        }
+    }
+    let id = Uuid::from_bytes([41; 16]).to_string();
+    let run = |input| ["project-points", "--target", id.as_str(), "--points", input];
+    for input in ["[[0, 1, 2]]", &id] {
+        assert_eq!(p.cli(&run(input)).unwrap_err().code(), "not_found");
+    }
+    p.run(|document, context| {
+        let human = fid_geo_cmd::FramePrincipal::Human { id: "desk".into() };
+        let mut human_ctx = fid_geo_cmd::geometry::Context {
+            tx: context.tx,
+            source: context.source,
+            topology: context.topology,
+            selections: context.selections,
+            principal: &human,
+            cancel: context.cancel,
+            recording: false,
+        };
+        // The JSON was read successfully. Execution reaches the missing target.
+        assert_eq!(document.invoke_cli(&mut human_ctx, &run(path)).unwrap_err().code(), "not_found");
+    });
+}
 #[test]
 fn inline_projections_match_library_and_log_conversion() {
     check_manifest(&[PROJECT_POINTS]);

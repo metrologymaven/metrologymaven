@@ -149,14 +149,77 @@ pub fn after_detection<'a, T>(
     source_gate(register, format, entry).map(read)
 }
 
-/// Check a detected handle without consuming anything beyond the signature window.
-pub fn detect<R: Read>(reg: &SourceRegister, formats: &Registry, input: R, size: u64) -> Result<String, &'static str> {
-    let id = formats.detect_reader(input, size, None, None).map_err(|e| e.code())?;
+/// Register the open exports targeted by the built-in migration profiles.
+/// This is a detection catalogue only. A signature match neither grants
+/// admission nor claims that a reader accepts the rest of the document.
+pub fn probe_formats() -> Result<Registry, fid_io_reg::DetectError> {
+    use fid_io_reg::{DetectError, Direction, FormatDescriptor, Matcher, Origin, Phase, Signature, VersionRange};
+
+    let mut formats = Registry::new();
+    let mut add = |id: &str, extensions: &[&str], signatures: Vec<Signature>| {
+        formats.register(FormatDescriptor::new(
+            FormatId::new(id).map_err(|_| DetectError::Invalid { field: "id", reason: "invalid migration format" })?,
+            VersionRange::new("*", "*")?,
+            signatures,
+            extensions.iter().map(|e| (*e).to_owned()).collect(),
+            obj([("type", s("object")), ("properties", obj([])), ("additionalProperties", CValue::Bool(false))]),
+            Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "invalid migration phase" })?,
+            Origin::FirstParty,
+            Direction::Import,
+        )?)
+    };
+    let start = |text: &str| Signature::new(0, Matcher::Bytes(text.as_bytes().to_vec()), 10);
+    let contains =
+        |text: &str| Signature::new(0, Matcher::Contains { needle: text.as_bytes().to_vec(), window: 1024 }, 10);
+    add(
+        "csv-points",
+        &["csv"],
+        vec![
+            start("id,x,y,z")?,
+            start("ID,X,Y,Z")?,
+            start("x,y,z")?,
+            start("X,Y,Z")?,
+            start("\u{feff}id,x,y,z")?,
+            start("\u{feff}ID,X,Y,Z")?,
+            start("\u{feff}x,y,z")?,
+            start("\u{feff}X,Y,Z")?,
+        ],
+    )?;
+    add("qif-project", &["qif", "xml"], vec![contains("<QIFDocument")?, contains(":QIFDocument")?])?;
+    // Both DMISMN and FILNAM occur in programs too. Match the actual feature
+    // and tolerance records that distinguish the exported results.
+    add(
+        "dmis-output",
+        &["dmo", "dmi", "dmis"],
+        vec![
+            start("FA(")?,
+            start("TA(")?,
+            contains("\nFA(")?,
+            contains("\nTA(")?,
+            start("fa(")?,
+            start("ta(")?,
+            contains("\nfa(")?,
+            contains("\nta(")?,
+        ],
+    )?;
+    Ok(formats)
+}
+
+/// Detect within the signature window, applying the same extension check
+/// as the import envelope. Only unnamed streams may omit the filename.
+pub fn detect<R: Read>(
+    reg: &SourceRegister,
+    formats: &Registry,
+    input: R,
+    size: u64,
+    file_name: Option<&str>,
+) -> Result<String, &'static str> {
+    let id = formats.detect_reader(input, size, file_name, None).map_err(|e| e.code())?;
     Ok(detected(reg, &id))
 }
 
-/// CLI and MCP both dispatch the registry parameters to this function. The host
-/// supplies its approved-root resolver and file length, never a raw pathname.
+/// Probe an IO.REG handle or a format ID. Hosts using CORE.BUS handles instead
+/// use their own capability-aware resolver and the same detect + check_format.
 pub fn check_source<R: Read>(
     reg: &SourceRegister,
     formats: &Registry,
@@ -164,17 +227,22 @@ pub fn check_source<R: Read>(
     resolve: impl FnOnce(&RootHandle) -> Result<(R, u64), &'static str>,
 ) -> Result<CValue, &'static str> {
     let p = object(params).filter(|p| p.len() == 1).ok_or(BAD_PARAMS)?;
-    let format = if let Some(f) = text(p, "format") {
-        if FormatId::new(f.strip_prefix("native:").unwrap_or(f)).is_err() {
-            return Err(BAD_PARAMS);
-        }
-        f.to_owned()
-    } else {
-        let handle = RootHandle::parse(text(p, "file").ok_or(BAD_PARAMS)?).map_err(|_| BAD_PARAMS)?;
-        let (input, len) = resolve(&handle)?;
-        detect(reg, formats, input, len)?
-    };
-    let (admitted, entry, status, route) = match source_gate(reg, &format, None) {
+    if let Some(f) = text(p, "format") {
+        return check_format(reg, f);
+    }
+    let handle = RootHandle::parse(text(p, "file").ok_or(BAD_PARAMS)?).map_err(|_| BAD_PARAMS)?;
+    let file_name = handle.rel.components().last().ok_or(BAD_PARAMS)?;
+    let (input, len) = resolve(&handle)?;
+    let format = detect(reg, formats, input, len, Some(file_name))?;
+    check_format(reg, &format)
+}
+
+/// Report the same admission decision for explicit and detected format IDs.
+pub fn check_format(reg: &SourceRegister, format: &str) -> Result<CValue, &'static str> {
+    if FormatId::new(format.strip_prefix("native:").unwrap_or(format)).is_err() {
+        return Err(BAD_PARAMS);
+    }
+    let (admitted, entry, status, route) = match source_gate(reg, format, None) {
         Ok(a) => (
             true,
             Some(a.entry.id.clone()),
@@ -185,7 +253,7 @@ pub fn check_source<R: Read>(
     };
     let mut result = std::collections::BTreeMap::from([
         ("admitted".to_owned(), CValue::Bool(admitted)),
-        ("format".to_owned(), s(&format)),
+        ("format".to_owned(), s(format)),
         ("register_version".to_owned(), s(&reg.version().to_string())),
     ]);
     if let Some(id) = entry {

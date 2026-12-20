@@ -47,7 +47,7 @@ impl Rejection {
         }
         Ok(Self { id: id.to_string(), branch: branch.to_string(), head, span })
     }
-    fn to_value(self, reason: &str) -> CValue {
+    fn into_value(self, reason: &str) -> CValue {
         obj([
             ("id", CValue::Str(self.id)),
             ("branch", CValue::Str(self.branch)),
@@ -80,7 +80,7 @@ pub fn run(proposals: &[ProposalSummary], params: &CValue, ctx: &HandlerCtx) -> 
     if p.head.as_str() != head || p.state != State::Open {
         return Err(BusError::Conflict(ConflictReason::ExpectedHeadMismatch, Detail::new("HeadMismatch")));
     }
-    let body = Rejection::of(p).to_value(reason);
+    let body = Rejection::of(p).into_value(reason);
     Ok((Event::new(EventType::new(EVENT)?, body.clone()), obj([("entry", body)])))
 }
 

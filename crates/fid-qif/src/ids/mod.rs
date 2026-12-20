@@ -61,18 +61,23 @@ fn uuid(s: &str) -> Result<Uuid, Error> {
 fn integer(s: &str) -> Result<u32, Error> {
     s.trim().parse().map_err(|_| Error::Invalid("id"))
 }
-fn qpid(e: &Element) -> Result<Option<Uuid>, Error> {
-    attr(e, "QPId").or_else(|| attr(e, "qpid")).map(uuid).transpose()
-}
-/// Only immediate child QPIds belong to an element, never a descendant's ID.
-fn child_qpid(events: &[XmlEvent], base: usize) -> Result<Option<Uuid>, Error> {
+/// Bind only the element's own unqualified attribute or immediate schema child.
+/// Never take an identity from a vendor namespace, even if its local name agrees.
+fn qpid(parent: &Element, events: &[XmlEvent], base: usize) -> Result<Option<Uuid>, Error> {
     let mut depth = 0usize;
-    let mut result = None;
+    let mut result = match (attr(parent, "QPId"), attr(parent, "qpid")) {
+        (Some(_), Some(_)) => return Err(Error::Invalid("duplicate QPId field")),
+        (Some(value), None) | (None, Some(value)) => Some(uuid(value)?),
+        _ => None,
+    };
     let mut text = None;
     for ev in events.iter().skip(base + 1) {
         match &ev.kind {
             EventKind::Start(e) => {
-                if depth == 0 && e.name.local == "QPId" {
+                if text.is_some() {
+                    return Err(Error::Invalid("nested QPId field"));
+                }
+                if depth == 0 && e.name.ns == parent.name.ns && e.name.local == "QPId" {
                     text = Some(String::new())
                 }
                 depth += 1;
@@ -120,7 +125,7 @@ impl Bindings {
             .enumerate()
             .find_map(|(i, e)| if let EventKind::Start(el) = &e.kind { Some((i, el)) } else { None })
             .ok_or(Error::Invalid("missing document"))?;
-        let doc = qpid(root_element)?.or(child_qpid(&events, root)?);
+        let doc = qpid(root_element, &events, root)?;
         let mut ids = IdMap::new(doc, &Digest::from_bytes(Sha256::digest(xml).into()))?;
         let mut hosts: Vec<Option<Uuid>> = Vec::new();
         let mut references = vec![];
@@ -142,7 +147,7 @@ impl Bindings {
                     if e.name.ns == root_element.name.ns {
                         if let Some(s) = attr(e, "id") {
                             let id = integer(s)?;
-                            let qp = qpid(e)?.or(child_qpid(&events, i)?);
+                            let qp = qpid(e, &events, i)?;
                             host = Some(ids.import(id, qp, ev.pos)?);
                         }
                         if let Some(s) = attr(e, "xId") {

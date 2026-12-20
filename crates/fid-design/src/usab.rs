@@ -17,7 +17,13 @@ pub(crate) fn obj<const N: usize>(items: [(&str, V); N]) -> V {
     V::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 pub(crate) fn load(path: &Path, code: &str) -> Result<V> {
-    let bytes = fs::read(path).map_err(|_| "IO read")?;
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| "IO read")?
+        .take(fid_canon::MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "IO read")?;
     parse(&bytes).map_err(|_| code.to_owned())
 }
 pub(crate) fn fields(v: &V) -> Result<&Fields> {
@@ -199,7 +205,7 @@ pub(crate) fn sessions(dir: &Path) -> Result<Sessions> {
     Ok(set)
 }
 
-fn jobs(suite: &V) -> Result<BTreeSet<String>> {
+fn jobs(suite: &V) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let m = fields(suite)?;
     if text(m, "format")? != "acceptance-suite@1" {
         return Err(format!("{SCHEMA} suite"));
@@ -215,19 +221,24 @@ fn jobs(suite: &V) -> Result<BTreeSet<String>> {
         }
     }
     let mut seen = BTreeSet::new();
+    let mut known = BTreeSet::new();
     let mut required = BTreeSet::new();
     for j in all {
         let j = fields(j)?;
         let app = text(j, "app")?;
         seen.insert(app.to_owned());
-        if changed.as_ref().is_none_or(|a| a.contains(app)) && !required.insert(text(j, "job_id")?.to_owned()) {
+        let id = text(j, "job_id")?;
+        if changed.as_ref().is_none_or(|a| a.contains(app)) {
+            required.insert(id.to_owned());
+        }
+        if !known.insert(id.to_owned()) {
             return Err(format!("{SCHEMA} duplicate job_id"));
         }
     }
     if required.is_empty() || changed.is_some_and(|a| !a.is_subset(&seen)) {
         return Err(format!("{SCHEMA} suite jobs"));
     }
-    Ok(required)
+    Ok((known, required))
 }
 
 pub(crate) fn tasks(m: &Fields) -> Result<BTreeSet<String>> {
@@ -309,7 +320,7 @@ pub(crate) fn issues(v: &V, s: &Sessions) -> Result<Vec<V>> {
 }
 
 fn check(dir: &Path, suite: &Path) -> Result<(V, String)> {
-    let required = jobs(&load(suite, SCHEMA)?)?;
+    let (known, required) = jobs(&load(suite, SCHEMA)?)?;
     let data = sessions(dir)?;
     let n = data.people.len();
     if n < 5 {
@@ -317,7 +328,7 @@ fn check(dir: &Path, suite: &Path) -> Result<(V, String)> {
     }
     for (id, m) in &data.people {
         let seen = tasks(m)?;
-        if let Some(j) = seen.difference(&required).next() {
+        if let Some(j) = seen.difference(&known).next() {
             return Err(format!("USAB-JOB-UNKNOWN {j}"));
         }
         if let Some(j) = required.difference(&seen).next() {

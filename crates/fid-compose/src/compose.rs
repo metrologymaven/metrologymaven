@@ -44,6 +44,7 @@ use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
+use fid_geo_cmd::geometry::bus::{is_geometry_event, GeometryHost, GeometryState};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
@@ -242,7 +243,7 @@ impl Composition {
         let manifest = ManifestInForce::new(&decls, catalogue.clone())
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
-        let free = FreeParts { commands: Arc::new(Commands::new(manifest)) };
+        let free = FreeParts { roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
@@ -272,8 +273,10 @@ impl Composition {
 
     /// The majors the sources register for an open project (no stubs).
     pub fn wired(&self) -> Result<BTreeSet<String>, BusError> {
+        let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
-            namespace: Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001),
+            namespace,
+            geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::new(NoProjectJournal),
@@ -294,6 +297,12 @@ impl Composition {
     pub fn wired_free(&self) -> Result<BTreeSet<String>, BusError> {
         let set = self.free_sources()?;
         Ok(self.defs.keys().filter(|id| set.get(id).is_ok()).cloned().collect())
+    }
+
+    /// Use the same approved filesystem snapshot as the host that opened the project.
+    pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
+        self.free.roots = Arc::new(roots);
+        self
     }
 
     /// What the reads of this composition get.
@@ -406,18 +415,6 @@ impl Composition {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
         };
-        let parts = ProjectParts {
-            namespace,
-            ids: Arc::new(Mutex::new(SystemSource)),
-            branch: WORKING_BRANCH.to_string(),
-            branches: Arc::clone(&history) as Arc<dyn BranchSource>,
-            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
-            history: Arc::clone(&history) as Arc<dyn HistorySource>,
-            entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
-            undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: self.free.clone(),
-        };
-        let handlers = self.project_handlers(&parts)?;
         let identified = folded.identified;
         let reads_only = matches!(project.inner, Inner::ReadOnly { .. });
         let held = folded.held(namespace)?;
@@ -446,6 +443,19 @@ impl Composition {
             past: Some(Past { store: scan, namespace, identified }),
             reads_only,
         });
+        let parts = ProjectParts {
+            namespace,
+            geometry: state.clone(),
+            ids: Arc::new(Mutex::new(SystemSource)),
+            branch: WORKING_BRANCH.to_string(),
+            branches: Arc::clone(&history) as Arc<dyn BranchSource>,
+            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
+            history: Arc::clone(&history) as Arc<dyn HistorySource>,
+            entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
+            undo: Arc::clone(&history) as Arc<dyn UndoSource>,
+            free: self.free.clone(),
+        };
+        let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook(Arc::clone(&state))));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
@@ -704,6 +714,7 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
 
 /// What the commands up to a state say about the project.
 struct Folded {
+    geometry: Vec<Event>,
     containers: Containers,
     /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
     tree: Vec<Vec<TreeEvent>>,
@@ -719,7 +730,16 @@ impl Folded {
         for e in self.tree.iter().flatten() {
             add_value(&mut values, &e.event_type, &e.body)?;
         }
-        Ok(Held { containers: Arc::new(self.containers), tree: Arc::new(tree), values: Arc::new(values) })
+        let mut geometry = GeometryState::new(namespace);
+        for event in &self.geometry {
+            geometry.apply(event)?;
+        }
+        Ok(Held {
+            geometry: Arc::new(geometry),
+            containers: Arc::new(self.containers),
+            tree: Arc::new(tree),
+            values: Arc::new(values),
+        })
     }
 }
 
@@ -743,7 +763,7 @@ fn without_metadata(event: &Event) -> Result<(), BusError> {
 /// Reads the state events in `payloads`, one of each command in commit order; refuses an event of
 /// [`UNFOLDED_EVENTS`] and a container created twice.
 fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
-    let mut out = Folded { containers: Containers::new(), tree: Vec::new(), identified: false };
+    let mut out = Folded { geometry: Vec::new(), containers: Containers::new(), tree: Vec::new(), identified: false };
     for digest in payloads {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
         let bytes = store
@@ -765,6 +785,9 @@ fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
+            } else if is_geometry_event(kind) {
+                without_metadata(&event)?;
+                out.geometry.push(event);
             } else if in_tree(kind) {
                 without_metadata(&event)?;
                 tree.push(TreeEvent::new(kind, event.body().clone()));
@@ -899,6 +922,7 @@ impl DiffSource for History {
 /// The containers, the element tree and the values of the working branch. A copy shares what it leaves as it is.
 #[derive(Clone)]
 struct Held {
+    geometry: Arc<GeometryState>,
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
     values: Arc<Values>,
@@ -915,6 +939,9 @@ impl Held {
                 if Arc::make_mut(&mut self.containers).insert(id, entity).is_some() {
                     return Err(invariant(&format!("container {id} already exists")));
                 }
+            } else if is_geometry_event(kind) {
+                without_metadata(e)?;
+                Arc::make_mut(&mut self.geometry).apply(e)?;
             } else if in_tree(kind) {
                 without_metadata(e)?;
                 tree.push(e.clone());
@@ -1058,8 +1085,11 @@ impl ProjectState {
 
 /// The events that change project state, applied here or not.
 fn state_events() -> Watch {
-    let kinds =
-        [CONTAINER_CREATED].into_iter().chain(TREE_EVENTS).chain(fid_construct_cmd::EVENTS).chain(UNFOLDED_EVENTS);
+    let kinds = [CONTAINER_CREATED, "CadCollectionsChanged", "CadNominalsExtracted"]
+        .into_iter()
+        .chain(TREE_EVENTS)
+        .chain(fid_construct_cmd::EVENTS)
+        .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
 
@@ -1080,6 +1110,16 @@ impl OutputSource for ProjectState {
 
 fn poisoned() -> BusError {
     invariant("the project state lock is poisoned")
+}
+
+impl GeometryHost for ProjectState {
+    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
+        let mut cell = self.cell.lock().map_err(|_| poisoned())?;
+        if cell.pending > 0 || self.current(&mut cell)? != view.head() {
+            return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new("geometry snapshot has changed")));
+        }
+        Ok(Arc::clone(&cell.held.geometry))
+    }
 }
 
 impl CallParts for ProjectState {
@@ -1350,6 +1390,7 @@ mod tests {
         ProjectState {
             cell: Mutex::new(Cell {
                 held: Held {
+                    geometry: Arc::new(GeometryState::new(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001))),
                     containers: Arc::new(Containers::new()),
                     tree: Arc::new(tree),
                     values: Arc::new(Values::new()),
@@ -1420,7 +1461,7 @@ mod tests {
         assert!(changed.len() == 2 && changed.contains(&ID) && changed.contains(&list.as_str()), "{changed:?}");
         let replay = |body: CValue| {
             let tree = vec![vec![TreeEvent::new(POINT_SET_CREATED, body)]];
-            Folded { containers: Containers::new(), tree, identified: false }.held(namespace)
+            Folded { geometry: Vec::new(), containers: Containers::new(), tree, identified: false }.held(namespace)
         };
         let replayed = replay(body(&digest)).unwrap();
         // What a handler gets that looks up the digest.
@@ -1440,7 +1481,8 @@ mod tests {
         more.insert("id".to_string(), CValue::Str(ID.replace('1', "2")));
         more.insert("value".to_string(), other.clone());
         let commits = [body(&digest), CValue::Obj(more)].map(|b| vec![TreeEvent::new(POINT_SET_CREATED, b)]);
-        let both = Folded { containers: Containers::new(), tree: commits.to_vec(), identified: false };
+        let both =
+            Folded { geometry: Vec::new(), containers: Containers::new(), tree: commits.to_vec(), identified: false };
         let both = both.held(namespace).unwrap();
         there(&both, &digest, &value);
         there(&both, &second, &other);

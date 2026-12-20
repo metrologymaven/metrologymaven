@@ -146,3 +146,22 @@ fn refuse_oversized_extension() {
     );
     assert_eq!(Bindings::read(xml.as_bytes(), &schema()).err().unwrap().code(), "limit_exceeded");
 }
+
+#[test]
+fn only_one_schema_qualified_identity_is_allowed() {
+    let value = "00000000-1111-4222-8333-000000000010";
+    let read = |fields: &str, children: &str| {
+        let xml = format!(
+            r#"<QIFDocument xmlns="urn:example:qif" xmlns:v="urn:example:vendor"><Feature id="1" {fields}>{children}</Feature></QIFDocument>"#
+        );
+        Bindings::read(xml.as_bytes(), &schema())
+    };
+    let vendor = read("", &format!("<v:QPId>{value}</v:QPId>")).unwrap();
+    assert_eq!(vendor.ids.entries().next().unwrap().1.qpid, None);
+    let attr = format!(r#"QPId="{value}""#);
+    let child = format!("<QPId>{value}</QPId>");
+    assert_eq!(read("", &child).unwrap().ids.resolve(1), Some(Uuid::parse(value).unwrap()));
+    for result in [read(&attr, &child), read(&format!(r#"{attr} qpid="{value}""#), ""), read("", &child.repeat(2))] {
+        assert!(matches!(result, Err(Error::Invalid("duplicate QPId field"))));
+    }
+}

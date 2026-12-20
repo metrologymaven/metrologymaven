@@ -138,17 +138,11 @@ impl Collections {
     fn resolve(&self, layer: bool, name: &str) -> Option<Uuid> {
         let id = Uuid::parse(name).ok();
         if layer {
-            self.layers
-                .values()
-                .find(|g| g.name == name)
-                .map(|g| g.id)
-                .or_else(|| id.filter(|id| self.layers.contains_key(id)))
+            id.filter(|id| self.layers.contains_key(id))
+                .or_else(|| self.layers.values().find(|g| g.name == name).map(|g| g.id))
         } else {
-            self.groups
-                .values()
-                .find(|g| g.name == name)
-                .map(|g| g.id)
-                .or_else(|| id.filter(|id| self.groups.contains_key(id)))
+            id.filter(|id| self.groups.contains_key(id))
+                .or_else(|| self.groups.values().find(|g| g.name == name).map(|g| g.id))
         }
     }
     fn value(&self) -> V {
