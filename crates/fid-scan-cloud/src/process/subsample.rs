@@ -128,22 +128,11 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
                 ranked.push((variation, i));
             }
             ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            // PCA variation is a variance fraction. Scale its RMS amplitude
-            // over this selection, since even the most curved observed patch
-            // can have a variance far below the isotropic limit of 1/3.
-            // A constant or numerically planar field uses the coarse spacing.
-            let high = ranked.first().map_or(0., |p| p.0);
-            let low = ranked.last().map_or(0., |p| p.0);
             let mut accepted = vec![false; c.len() as usize];
             let mut chosen = Vec::new();
             for (v, i) in ranked {
                 // Earlier choices have no larger spacing. Testing this radius enforces both.
-                let relative = if high - low > 1e-14 {
-                    fid_num::f::sqrt((v - low) / (high - low)).map_err(|_| Error::Numeric)?
-                } else {
-                    0.
-                };
-                let s = min_spacing + (max_spacing - min_spacing) * (1. - relative);
+                let s = local_spacing(v, min_spacing, max_spacing);
                 let hits = q.radius(c.point(i).ok_or(BAD)?, s)?;
                 if !hits.iter().any(|h| h.dist2 < s * s && accepted.get(h.index as usize) == Some(&true)) {
                     accepted[i as usize] = true;
@@ -154,4 +143,19 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
         }
     };
     filtered(c, &ids, &kept)
+}
+
+// SCAN.CLOUD.SUBS fixes the domain to the theoretical eigenvalue ratio
+// [0, 1/3]. Never renormalize by the other points in the current selection.
+fn local_spacing(variation: f64, min: f64, max: f64) -> f64 {
+    let fraction = (3. * variation).clamp(0., 1.);
+    min + (max - min) * (1. - fraction)
+}
+
+#[test]
+fn spacing_depends_only_on_the_fixed_variation_domain() {
+    let spacing = |v| local_spacing(v, 0.0005, 0.004);
+    for (v, s) in [(0., 0.004), (0.001, 0.0039895), (1. / 6., 0.00225), (1. / 3., 0.0005)] {
+        assert!((spacing(v) - s).abs() < 1e-17);
+    }
 }

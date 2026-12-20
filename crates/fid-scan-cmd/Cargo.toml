@@ -26,5 +26,9 @@ fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-num = { path = "../fid-num" }
 fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 
+# Anonymous scratch files for the native sorted vote merge. Already pinned
+# in Cargo.lock. The kernel only sees an abstract block store.
+tempfile = "3"
+
 [lints]
 workspace = true

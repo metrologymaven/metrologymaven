@@ -479,6 +479,7 @@ fn every_parameter_of_the_workspace_can_be_read() {
     assert_eq!(
         as_json,
         [
+            "export.mesh_3mf@1 meshes",
             "geo.project_points@1 points",
             "report.add_block@1 payload",
             "settings.set_admin_value@1 value",
@@ -567,4 +568,18 @@ fn generated_array_shortcuts_keep_typed_parameters() {
     for bad in [b"{}".as_slice(), b"[1,2]", b"[]", b"[[1,2],", &vec![b' '; 1_048_577]] {
         assert!(matches!(lasso("root:input/shape.json", bad), Prepared::Refused { .. }));
     }
+}
+
+#[test]
+fn catalog_registration_reads_its_source_without_selecting_a_writable_project() {
+    let tree = workspace_tree();
+    let mut files = OneFile("root:in/params.json", vec![]);
+    let mut stdin = &b""[..];
+    let mut parser = Args { stdin: &mut stdin, handles: &mut files };
+    let argv = ["stats", "register-catalog", "--project", "root://projects/p1", "--json"].map(String::from);
+    let call = prepare(&tree, PrincipalKind::Script, &argv, &mut parser, &PreSend);
+    let Prepared::Send { invocation, reserved, .. } = call else { panic!("{call:?}") };
+    assert!(reserved.project.is_none());
+    let CValue::Obj(values) = invocation.params else { panic!() };
+    assert_eq!(values["project"], CValue::Str("root://projects/p1".into()));
 }

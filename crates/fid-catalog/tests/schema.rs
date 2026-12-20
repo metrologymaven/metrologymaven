@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_catalog::schema::{read_version, validate_plan, TABLES, V1_SQL, V2_SQL};
+use fid_catalog::schema::{read_version, validate_plan, TABLES, V1_SQL, V2_SQL, V3_SQL};
 use fid_catalog::{
     catalog_location, catalog_settings, configured_catalog_path, default_catalog_path, Availability, Catalog,
     CatalogEntryRow, CatalogError, CatalogText, DecisionOutcome, EntryStatus, EntryValue, EvaluationBasis,
@@ -248,7 +248,7 @@ fn ac1_missing_catalog_is_created_at_the_configured_location() {
 
     let cat = open_fixed(&path, Mode::ReadWrite, PLAN).unwrap();
     assert_eq!(cat.schema_version(), LATEST);
-    assert_eq!(LATEST, 2);
+    assert_eq!(LATEST, 3);
     let id = cat.catalog_id();
     assert_eq!(id.version(), 7);
     assert_eq!(id.variant_bits(), 0b10);
@@ -378,7 +378,7 @@ fn rows_of(conn: &Connection, sql: &str, n: usize) -> Vec<Vec<Value>> {
     rows.map(Result::unwrap).collect()
 }
 
-/// AC-2: the v1 fixture opened by this v2 build migrates once, reads version 2 and keeps
+/// AC-2: the v1 fixture opened by this build migrates once, reads version 3 and keeps
 /// every v1 row (expected rows from the Python plan).
 #[test]
 fn ac2_v1_fixture_migrates_once_and_keeps_every_row() {
@@ -391,7 +391,7 @@ fn ac2_v1_fixture_migrates_once_and_keeps_every_row() {
     let want = json("schema_v1.json");
     let want = obj(&want);
     let cat = open_existing(&p, Mode::ReadWrite, PLAN).unwrap();
-    assert_eq!(cat.schema_version(), 2);
+    assert_eq!(cat.schema_version(), LATEST);
     assert_eq!(cat.catalog_id().to_string(), s(&want["catalog_id"]));
     assert_eq!(cat.owner(), Some(&CatalogText::new(s(&want["owner"]))));
 
@@ -439,16 +439,16 @@ fn ac2_v1_fixture_migrates_once_and_keeps_every_row() {
     drop(conn);
     drop(cat);
 
-    // Once: a second write open finds version 2 and changes no row and no schema object.
+    // Once: a second write open finds version 3 and changes no row and no schema object.
     let before =
         rows_of(&Connection::open(&p).unwrap(), "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name", 4);
     let again = open_existing(&p, Mode::ReadWrite, PLAN).unwrap();
-    assert_eq!(again.schema_version(), 2);
+    assert_eq!(again.schema_version(), LATEST);
     let conn = raw_conn(&p);
     let after = rows_of(&conn, "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name", 4);
     assert_eq!(before, after);
     let v: i64 = conn.query_row("SELECT schema_version FROM catalog_meta", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, 2);
+    assert_eq!(v, i64::from(LATEST));
 }
 
 /// A read-only open never migrates: an older file is refused and left as it was.
@@ -481,7 +481,7 @@ fn a_failing_migration_rolls_back_every_step() {
     assert!(!table_names(&raw).contains(&"entry_tag".to_string()));
     drop(raw);
     // The same file still opens and migrates with this build's plan.
-    assert_eq!(open_existing(&p, Mode::ReadWrite, PLAN).unwrap().schema_version(), 2);
+    assert_eq!(open_existing(&p, Mode::ReadWrite, PLAN).unwrap().schema_version(), LATEST);
 }
 
 #[test]
@@ -494,7 +494,7 @@ fn a_migration_waits_for_and_then_reports_a_held_lock() {
     assert_eq!(e.code(), "stats.catalog_locked");
     holder.execute_batch("ROLLBACK").unwrap();
     drop(holder);
-    assert_eq!(open_existing(&p, Mode::ReadWrite, PLAN).unwrap().schema_version(), 2);
+    assert_eq!(open_existing(&p, Mode::ReadWrite, PLAN).unwrap().schema_version(), LATEST);
 }
 
 #[test]
@@ -508,7 +508,7 @@ fn the_plan_is_contiguous_and_starts_with_v1() {
     );
     static NOT_V1: [Migration; 1] = [Migration { from: 0, to: 1, sql: V2_SQL }];
     assert!(validate_plan(&MigrationPlan { latest: 1, migrations: &NOT_V1 }).is_err());
-    assert!(validate_plan(&MigrationPlan { latest: 3, migrations: &MIGRATIONS }).is_err());
+    assert!(validate_plan(&MigrationPlan { latest: 4, migrations: &MIGRATIONS }).is_err());
     assert!(validate_plan(&MigrationPlan { latest: 0, migrations: &[] }).is_err());
     // The expected objects of each version are what the DDL builds.
     assert!(
@@ -519,10 +519,11 @@ fn the_plan_is_contiguous_and_starts_with_v1() {
 
 // ---------------------------------------------------------------- AC-3
 
-static FUTURE: [Migration; 3] = [
+static FUTURE: [Migration; 4] = [
     Migration { from: 0, to: 1, sql: V1_SQL },
     Migration { from: 1, to: 2, sql: V2_SQL },
-    Migration { from: 2, to: 3, sql: "CREATE TABLE future_thing (x INTEGER) STRICT;" },
+    Migration { from: 2, to: 3, sql: V3_SQL },
+    Migration { from: 3, to: 4, sql: "CREATE TABLE future_thing (x INTEGER) STRICT;" },
 ];
 
 /// AC-3: a catalog whose version is newer than the build: both opens fail with
@@ -531,12 +532,12 @@ static FUTURE: [Migration; 3] = [
 fn ac3_a_newer_catalog_is_refused_and_left_unchanged() {
     let t = TempDir::new("ac3");
     let p = t.0.join("catalog.sqlite");
-    let future = MigrationPlan { latest: 3, migrations: &FUTURE };
-    assert_eq!(open_fixed(&p, Mode::ReadWrite, future).unwrap().schema_version(), 3);
+    let future = MigrationPlan { latest: 4, migrations: &FUTURE };
+    assert_eq!(open_fixed(&p, Mode::ReadWrite, future).unwrap().schema_version(), 4);
     let before = sha_file(&p);
     for mode in [Mode::ReadWrite, Mode::ReadOnly] {
         match open_existing(&p, mode, PLAN).unwrap_err() {
-            CatalogError::TooNew { found: 3, supported: 2 } => {}
+            CatalogError::TooNew { found: 4, supported: 3 } => {}
             other => panic!("{mode:?}: {other:?}"),
         }
         assert_eq!(sha_file(&p), before, "{mode:?}");
@@ -935,4 +936,29 @@ fn fixed_strings_round_trip() {
     assert_eq!(UecClass::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>(), ["UEC-0", "UEC-1", "UEC-2", "UEC-3"]);
     assert_eq!(EntryStatus::parse("OK"), None);
     assert_eq!(Interpretation::parse("settled"), None);
+}
+
+#[test]
+fn v2_migration_keeps_native_entries_tags_and_project_position() {
+    static ORIGINAL: [Migration; 2] =
+        [Migration { from: 0, to: 1, sql: V1_SQL }, Migration { from: 1, to: 2, sql: V2_SQL }];
+    let t = TempDir::new("from-v2");
+    let p = t.0.join("catalog.sqlite");
+    let old = MigrationPlan { latest: 2, migrations: &ORIGINAL };
+    let mut cat = open_fixed(&p, Mode::ReadWrite, old).unwrap();
+    let mut registered = project(P1, "line");
+    let native = row("before");
+    registered.indexed = Some((native.journal_seq, native.journal_entry_hash));
+    cat.insert_project(&registered).unwrap();
+    cat.insert_entry(&native).unwrap();
+    let tag = CatalogText::new("production");
+    cat.insert_tag(&native.project_id, &native.record_id, &tag).unwrap();
+    let before = fid_catalog::content_digest(&cat).unwrap();
+    drop(cat);
+    let cat = open_existing(&p, Mode::ReadWrite, PLAN).unwrap();
+    assert_eq!(cat.schema_version(), 3);
+    assert_eq!(cat.projects().unwrap(), [registered]);
+    assert_eq!(cat.tags(&native.project_id, &native.record_id).unwrap(), [tag]);
+    assert_eq!(fid_catalog::content_digest(&cat).unwrap(), before);
+    assert!(cat.transcription(&native).unwrap().is_none());
 }

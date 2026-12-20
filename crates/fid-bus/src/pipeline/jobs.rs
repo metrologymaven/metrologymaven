@@ -276,6 +276,7 @@ pub(crate) fn build_submitted_job(
         timeout: opts.timeout,
     };
 
+    let commit_ctx = base_ctx.clone();
     let bus_work = bus.clone();
     let def_work = def.clone();
     let params_work = validated.params().clone();
@@ -439,7 +440,7 @@ pub(crate) fn build_submitted_job(
                 };
                 let hash = bus.commit_owned(
                     &mut target,
-                    &principal,
+                    &commit_ctx,
                     cstate.agent_sid.as_ref(),
                     draft,
                     &mut events,

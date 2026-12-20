@@ -1,0 +1,3 @@
+/* Font copied from fixtures/rpt/output/text/composite-test.ttf. */
+@font-face{font-family:Audit;src:url("abc.ttf") format("truetype")}
+h1{font-family:Audit,sans-serif}

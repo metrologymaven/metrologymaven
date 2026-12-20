@@ -80,6 +80,9 @@ pub fn is_geometry_event(kind: &str) -> bool {
 pub struct GeometryState {
     namespace: Uuid,
     entities: Entities,
+    /// Frames of this geometry snapshot. The host supplies them at open
+    /// together with the referenced elements and verified CAD sources.
+    pub frames: fid_geo_frame::FrameTree,
     pub tree: BTreeMap<Uuid, TreeEntry>,
     pub edges: EdgeIndex,
     pub states: ElementStates,
@@ -100,6 +103,7 @@ impl GeometryState {
         Self {
             namespace,
             entities: BTreeMap::new(),
+            frames: fid_geo_frame::FrameTree::new(),
             tree: BTreeMap::new(),
             edges: EdgeIndex::new(),
             states: ElementStates::new(),

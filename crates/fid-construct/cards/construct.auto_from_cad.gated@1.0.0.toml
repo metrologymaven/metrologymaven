@@ -1,0 +1,9 @@
+id = "construct.auto_from_cad.gated@1.0.0"
+title = "Nominal geometry from CAD faces"
+method = "Check recognition, area and shape, group by face ID and use the standard point-pairing gates."
+applicability = "Recognized CAD primitives and an indexed scan."
+references = ["Metrology Maven KRN.CONS.AUTO.FACE."]
+determinism = "D0"
+input_arity = "2"
+failure_modes = ["Invalid geometry, gates or point input."]
+validation = "The compounds integration test uses fixtures/cons/auto-face-bracket-v1."

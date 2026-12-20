@@ -421,7 +421,8 @@ pub(crate) fn counted(
     vs: &VertexSet,
     frame: FrameRef,
     mut statuses: Vec<(u64, FanStatus)>,
-    votes: Vec<([u64; 3], u8)>,
+    total: usize,
+    votes: impl Iterator<Item = Result<crate::ooc::Vote, PolyError>>,
 ) -> Result<Stitched, PolyError> {
     let v = check_vertices(vs)?;
     statuses.sort_unstable_by_key(|row| row.0);
@@ -430,14 +431,28 @@ pub(crate) fn counted(
     }
     let fan_status = statuses.into_iter().map(|(_, status)| status).collect();
     let mut cands = Vec::new();
-    cands.try_reserve_exact(votes.len()).map_err(|_| PolyError::Allocation)?;
-    for (sources, count) in votes {
+    cands.try_reserve_exact(total).map_err(|_| PolyError::Allocation)?;
+    let mut previous = None;
+    for row in votes {
+        let (sources, count) = row?;
+        if cands.len() >= total
+            || !(1..=3).contains(&count)
+            || previous.is_some_and(|t| t >= sources)
+            || sources[0] >= sources[1]
+            || sources[1] >= sources[2]
+        {
+            return Err(PolyError::Inconsistent);
+        }
+        previous = Some(sources);
         let mut tri = [0; 3];
         for (i, source) in tri.iter_mut().zip(sources) {
             *i = v.index(source).ok_or(PolyError::Inconsistent)?;
         }
         let orient = if count >= 2 { orient(&v, tri)? } else { None };
         cands.push(Cand { tri, votes: count, orient });
+    }
+    if cands.len() != total {
+        return Err(PolyError::Inconsistent);
     }
     assemble(v, fan_status, cands, frame)
 }

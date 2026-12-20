@@ -46,7 +46,7 @@ fn partial_normals_are_retained_outside_the_new_selection() {
     let mut c = Cloud::new(PointCloud::from_points(FrameRef::from_bytes([1; 16]), &points).unwrap());
     let mut previous = vec![None; 16];
     previous[1] = Some([1., 0., 0.]);
-    c.sparse = Some(Normals::from_vectors(&c.data, previous).unwrap());
+    c.sparse = Some(Normals::from_vectors(&c.data, previous).unwrap().into());
     let (id, sel) = (Uuid::MAX, Uuid::from_u128(2));
     p.selections.insert(sel, Selection { target: id, digest: c.digest(), mask: (0..16).map(|i| i == 0).collect() });
     p.elements.insert(id, Element::Cloud(Box::new(c)));
@@ -90,7 +90,7 @@ fn eight_scan_ring_preserves_markers_and_rotates_partial_normals() {
             }
         }
         let mut cloud = Cloud::new(PointCloud::from_points(FrameRef::from_bytes([1; 16]), &pts).unwrap());
-        cloud.sparse = Some(Normals::from_vectors(&cloud.data, vectors).unwrap());
+        cloud.sparse = Some(Normals::from_vectors(&cloud.data, vectors).unwrap().into());
         p.elements.insert(*id, Element::Cloud(Box::new(cloud)));
     }
     let mut replay = p.clone();

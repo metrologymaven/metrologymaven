@@ -60,7 +60,7 @@ pub trait TileSource {
 
 struct Memory<'a> {
     cloud: &'a PointCloud,
-    valid: &'a [bool],
+    valid: Option<&'a [bool]>,
     index: Option<&'a dyn TileIndex>,
 }
 impl TileSource for Memory<'_> {
@@ -71,11 +71,11 @@ impl TileSource for Memory<'_> {
         Ok(self.cloud.aabb().map_err(|_| PolyError::Inconsistent)?.min())
     }
     fn visit(&self, bounds: Option<&Aabb>, emit: &mut Visitor<'_>) -> Result<()> {
-        if self.cloud.len() != self.valid.len() as u64 {
+        if self.valid.is_some_and(|v| self.cloud.len() != v.len() as u64) {
             return Err(PolyError::InvalidParameter { name: "valid", reason: "length mismatch" });
         }
         let mut row = |id: u64| -> Result<()> {
-            if self.valid.get(id as usize) == Some(&true) {
+            if self.valid.is_none_or(|v| v.get(id as usize) == Some(&true)) {
                 let p = self.cloud.point(id).ok_or(PolyError::Inconsistent)?;
                 if bounds.is_none_or(|b| b.contains(p)) {
                     let n = self.cloud.attributes().normal_at(id).ok_or(PolyError::Inconsistent)?;
@@ -106,7 +106,7 @@ pub fn reconstruct(c: &PointCloud, valid: &[bool], p: &ReconParams, budget: Budg
             Ok(morton(cell_of(c.point(id).ok_or(PolyError::Inconsistent)?, origin, p.prep.h)?))
         });
     }
-    tiled_source(&Memory { cloud: c, valid, index: None }, p, budget)
+    tiled_source(&Memory { cloud: c, valid: Some(valid), index: None }, p, budget)
 }
 
 /// STITCH's standalone contract numbers by source. The reconstruction
@@ -149,82 +149,34 @@ fn ordered(mut out: Stitched, key: impl Fn(u64) -> Result<u128>) -> Result<Stitc
 }
 
 pub fn tiled(c: &PointCloud, valid: &[bool], p: &ReconParams, edge: u32, index: &dyn TileIndex) -> Result<Stitched> {
-    tiled_source(&Memory { cloud: c, valid, index: Some(index) }, p, Budget { tile_cells: edge, ..Budget::default() })
+    tiled_source(
+        &Memory { cloud: c, valid: Some(valid), index: Some(index) },
+        p,
+        Budget { tile_cells: edge, ..Budget::default() },
+    )
 }
 
-type Vote = ([u64; 3], u8);
-
-/// At most one compressed run per binary level. Equal source triples are
-/// reduced immediately, irrespective of the order the tiles were visited.
-#[derive(Default)]
-struct Runs {
-    levels: Vec<Option<Vec<Vote>>>,
-    entries: u64,
-}
-fn merge(a: Vec<Vote>, b: Vec<Vote>) -> Result<Vec<Vote>> {
-    let mut merged = Vec::new();
-    merged
-        .try_reserve_exact(a.len().checked_add(b.len()).ok_or(PolyError::Allocation)?)
-        .map_err(|_| PolyError::Allocation)?;
-    let (mut left, mut right) = (a.into_iter().peekable(), b.into_iter().peekable());
-    while let (Some(x), Some(y)) = (left.peek(), right.peek()) {
-        let item = match x.0.cmp(&y.0) {
-            std::cmp::Ordering::Less => left.next(),
-            std::cmp::Ordering::Greater => right.next(),
-            std::cmp::Ordering::Equal => {
-                let count = x.1 + y.1;
-                if count > 3 {
-                    return Err(PolyError::Inconsistent);
-                }
-                let key = x.0;
-                left.next();
-                right.next();
-                Some((key, count))
-            }
-        };
-        merged.push(item.ok_or(PolyError::Inconsistent)?);
-    }
-    merged.extend(left);
-    merged.extend(right);
-    Ok(merged)
-}
-impl Runs {
-    fn push(&mut self, mut run: Vec<Vote>) -> Result<()> {
-        run.sort_unstable_by_key(|v| v.0);
-        let mut n = 0;
-        for i in 0..run.len() {
-            if n > 0 && run[n - 1].0 == run[i].0 {
-                if run[n - 1].1 == 3 {
-                    return Err(PolyError::Inconsistent);
-                }
-                run[n - 1].1 += 1;
-            } else {
-                run[n] = run[i];
-                n += 1;
-            }
-        }
-        run.truncate(n);
-        for slot in &mut self.levels {
-            let Some(other) = slot.take() else {
-                self.entries += run.capacity() as u64;
-                *slot = Some(run);
-                return Ok(());
-            };
-            self.entries -= other.capacity() as u64;
-            run = merge(other, run)?;
-        }
-        self.entries += run.capacity() as u64;
-        self.levels.push(Some(run));
-        Ok(())
-    }
-    fn finish(self) -> Result<Vec<Vote>> {
-        self.levels.into_iter().flatten().try_fold(Vec::new(), merge)
-    }
-}
-
+mod runs;
+use runs::Runs;
+pub use runs::{Vote, VoteStore};
 /// Chunk-backed reconstruction. Tiles own complete cells, with the
 /// neighbourhood halo used for preparation and local surface fans only.
 pub fn tiled_source(source: &dyn TileSource, p: &ReconParams, budget: Budget) -> Result<Stitched> {
+    tiled_source_with::<Vec<Vote>>(source, p, budget)
+}
+
+/// Native cloud command adapter for dense measured normals. The scan already
+/// owns the buffer. Do not build a full kd tree or duplicate a validity mask.
+pub fn dense_with<R: VoteStore>(c: &PointCloud, p: &ReconParams, budget: Budget) -> Result<Stitched> {
+    if memory_estimate(c.len()) <= budget.bytes {
+        return reconstruct(c, &vec![true; c.len() as usize], p, budget);
+    }
+    tiled_source_with::<R>(&Memory { cloud: c, valid: None, index: None }, p, budget)
+}
+
+/// Stream tiles into a host-supplied store for the sorted vote runs. The
+/// storage backend cannot choose the sort, merge order or vote reduction.
+pub fn tiled_source_with<R: VoteStore>(source: &dyn TileSource, p: &ReconParams, budget: Budget) -> Result<Stitched> {
     check_params(&p.prep)?;
     crate::fan::check_gap(p.g)?;
     let edge = budget.tile_cells;
@@ -248,13 +200,13 @@ pub fn tiled_source(source: &dyn TileSource, p: &ReconParams, budget: Budget) ->
         Ok(())
     })?;
     let tile_bytes = (tiles.len() as u64).saturating_mul(192);
-    let mut runs = Runs::default();
+    let mut runs = Runs::<R>::new();
     let mut statuses = Vec::new();
     let mut vs = VertexSet { vertices: Vec::new(), h, smoothing: p.prep.smoothing, max_displacement_m: 0. };
     for tile in tiles.into_values() {
         let retained = tile_bytes
             .saturating_add((vs.vertices.len() as u64).saturating_mul(VERTEX_BYTES))
-            .saturating_add(runs.entries.saturating_mul(96));
+            .saturating_add(runs.bytes());
         let halo = 2. * h + p.g;
         // Re-evaluate the adjacent full cells as well. A clipped adjacent cell
         // cannot affect an owned fan when its nearest edge lies beyond g+h.
@@ -318,17 +270,15 @@ pub fn tiled_source(source: &dyn TileSource, p: &ReconParams, budget: Budget) ->
         drop(points);
         drop(part);
         let vertex_bytes = (vs.vertices.len() as u64).saturating_mul(VERTEX_BYTES);
-        let vote_bytes = runs.entries.saturating_add(votes.capacity() as u64).saturating_mul(96);
-        budget.check(tile_bytes.saturating_add(vertex_bytes).saturating_add(vote_bytes))?;
-        runs.push(votes)?;
+        runs.push(votes, budget, tile_bytes.saturating_add(vertex_bytes))?;
     }
-    let votes = runs.finish()?;
-    let needed = (vs.vertices.len() as u64)
-        .saturating_mul(VERTEX_BYTES)
-        .saturating_add((votes.len() as u64).saturating_mul(CANDIDATE_BYTES));
+    let vertex_bytes = (vs.vertices.len() as u64).saturating_mul(VERTEX_BYTES);
+    let votes = runs.finish(budget, vertex_bytes)?;
+    let needed =
+        vertex_bytes.saturating_add(votes.bytes).saturating_add((votes.len as u64).saturating_mul(CANDIDATE_BYTES));
     budget.check(needed)?;
     vs.vertices.sort_unstable_by_key(|v| v.source);
-    let mesh = crate::stitch::counted(&vs, source.frame(), statuses, votes)?;
+    let mesh = crate::stitch::counted(&vs, source.frame(), statuses, votes.len, votes.into_votes()?)?;
     ordered(mesh, |id| {
         let index = vs.vertices.binary_search_by_key(&id, |v| v.source).map_err(|_| PolyError::Inconsistent)?;
         Ok(morton(vs.vertices[index].cell))

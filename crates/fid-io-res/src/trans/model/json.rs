@@ -1,5 +1,5 @@
-//! Canonical JSON (RFC 8785, `fid-canon`) of the transcription types. Every key is always
-//! written; an absent value is `null`. Positions are decimal strings (CORE.JRN.CANON).
+//! Canonical JSON (RFC 8785, `fid-canon`) of the transcription types. Absent core
+//! values are null. Series positions are decimal strings (CORE.JRN.CANON).
 
 use std::collections::BTreeMap;
 
@@ -33,17 +33,33 @@ pub(super) fn record_id_inputs(file: &Digest) -> CValue {
     obj([("kind", s("transcription_record")), ("file_sha256", d(file))])
 }
 
-pub(super) fn result_id_inputs(file: &Digest, characteristic: &str, part: Option<&str>) -> CValue {
-    obj([
-        ("kind", s("transcribed_result")),
-        ("file_sha256", d(file)),
-        ("characteristic", s(characteristic)),
-        ("part", part.map_or(CValue::Null, s)),
-    ])
+// Keep the established ID inputs and result bytes for sources without a series.
+fn with_occurrence(mut value: CValue, occurrence: Option<u32>) -> CValue {
+    if let (CValue::Obj(fields), Some(n)) = (&mut value, occurrence) {
+        fields.insert("source_occurrence".into(), s(&n.to_string()));
+    }
+    value
+}
+
+pub(super) fn result_id_inputs(
+    file: &Digest,
+    characteristic: &str,
+    part: Option<&str>,
+    occurrence: Option<u32>,
+) -> CValue {
+    with_occurrence(
+        obj([
+            ("kind", s("transcribed_result")),
+            ("file_sha256", d(file)),
+            ("characteristic", s(characteristic)),
+            ("part", part.map_or(CValue::Null, s)),
+        ]),
+        occurrence,
+    )
 }
 
 pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
-    obj([
+    let mut value = obj([
         ("schema", s(RECORD_SCHEMA)),
         ("id", s(&r.id.to_string())),
         ("source_software", t(&r.source_software)),
@@ -51,7 +67,13 @@ pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
         ("file_sha256", d(&r.file_sha256)),
         ("imported_at", s(&r.imported_at)),
         ("format", s(&r.format)),
-    ])
+    ]);
+    if let CValue::Obj(ref mut fields) = value {
+        if !r.raw_fields.is_empty() {
+            fields.insert("raw_fields".into(), CValue::Arr(r.raw_fields.iter().map(t).collect()));
+        }
+    }
+    value
 }
 
 /// The statement as `fid-kunc` wrote it, embedded as a JSON object.
@@ -61,7 +83,7 @@ fn uncertainty(r: &TranscribedResult) -> Result<CValue, TransError> {
 
 pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> {
     let a = &r.as_reported;
-    Ok(obj([
+    let result = obj([
         ("schema", s(RESULT_SCHEMA)),
         ("id", s(&r.id.to_string())),
         ("record", obj([("id", s(&r.record.to_string())), ("digest", d(&r.record_digest))])),
@@ -108,7 +130,8 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
                 ("upper_limit", opt(a.upper_limit.as_ref())),
             ]),
         ),
-    ]))
+    ]);
+    Ok(with_occurrence(result, r.source_occurrence))
 }
 
 pub(super) fn transcription_value(x: &Transcription) -> Result<CValue, TransError> {

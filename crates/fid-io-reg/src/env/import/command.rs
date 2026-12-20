@@ -157,6 +157,7 @@ pub fn result_schema() -> CValue {
             ]),
         ),
     ]);
+    let metadata = obj([("type", text("object")), ("additionalProperties", detail.clone())]);
     let code = obj([("type", text("string")), ("pattern", text(CODE_PATTERN))]);
     let warning = obj([
         ("type", text("object")),
@@ -198,6 +199,7 @@ pub fn result_schema() -> CValue {
             "properties",
             obj([
                 ("dropped", obj([("type", text("array")), ("items", dropped), ("maxItems", num(MAX_LISTED))])),
+                ("metadata", metadata),
                 ("dropped_total", u64s("Dropped items, including those not listed.")),
                 ("dry_run", obj([("type", text("boolean"))])),
                 (

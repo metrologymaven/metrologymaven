@@ -5,6 +5,8 @@
 //! ResultRecord summaries of registered projects. Tables: `catalog_meta` (one row: schema
 //! version, catalog ID, owner), `project`, `entry` (one row per ResultRecord, unique on
 //! (project ID, record ID), always carrying the source journal entry hash) and `entry_tag`.
+//! The output and transcription tables link released records to their digests
+//! and keep third-party claims apart from platform uncertainty labels.
 //! Indexes: (part, characteristic, timestamp, record ID) and (project, journal position).
 //!
 //! **Untrusted file.** A catalog file may have been edited by anyone, so every open checks it
@@ -78,12 +80,14 @@ macro_rules! entry_columns {
 pub const V1_SQL: &str = include_str!("v1.sql");
 /// The v1 -> v2 migration (no transaction control).
 pub const V2_SQL: &str = include_str!("v2.sql");
+/// The v2 -> v3 migration adds transcription sources and release lookup.
+pub const V3_SQL: &str = include_str!("v3.sql");
 
 /// Newest schema version this build writes and the newest it opens.
-pub const LATEST: u32 = 2;
+pub const LATEST: u32 = 3;
 
 /// The tables of the latest schema, in DDL order.
-pub const TABLES: [&str; 4] = ["catalog_meta", "project", "entry", "entry_tag"];
+pub const TABLES: [&str; 6] = ["catalog_meta", "project", "entry", "entry_tag", "entry_output", "entry_transcription"];
 
 /// Longest owner label, in bytes (as the `catalog_meta` check).
 pub const MAX_OWNER_BYTES: usize = 256;
@@ -95,8 +99,11 @@ pub const MAX_PAGE: usize = 10_000;
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations compiled into this build: migration `i` goes from version `i` to `i + 1`.
-pub static MIGRATIONS: [Migration; 2] =
-    [Migration { from: 0, to: 1, sql: V1_SQL }, Migration { from: 1, to: 2, sql: V2_SQL }];
+pub static MIGRATIONS: [Migration; 3] = [
+    Migration { from: 0, to: 1, sql: V1_SQL },
+    Migration { from: 1, to: 2, sql: V2_SQL },
+    Migration { from: 2, to: 3, sql: V3_SQL },
+];
 
 /// This build's plan: [`MIGRATIONS`] up to [`LATEST`].
 pub const PLAN: MigrationPlan = MigrationPlan { latest: LATEST, migrations: &MIGRATIONS };
@@ -347,6 +354,25 @@ impl Catalog {
         Ok(Catalog { conn, path: file, mode, version, catalog_id: meta.catalog_id, owner: meta.owner })
     }
 
+    /// Ephemeral projection for previews and head-scoped registration lists.
+    /// Uses the same schema, foreign-key rules and migration hooks as the store.
+    pub fn scratch() -> Result<Catalog, CatalogError> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+        let mut source = SystemSource;
+        let mut hooks = CatalogHooks { source: &mut source, owner: None };
+        let version = migrate_with(&mut conn, &PLAN, &mut hooks)?.0;
+        let meta = read_meta(&conn)?;
+        Ok(Catalog {
+            conn,
+            path: PathBuf::new(),
+            mode: Mode::ReadWrite,
+            version,
+            catalog_id: meta.catalog_id,
+            owner: meta.owner,
+        })
+    }
+
     /// Schema version after open (and after migrations, for a write open).
     pub fn schema_version(&self) -> u32 {
         self.version
@@ -407,10 +433,46 @@ impl Catalog {
         Ok(())
     }
 
+    /// Reconcile the derived index with the committed registration journal.
+    /// Preserve unchanged positions and replace stale registrations atomically.
+    pub fn reconcile_projects(
+        &mut self,
+        wanted: &std::collections::BTreeMap<Uuid, CatalogText>,
+    ) -> Result<(), CatalogError> {
+        self.writable()?;
+        let current = self.projects()?;
+        if current.len() == wanted.len() && current.iter().all(|p| wanted.get(&p.project_id) == Some(&p.handle)) {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut keep = std::collections::BTreeSet::new();
+        for row in current {
+            if wanted.get(&row.project_id) == Some(&row.handle) {
+                keep.insert(row.project_id);
+            } else {
+                tx.execute("DELETE FROM project WHERE project_id=?1", [row.project_id.to_string()])?;
+            }
+        }
+        for (id, handle) in wanted {
+            if !keep.contains(id) {
+                tx.execute(
+                    "INSERT INTO project(project_id,handle,availability) VALUES (?1,?2,'available')",
+                    params![id.to_string(), handle.raw()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Inserts an `entry` row. A second row with the same (project ID, record ID), a project
     /// that is not registered, or a row a table check refuses is `stats.catalog_constraint`.
     pub fn insert_entry(&mut self, e: &CatalogEntryRow) -> Result<(), CatalogError> {
         self.writable()?;
+        Self::insert_into(&self.conn, e)
+    }
+
+    pub(crate) fn insert_into(conn: &Connection, e: &CatalogEntryRow) -> Result<(), CatalogError> {
         let (literal, unit, si) = match &e.value {
             Some(v) => {
                 if !v.si.is_finite() {
@@ -422,7 +484,7 @@ impl Catalog {
             }
             None => (None, None, None),
         };
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO entry (project_id, record_id, part, revision, plan, run, stage, characteristic, timestamp, \
              value_literal, unit, si_value, decision_outcome, rule_id, evaluation_basis, uec_class, claimed, \
              declared_input, uncharacterized_input, interpretation, record_status, journal_seq, journal_entry_hash, \
@@ -601,6 +663,7 @@ fn decode_entries(mut rows: rusqlite::Rows<'_>) -> Result<Vec<CatalogEntryRow>, 
 }
 
 /// The first page of entries (no starting key).
+pub(crate) const SELECT_ENTRY: &str = concat!("SELECT ", entry_columns!(), " FROM entry");
 pub(crate) const ENTRIES_FIRST_SQL: &str =
     concat!("SELECT ", entry_columns!(), " ", "FROM entry ORDER BY project_id, record_id LIMIT ?1");
 
@@ -694,7 +757,7 @@ fn parse_enum<T>(s: &str, parse: fn(&str) -> Option<T>, name: &str) -> Result<T,
 
 /// The `timestamp` shape of the table check: `YYYY-MM-DDTHH:MM:SS`, then digits, `T`, `Z`,
 /// `:`, `.` or `-`, ending in `Z`; 20 to 40 bytes.
-fn is_timestamp(s: &str) -> bool {
+pub(crate) fn is_timestamp(s: &str) -> bool {
     let b = s.as_bytes();
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let at = |i: usize, c: u8| b.get(i) == Some(&c);
@@ -706,7 +769,20 @@ fn is_timestamp(s: &str) -> bool {
         && at(13, b':')
         && at(16, b':')
         && b.last() == Some(&b'Z')
-        && b.iter().all(|c| c.is_ascii_digit() || b"TZ:.-".contains(c))
+        && (b.len() == 20 || (b.len() >= 22 && at(19, b'.') && b[20..b.len() - 1].iter().all(u8::is_ascii_digit)))
+        && {
+            let n = |i: usize| (b[i] - b'0') * 10 + (b[i + 1] - b'0');
+            let year = u16::from(n(0)) * 100 + u16::from(n(2));
+            let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+            let days = match n(5) {
+                2 if leap => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                _ => 0,
+            };
+            (1..=days).contains(&n(8)) && n(11) < 24 && n(14) < 60 && n(17) < 60
+        }
 }
 
 /// The `value_literal` shape of the table check: 1 to 64 of `0-9 . e E + -`.
@@ -731,7 +807,7 @@ fn decode_project(r: &rusqlite::Row<'_>) -> Result<ProjectRow, CatalogError> {
     Ok(ProjectRow { project_id, handle, indexed, availability })
 }
 
-fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, CatalogError> {
+pub(crate) fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, CatalogError> {
     let t = |i: usize, max: usize, name: &str| -> Result<CatalogText, CatalogError> { bounded(text(r, i)?, max, name) };
     let ot = |i: usize, max: usize, name: &str| -> Result<Option<CatalogText>, CatalogError> {
         opt_text(r, i)?.map(|s| bounded(s, max, name)).transpose()
@@ -748,21 +824,32 @@ fn decode_entry(r: &rusqlite::Row<'_>) -> Result<CatalogEntryRow, CatalogError> 
         (None, None, None) => None,
         _ => return Err(corrupt_value("value_literal")),
     };
+    let plan = t(4, 1024, "plan")?;
+    let rule_id = ot(13, 256, "rule_id")?;
+    let uec_class = parse_enum(&text(r, 15)?, UecClass::parse, "uec_class")?;
+    let limit = if rule_id.as_ref().map(CatalogText::raw) == Some(fid_io_res::trans::model::DECISION_RULE)
+        && uec_class == UecClass::Uec0
+        && matches!(plan.raw(), "import.results_csv@1" | "import.results_aqdef@1")
+    {
+        4096
+    } else {
+        1024
+    };
     let row = CatalogEntryRow {
         project_id: uuid(&text(r, 0)?, "project_id")?,
         record_id: t(1, 256, "record_id")?,
-        part: t(2, 1024, "part")?,
+        part: t(2, limit, "part")?,
         revision: ot(3, 256, "revision")?,
-        plan: t(4, 1024, "plan")?,
+        plan,
         run: t(5, 256, "run")?,
         stage: t(6, 256, "stage")?,
-        characteristic: t(7, 1024, "characteristic")?,
+        characteristic: t(7, limit, "characteristic")?,
         timestamp: t(8, 40, "timestamp")?,
         value,
         decision_outcome: parse_enum(&text(r, 12)?, DecisionOutcome::parse, "decision_outcome")?,
-        rule_id: ot(13, 256, "rule_id")?,
+        rule_id,
         evaluation_basis: parse_enum(&text(r, 14)?, EvaluationBasis::parse, "evaluation_basis")?,
-        uec_class: parse_enum(&text(r, 15)?, UecClass::parse, "uec_class")?,
+        uec_class,
         labels: EvidenceLabels {
             claimed: flag(r, 16, "claimed")?,
             declared_input: flag(r, 17, "declared_input")?,

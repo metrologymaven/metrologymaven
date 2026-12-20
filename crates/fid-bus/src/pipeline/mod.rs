@@ -1357,6 +1357,7 @@ impl BusHandle {
     #[allow(clippy::too_many_arguments)]
     fn commit_common(
         &self,
+        reserved: Option<&RecordedSalts>,
         route: &RouteTarget,
         branch: &str,
         expected_head: Digest,
@@ -1477,7 +1478,7 @@ impl BusHandle {
             None => None,
         };
         // 2. build.
-        let built = self.build(draft, tail_seq, tail_hash)?;
+        let built = self.build(draft, tail_seq, tail_hash, reserved)?;
         // 3. stage and precommit.
         let blobs = project_blob_refs(events)?;
         let staged = self.hooks.stage(&[(self.record(&built, decided_at)?, events.as_slice())])?;
@@ -1525,7 +1526,7 @@ impl BusHandle {
     pub(crate) fn commit_owned(
         &self,
         target: &mut TargetOwned,
-        principal: &Principal,
+        ctx: &HandlerCtx,
         agent_sid: Option<&JournalSessionId>,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -1540,13 +1541,14 @@ impl BusHandle {
         let reservation = &mut target.reservation;
         let mut confirm = || reservation.confirm();
         self.commit_common(
+            ctx.entry_salts(),
             route,
             branch,
             head,
             coedited,
             create,
             idem,
-            principal,
+            ctx.principal(),
             agent_sid,
             draft,
             events,
@@ -1555,9 +1557,19 @@ impl BusHandle {
         )
     }
 
-    fn build(&self, draft: EntryDraft, tail_seq: u64, prev: Digest) -> Result<Built, BusError> {
+    fn build(
+        &self,
+        draft: EntryDraft,
+        tail_seq: u64,
+        prev: Digest,
+        reserved: Option<&RecordedSalts>,
+    ) -> Result<Built, BusError> {
         let seq = tail_seq.checked_add(1).ok_or_else(|| invariant("sequence overflow"))?;
-        let entry = build(&draft, seq, prev, &mut OsSalts).map_err(|e| match e {
+        let entry = match reserved {
+            Some(salts) => build(&draft, seq, prev, &mut salts.clone()),
+            None => build(&draft, seq, prev, &mut OsSalts),
+        }
+        .map_err(|e| match e {
             fid_journal::EntryError::RngUnavailable => {
                 BusError::Internal(InternalReason::JournalUnavailable, Detail::new(&e.to_string()))
             }
@@ -1574,6 +1586,11 @@ enum Stage3Exec {
 }
 
 impl Bus {
+    /// True only for an installed R0 handler in this exact bus. A caller that
+    /// needs a read-only probe must check before dispatching.
+    pub fn is_r0(&self, command: &CommandId) -> bool {
+        self.handle.handlers.def(command.as_ref()).is_ok_and(|d| d.side_effect == SideEffect::R0)
+    }
     /// A bus over `parts`, with no hooks, branch state, output source, reason parameters, egress config,
     /// handshake hosts, job scheduler, or probe.
     pub fn new(parts: BusParts) -> Bus {
@@ -1980,6 +1997,7 @@ impl Bus {
                     self.handle.handshake_hosts.as_deref(),
                 )?;
                 self.enter(at, Stage::Effects)?;
+                let unchanged = def.side_effect == SideEffect::W1 && approval.is_none() && ran.unchanged();
                 let CheckedOutcome { checked, result, prepared: raw_prepared } = ran.check(&ctx)?;
                 let prepared = PreparedBatch::new(raw_prepared);
                 check_prepared_allowed(&prepared, def, inv.dry_run, read)?;
@@ -1987,6 +2005,13 @@ impl Bus {
                     resolved.validate_result(val)?;
                 }
                 let (_, _, mut events) = checked.into_parts();
+                if unchanged {
+                    return Ok(if inv.dry_run {
+                        CommandResult::DryRun { events }
+                    } else {
+                        CommandResult::Done { result, events, entry: None, activity: None }
+                    });
+                }
                 // The stage that added each event, recorded in the entry header (CORE.JRN.ENTRY
                 // REQ-013): optional `BranchCreated` from `bus_route`, then handler events, then
                 // the authorisation stage's `RequestApproved`, then optional W3 `BranchProtected`.
@@ -2048,7 +2073,14 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
-        let hash = self.commit(&mut target, &principal, call.channel, draft, &mut events, result.as_ref())?;
+        let hash = self.commit(
+            &mut target,
+            (&principal, ctx.entry_salts()),
+            call.channel,
+            draft,
+            &mut events,
+            result.as_ref(),
+        )?;
         // REQ-011 / AC-11: place prepared files STRICTLY AFTER commit returns Ok(hash).
         prepared.place_all()?;
         Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
@@ -2219,7 +2251,7 @@ impl Bus {
     fn commit(
         &self,
         target: &mut Target<'_, '_>,
-        principal: &Principal,
+        (principal, reserved): (&Principal, Option<&RecordedSalts>),
         channel: &dyn Channel,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -2242,6 +2274,7 @@ impl Bus {
         let reservation = &mut target.reservation;
         let mut confirm = || reservation.confirm();
         self.handle.commit_common(
+            reserved,
             route,
             branch,
             head,
@@ -2343,8 +2376,14 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
-        let hash =
-            self.bus.commit(self.target, self.principal, self.channel, draft, &mut events, Some(&filed_result))?;
+        let hash = self.bus.commit(
+            self.target,
+            (self.principal, None),
+            self.channel,
+            draft,
+            &mut events,
+            Some(&filed_result),
+        )?;
         self.entry = Some(hash);
         Ok(())
     }

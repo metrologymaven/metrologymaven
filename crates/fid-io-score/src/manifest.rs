@@ -6,6 +6,15 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// Whether `url` may be fetched: `https://` or `http://` with a non-empty rest, at most 2,048
+/// bytes, and no whitespace, control characters or curl glob characters (`[]{}`).
+pub fn is_fetchable_url(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|r| !r.is_empty())
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']' | '{' | '}'))
+}
+
 /// Longest accepted format ID, in bytes.
 const MAX_FORMAT_ID: usize = 64;
 
@@ -170,7 +179,7 @@ fn parse_entry(t: &Table, at: &str) -> Result<Entry, CorpError> {
         }
         (false, true) => {
             let u = string(t, "url", at)?;
-            if !crate::fetch::is_fetchable_url(u) {
+            if !is_fetchable_url(u) {
                 return Err(CorpError::malformed(at, format!("bad url {u:?}")));
             }
             Location::Url(u.to_string())

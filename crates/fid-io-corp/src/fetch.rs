@@ -35,14 +35,7 @@ impl Fetcher for SystemFetcher {
     }
 }
 
-/// Whether `url` may be fetched: `https://` or `http://` with a non-empty rest, at most 2,048
-/// bytes, and no whitespace, control characters or curl glob characters (`[]{}`).
-pub fn is_fetchable_url(url: &str) -> bool {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    rest.is_some_and(|r| !r.is_empty())
-        && url.len() <= 2048
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']' | '{' | '}'))
-}
+pub use fid_io_score::manifest::is_fetchable_url;
 
 /// Seconds allowed to connect, and for a whole transfer.
 const CONNECT_TIMEOUT_S: &str = "30";

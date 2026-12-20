@@ -85,6 +85,13 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "report.add_block@1",
+    "report.add_page@1",
+    "report.apply_template@1",
+    "report.create_report@1",
+    "report.remove_block@1",
+    "report.remove_page@1",
+    "report.save_template@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -110,12 +117,14 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// The events that change project state and are not applied here. A project whose working branch
@@ -260,6 +269,9 @@ impl Composition {
         let manifest_digest = Digest(manifest.digest().to_bytes());
         let free = FreeParts {
             displays: Default::default(),
+            inspection: Arc::default(),
+            catalog_path: None,
+            project_root: None,
             viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
@@ -307,6 +319,7 @@ impl Composition {
             namespace,
             revisions: None,
             scan: None,
+            tree: None,
             geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
@@ -354,6 +367,16 @@ impl Composition {
     /// Use the same approved filesystem snapshot as the host that opened the project.
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
+        self
+    }
+
+    pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
+        self.free.catalog_path = Some(path);
+    }
+
+    /// Supply the immutable, approved inspection inputs for this project.
+    pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
+        self.free.inspection = Arc::new(inputs);
         self
     }
 
@@ -517,6 +540,19 @@ impl Composition {
             revisions: Some(state.clone()),
             scan: Some(Arc::new(scan_host)),
             geometry: state.clone(),
+            tree: Some({
+                let source = Arc::clone(&state);
+                Arc::new(move |view| {
+                    let mut cell = source.cell.lock().map_err(|_| poisoned())?;
+                    if cell.pending > 0 || source.current(&mut cell)? != view.head() {
+                        return Err(BusError::Conflict(
+                            ConflictReason::HeadMoved,
+                            Detail::new("the element tree has changed"),
+                        ));
+                    }
+                    Ok(Arc::clone(&cell.held.tree))
+                })
+            }),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
@@ -524,7 +560,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: self.free.clone(),
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
@@ -657,6 +693,9 @@ impl fmt::Debug for ProjectGuard {
 }
 
 impl ProjectGuard {
+    pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
+        self.bus.clone()
+    }
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {
         matches!(self.hold, Some(ProjectHold::Writable(_)))
@@ -762,6 +801,12 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
+    if crate::interop::IMPORTS.contains(&kind) {
+        for (id, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+        }
+        return Ok(());
+    }
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
@@ -890,6 +935,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
+    crate::interop::register_types(&mut types).map_err(bad)?;
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
@@ -938,10 +984,7 @@ impl fid_inbox::EntrySource for History {
         }
     }
     fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
-        Journal::on_store(&self.store, RECORD_STREAM)
-            .map_err(|e| journal_error(&e))?
-            .for_each_verified_entry(visit)
-            .map_err(|e| journal_error(&e))?
+        Journal::visit_verified_store(&self.store, RECORD_STREAM, visit).map_err(|e| journal_error(&e))?
     }
 }
 impl fid_inbox::EntrySource for NoProjectJournal {
@@ -1198,6 +1241,7 @@ fn state_events() -> Watch {
         .into_iter()
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
+        .chain(crate::interop::IMPORTS)
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
@@ -1396,7 +1440,7 @@ impl JournalAppend for UpgradeAppend {
 struct ReadOnlyJournal(Arc<Store>);
 
 /// The last entry `(seq, hash)` of the record stream, or of `branch` on it.
-fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
+pub(crate) fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
     store
         .read(|conn| match branch {
             None => {

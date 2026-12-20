@@ -70,6 +70,10 @@ pub struct ResidualStore {
 }
 
 impl ResidualStore {
+    pub(crate) fn remove(&mut self, id: &Uuid) {
+        self.reports.remove(id);
+        self.diagnostics.remove(id);
+    }
     pub fn new() -> ResidualStore {
         ResidualStore::default()
     }

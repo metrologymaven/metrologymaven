@@ -1,0 +1,7 @@
+[
+  {"kind":"point","name":"Datum A","origin":[0.012,-0.007,0.008]},
+  {"kind":"line","name":"Edge","origin":[0,0,0],"interval":[-0.001,0.004]},
+  {"kind":"circle","name":"Bore d'\u00e9talon \u03bb","origin":[0.1,0.2,0.3],"radius":0.009},
+  {"kind":"plane","name":"Seat","origin":[0,0,0.002],"interval":[-0.02,0.01,0.003,0.008]},
+  {"kind":"cylinder","name":"Barrel","origin":[0,0,0.03],"radius":0.007,"interval":[-0.01,0.008]}
+]

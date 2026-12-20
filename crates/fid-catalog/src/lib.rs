@@ -5,8 +5,15 @@
 //! (module [`check`]; partial, see its documentation).
 
 pub mod check;
+pub mod commands;
+pub mod import;
+pub mod index;
 pub mod location;
+pub mod query;
+pub mod register;
+pub mod saved;
 pub mod schema;
+pub mod share;
 
 pub use check::{
     check_catalog, content_digest, CheckError, CheckReport, EntryKey, ProjectCounts, ProjectSources, RecordLookup,

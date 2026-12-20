@@ -145,6 +145,9 @@ impl RowError {
 /// Whether `c` is a construction command ID: name `construct.<verb_object>`, the second
 /// segment `[a-z][a-z0-9_]*` with no further dot.
 pub fn is_construct_command(c: &CommandId) -> bool {
+    if c.to_string() == "expr.evaluate_formula@1" {
+        return true;
+    }
     match c.name().strip_prefix("construct.") {
         Some(v) => {
             let mut b = v.bytes();
