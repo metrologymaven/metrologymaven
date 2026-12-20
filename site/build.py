@@ -95,6 +95,14 @@ def git_rev() -> str:
         return "local"
 
 
+def revision_date() -> str:
+    try:
+        return subprocess.run(["git", "log", "-1", "--format=%cs"], cwd=ROOT, capture_output=True,
+                              text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return dt.date.today().isoformat()
+
+
 def load():
     rep = scope.Report()
     nodes = scope.load_nodes(rep)
@@ -161,7 +169,7 @@ def load():
             "leaves": sum(1 for n in nodes if n.status == "leaf"),
             "built": sum(1 for n in nodes if n.lst("built_in")),
             "open": sum(1 for n in nodes if n.status == "open"),
-            "rev": git_rev(), "date": dt.date.today().isoformat()}
+            "rev": git_rev(), "date": revision_date()}
 
 
 # ---------------------------------------------------------------- layout
@@ -729,11 +737,19 @@ def main() -> int:
             out = DIST / path.strip("/") / "index.html" if path != "/" else DIST / "index.html"
             urls.append(path)
         out.parent.mkdir(parents=True, exist_ok=True)
+        # Keep canonical public addresses, but resolve every local path from this page.
+        base = "../" * len(out.parent.relative_to(DIST).parts) or "./"
+        text = re.sub(r'(\s(?:href|src|data-wasm-url)=")/(?!/)', lambda m: m[1] + base, text)
         out.write_text(text, encoding="utf-8", newline="\n")
     (DIST / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8", newline="\n")
     sm = "".join(f"<url><loc>{ORIGIN}{u}</loc><lastmod>{d['date']}</lastmod></url>" for u in urls)
     (DIST / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                                       + sm + "</urlset>\n", encoding="utf-8", newline="\n")
+    files = {p.relative_to(DIST).as_posix(): "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(DIST.rglob("*")) if p.is_file()}
+    manifest = {"site_revision": d["rev"], "revision_date": d["date"], "files": files}
+    (DIST / "build-manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")),
+                                               encoding="utf-8")
     budget = 500_000
     worst = max((p.stat().st_size, p) for p in DIST.rglob("*.html"))
     wasm_msg = f", WASM kernel {d['wasm_size']:,} bytes" if d["wasm_sha256"] else ", no WASM binary staged"

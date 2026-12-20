@@ -41,6 +41,10 @@ jobs:
             cargo build --locked --release --target wasm32-wasip1 -p fid-guide-wasm
       - name: Build static site
         run: python site/build.py
+      - name: Check static hosting at the origin and a mirror prefix
+        run: |
+          cargo run --locked -p fid-outreach -- site serve-check --root site/dist --prefix /
+          cargo run --locked -p fid-outreach -- site serve-check --root site/dist --prefix /mirror/site/
       - name: Verify Field Guide map, topics, CSP, WASM bit-identity and no home paths
         env:
           # A missing WASM binary fails here instead of skipping.
