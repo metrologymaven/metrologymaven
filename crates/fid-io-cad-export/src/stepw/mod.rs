@@ -214,7 +214,15 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         ])),
     );
     props.insert("frame".into(), prop("string"));
-    props.insert("margin".into(), prop("number"));
+    props.insert(
+        "margin".into(),
+        Obj(BTreeMap::from([
+            ("type".into(), Str("number".into())),
+            ("x-quantity".into(), Str("length".into())),
+            ("x-unit".into(), Str("m".into())),
+            ("minimum".into(), Num(0.0)),
+        ])),
+    );
     props.insert("extents".into(), prop("object"));
     props.insert("skip_unsupported".into(), prop("boolean"));
     schema.insert("required".into(), Arr(["elements", "unit", "target"].into_iter().map(|s| Str(s.into())).collect()));
