@@ -1182,14 +1182,33 @@ fn state_events() -> Watch {
 /// entities is no output of its own ([`Tree::entities`]).
 impl OutputSource for ProjectState {
     fn outputs(&self, branch: &str, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
-        if !state_events().matches(events) {
+        if !state_events().matches(events) && !events.iter().any(|e| e.type_id().as_str() == "ProjectOperation") {
             return Ok(Vec::new());
         }
         self.on_branch(branch)?;
         let before = self.cell.lock().map_err(|_| poisoned())?.held.clone();
         let mut after = before.clone();
         after.apply(events)?;
-        after.changed_from(&before)
+        let mut outputs = after.changed_from(&before)?;
+        for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
+            let CValue::Obj(m) = event.body() else { continue };
+            let Some(values) = m.get("project_outputs") else { continue };
+            let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
+            for item in items {
+                let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
+                let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
+                    return Err(invariant("incomplete project output"));
+                };
+                let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
+                let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
+                outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
+            }
+        }
+        outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
+        if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
+            return Err(invariant("duplicate project output"));
+        }
+        Ok(outputs)
     }
 }
 

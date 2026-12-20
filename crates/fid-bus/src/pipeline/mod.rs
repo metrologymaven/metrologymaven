@@ -654,6 +654,24 @@ pub(crate) fn invariant(detail: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(detail))
 }
 
+/// Project handlers name their immutable content in the signed event body.
+/// Attach it to the same journal append so copy and garbage collection see
+/// the references. Only the top-level list in a project operation is trusted.
+fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
+    let mut addresses = BTreeSet::new();
+    for e in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
+        let CValue::Obj(fields) = e.body() else { continue };
+        let Some(value) = fields.get("blob_refs") else { continue };
+        let CValue::Arr(list) = value else { return Err(invariant("malformed blob reference list")) };
+        for item in list {
+            let CValue::Str(s) = item else { return Err(invariant("non-string blob reference")) };
+            let d = TypesDigest::parse(s).map_err(|_| invariant("invalid blob digest"))?;
+            addresses.insert(d.to_bytes());
+        }
+    }
+    Ok(addresses.into_iter().map(Digest).collect())
+}
+
 /// Whether `class` is a read (R0, R1): never committed to the Record Journal (D-031).
 pub(crate) fn is_read(class: SideEffect) -> bool {
     match class {
@@ -1455,12 +1473,13 @@ impl BusHandle {
         // 2. build.
         let built = self.build(draft, tail_seq, tail_hash)?;
         // 3. stage and precommit.
+        let blobs = project_blob_refs(&events)?;
         let staged = self.hooks.stage(&[(self.record(&built, decided_at)?, events.as_slice())])?;
         // 4. append on the tail of step 1 (atomically with idempotency when present).
         let Built { draft, entry } = built;
         let req = AppendRequest {
             draft,
-            blobs: Vec::new(),
+            blobs,
             expected_prev: Some(tail_hash),
             salts: Some(RecordedSalts(entry.payload.salts)),
         };
