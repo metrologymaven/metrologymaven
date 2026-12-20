@@ -194,6 +194,22 @@ impl Writer for DfqWriter {
     fn version(&self) -> &VersionToken {
         &self.version
     }
+    fn check_source(
+        &self,
+        src: &Self::Source,
+        opts: &CValue,
+    ) -> std::result::Result<(), fid_io_reg::env::export::ExportError> {
+        let piweb = self.piweb
+            || matches!(opts, CValue::Obj(o) if matches!(o.get("profile"),Some(CValue::Str(s)) if s=="piweb"));
+        ensure_interpretation_label(src, LabelCapability::None, if piweb { "piweb" } else { "aqdef" }).map_err(
+            |e| fid_io_reg::env::export::ExportError::Diagnostic {
+                code: e.code(),
+                record: fid_io_reg::ReportText::new(&UntrustedText::new(&e.record)),
+                target: e.target,
+            },
+        )?;
+        Ok(())
+    }
     fn write(
         &self,
         src: &Self::Source,

@@ -48,5 +48,5 @@ pub fn export_to_dir(
     use fid_io_reg::env::export::ExportRun;
     let command = out::command(true)?;
     params.target = target(&params.target, rows, run)?;
-    command.run(env, &params, rows).map_err(|e| e.code().into())
+    command.run(env, &params, rows).map_err(crate::exchange::command::export_error)
 }

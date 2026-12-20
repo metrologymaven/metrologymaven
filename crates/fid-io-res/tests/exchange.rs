@@ -238,6 +238,8 @@ fn command_roundtrip() {
     assert_eq!(history.prepare(&env, &missing, None).unwrap_err().code(), "source_software_required");
     let params = ImportParams::new("root://in/cmm_export.csv");
     let plan = reader.prepare(&env, &params, None).unwrap();
+    let normalized = &plan.report().metadata()[&fid_io_reg::Code::new("normalized_decimals").unwrap()];
+    assert_eq!(normalized.text().as_display().to_string(), "40");
     let event = plan.event().clone();
     let recorded = String::from_utf8(event.to_json().unwrap()).unwrap();
     assert!(recorded.contains("example.results"));
@@ -267,6 +269,17 @@ fn command_roundtrip() {
     assert_eq!(piweb::export_to_dir(&export, params, &rows, "run:1").err().unwrap().code, "target_exists");
     std::fs::remove_file(path).unwrap();
     assert_eq!(out::command(true).unwrap().replay(&export, &result.event, &rows).unwrap(), ReplayOutcome::Identical);
+    let req = fid_canon::parse(br#"{"stages":"S1..S2","target":"root:out/ragged.dfq"}"#).unwrap();
+    let ragged = [command::Stage { name: "S1", rows: &model[..1] }, command::Stage { name: "S2", rows: &model[3..5] }];
+    let e = command::run_export(out::COMMAND, &export, &req, "r", &ragged).err().unwrap();
+    assert_eq!((e.code, e.at.as_str()), ("nonrectangular_stages", "S2"));
+    let duplicate = [model[3].clone(), model[6].clone()];
+    let stages = [command::Stage { name: "S1", rows: &model[..1] }, command::Stage { name: "S2", rows: &duplicate }];
+    assert_eq!(
+        command::run_export(out::COMMAND, &export, &req, "r", &stages).err().unwrap().code,
+        "duplicate_stage_result"
+    );
+    assert!(!dir.join("ragged.dfq").exists());
     let names = ["S1", "S2", "S3", "S4", "S5"];
     for (id, rows, json, file, expected) in [
         (
@@ -287,6 +300,18 @@ fn command_roundtrip() {
         let stages =
             names.iter().zip(rows.chunks(3)).map(|(name, rows)| command::Stage { name, rows }).collect::<Vec<_>>();
         let values = fid_canon::parse(json.as_bytes()).unwrap();
+        let mut provisional = rows.clone();
+        provisional[1] = provisional[1].clone().with_gdt_record(b"unreadable");
+        let blocked = names
+            .iter()
+            .zip(provisional.chunks(3))
+            .map(|(name, rows)| command::Stage { name, rows })
+            .collect::<Vec<_>>();
+        let e = command::run_export(id, &export, &values, "run:2", &blocked).err().unwrap();
+        assert_eq!(e.code, "interpretation_label_unsupported");
+        assert_eq!(e.at, provisional[1].result_id());
+        assert_eq!(e.column, if id == out::COMMAND { "aqdef" } else { "piweb" });
+        assert!(!dir.join(file).exists());
         command::run_export(id, &export, &values, "run:2", &stages).unwrap();
         assert_eq!(std::fs::read(dir.join(file)).unwrap(), data(expected));
         assert_eq!(command::run_export(id, &export, &values, "run:2", &stages).err().unwrap().code, "target_exists");

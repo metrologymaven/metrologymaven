@@ -156,6 +156,41 @@ fn select<'a>(stages: &'a [Stage<'_>], range: &str) -> Result<&'a [Stage<'a>]> {
     stages.get(index(start)?..=index(end)?).filter(|s| !s.is_empty()).ok_or_else(|| "invalid_stage_range".into())
 }
 
+/// DFQ numbers values independently within each characteristic. A flattened
+/// range is unambiguous only for one value per characteristic per stage.
+fn stage_rows(stages: &[Stage<'_>]) -> Result<Vec<ResultRow>> {
+    let mut names = BTreeSet::new();
+    let mut shape = None;
+    let mut ids = BTreeSet::new();
+    for stage in stages {
+        if !names.insert(stage.name) {
+            return Err("stage_ambiguous".into());
+        }
+        let mut chars = BTreeSet::new();
+        for row in stage.rows {
+            let key = row.get(Field::CharacteristicId).ok_or("missing_characteristic_id")?;
+            if !chars.insert(key) || !ids.insert(row.result_id()) {
+                return Err(Error { code: "duplicate_stage_result", at: stage.name.into(), column: key.into() });
+            }
+        }
+        if chars.is_empty() || shape.as_ref().is_some_and(|s| s != &chars) {
+            return Err(Error { code: "nonrectangular_stages", at: stage.name.into(), column: String::new() });
+        }
+        shape = Some(chars);
+    }
+    Ok(stages.iter().flat_map(|s| s.rows.iter().cloned()).collect())
+}
+
+pub(crate) fn export_error(error: export::ExportError) -> Error {
+    match error {
+        export::ExportError::Diagnostic { code, record, target } => {
+            Error { code, at: record.text().as_display().to_string(), column: target.into() }
+        }
+        export::ExportError::Writer(IoError::Malformed { reason, .. }) => reason.into(),
+        _ => error.code().into(),
+    }
+}
+
 /// Resolve stages to immutable source IDs, derive the PiWeb filename where
 /// applicable, then use the same atomic writer and replay event as export.file.
 pub fn run_export(
@@ -176,7 +211,7 @@ pub fn run_export(
     };
     let writer = aqdef::out::command(piweb)?;
     let range = field(values, "stages")?.ok_or("stages_required")?;
-    let rows = select(stages, range)?.iter().flat_map(|s| s.rows.iter().cloned()).collect::<Vec<_>>();
+    let rows = stage_rows(select(stages, range)?)?;
     let mut generic = values.clone();
     generic.remove("stages");
     generic.insert("source".into(), Arr(rows.iter().map(|r| Str(r.result_id().into())).collect()));
@@ -197,8 +232,5 @@ pub fn run_export(
     }
     generic.insert("options".into(), Obj(options));
     let params = ExportParams::from_value(&Obj(generic), false).map_err(|e| e.code())?;
-    writer.run(env, &params, &rows).map_err(|e| match e {
-        export::ExportError::Writer(IoError::Malformed { reason, .. }) => reason.into(),
-        _ => e.code().into(),
-    })
+    writer.run(env, &params, &rows).map_err(export_error)
 }

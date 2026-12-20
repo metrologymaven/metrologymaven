@@ -228,7 +228,9 @@ impl import::Reader for Reader<'_> {
                 &UntrustedText::new(&format!("{} {}", drop.at, drop.column)),
             );
         }
-        sink.declare("normalized_decimals", UntrustedText::new(&batch.normalized.to_string()));
+        let normalized = UntrustedText::new(&batch.normalized.to_string());
+        report.metadata(Code::new("normalized_decimals").map_err(|_| malformed("code"))?, &normalized);
+        sink.declare("normalized_decimals", normalized);
         let record = batch.transcription.record();
         sink.add_entity(
             "results.transcription_record",
