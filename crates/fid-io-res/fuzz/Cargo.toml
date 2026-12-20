@@ -1,0 +1,28 @@
+# cargo-fuzz harness for fid-io-res (IO.RES.CSV.XLSX AC-6). Not a workspace member: it
+# needs nightly and libFuzzer. Run from crates/fid-io-res:
+#   cargo +nightly fuzz run xlsx -- -max_total_time=300
+[package]
+name = "fid-io-res-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fid-xml = { path = "../../fid-xml" }
+libfuzzer-sys = "0.4"
+fid-io-res = { path = ".." }
+
+[[bin]]
+name = "xlsx"
+path = "fuzz_targets/xlsx.rs"
+test = false
+doc = false
+bench = false
+
+# Keep this crate out of the parent workspace.
+[workspace]
+members = ["."]

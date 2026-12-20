@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fid-xml = { path = "../fid-xml" }
+flate2 = "=1.1.11"
+crc32fast = "1.5"
 # RFC 8785 canonical JSON parser and writer plus SHA-256 (CORE.JRN.CANON): the map digest.
 fid-canon = { path = "../fid-canon" }
 # Reader harness (IO.REG.LIMITS): 1 MiB bounded read of user maps, IoError, UntrustedText, AtomicWriter.

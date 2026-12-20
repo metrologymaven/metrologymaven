@@ -2,3 +2,4 @@
 
 pub mod map;
 pub mod out;
+pub mod xlsx;

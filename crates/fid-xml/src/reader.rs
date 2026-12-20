@@ -396,7 +396,7 @@ impl<R: Read> XmlReader<R> {
     }
 
     /// Charges an event the caller keeps to the allocation budget.
-    pub(crate) fn charge_retained(&mut self, ev: &XmlEvent) -> Result<(), XmlError> {
+    pub fn charge_retained(&mut self, ev: &XmlEvent) -> Result<(), XmlError> {
         self.input.budget_mut().charge_alloc(ev.retained_bytes(), ev.pos)?;
         Ok(())
     }

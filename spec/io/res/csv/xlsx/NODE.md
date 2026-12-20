@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-io-res]
+built_pr: 930
 satisfies: [REQ-IO.RES.CSV-004]
 covers: []
 depends_on: [IO.QIF.XML.PARSE, IO.REG.LIMITS, IO.REG.DETECT]

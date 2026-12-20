@@ -1997,6 +1997,7 @@ dependencies = [
 name = "fid-io-res"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-canon",
  "fid-io-reg",
  "fid-kunc",
@@ -2004,6 +2005,8 @@ dependencies = [
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-xml",
+ "flate2",
  "sha2 0.10.9",
 ]
 
