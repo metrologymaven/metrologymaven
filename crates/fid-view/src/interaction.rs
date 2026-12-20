@@ -111,7 +111,7 @@ impl Handler for Adapter {
 }
 pub fn layout_event(next: &Store) -> Result<Event, BusError> {
     let Some(ViewEvent::Layout { bytes, digest }) = next.journal().last() else {
-        return Err(invalid("InvalidLayout").into());
+        return Err(invalid("InvalidLayout"));
     };
     let body = V::Obj(BTreeMap::from([
         ("digest".into(), V::Str(digest.as_str().into())),
