@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-inbox]
+built_pr: 926
 satisfies: [REQ-VIZ.INBOX.ACTIONS-001, REQ-VIZ.INBOX.ACTIONS-002, REQ-VIZ.INBOX.ACTIONS-005]
 covers: []
 depends_on: [VIZ.INBOX.STALE, VIZ.INBOX.GATES.PLAN, VIZ.INBOX.DIFF.SHOW, CORE.JRN.BR.PROMO, CORE.JRN.BR.NAME]

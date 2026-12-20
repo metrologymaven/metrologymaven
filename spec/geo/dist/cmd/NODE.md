@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 926
 satisfies: [REQ-GEO.DIST-001, REQ-GEO.DIST-006]
 covers: []
 depends_on: [GEO.DIST.BATCH, GEO.TYPES.REG, CORE.REG]

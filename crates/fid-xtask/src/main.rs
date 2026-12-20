@@ -56,6 +56,8 @@ const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
     "usage: cargo xtask kernel-allow [--workspace <dir>] [--map <layers.toml>] [--allowlist <kernel-allowlist.toml>]";
+mod mig_checks;
+
 const MIG_LADDER_USAGE: &str =
     "usage: cargo xtask mig ladder-check --ladder <json> --manifest <registry manifest json>";
 const MIG_SOURCES_USAGE: &str =
@@ -102,6 +104,9 @@ fn main() -> ExitCode {
         Some("pins") => pins::cli(&args[1..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("ladder-check") => mig_ladder_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("sources-check") => mig_sources_check(&args[2..]),
+        Some("mig") if matches!(args.get(1).map(String::as_str), Some("profile-check" | "sources-gate-check")) => {
+            mig_checks::run(&args[1..])
+        }
         Some("mig") if args.get(1).map(String::as_str) == Some("taxonomy-check") => mig_taxonomy_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("corpus-check") => mig_corpus_check(&args[2..]),
         Some("conic-audit") => fid_xtask::conic_audit::cli(&args[1..]),

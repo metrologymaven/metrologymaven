@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # RFC 8785 canonical JSON for the describe result, the command parameters and the UUIDv5
 # derivation names (CORE.JRN.CANON). Layer model.
 fid-canon = { path = "../fid-canon" }
@@ -39,6 +42,7 @@ fid-uuid = { path = "../fid-uuid" }
 # bring SQLite, which does not build for wasm, so the modules `given` and `valued` are left out there.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 fid-bus = { path = "../fid-bus" }
+fid-store = { path = "../fid-store" }
 fid-project-cmd = { path = "../fid-project-cmd" }
 
 [lints]

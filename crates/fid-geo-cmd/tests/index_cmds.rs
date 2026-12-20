@@ -351,7 +351,11 @@ fn ac4_frame_mismatch_fails_closed() {
 #[test]
 fn ac5_generated_manifest_lists_four_exposed_mcp_tools() {
     let defs = command_defs().expect("command_defs");
-    let geo = Catalogue::geo_frame().unwrap();
+    // The complete geometry command list includes dimensionless curve parameters
+    // and directions. Use the same pinned catalogue checked by fid-registry-build.
+    let geo =
+        Catalogue::from_json(include_bytes!("../../../fixtures/core/reg/def/schema/catalogue/workspace_units.json"))
+            .unwrap();
     for d in &defs {
         assert_eq!(fid_registry::check_schema(&d.params_schema, &geo), vec![], "params schema of {}", d.id);
         assert_eq!(fid_registry::check_schema(&d.result_schema, &geo), vec![], "result schema of {}", d.id);

@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-io-res]
+built_pr: 930
 satisfies: [REQ-IO.RES.CSV-001, REQ-IO.RES.CSV-004]
 covers: []
 depends_on: [IO.RES.CSV.MAP, IO.RES.CSV.XLSX, IO.RES.TRANS.MODEL, IO.REG.ENV.IMPORT]

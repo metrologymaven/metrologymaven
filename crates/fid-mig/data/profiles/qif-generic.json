@@ -1,0 +1,86 @@
+{
+  "schema": "mig-profile@1",
+  "version": "1.0.0",
+  "id": "qif-generic",
+  "source_entry": "src.qif",
+  "format_id": "qif-project",
+  "namespace": "demo",
+  "record_types": [
+    {
+      "record_type": "alignment",
+      "construct_id": "alignment.known_transform",
+      "fields": {
+        "id": "id",
+        "name": "name",
+        "matrix": "matrix",
+        "rotation": "rotation",
+        "translation": "translation",
+        "origin": "origin",
+        "primary": "primary",
+        "secondary": "secondary",
+        "parent": "parent",
+        "unit": "unit",
+        "frame": "frame"
+      },
+      "unit": "from_file",
+      "frame": "from_file"
+    },
+    {
+      "record_type": "characteristic",
+      "construct_id": "characteristic.nominal",
+      "fields": {
+        "id": "id",
+        "kind": "kind",
+        "unit": "unit",
+        "frame": "frame",
+        "lower": "lower",
+        "upper": "upper",
+        "features": "features",
+        "datums": "datums",
+        "standard": "standard",
+        "qpid": "qpid",
+        "tolerance": "tolerance",
+        "material": "material",
+        "zone_shape": "zone_shape"
+      },
+      "unit": "from_file",
+      "frame": "from_file",
+      "kind_table": {
+        "Length": "Length",
+        "Flatness": "Flatness",
+        "Position": "Position",
+        "Diameter": "Diameter",
+        "Radius": "Radius",
+        "Width": "Width",
+        "Height": "Height",
+        "Angle": "Angle"
+      }
+    },
+    {
+      "record_type": "feature",
+      "construct_id": "feature.nominal",
+      "fields": {
+        "id": "id",
+        "name": "name",
+        "unit": "unit",
+        "frame": "frame"
+      },
+      "unit": "from_file",
+      "frame": "from_file"
+    },
+    {
+      "record_type": "point",
+      "construct_id": "point_set.record",
+      "fields": {
+        "id": "id",
+        "x": "x",
+        "y": "y",
+        "z": "z",
+        "unit": "unit",
+        "frame": "frame"
+      },
+      "unit": "from_file",
+      "frame": "from_file"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+<QIFDocument xmlns="urn:example:qif" xmlns:v="urn:example:vendor" xmlns:fx="urn:example:fx" QPId="00000000-1111-4222-8333-000000000001">
+<Feature id="7"><UserDataXML><fx:ResultProvenance version="1">journal &amp; lot</fx:ResultProvenance></UserDataXML></Feature>
+<Feature id="8" QPId="00000000-1111-4222-8333-000000000011"/>
+</QIFDocument>
