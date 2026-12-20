@@ -28,7 +28,7 @@ mod fetch;
 pub mod fuzz;
 mod hostile;
 use fid_io_score::manifest;
-pub use fid_io_score::score;
+pub mod score;
 
 pub use check::{
     check_corpus, is_redistributable, load_manifests, CheckOptions, Fetching, Report, DEFAULT_MAX_BYTES,

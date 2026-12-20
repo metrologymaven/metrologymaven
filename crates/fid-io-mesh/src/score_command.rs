@@ -1,5 +1,5 @@
-//! Registry declaration shared with fid-io-corp. The tool owns scratch data and
-//! concrete normalisers. Registry construction must not link to a tool crate.
+//! Registry declaration shared with fid-io-corp. The scoring service runs in scratch.
+//! Registry construction must not link to a tool crate.
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use fid_registry::{CommandDef, DefError};
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     };
     let props = obj([
         ("format", obj([("type", s("string"))])),
-        ("source", handle(&["stl", "3mf", "ptx"])),
+        ("source", handle(&["stl", "3mf", "ptx", "ply", "obj", "json", "dfq"])),
         ("manifest", handle(&["toml"])),
         ("limits", obj([("type", s("object"))])),
     ]);

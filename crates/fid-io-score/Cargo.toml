@@ -9,6 +9,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+sha2 = "0.10"
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-res = { path = "../fid-io-res" }
+fid-qif = { path = "../fid-qif" }
+fid-project = { path = "../fid-project" }
 fid-canon = { path = "../fid-canon" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-types = { path = "../fid-types" }
