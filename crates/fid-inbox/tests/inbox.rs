@@ -129,7 +129,12 @@ fn reject_exact_head_one_human_event_replay_then_reopen() {
     let gui = ctx(ChannelKind::Gui);
     reviewed.head = Digest::from_bytes([1; 32]);
     let wrong = reject::params(&reviewed, UntrustedText::new("wrong datum".into())).unwrap();
-    assert!(reject::run(&rows, &wrong, &gui).unwrap_err().to_string().contains("HeadMismatch"));
+    let mismatch = reject::run(&rows, &wrong, &gui).unwrap_err();
+    assert!(matches!(
+        mismatch,
+        fid_bus::error::BusError::Conflict(fid_bus::error::ConflictReason::ExpectedHeadMismatch, _)
+    ));
+    assert_eq!(mismatch.detail().as_untrusted_str(), "HeadMismatch");
     let params = reject::params(&rows[0], UntrustedText::new("wrong datum".into())).unwrap();
     for kind in [ChannelKind::Mcp, ChannelKind::Cli] {
         assert!(reject::run(&rows, &params, &ctx(kind)).is_err());
