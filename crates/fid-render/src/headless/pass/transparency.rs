@@ -35,7 +35,7 @@ fn fullscreen(
     let state = if entry == "merge" {
         output(g::TextureFormat::Rgba16Float, Some(blend(g::BlendFactor::OneMinusDstAlpha, g::BlendFactor::One)))
     } else {
-        output(ctx.targets.colour_format(), None)
+        output(ctx.targets.colour_format(), Some(g::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
     };
     let pipe = d.create_render_pipeline(&g::RenderPipelineDescriptor {
         label: Some(entry),
@@ -90,6 +90,14 @@ pub(super) fn clear(view: &g::TextureView, c: g::Color) -> Option<g::RenderPassC
     Some(a)
 }
 
+pub(super) fn opaque_depth(view: &g::TextureView) -> Option<g::RenderPassDepthStencilAttachment<'_>> {
+    Some(g::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(g::Operations { load: g::LoadOp::Load, store: g::StoreOp::Store }),
+        stencil_ops: None,
+    })
+}
+
 pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batches: &[Upload], quality: Quality) {
     use g::{
         BlendFactor::*,
@@ -106,6 +114,9 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
     if matches!(entry, "weighted" | "gather") {
         targets.push(output(R16Float, Some(blend(Zero, OneMinusSrcAlpha))));
     }
+    if entry == "peel" {
+        targets.push(output(ID_FORMAT, None));
+    }
     let pipelines = [false, true].map(|points| pipeline(d, module, points, entry, &targets));
     let accum = texture(ctx, Rgba16Float);
     let trans = texture(ctx, R16Float);
@@ -115,7 +126,7 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
         let h = ctx.targets.height();
         let data = d.create_buffer(&g::BufferDescriptor {
             label: Some("K-buffer"),
-            size: u64::from(w) * u64::from(h) * (4 + 16 * u64::from(k)),
+            size: u64::from(w) * u64::from(h) * (4 + 20 * u64::from(k)),
             usage: g::BufferUsages::STORAGE | g::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -130,14 +141,15 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
         None
     };
     let depths = [texture(ctx, DEPTH_FORMAT), texture(ctx, DEPTH_FORMAT)];
-    if entry == "peel" {
+    let keys = (entry == "peel").then(|| [texture(ctx, ID_FORMAT), texture(ctx, ID_FORMAT)]);
+    if let Some(keys) = &keys {
         let mut init = depth(&depths[0]);
         if let Some(ops) = init.as_mut().and_then(|v| v.depth_ops.as_mut()) {
             ops.load = g::LoadOp::Clear(1.);
         }
         drop(ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
             label: Some("peeling ceiling"),
-            color_attachments: &[],
+            color_attachments: &[clear(&keys[0], g::Color::TRANSPARENT)],
             depth_stencil_attachment: init,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -154,19 +166,35 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
         if matches!(entry, "weighted" | "gather") {
             colours.push(clear(&trans, g::Color::WHITE));
         }
-        let bindings = match &layers {
+        if let Some(keys) = &keys {
+            colours.push(clear(&keys[(i + 1) % 2], g::Color::TRANSPARENT));
+        }
+        let mut bindings = match &layers {
             Some((data, params)) => vec![storage(1, data), storage(2, params)],
             None if entry == "peel" => vec![sampled(0, &depths[i % 2])],
             _ => Vec::new(),
         };
+        if let Some(keys) = &keys {
+            bindings.push(sampled(5, &keys[i % 2]));
+        }
+        // Peeling and stochastic rendering require independent depth writes.
+        // K-buffer atomics may execute before late depth rejection. Reject
+        // occluded fragments in those shaders against the frozen opaque depth.
+        if entry != "weighted" {
+            bindings.push(sampled(4, ctx.targets.depth_view()));
+        }
         let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
             label: Some(entry),
             color_attachments: &colours,
-            depth_stencil_attachment: depth(&depths[(i + 1) % 2]),
+            depth_stencil_attachment: if entry == "weighted" {
+                opaque_depth(ctx.targets.depth_view())
+            } else {
+                depth(&depths[(i + 1) % 2])
+            },
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        for b in batches {
+        for b in batches.iter().filter(|b| b.translucent) {
             if !bindings.is_empty() {
                 let pipe = &pipelines[usize::from(b.index.is_none())];
                 let group = d.create_bind_group(&g::BindGroupDescriptor {

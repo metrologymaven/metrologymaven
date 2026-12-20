@@ -36,9 +36,11 @@ pub fn check_suite(suite: &Suite, bytes: &[u8], previous: Option<&Suite>) -> Res
     for w in &suite.workloads {
         let error = |reason: &str| format!("{reason} {{ workload: {} }}", w.id);
         if let Some(prev) = previous {
-            if prev.suite_version == suite.suite_version
-                && prev.workloads.iter().any(|p| p.id == w.id && p.dataset.sha256 != w.dataset.sha256)
-            {
+            let increased = semver::Version::parse(&suite.suite_version)
+                .ok()
+                .zip(semver::Version::parse(&prev.suite_version).ok())
+                .is_some_and(|(next, old)| next.cmp_precedence(&old).is_gt());
+            if !increased && prev.workloads.iter().any(|p| p.id == w.id && p.dataset.sha256 != w.dataset.sha256) {
                 return Err(error("DigestChangedWithoutBump"));
             }
         }

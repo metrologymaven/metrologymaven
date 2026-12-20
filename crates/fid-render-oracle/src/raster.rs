@@ -12,6 +12,8 @@ pub enum Path {
     Mesh,
     Edges,
     Transp,
+    Weighted,
+    Stochastic,
     Clipcap,
     Glyph,
     Lut,
@@ -120,7 +122,7 @@ impl Buffer {
         }
         Ok(())
     }
-    fn finish(mut self) -> Image {
+    fn finish(mut self, path: Path, width: usize) -> Image {
         for (i, mut samples) in self.blend {
             samples.sort_by(|a, b| a.depth.total_cmp(&b.depth).then(b.id.cmp(&a.id)));
             let opaque = self.image.depth[i];
@@ -133,16 +135,56 @@ impl Buffer {
                     ((p + 0.055) / 1.055).powf(2.4)
                 }
             });
+            let mut reveal = 1.;
+            let mut weighted = [0.; 3];
+            let mut sum = 0.;
             for f in samples {
-                if f.depth < opaque {
+                if f.depth <= opaque {
                     continue;
                 }
-                for (ch, &v) in rgb.iter_mut().zip(&f.c) {
-                    *ch = v * f.alpha + *ch * (1. - f.alpha);
+                match path {
+                    Path::Weighted => {
+                        let w = f.alpha * (0.1 + 100. * f.depth.powi(2)).clamp(0.1, 100.);
+                        for (ch, &v) in weighted.iter_mut().zip(&f.c) {
+                            *ch += v * w;
+                        }
+                        sum += w;
+                        reveal *= 1. - f.alpha;
+                    }
+                    Path::Stochastic => {
+                        // Published toroidal 8x8 test pattern. Sample in
+                        // far-to-near order, independent of the GPU depth buffer.
+                        const RANK: [[u8; 8]; 8] = [
+                            [43, 2, 33, 8, 42, 1, 32, 13],
+                            [19, 51, 24, 49, 23, 50, 16, 62],
+                            [47, 15, 37, 6, 44, 9, 36, 4],
+                            [31, 63, 25, 45, 18, 60, 22, 41],
+                            [58, 0, 34, 10, 57, 3, 53, 14],
+                            [27, 56, 26, 52, 30, 38, 20, 61],
+                            [39, 11, 59, 7, 35, 12, 48, 5],
+                            [21, 54, 29, 46, 17, 55, 28, 40],
+                        ];
+                        let phase = (f.id[0] % 8) as usize;
+                        let x = (i % width + phase * 3) % 8;
+                        let y = (i / width + phase * 5) % 8;
+                        if f.alpha * 64. > f64::from(RANK[y][x]) {
+                            rgb = f.c;
+                        }
+                    }
+                    _ => {
+                        for (ch, &v) in rgb.iter_mut().zip(&f.c) {
+                            *ch = v * f.alpha + *ch * (1. - f.alpha);
+                        }
+                    }
                 }
                 if f.alpha >= 0.1 {
                     self.image.ids[i] = f.id;
                     self.image.depth[i] = f.depth;
+                }
+            }
+            if sum > 0. {
+                for (ch, v) in rgb.iter_mut().zip(weighted) {
+                    *ch = *ch * reveal + (v / sum) * (1. - reveal);
                 }
             }
             self.image.rgba[i] = rgba(rgb);
@@ -382,5 +424,5 @@ pub fn render(scene: &Scene, view: &ViewState, size: [u32; 2], path: Path) -> Re
             }
         }
     }
-    Ok(buffer.finish())
+    Ok(buffer.finish(path, w))
 }

@@ -1408,6 +1408,7 @@ dependencies = [
  "fid-surface",
  "fid-types",
  "fid-unc",
+ "fid-view",
  "rustix",
 ]
 
@@ -2338,6 +2339,7 @@ dependencies = [
  "fid-io-reg",
  "fid-platform-core",
  "fid-types",
+ "semver",
  "serde",
  "sha2 0.10.9",
  "toml",

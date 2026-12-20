@@ -1,7 +1,7 @@
 //! Loss recovery owns only the presentation device. Scene data and project
 //! commands remain with the caller, including while the display is unavailable.
 use crate::{
-    frame::tier::{CapabilityTier, RenderInfo},
+    frame::tier::{default_point_raster, default_transparency, CapabilityTier, RenderBudgets, RenderInfo},
     headless::{HeadlessError, OffscreenImage, Options, Renderer},
 };
 use fid_view_state::{draw::Scene, state::ViewState};
@@ -53,7 +53,12 @@ impl Display {
         (
             self.renderer.as_ref().map(|r| {
                 let mut info = r.graph.render_info();
-                info.tier = self.tier;
+                info.tier = r.tier;
+                info.point_raster = default_point_raster(r.tier);
+                info.transparency = default_transparency(r.tier);
+                let budget = RenderBudgets::for_tier(r.tier, r.graph.device().limits().max_buffer_size);
+                info.frame_budget_ms = budget.frame_budget_ms;
+                info.mem_budget_bytes = budget.mem_budget_bytes;
                 info
             }),
             self.counters,
@@ -75,7 +80,10 @@ impl Display {
             return Err(HeadlessError::NoAdapter);
         }
         let mut r = Renderer::new(self.software)?;
-        r.tier = self.tier;
+        // Lower capabilities sort later. A new adapter may be less
+        // capable than the one which was lost. A more capable replacement
+        // must still respect a previous failure-induced downgrade.
+        r.tier = r.graph.capability_tier().max(self.tier);
         Ok(r)
     }
     fn failure(&mut self, now: Instant) {
@@ -133,6 +141,7 @@ impl Display {
             self.counters.last_ms = start.elapsed().as_millis();
             match attempt {
                 Ok((r, frame)) => {
+                    self.tier = r.tier;
                     self.renderer = Some(r);
                     self.counters.successes = self.counters.successes.saturating_add(1);
                     self.state = RecoveryState::Healthy;
@@ -216,6 +225,11 @@ mod tests {
         display.inject_device_loss();
         let after = draw(&mut display).unwrap();
         assert_ne!(after.manifest.tier, tier);
+        let info = display.render_info().0.unwrap();
+        assert_eq!(info.tier, after.manifest.tier);
+        assert_eq!(info.point_raster, default_point_raster(info.tier));
+        assert_eq!(info.transparency, default_transparency(info.tier));
+        assert!(info.tier >= display.renderer.as_ref().unwrap().graph.capability_tier());
         assert_eq!(display.counters.failures, 3);
         assert_eq!(display.counters.successes - successes, 1);
         display.fail_next = 99;

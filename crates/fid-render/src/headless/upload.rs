@@ -129,9 +129,12 @@ pub(super) fn prepare(
                     mask |= 1 << k;
                 }
             }
-            let mut groups = vec![tri];
+            // Subdivision changes only the chunk-local coordinates. Carry the
+            // original triangle's barycentrics through every split so its
+            // three edge bits never describe internal subdivision seams.
+            let mut groups = vec![(tri, [[1.0_f32, 0., 0.], [0., 1., 0.], [0., 0., 1.]])];
             let mut subdivisions = 0usize;
-            while let Some(triangle) = groups.pop() {
+            while let Some((triangle, bary)) = groups.pop() {
                 let mut p = triangle.map(|v| v.position);
                 if p.iter().any(|&v| sub(v, current).iter().any(|x| x.abs() > 1.)) {
                     let mid = origin(p.into_iter())?;
@@ -151,7 +154,15 @@ pub(super) fn prepare(
                             };
                         }
                         let [a, b, c] = triangle;
-                        groups.extend([[a, m[0], m[2]], [m[0], b, m[1]], [m[2], m[1], c], m]);
+                        let [u, v, w] = bary;
+                        let mid = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
+                        let (uv, vw, wu) = (mid(u, v), mid(v, w), mid(w, u));
+                        groups.extend([
+                            ([a, m[0], m[2]], [u, uv, wu]),
+                            ([m[0], b, m[1]], [uv, v, vw]),
+                            ([m[2], m[1], c], [wu, vw, w]),
+                            (m, [uv, vw, wu]),
+                        ]);
                         continue;
                     }
                     if !verts.is_empty() {
@@ -178,7 +189,7 @@ pub(super) fn prepare(
                         return Err(HeadlessError::NonFiniteVertex);
                     }
                     let mut coord = [0.; 4];
-                    coord[k] = 1.;
+                    coord[..3].copy_from_slice(&bary[k]);
                     verts.push(GpuVertex {
                         pos: vector(p[k], v.deviation_m as f32),
                         normal: vector(v.normal, mesh.exaggeration as f32),
@@ -227,7 +238,39 @@ pub(super) fn prepare(
             });
         }
     }
+    if draw.transparent {
+        order_translucent(&mut draw.batches)?;
+    }
     Ok(draw)
+}
+
+// Greater depth wins. At equal depth hardware keeps the first passing
+// primitive, hence draw in ascending (render ID, sub-ID) order. Retain
+// chunk-local coordinates even when ranges from two chunks interleave.
+fn order_translucent(batches: &mut Vec<Batch>) -> Result<(), HeadlessError> {
+    let (alpha, mut ordered): (Vec<_>, Vec<_>) =
+        std::mem::take(batches).into_iter().partition(|b| b.vertices.first().is_some_and(|v| v.rgb[3] < 1.));
+    let mut order = Vec::new();
+    for (i, b) in alpha.iter().enumerate() {
+        let step = if b.points { 1 } else { 3 };
+        for j in (0..b.vertices.len()).step_by(step) {
+            let [id, sub, ..] = b.vertices[j].meta;
+            order.push(((id, sub), i, j, step));
+        }
+    }
+    order.sort_unstable();
+    let mut previous = None;
+    for (_, i, j, step) in order {
+        let b = &alpha[i];
+        if previous != Some(i) {
+            ordered.push(Batch { points: b.points, camera: b.camera, vertices: vec![] });
+            previous = Some(i);
+        }
+        let chunk = b.vertices.get(j..j + step).ok_or(HeadlessError::InvalidGeometry)?;
+        ordered.last_mut().ok_or(HeadlessError::InvalidGeometry)?.vertices.extend_from_slice(chunk);
+    }
+    *batches = ordered;
+    Ok(())
 }
 
 fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw) -> Result<(), HeadlessError> {

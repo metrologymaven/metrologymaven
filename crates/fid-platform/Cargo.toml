@@ -13,6 +13,7 @@ name = "fid-platform"
 path = "src/main.rs"
 
 [dependencies]
+semver = "1.0.28"
 fid-doctor = { path = "../fid-doctor" }
 serde = { version = "1", features = ["derive"] }
 # Reads the matrix as an untyped table (no serde derive); same pinned dependency as fid-knp1-lint,

@@ -114,6 +114,98 @@ fn probe_headless_lut_and_occlusion() {
 }
 
 #[test]
+fn opaque_depth_occludes_hidden_layers_and_preserves_uncovered_colour() {
+    let Some(mut gpu) = software() else {
+        return;
+    };
+    let (mut scene, mut view) = fixture("transp-stack").unwrap();
+    // Green is opaque. The red plane behind it must have no effect, even
+    // when it is submitted first or K-buffer writes precede depth tests.
+    view.transparency.remove(1);
+    let mut front = scene.meshes.pop().unwrap();
+    for v in &mut front.vertices {
+        v.position[0] *= 0.5;
+    }
+    let back = scene.meshes.remove(0);
+    let size = [128, 128];
+    let centre = 64 * 128 + 64;
+    let opaque = gpu.render(&scene, &view, size, OPTIONS).unwrap();
+    assert_eq!(opaque.ids[centre][0], 2);
+    for quality in [Quality::Weighted, Quality::KBuffer(4), Quality::REPORT, Quality::Stochastic] {
+        let opts = Options { quality, ..OPTIONS };
+        scene.meshes.insert(0, back.clone());
+        let hidden = gpu.render(&scene, &view, size, opts).unwrap();
+        assert_eq!(hidden.ids, opaque.ids);
+        assert_eq!(hidden.rgba, opaque.rgba, "{quality:?}");
+        scene.meshes.push(front.clone());
+        let mixed = gpu.render(&scene, &view, size, opts).unwrap();
+        scene.meshes.remove(0);
+        let visible = gpu.render(&scene, &view, size, opts).unwrap();
+        assert_eq!(mixed.rgba, visible.rgba, "{quality:?}");
+        assert_eq!(mixed.ids[centre][0], 3);
+        if quality != Quality::Stochastic {
+            let [r, g, b, _] = mixed.rgba[centre];
+            assert!(r == 0 && g > 0 && b > 0 && g.abs_diff(b) <= 2, "{quality:?} {r} {g} {b}");
+        }
+        scene.meshes.pop();
+    }
+}
+
+#[test]
+fn coplanar_near_plane_layers_follow_full_id_order() {
+    let Some(mut gpu) = software() else {
+        return;
+    };
+    let (mut scene, mut view) = fixture("transp-stack").unwrap();
+    let size = [96, 96];
+    view.camera.near_m = 1.;
+    for (i, m) in scene.meshes.iter_mut().enumerate() {
+        for v in &mut m.vertices {
+            v.position[2] = 2.;
+        }
+        for t in &mut m.triangles {
+            t.id = [1, 2 * i as u32 + t.id[1]];
+        }
+    }
+    let expected = render(&scene, &view, size, Path::Transp).unwrap();
+    assert!(expected.rgba[48 * 96 + 45][2] > 0);
+    for quality in [Quality::REPORT, Quality::KBuffer(4)] {
+        for _ in 0..2 {
+            let frame = gpu.render(&scene, &view, size, Options { quality, ..OPTIONS }).unwrap();
+            assert_eq!(frame.ids, expected.ids);
+            for (gpu, cpu) in frame.rgba.iter().zip(&expected.rgba) {
+                assert!((0..4).all(|i| gpu[i].abs_diff(cpu[i]) <= 2), "{quality:?} {gpu:?} {cpu:?}");
+            }
+            scene.meshes.reverse();
+        }
+    }
+}
+
+#[test]
+fn five_metre_triangle_preserves_original_edges_after_subdivision() {
+    let Some(mut gpu) = software() else {
+        return;
+    };
+    let (mut scene, mut view) = fixture("transp-stack").unwrap();
+    scene.meshes.truncate(1);
+    view.transparency.clear();
+    view.camera.projection = Projection::Ortho { height_m: 6. };
+    for v in &mut scene.meshes[0].vertices {
+        v.position[0] *= 2.5;
+        v.position[1] *= 2.5;
+    }
+    for mode in [MeshDisplayMode::ShadedEdges, MeshDisplayMode::Wireframe] {
+        scene.meshes[0].mode = mode;
+        let size = [192, 192];
+        let expected = render(&scene, &view, size, Path::Edges).unwrap();
+        let frame = gpu.render(&scene, &view, size, OPTIONS).unwrap();
+        for (index, (gpu, cpu)) in frame.rgba.iter().zip(&expected.rgba).enumerate() {
+            assert!((0..4).all(|i| gpu[i].abs_diff(cpu[i]) <= 2), "{mode:?} {index} {gpu:?} {cpu:?}");
+        }
+    }
+}
+
+#[test]
 fn order_independent_linear_blending() {
     let Some(mut gpu) = software() else {
         return;

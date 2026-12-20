@@ -74,12 +74,25 @@ struct Result { @location(0) colour: vec4f, @location(1) id: vec2u }
     return Result(c,v.info.xy);
 }
 
+@fragment fn pick(v: Varying) -> @location(0) vec2u {
+    if(!visible(v) || v.rgb.a<0.1){discard;}
+    return v.info.xy;
+}
+@group(1) @binding(4) var opaque_depth: texture_depth_2d;
+fn occluded(v: Varying) -> bool {
+    return v.pos.z <= textureLoad(opaque_depth,vec2i(v.pos.xy),0);
+}
 @group(1) @binding(0) var previous_depth: texture_depth_2d;
-@fragment fn peel(v: Varying) -> @location(0) vec4f {
+@group(1) @binding(5) var previous_id: texture_2d<u32>;
+@fragment fn peel(v: Varying) -> Result {
     let c=shade(v);
     let depth=textureLoad(previous_depth,vec2i(v.pos.xy),0);
-    if(!visible(v) || v.pos.z>=depth){discard;}
-    return vec4f(c.rgb*c.a,c.a);
+    let key=textureLoad(previous_id,vec2i(v.pos.xy),0).xy;
+    // The initial zero key precedes every valid render ID, including
+    // fragments exactly on the near plane (reversed depth one).
+    let consumed=v.info.x<key.x || (v.info.x==key.x && v.info.y<=key.y);
+    if(!visible(v) || occluded(v) || v.pos.z>depth || (v.pos.z==depth && consumed)){discard;}
+    return Result(vec4f(c.rgb*c.a,c.a),v.info.xy);
 }
 
 struct Weighted { @location(0) accum: vec4f, @location(1) reveal: vec4f }
@@ -97,15 +110,16 @@ fn weighted_colour(z:f32,c:vec4f) -> Weighted {
 @group(1) @binding(2) var<uniform> params: vec4u;
 @fragment fn gather(v: Varying) -> Weighted {
     let c=shade(v);
-    if(!visible(v)){discard;}
-    let base=(u32(v.pos.y)*params.x+u32(v.pos.x))*(1u+4u*params.y);
+    if(!visible(v) || occluded(v)){discard;}
+    let base=(u32(v.pos.y)*params.x+u32(v.pos.x))*(1u+5u*params.y);
     let slot=atomicAdd(&layers[base],1u);
     if(slot<params.y){
-        let at=base+1u+slot*4u;
+        let at=base+1u+slot*5u;
         atomicStore(&layers[at],bitcast<u32>(v.pos.z));
         atomicStore(&layers[at+1u],pack2x16float(c.xy));
         atomicStore(&layers[at+2u],pack2x16float(c.zw));
         atomicStore(&layers[at+3u],v.info.x);
+        atomicStore(&layers[at+4u],v.info.y);
     }
     // Accumulate every fragment as well. When K overflows, the first K
     // atomic arrivals cannot provide an order-independent approximation.
@@ -118,7 +132,7 @@ fn weighted_colour(z:f32,c:vec4f) -> Weighted {
     let y=(u32(v.pos.y)+v.info.x*5u)%8u;
     // Progressive, toroidally spaced 8x8 ranks for lightweight ghosts.
     let ranks=array<u32,64>(43u,2u,33u,8u,42u,1u,32u,13u,19u,51u,24u,49u,23u,50u,16u,62u,47u,15u,37u,6u,44u,9u,36u,4u,31u,63u,25u,45u,18u,60u,22u,41u,58u,0u,34u,10u,57u,3u,53u,14u,27u,56u,26u,52u,30u,38u,20u,61u,39u,11u,59u,7u,35u,12u,48u,5u,21u,54u,29u,46u,17u,55u,28u,40u);
-    if(!visible(v)||c.a*64.<=f32(ranks[y*8u+x])){discard;}
+    if(!visible(v)||occluded(v)||c.a*64.<=f32(ranks[y*8u+x])){discard;}
     return vec4f(c.rgb,1.);
 }
 

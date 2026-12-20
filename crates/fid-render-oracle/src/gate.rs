@@ -73,6 +73,15 @@ pub fn registry(text: &str, manifest: &str) -> Result<Vec<Entry>, String> {
     }
     for module in manifest.module {
         let stem = Path::new(&module.path).file_stem().and_then(|s| s.to_str()).ok_or("malformed shader path")?;
+        // The composite module exposes several independent pipelines.
+        // Each needs its own fixture, reference, and exercised GPU option.
+        if stem == "composite" {
+            for route in ["composite", "composite/weighted", "composite/k-buffer", "composite/stochastic"] {
+                if !paths.path.iter().any(|e| e.module == route && e.fixture == "transp-stack") {
+                    return Err(format!("unregistered shader pass {route}"));
+                }
+            }
+        }
         if !paths.path.iter().any(|e| e.module == stem) {
             return Err(format!("unregistered shader pass {stem}"));
         }
@@ -141,6 +150,34 @@ pub fn verify(root: &Path, entry: &Entry, reference: &Image) -> Result<(), Strin
         return Err(format!("{} CPU golden drift", entry.id));
     }
     Ok(())
+}
+
+/// Write diagnostics before returning a CPU drift error. The reference PNG
+/// stores colours, while IDs have a separate hash in the signed-off changelog.
+pub fn verify_with_diff(root: &Path, entry: &Entry, reference: &Image, out: &Path) -> Result<(), String> {
+    let Err(reason) = verify(root, entry, reference) else { return Ok(()) };
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    fs::write(out.join(format!("{}.txt", entry.id)), &reason).map_err(|e| e.to_string())?;
+    let bytes = read(&root.join(format!("{}.png", entry.id)), 80 * 1024 * 1024)?;
+    let Ok(mut reader) = png::Decoder::new(std::io::Cursor::new(bytes)).read_info() else { return Err(reason) };
+    if [reader.info().width, reader.info().height] != entry.size {
+        return Err(reason);
+    }
+    let mut raw = vec![0; reference.rgba.len() * 4];
+    let Ok(frame) = reader.next_frame(&mut raw) else { return Err(reason) };
+    if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
+        return Err(reason);
+    }
+    let pixels: Vec<[u8; 4]> = raw.chunks_exact(4).map(|a| [a[0], a[1], a[2], a[3]]).collect();
+    let mut exact = entry.clone();
+    exact.tol_rgba = [0; 4];
+    exact.exclude.clear();
+    if let Err(diff) = compare(&exact, reference, &pixels, &reference.ids, out) {
+        let report = format!("{reason}, {diff}");
+        fs::write(out.join(format!("{}.txt", entry.id)), &report).map_err(|e| e.to_string())?;
+        return Err(report);
+    }
+    Err(reason)
 }
 
 pub fn compare(entry: &Entry, reference: &Image, rgba: &[[u8; 4]], ids: &[Id], out: &Path) -> Result<(), String> {

@@ -19,14 +19,8 @@ impl NamedCommands for Context<'_> {
         {
             return Err(Error::InvalidId);
         }
-        let event = V::Arr(vec![
-            V::Str("view.save_view@1".into()),
-            V::Str(id.to_string()),
-            V::Str(p.name.clone()),
-            V::Str(p.viewport.clone()),
-            V::Str(hash.to_string()),
-        ]);
-        let created = Some(digest(&to_canonical_bytes(&event).map_err(|_| Error::Malformed)?));
+        // A creation entry exists only after the Record Journal commits.
+        let created = None;
         let out = Saved { view_id: id.to_string(), digest: hash.to_string() };
         let element = NamedView { id, name: p.name, payload, digest: hash, thumbnail: None, created };
         self.store.views.insert(id, element.clone());

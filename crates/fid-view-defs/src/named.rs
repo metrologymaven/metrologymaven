@@ -86,21 +86,21 @@ pub struct Missing {
 
 #[fid_command(id = "view.save_view", major = 1, title="Save a named view", description="Save a named view in the current project revision.",
  side_effect=W2,mcp_projection=Exposed,determinism=D0,idempotency=None,fs_effect=None,undo=HeadMove,
- preconditions=[],effects=["view.save_view@1"],algorithms=[],exposure=[Cli,Mcp],
+ preconditions=[],effects=["NamedViewSaved"],algorithms=[],exposure=[Cli,Mcp],
  lifecycle(state="active",since="2026-12-19"),web=Available)]
 pub fn save_view(ctx: &mut dyn NamedCommands, p: Save) -> Result<Saved, Error> {
     ctx.save_view(p)
 }
 #[fid_command(id = "view.rename_view", major = 1, title="Rename a saved view", description="Rename a saved view in the current project revision.",
  side_effect=W2,mcp_projection=Exposed,determinism=D0,idempotency=None,fs_effect=None,undo=HeadMove,
- preconditions=[],effects=["view.rename_view@1"],algorithms=[],exposure=[Cli,Mcp],
+ preconditions=[],effects=["NamedViewRenamed"],algorithms=[],exposure=[Cli,Mcp],
  lifecycle(state="active",since="2026-12-19"),web=Available)]
 pub fn rename_view(ctx: &mut dyn NamedCommands, p: Rename) -> Result<ById, Error> {
     ctx.rename_view(p)
 }
 #[fid_command(id = "view.delete_view", major = 1, title="Remove a saved view", description="Remove a saved view in the current project revision.",
  side_effect=W2,mcp_projection=Exposed,determinism=D0,idempotency=None,fs_effect=None,undo=HeadMove,
- preconditions=[],effects=["view.delete_view@1"],algorithms=[],exposure=[Cli,Mcp],
+ preconditions=[],effects=["NamedViewDeleted"],algorithms=[],exposure=[Cli,Mcp],
  lifecycle(state="active",since="2026-12-19"),web=Available)]
 pub fn delete_view(ctx: &mut dyn NamedCommands, p: ById) -> Result<ById, Error> {
     ctx.delete_view(p)
@@ -114,7 +114,7 @@ pub fn list_views(ctx: &mut dyn NamedCommands, p: ListParams) -> Result<Listing,
 }
 #[fid_command(id = "view.restore_view", major = 1, title="Restore a named view", description="Restore a named view in the current project revision.",
  side_effect=W2,mcp_projection=Exposed,determinism=D0,idempotency=None,fs_effect=None,undo=HeadMove,
- preconditions=[],effects=["view.restore_view@1"],algorithms=[],exposure=[Cli,Mcp],
+ preconditions=[],effects=["NamedViewRestored"],algorithms=[],exposure=[Cli,Mcp],
  lifecycle(state="active",since="2026-12-19"),web=Available)]
 pub fn restore_view(ctx: &mut dyn NamedCommands, p: Restore) -> Result<Restored, Error> {
     ctx.restore_view(p)

@@ -21,7 +21,7 @@ impl Quality {
             q => q,
         };
         if let Self::KBuffer(n) = q {
-            if pixels.saturating_mul(4 + 16 * u64::from(n)) > max_bytes {
+            if pixels.saturating_mul(4 + 20 * u64::from(n)) > max_bytes {
                 return Some(Self::Weighted);
             }
         }

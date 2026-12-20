@@ -28,6 +28,7 @@ mod host;
 pub mod presence;
 mod reads;
 mod sources;
+mod views;
 
 pub use cli::{workspace_tree, HostConnector};
 pub use compose::{

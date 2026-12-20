@@ -53,6 +53,14 @@ fn catalogue_and_budget() {
     assert_eq!(check_suite(&changed, cat.as_bytes(), None), Err("OverBudget { total_s: 1200 }".into()));
     changed.workloads[0].dataset = s.workloads[2].dataset.clone();
     assert!(check_suite(&s, cat.as_bytes(), Some(&changed)).unwrap_err().contains("DigestChangedWithoutBump"));
+    for version in ["0.9.0", "1.0.0+metadata", "1.0.0-rc.1", "bogus"] {
+        let mut next = s.clone();
+        next.suite_version = version.into();
+        assert!(check_suite(&next, cat.as_bytes(), Some(&changed)).unwrap_err().contains("DigestChangedWithoutBump"));
+    }
+    let mut next = s.clone();
+    next.suite_version = "1.0.1".into();
+    assert_eq!(check_suite(&next, cat.as_bytes(), Some(&changed)), Ok(810));
     for (text, code) in [
         (cat.replace("mirror", "fetch-only"), "NotRedistributable"),
         (cat.replace(&s.workloads[0].dataset.sha256.as_str()[7..], "00"), "DigestMismatch"),
