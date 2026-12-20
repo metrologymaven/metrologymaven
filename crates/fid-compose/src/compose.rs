@@ -258,7 +258,8 @@ impl Composition {
         let manifest = ManifestInForce::new(&decls, catalogue.clone())
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
-        let free = FreeParts { roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
+        let free =
+            FreeParts { viewport: Arc::default(), roots: Arc::default(), commands: Arc::new(Commands::new(manifest)) };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
@@ -333,6 +334,12 @@ impl Composition {
     }
 
     /// What the reads of this composition get.
+    pub fn with_viewports(mut self, initial: fid_view::named::Store) -> Self {
+        self.free.viewport = Arc::new(initial);
+        self
+    }
+
+    /// Project-independent configuration.
     pub fn free_parts(&self) -> &FreeParts {
         &self.free
     }
