@@ -9,6 +9,8 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-qif]
+built_pr: 930
 satisfies: [REQ-IO.QIF.JSON-005, REQ-IO.QIF.JSON-006]
 covers: []
 depends_on: [IO.QIF.JSON.PROJ]

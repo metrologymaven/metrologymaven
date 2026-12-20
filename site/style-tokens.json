@@ -1,0 +1,36 @@
+{
+  "themes": {
+    "light": {
+      "paper": "#f4f6f8",
+      "sheet": "#fff",
+      "ink": "#15202b",
+      "ink-2": "#4a5866",
+      "rule": "#cfd7df",
+      "grid": "#e8edf2",
+      "ruby": "#b5132e",
+      "ruby-soft": "#f6e3e7",
+      "steel": "#2f5f8a",
+      "steel-soft": "#e2ecf5",
+      "ok": "#246c43",
+      "ok-soft": "#e1f1e7",
+      "warn": "#9a5a08",
+      "warn-soft": "#f8ecd9"
+    },
+    "dark": {
+      "paper": "#0f151b",
+      "sheet": "#151d25",
+      "ink": "#e7edf2",
+      "ink-2": "#a3b3c1",
+      "rule": "#2c3946",
+      "grid": "#1b252e",
+      "ruby": "#f06a80",
+      "ruby-soft": "#3a1720",
+      "steel": "#86b6e0",
+      "steel-soft": "#16283a",
+      "ok": "#6cc08f",
+      "ok-soft": "#14301f",
+      "warn": "#e3a650",
+      "warn-soft": "#33240f"
+    }
+  }
+}

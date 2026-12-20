@@ -12,6 +12,8 @@ repository.workspace = true
 # fixed-order dot products, total-order min/max, no HashMap/HashSet) and links only
 # workspace crates of lower layers, no third-party crate of its own:
 [dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-registry = { path = "../fid-registry" }
 # Analytic curves and surfaces with their placements, NURBS curves and surfaces
 # (GEO.NURBS.ANALYTIC, GEO.NURBS.DATA). Kernel layer.
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
@@ -28,10 +30,16 @@ fid-types = { path = "../fid-types" }
 # Element IDs are project-tree UUIDs (`fid_dep::EntityId` is the same type). Model layer.
 fid-uuid = { path = "../fid-uuid" }
 
+# The approved-root export envelope uses native filesystem capabilities.
+# Keep geometric planning independent of the native STEP writer on WASI.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
+
 [dev-dependencies]
 # The acceptance tests read the JSON fixtures written by the independent Python script
 # `fixtures/io/cad/export/bound/make_cases.py`. Model layer; already in the workspace.
-fid-canon = { path = "../fid-canon" }
+fid-replay = { path = "../fid-replay" }
 
 [lints]
 workspace = true

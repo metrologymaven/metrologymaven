@@ -161,6 +161,9 @@ commands:
   metric-quarter --store <dir> --defs <file> --quarter <YYYYQn> --out <dir> [--json]
   plan-check --criteria <file> --apps <apps.toml> --plan <file> --reviews <dir> [--base <file>] [--json]
   gate-check --milestone <id> --release <tag> --author <handle> --criteria <file> --tree <dir> --trace <file> --status <file> --tests <file> --signoffs <dir> --roster <file> --out <dir> [--json]
+  site serve-check --root <dir> --prefix <path> [--json]
+  qa crawl --root <dir> --out <file> [--pages <file>] [--public-origin <origin>] [--browser <path>]
+  qa run --config <file> --out <file>
   qa a11y --root <dir> --tokens <file> --out <file> [--config <file>]
   doc-run --guide <file> --repo <dir> [--json]
   docs-build --src <dir> --ref <dir> --release <tag> --out <dir> [--guides <file>] [--content-status <file>]
@@ -215,6 +218,7 @@ fn main() -> ExitCode {
         (Some("metric-quarter"), _) => metric_quarter_cmd(args.get(1..).unwrap_or(&[])),
         (Some("plan-check"), _) => plan_check(args.get(1..).unwrap_or(&[])),
         (Some("gate-check"), _) => gate_check(args.get(1..).unwrap_or(&[])),
+        (Some("qa"), Some("crawl" | "run")) => qa_site(args.get(1..).unwrap_or(&[])),
         (Some("qa"), Some("a11y")) => qa_a11y(args.get(2..).unwrap_or(&[])),
         (Some("doc-run"), _) => doc_run_cmd(args.get(1..).unwrap_or(&[])),
         (Some("docs-build"), _) => docs_build_cmd(args.get(1..).unwrap_or(&[])),
@@ -225,6 +229,7 @@ fn main() -> ExitCode {
         (Some("asset-check"), _) => asset_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some(cmd @ ("mod-check" | "mod-stats")), _) => moderation_cmd(cmd, args.get(1..).unwrap_or(&[])),
         (Some(cmd @ ("ref-render" | "ref-check")), _) => ref_pages_cmd(cmd, args.get(1..).unwrap_or(&[])),
+        (Some("site"), Some("serve-check")) => serve_check(args.get(2..).unwrap_or(&[])),
         (Some("site"), Some("build")) => site_cli(args.get(2..).unwrap_or(&[]), true),
         (Some("cap-check"), _) => site_cli(args.get(1..).unwrap_or(&[]), false),
         (Some("site"), Some("import")) => site_import_cmd(args.get(2..).unwrap_or(&[])),
@@ -1334,4 +1339,82 @@ fn site_cli(args: &[String], build: bool) -> ExitCode {
         eprintln!("cap-check: {e}");
         ExitCode::from(2)
     })
+}
+
+fn serve_check(args: &[String]) -> ExitCode {
+    let (mut root, mut prefix, mut output) = (None, None, false);
+    let mut it = args.iter();
+    while let Some(key) = it.next() {
+        match key.as_str() {
+            "--root" if root.is_none() => root = it.next().map(PathBuf::from),
+            "--prefix" if prefix.is_none() => prefix = it.next(),
+            "--json" if !output => output = true,
+            _ => return usage(),
+        }
+    }
+    let (Some(root), Some(prefix)) = (root, prefix) else { return usage() };
+    match fid_outreach::site::host::serve_check(&root, prefix) {
+        Ok(report) => {
+            if output {
+                emit(report.json().to_string().as_bytes());
+            } else {
+                emit(format!("Checked {} references", report.checked).as_bytes());
+                for (file, reference, status) in &report.failures {
+                    eprintln!("SERVE-UNRESOLVED {file} {reference} {status}");
+                }
+            }
+            ExitCode::from(report.exit())
+        }
+        Err(e) => {
+            eprintln!("SERVE-IO {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn qa_site(args: &[String]) -> ExitCode {
+    use fid_outreach::qa::{canonical, crawl, run};
+    let Some((command, flags)) = args.split_first() else { return usage() };
+    let mut opts = std::collections::BTreeMap::new();
+    for pair in flags.chunks(2) {
+        let [k, v] = pair else { return usage() };
+        if opts.insert(k.as_str(), v.as_str()).is_some() {
+            return usage();
+        }
+    }
+    let Some(out) = opts.remove("--out") else { return usage() };
+    let mut task = || -> Result<u8, String> {
+        let (exit, value) = if command == "run" {
+            let path = opts.remove("--config").ok_or("QA-CONFIG config")?;
+            if !opts.is_empty() {
+                return Err("QA-CONFIG options".into());
+            }
+            let report = run::run(std::path::Path::new(path))?;
+            (report.exit, report.value)
+        } else {
+            let root = PathBuf::from(opts.remove("--root").ok_or("CRAWL-IO root")?);
+            let pages = opts.remove("--pages").map(|p| crawl::pages_file(std::path::Path::new(p))).transpose()?;
+            let public_origin = opts.remove("--public-origin").map(String::from);
+            let browser = opts.remove("--browser").map(PathBuf::from);
+            if !opts.is_empty() {
+                return Err("CRAWL-IO options".into());
+            }
+            let report = crawl::run(&crawl::Options { root, pages, public_origin, browser })?;
+            let failures = report.findings();
+            for entry in &failures {
+                eprintln!("CRAWL-OFF-ORIGIN {} {} {}", entry["page"], entry["url"], entry["initiator"]);
+            }
+            (u8::from(!failures.is_empty()), report.json())
+        };
+        let bytes = canonical(&value)?;
+        std::fs::write(out, bytes).map_err(|e| format!("QA-IO {e}"))?;
+        Ok(exit)
+    };
+    match task() {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
 }

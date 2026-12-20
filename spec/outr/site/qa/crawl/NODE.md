@@ -9,6 +9,8 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-outreach]
+built_pr: 933
 satisfies: [REQ-OUTR.SITE.QA-001, REQ-OUTR.SITE.QA-002]
 covers: []
 depends_on: [OUTR.SITE.GEN.HOST]

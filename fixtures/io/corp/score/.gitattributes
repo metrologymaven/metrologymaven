@@ -1,0 +1,3 @@
+*.stl -text
+*.ptx -text
+*.toml text eol=lf

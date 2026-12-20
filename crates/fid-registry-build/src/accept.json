@@ -1,0 +1,263 @@
+[
+  {
+    "id": "accept.check_fixes",
+    "major": 1,
+    "title": "Check guided fixes against live command schemas",
+    "description": "Check guided fixes against live command schemas.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "manifest_digest": {
+          "type": "string"
+        },
+        "catalogue_digest": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "side_effect": "R1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "accept.import_timing",
+    "major": 1,
+    "title": "Import anonymised study timing records",
+    "description": "Import anonymised study timing records.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^root:[^/]+/.+",
+          "description": "Import-root handle resolved by the project.",
+          "path_like": true,
+          "x-extensions": [
+            "json"
+          ]
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "request_only",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "read_root",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "ProjectOperation"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": true,
+    "network": "none",
+    "web": "unavailable",
+    "cli_bare": false,
+    "web_note": "Reads a project-approved local JSON file through a native import root."
+  },
+  {
+    "id": "accept.show_study",
+    "major": 1,
+    "title": "Summarize partner timing by job and release",
+    "description": "Summarize partner timing by job and release.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "job": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "aggregates": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "side_effect": "R0",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "accept.evaluate_gate",
+    "major": 1,
+    "title": "Check current acceptance evidence for a milestone",
+    "description": "Check current acceptance evidence for a milestone.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "app",
+        "milestone"
+      ],
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "milestone": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "milestone": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "causes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "R1",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]

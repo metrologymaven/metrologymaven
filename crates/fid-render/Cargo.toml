@@ -10,6 +10,8 @@ publish = false
 
 # Viewer layer. No windowing or UI-toolkit crate (C2, checked by fid-shlint REQ-003).
 [dependencies]
+fid-view-state = { path = "../fid-view-state" }
+bytemuck = { version = "1", features = ["derive"] }
 # RFC 8785 canonical JSON for RenderInfo (VIZ.RENDER.FRAME.TIER, CORE.JRN.CANON); model layer,
 # no UI-toolkit dependency.
 fid-canon = { path = "../fid-canon" }
@@ -35,6 +37,10 @@ pollster = "0.4"
 # Reads the backend policy file platform/gpu-policy.toml as an untyped table (PLAT.GPU.POLICY),
 # the same pinned parser as fid-platform; duplicate keys are rejected by the parser.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+fid-view = { path = "../fid-view" }
+fid-render-oracle = { path = "../fid-render-oracle" }
 
 [lints]
 workspace = true

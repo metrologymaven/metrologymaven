@@ -117,12 +117,14 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
+    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// The events that change project state and are not applied here. A project whose working branch
@@ -266,6 +268,8 @@ impl Composition {
         let free = FreeParts {
             inspection: Arc::default(),
             catalog_path: None,
+            project_root: None,
+            viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
         };
@@ -301,6 +305,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            tree: None,
             geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
@@ -352,6 +357,12 @@ impl Composition {
     }
 
     /// What the reads of this composition get.
+    pub fn with_viewports(mut self, initial: fid_view::named::Store) -> Self {
+        self.free.viewport = Arc::new(initial);
+        self
+    }
+
+    /// Project-independent configuration.
     pub fn free_parts(&self) -> &FreeParts {
         &self.free
     }
@@ -497,6 +508,19 @@ impl Composition {
         let parts = ProjectParts {
             namespace,
             geometry: state.clone(),
+            tree: Some({
+                let source = Arc::clone(&state);
+                Arc::new(move |view| {
+                    let mut cell = source.cell.lock().map_err(|_| poisoned())?;
+                    if cell.pending > 0 || source.current(&mut cell)? != view.head() {
+                        return Err(BusError::Conflict(
+                            ConflictReason::HeadMoved,
+                            Detail::new("the element tree has changed"),
+                        ));
+                    }
+                    Ok(Arc::clone(&cell.held.tree))
+                })
+            }),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
@@ -504,7 +528,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: self.free.clone(),
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
@@ -745,6 +769,12 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
+    if crate::interop::IMPORTS.contains(&kind) {
+        for (id, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+        }
+        return Ok(());
+    }
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
@@ -873,6 +903,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
+    crate::interop::register_types(&mut types).map_err(bad)?;
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
@@ -1167,6 +1198,7 @@ fn state_events() -> Watch {
         .into_iter()
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
+        .chain(crate::interop::IMPORTS)
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
@@ -1175,14 +1207,33 @@ fn state_events() -> Watch {
 /// entities is no output of its own ([`Tree::entities`]).
 impl OutputSource for ProjectState {
     fn outputs(&self, branch: &str, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
-        if !state_events().matches(events) {
+        if !state_events().matches(events) && !events.iter().any(|e| e.type_id().as_str() == "ProjectOperation") {
             return Ok(Vec::new());
         }
         self.on_branch(branch)?;
         let before = self.cell.lock().map_err(|_| poisoned())?.held.clone();
         let mut after = before.clone();
         after.apply(events)?;
-        after.changed_from(&before)
+        let mut outputs = after.changed_from(&before)?;
+        for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
+            let CValue::Obj(m) = event.body() else { continue };
+            let Some(values) = m.get("project_outputs") else { continue };
+            let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
+            for item in items {
+                let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
+                let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
+                    return Err(invariant("incomplete project output"));
+                };
+                let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
+                let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
+                outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
+            }
+        }
+        outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
+        if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
+            return Err(invariant("duplicate project output"));
+        }
+        Ok(outputs)
     }
 }
 

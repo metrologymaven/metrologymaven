@@ -20,6 +20,8 @@ name = "corpus-fuzz"
 path = "src/bin/corpus-fuzz.rs"
 
 [dependencies]
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-score = { path = "../fid-io-score" }
 fid-types = { path = "../fid-types" }
 # Counter-based Philox RNG (KRN.NUM.RNG) for seeded bit flips (IO.CORP.HOSTILE) and fuzz mutations (IO.CORP.FUZZ).
 fid-num = { path = "../fid-num" }

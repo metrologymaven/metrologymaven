@@ -1,0 +1,20 @@
+[package]
+name = "fid-golden"
+description = "GPU bridge and CLI for the independent image comparison gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-render = { path = "../fid-render" }
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-view = { path = "../fid-view" }
+fid-types = { path = "../fid-types" }
+fid-canon = { path = "../fid-canon" }
+fid-uuid = { path = "../fid-uuid" }
+
+[lints]
+workspace = true

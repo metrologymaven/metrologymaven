@@ -23,9 +23,14 @@ fn all_digits(s: &[u8]) -> bool {
     !s.is_empty() && s.iter().all(u8::is_ascii_digit)
 }
 
-impl Decimal {
-    /// Parses `text`; `None` if it is not in the grammar.
-    pub(crate) fn parse(text: &str) -> Option<Decimal> {
+struct Parts<'a> {
+    negative: bool,
+    int: &'a [u8],
+    frac: &'a [u8],
+    exp: i64,
+}
+impl<'a> Parts<'a> {
+    fn parse(text: &'a str) -> Option<Self> {
         let b = text.as_bytes();
         let (negative, rest) = match b.first() {
             Some(b'-') => (true, b.get(1..)?),
@@ -70,6 +75,21 @@ impl Decimal {
                 }
             }
         };
+        Some(Self { negative, int, frac, exp })
+    }
+}
+
+/// Fixed-point decimal places implied by the authored precision and exponent.
+/// Trailing zeros count. No floating-point conversion or exponent expansion.
+pub fn decimal_places(text: &str) -> Option<usize> {
+    let Parts { frac, exp, .. } = Parts::parse(text)?;
+    let places = i64::try_from(frac.len()).ok()?.checked_sub(exp)?;
+    usize::try_from(places.max(0)).ok()
+}
+
+impl Decimal {
+    pub(crate) fn parse(text: &str) -> Option<Decimal> {
+        let Parts { negative, int, frac, exp } = Parts::parse(text)?;
         let all: Vec<u8> = int.iter().chain(frac.iter()).map(|c| c - b'0').collect();
         let lead = all.iter().position(|d| *d != 0);
         let Some(lead) = lead else {
@@ -134,6 +154,16 @@ mod tests {
         for bad in ["", "-", "+", ".5", "5.", "1,5", " 1", "1 ", "1e", "1e+", "0x10", "NaN", "inf", "1e1234567890", "١"]
         {
             assert!(Decimal::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn authored_precision() {
+        for (text, places) in [("+1.00E-2", 4), ("-1.50e+1", 1), ("1.00e9", 0), ("-0e-00004", 4)] {
+            assert_eq!(decimal_places(text), Some(places));
+        }
+        for invalid in ["+", "1.", ".5", "1E", "1e-1000000000", "1e1e1", "NaN"] {
+            assert_eq!(decimal_places(invalid), None);
         }
     }
 

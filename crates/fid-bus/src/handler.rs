@@ -274,6 +274,19 @@ impl fmt::Debug for CancelToken {
     }
 }
 
+/// Private to the bus. Every HandlerCtx is per invocation, including background
+/// work. Clones share the same reservation, never two calls or two entries.
+#[derive(Default)]
+struct EntryReservation(
+    std::sync::OnceLock<Result<(fid_journal::PrincipalCommit, fid_journal::RecordedSalts), BusError>>,
+);
+
+impl fmt::Debug for EntryReservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EntryReservation")
+    }
+}
+
 /// The context of one handler call: principal, seed and cancel token (REQ-001). Owns all
 /// three, so it borrows no session table.
 #[derive(Debug, Clone)]
@@ -281,6 +294,8 @@ pub struct HandlerCtx {
     principal: Principal,
     seed: u64,
     cancel: CancelToken,
+    reservation: Arc<EntryReservation>,
+    session: u64,
 }
 
 impl HandlerCtx {
@@ -295,7 +310,40 @@ impl HandlerCtx {
         cancel: CancelToken,
     ) -> Result<HandlerCtx, BusError> {
         let principal = table.derive_principal(channel)?;
-        Ok(HandlerCtx { principal, seed, cancel })
+        Ok(HandlerCtx { principal, seed, cancel, reservation: Arc::default(), session: channel.session().number() })
+    }
+
+    /// A host-issued session number, for provenance on proposals.
+    pub fn session_number(&self) -> u64 {
+        self.session
+    }
+
+    /// The commitment which this invocation's journal header will contain if
+    /// committed. A handler can embed the commitment in evidence but cannot
+    /// supply or retrieve the salts. Unused reservations die with the call.
+    pub fn entry_principal(&self) -> Result<fid_journal::PrincipalCommit, BusError> {
+        let reservation = self.reservation.0.get_or_init(|| {
+            use fid_journal::{commitment, Field, PrincipalCommit, RecordedSalts};
+            let failed =
+                |_| BusError::Internal(InternalReason::JournalUnavailable, Detail::new("entry commitment unavailable"));
+            let mut salts = RecordedSalts::default();
+            for &field in Field::ALL {
+                salts.0.insert(field, OsSalts.salt(field).map_err(failed)?);
+            }
+            let draft = self.principal.to_draft();
+            let commit = commitment(&salts.salt(Field::Identity).map_err(failed)?, &draft.identity).map_err(failed)?;
+            let on_behalf_of_commit = draft
+                .on_behalf_of
+                .map(|value| commitment(&salts.salt(Field::OnBehalfOf)?, &value))
+                .transpose()
+                .map_err(failed)?;
+            Ok((PrincipalCommit { kind: draft.kind, commit, on_behalf_of_commit }, salts))
+        });
+        reservation.as_ref().map(|(commit, _)| *commit).map_err(Clone::clone)
+    }
+
+    pub(crate) fn entry_salts(&self) -> Option<&fid_journal::RecordedSalts> {
+        self.reservation.0.get()?.as_ref().ok().map(|(_, salts)| salts)
     }
 
     /// Replaces the cancel token for a background job whose principal was already derived

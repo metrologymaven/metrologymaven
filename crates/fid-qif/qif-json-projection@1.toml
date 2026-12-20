@@ -1,0 +1,10 @@
+# Names (including attributes) retain their case. Repeated choices preserve document order.
+# Numeric text is lexical except for 32-bit and smaller integer primitives.
+version = "qif-json-projection@1"
+form = "qif-json/lossless@1"
+attr_prefix = "@"
+el_key = "$el"
+type_key = "$type"
+value_key = "$value"
+ext_key = "$ext"
+blob_key = "$blob"
