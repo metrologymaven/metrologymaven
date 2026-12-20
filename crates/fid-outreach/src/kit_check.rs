@@ -240,8 +240,8 @@ pub(crate) fn check(args: &Args, rules: &RuleSet) -> Result<Report, String> {
     kit.devices(&mut report)?;
     for &name in &kit.material {
         let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-        if actual.contains(name) && fid_brand_lint::EXTENSIONS.contains(&ext.as_str()) {
-            let source = fid_brand_lint::read_input(&root.join(name)).map_err(|e| format!("KitUnreadable: {e}"))?;
+        if actual.contains(name) && fid_vocab::claims::EXTENSIONS.contains(&ext.as_str()) {
+            let source = fid_vocab::claims::read_input(&root.join(name)).map_err(|e| format!("KitUnreadable: {e}"))?;
             report.lint(name, &source, rules)?;
         }
     }

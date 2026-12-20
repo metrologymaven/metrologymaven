@@ -248,10 +248,11 @@ fn check(args: &[String]) -> Result<u8, String> {
     let a = Args::parse(args, &["--root", "--rules"], &["--json"], &["--bench-prefix"])?;
     let root = Path::new(a.required("--root")?);
     let prefixes = a.all("--bench-prefix").into_iter().map(String::from).collect::<Vec<_>>();
-    let rules = fid_brand_lint::load_rules(Path::new(a.required("--rules")?), &prefixes).map_err(|e| e.to_string())?;
+    let rules =
+        fid_vocab::claims::load_rules(Path::new(a.required("--rules")?), &prefixes).map_err(|e| e.to_string())?;
     let mut list = vec![];
     for file in build::files(root)?.into_iter().filter(|n| n.ends_with(".md")) {
-        let text = fid_brand_lint::read_input(&root.join(&file)).map_err(|e| e.to_string())?;
+        let text = fid_vocab::claims::read_input(&root.join(&file)).map_err(|e| e.to_string())?;
         match front(&text) {
             Err(e) => {
                 issue(&mut list, &file, 1, if e == "no_manifest" { "no_manifest" } else { "bad_field" }, "manifest")

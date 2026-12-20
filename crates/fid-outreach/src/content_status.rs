@@ -39,7 +39,7 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
             return Ok(1);
         };
         let outcome = attr(item, "outcome").filter(|s| known(s)).ok_or("invalid outcome")?;
-        let text = fid_brand_lint::read_input(&path).map_err(|e| e.to_string())?;
+        let text = fid_vocab::claims::read_input(&path).map_err(|e| e.to_string())?;
         let m = parse(&text)?;
         for (key, value) in [("journal", &m.journal), ("journal_sha256", &m.journal_sha256), ("kind", &m.kind)] {
             if attr(item, key) != Some(value) {

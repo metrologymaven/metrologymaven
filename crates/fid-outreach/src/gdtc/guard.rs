@@ -71,7 +71,7 @@ impl Lint {
         if self.suppression.is_match(text) {
             issue(&mut self.list, file, line, "suppression_not_allowed", "")
         }
-        let sentences = fid_brand_lint::extract(text, fid_brand_lint::Format::Markdown).map_err(|e| e.reason)?;
+        let sentences = fid_vocab::claims::extract(text, fid_vocab::claims::Format::Markdown).map_err(|e| e.reason)?;
         for s in sentences.sentences {
             let words: String = s.chars.iter().map(|ch| ch.c).collect();
             if self.product.is_match(&words) {

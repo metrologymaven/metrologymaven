@@ -43,13 +43,13 @@ impl Args {
 
 /// Apply the repository's sentence extraction and rule engine to in-memory Markdown.
 pub fn lint(file: &str, text: &str, rules: &Path, bench: &[String]) -> Result<fid_vocab::Report, String> {
-    let rules = fid_brand_lint::load_rules(rules, bench).map_err(|e| e.to_string())?;
+    let rules = fid_vocab::claims::load_rules(rules, bench).map_err(|e| e.to_string())?;
     lint_with(file, text, &rules)
 }
 
 pub(crate) fn lint_with(file: &str, text: &str, rules: &fid_vocab::RuleSet) -> Result<fid_vocab::Report, String> {
     let ids = rules.rules.iter().map(|r| r.id.clone()).collect();
-    let units = fid_brand_lint::units_for_text(file, text, fid_brand_lint::format_of(Path::new(file)), &ids)
+    let units = fid_vocab::claims::units_for_text(file, text, fid_vocab::claims::format_of(Path::new(file)), &ids)
         .map_err(|e| e.to_string())?;
     Ok(fid_vocab::lint(rules, &units))
 }

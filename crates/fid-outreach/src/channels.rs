@@ -80,7 +80,7 @@ pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) fn lint(page: &str, rules: &Path) -> Check {
-    if page.len() as u64 > fid_brand_lint::MAX_INPUT_BYTES {
+    if page.len() as u64 > fid_vocab::claims::MAX_INPUT_BYTES {
         return Err("input_too_large page".into());
     }
     let report = cli_util::lint("community.md", page, rules, &[])?;

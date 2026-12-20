@@ -18,7 +18,7 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
     let root = Path::new(a.required("--src")?);
     let mut needed = apps(Path::new(a.required("--apps")?))?;
     let mut concepts = BTreeSet::from(["journals-replay", "units", "verification"]);
-    let rules = fid_brand_lint::load_rules(Path::new(a.required("--rules")?), &[]).map_err(|e| e.to_string())?;
+    let rules = fid_vocab::claims::load_rules(Path::new(a.required("--rules")?), &[]).map_err(|e| e.to_string())?;
     let parity = cap_check::Parity::load(Path::new(a.required("--parity")?))?;
     let runner = Runner::new(&a)?;
     let mut list = vec![];

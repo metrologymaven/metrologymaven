@@ -102,7 +102,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<Report, String> {
     for key in keys {
         a.required(key)?;
     }
-    let rules = fid_brand_lint::load_rules(Path::new(a.required("--rules")?), &[])
+    let rules = fid_vocab::claims::load_rules(Path::new(a.required("--rules")?), &[])
         .map_err(|e| format!("InputUnreadable: {e}"))?;
     let mut report = match cmd {
         "kit-check" => kit_check::check(&a, &rules),
@@ -217,7 +217,7 @@ fn html_links(source: &str, links: &mut BTreeSet<String>) -> Result<(), String> 
 
 fn links(name: &str, source: &str) -> Result<BTreeSet<String>, String> {
     let mut links = BTreeSet::new();
-    if fid_brand_lint::format_of(Path::new(name)) == fid_brand_lint::Format::Html {
+    if fid_vocab::claims::format_of(Path::new(name)) == fid_vocab::claims::Format::Html {
         html_links(source, &mut links)?;
     } else {
         for event in Parser::new(source) {
@@ -254,7 +254,7 @@ impl Published {
         let download = |page: &str, id: String| -> Result<_, String> {
             let path = site.join(page);
             let linked = if regular(&path)? {
-                let text = fid_brand_lint::read_input(&path).map_err(|e| format!("InputUnreadable: {e}"))?;
+                let text = fid_vocab::claims::read_input(&path).map_err(|e| format!("InputUnreadable: {e}"))?;
                 let doc = html::parse(&text).map_err(|e| format!("InputParse: {e}"))?;
                 let found = doc.elements().any(|(_, e)| e.attr("id") == Some(&id));
                 found

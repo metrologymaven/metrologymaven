@@ -307,7 +307,7 @@ pub(crate) fn run(op: &str, args: &[String]) -> Check {
         "regen-check" => {
             let a = Args::parse(args, &["--report", "--inputs-root"], &[], &[])?;
             let path = Path::new(a.required("--report")?);
-            let page = channels::read(path, fid_brand_lint::MAX_INPUT_BYTES)?;
+            let page = channels::read(path, fid_vocab::claims::MAX_INPUT_BYTES)?;
             let q =
                 path.file_stem().and_then(|s| s.to_str()).and_then(Quarter::parse).ok_or("parse report filename")?;
             let rebuilt = Inputs::restore(Path::new(a.required("--inputs-root")?), &page).and_then(|i| generate(i, q));
