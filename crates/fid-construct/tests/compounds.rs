@@ -30,19 +30,37 @@ fn system_elements() {
         let a = token.parse().unwrap();
         let c = fid_num::f::cos(a).unwrap();
         let s = fid_num::f::sin(a).unwrap();
-        let frame = Frame { origin: [1.0, -0.0, 0.125], columns: [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]] };
+        let frame = Frame { origin: [1.0, -0.0, 0.125], columns: [[c, s, -0.], [-s, c, -0.], [-0., 0., 1.]] };
         let input = [Geometry::Frame(frame).input()];
-        for k in SystemKind::ALL {
+        let [x, y, z] = frame.columns.map(|column| column.map(f64::to_bits));
+        for (k, axes, normal) in [
+            (SystemKind::Origin, vec![], None),
+            (SystemKind::AxisX, vec![x], None),
+            (SystemKind::AxisY, vec![y], None),
+            (SystemKind::AxisZ, vec![z], None),
+            (SystemKind::PlaneXy, vec![x, y], Some(z)),
+            (SystemKind::PlaneYz, vec![y, z], Some(x)),
+            (SystemKind::PlaneZx, vec![z, x], Some(y)),
+            (SystemKind::Csys, vec![x, y, z], None),
+        ] {
             let p = System::params(k, 1e-9).unwrap();
             let res = identical("construct.create_system_element@1", &make(), &input, &p);
             let Some(Geometry::System(v)) = res.output().as_compound() else { panic!() };
+            assert_eq!(v.kind, k);
             assert_eq!(v.origin.map(f64::to_bits), frame.origin.map(f64::to_bits));
-            for (axis, i) in v.axes.iter().zip(k.axes()) {
-                assert_eq!(axis.map(f64::to_bits), frame.columns[*i].map(f64::to_bits))
-            }
+            assert_eq!(v.axes.iter().map(|axis| axis.map(f64::to_bits)).collect::<Vec<_>>(), axes);
+            assert_eq!(v.normal.map(|n| n.map(f64::to_bits)), normal);
             let other = Geometry::Frame(Frame { origin: [7.; 3], ..frame }).input();
             harness::check(make, &p, &input, &[other]).unwrap().unwrap();
         }
+        // Vary only the XY plane normal's sign bit to catch a missing normal in the wire result.
+        let mut other = frame;
+        other.columns[2][0] = 0.;
+        let p = System::params(SystemKind::PlaneXy, 1e-9).unwrap();
+        assert_ne!(
+            run(&make(), &input, &p).unwrap().output_digest(),
+            run(&make(), &[Geometry::Frame(other).input()], &p).unwrap().output_digest()
+        );
         let mut shear = frame;
         shear.columns[1][0] += 0.001;
         assert!(
@@ -205,9 +223,32 @@ fn bracket() {
         .split_whitespace()
         .map(|t| t.parse().unwrap())
         .collect();
-    assert_eq!(report.pairing.as_ref().unwrap().per_element().iter().map(|p| p.count()).collect::<Vec<_>>(), counts);
+    assert_eq!(report.elements.len(), counts.len());
+    for (index, count) in counts.into_iter().enumerate() {
+        assert_eq!(report.pairing_summary(index), Some(PairingSummary::Paired { count }));
+    }
     rows[0].area_m2 = f64::NAN;
     assert!(matches!(cmd.select(&rows, &xyz), Err(ConstructError::InvalidInput { .. })));
+}
+#[test]
+fn face_pairing_distinguishes_released_points_from_missing_data() {
+    let gates = PairParams::new(1e-4, 0.01, 2, ConflictRule::Nearest).unwrap();
+    let cmd = AutoFace::new(id(1), id(2), &["plane"], 0., gates).unwrap();
+    let faces = [NominalFaceView {
+        face_id: 1_u128.to_be_bytes(),
+        area_m2: 1.,
+        merged_group: None,
+        recognition: Recognition::Recognised(N::Plane { origin: [0.; 3], normal: [0., 0., 1.] }),
+    }];
+    for (points, expected) in [
+        (&[][..], PairingSummary::NoActualData),
+        (&[0., 0., 1.], PairingSummary::Unpaired { count: 0 }),
+        (&[0., 0., 0.], PairingSummary::Unpaired { count: 1 }),
+    ] {
+        let report = cmd.select(&faces, &PointsView::new(points, None).unwrap()).unwrap();
+        assert_eq!(report.pairing_summary(0), Some(expected));
+        assert_eq!(report.pairing_summary(1), None);
+    }
 }
 #[test]
 fn all_rows_have_cards() {

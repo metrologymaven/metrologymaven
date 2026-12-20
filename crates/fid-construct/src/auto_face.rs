@@ -1,10 +1,10 @@
 //! KRN.CONS.AUTO.FACE. Pure face selection and deterministic point assignment.
 use crate::{
-    auto_pair::{pair, NominalPrimitive as N, NormalSense, PairParams, Pairing},
+    auto_pair::{pair, NominalPrimitive as N, NormalSense, PairParams, PairStatus, Pairing},
     compound::{bad, numbers, wrong, Geometry, Kind},
     contract::*,
 };
-use fid_fit::contract::PointsView;
+pub use fid_fit::contract::PointsView;
 use std::{collections::BTreeMap, fmt::Write as _};
 
 pub const ALGORITHM: &str = "construct.auto_from_cad.gated@1.0.0";
@@ -28,6 +28,14 @@ pub enum Reason {
     BelowMinArea,
     MergedInto(FaceId),
     Created(usize),
+}
+/// A created element's point count after conflict resolution. An unpaired
+/// element reports how many points it released for falling below the minimum.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PairingSummary {
+    Paired { count: u32 },
+    Unpaired { count: u32 },
+    NoActualData,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
@@ -84,6 +92,17 @@ impl NominalFaceView {
     }
 }
 impl Report {
+    /// Look up the element index returned by [`Reason::Created`].
+    pub fn pairing_summary(&self, element_index: usize) -> Option<PairingSummary> {
+        let pairing = self.pairing.as_ref()?;
+        let element = pairing.per_element().get(element_index)?;
+        Some(match element.status() {
+            _ if pairing.points() == 0 => PairingSummary::NoActualData,
+            PairStatus::Paired => PairingSummary::Paired { count: element.count() },
+            PairStatus::Unpaired { count } => PairingSummary::Unpaired { count },
+        })
+    }
+
     pub(crate) fn encode(&self, s: &mut String) {
         for (id, reason) in &self.faces {
             hex(s, id);

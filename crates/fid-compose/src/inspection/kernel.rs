@@ -2,8 +2,9 @@
 //! Formulas are validated, authorised IR objects, never source-code strings.
 use super::*;
 use fid_construct::{
-    auto_face::AutoFace,
+    auto_face::{AutoFace, FaceId, PairingSummary, Reason, Report},
     auto_pair::PairParams,
+    compound::Geometry,
     contract::{ConstructParams, Construction, ElementGeom, ElementId, InputKind},
     deriv_sys::{System, SystemKind},
     elem_set::{Policy, Set},
@@ -22,6 +23,40 @@ fn number(p: &V, name: &str, default: f64) -> Result<f64, BusError> {
         Err(_) => Ok(default),
         _ => Err(bad(name)),
     }
+}
+// The canonical compound contains the digest of the full point assignment.
+// Expose the per-face decision and counts without copying point indices into the reply.
+fn face_report(report: &Report) -> Result<V, BusError> {
+    let face_id = |id: FaceId| V::Str(format!("{:032x}", u128::from_be_bytes(id)));
+    let mut rows = Vec::with_capacity(report.faces.len());
+    for &(id, reason) in &report.faces {
+        let mut row = BTreeMap::from([("face_id".into(), face_id(id))]);
+        let outcome = match reason {
+            Reason::NotRecognised => "not_recognised",
+            Reason::KindNotRequested => "kind_not_requested",
+            Reason::BelowMinArea => "below_min_area",
+            Reason::MergedInto(parent) => {
+                row.insert("merged_into".into(), face_id(parent));
+                "merged_into"
+            }
+            Reason::Created(index) => {
+                let counted = |status: &str, count: u32| {
+                    obj([("status", V::Str(status.into())), ("count", V::Num(f64::from(count)))])
+                };
+                let pairing = match report.pairing_summary(index).ok_or_else(|| bad("missing pairing"))? {
+                    PairingSummary::Paired { count } => counted("paired", count),
+                    PairingSummary::Unpaired { count } => counted("unpaired", count),
+                    PairingSummary::NoActualData => obj([("status", V::Str("no_actual_data".into()))]),
+                };
+                row.insert("element_index".into(), V::Num(index as f64));
+                row.insert("pairing".into(), pairing);
+                "created"
+            }
+        };
+        row.insert("outcome".into(), V::Str(outcome.into()));
+        rows.push(V::Obj(row));
+    }
+    Ok(V::Arr(rows))
 }
 pub(super) fn dispatch(a: &Adapter, _: &dyn StateView, p: &V, _: &HandlerCtx, _: bool) -> Reply {
     let cmd = a.command.as_str();
@@ -45,9 +80,13 @@ pub(super) fn dispatch(a: &Adapter, _: &dyn StateView, p: &V, _: &HandlerCtx, _:
         }
         let receipt = log.first().ok_or_else(|| bad("missing construction"))?;
         let mut result = parse(&receipt.payload_bytes()).map_err(invalid)?;
-        if let V::Obj(fields) = &mut result {
-            fields.insert("result".into(), parse(&evaluation.output().canonical_bytes()).map_err(invalid)?);
+        let V::Obj(fields) = &mut result else { return Err(bad("invalid construction receipt")) };
+        let mut output = parse(&evaluation.output().canonical_bytes()).map_err(invalid)?;
+        if let Some(Geometry::Report(report)) = evaluation.output().as_compound() {
+            let V::Obj(body) = &mut output else { return Err(bad("invalid face report")) };
+            body.insert("faces".into(), face_report(report)?);
         }
+        fields.insert("result".into(), output);
         Ok((
             vec![event(
                 "ProjectOperation",

@@ -64,6 +64,8 @@ pub struct SystemElement {
     pub kind: SystemKind,
     pub origin: [f64; 3],
     pub axes: Vec<[f64; 3]>,
+    /// The remaining rotation column for a plane, copied without a cross product.
+    pub normal: Option<[f64; 3]>,
 }
 impl SystemElement {
     pub(crate) fn encode(&self, s: &mut String) {
@@ -71,6 +73,9 @@ impl SystemElement {
         numbers(s, &self.origin);
         for axis in &self.axes {
             numbers(s, axis)
+        }
+        if let Some(normal) = self.normal {
+            numbers(s, &normal)
         }
     }
 }
@@ -107,6 +112,12 @@ impl Construction for System {
         let kind = SystemKind::ALL.into_iter().find(|k| f64::from(*k as u8) == code).ok_or_else(|| bad("kind"))?;
         Condition::check(Measure::Orthonormality, f.defect()?, p.get("orthonormality", QuantityKind::Dimensionless)?)?;
         let axes = kind.axes().iter().map(|&i| f.columns[i]).collect();
-        Ok(ConstructedElement::compound(Geometry::System(SystemElement { kind, origin: f.origin, axes })))
+        let normal = match kind {
+            SystemKind::PlaneXy => Some(f.columns[2]),
+            SystemKind::PlaneYz => Some(f.columns[0]),
+            SystemKind::PlaneZx => Some(f.columns[1]),
+            _ => None,
+        };
+        Ok(ConstructedElement::compound(Geometry::System(SystemElement { kind, origin: f.origin, axes, normal })))
     }
 }
