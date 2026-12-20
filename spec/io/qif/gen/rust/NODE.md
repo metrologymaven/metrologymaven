@@ -8,7 +8,7 @@ status: leaf
 phase: P0
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.QIF.GEN-006]
 covers: []
 depends_on: [IO.QIF.GEN.FLAT]

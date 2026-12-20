@@ -8,7 +8,7 @@ status: leaf
 phase: P0
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.QIF.JSON-001]
 covers: []
 depends_on: [IO.QIF.JSON.PROJ, CORE.JRN.CANON]

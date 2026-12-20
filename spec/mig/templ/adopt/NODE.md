@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-MIG.TEMPL-005]
 covers: []
 depends_on: [MIG.TEMPL.MAP, CORE.BUS.PRIN, CORE.JRN.CANON]

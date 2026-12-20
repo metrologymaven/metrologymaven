@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.RES.AQDEF-003]
 covers: []
 depends_on: [IO.RES.AQDEF.KSET, IO.RES.TRANS.MODEL, IO.REG.ENV.IMPORT]

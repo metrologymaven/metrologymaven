@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-IO.RES-013, REQ-IO.RES-014]
 covers: []
 depends_on: [IO.RES.CSV.MAP, IO.RES.AQDEF.KSET]
