@@ -396,23 +396,78 @@ mod visual {
         review.toggle();
         let source = draw(&review);
         assert_ne!(source.rgba, target.rgba);
+        assert_eq!(source.labels, ghosts.labels);
+        assert!(target.labels.is_empty());
+        assert_eq!(source.rgba[34 * 320 + 154], [33, 22, 11, 255]);
+        // A visible pixel outside the label must carry the proposal tint.
+        assert!(source.rgba[44 * 320 + 160][0] > source.rgba[44 * 320 + 160][2]);
         review.drag(0.5);
         let wipe = draw(&review);
+        assert_eq!(wipe.labels.len(), 2);
+        assert!(wipe.labels.iter().all(|(_, text)| text == "proposal"));
         for (i, px) in wipe.rgba.iter().enumerate() {
-            assert_eq!(px, if i % 320 < 160 { &target.rgba[i] } else { &source.rgba[i] });
+            if i % 320 < 160 {
+                assert_eq!(px, &target.rgba[i]);
+            }
+            if i % 320 >= 210 {
+                assert_eq!(px, &source.rgba[i]);
+            }
         }
+        assert_eq!(wipe.rgba[34 * 320 + 160], [33, 22, 11, 255]);
         review.arrow(true);
         assert_ne!(draw(&review).rgba, wipe.rgba);
         review.mode = Mode::Split;
         let split = draw(&review);
         assert_ne!(split.rgba, wipe.rgba);
+        assert!(!split.labels.is_empty());
+        assert!(split.labels.iter().all(|(_, text)| text == "proposal"));
+        assert!(split.rgba.chunks(320).any(|line| line[160..].contains(&[33, 22, 11, 255])));
         review.mode = Mode::Delta;
         let delta = draw(&review);
         assert_eq!(delta.rgba[92 * 320 + 80], [0, 0, 0, 255]);
         review.fly_to().unwrap();
         assert_eq!(review.layout.viewports["main"].camera, review.layout.viewports["v2"].camera);
-        drop(review);
         assert_eq!(c.journal.entries, before);
         assert_eq!(c.loc, hashes);
+
+        // Exercise the actual panel and canvas. Both its first frame and a
+        // toolbar change must render the review rather than the descriptor.
+        use fid_inbox::panel::{InboxPanel, Tab};
+        use fid_profile::{ProfileDoc, ProfileName};
+        use fid_shell::{PanelId, PanelUi};
+        review.mode = Mode::After;
+        let expected = draw(&review).rgba;
+        let mut available = Some(review);
+        let case = Arc::new(c);
+        let mut panel =
+            InboxPanel::new(case.clone(), case.clone(), fid_journal::branch::BranchName::parse("main").unwrap());
+        panel.refresh().unwrap();
+        let id = panel.rows()[0].id.clone();
+        panel
+            .select(&id, &ProfileDoc::builtin(ProfileName::Lean), fid_types::PrincipalKind::Human, false, None)
+            .unwrap();
+        panel.bind_visual(gpu, [320, 120], Options { force_software: true, ..Default::default() }, move |_| {
+            available.take().ok_or(fid_inbox::diff::visual::review::Error::Fold)
+        });
+        panel.select_tab(Tab::Visual);
+        let canvas = |panel: &mut InboxPanel| {
+            let mut ui = PanelUi::new(PanelId::parse("view.inbox").unwrap());
+            panel.render(&mut ui);
+            let nodes = ui.finish();
+            assert!(nodes.iter().all(|n| !n.label.contains("source_head")));
+            let image = nodes.into_iter().find_map(|node| node.viewport_image).unwrap();
+            assert_eq!(image.size(), [320, 120]);
+            image
+        };
+        assert_eq!(canvas(&mut panel).pixels(), expected.as_slice());
+        panel
+            .update_visual(|r| {
+                r.toggle();
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(canvas(&mut panel).pixels(), expected.as_slice());
+        assert_eq!(case.journal.entries, before);
+        assert_eq!(case.loc, hashes);
     }
 }

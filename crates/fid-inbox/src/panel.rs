@@ -1,5 +1,6 @@
 //! Toolkit-neutral shell panel. Journal notifications invalidate the projection; the
 //! next render observes that change. A short poll also sees other process commits.
+mod visual;
 use crate::{
     actions::chips::{self, ActionError, Kind, ResultOf, Reviewer},
     diff::header::ProposalHeader,
@@ -46,6 +47,7 @@ pub struct Detail {
     pub summary: ProposalSummary,
     pub header: Option<ProposalHeader>,
     pub plan: GatePlan,
+    image: Option<(crate::diff::visual::review::Mode, fid_shell::panel::ViewportImage)>,
 }
 impl Detail {
     pub fn stale(&self) -> bool {
@@ -69,7 +71,10 @@ impl Detail {
                     Tab::Commands => d.commands.clone(),
                     Tab::Semantic => vec![d.semantic.clone()],
                     Tab::Results => d.results.clone(),
-                    Tab::Visual => vec![d.visual.to_value()],
+                    Tab::Visual => {
+                        visual::display(ui, self.image.as_ref());
+                        vec![]
+                    }
                 };
                 for (i, row) in layer.iter().enumerate() {
                     if let Ok(bytes) = fid_canon::to_canonical_bytes(row) {
@@ -98,6 +103,7 @@ pub struct InboxPanel {
     pub working: BranchName,
     rows: Vec<ProposalSummary>,
     detail: Option<Detail>,
+    visual: Option<visual::Visual>,
     error: Option<ActionError>,
     refreshed: Option<Instant>,
 }
@@ -110,6 +116,7 @@ impl InboxPanel {
             target,
             rows: vec![],
             detail: None,
+            visual: None,
             error: None,
             refreshed: None,
         }
@@ -140,6 +147,7 @@ impl InboxPanel {
                 if current.summary.target_head != updated.target_head
                     || current.summary.branch_head != updated.branch_head
                 {
+                    current.image = None;
                     current.layers = crate::diff::show::show(&table, self.entries.as_ref(), &rows, &updated.id).ok();
                 }
                 current.summary = updated.clone();
@@ -170,7 +178,7 @@ impl InboxPanel {
         let table = self.branches.branches().map_err(|_| ActionError::Unavailable("JournalUnavailable"))?;
         let layers = crate::diff::show::show(&table, self.entries.as_ref(), &self.rows, id).ok();
         let header = header.or_else(|| layers.as_ref().and_then(|d| ProposalHeader::from_show_brief(&d.header).ok()));
-        self.detail = Some(Detail { summary: p.clone(), header, plan, layers, tab: Tab::Commands });
+        self.detail = Some(Detail { summary: p.clone(), header, plan, layers, tab: Tab::Commands, image: None });
         self.error = None;
         Ok(())
     }
@@ -267,7 +275,12 @@ impl InboxPanel {
                 });
             }
         });
-        if let Some(d) = &self.detail {
+        if let Some(d) = &mut self.detail {
+            if d.tab == Tab::Visual && d.image.is_none() {
+                if let (Some(visual), Some(layers)) = (&mut self.visual, &d.layers) {
+                    d.image = visual.render(&layers.visual).ok();
+                }
+            }
             d.render(ui);
         }
         if let Some(e) = &self.error {

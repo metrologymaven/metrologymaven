@@ -1,7 +1,7 @@
 //! The live project is never borrowed mutably. Both document states belong
 //! to the review and are dropped with it, including after a failed preview.
 use super::VisualDiffDescriptor;
-use fid_render::headless::{Options, Renderer};
+use fid_render::headless::{OffscreenImage, Options, Renderer};
 use fid_replay::{fold::Reconstructor, snapshot::DocState};
 use fid_view::{
     draw::Scene,
@@ -97,6 +97,50 @@ impl Review {
         let camera = fit_camera(&view.camera, sphere, view.viewport);
         self.layout.set_camera("main", camera).map_err(|_| Error::View)
     }
+    // Resolve the actual source pixels after depth testing. Tint and label
+    // only visible changed geometry, clipped to the proposal side of a wipe.
+    fn style_source(&self, image: &mut OffscreenImage, size: [u32; 2], left: u32, labels: &mut Vec<(String, String)>) {
+        let changed = changed(&self.descriptor);
+        let mut names = BTreeMap::new();
+        for mesh in &self.source.meshes {
+            let name = mesh.entity.to_string();
+            if changed.contains(&name) {
+                for tri in &mesh.triangles {
+                    names.entry(tri.id[0]).or_insert_with(|| name.clone());
+                }
+            }
+        }
+        for (id, points) in &self.source.points {
+            let name = id.to_string();
+            if changed.contains(&name) {
+                for point in points {
+                    names.entry(point.id[0]).or_insert_with(|| name.clone());
+                }
+            }
+        }
+        let mut anchors = BTreeMap::new();
+        let width = size[0] as usize;
+        for (i, (pixel, id)) in image.rgba.iter_mut().zip(&image.ids).enumerate() {
+            if i % width < left as usize || id[0] == 0 {
+                continue;
+            }
+            if let Some(name) = names.get(&id[0]) {
+                anchors.entry(name).or_insert(i);
+                // Amber with a diagonal stipple, so the distinction also
+                // survives a monochrome capture.
+                let stripe = ((i / width + i % width) / 3) % 2 == 0;
+                let tint = if stripe { [255, 174, 37] } else { [156, 81, 12] };
+                for k in 0..3 {
+                    pixel[k] = ((u16::from(pixel[k]) + 2 * tint[k]) / 3) as u8;
+                }
+            }
+        }
+        for (name, i) in anchors {
+            stamp(&mut image.rgba, size, i, left as usize);
+            labels.push((name.clone(), "proposal".into()));
+        }
+    }
+
     pub fn render(&self, gpu: &mut Renderer, size: [u32; 2], opts: Options) -> Result<Frame, Error> {
         let [w, h] = size;
         if w < 2 || h == 0 {
@@ -110,14 +154,19 @@ impl Review {
         let mut labels = vec![];
         let rgba = match self.mode {
             Mode::Before => render(gpu, &self.target, a, size)?.rgba,
-            Mode::After => render(gpu, &self.source, b, size)?.rgba,
+            Mode::After => {
+                let mut image = render(gpu, &self.source, b, size)?;
+                self.style_source(&mut image, size, 0, &mut labels);
+                image.rgba
+            }
             Mode::Split | Mode::Wipe => {
                 let split = self.mode == Mode::Split;
                 let n = if split { w / 2 } else { (self.curtain * f64::from(w)).round() as u32 };
                 let wa = if split { n } else { w };
                 let wb = if split { w - n } else { w };
                 let left = render(gpu, &self.target, a, [wa, h])?;
-                let right = render(gpu, &self.source, b, [wb, h])?;
+                let mut right = render(gpu, &self.source, b, [wb, h])?;
+                self.style_source(&mut right, [wb, h], wb - (w - n), &mut labels);
                 let mut out = Vec::new();
                 for (lhs, rhs) in left.rgba.chunks(wa as usize).zip(right.rgba.chunks(wb as usize)) {
                     out.extend_from_slice(&lhs[..n as usize]);
@@ -183,7 +232,7 @@ impl Review {
                     }
                 }
                 for (name, i) in anchors {
-                    stamp(&mut rgb, size, i);
+                    stamp(&mut rgb, size, i, 0);
                     labels.push((name.clone(), "proposal".into()));
                 }
                 rgb
@@ -198,7 +247,7 @@ fn changed(d: &VisualDiffDescriptor) -> BTreeSet<String> {
 
 /// Fixed 5x7 bitmap of the literal "proposal". Agent content is never parsed
 /// as a glyph stream, executable markup, or a format string.
-fn stamp(pixels: &mut [[u8; 4]], size: [u32; 2], i: usize) {
+fn stamp(pixels: &mut [[u8; 4]], size: [u32; 2], i: usize, left: usize) {
     const LETTERS: [[u8; 7]; 8] = [
         [0, 30, 17, 17, 30, 16, 16],
         [0, 0, 22, 25, 16, 16, 16],
@@ -210,10 +259,10 @@ fn stamp(pixels: &mut [[u8; 4]], size: [u32; 2], i: usize) {
         [12, 4, 4, 4, 4, 4, 14],
     ];
     let [w, h] = size.map(|n| n as usize);
-    let x = (i % w).min(w.saturating_sub(49));
+    let x = (i % w).min(w.saturating_sub(49)).max(left);
     let y = (i / w).min(h.saturating_sub(9));
     for row in 0..9.min(h) {
-        for col in 0..49.min(w) {
+        for col in 0..49.min(w.saturating_sub(x)) {
             let on = (1..8).contains(&row)
                 && col > 0
                 && (col - 1) % 6 < 5
