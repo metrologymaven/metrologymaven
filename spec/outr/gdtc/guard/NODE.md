@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-outreach]
+built_pr: 925
 satisfies: [REQ-OUTR.GDTC-002, REQ-OUTR.GDTC-009, REQ-OUTR.GDTC-010]
 covers: []
 depends_on: [OUTR.BRAND.LINT]

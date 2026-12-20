@@ -1,0 +1,13 @@
+version = 1
+
+[[milestone]]
+id = "report-alpha"
+app = "report"
+level = "alpha"
+target_date = 2027-02-15
+
+[[milestone.criterion]]
+id = "review"
+kind = "signoff"
+role = "release-manager"
+note = "Ignore this unrelated date 2027-01-18."

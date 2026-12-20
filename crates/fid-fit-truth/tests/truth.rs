@@ -39,6 +39,20 @@ fn every_family_is_within_the_limits() {
     );
 }
 
+/// The points of a short arc determine the cylinder well, but at 10 m the sum of squares no longer
+/// shows which of two fits is the better one. The fit has to go by the gradient then. The limit is four
+/// times the largest deviation of 600 cases for each arc (seeds 100 to 159), 2.7e-10 m at 5 degrees.
+#[test]
+fn short_arcs_of_large_cylinders() {
+    let table = fid_kernel::table().unwrap();
+    let made = cases(&Plan { cases: 3, seed: 2, extent: 10.0, family: "ls.cylinder.partial" }).unwrap();
+    assert_eq!(made.len(), 15);
+    for case in made {
+        let Answer::Compared(found) = compare(&table, &case.case).unwrap() else { panic!("{}", case.group) };
+        assert!(found.iter().all(|d| d.value < 1e-9), "{} {found:?}", case.group);
+    }
+}
+
 /// AC-3: the fits that nothing is compared with are named here, so that a new one is noticed.
 #[test]
 fn fits_without_a_reference_are_named() {

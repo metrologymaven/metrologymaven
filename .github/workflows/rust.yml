@@ -794,3 +794,7 @@ jobs:
         if: needs.changes.outputs.run_wasm_kernel == 'true'
         shell: bash
         run: bash scripts/manifest-gen-ci.sh
+      - name: The reference module against cross-checked reference data (KRN.MAN.VAL.RUN)
+        if: needs.changes.outputs.run_wasm_kernel == 'true'
+        shell: bash
+        run: bash scripts/val-chain-ci.sh "$RUNNER_TEMP/fid-kernel-wasm.wasm" "$RUNNER_TEMP/val-chain"

@@ -54,7 +54,7 @@ Records the project's position under the EU Cyber Resilience Act (product class 
 - **AC-2** Given `draft/` (role still `draft`), then `classification_status` is `draft`.
 - **AC-3** (error path) Given `bad-final/` (`final = true`, one field draft), then `qual cra check-class` exits 1.
 - **AC-4** Given a missing `classification.toml`, then the status file has `classification_status = draft` with reason `missing`.
-- **AC-5** (joint) Given AC-2's status file and the `ECO.REL.PROC.GATES` fixture `cra-draft/`, then the gate lists every `eu_distribution` venue as disabled and does not block.
+- **AC-5** (joint) Given AC-2's status file and case `cra-draft` of the `ECO.REL.PROC.GATES` fixtures (`fixtures/rel/gates/cases.json`), then the gate lists every `eu_distribution` venue as disabled and does not block.
 
 ## Design
 

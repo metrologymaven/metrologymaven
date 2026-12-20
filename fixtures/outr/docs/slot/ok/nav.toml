@@ -1,0 +1,4 @@
+version = 1
+[[section]]
+title = "Home"
+items = [{ title = "Start", source = "index.md" }]

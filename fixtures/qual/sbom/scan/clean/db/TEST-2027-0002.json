@@ -1,0 +1,28 @@
+{
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "crates.io",
+    "name": "example-xml"
+   },
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "2.0.0"
+      },
+      {
+       "fixed": "2.0.2"
+      }
+     ],
+     "type": "ECOSYSTEM"
+    }
+   ]
+  }
+ ],
+ "database_specific": {
+  "severity": "HIGH"
+ },
+ "id": "TEST-2027-0002",
+ "modified": "2027-03-02T06:00:00Z"
+}

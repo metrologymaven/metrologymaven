@@ -55,7 +55,7 @@ The project's own answers to the supplier questionnaire a regulated customer sen
 
 - **Registry command(s):** none; repository check `cargo xtask qual vap check-supq --tree <dir>` (R0).
 - **Data structures:** `Answer { id, question, status, text: Untrusted<String>, evidence: Vec<EvidenceLink{ member_kind | path }>, gap_reason }`.
-- **Algorithm:** rule checks; member kinds from the `qual::evid::layout` enum shipped as JSON Schema.
+- **Algorithm:** rule checks; member kinds from the `fid_qual::evid::layout` enum shipped as JSON Schema.
 - **Errors:** `SUPQ-EVIDENCE(q)`, `SUPQ-GAP(q)`, `SUPQ-LINK(q)`.
 - **Determinism:** D0.
 - **Performance budget:** under 1 s.
