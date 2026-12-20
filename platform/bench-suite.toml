@@ -1,0 +1,79 @@
+# Synthetic CC-BY-4.0 inputs. Timeout proposals are unverified until measured.
+schema_version = 1
+suite_version = "1.0.0"
+
+[[workloads]]
+id = "load_10m"
+dataset = { id = "plat-cloud-10m-v1", sha256 = "sha256:ddb89ec1a1528689c72abbf8242d0f7dc826de80af904723507a0674c2fc9a9f" }
+repetitions = 3
+timeout_s = 60
+
+[[workloads.metrics]]
+name = "load_s"
+unit = "s"
+better = "lower"
+
+[[workloads.metrics]]
+name = "peak_mem"
+unit = "MiB"
+better = "lower"
+
+[[workloads]]
+id = "render_10m"
+dataset = { id = "plat-cloud-10m-v1", sha256 = "sha256:ddb89ec1a1528689c72abbf8242d0f7dc826de80af904723507a0674c2fc9a9f" }
+repetitions = 3
+timeout_s = 30
+
+[[workloads.metrics]]
+name = "fps"
+unit = "fps"
+better = "higher"
+
+[[workloads]]
+id = "render_software_1m"
+dataset = { id = "plat-scan-1m-v1", sha256 = "sha256:ba70ad1f01c9d67511cca327e50243d073e0ad5da695214a09b268cc5970859c" }
+repetitions = 3
+timeout_s = 30
+
+[[workloads.metrics]]
+name = "fps"
+unit = "fps"
+better = "higher"
+
+[[workloads]]
+id = "fit_1000"
+dataset = { id = "plat-part-1000-v1", sha256 = "sha256:7885b428a86ee1f05231fd085528e0275beaadfebef1ab73fcb7e391c899b20c" }
+repetitions = 3
+timeout_s = 30
+
+[[workloads.metrics]]
+name = "fit_s"
+unit = "s"
+better = "lower"
+
+[[workloads]]
+id = "compare_1m"
+dataset = { id = "plat-scan-1m-v1", sha256 = "sha256:ba70ad1f01c9d67511cca327e50243d073e0ad5da695214a09b268cc5970859c" }
+repetitions = 3
+timeout_s = 60
+
+[[workloads.metrics]]
+name = "compare_s"
+unit = "s"
+better = "lower"
+
+[[workloads.metrics]]
+name = "points_per_s"
+unit = "points_per_s"
+better = "higher"
+
+[[workloads]]
+id = "report_20p"
+dataset = { id = "plat-report-20p-v1", sha256 = "sha256:a2dcc94cd9112393ada8a0e271b6f110726127ed7f108c4b4c82043dbf039b63" }
+repetitions = 3
+timeout_s = 60
+
+[[workloads.metrics]]
+name = "report_s"
+unit = "s"
+better = "lower"
