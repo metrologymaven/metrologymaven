@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-VIZ.PICK.SELSET-001]
 covers: []
 depends_on: [VIZ.PICK.RESOLVE, VIZ.SHELL.PALETTE, CORE.REG.DEF]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-VIZ.RENDER.LOD-005, REQ-VIZ.RENDER.LOD-006]
 covers: [PW.VIZ.01]
 depends_on: [VIZ.RENDER.LOD.TRAV, VIZ.RENDER.FRAME.GRAPH, VIZ.RENDER.FRAME.TIER]
