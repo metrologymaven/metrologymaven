@@ -176,6 +176,8 @@ fixtures/viz/shlint/** -text
 # KRN.MAN.WASM: hand-encoded wasm modules, canonical calls and manifests, and the pinned runtime
 # settings whose SHA-256 is the manifest's replay_runtime.config_digest; compared byte for byte.
 fixtures/man/wasm/** -text
+# KRN.SOLV.CONIC.WRAP: the kernel manifest has the digest of this file.
+crates/fid-solv/solver-limits.json -text
 crates/fid-kernel-wasm/wasm-runtime.toml -text
 crates/fid-kernel-wasm/wasm-imports.allow -text
 # KRN.MAN.REPRO toolchain-digest cases: inputs hashed and expected records compared byte for byte by
@@ -283,3 +285,9 @@ fixtures/rdl/gen/make/** -text
 # CRLF rule for *.ps1 must not apply to these fixtures.
 fixtures/cli/completions/** -text
 fixtures/surfaces/*/completions/** -text
+# Public content and media fixtures include byte-exact journals and caption digests.
+fixtures/outr/video/** -text
+fixtures/outr/content/** -text
+fixtures/outr/repro/** -text
+fixtures/outr/launch/kit/** -text
+fixtures/outr/tut/** -text

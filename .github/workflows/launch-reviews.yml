@@ -1,0 +1,39 @@
+name: Launch review deadlines
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency: launch-review-deadlines
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p fid-outreach
+      - name: Read reviews and calculate deadlines in UTC
+        id: check
+        shell: bash
+        run: |
+          result=0
+          target/debug/fid-outreach review-due --today "$(date -u +%F)" \
+            --criteria launch/criteria.toml --reviews launch/reviews \
+            --rules crates/fid-brand-lint/rules/claim-rules.toml --json \
+            > "$RUNNER_TEMP/reviews.json" || result=$?
+          cat "$RUNNER_TEMP/reviews.json"
+          if (( result > 1 )); then exit "$result"; fi
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - name: Reconcile launch-review tracking issues
+        if: vars.LAUNCH_REVIEW_ISSUES == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/sync_launch_reviews.py "$RUNNER_TEMP/reviews.json"
+      - name: Flag overdue or malformed reviews
+        if: steps.check.outputs.result == '1'
+        run: exit 1

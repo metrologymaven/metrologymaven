@@ -1,0 +1,13 @@
+tool = "Example Survey"
+version = "1.0"
+assessor = "fixture-reviewer"
+date = 2027-01-04
+
+[criteria]
+self_hosted = { result = "pass", note = "Ran the saved release locally." }
+no_ip_storage = { result = "fail", note = "The proxy keeps addresses." }
+no_fingerprint = { result = "pass", note = "Inspected the client code." }
+no_third_party_cookies = { result = "pass", note = "Inspected a test session." }
+no_third_party_scripts = { result = "pass", note = "Reviewed the static asset list." }
+raw_export = { result = "pass", note = "Downloaded a sample CSV." }
+deletion = { result = "pass", note = "Removed the sample row." }

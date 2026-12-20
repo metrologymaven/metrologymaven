@@ -1,0 +1,20 @@
+{
+  "schema": "gdt-rule-status/v1",
+  "entries": [
+    {
+      "rule": "R0",
+      "revised_at": "2026-12-01T00:00:00Z",
+      "approvals": []
+    },
+    {
+      "rule": "R1",
+      "revised_at": "2026-12-01T00:00:00Z",
+      "approvals": []
+    },
+    {
+      "rule": "R2",
+      "revised_at": "2026-12-01T00:00:00Z",
+      "approvals": []
+    }
+  ]
+}

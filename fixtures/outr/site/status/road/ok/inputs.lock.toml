@@ -1,0 +1,15 @@
+[[input]]
+name = "INDEX.md"
+kind = "spec_report"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/INDEX.md"
+sha256 = "sha256:5ad760d167a174007ee033fb9ebdd9b5499833a957690c5a3f670b0b2b70c39f"
+
+[[input]]
+name = "milestones.toml"
+kind = "launch_plan"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/milestones.toml"
+sha256 = "sha256:ffe0d02a526cb85d5954bfdb483e8a9e092e48ca292f16c76bf3f4a0c1d48d16"
