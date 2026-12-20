@@ -3,6 +3,7 @@
 //! Names are untrusted display strings. They are never lookup keys or paths.
 mod commands;
 pub mod export;
+mod record;
 pub mod restore;
 
 use crate::{
