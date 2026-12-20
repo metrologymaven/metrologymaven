@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-scan-preview, fid-view-defs, fid-registry-build]
+built_pr: 931
 satisfies: [REQ-SCAN.CMP.GPUPV-002, REQ-SCAN.CMP.GPUPV-004, REQ-SCAN.CMP.GPUPV-005]
 covers: []
 depends_on: [SCAN.CMP.GPUPV.PVFIELD, SCAN.CMP.DEV.PRIM, VIZ.RENDER.FRAME, GEO.INDEX.BVH]

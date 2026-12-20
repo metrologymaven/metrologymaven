@@ -10,3 +10,5 @@ mod redaction;
 pub use inbox::command_defs as inbox_commands;
 #[cfg(feature = "settings")]
 pub use redaction::redaction_settings;
+
+pub mod scan;
