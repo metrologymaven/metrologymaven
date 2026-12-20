@@ -3,7 +3,7 @@
 use crate::{edit::*, MeshOpError};
 use fid_geo_types::Mesh;
 use fid_num::la::{lstsq, Mat};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 const FAILED: MeshOpError = MeshOpError::Op { code: "scan.mesh.fair_failed" };
 type Edges = BTreeMap<[u64; 2], Vec<(usize, Tri)>>;
 fn incidence(patch: &[Tri]) -> Edges {
@@ -85,6 +85,78 @@ fn refine(patch: &mut Vec<Tri>, v: &mut Vec<V>, limit: f64) -> Result<()> {
     }
 }
 
+// A quadratic graph is biharmonic in its tangent coordinates. Use it as
+// a lifting of the measured boundary data and solve the uniform bi-Laplacian
+// for the residual. Without this step, nonuniform patch valences introduce
+// artificial normal curvature even on an exact quadratic cap.
+struct Lifting {
+    origin: V,
+    x: V,
+    y: V,
+    normal: V,
+    height: [f64; 6],
+}
+impl Lifting {
+    fn terms(&self, p: V) -> [f64; 6] {
+        let d = sub(p, self.origin);
+        let (x, y) = (dot(d, self.x), dot(d, self.y));
+        [1., x, y, x * x, x * y, y * y]
+    }
+    fn offset(&self, p: V) -> V {
+        let h = self.height.iter().zip(self.terms(p)).map(|(a, b)| a * b).sum();
+        scale(self.normal, h)
+    }
+    fn fit(v: &[V], patch: &[Tri], base: usize, ring: &[BTreeSet<usize>]) -> Result<Option<Self>> {
+        let rim = patch.iter().flatten().map(|&i| i as usize).filter(|&i| i < base).collect::<BTreeSet<_>>();
+        let mut fixed = rim.clone();
+        for &i in &rim {
+            fixed.extend(ring[i].iter().copied().filter(|&j| j < base));
+        }
+        if rim.len() < 3 || fixed.len() < 6 {
+            return Ok(None);
+        }
+        let origin = scale(rim.iter().fold([0.; 3], |acc, &i| add(acc, v[i])), 1. / rim.len() as f64);
+        let mut axis = [0.; 3];
+        for &t in patch {
+            axis = add(axis, normal(v, t)?);
+        }
+        let len = norm(axis)?;
+        if len == 0. {
+            return Ok(None);
+        }
+        let n = scale(axis, 1. / len);
+        let reference = if n[0].abs() < 0.8 { [1., 0., 0.] } else { [0., 1., 0.] };
+        let tangent = cross(n, reference);
+        let x = scale(tangent, 1. / norm(tangent)?);
+        let mut size = 0f64;
+        for &i in &fixed {
+            size = size.max(norm(sub(v[i], origin))?);
+        }
+        if size == 0. {
+            return Ok(None);
+        }
+        let mut fit =
+            Self { origin, x: scale(x, 1. / size), y: scale(cross(n, x), 1. / size), normal: n, height: [0.; 6] };
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for i in fixed {
+            a.extend(fit.terms(v[i]));
+            b.push(dot(n, sub(v[i], origin)));
+        }
+        let design = Mat::new(b.len(), 6, a).map_err(|_| FAILED)?;
+        // Non-graph rims (for example a vertical return wall) may not
+        // constrain a quadratic. Fall back to the unlifted system there.
+        let Ok(solution) = lstsq(&design, &b, 1e-10) else {
+            return Ok(None);
+        };
+        if solution.diag.rank != 6 {
+            return Ok(None);
+        }
+        fit.height = solution.x.try_into().map_err(|_| FAILED)?;
+        Ok(Some(fit))
+    }
+}
+
 type Sparse = Vec<BTreeMap<usize, f64>>;
 fn inner(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
@@ -137,6 +209,8 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
     let n = v.len() - base;
     if n > 0 {
         let ring = adjacency(v.len(), mesh.triangles().chain(patch.iter().copied()))?;
+        let lifting = Lifting::fit(v, patch, base, &ring)?;
+        let offset = |p: V| lifting.as_ref().map_or([0.; 3], |m| m.offset(p));
         let mut a = vec![BTreeMap::new(); n];
         let mut rhs = vec![[0.; 3]; n];
         // Assemble L^T L from every row touching an interior vertex, including
@@ -152,7 +226,7 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
             let mut free = Vec::new();
             for (j, w) in std::iter::once((i, 1.)).chain(ns.iter().map(|&j| (j, -1. / ns.len() as f64))) {
                 if j < base {
-                    fixed = add(fixed, scale(v[j], w));
+                    fixed = add(fixed, scale(sub(v[j], offset(v[j])), w));
                 } else {
                     free.push((j - base, w));
                 }
@@ -184,6 +258,9 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
                 }
                 p[k] = x;
             }
+        }
+        for p in &mut v[base..] {
+            *p = add(*p, offset(*p));
         }
     }
     patch.iter().try_fold(0., |sum, &t| Ok(sum + area(v, t)?))
