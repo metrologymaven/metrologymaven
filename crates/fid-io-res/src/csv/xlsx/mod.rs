@@ -212,7 +212,11 @@ fn read_styles(pkg: &Package<'_>, budget: Budget) -> Result<(Vec<Option<XmlText>
     })?;
     Ok((styles, b))
 }
-pub fn read(data: &[u8], mut budget: Budget) -> Result<Workbook> {
+pub fn read(data: &[u8], budget: Budget) -> Result<Workbook> {
+    selected(data, budget, None)
+}
+/// Preflight the complete archive, but only materialise the requested worksheet.
+pub(super) fn selected(data: &[u8], mut budget: Budget, selected: Option<&str>) -> Result<Workbook> {
     budget.charge_bytes(data.len() as u64).map_err(|_| Error::Limit)?;
     let pkg = Package::open(data)?;
     let mut book = Workbook::default();
@@ -307,6 +311,9 @@ pub fn read(data: &[u8], mut budget: Budget) -> Result<Workbook> {
     for sheet in &mut book.sheets {
         if !parts.insert(sheet.part.clone()) {
             return Err(BAD);
+        }
+        if selected.is_some_and(|name| sheet.name.raw() != name) {
+            continue;
         }
         let mut cell = None;
         let mut formula = None;

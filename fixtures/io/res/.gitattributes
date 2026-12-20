@@ -1,2 +1,2 @@
-*.dfq -text
+*.dfq -text whitespace=cr-at-eol
 /csv/in/*.csv -text

@@ -35,8 +35,9 @@ fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
         .collect()
 }
 fn workbook(bytes: &[u8], name: &str, warnings: &mut Vec<(&'static str, String)>) -> Result<Vec<Row>> {
-    let book = xlsx::read(bytes, Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?)
-        .map_err(|e| e.code())?;
+    let book =
+        xlsx::selected(bytes, Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?, Some(name))
+            .map_err(|e| e.code())?;
     let sheet = book.sheets.iter().find(|s| s.name.raw() == name).ok_or("sheet_not_found")?;
     Ok(sheet
         .table()
@@ -59,6 +60,11 @@ fn workbook(bytes: &[u8], name: &str, warnings: &mut Vec<(&'static str, String)>
         })
         .collect())
 }
+/// Resolve an explicitly supplied map through the same root authority as the data.
+pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Option<&str>) -> Result<ColumnMap> {
+    let file = roots.resolve_import(principal, source.ok_or("colmap_required")?).map_err(|e| e.code())?;
+    map::load_user_map(file.file).map_err(|e| e.code().into())
+}
 pub fn import(
     bytes: &[u8],
     map: Option<&ColumnMap>,
@@ -74,7 +80,9 @@ pub fn import(
         return Err("limit_exceeded".into());
     }
     let mut warnings = vec![];
-    let mut rows = if bytes.starts_with(b"PK\x03\x04") {
+    let workbook_input = bytes.starts_with(b"PK\x03\x04");
+    let sheet = sheet.filter(|_| workbook_input);
+    let mut rows = if workbook_input {
         workbook(bytes, sheet.ok_or("sheet_required")?, &mut warnings)?
     } else {
         delimited(bytes, map)?
@@ -110,6 +118,7 @@ pub fn import(
     let mut normalized = 0;
     let mut software = None;
     for row in rows {
+        let mut changed = 0;
         let mut fields = BTreeMap::new();
         let mut parse = || -> Result<_> {
             for &(c, i) in &slots {
@@ -129,12 +138,14 @@ pub fn import(
                     continue;
                 };
                 let v = if c.field.field_type() == FieldType::Decimal {
-                    let s = if sheet.is_some() && raw.contains('.') {
+                    let s = if workbook_input && raw.contains('.') {
+                        // Native numeric cells are point-decimal regardless of the CSV dialect.
+                        map.dialect().from_point_decimal(raw).map_err(|_| fail())?;
                         raw.clone()
                     } else {
                         map.dialect().to_point_decimal(raw).map_err(|_| fail())?
                     };
-                    normalized += usize::from(&s != raw);
+                    changed += usize::from(&s != raw);
                     s
                 } else {
                     raw.clone()
@@ -154,7 +165,10 @@ pub fn import(
             Ok(source_row(&fields, char_id))
         };
         match parse() {
-            Ok(r) => values.push(r),
+            Ok(r) => {
+                normalized += changed;
+                values.push(r)
+            }
             Err(e) if skip => dropped.push(e),
             Err(e) => return Err(e),
         }

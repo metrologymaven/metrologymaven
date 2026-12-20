@@ -101,7 +101,7 @@ impl ReportExportError {
 impl fmt::Display for ReportExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ReportExportError::Label(e) => write!(f, "{} for {}", e.code(), e.record),
+            ReportExportError::Label(e) => write!(f, "{} for {}", e.code(), UntrustedText::new(&e.record).as_display()),
             ReportExportError::ReportNotFound { digest } => {
                 write!(f, "report_not_found: {}", digest.as_str())
             }

@@ -139,23 +139,6 @@ pub fn render(rows: &[ResultRow], map: &ColumnMap) -> Result<Rendered, OutError>
     check_rows(rows)?;
     crate::ilabel::ensure_interpretation_label(rows, crate::ilabel::LabelCapability::csv(map), "csv")
         .map_err(OutError::Label)?;
-    let labelled;
-    let rows = if map.has_field(Field::Interpretation) {
-        labelled =
-            rows.iter()
-                .cloned()
-                .map(|r| {
-                    if r.get(Field::Interpretation).is_none() {
-                        r.with(Field::Interpretation, "signed_off")
-                    } else {
-                        r
-                    }
-                })
-                .collect::<Vec<_>>();
-        labelled.as_slice()
-    } else {
-        rows
-    };
     if rows.is_empty() {
         return Err(OutError::NoResults);
     }

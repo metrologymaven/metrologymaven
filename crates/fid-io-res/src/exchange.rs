@@ -214,7 +214,7 @@ impl import::Reader for Reader<'_> {
         sink.declare("normalized_decimals", UntrustedText::new(&batch.normalized.to_string()));
         let record = batch.transcription.record();
         sink.add_entity(
-            "transcription_record",
+            "results.transcription_record",
             &UntrustedText::new(&record.id().to_string()),
             &record.to_canonical_json().map_err(|e| malformed(e.code()))?,
             Position::byte(0),
@@ -222,7 +222,7 @@ impl import::Reader for Reader<'_> {
         )?;
         for result in batch.transcription.results() {
             sink.add_entity(
-                "transcribed_result",
+                "results.transcribed_result",
                 &UntrustedText::new(&result.id().to_string()),
                 &result.to_canonical_json().map_err(|e| malformed(e.code()))?,
                 Position::byte(0),

@@ -49,7 +49,9 @@ pub fn ensure_interpretation_label(
     let mut per_record = vec![];
     for r in rows {
         let label = match r.get(Field::Interpretation) {
-            Some("signed_off") | None => Interpretation::SignedOff, // pre-label result rows have no GD&T interpretation
+            // Legacy rows have no interpretation. A blank cell must never imply approval.
+            None => continue,
+            Some("signed_off") => Interpretation::SignedOff,
             Some("provisional") if capability != LabelCapability::None => Interpretation::Provisional,
             _ => return Err(ExportError { record: r.result_id().to_owned(), target }),
         };

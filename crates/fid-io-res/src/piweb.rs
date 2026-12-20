@@ -36,3 +36,17 @@ pub fn target(directory: &str, rows: &[ResultRow], run: &str) -> Result<String> 
     RootHandle::parse(&target).map_err(|e| e.code())?;
     Ok(target)
 }
+
+/// Run the conditional command with the caller's target directory. The envelope
+/// journals the final path, so replay never needs a clock or filename heuristic.
+pub fn export_to_dir(
+    env: &fid_io_reg::env::export::ExportEnv<'_>,
+    mut params: fid_io_reg::env::export::ExportParams,
+    rows: &[ResultRow],
+    run: &str,
+) -> Result<fid_io_reg::env::export::ExportOutput> {
+    use fid_io_reg::env::export::ExportRun;
+    let command = out::command(true)?;
+    params.target = target(&params.target, rows, run)?;
+    command.run(env, &params, rows).map_err(|e| e.code().into())
+}

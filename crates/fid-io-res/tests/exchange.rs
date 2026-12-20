@@ -129,6 +129,99 @@ fn guards() {
     assert_eq!(piweb::render(&rows).unwrap_err().code, "interpretation_label_unsupported");
     let map = load_user_map_bytes(&data("csv/in/labels.json")).unwrap();
     assert!(String::from_utf8(render(&rows, &map).unwrap().bytes).unwrap().contains("provisional"));
+    let legacy = ResultRow::new("legacy")
+        .with(Field::CharacteristicId, "C1")
+        .with(Field::Actual, "1.50")
+        .with(Field::Unit, "mm");
+    let text = String::from_utf8(render(&[legacy], &map).unwrap().bytes).unwrap();
+    assert!(!text.contains("signed_off"));
     assert!(ensure_interpretation_label(&rows, LabelCapability::report(None), "report").is_err());
     assert!(ensure_interpretation_label(&rows, LabelCapability::report(Some("RPT.MODEL.FMT")), "report").is_ok());
+}
+
+use fid_io_reg::{
+    env::{
+        export::{ExportEnv, ExportParams, ExportRun, SourceRef},
+        import::{register_import_events, ImportEnv, ImportParams, ImportRun},
+    },
+    prov::{PrincipalCommit, PrincipalKind},
+    Registry, RootAccess, RootId, RootSet,
+};
+use fid_project::{ElementTypeDef, ElementTypeRegistry, Tree};
+use fid_replay::ReplayOutcome;
+
+#[test]
+fn command_roundtrip() {
+    let project = Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap();
+    let mut registry = Registry::new();
+    register(&mut registry, kset::TABLE).unwrap();
+    let mut opts = input();
+    opts.software = Some("VendorC 2");
+    let writer = out::command(false).unwrap();
+    let expected = data("aqdef/out/r.golden.dfq");
+    let model = load_records(&data("aqdef/out/records.json")).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "fid-interop-res-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut roots = RootSet::new();
+    roots.insert(
+        RootId::new("in").unwrap(),
+        RootAccess::Import,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in"),
+    );
+    roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &dir);
+    let map = csv::load_map(&roots, fid_io_reg::Principal::Agent, Some("root://in/user_map.json")).unwrap();
+    let reader = import_command(opts, Table::Csv { map: &map, sheet: None, skip: false }).unwrap();
+    let history = import_command(input(), Table::Aqdef).unwrap();
+    roots.insert(
+        RootId::new("history").unwrap(),
+        RootAccess::Import,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/aqdef/in"),
+    );
+    let mut types = ElementTypeRegistry::new();
+    for kind in ["results.transcription_record", "results.transcribed_result"] {
+        types
+            .register(ElementTypeDef::new(kind, fid_canon::parse(br#"{"type":"object"}"#).unwrap(), "result").unwrap())
+            .unwrap();
+    }
+    register_import_events(&mut types, &[reader.id(), history.id()]).unwrap();
+    let before = Tree::new(project, std::sync::Arc::new(types)).unwrap();
+    let commitment =
+        PrincipalCommit { kind: PrincipalKind::Agent, commit: fid_canon::Digest([1; 32]), on_behalf_of_commit: None };
+    let env = ImportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent, commitment, &before, project);
+    let params = ImportParams::new("root://in/cmm_export.csv");
+    let plan = reader.prepare(&env, &params, None).unwrap();
+    let event = plan.event().clone();
+    let recorded = String::from_utf8(event.to_json().unwrap()).unwrap();
+    assert!(recorded.contains("example.results"));
+    assert_eq!(reader.replay(&env, &event, plan.events()).unwrap(), ReplayOutcome::Identical);
+    let mut after = before.clone();
+    let committed = plan.commit(&mut after).unwrap();
+    assert_eq!(committed.report.entity_counts().values().sum::<u64>(), 41);
+    let raw = ImportParams::new("C:/untrusted.json");
+    assert_eq!(reader.prepare(&env, &raw, None).unwrap_err().code(), "raw_path_forbidden");
+    let plan = history.prepare(&env, &ImportParams::new("root://history/history.dfq"), None).unwrap();
+    assert_eq!(history.replay(&env, plan.event(), plan.events()).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(plan.commit(&mut before.clone()).unwrap().report.entity_counts().values().sum::<u64>(), 101);
+    let target = "root://out/copy.dfq";
+    let src = SourceRef::One(project.to_string());
+    let export = ExportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent);
+    let params = ExportParams::new(src, None, target);
+    let report = writer.run(&export, &params, &model).unwrap();
+    assert_eq!(std::fs::read(dir.join("copy.dfq")).unwrap(), expected);
+    assert!(writer.run(&export, &params, &model).is_err());
+    std::fs::remove_file(dir.join("copy.dfq")).unwrap();
+    assert_eq!(writer.replay(&export, &report.event, &model).unwrap(), ReplayOutcome::Identical);
+    let rows = load_records(&data("piweb/records.json")).unwrap();
+    let params = ExportParams::new(SourceRef::One(project.to_string()), None, "root://out/");
+    let result = piweb::export_to_dir(&export, params.clone(), &rows, "run:1").unwrap();
+    let path = dir.join("P_1_run_1_2026-11-04.dfq");
+    assert_eq!(std::fs::read(&path).unwrap(), data("piweb/piweb.golden.dfq"));
+    assert_eq!(piweb::export_to_dir(&export, params, &rows, "run:1").err().unwrap().code, "target_exists");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(out::command(true).unwrap().replay(&export, &result.event, &rows).unwrap(), ReplayOutcome::Identical);
+    std::fs::remove_dir_all(dir).unwrap();
 }
