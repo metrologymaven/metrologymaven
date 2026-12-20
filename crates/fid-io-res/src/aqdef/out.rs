@@ -103,7 +103,17 @@ pub fn render(rows: &[ResultRow], profile: &str) -> Result<Output> {
         if get(r, Field::PartId) != get(first, Field::PartId) {
             return Err("multiple_parts".into());
         }
-        by_char.entry(get(r, Field::CharacteristicId)).or_insert(r);
+        let previous = *by_char.entry(get(r, Field::CharacteristicId)).or_insert(r);
+        for field in table.fields.values().filter(|f| f.level == "char") {
+            let mapped = Field::parse(&field.maps_to).ok_or("invalid_field")?;
+            if get(previous, mapped) != get(r, mapped) {
+                return Err(Error {
+                    code: "characteristic_metadata_conflict",
+                    at: r.result_id().into(),
+                    column: field.maps_to.clone(),
+                });
+            }
+        }
     }
     let mut indices = BTreeMap::new();
     writer.put("K0100", "", &by_char.len().to_string())?;

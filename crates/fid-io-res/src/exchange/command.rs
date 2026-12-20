@@ -1,0 +1,204 @@
+//! Result command projection and binding. The host supplies an immutable index
+//! and ordered stage snapshot. File handles are resolved by IO.REG, never by
+//! constructing operating-system paths from the parameters.
+use super::*;
+use crate::{
+    aqdef,
+    csv::{out::ResultRow, r#in as csv_input},
+    piweb,
+};
+use fid_canon::CValue::{Arr, Bool, Num, Obj, Str};
+use fid_io_reg::env::{
+    export::{ExportEnv, ExportOutput, ExportParams, ExportRun},
+    import::{ImportEnv, ImportError, ImportParams, ImportRun, PreparedImport},
+};
+use fid_registry::{CommandDef, DefError};
+
+fn string() -> CValue {
+    Obj(BTreeMap::from([
+        ("type".into(), Str("string".into())),
+        ("minLength".into(), Num(1.)),
+        ("maxLength".into(), Num(4096.)),
+        ("x-untrusted".into(), Bool(true)),
+    ]))
+}
+fn handle(extension: Option<&str>) -> CValue {
+    let mut schema = string();
+    if let Obj(props) = &mut schema {
+        props.insert("path_like".into(), Bool(true));
+        if let Some(ext) = extension {
+            props.insert("x-extensions".into(), Arr(vec![Str(ext.into())]));
+        }
+    }
+    schema
+}
+pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, DefError> {
+    let name = def.id.to_string();
+    let bad = || DefError::BadId(name.clone());
+    let Obj(schema) = &mut def.params_schema else { return Err(bad()) };
+    let Some(Obj(props)) = schema.get_mut("properties") else { return Err(bad()) };
+    props.remove("options");
+    let required = if name.starts_with("import.") {
+        props.insert("source_software".into(), string());
+        props.insert("source_version".into(), string());
+        if name == "import.results_csv" {
+            props.insert("map".into(), handle(Some("json")));
+            props.insert("sheet".into(), string());
+            props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
+            ["source", "map"].as_slice()
+        } else {
+            ["source"].as_slice()
+        }
+    } else {
+        props.remove("source");
+        props.remove("force_extension");
+        props.insert("stages".into(), string());
+        if name == "export.results_piweb" {
+            props.remove("target");
+            // A directory handle is resolved as a folder. Only the generated
+            // .dfq child becomes the final target of the IO.REG writer.
+            props.insert("target_dir".into(), handle(None));
+            ["stages", "target_dir"].as_slice()
+        } else {
+            props.insert(
+                "profile".into(),
+                Obj(BTreeMap::from([
+                    ("type".into(), Str("string".into())),
+                    ("enum".into(), Arr(vec![Str("default".into()), Str("piweb".into())])),
+                ])),
+            );
+            ["stages", "target"].as_slice()
+        }
+    };
+    schema.insert("required".into(), Arr(required.iter().map(|k| Str((*k).into())).collect()));
+    Ok(def)
+}
+
+fn io_handle(input: &str) -> String {
+    if input.starts_with("root://") {
+        return input.into();
+    }
+    input.strip_prefix("root:").map_or_else(|| input.into(), |relative| format!("root://{relative}"))
+}
+fn field<'a>(values: &'a BTreeMap<String, CValue>, key: &str) -> Result<Option<&'a str>> {
+    match values.get(key) {
+        Some(Str(s)) if !s.is_empty() && s.len() <= 4096 => Ok(Some(s)),
+        None => Ok(None),
+        _ => Err("bad_params".into()),
+    }
+}
+fn diagnostic(error: Error) -> ImportError {
+    ImportError::Diagnostic { code: error.code, at: None, details: vec![] }
+}
+
+/// Parse the actual registered parameters. The captured map identity, source,
+/// sheet and row policy are recorded by the common import envelope.
+pub fn prepare<'a>(
+    id: &str,
+    env: &ImportEnv<'_>,
+    value: &'a CValue,
+    mut input: Input<'a>,
+    blobs: Option<&mut dyn import::BlobSink>,
+) -> std::result::Result<PreparedImport, ImportError> {
+    let Obj(values) = value else { return Err(ImportError::BadParams("expected parameters")) };
+    let mut generic = values.clone();
+    if generic.contains_key("options") {
+        return Err(ImportError::BadParams("unknown options"));
+    }
+    input.software = field(values, "source_software").map_err(diagnostic)?.or(input.software);
+    input.version = field(values, "source_version").map_err(diagnostic)?.or(input.version);
+    generic.remove("source_software");
+    generic.remove("source_version");
+    let map;
+    let table = match id {
+        csv_input::COMMAND => {
+            let path = field(values, "map").map_err(diagnostic)?.ok_or_else(|| diagnostic("colmap_required".into()))?;
+            if !path.ends_with(".json") {
+                return Err(ImportError::Io(IoError::FormatMismatch));
+            }
+            let path = io_handle(path);
+            let file = env.roots.resolve_import(env.principal, &path)?;
+            map = crate::csv::map::load_user_map(file.file).map_err(|e| diagnostic(e.code().into()))?;
+            let sheet = field(values, "sheet").map_err(diagnostic)?;
+            let skip = match generic.remove("skip_bad_rows") {
+                Some(Bool(b)) => b,
+                None => false,
+                _ => return Err(ImportError::BadParams("skip_bad_rows must be boolean")),
+            };
+            generic.remove("map");
+            generic.remove("sheet");
+            Table::Csv { map: &map, sheet, skip }
+        }
+        aqdef::r#in::COMMAND => Table::Aqdef,
+        _ => return Err(diagnostic("command_not_found".into())),
+    };
+    let mut params = ImportParams::from_value(&Obj(generic), false)?;
+    params.source = io_handle(&params.source);
+    let command = import_command(input, table).map_err(diagnostic)?;
+    command.prepare(env, &params, blobs)
+}
+
+/// A stage is resolved by the host from the selected run at one document head.
+pub struct Stage<'a> {
+    pub name: &'a str,
+    pub rows: &'a [ResultRow],
+}
+fn select<'a>(stages: &'a [Stage<'_>], range: &str) -> Result<&'a [Stage<'a>]> {
+    let (start, end) = range.split_once("..").unwrap_or((range, range));
+    let index = |name: &str| -> Result<usize> {
+        let mut found = stages.iter().enumerate().filter(|(_, s)| s.name == name);
+        let (i, _) = found.next().ok_or("stage_not_found")?;
+        if found.next().is_some() {
+            return Err("stage_ambiguous".into());
+        }
+        Ok(i)
+    };
+    stages.get(index(start)?..=index(end)?).filter(|s| !s.is_empty()).ok_or_else(|| "invalid_stage_range".into())
+}
+
+/// Resolve stages to immutable source IDs, derive the PiWeb filename where
+/// applicable, then use the same atomic writer and replay event as export.file.
+pub fn run_export(
+    id: &str,
+    env: &ExportEnv<'_>,
+    value: &CValue,
+    run: &str,
+    stages: &[Stage<'_>],
+) -> Result<ExportOutput> {
+    let Obj(values) = value else { return Err("bad_params".into()) };
+    if ["source", "options", "force_extension"].iter().any(|key| values.contains_key(*key)) {
+        return Err("bad_params".into());
+    }
+    let piweb = match id {
+        piweb::COMMAND => true,
+        aqdef::out::COMMAND => false,
+        _ => return Err("command_not_found".into()),
+    };
+    let writer = aqdef::out::command(piweb)?;
+    let range = field(values, "stages")?.ok_or("stages_required")?;
+    let rows = select(stages, range)?.iter().flat_map(|s| s.rows.iter().cloned()).collect::<Vec<_>>();
+    let mut generic = values.clone();
+    generic.remove("stages");
+    generic.insert("source".into(), Arr(rows.iter().map(|r| Str(r.result_id().into())).collect()));
+    let mut options = BTreeMap::from([("stages".into(), Str(range.into())), ("run".into(), Str(run.into()))]);
+    if piweb {
+        if generic.contains_key("target") {
+            return Err("bad_params".into());
+        }
+        let folder = io_handle(field(values, "target_dir")?.ok_or("target_dir_required")?);
+        generic.remove("target_dir");
+        generic.insert("target".into(), Str(piweb::target(&folder, &rows, run)?));
+    } else {
+        let target = io_handle(field(values, "target")?.ok_or("target_required")?);
+        generic.insert("target".into(), Str(target));
+        let profile = field(values, "profile")?.unwrap_or("default");
+        generic.remove("profile");
+        options.insert("profile".into(), Str(profile.into()));
+    }
+    generic.insert("options".into(), Obj(options));
+    let params = ExportParams::from_value(&Obj(generic), false).map_err(|e| e.code())?;
+    writer.run(env, &params, &rows).map_err(|e| match e {
+        export::ExportError::Writer(IoError::Malformed { reason, .. }) => reason.into(),
+        _ => e.code().into(),
+    })
+}

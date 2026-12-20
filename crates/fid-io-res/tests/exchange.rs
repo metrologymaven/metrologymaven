@@ -107,6 +107,13 @@ fn exports() {
         for (a, b) in records.iter().zip(b.transcription.results()) {
             assert!(b.value().is(a.get(Field::Actual).unwrap()))
         }
+        let signed = br#"{"interpretation":"signed_off","interpretation_rules":[{"status":"signed_off"}],"schema":"fid.gdt-result/2"}"#;
+        let trusted = records[0].clone().with_gdt_record(signed);
+        assert_eq!(trusted.get(Field::Interpretation), Some("signed_off"));
+        out::render(&[trusted], "default").unwrap();
+        let mut mixed = records.clone();
+        mixed[3] = mixed[3].clone().with(Field::Unit, "in");
+        assert_eq!(out::render(&mixed, "default").unwrap_err().code, "characteristic_metadata_conflict");
         let long = records[0].clone().with(Field::CharacteristicName, &"x".repeat(100));
         assert_eq!(out::render(&[long], "default").unwrap().warnings.len(), 1);
         assert_eq!(
@@ -122,7 +129,18 @@ fn guards() {
         .with(Field::Actual, "1.50")
         .with(Field::Unit, "mm")
         .with(Field::Interpretation, "provisional");
-    let rows = [row];
+    use fid_canon::CValue::{Obj, Str};
+    let Obj(cases) = fid_canon::parse(&data("../../gdt/interp/cases.json")).unwrap() else { unreachable!() };
+    let Obj(cases) = &cases["cases"] else { unreachable!() };
+    let Obj(case) = &cases["position_mmc_mixed"] else { unreachable!() };
+    let Obj(mut record) = case["expect"].clone() else { unreachable!() };
+    record.remove("verification");
+    record.insert("schema".into(), Str("fid.gdt-result/2".into()));
+    record.insert("interpretation".into(), Str("signed_off".into()));
+    let bytes = fid_canon::to_canonical_bytes(&Obj(record)).unwrap();
+    let unverified = row.clone().with(Field::Interpretation, "signed_off");
+    assert!(piweb::render(&[unverified]).is_err());
+    let rows = [row.with_gdt_record(&bytes).with(Field::Interpretation, "signed_off")];
     let map = load_user_map_bytes(&data("csv/in/user_map.json")).unwrap();
     assert_eq!(render(&rows, &map).unwrap_err().code(), "interpretation_label_unsupported");
     assert_eq!(out::render(&rows, "default").unwrap_err().at, "provisional-result");
@@ -192,6 +210,32 @@ fn command_roundtrip() {
     let commitment =
         PrincipalCommit { kind: PrincipalKind::Agent, commit: fid_canon::Digest([1; 32]), on_behalf_of_commit: None };
     let env = ImportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent, commitment, &before, project);
+    let defs = command_defs().unwrap();
+    let schema = |id: &str| {
+        let d = defs.iter().find(|d| d.id.to_string() == id).unwrap();
+        String::from_utf8(fid_canon::to_canonical_bytes(&d.params_schema).unwrap()).unwrap()
+    };
+    for key in ["map", "sheet", "skip_bad_rows", "source_software"] {
+        assert!(schema("import.results_csv").contains(key));
+    }
+    assert!(schema("export.results_piweb").contains("target_dir"));
+    assert!(!schema("export.results_piweb").contains("\"source\""));
+    let project_import =
+        |json: &[u8]| command::prepare(csv::COMMAND, &env, &fid_canon::parse(json).unwrap(), input(), None);
+    let plan=project_import(br#"{"source":"root:in/missing_actual.csv","map":"root:in/user_map.json","source_software":"VendorC 2","skip_bad_rows":true}"#).unwrap();
+    assert_eq!(plan.report().dropped_total(), 1);
+    let plan=project_import(br#"{"source":"root://in/readings.xlsx","sheet":"Data","map":"root://in/user_map.json","source_software":"VendorC 2"}"#).unwrap();
+    assert_eq!(plan.report().warnings_total(), 2);
+    let err = project_import(br#"{"source":"root://in/readings.xlsx"}"#).unwrap_err();
+    assert_eq!(err.code(), "colmap_required");
+    let bad = ImportParams::new("root://in/missing_actual.csv");
+    let error = reader.prepare(&env, &bad, None).unwrap_err();
+    assert_eq!(error.code(), "malformed");
+    assert!(error.to_string().contains("line 7") && error.to_string().contains("actual"), "{error}");
+    let bad = ImportParams::new("root://history/garbage_line.dfq");
+    assert!(history.prepare(&env, &bad, None).unwrap_err().to_string().contains("line 12"));
+    let missing = ImportParams::new("root://history/no_software.dfq");
+    assert_eq!(history.prepare(&env, &missing, None).unwrap_err().code(), "source_software_required");
     let params = ImportParams::new("root://in/cmm_export.csv");
     let plan = reader.prepare(&env, &params, None).unwrap();
     let event = plan.event().clone();
@@ -223,5 +267,29 @@ fn command_roundtrip() {
     assert_eq!(piweb::export_to_dir(&export, params, &rows, "run:1").err().unwrap().code, "target_exists");
     std::fs::remove_file(path).unwrap();
     assert_eq!(out::command(true).unwrap().replay(&export, &result.event, &rows).unwrap(), ReplayOutcome::Identical);
+    let names = ["S1", "S2", "S3", "S4", "S5"];
+    for (id, rows, json, file, expected) in [
+        (
+            out::COMMAND,
+            &model,
+            r#"{"stages":"S1..S5","target":"root:out/stages.dfq","profile":"default"}"#,
+            "stages.dfq",
+            "aqdef/out/r.golden.dfq",
+        ),
+        (
+            piweb::COMMAND,
+            &rows,
+            r#"{"stages":"S1..S4","target_dir":"root://out/"}"#,
+            "P_1_run_2_2026-11-04.dfq",
+            "piweb/piweb.golden.dfq",
+        ),
+    ] {
+        let stages =
+            names.iter().zip(rows.chunks(3)).map(|(name, rows)| command::Stage { name, rows }).collect::<Vec<_>>();
+        let values = fid_canon::parse(json.as_bytes()).unwrap();
+        command::run_export(id, &export, &values, "run:2", &stages).unwrap();
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), data(expected));
+        assert_eq!(command::run_export(id, &export, &values, "run:2", &stages).err().unwrap().code, "target_exists");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

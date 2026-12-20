@@ -178,10 +178,9 @@ pub struct ReportStream<'a> {
 
 /// Read-only view of the project's rendered-report blob store (CORE.STO.CAS + RPT metadata).
 pub trait ReportBlobStore {
-    /// Trusted render metadata for a blob. Legacy report blobs have no attached result rows.
-    fn label_envelope(&self, _digest: &Digest) -> (&[crate::csv::out::ResultRow], Option<&str>) {
-        (&[], None)
-    }
+    /// Trusted render metadata for a blob. An implementation must explicitly
+    /// identify any linked result rows and the report renderer.
+    fn label_envelope(&self, digest: &Digest) -> (&[crate::csv::out::ResultRow], Option<&str>);
     /// Opens the rendered report blob for `digest`, or returns `Ok(None)` if absent.
     fn open_report(&self, digest: &Digest) -> Result<Option<ReportStream<'_>>, ReportExportError>;
 }
@@ -190,6 +189,7 @@ pub trait ReportBlobStore {
 #[derive(Debug, Default, Clone)]
 pub struct MemoryReportStore {
     blobs: BTreeMap<Digest, (String, Vec<u8>)>,
+    envelopes: BTreeMap<Digest, (Vec<crate::csv::out::ResultRow>, Option<String>)>,
 }
 
 impl MemoryReportStore {
@@ -205,6 +205,20 @@ impl MemoryReportStore {
         digest
     }
 
+    /// Store a report with its associated record set and trusted renderer ID.
+    /// The renderer belongs to the store, never to a caller's export parameters.
+    pub fn insert_rendered(
+        &mut self,
+        media_type: impl Into<String>,
+        bytes: Vec<u8>,
+        rows: Vec<crate::csv::out::ResultRow>,
+        renderer: Option<&str>,
+    ) -> Digest {
+        let digest = self.insert(media_type, bytes);
+        self.envelopes.insert(digest, (rows, renderer.map(str::to_owned)));
+        digest
+    }
+
     /// Stores `bytes` under an explicit `digest` (useful for corruption / mismatch tests).
     pub fn insert_under_digest(&mut self, digest: Digest, media_type: impl Into<String>, bytes: Vec<u8>) {
         self.blobs.insert(digest, (media_type.into(), bytes));
@@ -217,6 +231,12 @@ impl MemoryReportStore {
 }
 
 impl ReportBlobStore for MemoryReportStore {
+    fn label_envelope(&self, digest: &Digest) -> (&[crate::csv::out::ResultRow], Option<&str>) {
+        match self.envelopes.get(digest) {
+            Some((rows, renderer)) => (rows, renderer.as_deref()),
+            None => (&[], None),
+        }
+    }
     fn open_report(&self, digest: &Digest) -> Result<Option<ReportStream<'_>>, ReportExportError> {
         Ok(self.blobs.get(digest).map(|(media_type, bytes)| ReportStream {
             media_type: media_type.clone(),

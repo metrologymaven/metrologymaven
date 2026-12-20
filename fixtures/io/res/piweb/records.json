@@ -11,7 +11,6 @@
       "timestamp_text": "2026-11-01T01:01:01Z",
       "record_status": "transcribed",
       "evaluation_basis": "RESULTS_ONLY",
-      "interpretation": "signed_off",
       "source_software": "VendorC",
       "source_version": "2"
     },
@@ -24,8 +23,7 @@
       "actual": "1.200",
       "timestamp_text": "2026-11-01T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000013",
@@ -36,8 +34,7 @@
       "actual": "1.300",
       "timestamp_text": "2026-11-01T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000021",
@@ -48,8 +45,7 @@
       "actual": "2.100",
       "timestamp_text": "2026-11-02T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000022",
@@ -60,8 +56,7 @@
       "actual": "2.200",
       "timestamp_text": "2026-11-02T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000023",
@@ -72,8 +67,7 @@
       "actual": "2.300",
       "timestamp_text": "2026-11-02T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000031",
@@ -84,8 +78,7 @@
       "actual": "3.100",
       "timestamp_text": "2026-11-03T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000032",
@@ -96,8 +89,7 @@
       "actual": "3.200",
       "timestamp_text": "2026-11-03T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000033",
@@ -108,8 +100,7 @@
       "actual": "3.300",
       "timestamp_text": "2026-11-03T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000041",
@@ -120,8 +111,7 @@
       "actual": "4.100",
       "timestamp_text": "2026-11-04T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000042",
@@ -132,8 +122,7 @@
       "actual": "4.200",
       "timestamp_text": "2026-11-04T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     },
     {
       "result_id": "018ee362-73fa-7000-8000-000000000043",
@@ -144,8 +133,7 @@
       "actual": "4.300",
       "timestamp_text": "2026-11-04T01:01:01Z",
       "record_status": "measured",
-      "evaluation_basis": "POINTS",
-      "interpretation": "signed_off"
+      "evaluation_basis": "POINTS"
     }
   ]
 }

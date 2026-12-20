@@ -1,4 +1,5 @@
 //! Shared checked result import and IO.REG command adapters.
+pub mod command;
 use crate::{
     csv::map::{ColumnMap, Field},
     trans::model::*,
@@ -190,7 +191,23 @@ impl import::Reader for Reader<'_> {
             Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, Some(map), *sheet, *skip, &self.input),
             Table::Aqdef => crate::aqdef::r#in::import(&bytes, &self.input),
         }
-        .map_err(|e| malformed(e.code))?;
+        .map_err(|e| {
+            let at = e.at.parse::<u32>().ok().map(|line| {
+                let offset = if line <= 1 {
+                    0
+                } else {
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| **b == b'\n')
+                        .nth((line - 2) as usize)
+                        .map_or(0, |(i, _)| i + 1)
+                };
+                Position { byte: offset as u64, line: Some(line), col: None }
+            });
+            let details = [e.at, e.column].into_iter().filter(|s| !s.is_empty());
+            sink.reject(e.code, at, details)
+        })?;
         if let Some(unit) = batch
             .transcription
             .results()
@@ -273,11 +290,11 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         for d in reg.list(dir, OriginFilter::Any) {
             let id = d.id();
             let invalid = || fid_registry::DefError::BadId(id.as_str().into());
-            defs.push(if dir == Direction::Import {
+            defs.push(command::project(if dir == Direction::Import {
                 import::command::format_def(&reg, id, &[]).map_err(|_| invalid())?
             } else {
                 export::command::format_def(&reg, id, &[]).map_err(|_| invalid())?
-            });
+            })?);
         }
     }
     Ok(defs)

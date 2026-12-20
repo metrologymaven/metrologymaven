@@ -48,13 +48,11 @@ pub fn ensure_interpretation_label(
 ) -> Result<LabelPlan, ExportError> {
     let mut per_record = vec![];
     for r in rows {
-        let label = match r.get(Field::Interpretation) {
-            // Legacy rows have no interpretation. A blank cell must never imply approval.
-            None => continue,
-            Some("signed_off") => Interpretation::SignedOff,
-            Some("provisional") if capability != LabelCapability::None => Interpretation::Provisional,
-            _ => return Err(ExportError { record: r.result_id().to_owned(), target }),
-        };
+        // Legacy non-GD&T results have no interpretation, and remain blank.
+        let Some(label) = r.interpretation() else { continue };
+        if label == Interpretation::Provisional && capability == LabelCapability::None {
+            return Err(ExportError { record: r.result_id().into(), target });
+        }
         per_record.push((r.result_id().into(), label));
     }
     Ok(LabelPlan { per_record })

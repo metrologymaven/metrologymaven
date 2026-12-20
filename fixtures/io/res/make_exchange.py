@@ -54,7 +54,7 @@ for piweb in (False, True):
             actual = f"{stage}.{i}00"
             row = dict(result_id=uid, part_id="P/1", characteristic_id=f"C{i}",characteristic_name=f"Feature {i}",
                        unit="mm", actual=actual,timestamp_text=f"2026-11-{stage:02}T01:01:01Z",
-                       record_status="measured",evaluation_basis="POINTS",interpretation="signed_off")
+                       record_status="measured",evaluation_basis="POINTS")
             mark = f"{uid}|measured|POINTS"
             if stage==i==1:
                 row.update(record_status="transcribed",source_software="VendorC",source_version="2",evaluation_basis="RESULTS_ONLY")
