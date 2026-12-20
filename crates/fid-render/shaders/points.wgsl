@@ -68,21 +68,31 @@ fn sprite(p:vec3u,i:u32,j:u32,rgba:vec4f)->Out{
     clip+=vec4f(offset*u.delta.w*clip.w/u.screen.xy,0.,0.);
     return Out(clip,vec2u(u.ids.x,i+u.ids.z),rgba,p.z,v);
 }
-fn hide_losers(v:Out,p:vec3u,i:u32)->Out{
-    var result=v;
+// The compute passes compare centres. For larger splats only identical
+// footprints can be culled this way. The reversed-Z attachment decides
+// each remaining fragment after the ellipse test in shade().
+fn cull_covered(v:Out,p:vec3u,i:u32)->Out{
     let clip=project(p);
+    if clip.w<=0. {return v;}
     let xy=floor((clip.xy/clip.w*vec2f(0.5,-0.5)+vec2f(0.5))*u.screen.xy);
-    if any(xy<vec2f(0.))||any(xy>=u.screen.xy)||clip.w<=0.||
-        winners[2u*(u32(xy.y)*u32(u.screen.x)+u32(xy.x))]!=(~i){
-        result.position=vec4f(0.,0.,-1.,1.);
+    // Even a centre outside the viewport can have a visible rim.
+    if any(xy<vec2f(0.))||any(xy>=u.screen.xy){return v;}
+    let winner=~winners[2u*(u32(xy.y)*u32(u.screen.x)+u32(xy.x))];
+    if winner==i || winner>=u.ids.y {return v;}
+    if u.mode.x!=0u || u.delta.w>1. {
+        let near=vec3u(packed[3u*winner],packed[3u*winner+1u],0u);
+        if u.mode.x!=0u && (p.y>>16u)!=(near.y>>16u) {return v;}
+        if any(project(near).xyw!=clip.xyw) {return v;}
     }
+    var result=v;
+    result.position=vec4f(0.,0.,-1.,1.);
     return result;
 }
 @vertex fn sprites(@location(0) p:vec3u,@location(1) c:vec4f,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
     return sprite(p,i,j,c);
 }
 @vertex fn splats(@location(0) p:vec3u,@location(1) c:vec4f,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
-    return hide_losers(sprite(p,i,j,c),p,i);
+    return cull_covered(sprite(p,i,j,c),p,i);
 }
 // Stepped mode has only the packed bin index and palette. No scalar stream.
 fn lookup(k:u32)->vec4f{
@@ -92,7 +102,7 @@ fn lookup(k:u32)->vec4f{
     return sprite(packed_bins,i,j,lookup(packed_bins.z&65535u));
 }
 @vertex fn stepped_visible(@location(0) packed_bins:vec3u,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
-    return hide_losers(sprite(packed_bins,i,j,lookup(packed_bins.z&65535u)),packed_bins,i);
+    return cull_covered(sprite(packed_bins,i,j,lookup(packed_bins.z&65535u)),packed_bins,i);
 }
 fn ramp(p:vec3u,i:u32,j:u32,value:f32)->Out{
     let bin=p.z&65535u;
@@ -107,7 +117,7 @@ fn ramp(p:vec3u,i:u32,j:u32,value:f32)->Out{
     return ramp(packed_bins,i,j,display_values);
 }
 @vertex fn continuous_visible(@location(0)packed_bins:vec3u,@location(1)display_values:f32,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
-    return hide_losers(ramp(packed_bins,i,j,display_values),packed_bins,i);
+    return cull_covered(ramp(packed_bins,i,j,display_values),packed_bins,i);
 }
 struct Pixel { @location(0) rgba:vec4f, @location(1) id:vec2u }
 @fragment fn shade(v:Out)->Pixel{

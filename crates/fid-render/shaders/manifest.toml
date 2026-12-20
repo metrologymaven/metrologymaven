@@ -135,7 +135,7 @@ resources = ["u", "palette"]
 [[module.pass]]
 entry = "stepped_visible"
 streams = ["packed_bins"]
-resources = ["u", "palette", "winners"]
+resources = ["u", "palette", "packed", "winners"]
 
 [[module.pass]]
 entry = "continuous"
@@ -145,7 +145,7 @@ resources = ["u", "palette"]
 [[module.pass]]
 entry = "continuous_visible"
 streams = ["packed_bins", "display_values"]
-resources = ["u", "palette", "winners"]
+resources = ["u", "palette", "packed", "winners"]
 
 [[module.binding]]
 group = 0

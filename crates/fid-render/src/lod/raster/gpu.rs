@@ -188,6 +188,8 @@ impl Pass for Draw {
         let winners = visibility(ctx, self, &uniform, &points, &module);
         let mut entries = vec![buffer(0, &uniform)];
         if let Some(c) = &winners {
+            // Inspect the winning centre and octahedral normal in place.
+            entries.push(buffer(1, &points));
             entries.push(buffer(3, c));
         }
         if let Some(v) = &lut {

@@ -185,6 +185,79 @@ fn settings_choose_sprites_and_a_foreshortened_surfel() {
     assert_eq!(ids[48 * 96 + 65][0], 0);
 }
 
+#[test]
+fn intersecting_surfels_resolve_each_visible_pixel_on_every_path() {
+    let Some(mut graph) = software() else {
+        return;
+    };
+    eprintln!("Point raster adapter: {:?}", graph.adapter_info());
+    // The nearer vertical surfel hides only the middle of the horizontal
+    // one. The third centre lies beyond the right edge of the viewport.
+    let pos = [[0., 0., 0.], [0., 0., 1.], [1.75, 0., 2.]];
+    let normals = [[0., 1., 0.], [1., 0., 0.], [0., 0., 1.]];
+    let attrs = [0, 1, 2].map(|bin| Attributes { bin: Some(bin), ..Default::default() });
+    let chunk = Chunk::pack(&pos, Some(&normals), &attrs).unwrap();
+    let lut = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let pass = || PointPass {
+        view: ortho(96, 96),
+        chunk: chunk.clone(),
+        style: Style { size_px: 48., oriented: true, ..Style::default() },
+        material: Material::Stepped(lut.to_vec()),
+        render_id: 17,
+        index_base: 73,
+        total: 3,
+    };
+    let expected = draw(&mut graph, Path::Sprites, pass());
+    for (x, y, i) in [(48, 48, 1), (65, 48, 0), (48, 65, 1), (90, 48, 2)] {
+        let k = y * 96 + x;
+        assert_eq!(expected.ids[k], [17, 73 + i as u32]);
+        assert_eq!(expected.rgba[k], lut[i]);
+        assert!((expected.depth[k] - (7. + pos[i][2]) / 9.9).abs() < 2e-6);
+    }
+    for path in [Path::TwoPass32, Path::Compute64] {
+        if !supported(&graph, path) {
+            eprintln!("{path:?} unsupported on test adapter");
+            continue;
+        }
+        let actual = draw(&mut graph, path, pass());
+        assert_eq!(actual.ids[48 * 96 + 65], [17, 73], "{path:?} lost the exposed horizontal surfel");
+        for (k, id) in expected.ids.iter().enumerate() {
+            assert_eq!(actual.ids[k], *id, "{path:?} ID at ({}, {})", k % 96, k / 96);
+            assert_eq!(actual.rgba[k], expected.rgba[k], "{path:?} colour at {k}");
+            assert!((actual.depth[k] - expected.depth[k]).abs() < 2e-6, "{path:?} depth at {k}");
+        }
+    }
+}
+
+#[test]
+fn shifted_squares_in_the_same_pixel_keep_their_exposed_edges() {
+    let Some(mut graph) = software() else {
+        return;
+    };
+    // Both centres fall in column 48. The rear point is 0.75 px to
+    // the right, which gives it an extra visible column at x = 72.
+    let pos = [[0., 0., 1.], [0.75 / 32., 0., 0.]];
+    let chunk = Chunk::pack(&pos, None, &[Attributes::default(); 2]).unwrap();
+    for path in [Path::Sprites, Path::TwoPass32, Path::Compute64] {
+        if !supported(&graph, path) {
+            continue;
+        }
+        let pass = PointPass {
+            view: ortho(96, 96),
+            chunk: chunk.clone(),
+            style: Style { size_px: 48., ..Style::default() },
+            material: Material::Rgb(vec![[1., 0., 0., 1.], [0., 1., 0., 1.]]),
+            render_id: 7,
+            index_base: 0,
+            total: 2,
+        };
+        let image = draw(&mut graph, path, pass);
+        assert_eq!(image.ids[48 * 96 + 71], [7, 0], "{path:?}");
+        assert_eq!(image.ids[48 * 96 + 72], [7, 1], "{path:?}");
+        assert_eq!(image.ids[48 * 96 + 73], [0, 0], "{path:?}");
+    }
+}
+
 fn hue([r, g, b, _]: [u8; 4]) -> f64 {
     let [r, g, b] = [r, g, b].map(f64::from);
     let hi = r.max(g).max(b);
