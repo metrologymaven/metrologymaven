@@ -122,11 +122,20 @@ fn conversion_and_copy(side: usize, count: u32, limit: u32) {
     let repeated =
         first(commit(&mut t, "cloud.subsample_count@1", &[("cloud", text(&chunked)), ("target", V::Num(64.))]));
     assert_ne!(sample, repeated);
+    if limit > 1 {
+        // Rebuild the output from the journal in another process session,
+        // then ask for exactly the same derivation again on chunked data.
+        drop(t);
+        t = session(OpenMode::Write);
+        let again =
+            first(commit(&mut t, "cloud.subsample_count@1", &[("cloud", text(&chunked)), ("target", V::Num(64.))]));
+        assert_eq!(repeated, again);
+    }
     let memory = commit(&mut t, "geo.convert_chunks@1", &[("element", text(&chunked)), ("to", text("memory"))]);
     assert_eq!(text_at(&memory, &["digest"]), text_at(&converted, &["original_digest"]));
     drop(t);
     let headers = journal_headers(&dir);
-    assert_eq!(headers.len(), initial + 7);
+    assert_eq!(headers.len(), initial + 7 + usize::from(limit > 1));
     for (header, output) in headers[initial + 1..initial + 3].iter().zip([&sample, &chunked]) {
         let raw = String::from_utf8(fid_canon::to_canonical_bytes(header).unwrap()).unwrap();
         assert!(raw.contains(output), "missing output {output} in {raw}");

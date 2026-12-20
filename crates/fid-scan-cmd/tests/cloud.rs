@@ -116,6 +116,25 @@ fn eight_scan_ring_preserves_markers_and_rotates_partial_normals() {
     }
     replay.replay(&p.journal[0]).unwrap();
     assert_eq!(p.journal, replay.journal);
+    let args = format!(r#"{{"scans":[{scans}]}}"#);
+    let mut altered = replay.clone();
+    let (member, digest) = out[1];
+    if let Some(Element::Cloud(c)) = altered.elements.get_mut(&member) {
+        c.registration.as_mut().unwrap().marker = first.clone();
+    }
+    assert_eq!(altered.cloud(member).unwrap().digest(), digest);
+    assert_eq!(altered.invoke_mcp("cloud_register_global", args.as_bytes()).unwrap_err().code, "scan.id_collision");
+    assert_eq!(altered.journal, replay.journal);
+    let missing = out[3].0;
+    let surviving: Vec<_> =
+        out.iter().filter(|(id, _)| *id != missing).map(|(id, _)| (*id, p.cloud(*id).unwrap().data.clone())).collect();
+    p.elements.remove(&missing);
+    assert_eq!(p.invoke_mcp("cloud_register_global", args.as_bytes()).unwrap_err().code, "scan.id_collision");
+    assert_eq!(p.journal, replay.journal);
+    assert!(!p.elements.contains_key(&missing));
+    for (id, before) in surviving {
+        assert!(std::sync::Arc::ptr_eq(&before, &p.cloud(id).unwrap().data));
+    }
 }
 
 #[test]
@@ -158,4 +177,43 @@ fn curvature_cli_and_chunked_queries_replay_the_same_surface() {
     assert_eq!(sample.digest(), replay.cloud(out).unwrap().digest());
     assert_eq!(sample.digest(), chunks.cloud(out).unwrap().digest());
     assert_eq!(fid_geo_types::digest_point_cloud(&cli.cloud(id).unwrap().data), manifest.original_digest);
+}
+
+#[test]
+fn repeating_a_seed_reuses_only_an_intact_derived_element() {
+    let points = (0..64).map(|i| [i as f64, 1., 0.]).collect::<Vec<_>>();
+    let cloud = PointCloud::from_points(FrameRef::from_bytes([1; 16]), &points).unwrap();
+    let id = Uuid::MAX;
+    let mut p = Project::default();
+    p.elements.insert(id, Element::Cloud(Box::new(Cloud::new(cloud))));
+    let mut replay = p.clone();
+    let mut imported = p.clone();
+    let sample = |project: &mut Project, seed: &str| {
+        project.invoke_cli("cloud", "subsample-random", &["--cloud", &id.to_string(), "--seed", seed, "--target", "10"])
+    };
+    let first = sample(&mut p, "42").unwrap();
+    let (out, digest) = p.journal[0].outputs[0];
+    let saved = p.cloud(out).unwrap().data.clone();
+    sample(&mut p, "43").unwrap();
+    assert_ne!(digest, p.journal[1].outputs[0].1);
+    assert_eq!(first, sample(&mut p, "42").unwrap());
+    assert_eq!(p.journal[0], p.journal[2]);
+    assert_eq!(p.elements.len(), 3);
+    assert!(std::sync::Arc::ptr_eq(&saved, &p.cloud(out).unwrap().data));
+    for entry in &p.journal {
+        replay.replay(entry).unwrap();
+    }
+    assert_eq!(replay.journal, p.journal);
+    // Even identical data is not a prior derivation when the ID was imported.
+    imported.elements.insert(out, p.elements[&out].clone());
+    assert_eq!(sample(&mut imported, "42").unwrap_err().code, "scan.id_collision");
+    assert!(imported.journal.is_empty());
+    p.elements.insert(out, p.elements[&id].clone());
+    let before = p.cloud(out).unwrap().digest();
+    assert_eq!(sample(&mut p, "42").unwrap_err().code, "scan.id_collision");
+    assert_eq!(p.cloud(out).unwrap().digest(), before);
+    p.elements.remove(&out);
+    assert_eq!(sample(&mut p, "42").unwrap_err().code, "scan.id_collision");
+    assert!(!p.elements.contains_key(&out));
+    assert_eq!(p.journal.len(), 3);
 }

@@ -263,3 +263,20 @@ fn actual_plate_mesh_and_oriented_cloud_agree() {
         }
     }
 }
+
+#[test]
+fn repeated_comparison_requires_the_original_field_owner() {
+    let mut p = fixture();
+    let actual = Uuid::from_u128(3).to_string();
+    let reference = Uuid::from_u128(1).to_string();
+    let args = ["--actual", &actual, "--reference", &reference, "--method", "normal", "--max-distance", "0.2"];
+    let run = |p: &mut Project| p.invoke_cli("compare", "surface-actual", &args);
+    assert_eq!(run(&mut p).unwrap(), run(&mut p).unwrap());
+    let (id, digest) = p.journal[0].outputs[0];
+    if let Some(Element::Field { actual, .. }) = p.elements.get_mut(&id) {
+        *actual = Uuid::from_u128(2);
+    }
+    assert_eq!(p.elements[&id].digest(), digest);
+    assert_eq!(run(&mut p).unwrap_err().code, "scan.id_collision");
+    assert_eq!(p.journal.len(), 2);
+}
