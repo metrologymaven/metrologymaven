@@ -176,6 +176,8 @@ fixtures/viz/shlint/** -text
 # KRN.MAN.WASM: hand-encoded wasm modules, canonical calls and manifests, and the pinned runtime
 # settings whose SHA-256 is the manifest's replay_runtime.config_digest; compared byte for byte.
 fixtures/man/wasm/** -text
+# KRN.SOLV.CONIC.WRAP: the kernel manifest has the digest of this file.
+crates/fid-solv/solver-limits.json -text
 crates/fid-kernel-wasm/wasm-runtime.toml -text
 crates/fid-kernel-wasm/wasm-imports.allow -text
 # KRN.MAN.REPRO toolchain-digest cases: inputs hashed and expected records compared byte for byte by
