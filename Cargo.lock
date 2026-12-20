@@ -1778,6 +1778,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-golden"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-types",
+ "fid-uuid",
+ "fid-view",
+]
+
+[[package]]
 name = "fid-gps"
 version = "0.0.1"
 dependencies = [
@@ -2514,16 +2526,33 @@ dependencies = [
 name = "fid-render"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-types",
  "fid-kci",
  "fid-kdec",
+ "fid-render-oracle",
  "fid-types",
  "fid-uuid",
+ "fid-view",
+ "fid-view-state",
  "pollster 0.4.0",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "fid-render-oracle"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-state",
+ "png",
+ "serde",
+ "toml",
 ]
 
 [[package]]

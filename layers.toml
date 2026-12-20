@@ -235,6 +235,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-brand-lint" = "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
+"fid-golden" = "tool"
+"fid-render-oracle" = "viewer"
 "fid-render" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"

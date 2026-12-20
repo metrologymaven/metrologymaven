@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-render-oracle, fid-golden]
+built_pr: 932
 satisfies: [REQ-VIZ.RENDER.ORACLE-002, REQ-VIZ.RENDER.ORACLE-003, REQ-VIZ.RENDER.ORACLE-004]
 covers: []
 depends_on: [VIZ.RENDER.ORACLE.CPURAST, VIZ.RENDER.HEADLESS, VIZ.RENDER.FRAME.SHLINT]

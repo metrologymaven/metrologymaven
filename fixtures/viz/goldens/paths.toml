@@ -1,0 +1,163 @@
+# Paths, RGBA8 tolerances and explicit excluded row-major pixel indices.
+
+[[path]]
+id = "golden-cube"
+fixture = "golden-cube"
+module = "surface"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-shaded-edges"
+fixture = "golden-cube"
+module = "surface"
+mode = "shaded-edges"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-wireframe"
+fixture = "golden-cube"
+module = "surface"
+mode = "wireframe"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-hidden-line"
+fixture = "golden-cube"
+module = "surface"
+mode = "hidden-line"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-matcap"
+fixture = "golden-cube"
+module = "surface"
+mode = "matcap"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-zebra"
+fixture = "golden-cube"
+module = "surface"
+mode = "zebra"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "golden-cube-curvature"
+fixture = "golden-cube"
+module = "surface"
+mode = "curvature"
+size = [640, 480]
+tol_rgba = [4, 4, 4, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like"
+fixture = "mesh-bunny-like"
+module = "meshlets"
+mode = "shaded"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-shaded-edges"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "shaded-edges"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-wireframe"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "wireframe"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-hidden-line"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "hidden-line"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-matcap"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "matcap"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-zebra"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "zebra"
+size = [640, 600]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "mesh-bunny-like-curvature"
+fixture = "mesh-bunny-like"
+module = "surface"
+mode = "curvature"
+size = [640, 600]
+tol_rgba = [4, 4, 4, 0]
+exclude = []
+
+[[path]]
+id = "sprites"
+fixture = "points-grid"
+module = "surface"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "lut"
+fixture = "points-bins"
+module = "surface"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "cube-clipcap"
+fixture = "cube-clipcap"
+module = "surface"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "transp-stack"
+fixture = "transp-stack"
+module = "composite"
+mode = "shaded"
+size = [320, 240]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
