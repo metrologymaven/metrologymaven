@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-render]
+built_pr: 935
 satisfies: [REQ-VIZ.RENDER.GLYPH-001, REQ-VIZ.RENDER.GLYPH-003]
 covers: [SA.VIZ.02]
 depends_on: [VIZ.RENDER.SCENE.PROJ, VIZ.RENDER.SHADE.MESH, GEO.FRAME.XFORM, GEO.FRAME.TREE]
