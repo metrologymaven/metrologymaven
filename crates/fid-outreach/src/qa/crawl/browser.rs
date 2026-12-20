@@ -34,7 +34,7 @@ fn executable(path: Option<&Path>) -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        return PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
+        PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
     }
     #[cfg(not(target_os = "macos"))]
     PathBuf::from("microsoft-edge")
