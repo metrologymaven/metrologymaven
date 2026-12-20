@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-SCAN.CMP.DEV-003, REQ-SCAN.CMP.DEV-004, REQ-SCAN.CMP.DEV-006, REQ-SCAN.CMP.DEV-007]
 covers: [GOM.SRF.01, PW.CMP.01, SA.CAD.02, SA.SCN.02, PCD.LAS.02]
 depends_on: [SCAN.CMP.DEV.PRIM, SCAN.CMP.DEV.FIELD, SCAN.MESHOP.PROV, GEO.OOC.STREAM, GEO.SEL.MODEL, GEO.FRAME.APPLY, ALN.MODEL.ELEM]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-SCAN.POLY.SURF-001, REQ-SCAN.POLY.SURF-002, REQ-SCAN.POLY.SURF-003, REQ-SCAN.POLY.SURF-004, REQ-SCAN.POLY.SURF-005, REQ-SCAN.POLY.SURF-007]
 covers: [GOM.MSH.01, PW.PCL.03]
 depends_on: [SCAN.POLY.SURF.OOC, SCAN.POLY.QUAL, SCAN.CLOUD.NORM, GEO.INDEX.KDTREE, GEO.OOC.QUERY]

@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-SCAN.MESHOP.HOLES-004, REQ-SCAN.MESHOP.HOLES-005, REQ-SCAN.MESHOP.HOLES-008]
 covers: [GOM.MSH.05]
 depends_on: [SCAN.MESHOP.PROV, KRN.NUM.LA.QR, KRN.NUM.RED]

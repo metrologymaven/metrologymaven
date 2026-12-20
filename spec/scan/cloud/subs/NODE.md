@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-SCAN.CLOUD-001, REQ-SCAN.CLOUD-003, REQ-SCAN.CLOUD-008]
 covers: [PW.PCL.02]
 depends_on: [GEO.INDEX, GEO.OOC, GEO.TYPES]

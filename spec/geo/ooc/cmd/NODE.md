@@ -8,7 +8,7 @@ status: leaf
 phase: P1b
 size: S
 owners: []
-claimed_by:
+claimed_by: metrologymaven
 satisfies: [REQ-GEO.OOC-001, REQ-GEO.OOC-006, REQ-GEO.OOC-007]
 covers: []
 depends_on: [GEO.OOC.LAYOUT, GEO.OOC.CACHE, GEO.OOC.LOD, GEO.TYPES.REG, CORE.REG, CORE.JOB]
