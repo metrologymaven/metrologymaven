@@ -8,7 +8,9 @@ status: leaf
 phase: P1a
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-view, fid-view-defs, fid-registry-build]
+built_pr: 932
 satisfies: [REQ-VIZ.VIEW.NAMED-001, REQ-VIZ.VIEW.NAMED-005, REQ-VIZ.VIEW.NAMED-006]
 covers: [GOM.VIZ.01, PW.VIZ.02]
 depends_on: [VIZ.VIEW.STATE, CORE.JRN.ENTRY, CORE.PRJ.TREE, CORE.REG.DEF]

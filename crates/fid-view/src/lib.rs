@@ -15,5 +15,7 @@
 //!   records and exact replay.
 
 pub mod camera;
+pub mod draw;
+pub mod named;
 pub mod nav;
 pub mod state;

@@ -2986,6 +2986,8 @@ dependencies = [
  "fid-replay",
  "fid-types",
  "fid-uuid",
+ "fid-view-defs",
+ "sha2 0.10.9",
 ]
 
 [[package]]

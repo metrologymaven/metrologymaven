@@ -2,6 +2,7 @@
 //! The registry collector and the viewer use exactly the same schemas.
 
 mod inbox;
+pub mod named;
 mod redaction;
 
 pub use inbox::command_defs as inbox_commands;
