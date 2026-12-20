@@ -51,6 +51,16 @@ pub(in crate::site) struct AppRow {
     pub gaps: Vec<(String, String)>,
 }
 
+pub(in crate::site) fn status_label(id: &str, status: &str) -> Result<&'static str, String> {
+    match status {
+        "planned" => Ok("pre-alpha"),
+        "alpha" => Ok("alpha"),
+        "beta" => Ok("beta"),
+        "ga" | "stable" => Ok("stable"),
+        other => Err(format!("APP-STATUS {id} {other}")),
+    }
+}
+
 /// Preserve input order. ECO.PARITY.STATUS calls the denominator "in_scope";
 /// the site contract also accepts "total". A planned app may have no counts.
 pub(in crate::site) fn app_rows(path: &Path, include_gaps: bool) -> Result<Vec<AppRow>, String> {
@@ -65,13 +75,15 @@ pub(in crate::site) fn app_rows(path: &Path, include_gaps: bool) -> Result<Vec<A
             return Err(format!("STATUS-INPUT duplicate {id}"));
         }
         let status = text(&app, "status").ok_or_else(|| format!("APP-MISSING-STATUS {id}"))?;
+        if include_gaps {
+            // Report the invalid status before checking its status-specific counts.
+            status_label(id, status)?;
+        }
         let counts = match (app.get("live"), app.get("total").or_else(|| app.get("in_scope"))) {
             (None, None) if status == "planned" => None,
-            (Some(l), Some(t)) => count(l)
-                .zip(count(t))
-                .filter(|(l, t)| l <= t)
-                .map(Some)
-                .ok_or_else(|| format!("STATUS-INPUT {id} counts"))?,
+            (Some(l), Some(t)) => Some(
+                count(l).zip(count(t)).filter(|(l, t)| l <= t).ok_or_else(|| format!("STATUS-INPUT {id} counts"))?,
+            ),
             _ => return Err(format!("STATUS-INPUT {id} counts")),
         };
         let mut gaps = Vec::new();

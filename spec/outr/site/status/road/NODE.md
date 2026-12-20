@@ -9,6 +9,8 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-outreach]
+built_pr: 924
 satisfies: [REQ-OUTR.SITE.STATUS-003, REQ-OUTR.SITE.STATUS-004]
 covers: []
 depends_on: [OUTR.SITE.GEN.BUILD, OUTR.SITE.GEN.IMPORT]

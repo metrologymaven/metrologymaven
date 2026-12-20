@@ -58,15 +58,25 @@ pub(super) fn validate_css(name: &str, css: &str) -> Result<(), String> {
     let literal = pattern(
         r"(?i)#[0-9a-f]{3,8}\b|(?:rgb|hsl)a?\([^)]*\)|(?:\d*\.)?\d+(?:px|pt|em|rem|ch|vh|vw|cm|mm|pc|in|ex)\b",
     )?;
-    let named = pattern(r"(?i)(?:color|background|font-family|font-size|padding|margin|gap)\s*:\s*([^;}]+)")?;
-    for m in named.captures_iter(css) {
-        let value = m[1].trim();
-        if !value.starts_with("var(") && !matches!(value, "0" | "auto" | "inherit" | "transparent" | "currentColor") {
-            return Err(format!("BUILD-LITERAL {name} {value}"));
+    let property = pattern(
+        r"^(?:(?:scroll-)?(?:margin|padding)(?:-[a-z-]+)?|(?:column-|row-)?gap|font(?:-size|-family)?|(?:letter|word|border)-spacing|border-radius|(?:color|background|background-color))$",
+    )?;
+    let variable = pattern(r"^var\(\s*--[a-zA-Z0-9_-]+\s*\)$")?;
+    let sheet = crate::qa::a11y::css::parse_sheet(css, 1).map_err(|e| format!("BUILD-INPUT {name} {e}"))?;
+    for decl in sheet.iter().flat_map(|rule| &rule.decls) {
+        let invalid = || format!("BUILD-LITERAL {name}:{} {}", decl.line, decl.value);
+        if !crate::qa::a11y::css::literal_colours(&decl.name, &decl.value).is_empty() || literal.is_match(&decl.value) {
+            return Err(invalid());
         }
-    }
-    if let Some(m) = literal.find(css) {
-        return Err(format!("BUILD-LITERAL {name} {}", m.as_str()));
+        if property.is_match(&decl.name) {
+            for part in crate::qa::a11y::css::components(&decl.value) {
+                if !variable.is_match(&part)
+                    && !matches!(part.as_str(), "0" | "auto" | "inherit" | "transparent" | "currentColor" | "normal")
+                {
+                    return Err(invalid());
+                }
+            }
+        }
     }
     if css.to_ascii_lowercase().contains("@import") {
         return Err(format!("BUILD-LINK {name} @import"));
@@ -179,4 +189,20 @@ pub(super) fn frame(page: &PageOut, nav: &[(i64, String, String)], revision: &st
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_css;
+
+    #[test]
+    fn token_policy_also_covers_shorthands_sides_and_fallbacks() {
+        for rule in
+            ["margin-left: 10%", "border: solid red", "font-size: var(--type-size, large)", "padding-inline: 0 2rem"]
+        {
+            let css = format!(".demo {{ {rule}; }}");
+            assert!(validate_css("brand.css", &css).is_err(), "{rule}");
+        }
+        assert!(validate_css("brand.css", ".demo { border: thin solid var(--border-rule); margin: 0 auto; }").is_ok());
+    }
 }

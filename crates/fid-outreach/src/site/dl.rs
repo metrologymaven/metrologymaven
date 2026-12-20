@@ -118,17 +118,13 @@ fn read_release(path: &Path, tag: &str, hosts: &BTreeSet<String>) -> Result<Rele
         if size.parse::<u64>().is_err() {
             return Err(invalid("size"));
         }
-        // The import step already checked the SHA-256 syntax. Preserve the original
-        // string here, including the optional "sha256:" prefix.
-        let file = Artefact {
-            kind: get("kind")?,
-            os: get("os")?,
-            arch: get("arch")?,
-            tier: get("tier")?,
-            size,
-            digest: get("sha256")?,
-            url,
-        };
+        // Only inputs of kind release_manifest receive the importer's schema check.
+        // A misclassified file at the canonical path must not display an invalid digest.
+        let digest = get("sha256")?;
+        let canonical = if digest.len() == 64 { format!("sha256:{digest}") } else { digest.clone() };
+        fid_types::Digest::parse(&canonical).map_err(|_| invalid(&format!("sha256 for {name}")))?;
+        let file =
+            Artefact { kind: get("kind")?, os: get("os")?, arch: get("arch")?, tier: get("tier")?, size, digest, url };
         if files.insert(name.clone(), file).is_some() {
             return Err(format!("DL-MISMATCH {tag} {name}"));
         }
@@ -291,6 +287,20 @@ mod tests {
         let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/outr/site/dl/ok");
         let hosts = fetch::read_hosts(&site.join(HOSTS_FILE)).map_err(|e| e.to_string())?;
         read_release(&site.join("inputs/v0.1.0").join(RELEASE_MANIFEST), "v0.1.0", &hosts)
+    }
+
+    #[test]
+    fn rejects_invalid_digest_even_without_import_schema_validation() -> Result<(), String> {
+        let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/outr/site/dl/ok");
+        let hosts = fetch::read_hosts(&site.join(HOSTS_FILE)).map_err(|e| e.to_string())?;
+        let source = site.join("inputs/v0.1.0").join(RELEASE_MANIFEST);
+        let text = std::fs::read_to_string(source).map_err(|e| e.to_string())?;
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = temp.path().join(RELEASE_MANIFEST);
+        std::fs::write(&path, text.replacen("sha256:", "bad:", 1)).map_err(|e| e.to_string())?;
+        let error = read_release(&path, "v0.1.0", &hosts).err().ok_or("accepted malformed SHA-256")?;
+        assert!(error.contains("sha256 for SHA256SUMS"));
+        Ok(())
     }
 
     #[test]

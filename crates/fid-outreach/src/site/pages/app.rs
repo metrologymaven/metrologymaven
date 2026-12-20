@@ -5,7 +5,7 @@
 
 use crate::site::build::{escape, files, frontmatter, markdown, read, PageOut, Renderer, Staged};
 use crate::site::import::is_tag;
-use crate::site::status::parity::{app_rows, valid_app_id, AppRow};
+use crate::site::status::parity::{app_rows, status_label, valid_app_id, AppRow};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -90,17 +90,6 @@ fn check_sources(inputs: &Staged, apps: &[App<'_>]) -> Result<(), String> {
     Ok(())
 }
 
-fn label(row: Option<&AppRow>) -> Result<&'static str, String> {
-    let Some(row) = row else { return Ok("pre-alpha") };
-    match row.status.as_str() {
-        "planned" => Ok("pre-alpha"),
-        "alpha" => Ok("alpha"),
-        "beta" => Ok("beta"),
-        "ga" | "stable" => Ok("stable"),
-        other => Err(format!("APP-STATUS {} {other}", row.id)),
-    }
-}
-
 fn status_block(app: &App<'_>, release: &str, status: &str, row: Option<&AppRow>) -> String {
     let mut html = format!(
         "<section aria-labelledby=\"app-status\"><h2 id=\"app-status\">Release status</h2>\n\
@@ -157,13 +146,12 @@ impl Renderer for Apps {
             if !is_tag(release) {
                 return Err(format!("APP-RELEASE {release}"));
             }
-            let rows = app_rows(&root.join(release).join("status.json"), true)?;
-            let mut by_id = BTreeMap::new();
-            for row in rows {
-                label(Some(&row))?;
-                by_id.insert(row.id.clone(), row);
+            // The app links to a named section of this release's archived report.
+            if !root.join(release).join("parity.md").is_file() {
+                return Err(format!("APP-RELEASE missing {release}/parity.md"));
             }
-            by_id
+            let rows = app_rows(&root.join(release).join("status.json"), true)?;
+            rows.into_iter().map(|row| (row.id.clone(), row)).collect()
         };
         let home = read(&pages.join("home.md"))?;
         let (meta, intro) = frontmatter(&home)?;
@@ -187,7 +175,7 @@ impl Renderer for Apps {
             if release != "none" && row.is_none() {
                 return Err(format!("APP-MISSING-STATUS {id}"));
             }
-            let status = label(row)?;
+            let status = status_label(id, row.map_or("planned", |r| &r.status))?;
             let link = format!("apps/{id}/index.html");
             let note = if row.is_some() { "" } else { "<p>No release yet</p>" };
             cards.push_str(&format!(

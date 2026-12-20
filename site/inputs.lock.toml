@@ -1,4 +1,5 @@
 # App list and palette derived from site/build.py and site/src/style.css at the recorded revision.
+# Card layout dimensions are local to the release preview.
 [[input]]
 name = "apps.toml"
 kind = "app_list"
@@ -13,4 +14,4 @@ kind = "tokens"
 source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
 date = "2026-12-19"
 path = "inputs/tokens.json"
-sha256 = "sha256:c41c2dadc80e5e428f5abd066a8eae8d240930d136723e33172e583d6d1f7a4c"
+sha256 = "sha256:2d2534b0b8bd999c69c46856c0497c5ce5eaab69108a687c1405c569190ce98e"

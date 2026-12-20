@@ -1,0 +1,16 @@
+main:has(> article) {
+  display: grid;
+  gap: var(--space-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--space-card)), 1fr));
+}
+main > :not(article) { grid-column: 1 / -1; }
+article {
+  border: thin solid var(--border-rule);
+  padding: var(--space-gap);
+  border-radius: var(--space-radius);
+}
+article h2 { margin-block-start: 0; }
+article p:last-child { margin-block-end: 0; }
+article:focus-within { outline: solid var(--focus-ring); }
+nav a { text-underline-offset: var(--space-radius); }
+footer code { overflow-wrap: anywhere; }

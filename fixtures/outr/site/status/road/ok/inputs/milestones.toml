@@ -1,0 +1,16 @@
+[[milestone]]
+id = "inspect-1"
+app = "Inspect"
+name = "Trial"
+date = 2028-04-11
+
+[[milestone]]
+id = "report-1"
+app = "Report"
+name = "Preview"
+date = "2027-03-31"
+
+[[milestone]]
+id = "probe-1"
+app = "Probe"
+name = "Unscheduled"

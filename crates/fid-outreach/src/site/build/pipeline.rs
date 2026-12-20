@@ -207,6 +207,8 @@ pub fn build(site: &Path, out: &Path, revision: &str, revision_date: &str) -> Re
     if site.join("inputs").exists() {
         files(&site.join("inputs"))?;
     }
+    // An empty lock still publishes a manifest, even with no files to copy.
+    fs::create_dir_all(&stage).map_err(io)?;
     let findings = import::verify_and_stage(&import::VerifyArgs { site, stage: &stage, revision, revision_date })
         .map_err(|e| format!("BUILD-INPUT {e}"))?;
     if !findings.is_empty() {
