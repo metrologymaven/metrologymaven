@@ -19,6 +19,9 @@ pub struct SolverError {
 }
 
 impl SolverError {
+    pub(crate) fn from_run(code: &str) -> Self {
+        Self { code: if code_ok(code) { code.to_owned() } else { "solver_error".to_owned() } }
+    }
     /// Builds an error; a code outside the grammar is refused with `bad_params`.
     pub fn new(code: &str) -> Result<SolverError, AlignError> {
         if code_ok(code) {
@@ -68,6 +71,10 @@ pub struct SolverOutput {
 
 /// The contract every alignment solver implements.
 pub trait AlignmentSolver {
+    /// Request the pose all the way to root for an iterative world-space solve.
+    fn composed_parent(&self) -> bool {
+        false
+    }
     /// The algorithm ID and version this solver implements.
     fn algorithm_id(&self) -> AlgorithmId;
 

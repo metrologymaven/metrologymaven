@@ -1,0 +1,669 @@
+[
+  {
+    "id": "align.create_frame",
+    "major": 1,
+    "title": "Create an alignment snapshot or nested frame",
+    "description": "Create an alignment snapshot or nested frame.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "mode"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "parent_frame": {
+          "type": "string"
+        },
+        "parent_alignment": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "translate": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "x-quantity": "length"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "x-quantity": "dimensionless"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "transform": {
+          "type": "object"
+        },
+        "source": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "conversions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "source_changed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.create_frame@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "align.create_group",
+    "major": 1,
+    "title": "Create a group with shared placement",
+    "description": "Create a group with shared placement.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "members"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alignment": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alignment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "membership_digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.create_group@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "align.edit_group",
+    "major": 1,
+    "title": "Edit group members or placement",
+    "description": "Edit group members or placement.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "group"
+      ],
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "add": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rename": {
+          "type": "string"
+        },
+        "set_alignment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alignment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "membership_digest": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.edit_group@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "align.delete_alignment",
+    "major": 1,
+    "title": "Delete an alignment and resolve dependents",
+    "description": "Delete an alignment and resolve dependents.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alignment"
+      ],
+      "properties": {
+        "alignment": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "deleted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cleared": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "moved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.delete_alignment@1"
+    ],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "align.run_321_iterative",
+    "major": 1,
+    "title": "Solve an iterative 3-2-1 alignment",
+    "description": "Solve an iterative 3-2-1 alignment. Stop when the largest change in locked deviation is below threshold (default 0.000001 m), with a stable exclusion set. At the limit (default 50) retain the last pose as not_converged.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "primary",
+        "secondary",
+        "tertiary"
+      ],
+      "properties": {
+        "primary": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "secondary": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "tertiary": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "parent": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "x-quantity": "length"
+        },
+        "max_iterations": {
+          "type": "integer"
+        },
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "algorithm": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "iterations": {
+          "type": "integer"
+        },
+        "stop_reason": {
+          "type": "string"
+        },
+        "transform": {
+          "type": "object"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-quantity": "length"
+          }
+        },
+        "rms": {
+          "type": "object"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "conversions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "rederive": {
+          "type": "string"
+        },
+        "report_digest": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "max_iterations": {
+          "type": "integer"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.run_321_iterative@1"
+    ],
+    "algorithms": [
+      "align.rps.iterative_321@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  },
+  {
+    "id": "align.run_rps_vector",
+    "major": 1,
+    "title": "Align by locked vector points",
+    "description": "Align by locked vector points. Stop when the largest change in locked deviation is below threshold (default 0.000001 m), with a stable exclusion set. At the limit (default 50) retain the last pose as not_converged.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "search_length": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "x-quantity": "length"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "x-quantity": "length"
+        },
+        "max_iterations": {
+          "type": "integer"
+        },
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "algorithm": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "iterations": {
+          "type": "integer"
+        },
+        "stop_reason": {
+          "type": "string"
+        },
+        "transform": {
+          "type": "object"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-quantity": "length"
+          }
+        },
+        "rms": {
+          "type": "object"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "conversions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "rederive": {
+          "type": "string"
+        },
+        "report_digest": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "max_iterations": {
+          "type": "integer"
+        }
+      }
+    },
+    "side_effect": "W2",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "none",
+    "fs_effect": "none",
+    "undo": "head_move",
+    "preconditions": [],
+    "effects": [
+      "align.run_rps_vector@1"
+    ],
+    "algorithms": [
+      "align.rps.vector_points@1.0.0"
+    ],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-20"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "available",
+    "cli_bare": false
+  }
+]
