@@ -37,6 +37,9 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 fid-report = { path = "../fid-report" }
 fid-project = { path = "../fid-project" }
 [dev-dependencies]
+fid-store = { path = "../fid-store" }
+fid-report = { path = "../fid-report", features = ["test-interpretation"] }
+fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
 fid-xml = { path = "../fid-xml" }
 

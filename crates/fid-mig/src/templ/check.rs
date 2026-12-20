@@ -86,8 +86,23 @@ impl Plan {
             Some(FieldValue::Result(uuid)) => {
                 if let Some((record, ch, ctx)) = run.records.get(uuid) {
                     let v = fmt_value(record, ch, ctx).map_err(|_| "report.unformattable")?;
-                    number = true;
-                    Some(v.text().canonical.into())
+                    let shown = v.text();
+                    if b.expected == "text" {
+                        let mut cell = format!("{} {}", shown.display, shown.unit.symbol());
+                        for message in shown.markers.iter().map(|m| &m.text).chain(shown.labels.iter().map(|l| &l.text))
+                        {
+                            cell.push_str(" | ");
+                            cell.push_str(message);
+                        }
+                        Some(cell)
+                    } else if !shown.labels.is_empty() || !shown.markers.is_empty() {
+                        // No label cell is defined by a numeric binding. Never drop
+                        // mandatory interpretation, basis, uncertainty or decision text.
+                        return Err(Error { code: "form_labels_unsupported", binding: id });
+                    } else {
+                        number = true;
+                        Some(shown.canonical.into())
+                    }
                 } else {
                     None
                 }

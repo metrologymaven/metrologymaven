@@ -10,6 +10,28 @@ pub struct Fill<'a> {
     pub allow_truncate: bool,
     pub release: bool,
 }
+/// Project the CLI's --root <id> --name <leaf> into the single file
+/// capability the command bus resolves. No directory or drive in the leaf.
+pub fn bus_target(root: &str, name: &str) -> Result<String> {
+    if name.contains(['/', '\\'])
+        || root.contains(['/', '\\'])
+        || !matches!(name.rsplit_once('.').map(|(_, e)| e), Some("xlsx" | "xlsm"))
+    {
+        return Err("invalid_target".into());
+    }
+    let target = format!("root:{root}/{name}");
+    fid_bus::policy::fs::FileHandle::parse(&target).map_err(|_| "invalid_target")?;
+    Ok(target)
+}
+
+impl<'a> Fill<'a> {
+    /// Parse the bus target back to a validated root and a single filename.
+    pub fn from_target(form: &'a str, target: &'a str, allow_truncate: bool, release: bool) -> Result<Self> {
+        let (root, name) = target.strip_prefix("root:").and_then(|s| s.split_once('/')).ok_or("invalid_target")?;
+        bus_target(root, name)?;
+        Ok(Self { form, root, name, allow_truncate, release })
+    }
+}
 fn escape(t: &str) -> Result<String> {
     if t.chars().any(|c| c < ' ' && !matches!(c, '\n' | '\r' | '\t') || matches!(c, '\u{fffe}' | '\u{ffff}')) {
         return Err("invalid_xml_text".into());
@@ -53,9 +75,17 @@ impl Store {
         if options.release && self.form_map_release_block(v)?.is_some() {
             return Err("form_map_not_adopted".into());
         }
+        bus_target(options.root, options.name)?;
+        let ext = |s: &str| s.rsplit_once('.').map(|(_, e)| e.to_owned());
+        if !matches!(ext(options.form).as_deref(), Some("xlsx" | "xlsm")) {
+            return Err("extension_refused".into());
+        }
         let blank = read(roots, options.form, 1 << 30)?;
         if digest(&blank) != form.source {
             return Err("form_source_mismatch".into());
+        }
+        if ext(options.form) != ext(options.name) {
+            return Err("extension_refused".into());
         }
         let plan = check::plan(form, run)?;
         if plan.overflow && !options.allow_truncate {
@@ -91,9 +121,6 @@ impl Store {
             replacements.insert(sheet.part.clone(), out);
         }
         let output = pkg.replace(replacements)?;
-        if options.name.contains(['/', '\\']) || options.root.contains(['/', '\\']) {
-            return Err("invalid_target".into());
-        }
         let target = format!("root://{}/{}", options.root, options.name);
         let mut writer =
             AtomicWriter::create(roots.resolve_export(Principal::Script, &target)?, WriteOptions::overwrite(false))?;

@@ -95,8 +95,14 @@ impl Store {
                 .map_err(|e| e.code())?;
             return Err("format_unknown".into());
         }
+        if !matches!(p.form.rsplit_once('.').map(|(_, e)| e), Some("xlsx" | "xlsm")) {
+            return Err("extension_refused".into());
+        }
         let book = xlsx::read(&data, budget()?)?;
         let bindings = if let Some(path) = p.bindings {
+            if !path.ends_with(".json") {
+                return Err("extension_refused".into());
+            }
             fid_canon::parse_with_limits(&read(io.roots, path, 1 << 20)?, 1 << 20, 12).map_err(|_| INVALID)?
         } else {
             obj([])

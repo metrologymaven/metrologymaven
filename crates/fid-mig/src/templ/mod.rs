@@ -57,6 +57,15 @@ fn budget() -> Result<Budget> {
     Ok(Budget::new(Principal::Script, &Default::default())?)
 }
 fn read(roots: &RootSet, source: &str, max: u64) -> Result<Vec<u8>> {
+    // The command bus uses root:id/leaf, IO.REG uses root://id/leaf.
+    let translated;
+    let source = if source.starts_with("root://") {
+        source
+    } else {
+        let handle = fid_bus::policy::fs::FileHandle::parse(source).map_err(|_| "raw_path_forbidden")?;
+        translated = format!("root://{}/{}", handle.root, handle.rel);
+        &translated
+    };
     RootHandle::parse(source)?;
     let mut bytes = vec![];
     roots

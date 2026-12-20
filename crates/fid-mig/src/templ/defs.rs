@@ -12,7 +12,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             "Fill a customer workbook copy",
             "W1",
             "write_root",
-            "template run form root name",
+            "template run form target",
             "head allow_truncate release",
         ),
     ] {
@@ -27,8 +27,16 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
                     prop.insert("type".into(), s("string"));
                     prop.insert("maxLength".into(), CValue::Num(4096.0));
                 }
-                if matches!(key, "form" | "bindings" | "root") {
+                // The bus checks the export target, or import inputs on a read
+                // command. Fill's second (read) authority is checked separately
+                // by the import-root adapter before it reads the blank workbook.
+                if key == "target" || (fs == "read_root" && matches!(key, "form" | "bindings")) {
                     prop.insert("path_like".into(), Bool(true));
+                    let exts = if key == "bindings" { vec![s("json")] } else { vec![s("xlsx"), s("xlsm")] };
+                    prop.insert("x-extensions".into(), Arr(exts));
+                } else if key == "form" {
+                    prop.insert("pattern".into(), s("^root://[^/]+/.+[.](xlsx|xlsm)$"));
+                    prop.insert("x-untrusted".into(), Bool(true));
                 }
                 (key.to_owned(), Obj(prop))
             })
