@@ -19,7 +19,7 @@ function __fid_quantity
 end
 
 complete -c fid -f
-complete -c fid -n '__fid_at 1' -a 'align ctrl egress mcp motion plugin probe program project rpt sim trust'
+complete -c fid -n '__fid_at 1' -a '--help --version align ctrl egress help mcp motion plugin probe program project rpt sim trust'
 complete -c fid -n '__fid_at 2 align' -a 'adopt-alignment run-bestfit set-datum'
 complete -c fid -n '__fid_at 2 egress' -a 'send'
 complete -c fid -n '__fid_at 2 motion' -a 'move-axis'
@@ -36,7 +36,7 @@ complete -c fid -n '__fid_cmd "align adopt-alignment"' -l dry-run
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l help
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l json
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "align adopt-alignment"' -l params -r -F
+complete -c fid -n '__fid_cmd "align adopt-alignment"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l project -r -F
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l version
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l app
@@ -45,7 +45,7 @@ complete -c fid -n '__fid_cmd "align run-bestfit"' -l dry-run
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l help
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l json
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l major -x -a '1 2'
-complete -c fid -n '__fid_cmd "align run-bestfit"' -l params -r -F
+complete -c fid -n '__fid_cmd "align run-bestfit"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l project -r -F
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l version
@@ -60,7 +60,7 @@ complete -c fid -n '__fid_cmd "align set-datum"' -l major -x -a '1'
 complete -c fid -n '__fid_cmd "align set-datum"' -l mode -x
 complete -c fid -n '__fid_cmd "align set-datum"' -l note -x
 complete -c fid -n '__fid_cmd "align set-datum"' -l offset -x -a '(__fid_quantity cm ft in m mm nm thou um)'
-complete -c fid -n '__fid_cmd "align set-datum"' -l params -r -F
+complete -c fid -n '__fid_cmd "align set-datum"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "align set-datum"' -l project -r -F
 complete -c fid -n '__fid_cmd "align set-datum"' -l source -r -F
 complete -c fid -n '__fid_cmd "align set-datum"' -l version
@@ -70,7 +70,7 @@ complete -c fid -n '__fid_cmd "egress send"' -l dry-run
 complete -c fid -n '__fid_cmd "egress send"' -l help
 complete -c fid -n '__fid_cmd "egress send"' -l json
 complete -c fid -n '__fid_cmd "egress send"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "egress send"' -l params -r -F
+complete -c fid -n '__fid_cmd "egress send"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "egress send"' -l project -r -F
 complete -c fid -n '__fid_cmd "egress send"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "egress send"' -l version
@@ -80,7 +80,7 @@ complete -c fid -n '__fid_cmd "motion move-axis"' -l dry-run
 complete -c fid -n '__fid_cmd "motion move-axis"' -l help
 complete -c fid -n '__fid_cmd "motion move-axis"' -l json
 complete -c fid -n '__fid_cmd "motion move-axis"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "motion move-axis"' -l params -r -F
+complete -c fid -n '__fid_cmd "motion move-axis"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "motion move-axis"' -l project -r -F
 complete -c fid -n '__fid_cmd "motion move-axis"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "motion move-axis"' -l version
@@ -90,7 +90,7 @@ complete -c fid -n '__fid_cmd "plugin install-pack"' -l dry-run
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l help
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l json
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "plugin install-pack"' -l params -r -F
+complete -c fid -n '__fid_cmd "plugin install-pack"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l project -r -F
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l version
@@ -100,7 +100,7 @@ complete -c fid -n '__fid_cmd "probe read-temperature"' -l dry-run
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l help
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l json
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "probe read-temperature"' -l params -r -F
+complete -c fid -n '__fid_cmd "probe read-temperature"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l project -r -F
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l version
@@ -110,7 +110,7 @@ complete -c fid -n '__fid_cmd "program save-draft"' -l dry-run
 complete -c fid -n '__fid_cmd "program save-draft"' -l help
 complete -c fid -n '__fid_cmd "program save-draft"' -l json
 complete -c fid -n '__fid_cmd "program save-draft"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "program save-draft"' -l params -r -F
+complete -c fid -n '__fid_cmd "program save-draft"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "program save-draft"' -l project -r -F
 complete -c fid -n '__fid_cmd "program save-draft"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "program save-draft"' -l version
@@ -120,7 +120,7 @@ complete -c fid -n '__fid_cmd "project list-features"' -l dry-run
 complete -c fid -n '__fid_cmd "project list-features"' -l help
 complete -c fid -n '__fid_cmd "project list-features"' -l json
 complete -c fid -n '__fid_cmd "project list-features"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "project list-features"' -l params -r -F
+complete -c fid -n '__fid_cmd "project list-features"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "project list-features"' -l project -r -F
 complete -c fid -n '__fid_cmd "project list-features"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "project list-features"' -l version
@@ -130,7 +130,7 @@ complete -c fid -n '__fid_cmd "rpt release-report"' -l dry-run
 complete -c fid -n '__fid_cmd "rpt release-report"' -l help
 complete -c fid -n '__fid_cmd "rpt release-report"' -l json
 complete -c fid -n '__fid_cmd "rpt release-report"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "rpt release-report"' -l params -r -F
+complete -c fid -n '__fid_cmd "rpt release-report"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "rpt release-report"' -l project -r -F
 complete -c fid -n '__fid_cmd "rpt release-report"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "rpt release-report"' -l version
@@ -140,7 +140,7 @@ complete -c fid -n '__fid_cmd "sim run-program"' -l dry-run
 complete -c fid -n '__fid_cmd "sim run-program"' -l help
 complete -c fid -n '__fid_cmd "sim run-program"' -l json
 complete -c fid -n '__fid_cmd "sim run-program"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "sim run-program"' -l params -r -F
+complete -c fid -n '__fid_cmd "sim run-program"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "sim run-program"' -l project -r -F
 complete -c fid -n '__fid_cmd "sim run-program"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "sim run-program"' -l version
@@ -150,7 +150,7 @@ complete -c fid -n '__fid_cmd "trust sign-record"' -l dry-run
 complete -c fid -n '__fid_cmd "trust sign-record"' -l help
 complete -c fid -n '__fid_cmd "trust sign-record"' -l json
 complete -c fid -n '__fid_cmd "trust sign-record"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "trust sign-record"' -l params -r -F
+complete -c fid -n '__fid_cmd "trust sign-record"' -l params -x -a '-'
 complete -c fid -n '__fid_cmd "trust sign-record"' -l project -r -F
 complete -c fid -n '__fid_cmd "trust sign-record"' -l tolerance -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "trust sign-record"' -l version

@@ -30,6 +30,7 @@ OUT = HERE / "min-classes"
 
 RESERVED = ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"]
 HOSTS = ["ctrl", "mcp"]
+HELP_WORDS = ["--help", "--version", "help"]
 UNITS = {
     "angle": ["arcmin", "arcsec", "deg", "gon", "rad"],
     "dimensionless": ["1"],
@@ -77,7 +78,7 @@ def model(tree: dict):
                     flags.add(plain(flag))
                     values[flag] = value_of(p)
             values["--major"] = ("words", [str(m["major"]) for m in majors])
-            values["--params"] = ("files", None)
+            values["--params"] = ("words", ["-"])
             values["--project"] = ("files", None)
             for kind, words in values.values():
                 for w in words or []:
@@ -87,7 +88,7 @@ def model(tree: dict):
     verbs = {}
     for c in cmds:
         verbs.setdefault(c["dom"], []).append(c["verb"])
-    firsts = sorted(set(verbs) | set(HOSTS))
+    firsts = sorted(set(verbs) | set(HOSTS) | set(HELP_WORDS))
     return firsts, dict(sorted(verbs.items())), cmds
 
 
@@ -119,10 +120,20 @@ def bash(firsts, verbs, cmds) -> str:
     L.append("    done")
     L.append("}")
     L.append("")
+    L.append("_fid_files() {")
+    L.append("    compopt -o filenames 2>/dev/null")
+    L.append("    local IFS=$'\\n'")
+    L.append('    COMPREPLY=($(compgen -f -- "$cur"))')
+    L.append("}")
+    L.append("")
     L.append("_fid() {")
     L.append("    local cur=${COMP_WORDS[COMP_CWORD]} prev=")
     L.append("    COMPREPLY=()")
     L.append("    if (( COMP_CWORD > 0 )); then prev=${COMP_WORDS[COMP_CWORD-1]}; fi")
+    L.append("    # bash splits `--flag=value` and `root:path` at `=` and `:` (COMP_WORDBREAKS).")
+    L.append("    local eq=")
+    L.append('    if [[ $prev == "=" ]] && (( COMP_CWORD > 3 )); then prev=${COMP_WORDS[COMP_CWORD-2]}; eq=1; fi')
+    L.append('    if [[ $prev == ":" ]]; then return 0; fi')
     L.append("    if (( COMP_CWORD == 1 )); then")
     L.append(f"        COMPREPLY=($(compgen -W '{' '.join(firsts)}' -- \"$cur\"))")
     L.append("        return 0")
@@ -144,10 +155,11 @@ def bash(firsts, verbs, cmds) -> str:
             else:
                 L.append(f"        '{k} {f}') COMPREPLY=($(compgen -W '{' '.join(words)}' -- \"$cur\")); return 0 ;;")
         if files:
-            L.append(f"        {alts(k, files, '|')}) COMPREPLY=($(compgen -f -- \"$cur\")); return 0 ;;")
+            L.append(f"        {alts(k, files, '|')}) _fid_files; return 0 ;;")
         if free:
             L.append(f"        {alts(k, free, '|')}) return 0 ;;")
     L.append("    esac")
+    L.append("    if [[ -n $eq ]]; then return 0; fi")
     L.append('    case "${COMP_WORDS[1]} ${COMP_WORDS[2]}" in')
     for c in cmds:
         L.append(f"        '{key(c)}') COMPREPLY=($(compgen -W '{' '.join(c['flags'])}' -- \"$cur\")) ;;")
@@ -262,7 +274,7 @@ def powershell(firsts, verbs, cmds) -> str:
     L = []
     L.append("# Completion of `fid` for PowerShell. Load it with: . ./fid.ps1")
     L.append("")
-    L.append("Register-ArgumentCompleter -Native -CommandName fid -ScriptBlock {")
+    L.append("Register-ArgumentCompleter -Native -CommandName fid, fid.exe -ScriptBlock {")
     L.append("    param($wordToComplete, $commandAst, $cursorPosition)")
     L.append(
         "    $before = @($commandAst.CommandElements | Where-Object { $_.Extent.EndOffset -lt $cursorPosition }"

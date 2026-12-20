@@ -700,8 +700,8 @@ pub fn registered() -> Vec<Box<dyn SurfaceEmitter>> {
 
 /// The shell completion scripts (spec node `AUTO.CLI.COMP`): `completions/fid.bash`, `_fid`,
 /// `fid.fish` and `fid.ps1` from [`fid_cli::completion::scripts`] over the same tree as
-/// [`CliEmitter`], each with the header as `#` comment lines at the top. Each script covers
-/// every command of the tree.
+/// [`CliEmitter`], each with the header as `#` comment lines at the top. Each script covers the
+/// command majors it offers ([`fid_cli::completion::covers`]): those visible to a human.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CompletionsEmitter;
 
@@ -712,8 +712,9 @@ impl SurfaceEmitter for CompletionsEmitter {
 
     fn emit(&self, p: &Projection) -> Result<Vec<GeneratedFile>, EmitError> {
         let fail = |e: fid_cli::CliTreeError| EmitError { detail: e.to_string() };
-        let (tree, covers) = fid_cli::tree::build(p).map_err(fail)?;
+        let (tree, _) = fid_cli::tree::build(p).map_err(fail)?;
         let scripts = fid_cli::completion::scripts(&tree).map_err(fail)?;
+        let covers = fid_cli::completion::covers(&tree);
         Ok(scripts
             .into_iter()
             .map(|s| GeneratedFile { rel_path: s.file.to_string(), bytes: s.text.into_bytes(), covers: covers.clone() })

@@ -8,17 +8,20 @@
 //!
 //! | Position | Offered |
 //! |---|---|
-//! | first word | the domains, and the host subcommands `ctrl` and `mcp` |
+//! | first word | the domains, the host subcommands `ctrl` and `mcp`, and `--help`, `--version`, `help` |
 //! | second word | the verb-objects of that domain |
 //! | after that | the flags of that command: the reserved flags and one per parameter |
 //! | value of a quantity parameter | the typed number followed by each unit of its kind (`3` gives `3mm`, `3cm`, ...) |
 //! | value of a boolean parameter | `true`, `false` |
 //! | value of `--major` | the live majors of the command |
-//! | value of a file (`path_like`), `--params` or `--project` | file names, from the shell |
+//! | value of a file (`path_like`) or `--project` | file names, from the shell |
+//! | value of `--params` | `-` (standard input); a handle such as `@root:in/p.json` is typed |
 //! | value of any other parameter | nothing |
 //!
-//! A major whose lifecycle is `hidden` or `removed` is absent, as in `AUTO.CLI.DISPATCH`; a
-//! command with no other major is not offered. Flags are those of every live major, so a flag
+//! A major is offered when [`crate::dispatch::visible`] shows it to a human: one whose
+//! lifecycle is `hidden` or `removed` is absent, and a command with no other major is not
+//! offered (nor listed in [`covers`]). In bash, a value after `--flag=` is completed like one
+//! after `--flag`; after a `:` nothing is offered. Flags are those of every live major, so a flag
 //! that only an older major has is offered too (it needs `--major`). A number is read by the
 //! grammar of the bus, `[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, as in `AUTO.CLI.ARGS`; a kind whose only
 //! unit is `1` (`dimensionless`) offers none, because its unit may be left out.
@@ -31,8 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::args::UNITS;
-use crate::dispatch::{flag_of, has_flag, RESERVED_FLAGS};
+use crate::dispatch::{flag_of, has_flag, visible, RESERVED_FLAGS};
 use crate::tree::{CliCommand, CliMajor, CliParam, CliTree, CliTreeError, RESERVED_HOST_SUBCOMMANDS};
+use fid_surface::roots::PrincipalKind;
+use fid_types::CommandId;
 
 /// Surface name of the completion scripts: they are written to `<out>/completions/`.
 pub const SURFACE: &str = "completions";
@@ -45,10 +50,8 @@ pub const FISH_FILE: &str = "fid.fish";
 /// The PowerShell script.
 pub const POWERSHELL_FILE: &str = "fid.ps1";
 
-/// Reserved flags that take a value (the rest are switches).
-const RESERVED_VALUE_FLAGS: [&str; 3] = ["--major", "--params", "--project"];
-/// Lifecycle states that make a major absent (`AUTO.CLI.DISPATCH`).
-const ABSENT: [&str; 2] = ["hidden", "removed"];
+/// First words that are not commands: help and version (`AUTO.CLI.TREE`).
+const HELP_WORDS: [&str; 3] = ["--help", "--version", "help"];
 /// The number a quantity starts with: the grammar of the bus (`AUTO.CLI.ARGS`).
 const NUMBER_RE: &str = r"^([+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)";
 
@@ -131,7 +134,13 @@ fn check(w: &str, what: &str) -> Result<(), CliTreeError> {
 }
 
 fn live(m: &&CliMajor) -> bool {
-    !m.lifecycle.as_deref().is_some_and(|l| ABSENT.contains(&l))
+    visible(m, PrincipalKind::Human)
+}
+
+/// The command majors the scripts offer: those [`crate::dispatch::visible`] shows to a human.
+/// These make up the `completions` surface index.
+pub fn covers(tree: &CliTree) -> Vec<CommandId> {
+    tree.domains.values().flatten().flat_map(|c| c.majors.iter().filter(live)).map(|m| m.command_id.clone()).collect()
 }
 
 /// The units a quantity parameter completes to, or `None` when it is no quantity or its kind
@@ -183,9 +192,9 @@ fn cmd_of(c: &CliCommand) -> Result<Option<Cmd>, CliTreeError> {
     }
     let nums = majors.iter().map(|m| m.major.to_string()).collect();
     values.insert("--major".to_string(), Value::Words(nums));
-    for f in RESERVED_VALUE_FLAGS.iter().filter(|f| **f != "--major") {
-        values.insert((*f).to_string(), Value::Files);
-    }
+    // `--params` reads `-` or a handle, never a path (`AUTO.CLI.ARGS`); `--project` takes a path.
+    values.insert("--params".to_string(), Value::Words(vec!["-".to_string()]));
+    values.insert("--project".to_string(), Value::Files);
     for v in values.values() {
         if let Value::Units(w) | Value::Words(w) = v {
             for word in w {
@@ -212,6 +221,7 @@ fn model(tree: &CliTree) -> Result<Model, CliTreeError> {
     }
     let mut firsts: BTreeSet<String> = verbs.keys().cloned().collect();
     firsts.extend(RESERVED_HOST_SUBCOMMANDS.iter().map(|s| (*s).to_string()));
+    firsts.extend(HELP_WORDS.iter().map(|s| (*s).to_string()));
     Ok(Model { firsts: firsts.into_iter().collect(), verbs, cmds })
 }
 
@@ -244,10 +254,21 @@ fn bash(m: &Model) -> String {
     s.push_str("        if [[ $num$u == \"$cur\"* ]]; then COMPREPLY+=(\"$num$u\"); fi\n");
     s.push_str("    done\n");
     s.push_str("}\n\n");
+    s.push_str("_fid_files() {\n");
+    s.push_str("    compopt -o filenames 2>/dev/null\n");
+    s.push_str("    local IFS=$'\\n'\n");
+    s.push_str("    COMPREPLY=($(compgen -f -- \"$cur\"))\n");
+    s.push_str("}\n\n");
     s.push_str("_fid() {\n");
     s.push_str("    local cur=${COMP_WORDS[COMP_CWORD]} prev=\n");
     s.push_str("    COMPREPLY=()\n");
     s.push_str("    if (( COMP_CWORD > 0 )); then prev=${COMP_WORDS[COMP_CWORD-1]}; fi\n");
+    s.push_str("    # bash splits `--flag=value` and `root:path` at `=` and `:` (COMP_WORDBREAKS).\n");
+    s.push_str("    local eq=\n");
+    s.push_str(
+        "    if [[ $prev == \"=\" ]] && (( COMP_CWORD > 3 )); then prev=${COMP_WORDS[COMP_CWORD-2]}; eq=1; fi\n",
+    );
+    s.push_str("    if [[ $prev == \":\" ]]; then return 0; fi\n");
     s.push_str("    if (( COMP_CWORD == 1 )); then\n");
     let _ = writeln!(s, "        COMPREPLY=($(compgen -W '{}' -- \"$cur\"))", m.firsts.join(" "));
     s.push_str("        return 0\n    fi\n");
@@ -277,14 +298,14 @@ fn bash(m: &Model) -> String {
             }
         }
         if !files.is_empty() {
-            let _ =
-                writeln!(s, "        {}) COMPREPLY=($(compgen -f -- \"$cur\")); return 0 ;;", alts(&k, &files, "|"));
+            let _ = writeln!(s, "        {}) _fid_files; return 0 ;;", alts(&k, &files, "|"));
         }
         if !free.is_empty() {
             let _ = writeln!(s, "        {}) return 0 ;;", alts(&k, &free, "|"));
         }
     }
     s.push_str("    esac\n");
+    s.push_str("    if [[ -n $eq ]]; then return 0; fi\n");
     s.push_str("    case \"${COMP_WORDS[1]} ${COMP_WORDS[2]}\" in\n");
     for c in &m.cmds {
         let _ = writeln!(s, "        '{}') COMPREPLY=($(compgen -W '{}' -- \"$cur\")) ;;", c.key(), c.flags.join(" "));
@@ -407,7 +428,7 @@ fn ps_list(words: &[String]) -> String {
 fn powershell(m: &Model) -> String {
     let mut s = String::new();
     s.push_str("# Completion of `fid` for PowerShell. Load it with: . ./fid.ps1\n\n");
-    s.push_str("Register-ArgumentCompleter -Native -CommandName fid -ScriptBlock {\n");
+    s.push_str("Register-ArgumentCompleter -Native -CommandName fid, fid.exe -ScriptBlock {\n");
     s.push_str("    param($wordToComplete, $commandAst, $cursorPosition)\n");
     s.push_str("    $before = @($commandAst.CommandElements | Where-Object { $_.Extent.EndOffset -lt $cursorPosition } | ForEach-Object { $_.Extent.Text })\n");
     s.push_str("    $n = $before.Count\n");

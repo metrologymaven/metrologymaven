@@ -30,7 +30,8 @@ use crate::dispatch::{usage_detail, ArgParser, MAX_OBJECT_BYTES, MAX_OBJECT_DEPT
 use crate::output::CLI_COMMAND_ID;
 use crate::tree::{CliMajor, CliParam};
 
-/// The units of each quantity kind, for messages only: the bus decides what it accepts.
+/// The units of each quantity kind, for messages and shell completion only: the bus decides what
+/// it accepts.
 /// `fid-cli` may not link the unit catalogue (REQ-CORE.BUS.LINT-004); a test compares the two.
 pub const UNITS: [(&str, &[&str]); 4] = [
     ("angle", &["arcmin", "arcsec", "deg", "gon", "rad"]),

@@ -13,7 +13,7 @@ _fid() {
     emulate -L zsh
     local prev=$words[CURRENT-1]
     if (( CURRENT == 2 )); then
-        compadd -- align ctrl egress mcp motion plugin probe program project rpt sim trust
+        compadd -- --help --version align ctrl egress help mcp motion plugin probe program project rpt sim trust
         return
     fi
     if (( CURRENT == 3 )); then
@@ -33,42 +33,54 @@ _fid() {
     fi
     case "$words[2] $words[3] $prev" in
         ('align adopt-alignment --major') compadd -- 1; return ;;
-        ('align adopt-alignment --params'|'align adopt-alignment --project') _files; return ;;
+        ('align adopt-alignment --params') compadd -- -; return ;;
+        ('align adopt-alignment --project') _files; return ;;
         ('align run-bestfit --major') compadd -- 1 2; return ;;
+        ('align run-bestfit --params') compadd -- -; return ;;
         ('align run-bestfit --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('align run-bestfit --params'|'align run-bestfit --project') _files; return ;;
+        ('align run-bestfit --project') _files; return ;;
         ('align set-datum --angle') _fid_quantity arcmin arcsec deg gon rad; return ;;
         ('align set-datum --major') compadd -- 1; return ;;
         ('align set-datum --offset') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('align set-datum --params'|'align set-datum --project'|'align set-datum --source') _files; return ;;
+        ('align set-datum --params') compadd -- -; return ;;
+        ('align set-datum --project'|'align set-datum --source') _files; return ;;
         ('align set-datum --frame'|'align set-datum --mode'|'align set-datum --note') return ;;
         ('egress send --major') compadd -- 1; return ;;
+        ('egress send --params') compadd -- -; return ;;
         ('egress send --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('egress send --params'|'egress send --project') _files; return ;;
+        ('egress send --project') _files; return ;;
         ('motion move-axis --major') compadd -- 1; return ;;
+        ('motion move-axis --params') compadd -- -; return ;;
         ('motion move-axis --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('motion move-axis --params'|'motion move-axis --project') _files; return ;;
+        ('motion move-axis --project') _files; return ;;
         ('plugin install-pack --major') compadd -- 1; return ;;
+        ('plugin install-pack --params') compadd -- -; return ;;
         ('plugin install-pack --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('plugin install-pack --params'|'plugin install-pack --project') _files; return ;;
+        ('plugin install-pack --project') _files; return ;;
         ('probe read-temperature --major') compadd -- 1; return ;;
+        ('probe read-temperature --params') compadd -- -; return ;;
         ('probe read-temperature --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('probe read-temperature --params'|'probe read-temperature --project') _files; return ;;
+        ('probe read-temperature --project') _files; return ;;
         ('program save-draft --major') compadd -- 1; return ;;
+        ('program save-draft --params') compadd -- -; return ;;
         ('program save-draft --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('program save-draft --params'|'program save-draft --project') _files; return ;;
+        ('program save-draft --project') _files; return ;;
         ('project list-features --major') compadd -- 1; return ;;
+        ('project list-features --params') compadd -- -; return ;;
         ('project list-features --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('project list-features --params'|'project list-features --project') _files; return ;;
+        ('project list-features --project') _files; return ;;
         ('rpt release-report --major') compadd -- 1; return ;;
+        ('rpt release-report --params') compadd -- -; return ;;
         ('rpt release-report --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('rpt release-report --params'|'rpt release-report --project') _files; return ;;
+        ('rpt release-report --project') _files; return ;;
         ('sim run-program --major') compadd -- 1; return ;;
+        ('sim run-program --params') compadd -- -; return ;;
         ('sim run-program --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('sim run-program --params'|'sim run-program --project') _files; return ;;
+        ('sim run-program --project') _files; return ;;
         ('trust sign-record --major') compadd -- 1; return ;;
+        ('trust sign-record --params') compadd -- -; return ;;
         ('trust sign-record --tolerance') _fid_quantity cm ft in m mm nm thou um; return ;;
-        ('trust sign-record --params'|'trust sign-record --project') _files; return ;;
+        ('trust sign-record --project') _files; return ;;
     esac
     case "$words[2] $words[3]" in
         ('align adopt-alignment') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --version ;;

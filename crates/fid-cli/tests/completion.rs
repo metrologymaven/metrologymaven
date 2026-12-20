@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fid_cli::completion::{scripts, Script, BASH_FILE, FISH_FILE, POWERSHELL_FILE, ZSH_FILE};
+use fid_cli::completion::{covers, scripts, Script, BASH_FILE, FISH_FILE, POWERSHELL_FILE, ZSH_FILE};
 use fid_cli::{emit, parse_tree, CliTree};
 use fid_surface::project;
 
@@ -88,10 +88,26 @@ fn every_live_path_is_offered_and_no_other() {
     assert!(!script(&all, BASH_FILE).contains(" trust "), "the domain of no live command is gone");
     // Nothing takes the removed command's place.
     assert!(script(&all, BASH_FILE).contains(
-        "COMPREPLY=($(compgen -W 'align ctrl egress mcp motion plugin probe program project rpt sim' -- \"$cur\"))"
+        "COMPREPLY=($(compgen -W '--help --version align ctrl egress help mcp motion plugin probe program project rpt sim' -- \"$cur\"))"
     ));
     let keys = script(&all, POWERSHELL_FILE).lines().filter(|l| l.contains("{ $candidates = @('--")).count();
     assert_eq!(keys, paths.len() - 2);
+    // The index lists exactly the majors offered.
+    let covered: Vec<String> = covers(&tree).iter().map(|c| c.as_str().to_string()).collect();
+    assert!(!covered.iter().any(|c| c.starts_with("trust.sign_record") || c.starts_with("align.adopt_alignment")));
+    assert!(covered.contains(&"align.run_bestfit@2".to_string()));
+}
+
+/// Every word of the program's own registry can be completed: generation would otherwise fail
+/// for every surface.
+#[test]
+fn the_workspace_manifest_generates() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let workspace = fid_registry_build::build_workspace(&catalogue).unwrap().bytes;
+    let tree = fid_cli::tree::build(&project(&workspace).unwrap()).unwrap().0;
+    let all = scripts(&tree).unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(!covers(&tree).is_empty());
 }
 
 /// A kind whose only unit is `1` offers no unit, since it may be left out; a parameter named like
@@ -124,10 +140,13 @@ fn values_follow_the_declaration() {
         assert!(bash.contains(&format!("'demo set-offset {flag}') _fid_quantity {length}; return 0 ;;")), "{flag}");
     }
     assert!(bash.contains("'demo set-offset --deep') COMPREPLY=($(compgen -W 'false true' -- \"$cur\"))"));
-    let files = bash.lines().find(|l| l.contains("compgen -f")).unwrap();
-    for flag in ["--file", "--other-file", "--params", "--project"] {
+    let files = bash.lines().find(|l| l.contains("_fid_files; return 0")).unwrap();
+    for flag in ["--file", "--other-file", "--project"] {
         assert!(files.contains(&format!("'demo set-offset {flag}'")), "{flag}");
     }
+    // `--params` takes `-` or a handle, never a path.
+    assert!(!files.contains("--params"));
+    assert!(bash.contains("'demo set-offset --params') COMPREPLY=($(compgen -W '-' -- \"$cur\")); return 0 ;;"));
     let free = bash.lines().find(|l| l.ends_with(") return 0 ;;")).unwrap();
     for flag in ["--load", "--mode", "--label", "--count", "--ratio", "--share"] {
         assert!(free.contains(&format!("'demo set-offset {flag}'")), "{flag}");
@@ -163,7 +182,10 @@ fn a_word_that_needs_quoting_is_refused() {
 #[cfg(target_os = "linux")]
 fn bash_complete(script: &str, words: &[&str]) -> Vec<String> {
     use std::process::Command;
-    let dir = std::env::temp_dir().join(format!("fid-comp-{}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // One file per call: the tests run in parallel threads of one process.
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fid-comp-{}", N.fetch_add(1, Ordering::SeqCst)));
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join(BASH_FILE);
     fs::write(&file, script).unwrap();
@@ -202,6 +224,14 @@ fn ac3_bash_offers_the_length_units() {
     assert_eq!(got, ["-2.5e1m", "-2.5e1mm"]);
     assert!(bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--offset", ""]).is_empty());
     assert!(bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--load", "3"]).is_empty());
+    // `--offset=3`: bash splits at `=`; the value is still completed, and nothing after a free one.
+    let got = bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--offset", "=", "3"]);
+    assert_eq!(got.len(), 8);
+    assert!(bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--note", "=", ""]).is_empty());
+    assert!(
+        bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--project", "root", ":", ""]).is_empty()
+    );
+    assert_eq!(bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--params", ""]), ["-"]);
 }
 
 /// AC-2 and AC-3 in Windows PowerShell, through its own `TabExpansion2`.
@@ -209,7 +239,7 @@ fn ac3_bash_offers_the_length_units() {
 #[test]
 fn powershell_completes_domains_and_units() {
     use std::process::Command;
-    let dir = std::env::temp_dir().join(format!("fid-comp-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fid-comp-ps");
     fs::create_dir_all(&dir).unwrap();
     let run = |manifest: &str, line: &str| -> Vec<String> {
         let all = scripts(&tree_of(manifest)).unwrap();
