@@ -8,7 +8,9 @@ status: leaf
 phase: P1b
 size: M
 owners: []
-claimed_by: metrologymaven
+claimed_by:
+built_in: [fid-scan-cloud, fid-scan-cmd]
+built_pr: 931
 satisfies: [REQ-SCAN.CLOUD.REG-001, REQ-SCAN.CLOUD.REG-002, REQ-SCAN.CLOUD.REG-004, REQ-SCAN.CLOUD.REG-005, REQ-SCAN.CLOUD.REG-006, REQ-SCAN.CLOUD.REG-007, REQ-SCAN.CLOUD.REG-008]
 covers: [PW.PCL.05]
 depends_on: [SCAN.CLOUD.REG.CTGT, SCAN.CLOUD.REG.GRAPH, SCAN.CLOUD.REG.RREP, ALN.BFIT.ICP.METRIC, ALN.BFIT.STOP, GEO.DIST.BATCH, GEO.FRAME.XFORM, KRN.NUM.LA.QR]

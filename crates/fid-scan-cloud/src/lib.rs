@@ -6,8 +6,8 @@
 //! [`overlap_fraction`] and [`stride_sample`], see [`reg::target`]) and `SCAN.CLOUD.REG.GRAPH`
 //! (the overlap matrix and pair graph, [`pair_graph`], see [`reg::graph`]) and
 //! `SCAN.CLOUD.REG.RREP` (the [`RegistrationReport`] and the registered-version writer
-//! [`write_registered`], see [`reg::report`]). Pairwise and global registration
-//! (`SCAN.CLOUD.REG.PAIR`, `SCAN.CLOUD.REG.GLOBAL`) are not built yet.
+//! [`write_registered`], see [`reg::report`]). Global registration is in [`reg::global`].
+//! Point filtering, subsampling and normals are in [`process`].
 
 pub mod reg;
 
@@ -21,3 +21,5 @@ pub use reg::target::{
     overlap_fraction, overlap_fraction_with, stride_sample, Bitmask, CloudProjection, NoHitReason, NoNormalsReason,
     OrientedCloudTarget, Overlap, RegError, StrideSample,
 };
+
+pub mod process;

@@ -2490,6 +2490,7 @@ dependencies = [
  "fid-registry",
  "fid-registry-build",
  "fid-report",
+ "fid-scan-cmd",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
  "fid-store",
@@ -2630,6 +2631,7 @@ dependencies = [
 name = "fid-scan-cloud"
 version = "0.0.1"
 dependencies = [
+ "cap",
  "fid-align-solve",
  "fid-geo-dist",
  "fid-geo-frame",
@@ -2639,6 +2641,26 @@ dependencies = [
  "fid-num",
  "fid-testkit",
  "fid-types",
+]
+
+[[package]]
+name = "fid-scan-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-ooc",
+ "fid-geo-types",
+ "fid-num",
+ "fid-registry",
+ "fid-scan-cloud",
+ "fid-scan-cmp",
+ "fid-scan-mesh",
+ "fid-scan-poly",
+ "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]
