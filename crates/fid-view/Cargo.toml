@@ -19,7 +19,7 @@ publish = false
 # - fid-uuid: the workspace UUID value type for entity and LabelSet IDs (CONSTITUTION §5).
 [dependencies]
 fid-view-defs = { path = "../fid-view-defs" }
-sha2 = "0.10"
+fid-view-state = { path = "../fid-view-state" }
 fid-canon = { path = "../fid-canon" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-registry = { path = "../fid-registry" }

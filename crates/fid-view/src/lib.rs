@@ -15,7 +15,6 @@
 //!   records and exact replay.
 
 pub mod camera;
-pub mod draw;
 pub mod named;
 pub mod nav;
-pub mod state;
+pub use fid_view_state::{draw, state};

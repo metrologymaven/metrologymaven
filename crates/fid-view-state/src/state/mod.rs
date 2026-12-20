@@ -460,6 +460,28 @@ impl ViewState {
     }
 }
 
+/// Helper to build a golden-cube `ViewState` with sensible defaults for a `width_px x height_px` viewport.
+pub fn default_view_state(width_px: u32, height_px: u32) -> ViewState {
+    ViewState {
+        schema: crate::state::SCHEMA_VERSION,
+        camera: Camera {
+            eye_m: [2.0, -3.0, 2.0],
+            target_m: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            projection: Projection::Perspective { fov_y_rad: 45.0 * (std::f64::consts::PI / 180.0) },
+            near_m: 0.01,
+            far_m: 100.0,
+        },
+        viewport: Viewport { width_px, height_px },
+        clips: Vec::new(),
+        visibility: Vec::new(),
+        transparency: Vec::new(),
+        colormap: None,
+        legend: None,
+        labels: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

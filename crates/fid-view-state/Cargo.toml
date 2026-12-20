@@ -1,0 +1,18 @@
+[package]
+name = "fid-view-state"
+description = "Shared CPU scene and canonical viewport state for presentation, without command or GPU dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+sha2 = "0.10"
+
+[lints]
+workspace = true
