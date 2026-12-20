@@ -23,6 +23,8 @@ pub struct Model {
     pub declared: LengthUnit,
     pub unit: LengthUnit,
     pub items: Vec<Item>,
+    /// Foreign optional elements and attributes skipped by this core reader.
+    pub ignored_extensions: u64,
 }
 struct Component {
     object: u32,
@@ -34,6 +36,13 @@ struct Object {
     parts: Vec<Component>,
 }
 
+fn build_error(error: crate::MeshBuildError) -> Error {
+    match error {
+        crate::MeshBuildError::Io(e) => e.into(),
+        crate::MeshBuildError::AllocationFailed { .. } => Error::limit("alloc"),
+        e => e.code().into(),
+    }
+}
 fn xml(
     data: &[u8],
     budget: &mut Budget,
@@ -48,7 +57,11 @@ fn xml(
         .depth(limits.depth())
         .bytes(limits.bytes());
     let mut xml = XmlReader::new(BoundedSource::new(data, Budget::new(Principal::Script, &request)?));
-    while let Some(event) = xml.next_event().map_err(|e| e.code())? {
+    while let Some(event) = xml.next_event().map_err(|e| match e {
+        fid_xml::XmlError::LimitExceeded { limit, .. } => Error::limit(limit.as_str()),
+        fid_xml::XmlError::Harness(io) => io.into(),
+        e => Error::from(e.code()),
+    })? {
         visit(event.kind, event.pos, budget)?;
     }
     budget.charge_alloc(xml.budget().alloc_used(), Position::byte(0))?;
@@ -141,12 +154,39 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     let mut build = Vec::new();
     let mut resources = false;
     let mut built = false;
+    let mut ignored_extensions = 0_u64;
+    let mut omitted_depth = 0_u32;
     xml(&bytes, budget, |event, at, budget| {
+        // Never treat a core-named descendant of an optional extension as
+        // an actual build item. XML limits still cover the ignored subtree.
+        if omitted_depth > 0 {
+            match event {
+                EventKind::Start(_) => omitted_depth += 1,
+                EventKind::End { .. } => omitted_depth -= 1,
+                _ => {}
+            }
+            return Ok(());
+        }
         match event {
             EventKind::Start(e) => {
                 if e.name.ns.as_deref() != Some(CORE) {
-                    return Err("unsupported_extension".into());
+                    if stack.is_empty() || e.name.ns.is_none() {
+                        return Err("unsupported_extension".into());
+                    }
+                    ignored_extensions += 1;
+                    omitted_depth = 1;
+                    return Ok(());
                 }
+                ignored_extensions += e
+                    .attrs
+                    .iter()
+                    .filter(|a| {
+                        a.name
+                            .ns
+                            .as_deref()
+                            .is_some_and(|uri| uri != CORE && uri != "http://www.w3.org/XML/1998/namespace")
+                    })
+                    .count() as u64;
                 match (stack.last().map_or("", String::as_str), e.name.local.as_str()) {
                     ("", "model") => {
                         if attr(&e, "requiredextensions").is_some_and(|s| !s.is_empty()) {
@@ -180,14 +220,14 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                             .as_mut()
                             .ok_or("malformed")?
                             .push_vertex([x("x")?, x("y")?, x("z")?], budget, at)
-                            .map_err(|e| e.code())?;
+                            .map_err(build_error)?;
                     }
                     ("triangles", "triangle") => {
                         builder
                             .as_mut()
                             .ok_or("malformed")?
                             .push_face([index(&e, "v1")?, index(&e, "v2")?, index(&e, "v3")?], budget, at)
-                            .map_err(|e| e.code())?;
+                            .map_err(build_error)?;
                     }
                     ("components", "component") => {
                         budget.charge_alloc(128, at)?;
@@ -211,7 +251,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                         .take()
                         .ok_or("malformed")?
                         .build_mesh(FrameRef::from_bytes([0; 16]), budget, at)
-                        .map_err(|e| e.code())?;
+                        .map_err(build_error)?;
                     if mesh.counts.faces == 0 {
                         return Err("malformed".into());
                     }
@@ -260,7 +300,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
             }
         }
     }
-    Ok(Model { declared, unit, items })
+    Ok(Model { declared, unit, items, ignored_extensions })
 }
 
 fn external(x: f64, unit: LengthUnit) -> TmfResult<f64> {

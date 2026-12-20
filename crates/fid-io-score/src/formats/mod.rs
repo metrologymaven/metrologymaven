@@ -154,6 +154,9 @@ impl FormatNormaliser for Formats {
             }
             Document::ThreeMf(model) => {
                 field(&mut out, "unit", &model.unit)?;
+                if model.ignored_extensions > 0 {
+                    out.counts.insert("extensions".into(), model.ignored_extensions);
+                }
                 for (i, item) in model.items.iter().enumerate() {
                     mesh(&mut out, &item.geometry, b)?;
                     field(&mut out, &format!("frames_{i}"), &item.frames)?;

@@ -38,6 +38,9 @@ fn packages() {
     assert!(limits.alloc_used() < 1 << 20);
     assert_eq!(load("doctype").unwrap_err().code, "xml_forbidden_construct");
     assert_eq!(load("cycle").unwrap_err().code, "malformed");
+    let optional = load("optional").unwrap();
+    assert_eq!(optional.ignored_extensions, 1);
+    assert_eq!(optional.items.len(), 1);
     let pair = load("two_items_transformed").unwrap();
     assert_eq!(pair.items.len(), 2);
     assert_eq!(pair.items[0].frames[0][9], 0.01);
@@ -90,6 +93,11 @@ fn registered() {
     assert_eq!(input(r#"{"source":"root://in/cube_mm.3mf","unit":"in"}"#).unwrap_err().code, "unit_conflict");
     assert_eq!(input(r#"{"source":"root://in/doctype.3mf"}"#).unwrap_err().code, "xml_forbidden_construct");
     assert_eq!(input(r#"{"source":"root://in/bomb.3mf"}"#).unwrap_err().limit, Some("compression_ratio"));
+    let denied =
+        fid_io_reg::env::import::ImportParams::from_value(&parse(r#"{"source":"root://in/bomb.3mf"}"#), false).unwrap();
+    let error = reader.prepare(&env, &denied, None).unwrap_err();
+    assert_eq!(error.code(), "limit_exceeded");
+    assert!(error.to_string().contains("compression_ratio"));
     let plan = input(r#"{"source":"root:in/cube_mm.3mf","unit":"in","override_unit":true}"#).unwrap();
     assert!(String::from_utf8(plan.event().to_json().unwrap()).unwrap().contains("\"override\""));
     plan.commit(&mut tree.clone()).unwrap();

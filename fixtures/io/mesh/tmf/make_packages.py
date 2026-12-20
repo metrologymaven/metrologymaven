@@ -40,3 +40,5 @@ make('component', extra=f'<object id="2"><components><component objectid="1" tra
      build=f'<item objectid="2" transform="{second}"/>')
 make('cycle', extra='<object id="2"><components><component objectid="2"/></components></object>',
      build='<item objectid="2"/>')
+
+make('optional', extra='<ex:optional xmlns:ex="urn:example"><item objectid="99"/></ex:optional>')

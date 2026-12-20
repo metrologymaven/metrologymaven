@@ -172,14 +172,13 @@ impl import::Reader for Codec {
             data.extend_from_slice(chunk.get(..n).ok_or_else(|| bad("read"))?);
         }
         let caller = sink.caller_unit();
-        let model =
-            read(&data, caller, self.override_unit(opts), sink.source().budget_mut()).map_err(|e| match e.code {
-                "unit_conflict" => IoError::UnitConflict,
-                "unit_required" => IoError::UnitRequired,
-                _ => refusal(e),
-            })?;
+        let model = read(&data, caller, self.override_unit(opts), sink.source().budget_mut())
+            .map_err(|e| sink.reject(e.code, None, e.limit.into_iter().map(str::to_owned)))?;
         sink.declare_unit(model.declared);
         sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
+        if model.ignored_extensions > 0 {
+            report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
+        }
         for (i, item) in model.items.iter().enumerate() {
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
@@ -257,13 +256,24 @@ pub fn prepare(
     let mut p = import::ImportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
     normalize(&mut p.source);
     import_command()?.prepare(env, &p, blobs).map_err(|e| match e {
-        import::ImportError::Reader(IoError::Malformed { reason, .. })
-            if matches!(reason, "compression_ratio" | "entries" | "depth" | "bytes") =>
-        {
-            Error::limit(reason)
+        import::ImportError::Diagnostic { code, details, .. } => {
+            let limit = LimitKind::ALL
+                .iter()
+                .map(|kind| kind.as_str())
+                .chain([
+                    "compression_ratio",
+                    "entries",
+                    "attributes",
+                    "name_length",
+                    "text_length",
+                    "token_length",
+                    "uri_length",
+                    "namespaces",
+                ])
+                .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
+            Error { code, limit }
         }
-        import::ImportError::Reader(IoError::Malformed { reason, .. }) => reason.into(),
-        import::ImportError::Reader(error) => error.into(),
+        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
         _ => e.code().into(),
     })
 }

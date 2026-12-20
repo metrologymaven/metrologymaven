@@ -2,7 +2,6 @@
 //! Registry construction must not link to a tool crate.
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use fid_registry::{CommandDef, DefError};
-use std::collections::BTreeMap;
 pub const COMMAND: &str = "import.score_fidelity@1";
 fn s(text: &str) -> CValue {
     Str(text.into())
@@ -28,8 +27,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("limits", obj([("type", s("object"))])),
     ]);
     let params = obj([("type", s("object")), ("properties", props), ("additionalProperties", Bool(false))]);
-    let results =
-        obj([("type", s("object")), ("properties", Obj(BTreeMap::new())), ("additionalProperties", Bool(true))]);
+    let results = result_schema();
     Ok(vec![CommandDef::from_value(obj([
         ("id", s("import.score_fidelity")),
         ("major", Num(1.)),
@@ -54,4 +52,54 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("web_note", s("The native reader resolves local import-root files and manifests.")),
         ("cli_bare", Bool(false)),
     ]))?])
+}
+
+fn result_schema() -> CValue {
+    let text = || obj([("type", s("string"))]);
+    let count = || obj([("type", s("string")), ("pattern", s("^[0-9]+$"))]);
+    let flag = || obj([("type", s("boolean"))]);
+    let map = || obj([("type", s("object")), ("additionalProperties", Bool(true))]);
+    let file = obj([
+        ("type", s("object")),
+        ("required", Arr(vec![s("file"), s("sha256")])),
+        ("additionalProperties", Bool(false)),
+        (
+            "properties",
+            obj([
+                ("file", obj([("type", s("string")), ("x-untrusted", Bool(true))])),
+                ("sha256", text()),
+                ("roundtrip_equal", flag()),
+                ("roundtrip", text()),
+                (
+                    "max_coord_diff_m",
+                    obj([("type", s("number")), ("minimum", Num(0.)), ("x-quantity", s("length")), ("x-unit", s("m"))]),
+                ),
+                ("entities", map()),
+                ("metadata", map()),
+                ("expected_counts", map()),
+                ("import_counts", map()),
+                ("counts_match", flag()),
+                ("expected_error_match", flag()),
+                ("expected_error", text()),
+                ("import_error", obj([("type", Arr(vec![s("string"), s("null")]))])),
+                ("error", text()),
+            ]),
+        ),
+    ]);
+    obj([
+        ("type", s("object")),
+        ("required", Arr(vec![s("format"), s("files"), s("accepted")])),
+        ("additionalProperties", Bool(false)),
+        (
+            "properties",
+            obj([
+                ("format", text()),
+                ("files", obj([("type", s("array")), ("items", file), ("maxItems", Num(4096.))])),
+                ("accepted", count()),
+                ("equal", count()),
+                ("roundtrip_score", text()),
+                ("roundtrip", text()),
+            ]),
+        ),
+    ])
 }
