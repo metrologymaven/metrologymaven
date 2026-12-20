@@ -58,7 +58,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 
 #[derive(Debug, Clone)]
 pub enum Version {
-    Memory(PointCloud),
+    Memory(Box<PointCloud>),
     Chunked { manifest: Box<ChunkManifest>, address: [u8; 32], bytes: u64 },
 }
 impl Version {
@@ -249,11 +249,11 @@ impl Clouds {
                     (Version::Chunked { .. }, "memory") => {
                         let m = source.checked(&store)?;
                         (
-                            Version::Memory(to_memory(
+                            Version::Memory(Box::new(to_memory(
                                 m,
                                 &store,
                                 number("memory_budget_bytes", DEFAULT_CACHE_BUDGET)?,
-                            )?),
+                            )?)),
                             Digest::from(m.original_digest),
                         )
                     }
@@ -332,4 +332,31 @@ impl Clouds {
         job.progress.report(1., "complete");
         Ok(result)
     }
+}
+
+/// Bind an invocation to the native scheduler. The project lock serializes
+/// its commit with other conversions on the same branch.
+pub struct JobState<S> {
+    pub project: Clouds,
+    pub namespace: Uuid,
+    pub store: S,
+    pub disk: Cache,
+}
+pub fn execution<S: ChunkStore + Send + 'static>(
+    state: std::sync::Arc<std::sync::Mutex<JobState<S>>>,
+    cmd: &'static str,
+    params: CValue,
+) -> Result<fid_jobs::Execution<CValue>, Error> {
+    if !matches!(cmd, CONVERT | VERIFY | BUILD_LOD) {
+        return Err(BAD);
+    }
+    Ok(fid_jobs::Execution::new(CommandId::parse(cmd).map_err(|_| BAD)?, move |progress, cancel| {
+        let mut guard = state.lock().map_err(|_| fid_jobs::HandlerError::Failed("store_unavailable".into()))?;
+        let JobState { project, namespace, store, disk } = &mut *guard;
+        let mut job = Job { namespace: *namespace, store, disk, progress: progress.clone(), cancel: cancel.clone() };
+        project.execute(&mut job, cmd, params).map_err(|e| match e {
+            Error::Cancelled => fid_jobs::HandlerError::Cancelled,
+            _ => fid_jobs::HandlerError::Failed(format!("{} {e:?}", e.code())),
+        })
+    }))
 }

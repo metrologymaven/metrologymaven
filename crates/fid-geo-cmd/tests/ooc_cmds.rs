@@ -11,13 +11,13 @@ fn project() -> Clouds {
     let mut p = Clouds::default();
     p.versions.insert(
         Uuid::MAX,
-        Version::Memory(
+        Version::Memory(Box::new(
             PointCloud::from_points(
                 fid_geo_types::FrameRef::from_bytes([1; 16]),
                 &(0..1500).map(|i| [i as f64, -0., 1.]).collect::<Vec<_>>(),
             )
             .unwrap(),
-        ),
+        )),
     );
     p
 }
