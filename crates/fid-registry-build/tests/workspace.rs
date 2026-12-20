@@ -96,6 +96,9 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
+        unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
+        unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
+        unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),
     ];
     expected.sort();
     let (features, mut got): (Vec<_>, Vec<_>) = errors(build_workspace(&geo()).unwrap_err())
@@ -228,7 +231,10 @@ fn without_jobs() -> Vec<Source> {
     SOURCES
         .iter()
         .copied()
-        .filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd", "fid-geo-cmd", "fid-scan-cmd"].contains(&s.krate))
+        .filter(|s| {
+            !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd", "fid-geo-cmd", "fid-pick", "fid-scan-cmd"]
+                .contains(&s.krate)
+        })
         .collect()
 }
 
