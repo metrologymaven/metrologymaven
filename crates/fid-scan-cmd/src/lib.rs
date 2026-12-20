@@ -108,6 +108,19 @@ pub enum Element {
     DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
 }
 impl Element {
+    fn same_output(&self, output: &Self, digest: Digest) -> bool {
+        // Version digests omit some provenance, including the field's owner,
+        // each member's pose in a registration and mesh operation history.
+        let same_metadata = match (self, output) {
+            (Self::Field { actual: a, .. }, Self::Field { actual: b, .. }) => a == b,
+            (Self::Cloud(a), Self::Cloud(b)) => a.registration == b.registration && a.sparse == b.sparse,
+            (Self::DerivedMesh(a), Self::DerivedMesh(b)) => a.record_digest() == b.record_digest(),
+            (Self::Mesh(_), Self::Mesh(_)) => true,
+            _ => false,
+        };
+        same_metadata && self.digest() == digest
+    }
+
     pub fn digest(&self) -> Digest {
         match self {
             Self::Cloud(c) => c.digest(),
@@ -230,7 +243,7 @@ impl Project {
                 },
             )
             .map_err(|_| bad())?;
-            if self.elements.contains_key(&id) {
+            if self.selections.contains_key(&id) {
                 return Err(Error::new("scan.id_collision"));
             }
             let d = out.digest();
@@ -239,10 +252,29 @@ impl Project {
         }
         let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
         let result_digest = hash(&result)?;
-        for ((id, _), el) in outputs.iter().zip(pending.outputs) {
-            self.elements.insert(*id, el);
+        let entry = JournalEntry { command, params, inputs, outputs, result_digest };
+        // A repeat of the same derivation names the same immutable elements.
+        // Only reuse a complete, journalled output set. Never replace an import
+        // or silently repair a missing or modified member of a previous set.
+        let occupied = entry.outputs.iter().any(|(id, _)| self.elements.contains_key(id));
+        let prior =
+            self.journal.iter().rev().find(|old| {
+                old.outputs.iter().any(|(id, _)| entry.outputs.iter().any(|(candidate, _)| candidate == id))
+            });
+        if occupied || prior.is_some() {
+            let unchanged = prior == Some(&entry)
+                && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
+                    self.elements.get(id).is_some_and(|old| old.same_output(output, *digest))
+                });
+            if !unchanged {
+                return Err(Error::new("scan.id_collision"));
+            }
+        } else {
+            for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
+                self.elements.insert(*id, el);
+            }
         }
-        self.journal.push(JournalEntry { command, params, inputs, outputs, result_digest });
+        self.journal.push(entry);
         Ok(result)
     }
 }

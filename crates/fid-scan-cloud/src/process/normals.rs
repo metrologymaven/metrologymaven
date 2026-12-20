@@ -3,7 +3,7 @@ use super::*;
 use crate::Bitmask;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Normals {
     pub input_digest: Digest,
     pub vectors: Vec<Option<V3>>,
