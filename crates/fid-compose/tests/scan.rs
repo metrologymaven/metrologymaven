@@ -39,6 +39,16 @@ fn first(result: V) -> String {
 
 #[test]
 fn point_sets_and_chunked_outputs_follow_the_working_head() {
+    conversion_and_copy(16, 128, 32);
+}
+
+#[test]
+#[ignore = "writes and copies 4096 physical chunks"]
+fn a_high_fanout_conversion_is_reachable_from_one_entry_after_copy() {
+    conversion_and_copy(64, 4096, 1);
+}
+
+fn conversion_and_copy(side: usize, count: u32, limit: u32) {
     let base = temp_dir("scan-replay");
     // Use the real project identity. A copy gets a different layout UUID
     // while retaining the entity namespace of the original project.
@@ -81,18 +91,22 @@ fn point_sets_and_chunked_outputs_follow_the_working_head() {
     let initial = journal_headers(&dir).len();
     let session = |mode| open(&base, mode, Composition::workspace().unwrap());
     let mut t = session(OpenMode::Write);
-    let coords = (0..256).map(|n| format!("{} {} 0", n % 16, n / 16)).collect::<Vec<_>>().join(";");
+    let coords = (0..side * side).map(|n| format!("{} {} 0", n % side, n / side)).collect::<Vec<_>>().join(";");
     let original = commit(
         &mut t,
         "geo.create_point_set@1",
         &[("name", text("grid")), ("coordinates", text(&coords)), ("unit", text("mm"))],
     );
     let cloud = text_at(&original, &["element"]).unwrap();
-    let sample = first(commit(&mut t, "cloud.subsample_count@1", &[("cloud", text(&cloud)), ("target", V::Num(128.))]));
+    let sample = first(commit(
+        &mut t,
+        "cloud.subsample_count@1",
+        &[("cloud", text(&cloud)), ("target", V::Num(f64::from(count)))],
+    ));
     let converted = commit(
         &mut t,
         "geo.convert_chunks@1",
-        &[("element", text(&sample)), ("to", text("chunked")), ("max_chunk_points", V::Num(32.))],
+        &[("element", text(&sample)), ("to", text("chunked")), ("max_chunk_points", V::Num(f64::from(limit)))],
     );
     let chunked = text_at(&converted, &["element"]).unwrap();
     let element = [("element", text(&chunked))];
@@ -249,4 +263,65 @@ fn a_cancelled_scheduled_conversion_cannot_publish_an_element() {
     assert_eq!(journal_headers(&dir).len(), 1);
     drop(t);
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn sparse_normals_survive_chunk_conversion_replay_and_restore() {
+    use fid_geo_types::{FrameRef, PointCloud};
+    use fid_scan_cmd::{Cloud, Element, Normals};
+    let base = temp_dir("scan-sidecars");
+    let dir = new_project(&base);
+    let actual = Uuid::from_u128(42);
+    let points: Vec<_> = (0..64).map(|i| [(i % 8) as f64, (i / 8) as f64, 0.]).collect();
+    let mut cloud = Cloud::new(PointCloud::from_points(FrameRef::from_bytes([1; 16]), &points).unwrap());
+    let mut normals = vec![None; points.len()];
+    normals[7] = Some([0., 0., 1.]);
+    cloud.sparse = Some(Normals::from_vectors(&cloud.data, normals).unwrap().into());
+    let expected = cloud.digest();
+    let session = || {
+        let source = cloud.clone();
+        let composition = Composition::workspace().unwrap().with_scan_loader(move |_, inputs| {
+            inputs.project.elements.insert(actual, Element::Cloud(Box::new(source.clone())));
+            Ok(())
+        });
+        open(&base, OpenMode::Write, composition)
+    };
+    let chunks = commit(
+        &mut session(),
+        "geo.convert_chunks@1",
+        &[("element", text(&actual.to_string())), ("to", text("chunked")), ("max_chunk_points", V::Num(4.))],
+    );
+    assert_eq!(text_at(&chunks, &["original_digest"]).as_deref(), Some(expected.as_str()));
+    let key = text_at(&chunks, &["element"]).unwrap();
+    let memory = commit(&mut session(), "geo.convert_chunks@1", &[("element", text(&key)), ("to", text("memory"))]);
+    assert_eq!(text_at(&memory, &["digest"]).as_deref(), Some(expected.as_str()));
+    computed(&mut session(), "geo.verify_chunks@1", &[("element", text(&key))]);
+    assert_eq!(journal_headers(&dir).len(), 2);
+
+    // Corrupt more cells than can fit into a scheduler's short status.
+    // The later conversion to memory must not try to consume the
+    // corrupted cells before the verification job can enumerate them.
+    let mut t = session();
+    let manifest = fid_geo_ooc::to_chunks(
+        &cloud.data,
+        &fid_geo_ooc::MemStore::new(),
+        &fid_geo_ooc::LayoutParams { max_chunk_points: 4 },
+    )
+    .unwrap();
+    let blobs = fid_store::BlobStore::open_existing(&dir.join("blobs")).unwrap();
+    let mut expected = Vec::new();
+    for chunk in manifest.chunks.iter().take(6) {
+        let digest = fid_types::Digest::from_bytes(chunk.blob);
+        let path = blobs.path_of(&digest);
+        assert!(path.is_file());
+        std::fs::write(path, b"invalid").unwrap();
+        expected.push(obj(&[("cell", text(&chunk.cell.raw().to_string())), ("digest", text(digest.as_str()))]));
+    }
+    assert_eq!(expected.len(), 6);
+    let failed = send(&mut t, "geo.verify_chunks@1", obj(&[("element", text(&key))]));
+    assert_eq!(failed.outcome, Outcome::Failed, "{failed:?}");
+    let error = failed.error.unwrap();
+    assert_eq!(error.message, "integrity_failed");
+    assert_eq!(error.details, Some(obj(&[("ok", V::Bool(false)), ("failures", V::Arr(expected))])));
+    assert_eq!(journal_headers(&dir).len(), 2);
 }

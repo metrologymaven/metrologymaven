@@ -140,6 +140,13 @@ pub fn envelope_for(command: &CommandId, reply: &ApiReply) -> Envelope {
             result: result.clone(),
             ..Envelope::bare(id, Outcome::Committed)
         },
+        // The verification job completed, but one or more integrity checks
+        // failed. Keep the full report for both CLI and MCP clients.
+        ApiReply::Computed { result: Some(CValue::Obj(report)) }
+            if id == "geo.verify_chunks@1" && report.get("ok") == Some(&CValue::Bool(false)) =>
+        {
+            Envelope::failed(id, ErrorCode::PreconditionFailed, "integrity_failed", Some(CValue::Obj(report.clone())))
+        }
         ApiReply::Computed { result } => Envelope { result: result.clone(), ..Envelope::bare(id, Outcome::Computed) },
         ApiReply::RequestFiled { request_id } if request_id.is_empty() => {
             Envelope::failed(id, ErrorCode::InternalError, "the bus filed a request with no request ID", None)
