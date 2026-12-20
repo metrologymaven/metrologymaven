@@ -67,6 +67,7 @@ impl ArgParser for Args<'_> {
         };
         let value = match quantity {
             Some(kind) => quantity_value(raw, kind, param.unit.as_deref()),
+            None if param.presets.iter().any(|p| p == raw) => Ok(CValue::Str(raw.to_string())),
             None => plain_value(raw, accepts),
         };
         value.map_err(|why| usage(format!("parameter `{}`: {why}", param.name)))

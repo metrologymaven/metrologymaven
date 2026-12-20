@@ -51,6 +51,8 @@ pub struct CliParam {
     pub accepts: JsonTypes,
     /// The elements, when the parameter is an array.
     pub items: Option<ItemSpec>,
+    /// String enum options of a string-or-structure schema.
+    pub presets: Vec<String>,
 }
 
 impl CliParam {
@@ -65,11 +67,15 @@ impl CliParam {
             path_like: spec.path_like,
             accepts: spec.accepts,
             items: spec.items.clone(),
+            presets: spec.presets.clone(),
         }
     }
 
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
+        if !self.presets.is_empty() {
+            o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
+        }
         o.insert("accepts".to_string(), self.accepts.to_value());
         o.insert("items".to_string(), self.items.as_ref().map_or(CValue::Null, ItemSpec::to_value));
         o.insert("path_like".to_string(), CValue::Bool(self.path_like));
@@ -104,7 +110,19 @@ impl CliParam {
             }
             _ => return Err(CliTreeError::Parse(format!("{at}: items must be an object or null"))),
         };
-        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items })
+        let invalid = || CliTreeError::Parse(format!("{at}: presets must be a string array"));
+        let presets = match o.get("presets") {
+            None => vec![],
+            Some(CValue::Arr(values)) => values
+                .iter()
+                .map(|value| match value {
+                    CValue::Str(name) => Ok(name.clone()),
+                    _ => Err(invalid()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(invalid()),
+        };
+        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets })
     }
 }
 

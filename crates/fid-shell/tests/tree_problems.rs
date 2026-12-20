@@ -221,6 +221,7 @@ fn make_surface_projection(
                 path_like: false,
                 accepts: JsonTypes::ALL,
                 items: None,
+                presets: vec![],
             })
             .collect(),
         result: "object".to_string(),

@@ -67,16 +67,31 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ],
         &["viewport"],
     );
-    let sync = record([("group", array(viewport(), 8)), ("mode", text(8, "full or rotation."))]);
+    let sync = record([
+        ("group", array(viewport(), 8)),
+        ("mode", obj([("type", s("string")), ("enum", strings(["full", "rotation"]))])),
+    ]);
     let binding =
         record([("viewport", viewport()), ("source", text(128, "working, a branch name or an entry digest."))]);
     let layout = params(
         [
             (
                 "layout",
-                obj([("anyOf", V::Arr(vec![text(16, "single, split or quad."), obj([("type", s("object"))])]))]),
+                obj([(
+                    "anyOf",
+                    V::Arr(vec![
+                        obj([("type", s("string")), ("enum", strings(["single", "split", "quad"]))]),
+                        obj([("type", s("object"))]),
+                    ]),
+                )]),
             ),
-            ("sync", obj([("anyOf", V::Arr(vec![text(8, "full or rotation."), array(sync, 8)]))])),
+            (
+                "sync",
+                obj([(
+                    "anyOf",
+                    V::Arr(vec![obj([("type", s("string")), ("enum", strings(["full", "rotation"]))]), array(sync, 8)]),
+                )]),
+            ),
             ("bindings", array(binding, 8)),
         ],
         &["layout"],

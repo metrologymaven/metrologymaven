@@ -475,14 +475,33 @@ fn every_parameter_of_the_workspace_can_be_read() {
         }
     }
     assert!(params > 300, "{params}");
-    // These take multiple JSON types. A text needs its JSON quotes, including a point-set UUID.
+    // Unions take JSON. Only explicitly enumerated preset names also work unquoted.
     assert_eq!(
         as_json,
         [
             "geo.project_points@1 points",
             "report.add_block@1 payload",
             "settings.set_admin_value@1 value",
-            "settings.set_value@1 value"
+            "settings.set_value@1 value",
+            "view.set_viewports@1 layout",
+            "view.set_viewports@1 sync"
         ]
     );
+}
+
+#[test]
+fn structured_unions_accept_only_declared_text_presets_without_quotes() {
+    let tree = workspace_tree();
+    let mut files = OneFile("root:in/params.json", vec![]);
+    let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut files };
+    let mut attempt = |layout: &str| {
+        let argv = ["view", "set-viewports", "--layout", layout, "--sync", "full", "--json"].map(str::to_owned);
+        prepare(&tree, PrincipalKind::Script, &argv, &mut parser, &PreSend)
+    };
+    for choice in ["quad", r#""quad""#] {
+        let Prepared::Send { invocation, .. } = attempt(choice) else { panic!("preset {choice} was refused") };
+        assert_eq!(invocation.params, parse(br#"{"layout":"quad","sync":"full"}"#).unwrap());
+    }
+    assert!(matches!(attempt("madeup"), Prepared::Refused { .. }));
+    assert!(matches!(attempt(r#"{"dir":"H","a":"single","b":"single","ratio":"0.25"}"#), Prepared::Send { .. }));
 }

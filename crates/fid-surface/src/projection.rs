@@ -163,6 +163,8 @@ pub struct ParamSpec {
     pub accepts: JsonTypes,
     /// The elements, when the only type but `null` is `array`.
     pub items: Option<ItemSpec>,
+    /// Unambiguous named presets alongside structured JSON alternatives.
+    pub presets: Vec<String>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -399,7 +401,31 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(parse_err(format!("{pat}.path_like must be a boolean"))),
         };
+        let mut presets = Vec::new();
+        if matches!(accepts.names().as_slice(), ["array", "string"] | ["object", "string"]) {
+            if let Some(CValue::Arr(variants)) = p.get("anyOf") {
+                for variant in variants {
+                    let CValue::Obj(fields) = variant else {
+                        continue;
+                    };
+                    if !matches!(fields.get("type"),Some(CValue::Str(ty)) if ty=="string") {
+                        continue;
+                    }
+                    if let Some(CValue::Arr(keys)) = fields.get("enum") {
+                        presets.extend(keys.iter().filter_map(|v| match v {
+                            CValue::Str(s)
+                                if !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+                            {
+                                Some(s.clone())
+                            }
+                            _ => None,
+                        }));
+                    }
+                }
+            }
+        }
         out.push(ParamSpec {
+            presets,
             name: name.clone(),
             ty: type_of(p, &pat)?,
             quantity_kind: opt_str(p, "x-quantity", &pat)?,
