@@ -2,7 +2,7 @@
 //! closed polygons are passed to GEO for preview, commit and retargeting.
 use super::*;
 use fid_geo_cmd::{self as geo, FramePrincipal, GeoTx, SelJournalEntry, SelectionRegistry};
-use fid_geo_sel::{project_point, resolve_lasso, union, DepthBuffer, IndexSet, Lasso, ResolveMode, TriangleRule};
+use fid_geo_sel::{resolve_lasso, union, Lasso, ResolveMode, SceneDepth, TriangleRule};
 use fid_types::Digest;
 use std::collections::BTreeSet;
 pub type Pixel = (f64, f64);
@@ -19,6 +19,7 @@ pub struct LassoQuery {
     pub polygons: Vec<Lasso>,
     pub mode: ResolveMode,
     pub targets: BTreeSet<Uuid>,
+    occluders: BTreeSet<Uuid>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
@@ -30,12 +31,38 @@ pub struct Selection {
 }
 
 impl LassoQuery {
+    /// Bind all visible geometry in the current viewport, including geometry
+    /// that may occlude a requested subset of targets. A standalone query
+    /// uses its targets as the scene unless a wider scene is supplied.
+    pub fn with_occluders(mut self, scene: BTreeSet<Uuid>) -> Result<Self, Error> {
+        if matches!(self.mode, ResolveMode::Visible { .. }) {
+            if !self.targets.is_subset(&scene) || scene.len() > 100_000 {
+                return Err(Error::InvalidParams);
+            }
+            self.occluders = scene;
+        }
+        Ok(self)
+    }
     /// Encode the exact camera and stamps GEO will journal on commit.
     pub fn value(&self) -> V {
         use fid_geo_cmd::sel_cmds::{encode_camera_value, encode_lasso_value};
         let mut fields = BTreeMap::from([
             ("camera".into(), encode_camera_value(&self.camera)),
-            ("polygons".into(), V::Arr(self.polygons.iter().map(encode_lasso_value).collect())),
+            (
+                "polygons".into(),
+                V::Arr(
+                    self.polygons
+                        .iter()
+                        .map(|poly| {
+                            if self.occluders.len() > 1 {
+                                geo::sel_cmds::encode_scene_lasso_value(poly, &self.occluders)
+                            } else {
+                                encode_lasso_value(poly)
+                            }
+                        })
+                        .collect(),
+                ),
+            ),
             ("targets".into(), V::Arr(self.targets.iter().map(|id| V::Str(id.to_string())).collect())),
         ]);
         let mode = match self.mode {
@@ -71,53 +98,37 @@ impl LassoQuery {
             }
             _ => return Err(Error::InvalidParams),
         };
-        if targets.is_empty() || paths.iter().any(|p| !(3..=4096).contains(&p.len())) {
+        if targets.is_empty() || targets.len() > 100_000 || paths.iter().any(|p| !(3..=4096).contains(&p.len())) {
             return Err(Error::InvalidParams);
         }
         let polygons =
             paths.into_iter().map(|p| Lasso::new(p).map_err(|_| Error::InvalidParams)).collect::<Result<_, _>>()?;
-        Ok(Self { camera: camera(view)?, polygons, mode, targets })
+        let occluders = if matches!(mode, ResolveMode::Visible { .. }) { targets.clone() } else { BTreeSet::new() };
+        Ok(Self { camera: camera(view)?, polygons, mode, targets, occluders })
     }
-    fn resolve_one(&self, id: Uuid, target: &Target, depth: Option<&DepthBuffer>) -> Result<Selection, Error> {
+    fn resolve_one(&self, id: Uuid, target: &Target, depth: Option<&SceneDepth>) -> Result<Selection, Error> {
         let mut selected = None;
         for poly in &self.polygons {
-            let set =
-                resolve_lasso(&target.geometry, &self.camera, poly, target.domain(), TriangleRule::Centroid, self.mode)
-                    .map_err(|_| Error::SelectionFailed)?;
+            let set = match (depth, self.mode) {
+                (Some(scene), ResolveMode::Visible { depth_tol }) => {
+                    scene.resolve_visible(&target.geometry, poly, target.domain(), TriangleRule::Centroid, depth_tol)
+                }
+                _ => resolve_lasso(
+                    &target.geometry,
+                    &self.camera,
+                    poly,
+                    target.domain(),
+                    TriangleRule::Centroid,
+                    self.mode,
+                ),
+            }
+            .map_err(|_| Error::SelectionFailed)?;
             selected = Some(match selected {
                 Some(first) => union(&first, &set).map_err(|_| Error::SelectionFailed)?,
                 None => set,
             });
         }
-        let mut set = selected.ok_or(Error::InvalidParams)?;
-        if let Some(depth) = depth {
-            let tol = match self.mode {
-                ResolveMode::Visible { depth_tol: Some(tol) } => tol,
-                _ => self.camera.default_depth_tol().map_err(|_| Error::InvalidCamera)?,
-            };
-            let mut keep = vec![];
-            for idx in set.iter() {
-                let p = match &target.geometry {
-                    GeometryElement::PointSet(p) => p.point(idx),
-                    GeometryElement::PointCloud(p) => p.point(idx),
-                    GeometryElement::Mesh(m) => m.triangle(idx).and_then(|t| {
-                        let [Some(a), Some(b), Some(c)] = t.map(|i| m.vertex(i)) else { return None };
-                        Some(std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.))
-                    }),
-                    _ => None,
-                }
-                .ok_or(Error::InvalidGeometry)?;
-                if let Some(p) = project_point(&self.camera, p).map_err(|_| Error::InvalidCamera)? {
-                    if depth.is_visible(p.sx, p.sy, p.depth, tol) {
-                        keep.push(idx);
-                    }
-                }
-            }
-            let count = fid_geo_sel::domain_count(&target.geometry, target.domain())
-                .map_err(|_| Error::InvalidGeometry)?
-                .ok_or(Error::InvalidGeometry)?;
-            set = IndexSet::from_indices(target.domain(), &keep, count).map_err(|_| Error::SelectionFailed)?;
-        }
+        let set = selected.ok_or(Error::InvalidParams)?;
         let hash = set.digest(digest(&target.geometry));
         let indices = if set.len() <= 1_000_000 { Some(set.iter().collect()) } else { None };
         Ok(Selection {
@@ -129,19 +140,17 @@ impl LassoQuery {
         })
     }
     pub fn resolve(&self, targets: &Targets) -> Result<Vec<Selection>, Error> {
-        self.resolve_with_visibility(targets, |_| true)
-    }
-    pub(crate) fn resolve_with_visibility(
-        &self,
-        targets: &Targets,
-        visible: impl Fn(Uuid) -> bool,
-    ) -> Result<Vec<Selection>, Error> {
         let keys: Vec<_> = self.targets.iter().copied().collect();
         if keys.is_empty() {
             return Err(Error::InvalidParams);
         }
-        let depth = if matches!(self.mode, ResolveMode::Visible { .. }) && targets.len() > 1 {
-            Some(shared_depth(&self.camera, targets.iter().filter_map(|(&id, t)| visible(id).then_some(t)))?)
+        let depth = if self.occluders.len() > 1 {
+            let scene = self
+                .occluders
+                .iter()
+                .map(|id| targets.get(id).map(|t| &t.geometry).ok_or(Error::UnknownEntity))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(SceneDepth::new(&self.camera, scene).map_err(|_| Error::SelectionFailed)?)
         } else {
             None
         };
@@ -185,7 +194,11 @@ impl LassoQuery {
                     target: *id,
                     domain: None,
                     camera: self.camera,
-                    input: geo::ResolveInput::Lasso(polygon.clone()),
+                    input: if self.occluders.len() > 1 {
+                        geo::ResolveInput::SceneLasso { polygon: polygon.clone(), occluders: self.occluders.clone() }
+                    } else {
+                        geo::ResolveInput::Lasso(polygon.clone())
+                    },
                     rule: TriangleRule::Centroid,
                     mode: self.mode,
                 };
@@ -208,41 +221,4 @@ impl LassoQuery {
         }
         Ok(rows)
     }
-}
-
-fn shared_depth<'a>(cam: &Camera, targets: impl Iterator<Item = &'a Target>) -> Result<DepthBuffer, Error> {
-    let mut depth = DepthBuffer::new(cam.viewport.0, cam.viewport.1).map_err(|_| Error::InvalidCamera)?;
-    let project = |p| project_point(cam, p).map_err(|_| Error::InvalidCamera);
-    for t in targets {
-        match &t.geometry {
-            GeometryElement::Mesh(mesh) => {
-                for tri in mesh.triangles() {
-                    let [Some(a), Some(b), Some(c)] = tri.map(|i| mesh.vertex(i)) else {
-                        return Err(Error::InvalidGeometry);
-                    };
-                    if let [Some(a), Some(b), Some(c)] = [project(a)?, project(b)?, project(c)?] {
-                        depth.rasterise_screen_triangle(
-                            [a.sx, a.sy, a.depth],
-                            [b.sx, b.sy, b.depth],
-                            [c.sx, c.sy, c.depth],
-                            matches!(cam.proj, Projection::Perspective { .. }),
-                        );
-                    }
-                }
-            }
-            v => {
-                let points = match v {
-                    GeometryElement::PointSet(p) => p.buffer(),
-                    GeometryElement::PointCloud(p) => p.buffer(),
-                    _ => return Err(Error::InvalidGeometry),
-                };
-                for i in 0..points.len() {
-                    if let Some(p) = project(points.point(i).ok_or(Error::InvalidGeometry)?)? {
-                        depth.splat_point(p.sx, p.sy, p.depth);
-                    }
-                }
-            }
-        }
-    }
-    Ok(depth)
 }

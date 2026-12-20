@@ -458,7 +458,58 @@ pub fn resolve_lasso(
     rule: TriangleRule,
     mode: ResolveMode,
 ) -> Result<IndexSet, SelError> {
-    let vc = ValidatedCamera::validate(camera)?;
+    resolve_in(element, &ValidatedCamera::validate(camera)?, lasso, domain, rule, mode, None)
+}
+
+/// CPU visibility for a single view. Build once across all visible geometry,
+/// then reuse the exact same clipping, projection and depth rules for every
+/// target and stamp. No raster data is persisted in the selection journal.
+pub struct SceneDepth {
+    vc: ValidatedCamera,
+    depth: DepthBuffer,
+}
+
+impl SceneDepth {
+    pub fn new<'a>(camera: &Camera, scene: impl IntoIterator<Item = &'a GeometryElement>) -> Result<Self, SelError> {
+        let vc = ValidatedCamera::validate(camera)?;
+        let mut depth = DepthBuffer::new(vc.width, vc.height)?;
+        for element in scene {
+            let points = match element {
+                GeometryElement::Mesh(mesh) => {
+                    let pv = transform_and_project_mesh_vertices(mesh, &vc)?;
+                    raster_mesh(mesh, &pv.cam, &pv.screen, &vc, &mut depth);
+                    continue;
+                }
+                GeometryElement::PointSet(ps) => ps.buffer(),
+                GeometryElement::PointCloud(pc) => pc.buffer(),
+                _ => return Err(SelError::DomainMismatch { domain: Domain::Points, kind: element.kind() }),
+            };
+            raster_points(points, &vc, &mut depth)?;
+        }
+        Ok(Self { vc, depth })
+    }
+
+    pub fn resolve_visible(
+        &self,
+        element: &GeometryElement,
+        lasso: &Lasso,
+        domain: Domain,
+        rule: TriangleRule,
+        depth_tol: Option<f64>,
+    ) -> Result<IndexSet, SelError> {
+        resolve_in(element, &self.vc, lasso, domain, rule, ResolveMode::Visible { depth_tol }, Some(&self.depth))
+    }
+}
+
+fn resolve_in(
+    element: &GeometryElement,
+    vc: &ValidatedCamera,
+    lasso: &Lasso,
+    domain: Domain,
+    rule: TriangleRule,
+    mode: ResolveMode,
+    shared: Option<&DepthBuffer>,
+) -> Result<IndexSet, SelError> {
     let poly = ValidatedPolygon::validate(&lasso.pixels)?;
     let depth_tol = vc.resolve_depth_tol(mode)?;
 
@@ -469,10 +520,12 @@ pub fn resolve_lasso(
     }
 
     match (element, domain) {
-        (GeometryElement::PointSet(ps), Domain::Points) => resolve_points(ps.buffer(), &vc, &poly, depth_tol),
-        (GeometryElement::PointCloud(pc), Domain::Points) => resolve_points(pc.buffer(), &vc, &poly, depth_tol),
-        (GeometryElement::Mesh(mesh), Domain::Points) => resolve_mesh_points(mesh, &vc, &poly, depth_tol),
-        (GeometryElement::Mesh(mesh), Domain::Triangles) => resolve_mesh_triangles(mesh, &vc, &poly, rule, depth_tol),
+        (GeometryElement::PointSet(ps), Domain::Points) => resolve_points(ps.buffer(), vc, &poly, depth_tol, shared),
+        (GeometryElement::PointCloud(pc), Domain::Points) => resolve_points(pc.buffer(), vc, &poly, depth_tol, shared),
+        (GeometryElement::Mesh(mesh), Domain::Points) => resolve_mesh_points(mesh, vc, &poly, depth_tol, shared),
+        (GeometryElement::Mesh(mesh), Domain::Triangles) => {
+            resolve_mesh_triangles(mesh, vc, &poly, rule, depth_tol, shared)
+        }
         _ => Err(SelError::DomainMismatch { domain, kind: element.kind() }),
     }
 }
@@ -502,7 +555,7 @@ pub fn resolve_lasso_faces(
         return Err(SelError::FaceIdsMismatch { expected: tri_count, found });
     }
 
-    let tri_set = resolve_mesh_triangles(mesh, &vc, &poly, rule, depth_tol)?;
+    let tri_set = resolve_mesh_triangles(mesh, &vc, &poly, rule, depth_tol, None)?;
     let mut faces = IndexSetBuilder::new(Domain::Faces, u64::MAX);
     for t in tri_set.iter() {
         let Some(&fid) = usize::try_from(t).ok().and_then(|i| face_ids.get(i)) else {
@@ -513,27 +566,34 @@ pub fn resolve_lasso_faces(
     Ok(faces.finish())
 }
 
+fn raster_points(buf: &PointBuffer, vc: &ValidatedCamera, zb: &mut DepthBuffer) -> Result<(), SelError> {
+    let nu = usize::try_from(buf.len()).map_err(|_| SelError::AllocationFailed)?;
+    for i in 0..nu {
+        if let Some(p) = vc.project_world([buf.x[i], buf.y[i], buf.z[i]]) {
+            zb.splat_point(p.sx, p.sy, p.depth);
+        }
+    }
+    Ok(())
+}
+
 fn resolve_points(
     buf: &PointBuffer,
     vc: &ValidatedCamera,
     poly: &ValidatedPolygon<'_>,
     depth_tol: Option<f64>,
+    shared: Option<&DepthBuffer>,
 ) -> Result<IndexSet, SelError> {
     let n = buf.len();
     let nu = usize::try_from(n).map_err(|_| SelError::AllocationFailed)?;
 
-    let zbuf = match depth_tol {
-        None => None,
-        Some(_) => {
-            let mut zb = DepthBuffer::new(vc.width, vc.height)?;
-            for i in 0..nu {
-                if let Some(p) = vc.project_world([buf.x[i], buf.y[i], buf.z[i]]) {
-                    zb.splat_point(p.sx, p.sy, p.depth);
-                }
-            }
-            Some(zb)
-        }
+    let local = if depth_tol.is_some() && shared.is_none() {
+        let mut zb = DepthBuffer::new(vc.width, vc.height)?;
+        raster_points(buf, vc, &mut zb)?;
+        Some(zb)
+    } else {
+        None
     };
+    let zbuf = shared.or(local.as_ref());
 
     let mut builder = IndexSetBuilder::new(Domain::Points, n);
     for i in 0..nu {
@@ -553,13 +613,13 @@ fn resolve_points(
     Ok(builder.finish())
 }
 
-fn build_mesh_depth_buffer(
+fn raster_mesh(
     mesh: &Mesh,
     cam_verts: &[Option<[f64; 3]>],
     screen_verts: &[Option<ProjectedPoint>],
     vc: &ValidatedCamera,
-) -> Result<DepthBuffer, SelError> {
-    let mut zb = DepthBuffer::new(vc.width, vc.height)?;
+    zb: &mut DepthBuffer,
+) {
     let n_tris = mesh.triangle_count();
     for t in 0..n_tris {
         let Some([i0, i1, i2]) = mesh.triangle(t) else {
@@ -618,7 +678,20 @@ fn build_mesh_depth_buffer(
             zb.rasterise_screen_triangle(screen[0], screen[k], screen[k + 1], vc.perspective);
         }
     }
-    Ok(zb)
+}
+
+fn local_mesh_depth(
+    mesh: &Mesh,
+    pv: &ProjectedMeshVertices,
+    vc: &ValidatedCamera,
+    needs_depth: bool,
+) -> Result<Option<DepthBuffer>, SelError> {
+    if !needs_depth {
+        return Ok(None);
+    }
+    let mut zb = DepthBuffer::new(vc.width, vc.height)?;
+    raster_mesh(mesh, &pv.cam, &pv.screen, vc, &mut zb);
+    Ok(Some(zb))
 }
 
 struct ProjectedMeshVertices {
@@ -648,12 +721,11 @@ fn resolve_mesh_points(
     vc: &ValidatedCamera,
     poly: &ValidatedPolygon<'_>,
     depth_tol: Option<f64>,
+    shared: Option<&DepthBuffer>,
 ) -> Result<IndexSet, SelError> {
     let pv = transform_and_project_mesh_vertices(mesh, vc)?;
-    let zbuf = match depth_tol {
-        None => None,
-        Some(_) => Some(build_mesh_depth_buffer(mesh, &pv.cam, &pv.screen, vc)?),
-    };
+    let local = local_mesh_depth(mesh, &pv, vc, depth_tol.is_some() && shared.is_none())?;
+    let zbuf = shared.or(local.as_ref());
     let v_count = mesh.vertex_count();
     let mut builder = IndexSetBuilder::new(Domain::Points, v_count);
     for (idx, p_opt) in pv.screen.iter().enumerate() {
@@ -679,12 +751,11 @@ fn resolve_mesh_triangles(
     poly: &ValidatedPolygon<'_>,
     rule: TriangleRule,
     depth_tol: Option<f64>,
+    shared: Option<&DepthBuffer>,
 ) -> Result<IndexSet, SelError> {
     let pv = transform_and_project_mesh_vertices(mesh, vc)?;
-    let zbuf = match depth_tol {
-        None => None,
-        Some(_) => Some(build_mesh_depth_buffer(mesh, &pv.cam, &pv.screen, vc)?),
-    };
+    let local = local_mesh_depth(mesh, &pv, vc, depth_tol.is_some() && shared.is_none())?;
+    let zbuf = shared.or(local.as_ref());
 
     let t_count = mesh.triangle_count();
     let mut builder = IndexSetBuilder::new(Domain::Triangles, t_count);

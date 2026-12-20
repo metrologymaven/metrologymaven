@@ -106,9 +106,12 @@ impl Session {
                     Some(V::Str(s)) if s == "polygon" => lasso::Shape::Polygon(path),
                     _ => return Err(Error::InvalidParams),
                 };
-                let q = lasso::LassoQuery::new(state, shape, mode, ids)?;
+                let mut q = lasso::LassoQuery::new(state, shape, mode, ids)?;
+                if matches!(mode, fid_geo_sel::ResolveMode::Visible { .. }) {
+                    q = q.with_occluders(self.targets.keys().copied().filter(|&id| visible(id)).collect())?;
+                }
                 let rows = q
-                    .resolve_with_visibility(&self.targets, visible)?
+                    .resolve(&self.targets)?
                     .into_iter()
                     .map(|r| {
                         let mut row = BTreeMap::from([

@@ -22,7 +22,7 @@
 //! replacing the target marks the selection `outdated` (`REQ-004`). Nothing here panics or uses
 //! `unsafe`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgesSet, ElementState};
@@ -212,8 +212,17 @@ pub struct CreateSelectionParams {
 /// Resolution input: either a pixel pick or a closed screen-space lasso polygon.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolveInput {
-    Pick { pixel: (f64, f64), tol_px: f64 },
+    Pick {
+        pixel: (f64, f64),
+        tol_px: f64,
+    },
     Lasso(Lasso),
+    /// Visible query with a pinned set of geometry dependencies. The target
+    /// itself is always included in the depth pass.
+    SceneLasso {
+        polygon: Lasso,
+        occluders: BTreeSet<EntityId>,
+    },
 }
 
 /// Parameters for `geo.resolve_selection@1` (W2).
@@ -373,6 +382,8 @@ pub fn resolve_selection(
 ) -> Result<SelectionResult, GeoCmdError> {
     let target_elem = lookup_geometry(tx.tree, params.target)?;
     let domain = params.domain.unwrap_or_else(|| default_domain(target_elem));
+    let target_dig = elem_digest(target_elem);
+    let mut inputs = vec![(params.target, target_dig.to_digest())];
     let index_set: IndexSet = match &params.input {
         ResolveInput::Pick { pixel, tol_px } => {
             let bvh = match (target_elem, domain) {
@@ -384,16 +395,33 @@ pub fn resolve_selection(
             };
             resolve_pick(target_elem, bvh.as_ref(), &params.camera, *pixel, *tol_px, domain).map_err(map_sel_err)?
         }
+        ResolveInput::SceneLasso { polygon, occluders } => {
+            let ResolveMode::Visible { depth_tol } = params.mode else {
+                return Err(GeoCmdError::BadParams("occluders require a visible lasso"));
+            };
+            if occluders.is_empty() || occluders.len() > 100_000 || !occluders.contains(&params.target) {
+                return Err(GeoCmdError::BadParams("visible scene must contain the target"));
+            }
+            let mut scene = Vec::with_capacity(occluders.len());
+            for id in occluders {
+                let element = lookup_geometry(tx.tree, *id)?;
+                if *id != params.target {
+                    inputs.push((*id, elem_digest(element).to_digest()));
+                }
+                scene.push(element);
+            }
+            fid_geo_sel::SceneDepth::new(&params.camera, scene)
+                .and_then(|depth| depth.resolve_visible(target_elem, polygon, domain, params.rule, depth_tol))
+                .map_err(map_sel_err)?
+        }
         ResolveInput::Lasso(lasso) => {
             resolve_lasso(target_elem, &params.camera, lasso, domain, params.rule, params.mode).map_err(map_sel_err)?
         }
     };
-    let target_dig = elem_digest(target_elem);
     let sel = Selection::new(to_sel_entity(params.target), target_dig, SelectionBody::IndexSet(index_set));
 
     let args = encode_resolve_args(params, domain);
     let params_digest = value_digest(&args)?;
-    let inputs = vec![(params.target, target_dig.to_digest())];
     commit_selection(selections, tx, journal, principal, RESOLVE_SELECTION, args, params_digest, inputs, sel)
 }
 
@@ -1134,7 +1162,7 @@ fn parse_cli_resolve_selection(rest: &[&str]) -> Result<ResolveSelectionParams, 
         }
         (None, Some(ls)) => {
             let v = read_json_arg(ls)?;
-            ResolveInput::Lasso(parse_lasso_value(&v)?)
+            parse_lasso_input(&v)?
         }
         _ => return Err(GeoCmdError::BadParams("specify exactly one of --pick or --lasso")),
     };
@@ -1271,7 +1299,7 @@ fn parse_mcp_resolve_selection(o: &BTreeMap<String, CValue>) -> Result<ResolveSe
     let camera = parse_camera_value(o.get("camera").ok_or(GeoCmdError::BadParams("missing camera"))?)?;
     let input = match (o.get("pick"), o.get("lasso")) {
         (Some(p), None) => parse_pick_value(p)?,
-        (None, Some(l)) => ResolveInput::Lasso(parse_lasso_value(l)?),
+        (None, Some(l)) => parse_lasso_input(l)?,
         _ => return Err(GeoCmdError::BadParams("specify exactly one of pick or lasso")),
     };
     let rule = match o.get("rule") {
@@ -1383,6 +1411,33 @@ fn parse_pick_value(v: &CValue) -> Result<ResolveInput, GeoCmdError> {
     Ok(ResolveInput::Pick { pixel: (x, y), tol_px })
 }
 
+fn parse_lasso_input(v: &CValue) -> Result<ResolveInput, GeoCmdError> {
+    let polygon = parse_lasso_value(v)?;
+    let ids = match v {
+        CValue::Obj(o) => o.get("occluders"),
+        _ => None,
+    };
+    let Some(ids) = ids else {
+        return Ok(ResolveInput::Lasso(polygon));
+    };
+    let CValue::Arr(ids) = ids else {
+        return Err(GeoCmdError::BadParams("bad occluders"));
+    };
+    if ids.is_empty() || ids.len() > 100_000 {
+        return Err(GeoCmdError::BadParams("bad occluder count"));
+    }
+    let mut occluders = BTreeSet::new();
+    for id in ids {
+        let CValue::Str(s) = id else {
+            return Err(GeoCmdError::BadParams("bad occluder"));
+        };
+        if !occluders.insert(Uuid::parse(s).map_err(|_| GeoCmdError::BadParams("bad occluder"))?) {
+            return Err(GeoCmdError::BadParams("duplicate occluder"));
+        }
+    }
+    Ok(ResolveInput::SceneLasso { polygon, occluders })
+}
+
 fn parse_lasso_value(v: &CValue) -> Result<Lasso, GeoCmdError> {
     let arr = match v {
         CValue::Arr(a) => a,
@@ -1455,6 +1510,16 @@ pub fn encode_lasso_value(lasso: &Lasso) -> CValue {
     obj([("pixels", pts)])
 }
 
+/// Pin the geometry used by visible resolution. Replay rebuilds the depth
+/// buffer from these inputs, never from a stored visibility bitmap.
+pub fn encode_scene_lasso_value(polygon: &Lasso, occluders: &BTreeSet<EntityId>) -> CValue {
+    let mut value = encode_lasso_value(polygon);
+    if let CValue::Obj(data) = &mut value {
+        data.insert("occluders".into(), CValue::Arr(occluders.iter().map(|id| text(&id.to_string())).collect()));
+    }
+    value
+}
+
 fn encode_resolve_args(params: &ResolveSelectionParams, domain: Domain) -> CValue {
     let mut m = BTreeMap::new();
     m.insert("camera".to_owned(), encode_camera_value(&params.camera));
@@ -1465,6 +1530,9 @@ fn encode_resolve_args(params: &ResolveSelectionParams, domain: Domain) -> CValu
                 "pick".to_owned(),
                 obj([("tol_px", hex_f64_val(*tol_px)), ("x", hex_f64_val(pixel.0)), ("y", hex_f64_val(pixel.1))]),
             );
+        }
+        ResolveInput::SceneLasso { polygon, occluders } => {
+            m.insert("lasso".to_owned(), encode_scene_lasso_value(polygon, occluders));
         }
         ResolveInput::Lasso(l) => {
             m.insert("lasso".to_owned(), encode_lasso_value(l));

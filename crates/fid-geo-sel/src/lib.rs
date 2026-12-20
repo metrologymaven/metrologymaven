@@ -45,6 +45,6 @@ pub use model::{
 pub use raster::{clip_triangle_depth, DepthBuffer, MAX_VIEWPORT_PIXELS};
 pub use resolve::{
     point_in_polygon, project_point, ray_triangle_intersect, resolve_lasso, resolve_lasso_faces, resolve_pick,
-    resolve_pick_faces, resolve_pick_hit, Camera, Lasso, PickHit, ProjectedPoint, Projection, ResolveMode,
+    resolve_pick_faces, resolve_pick_hit, Camera, Lasso, PickHit, ProjectedPoint, Projection, ResolveMode, SceneDepth,
     TriangleRule, DEFAULT_DEPTH_TOL_FRACTION, MAX_PIXEL_COORD, MAX_POLYGON_VERTICES, MIN_POLYGON_VERTICES,
 };

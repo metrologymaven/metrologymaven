@@ -52,7 +52,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let query = params(
         [
             ("camera", camera),
-            ("polygons", array(record([("pixels", array(array(bits(), 2), 4096))]), 64)),
+            (
+                "polygons",
+                array(
+                    params(
+                        [("pixels", array(array(bits(), 2), 4096)), ("occluders", array(id(), 100_000))],
+                        &["pixels"],
+                    ),
+                    64,
+                ),
+            ),
             ("mode", text(7, "through or visible.")),
             ("depth_tol", bits()),
             ("targets", array(id(), 100_000)),

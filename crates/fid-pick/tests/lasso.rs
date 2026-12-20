@@ -134,6 +134,88 @@ fn visible_uses_cpu_occluders() {
     assert_eq!(row["indices"], V::Arr(vec![V::Num(0.)]));
 }
 #[test]
+fn visible_preview_commit_and_replay_share_the_same_scene() {
+    for subset in [false, true] {
+        let mut journal = vec![];
+        let mut ids = vec![];
+        for replay in [false, true] {
+            let mut tree = BTreeMap::<Uuid, TreeEntry>::new();
+            let mut edges = EdgeIndex::new();
+            let mut states = ElementStates::new();
+            let mut source = ReplaySource::new(
+                (1..=16u64)
+                    .flat_map(|i| {
+                        [
+                            Observation::NowMs(1_700_000_000_000 + i),
+                            Observation::RandomBits(Bits::new(74, u128::from(i)).unwrap()),
+                        ]
+                    })
+                    .collect(),
+            );
+            let mut tx = GeoTx {
+                tree: &mut tree,
+                edges: &mut edges,
+                states: &mut states,
+                source: &mut source,
+                mode: RecomputeMode::Manual,
+                namespace: Uuid::from_u128(123),
+            };
+
+            let mut targets = Targets::new();
+            let mut layers = vec![];
+            for z in [0., -1.] {
+                let mesh = Mesh::from_points(
+                    FrameRef::from_bytes([1; 16]),
+                    &[[-100., -100., z], [100., -100., z], [0., 100., z]],
+                    &[[0, 1, 2]],
+                )
+                .unwrap();
+                let element = GeometryElement::Mesh(mesh);
+                let id = geo::register_element(&mut tx, element.clone(), geo::IdOrigin::New).unwrap().id;
+                targets.insert(id, Target::new(element, false).unwrap());
+                layers.push(id);
+            }
+            let scene: BTreeSet<_> = targets.keys().copied().collect();
+            let wanted = if subset { BTreeSet::from([layers[1]]) } else { scene.clone() };
+            let query = LassoQuery::new(
+                &view(),
+                Shape::Rectangle((300., 300.), (700., 700.)),
+                ResolveMode::visible_default(),
+                wanted,
+            )
+            .unwrap()
+            .with_occluders(scene)
+            .unwrap();
+            let preview = query.resolve(&targets).unwrap();
+            let mut registry = SelectionRegistry::new();
+            if replay {
+                geo::replay_sel_journal(&mut registry, &mut tx, &journal).unwrap();
+            } else {
+                let committed = query
+                    .commit(&mut registry, &mut tx, &mut journal, &FramePrincipal::Human { id: "user:alex".into() })
+                    .unwrap();
+                for (a, b) in preview.iter().zip(&committed) {
+                    assert_eq!((a.entity, a.count, a.digest), (b.target, b.count, b.digest));
+                    assert_eq!(b.count, u64::from(b.target == layers[0]));
+                    ids.push(b.id);
+                }
+                let V::Obj(query) = query.value() else { panic!() };
+                let V::Arr(polygons) = &query["polygons"] else { panic!() };
+                for entry in &journal {
+                    let V::Obj(args) = &entry.args else { panic!() };
+                    assert_eq!(args["lasso"], polygons[0]);
+                }
+            }
+            assert_eq!(ids.len(), preview.len());
+            for (id, row) in ids.iter().zip(&preview) {
+                let stored = &registry.get(id).unwrap().selection;
+                assert_eq!(stored.content_digest().unwrap().to_digest(), row.digest);
+            }
+        }
+    }
+}
+
+#[test]
 fn brush_uses_native_geo_commands() {
     let mut tree = BTreeMap::<Uuid, TreeEntry>::new();
     let mut edges = EdgeIndex::new();
