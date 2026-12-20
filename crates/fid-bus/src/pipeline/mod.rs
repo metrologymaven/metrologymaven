@@ -332,6 +332,12 @@ pub trait Router: Send + Sync {
     /// The branch a pending request filed by `principal` is committed to.
     fn request_branch(&self, principal: &Principal, channel: &dyn Channel) -> Result<String, BusError>;
 
+    /// The already committed branch of this agent session, if any.
+    /// Reads must neither create nor reserve a branch.
+    fn review_branch(&self, _channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
+        Ok(None)
+    }
+
     /// Full routing decision (`CORE.BUS.ROUTE` REQ-001..003): target branch, co-editing flag,
     /// and lazy agent-branch creation info. Default delegates to [`Router::branch`].
     fn route(
@@ -1878,7 +1884,12 @@ impl Bus {
                 expected_head,
             )?;
             let seed = self.handle.env.seed();
-            let base_ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?;
+            let base_ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?
+                .with_review_branch(if principal.kind() == PrincipalKind::Agent {
+                    self.handle.router.review_branch(call.channel)?
+                } else {
+                    None
+                });
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -1936,7 +1947,13 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?;
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?.with_review_branch(
+            if principal.kind() == PrincipalKind::Agent {
+                self.handle.router.review_branch(call.channel)?
+            } else {
+                None
+            },
+        );
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;

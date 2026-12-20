@@ -305,6 +305,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            revisions: None,
             scan: None,
             geometry: Arc::new(GeometryState::new(namespace)),
             ids: Arc::new(Mutex::new(SystemSource)),
@@ -513,6 +514,7 @@ impl Composition {
         });
         let parts = ProjectParts {
             namespace,
+            revisions: Some(state.clone()),
             scan: Some(Arc::new(scan_host)),
             geometry: state.clone(),
             ids: Arc::new(Mutex::new(SystemSource)),
@@ -1236,6 +1238,24 @@ impl OutputSource for ProjectState {
 
 fn poisoned() -> BusError {
     invariant("the project state lock is poisoned")
+}
+
+impl crate::sources::RevisionSource for ProjectState {
+    fn revision(&self, head: fid_types::Digest) -> Result<crate::sources::Revision, BusError> {
+        let past = self.past.as_ref().ok_or_else(|| invariant("history unavailable"))?;
+        // Follow logical parents through forks, undo and redo. Reading all
+        // earlier rows in stream order would mix unrelated branches.
+        let path = if head.to_bytes() == GENESIS_PREV.0 {
+            vec![]
+        } else {
+            undo_tree(&past.store)?.entry_path(head).map_err(|e| undo_bus_error(&e))?
+        };
+        let history = fold(&past.store, payloads_of(&past.store, &path)?)?;
+        let held = history.held(past.namespace, Arc::clone(&past.base))?;
+        let geometry = Arc::clone(&held.geometry);
+        let view = Box::new(ProjectView { held, head: Digest(head.to_bytes()) });
+        Ok(crate::sources::Revision { view, geometry })
+    }
 }
 
 impl GeometryHost for ProjectState {

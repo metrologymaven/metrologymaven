@@ -31,8 +31,21 @@ pub fn not_wired_detail(id: &str) -> String {
     format!("handler not wired: {id}")
 }
 
+/// An isolated, pinned document fold, including untouched imported geometry.
+pub struct Revision {
+    pub view: Box<dyn StateView>,
+    pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
+}
+
+/// Project history for branch and entry-bound viewport reads.
+pub trait RevisionSource: Send + Sync {
+    fn revision(&self, head: fid_types::Digest) -> Result<Revision, BusError>;
+}
+
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Unavailable in registration-only coverage checks.
+    pub revisions: Option<Arc<dyn RevisionSource>>,
     /// The host-owned scan snapshot and project store. Absent only when checking coverage.
     pub scan: Option<Arc<crate::scan::Host>>,
     /// Committed CAD state at the bus view head.

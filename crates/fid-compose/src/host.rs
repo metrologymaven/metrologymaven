@@ -373,6 +373,21 @@ impl InProcessHost {
         )
     }
 
+    /// Select an existing proposal in this session for implicit ghost
+    /// previews. Only a trusted host can supply this binding. The registry
+    /// handler resolves its head afresh, and attaching a bus clears it.
+    pub fn set_review_branch(&mut self, branch: Option<fid_journal::branch::BranchName>) -> Result<(), HostError> {
+        if self.project.is_none() || branch.as_ref().is_some_and(|b| b.owner() != fid_journal::branch::Owner::Agent) {
+            return Err(HostError::bus(&BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new("review requires an open project and an agent branch"),
+            )));
+        }
+        let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
+        port.set_review_branch(branch);
+        Ok(())
+    }
+
     /// Whether the port is still open.
     pub fn is_port_open(&self) -> bool {
         self.port.is_some()
