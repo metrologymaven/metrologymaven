@@ -69,18 +69,46 @@ fn simple(ir: &SchemaIr, name: &IrQName) -> CValue {
     }
     Obj(out)
 }
-fn reference(ir: &SchemaIr, name: &IrQName) -> CValue {
-    if let Some(def) = ir.names.get(&name.canonical_key()) {
-        obj([("$ref", s(&format!("#/$defs/{def}")))])
-    } else {
-        simple(ir, name)
+// Index only transitive complex derivations. A closed base schema cannot be
+// extended via allOf. Each alternative references the full flattened type,
+// with an explicit discriminator required for derived alternatives.
+type Derived = BTreeMap<String, Vec<String>>;
+fn derivations(ir: &SchemaIr) -> Derived {
+    let mut derived = Derived::new();
+    for (key, actual) in &ir.types {
+        if actual.kind != TypeKind::Complex {
+            continue;
+        }
+        let Some(name) = ir.names.get(key) else { continue };
+        let mut next = actual.base.as_ref();
+        for _ in 0..64 {
+            let Some(base) = next.and_then(|n| shape::ty(ir, n)) else { break };
+            if base.kind != TypeKind::Complex {
+                break;
+            }
+            derived.entry(base.name.canonical_key()).or_default().push(name.clone());
+            next = base.base.as_ref();
+        }
     }
+    derived
 }
-fn definition(ir: &SchemaIr, t: &TypeDef) -> CValue {
+fn reference(ir: &SchemaIr, name: &IrQName, derived: &Derived) -> CValue {
+    let key = name.canonical_key();
+    let Some(def) = ir.names.get(&key) else { return simple(ir, name) };
+    let link = |name: &str| s(&format!("#/$defs/{name}"));
+    let base = obj([("$ref", link(def))]);
+    let Some(options) = derived.get(&key) else { return base };
+    let mut choices = vec![base];
+    for child in options {
+        choices.push(obj([("$ref", link(child)), ("required", Arr(vec![s("$type")]))]));
+    }
+    obj([("anyOf", Arr(choices))])
+}
+fn definition(ir: &SchemaIr, t: &TypeDef, derived: &Derived) -> CValue {
     if t.kind != TypeKind::Complex {
         return simple(ir, &t.name);
     }
-    let mut props = BTreeMap::from([("$type".into(), kind("string"))]);
+    let mut props = BTreeMap::from([("$type".into(), obj([("enum", Arr(vec![s(&t.name.local)]))]))]);
     let mut required = BTreeSet::new();
     let shape = Shape::new(ir, t);
     for a in &t.attributes {
@@ -88,7 +116,7 @@ fn definition(ir: &SchemaIr, t: &TypeDef) -> CValue {
         if a.use_kind == IrAttributeUse::Required {
             required.insert(key.clone());
         }
-        props.insert(key, reference(ir, &a.ty));
+        props.insert(key, reference(ir, &a.ty, derived));
     }
     if t.simple_base.is_some() {
         props.insert("$value".into(), simple(ir, &t.name));
@@ -97,7 +125,7 @@ fn definition(ir: &SchemaIr, t: &TypeDef) -> CValue {
     let mut ordered = BTreeMap::new();
     for c in shape.children {
         let name = c.name.local;
-        let val = reference(ir, &c.ty);
+        let val = reference(ir, &c.ty, derived);
         if c.ordered {
             ordered.insert(name, val);
         } else {
@@ -135,12 +163,15 @@ fn definition(ir: &SchemaIr, t: &TypeDef) -> CValue {
 }
 pub fn emit(ir: &SchemaIr, rules: &str) -> Result<(Vec<u8>, String), &'static str> {
     let unsupported = "projection_rules_unsupported";
-    let rules = rules.parse::<toml::Table>().map_err(|_| unsupported)?;
-    if rules != RULES.parse::<toml::Table>().map_err(|_| unsupported)?
-        || rules.get("version").and_then(toml::Value::as_str) != Some("qif-json-projection@1")
-    {
+    let parsed = rules.parse::<toml::Table>().map_err(|_| unsupported)?;
+    if parsed.get("version").and_then(toml::Value::as_str) != Some("qif-json-projection@1") {
         return Err(unsupported);
     }
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(rules.replace("\r\n", "\n").as_bytes()).0);
+    if digest.as_str() != include_str!("../../fid-qif/qif-json-projection.lock").trim() {
+        return Err("projection_version_not_bumped");
+    }
+    let derived = derivations(ir);
     let mut defs = BTreeMap::new();
     let mut docs=String::from("# QIF type reference\n\nGenerated from the pinned DMSC schema. Each row gives a type, its structure and source location.\n\n| Type | Kind | Attributes | Children | Source |\n|---|---|---|---|---|\n");
     for (key, t) in &ir.types {
@@ -153,14 +184,14 @@ pub fn emit(ir: &SchemaIr, rules: &str) -> Result<(Vec<u8>, String), &'static st
             t.source.file,
             t.source.line
         ));
-        defs.insert(name.clone(), definition(ir, t));
+        defs.insert(name.clone(), definition(ir, t, &derived));
     }
     if defs.len() != ir.types.len() {
         return Err("schema_type_count");
     }
     let mut roots = BTreeMap::from([("$form".into(), obj([("enum", Arr(vec![s("qif-json/lossless@1")]))]))]);
     for e in ir.elements.values().filter(|e| e.instantiable) {
-        roots.insert(e.name.local.clone(), reference(ir, &e.ty));
+        roots.insert(e.name.local.clone(), reference(ir, &e.ty, &derived));
     }
     let schema = obj([
         ("$schema", s(META)),

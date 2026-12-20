@@ -63,6 +63,40 @@ pub(super) struct Scope {
     keys: BTreeSet<(String, Vec<String>)>,
     refs: Vec<(usize, Vec<String>, Position)>,
 }
+/// Value-space equality for identity tuples must not alter the lexical
+/// spelling in the projected document. Compare arbitrary precision integers
+/// and decimal fractions without passing through floating point.
+fn identity_value(base: &str, raw: &str) -> String {
+    match base {
+        "string" | "anySimpleType" => raw.to_owned(),
+        "normalizedString" => raw.replace(['\t', '\r', '\n'], " "),
+        "boolean" => match raw.trim() {
+            "1" | "true" => "true".into(),
+            "0" | "false" => "false".into(),
+            _ => raw.into(),
+        },
+        "byte" | "short" | "int" | "long" | "integer" | "unsignedByte" | "unsignedShort" | "unsignedInt"
+        | "unsignedLong" | "positiveInteger" | "nonNegativeInteger" | "negativeInteger" | "nonPositiveInteger"
+        | "decimal" => {
+            let value = raw.trim();
+            let magnitude = value.strip_prefix(['-', '+']).unwrap_or(value);
+            let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+            let whole = whole.trim_start_matches('0');
+            let fraction = fraction.trim_end_matches('0');
+            let mut out = String::new();
+            if value.starts_with('-') && (!whole.is_empty() || !fraction.is_empty()) {
+                out.push('-');
+            }
+            out.push_str(if whole.is_empty() { "0" } else { whole });
+            if !fraction.is_empty() {
+                out.push('.');
+                out.push_str(fraction);
+            }
+            out
+        }
+        _ => raw.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
 impl Scope {
     pub fn capture(
         &mut self,
@@ -76,16 +110,23 @@ impl Scope {
             let Some(t) = ir.identity.get(i) else { continue };
             let mut tuple = vec![];
             for field in &t.fields {
-                let raw = if let Some(k) = field.strip_prefix('@') {
-                    f.attrs.get(local(k)).map(String::as_str)
+                let pair = if let Some(k) = field.strip_prefix('@') {
+                    let name = local(k);
+                    let ty =
+                        f.ty.as_ref()
+                            .and_then(|n| shape::ty(ir, n))
+                            .and_then(|t| t.attributes.iter().find(|a| a.name.local == name))
+                            .map(|a| &a.ty);
+                    f.attrs.get(name).map(|s| (s.as_str(), ty))
                 } else if field == "." {
-                    Some(f.text.as_str())
+                    Some((f.text.as_str(), f.ty.as_ref()))
                 } else {
-                    f.child_text.get(local(field)).map(String::as_str)
+                    f.child_text.get(local(field)).map(|(text, ty)| (text.as_str(), ty.as_ref()))
                 };
-                if let Some(raw) = raw {
+                if let Some((raw, ty)) = pair {
                     budget.charge_alloc(raw.len() as u64 + 64, f.at)?;
-                    tuple.push(raw.trim().to_string())
+                    let base = ty.map_or("string", |ty| shape::primitive(ir, ty));
+                    tuple.push(identity_value(base, raw));
                 }
             }
             if tuple.len() != t.fields.len() {

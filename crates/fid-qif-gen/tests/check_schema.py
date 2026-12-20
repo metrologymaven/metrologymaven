@@ -27,3 +27,15 @@ for golden in sorted((fixtures / "json/proj/golden").glob("*.json")):
 validate.validate(read(fixtures / "json/cmd/ok.json"))
 if validate.is_valid(read(fixtures / "json/cmd/bad_schema.json")):
     raise ValueError("A lexical number was accepted as a JSON number")
+
+mini = Draft202012Validator(read(fixtures / "gen/jschema/mini.schema.json"))
+item = {"$type": "SpecialType", "@id": 1, "@note": "x"}
+doc = {"$form": "qif-json/lossless@1", "Items": {"Item": [item], "Ref": [{"@target": 1}]}}
+mini.validate(doc)
+for unrelated in ("RefType", "ItemType", None):
+    if unrelated:
+        item["$type"] = unrelated
+    else:
+        item.pop("$type")
+    if mini.is_valid(doc):
+        raise ValueError("A derived attribute was accepted on a base or unrelated type")

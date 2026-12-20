@@ -141,6 +141,10 @@ fn invalid_xml() {
     assert_eq!(badref.listed[0].detail, "Link");
     let valid = String::from_utf8(data("xml/valid/xsitype.qif")).unwrap();
     assert_eq!(validate(&mini, valid.as_bytes()).total, 0);
+    let leading_zero = valid.replace("id=\"1\"", "id=\"01\"");
+    assert_eq!(validate(&mini, leading_zero.as_bytes()).total, 0);
+    let duplicate = leading_zero.replace("<Ref", "<Item id=\"1\"/><Ref");
+    assert!(validate(&mini, duplicate.as_bytes()).listed.iter().any(|v| v.rule == "xsd:key"));
     assert!(validate(&mini, valid.replace("SpecialType", "RefType").as_bytes())
         .listed
         .iter()
@@ -192,6 +196,12 @@ fn command_roundtrip() {
     let commitment =
         PrincipalCommit { kind: PrincipalKind::Agent, commit: fid_canon::Digest([1; 32]), on_behalf_of_commit: None };
     let env = ImportEnv::new(&registry, &roots, fid_io_reg::Principal::Agent, commitment, &before, project);
+    let summary = ImportParams::new("root://in/summary.json");
+    assert_eq!(reader.prepare(&env, &summary, None).unwrap_err().code(), "qif_json_lossy_form");
+    let bad = ImportParams::new("root://in/bad_schema.json");
+    let err = reader.prepare(&env, &bad, None).unwrap_err();
+    assert_eq!(err.code(), "qif_json_invalid");
+    assert!(err.to_string().contains("/QIFDocument/Attributes/$el/0/AttributeD1/@value"), "{err}");
     let params = ImportParams::new("root://in/ok.json");
     let plan = reader.prepare(&env, &params, None).unwrap();
     let event = plan.event().clone();
@@ -201,6 +211,10 @@ fn command_roundtrip() {
     let mut after = before.clone();
     let committed = plan.commit(&mut after).unwrap();
     assert_eq!(committed.report.entity_counts().values().sum::<u64>(), 1);
+    let report_bytes = committed.report.canonical_bytes().unwrap();
+    assert_eq!(fid_io_reg::ImportReport::from_json(&report_bytes).unwrap(), committed.report);
+    let text = String::from_utf8(report_bytes).unwrap();
+    assert!(text.contains("derived_removed") && text.contains("qif_digest"));
     let raw = ImportParams::new("C:/untrusted.json");
     assert_eq!(reader.prepare(&env, &raw, None).unwrap_err().code(), "raw_path_forbidden");
     let target = "root://out/copy.json";

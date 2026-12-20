@@ -36,7 +36,7 @@ struct Frame<'a> {
     content: State<'a>,
     fixed: Option<&'a str>,
     selected: Vec<(usize, BTreeSet<usize>)>,
-    child_text: BTreeMap<String, String>,
+    child_text: BTreeMap<String, (String, Option<IrQName>)>,
     count: Option<&'a CountRule>,
     children: u64,
     sizes: BTreeMap<Vec<String>, u64>,
@@ -53,7 +53,7 @@ impl Frame<'_> {
             })
         {
             budget.charge_alloc(f.text.len() as u64 + 64, f.at)?;
-            self.child_text.insert(f.name.local.clone(), f.text.clone());
+            self.child_text.insert(f.name.local.clone(), (f.text.clone(), f.ty.clone()));
         }
         if let Some(rule) = self.count {
             let matches = |n: &IrQName| shape::substitute(ir, n, &f.name);

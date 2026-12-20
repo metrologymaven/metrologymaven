@@ -344,6 +344,7 @@ pub struct Dropped {
 /// The report of one import (REQ-IO.REG.ENV-006).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportReport {
+    metadata: BTreeMap<Code, ReportText>,
     format: FormatId,
     source: Location,
     entity_counts: BTreeMap<TypeName, u64>,
@@ -371,6 +372,7 @@ pub struct ExportReport {
 /// Every method is O(1) amortised (a listed detail costs at most [`MAX_DETAIL_CHARS`]).
 #[derive(Debug, Clone, Default)]
 pub struct ReportBuilder {
+    metadata: BTreeMap<Code, ReportText>,
     counts: BTreeMap<TypeName, u64>,
     warnings: Vec<Warning>,
     warnings_total: u64,
@@ -455,9 +457,16 @@ impl ReportBuilder {
         self.dropped_total
     }
 
+    /// Record successful reader observations separately from warnings.
+    pub fn metadata(&mut self, name: Code, value: &UntrustedText) {
+        if self.metadata.len() < MAX_LISTED {
+            self.metadata.insert(name, ReportText::new(value));
+        }
+    }
     /// Finishes an import report. Lossy names are an export notion and are not kept.
     pub fn finish_import(self, format: FormatId, source: Location, dry_run: bool) -> ImportReport {
         ImportReport {
+            metadata: self.metadata,
             format,
             source,
             entity_counts: self.counts,
@@ -542,6 +551,10 @@ fn digest_of(v: &CValue) -> Result<Digest, ReportError> {
 }
 
 impl ImportReport {
+    /// Successful format-specific observations, if provided by the reader.
+    pub fn metadata(&self) -> &BTreeMap<Code, ReportText> {
+        &self.metadata
+    }
     /// The format ID.
     pub fn format(&self) -> &FormatId {
         &self.format
@@ -590,7 +603,7 @@ impl ImportReport {
                 ])
             })
             .collect();
-        obj([
+        let mut value = obj([
             ("dropped", CValue::Arr(dropped)),
             ("dropped_total", CValue::U64(self.dropped_total)),
             ("dry_run", CValue::Bool(self.dry_run)),
@@ -599,7 +612,18 @@ impl ImportReport {
             ("source", s(&self.source.wire())),
             ("warnings", warnings_value(&self.warnings)),
             ("warnings_total", CValue::U64(self.warnings_total)),
-        ])
+        ]);
+        if !self.metadata.is_empty() {
+            if let CValue::Obj(m) = &mut value {
+                m.insert(
+                    "metadata".into(),
+                    CValue::Obj(
+                        self.metadata.iter().map(|(key, text)| (key.as_str().to_string(), text_value(text))).collect(),
+                    ),
+                );
+            }
+        }
+        value
     }
 
     /// RFC 8785 canonical bytes (REQ-003).
@@ -615,7 +639,21 @@ impl ImportReport {
     /// Reads a report back from JSON, strictly.
     pub fn from_json(json: &[u8]) -> Result<ImportReport, ReportError> {
         let v = parse_json(json)?;
-        let m = fields(&v, "import_report", &IMPORT_KEYS)?;
+        let mut keys = IMPORT_KEYS.to_vec();
+        let mut metadata = BTreeMap::new();
+        if let CValue::Obj(o) = &v {
+            if let Some(value) = o.get("metadata") {
+                let CValue::Obj(entries) = value else { return Err(invalid("metadata", "not an object")) };
+                if entries.is_empty() || entries.len() > MAX_LISTED {
+                    return Err(invalid("metadata", "invalid size"));
+                }
+                for (key, val) in entries {
+                    metadata.insert(Code::new(key)?, text_of(val)?);
+                }
+                keys.push("metadata");
+            }
+        }
+        let m = fields(&v, "import_report", &keys)?;
         let warnings_total = u64_of(get(m, "warnings_total")?, "warnings_total")?;
         let dropped_total = u64_of(get(m, "dropped_total")?, "dropped_total")?;
         let warnings = warnings_of(get(m, "warnings")?, warnings_total)?;
@@ -641,6 +679,7 @@ impl ImportReport {
             entity_counts.insert(TypeName::new(k)?, u64_of(n, "entity_counts")?);
         }
         Ok(ImportReport {
+            metadata,
             format: FormatId::new(str_of(get(m, "format")?, "format")?)?,
             source: Location::from_wire(str_of(get(m, "source")?, "source")?)?,
             entity_counts,

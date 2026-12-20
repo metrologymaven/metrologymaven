@@ -31,6 +31,8 @@ fn mini() {
     assert_eq!(fs::read(base.join("mini.ir.json")).unwrap(), ir_bytes);
     assert_eq!(generated, gate::collect(&base.join("mini_out")).unwrap());
     assert_eq!(fs::read(js.join("mini.schema.json")).unwrap(), schema);
+    let edited = emit_jschema::RULES.replace("attr_prefix", "other");
+    assert_eq!(emit_jschema::emit(&ir, &edited).unwrap_err(), "projection_version_not_bumped");
     let bad = emit_jschema::RULES.replace("@1", "@9");
     assert_eq!(emit_jschema::emit(&ir, &bad).unwrap_err(), "projection_rules_unsupported");
     let schema = String::from_utf8(schema).unwrap();

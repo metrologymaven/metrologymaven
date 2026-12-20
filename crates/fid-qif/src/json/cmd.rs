@@ -115,8 +115,13 @@ impl import::Reader for Codec {
             sink.source().budget_mut().charge_alloc(n as u64, Position::byte(data.len() as u64))?;
             data.extend(buf.get(..n).ok_or_else(|| bad("read"))?);
         }
-        let batch = import_json(&data).map_err(|e| bad(e.code))?;
+        let batch = import_json(&data).map_err(|e| sink.reject(e.code, None, e.pointers))?;
         let digest = UntrustedText::new(batch.digest.as_str());
+        report.metadata(Code::new("qif_digest").map_err(|_| bad("code"))?, &digest);
+        report.metadata(
+            Code::new("derived_removed").map_err(|_| bad("code"))?,
+            &UntrustedText::new(&batch.derived_removed.to_string()),
+        );
         sink.declare("qif_digest", digest);
         sink.declare("derived_removed", UntrustedText::new(&batch.derived_removed.to_string()));
         // A display unit, angular unit or override is never a document length declaration.

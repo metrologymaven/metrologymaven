@@ -23,19 +23,38 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
             return Err(invalid(&path));
         }
         let Obj(o) = def else { return Err("schema_invalid".into()) };
+        // Emitted anyOf branches are disjoint: non-base alternatives require
+        // $type and each referenced definition admits only its own type name.
+        if let Some(Arr(options)) = o.get("anyOf") {
+            let selected = if let Obj(fields) = item {
+                if let Some(dynamic) = fields.get("$type") {
+                    options.iter().find(|candidate| {
+                        let Obj(branch) = candidate else { return false };
+                        let Some(Str(link)) = branch.get("$ref") else { return false };
+                        let Some(Obj(target)) = link.strip_prefix("#/$defs/").and_then(|n| defs.get(n)) else {
+                            return false;
+                        };
+                        let Some(Obj(props)) = target.get("properties") else { return false };
+                        let Some(Obj(ty)) = props.get("$type") else { return false };
+                        matches!(ty.get("enum"), Some(Arr(values)) if values.contains(dynamic))
+                    })
+                } else {
+                    options.first()
+                }
+            } else {
+                options.first()
+            };
+            if let Some(option) = selected {
+                stack.push((option, item, path, depth + 1));
+            } else {
+                errors.push(pointer(&path, "$type"));
+            }
+            continue;
+        }
         if let Some(Str(link)) = o.get("$ref") {
             let link = link.strip_prefix("#/$defs/").ok_or("schema_invalid")?;
             let declared = defs.get(link).ok_or("schema_invalid")?;
-            let resolved = if let Obj(obj) = item {
-                if let Some(Str(dynamic)) = obj.get("$type") {
-                    defs.get(dynamic).unwrap_or(declared)
-                } else {
-                    declared
-                }
-            } else {
-                declared
-            };
-            stack.push((resolved, item, path, depth + 1));
+            stack.push((declared, item, path, depth + 1));
             continue;
         }
         if let Some(Arr(allowed)) = o.get("enum") {
