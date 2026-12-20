@@ -1,26 +1,20 @@
-//! A deliberately plain loopback file server for checking generated sites.
+//! An in-process static file server for mirror checks and the browser crawl.
+//! D-059 permits no listener here. Both clients dispatch requests directly.
 //! No redirects, fallback routes, rewrites, content negotiation or network proxy.
 mod refs;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread::{self, JoinHandle},
-    time::Duration,
 };
 use url::Url;
 
 const MAX_FILES: usize = 100_000;
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 const MAX_URL: usize = 8192;
-const DEADLINE: Duration = Duration::from_secs(4);
 type Result<T> = std::result::Result<T, String>;
 
 fn decode(path: &str) -> Option<String> {
@@ -43,7 +37,7 @@ fn safe(part: &str) -> bool {
         && !part.chars().any(char::is_control)
         && !part.ends_with(['.', ' '])
 }
-pub(crate) fn file(root: &Path, prefix: &str, target: &str) -> Option<PathBuf> {
+fn file(root: &Path, prefix: &str, target: &str) -> Option<PathBuf> {
     let url = decode(target.split('?').next()?)?;
     let suffix = url.strip_prefix(prefix)?;
     let mut path = root.to_path_buf();
@@ -68,7 +62,7 @@ pub(crate) fn file(root: &Path, prefix: &str, target: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(crate) fn mime(path: &Path) -> &'static str {
+fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -88,58 +82,17 @@ pub(crate) fn mime(path: &Path) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-fn response(mut stream: TcpStream, root: &Path, prefix: &str) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(DEADLINE))?;
-    stream.set_write_timeout(Some(DEADLINE))?;
-    let mut header = [0u8; 16384];
-    let mut n = 0;
-    let start = std::time::Instant::now();
-    while n < header.len() && start.elapsed() < DEADLINE {
-        let r = stream.read(&mut header[n..])?;
-        if r == 0 {
-            return Ok(());
-        }
-        n += r;
-        if header[..n].windows(4).any(|s| s == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let mut request =
-        std::str::from_utf8(&header[..n]).unwrap_or("").lines().next().unwrap_or("").split_ascii_whitespace();
-    let method = request.next().unwrap_or("");
-    let target = request.next().unwrap_or("");
-    let path = if matches!(method, "GET" | "HEAD") && n < header.len() && target.len() <= MAX_URL {
-        file(root, prefix, target)
-    } else {
-        None
-    };
-    if let Some(path) = path {
-        let body = fs::File::open(&path)?;
-        let len = body.metadata()?.len().min(MAX_BODY);
-        write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nContent-Type: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",mime(&path))?;
-        if method == "GET" {
-            std::io::copy(&mut body.take(len), &mut stream)?;
-        }
-    } else {
-        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-    }
-    Ok(())
+
+pub(crate) struct Response {
+    pub status: u16,
+    pub mime: &'static str,
+    pub length: u64,
 }
 
 pub struct Server {
-    pub(crate) addr: SocketAddr,
+    root: PathBuf,
+    prefix: String,
     pub origin: String,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 impl Server {
     pub fn start(root: &Path, prefix: &str) -> Result<Self> {
@@ -152,58 +105,39 @@ impl Server {
             return Err("invalid prefix".into());
         }
         let prefix = prefix.to_owned();
-        let root = Arc::new(root.canonicalize().map_err(|e| e.to_string())?);
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
         if !root.is_dir() {
             return Err("root is not a directory".into());
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
-        let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let worker = thread::Builder::new()
-            .spawn(move || {
-                let mut workers = Vec::<JoinHandle<()>>::new();
-                for accepted in listener.incoming() {
-                    if stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let Ok(stream) = accepted else { break };
-                    workers.retain(|job| !job.is_finished());
-                    if workers.len() >= 16 {
-                        let _ = workers.remove(0).join();
-                    }
-                    let (base, path) = (Arc::clone(&root), prefix.clone());
-                    if let Ok(job) = thread::Builder::new().spawn(move || {
-                        let _ = response(stream, &base, &path);
-                    }) {
-                        workers.push(job);
-                    }
-                }
-                for job in workers {
-                    let _ = job.join();
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self { addr, origin: format!("http://{addr}"), stop, worker: Some(worker) })
+        // Each crawl gets a fresh virtual origin. No browser request for
+        // this address is ever continued onto the network.
+        let port = 49152 + RandomState::new().hash_one(&root) % 16384;
+        Ok(Self { root, prefix, origin: format!("http://127.0.0.1:{port}") })
     }
-    fn status(&self, target: &str) -> Result<u16> {
+
+    pub(crate) fn serve(&self, method: &str, target: &str, mut body: impl Write) -> Result<Response> {
+        let empty = |status| Response { status, mime: "text/plain", length: 0 };
         if target.len() > MAX_URL {
-            return Ok(414);
+            return Ok(empty(414));
         }
-        let mut conn = TcpStream::connect_timeout(&self.addr, DEADLINE).map_err(|e| e.to_string())?;
-        conn.set_read_timeout(Some(DEADLINE)).map_err(|e| e.to_string())?;
-        conn.set_write_timeout(Some(DEADLINE)).map_err(|e| e.to_string())?;
-        write!(conn, "GET {target} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", self.addr)
-            .map_err(|e| e.to_string())?;
-        let mut data = [0; 12];
-        conn.read_exact(&mut data).map_err(|e| e.to_string())?;
-        let code = std::str::from_utf8(&data)
-            .ok()
-            .and_then(|s| s.split_ascii_whitespace().nth(1))
-            .and_then(|s| s.parse().ok())
-            .ok_or("invalid HTTP response")?;
-        std::io::copy(&mut conn.take(MAX_BODY + 16384), &mut std::io::sink()).map_err(|e| e.to_string())?;
-        Ok(code)
+        if !matches!(method, "GET" | "HEAD") {
+            return Ok(empty(405));
+        }
+        let Some(path) = file(&self.root, &self.prefix, target) else {
+            return Ok(empty(404));
+        };
+        let input = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let length = input.metadata().map_err(|e| e.to_string())?.len();
+        if length > MAX_BODY {
+            return Err("input too large".into());
+        }
+        if method == "GET" {
+            let copied = std::io::copy(&mut input.take(length), &mut body).map_err(|e| e.to_string())?;
+            if copied != length {
+                return Err("incomplete file".into());
+            }
+        }
+        Ok(Response { status: 200, mime: mime(&path), length })
     }
 }
 
@@ -303,7 +237,7 @@ pub fn serve_check(root: &Path, prefix: &str) -> Result<Report> {
             let status = match cache.get(target) {
                 Some(&s) => s,
                 None => {
-                    let s = server.status(target)?;
+                    let s = server.serve("GET", target, std::io::sink())?.status;
                     cache.insert(target.to_owned(), s);
                     s
                 }
@@ -314,4 +248,30 @@ pub fn serve_check(root: &Path, prefix: &str) -> Result<Report> {
         }
     }
     Ok(Report { checked: cache.len(), failures: failures.into_iter().collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_response_preserves_headers_and_limits() -> Result<()> {
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::write(root.path().join("index.html"), b"site").map_err(|e| e.to_string())?;
+        let server = Server::start(root.path(), "/mirror/")?;
+        let mut body = Vec::new();
+        let head = server.serve("HEAD", "/mirror/?a=1", &mut body)?;
+        assert_eq!((head.status, head.length, head.mime), (200, 4, "text/html; charset=utf-8"));
+        assert!(body.is_empty());
+        let get = server.serve("GET", "/mirror/", &mut body)?;
+        assert_eq!((get.status, get.length, get.mime), (head.status, head.length, head.mime));
+        assert_eq!(body, b"site");
+        for path in ["/index.html", "/mirror/../index.html", "/mirror/%2e%2e/index.html"] {
+            assert_eq!(server.serve("GET", path, &mut body)?.status, 404);
+        }
+        assert_eq!(server.serve("POST", "/mirror/", &mut body)?.status, 405);
+        assert_eq!(server.serve("GET", &"x".repeat(MAX_URL + 1), &mut body)?.status, 414);
+        assert_eq!(body, b"site");
+        Ok(())
+    }
 }

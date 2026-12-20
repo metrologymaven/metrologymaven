@@ -1,17 +1,19 @@
-//! An isolated Chromium profile, with a loopback-only debugging transport.
-//! The proxy is a local deny sink as a second barrier behind Fetch interception.
+//! Chromium's DevTools pipe is a pair of inherited local file descriptors.
+//! The auxiliary Node launcher sets up descriptors 3/4 portably, with no
+//! listening port or WebSocket. The Rust client owns the protocol and limits.
 use super::{text, Result};
 use serde_json::{json, Value};
 use std::{
-    io::ErrorKind,
-    net::{SocketAddr, TcpStream},
+    io::{BufRead, BufReader, Read, Write},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
 
+const MAX_EVENT: u64 = 8 * 1024 * 1024;
 const STARTUP: Duration = Duration::from_secs(20);
 const COMMAND: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(75);
@@ -58,8 +60,62 @@ impl Drop for Process {
     }
 }
 
+// Commands wait for a write acknowledgement. A hung child cannot block
+// either an outbound command or the event loop indefinitely.
+type CommandFrame = (Vec<u8>, SyncSender<Result<()>>);
+struct Pipe {
+    commands: SyncSender<CommandFrame>,
+    events: Receiver<Result<Value>>,
+}
+
+fn read_event(input: &mut impl BufRead) -> Result<Value> {
+    let mut bytes = Vec::new();
+    input.take(MAX_EVENT + 1).read_until(0, &mut bytes).map_err(|e| e.to_string())?;
+    if bytes.pop() != Some(0) {
+        return Err("closed, incomplete or oversized DevTools frame".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+impl Pipe {
+    fn open(child: &mut Child) -> Result<Self> {
+        let mut output = child.stdin.take().ok_or("missing DevTools input")?;
+        let mut input = BufReader::new(child.stdout.take().ok_or("missing DevTools output")?);
+        let (commands, frames) = mpsc::sync_channel::<CommandFrame>(1);
+        let (replies, events) = mpsc::sync_channel(8);
+        thread::Builder::new()
+            .spawn(move || {
+                for (frame, ack) in frames {
+                    let written = output.write_all(&frame).map_err(|e| e.to_string());
+                    if ack.send(written).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        thread::Builder::new()
+            .spawn(move || loop {
+                let event = read_event(&mut input);
+                let failed = event.is_err();
+                if replies.send(event).is_err() || failed {
+                    break;
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { commands, events })
+    }
+
+    fn write(&self, msg: &Value) -> Result<()> {
+        let mut frame = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        frame.push(0);
+        let (ack, written) = mpsc::sync_channel(1);
+        self.commands.try_send((frame, ack)).map_err(|_| "DevTools pipe unavailable")?;
+        written.recv_timeout(COMMAND).map_err(|_| "DevTools write timeout")?
+    }
+}
+
 pub(super) struct Browser {
-    socket: WebSocket<TcpStream>,
+    pipe: Pipe,
     _process: Process,
     next: u64,
     pub version: String,
@@ -72,25 +128,25 @@ impl Drop for Browser {
     }
 }
 impl Browser {
-    pub fn start(path: Option<&Path>, proxy: SocketAddr, expected: &str) -> Result<Self> {
-        if !proxy.ip().is_loopback() {
+    pub fn start(path: Option<&Path>, proxy: Option<SocketAddr>, expected: &str) -> Result<Self> {
+        if proxy.is_some_and(|addr| !addr.ip().is_loopback()) {
             return Err("non-loopback proxy".into());
         }
+        // Even speculative connections must go through the disabled proxy.
+        // Tests may substitute their own local trap to observe any leakage.
+        let proxy = proxy.map_or_else(|| "qa-proxy.invalid:80".into(), |addr| addr.to_string());
         let profile = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut command = Command::new(executable(path));
+        let mut command = Command::new("node");
+        command.args(["--input-type=commonjs", "-e", include_str!("pipe.cjs"), "--"]).arg(executable(path));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // Edge's Windows compatibility launcher otherwise detaches and exits
-            // successfully before writing DevToolsActivePort. Keep ownership of
-            // the process so the profile can be closed even on startup failure.
             command.creation_flags(0x08000000).arg("--edge-skip-compat-layer-relaunch");
         }
         let child = command
             .args([
                 "--headless=new",
-                "--remote-debugging-port=0",
-                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-pipe",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-component-update",
@@ -101,46 +157,20 @@ impl Browser {
                 "--disable-quic",
                 "--disable-breakpad",
                 "--disable-features=Translate,MediaRouter,OptimizationHints",
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                "--proxy-bypass-list=127.0.0.1",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+                "--proxy-bypass-list=<-loopback>",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             ])
             .arg(format!("--proxy-server=http://{proxy}"))
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
-        let active = profile.path().join("DevToolsActivePort");
+            .map_err(|e| format!("cannot start Node.js DevTools launcher: {e}"))?;
         let mut process = Process { child, _profile: profile };
-        let until = Instant::now() + STARTUP;
-        let (port, path) = loop {
-            if let Ok(data) = std::fs::read_to_string(&active) {
-                let mut lines = data.lines();
-                if let (Some(p), Some(path)) = (lines.next().and_then(|n| n.parse::<u16>().ok()), lines.next()) {
-                    if path.starts_with("/devtools/browser/") {
-                        break (p, path.to_string());
-                    }
-                }
-            }
-            if let Some(status) = process.child.try_wait().map_err(|e| e.to_string())? {
-                if !status.success() {
-                    return Err(format!("browser exited before startup ({status})"));
-                }
-            }
-            if Instant::now() > until {
-                return Err("timed out waiting for DevToolsActivePort".into());
-            }
-            thread::sleep(Duration::from_millis(50));
-        };
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let stream = TcpStream::connect_timeout(&addr, COMMAND).map_err(|e| e.to_string())?;
-        stream.set_read_timeout(Some(COMMAND)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(COMMAND)).map_err(|e| e.to_string())?;
-        let (socket, _) = tungstenite::client(format!("ws://{addr}{path}"), stream).map_err(|e| e.to_string())?;
-        socket.get_ref().set_read_timeout(Some(POLL)).map_err(|e| e.to_string())?;
-        let mut browser = Self { socket, _process: process, next: 0, version: String::new(), session: None };
+        let pipe = Pipe::open(&mut process.child)?;
+        let mut browser = Self { pipe, _process: process, next: 0, version: String::new(), session: None };
         let info = browser.call("Browser.getVersion", json!({}))?;
         let product = text(&info["product"]);
         let version = product.rsplit('/').next().unwrap_or("");
@@ -156,23 +186,19 @@ impl Browser {
         if let Some(s) = &self.session {
             msg["sessionId"] = json!(s);
         }
-        self.socket.send(Message::Text(msg.to_string().into())).map_err(|e| e.to_string())?;
+        self.pipe.write(&msg)?;
         Ok(self.next)
     }
     pub fn receive(&mut self) -> Result<Option<Value>> {
-        match self.socket.read() {
-            Ok(Message::Text(t)) => serde_json::from_str(&t).map(Some).map_err(|e| e.to_string()),
-            Ok(Message::Close(_)) => Err("browser closed".into()),
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                Ok(None)
-            }
-            Err(e) => Err(e.to_string()),
-            _ => Ok(None),
+        match self.pipe.events.recv_timeout(POLL) {
+            Ok(event) => event.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("browser closed".into()),
         }
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.send(method, params)?;
-        let until = Instant::now() + COMMAND;
+        let until = Instant::now() + if method == "Browser.getVersion" { STARTUP } else { COMMAND };
         while Instant::now() < until {
             let Some(mut reply) = self.receive()? else { continue };
             if reply["id"] == id {
@@ -202,6 +228,24 @@ impl Browser {
     pub fn close(&mut self, context: &str) -> Result<()> {
         self.session = None;
         self.call("Target.disposeBrowserContext", json!({"browserContextId":context}))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_one_bounded_frame_at_a_time() -> Result<()> {
+        let mut input = BufReader::with_capacity(3, &b"{\"id\":1}\0{\"id\":2}\0{}"[..]);
+        assert_eq!(read_event(&mut input)?["id"], 1);
+        assert_eq!(read_event(&mut input)?["id"], 2);
+        // A complete JSON value without a frame terminator is truncated.
+        assert!(read_event(&mut input).is_err());
+        let mut oversized = vec![b' '; MAX_EVENT as usize];
+        oversized.extend_from_slice(b"{}\0");
+        assert!(read_event(&mut oversized.as_slice()).is_err());
         Ok(())
     }
 }
