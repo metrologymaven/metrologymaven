@@ -202,3 +202,38 @@ fn explicit_and_session_bound_ghosts_publish_derived_display_ids_only() {
     assert_eq!(before, journal_headers(&project));
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn closing_a_pane_discards_its_ghosts_before_any_other_highlight() {
+    let base = temp_dir("closed-viewports");
+    let project = new_project(&base);
+    let mut writer = tracker(open(&base, PortKind::Cli, OpenMode::Write).0.into_transport());
+    let (entity, head) = point(&mut writer, "proposal", "0 0 20;20 0 20");
+    drop(writer);
+    let namespace = proposal(&project, &head);
+    let (host, displays) = open(&base, PortKind::Cli, OpenMode::Write);
+    let mut writer = tracker(host.into_transport());
+    let layout = |t: &mut Track, value: &str| {
+        let reply = send(t, "view.set_viewports@1", obj(&[("layout", text(value))]));
+        assert_eq!(reply.outcome, Outcome::Committed, "{reply:?}");
+    };
+    layout(&mut writer, "quad");
+    for viewport in ["main", "v2"] {
+        let ghost = obj(&[("branch", text("agent/review/1")), ("entity", text(&entity))]);
+        read(&mut writer, "view.highlight@1", obj(&[("viewport", text(viewport)), ("ghosts", V::Arr(vec![ghost]))]));
+        assert_eq!(displays.frame(namespace, viewport).unwrap().unwrap().labels.len(), 1);
+    }
+    layout(&mut writer, "single");
+    assert!(displays.frame(namespace, "v2").unwrap().is_none());
+    layout(&mut writer, "quad");
+    assert!(displays.frame(namespace, "v2").unwrap().is_none());
+    assert_eq!(displays.frame(namespace, "main").unwrap().unwrap().labels.len(), 1);
+    read(
+        &mut writer,
+        "view.highlight@1",
+        obj(&[("viewport", text("v2")), ("mode", text("add")), ("entities", V::Arr(vec![text(&entity)]))]),
+    );
+    assert!(displays.frame(namespace, "v2").unwrap().unwrap().labels.is_empty());
+    drop(writer);
+    std::fs::remove_dir_all(base).unwrap();
+}

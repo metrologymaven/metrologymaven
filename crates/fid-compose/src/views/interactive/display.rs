@@ -68,6 +68,17 @@ impl std::fmt::Debug for Displays {
     }
 }
 impl Displays {
+    /// Called only on installation of a committed layout or head move.
+    pub(crate) fn retain_open(
+        &self,
+        namespace: Uuid,
+        open: &std::collections::BTreeSet<String>,
+    ) -> Result<(), BusError> {
+        let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
+        surfaces.retain(|(ns, id), _| *ns != namespace || open.contains(id));
+        Ok(())
+    }
+
     /// A redraw also expires timed layers, even with no further commands.
     pub fn frame(&self, namespace: Uuid, viewport: &str) -> Result<Option<Arc<DisplayFrame>>, BusError> {
         let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;

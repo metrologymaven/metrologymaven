@@ -528,7 +528,12 @@ impl Composition {
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
-        bus.register_hook(Arc::new(StateHook(Arc::clone(&state))));
+        bus.register_hook(Arc::new(StateHook {
+            state: Arc::clone(&state),
+            displays: self.free.displays.clone(),
+            initial: Arc::clone(&self.free.viewport),
+            namespace,
+        }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
@@ -1315,7 +1320,12 @@ impl StateView for ProjectView {
 }
 
 /// Applies every commit on the working branch to the project state.
-struct StateHook(Arc<ProjectState>);
+struct StateHook {
+    state: Arc<ProjectState>,
+    displays: crate::Displays,
+    initial: Arc<fid_view::named::Store>,
+    namespace: Uuid,
+}
 
 impl CommitHook for StateHook {
     fn name(&self) -> &str {
@@ -1334,37 +1344,53 @@ impl CommitHook for StateHook {
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
-        let mut cell = self.0.cell.lock().map_err(|_| poisoned())?;
+        let mut cell = self.state.cell.lock().map_err(|_| poisoned())?;
         cell.pending = cell.pending.checked_add(1).ok_or_else(|| invariant("too many pending commits"))?;
-        Ok(Box::new(StagedState { state: &self.0, held: cell.held.clone() }))
+        Ok(Box::new(StagedState { hook: self, held: cell.held.clone(), surviving: None }))
     }
 }
 
 /// The state after the entries of one commit.
 struct StagedState<'a> {
-    state: &'a ProjectState,
+    hook: &'a StateHook,
     held: Held,
+    surviving: Option<BTreeSet<String>>,
 }
 
 impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         let header = record.header();
-        self.state.on_branch(&header.branch)?;
-        let HeaderBody::HeadMove(moved) = &header.body else {
+        self.hook.state.on_branch(&header.branch)?;
+        if let HeaderBody::HeadMove(moved) = &header.body {
+            let past = self.hook.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
+            self.held = past.after(&header.branch, &moved.from, &moved.to)?;
+        } else {
             self.held.apply(events)?;
             for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
                 without_metadata(event)?;
                 Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
             }
-            return Ok(());
-        };
-        let past = self.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
-        self.held = past.after(&header.branch, &moved.from, &moved.to)?;
+            if !events.iter().any(|e| e.type_id().as_str() == "ViewportLayoutSet") {
+                return Ok(());
+            }
+        }
+        // Keep only viewports that survive every layout in this commit.
+        // Closing and opening a pane with the same ID creates a new surface.
+        let view = ProjectView { held: self.held.clone(), head: record.hash() };
+        let store = crate::views::snapshot(&view, &self.hook.initial)?;
+        if let Some(open) = &mut self.surviving {
+            open.retain(|id| store.viewports.contains_key(id));
+        } else {
+            self.surviving = Some(store.viewports.into_keys().collect());
+        }
         Ok(())
     }
 
     fn install(self: Box<Self>) -> Result<(), BusError> {
-        let mut cell = self.state.cell.lock().map_err(|_| poisoned())?;
+        let mut cell = self.hook.state.cell.lock().map_err(|_| poisoned())?;
+        if let Some(open) = &self.surviving {
+            self.hook.displays.retain_open(self.hook.namespace, open)?;
+        }
         cell.held = self.held.clone();
         Ok(())
     }
@@ -1374,7 +1400,7 @@ impl Drop for StagedState<'_> {
     fn drop(&mut self) {
         // Installed or refused, the commit is over. A poisoned lock is left as it is: the
         // count then stays raised and every later call is refused (fail closed).
-        if let Ok(mut cell) = self.state.cell.lock() {
+        if let Ok(mut cell) = self.hook.state.cell.lock() {
             cell.pending = cell.pending.saturating_sub(1);
         }
     }
