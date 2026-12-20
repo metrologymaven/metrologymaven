@@ -156,8 +156,8 @@ fn planned_step() {
 #[test]
 fn arcs_and_rational_curve() {
     let pl = Placement::new([0.; 3], [0., 0., 1.], [1., 0., 0.]).unwrap();
-    let circle = Geometry::Circle(Circle::new(pl.clone(), 1.).unwrap());
-    let cone = Geometry::Cone(Cone::new(pl.clone(), 0.005, 0.2).unwrap());
+    let circle = Geometry::Circle(Circle::new(pl, 1.).unwrap());
+    let cone = Geometry::Cone(Cone::new(pl, 0.005, 0.2).unwrap());
     let sphere = Geometry::Sphere(Sphere::new(pl, 0.002).unwrap());
     let curve = Geometry::NurbsCurve(
         NurbsCurve::new(NurbsCurveParts {
