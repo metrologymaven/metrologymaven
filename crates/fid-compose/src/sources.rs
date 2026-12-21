@@ -31,8 +31,21 @@ pub fn not_wired_detail(id: &str) -> String {
     format!("handler not wired: {id}")
 }
 
+/// An isolated, pinned document fold, including untouched imported geometry.
+pub struct Revision {
+    pub view: Box<dyn StateView>,
+    pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
+}
+
+/// Project history for branch and entry-bound viewport reads.
+pub trait RevisionSource: Send + Sync {
+    fn revision(&self, head: fid_types::Digest) -> Result<Revision, BusError>;
+}
+
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Unavailable in registration-only coverage checks.
+    pub revisions: Option<Arc<dyn RevisionSource>>,
     /// The host-owned scan snapshot and project store. Absent only when checking coverage.
     pub scan: Option<Arc<crate::scan::Host>>,
     /// Read the tree at this call's exact head for staged document imports.
@@ -73,6 +86,7 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
     pub(crate) catalog_path: Option<std::path::PathBuf>,
     /// Set only by project composition, never from command parameters.
@@ -174,7 +188,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 36] = [
+pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -199,6 +213,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 36] = [
     HandlerSource { krate: "fid-mig", project: mig, free: Some(|set, parts| reads::mig(set, &parts.roots)) },
     src("fid-ors", none),
     src("fid-overlay", crate::scan::overlay),
+    src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),

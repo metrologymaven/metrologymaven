@@ -1,13 +1,16 @@
 //! The only Inbox view of confidence. Agent fields are carried unchanged until
 //! rendered as non-interactive, escaped plain text.
+use crate::{field, text, UntrustedText};
+#[cfg(feature = "gui")]
 use crate::{
-    field, obj,
+    obj,
     panel::{plain, quoted},
-    text, UntrustedText,
 };
 use fid_agent::propose::{Confidence, ProposalBrief};
 use fid_canon::CValue;
+#[cfg(feature = "gui")]
 use fid_shell::{PanelUi, ShellBus, UiStyleToken as Style};
+#[cfg(feature = "gui")]
 use fid_types::CommandId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +125,7 @@ impl ProposalHeader {
         Ok(Self { verdict, mismatches, brief, expanded: false })
     }
 
+    #[cfg(feature = "gui")]
     pub fn load(bus: &mut ShellBus, branch: &fid_journal::branch::BranchName) -> Result<Self, HeaderError> {
         let command = CommandId::parse("agent.show_brief@1").map_err(|_| HeaderError::InvalidResult)?;
         let reply = bus.submit(command, obj([("branch", CValue::Str(branch.to_string()))]));
@@ -134,6 +138,7 @@ impl ProposalHeader {
     pub fn explain(&mut self) {
         self.expanded = true;
     }
+    #[cfg(feature = "gui")]
     pub fn render(&self, ui: &mut PanelUi) {
         let label = match self.verdict {
             Verdict::Complete => "complete",

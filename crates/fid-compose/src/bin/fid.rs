@@ -137,10 +137,16 @@ fn main() -> ExitCode {
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// The one bundled example is addressable as an immutable resource.
-struct BuiltinHandles;
+/// Parameter documents remain stdin-only. Explicit array file inputs
+/// must pass the bus import-root, extension and safe-open checks.
+struct CliInputs;
 
-impl HandleReader for BuiltinHandles {
+impl HandleReader for CliInputs {
+    fn open_array(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        let file = fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
+            .map_err(|_| "the approved JSON input could not be opened".to_owned())?;
+        Ok(Box::new(file))
+    }
     fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         if handle == "root:builtins/cmap-5bin.json" {
             return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
@@ -162,7 +168,7 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     };
     let project = std::env::var(PROJECT_VARIABLE).ok();
     let mut stdin = std::io::stdin().lock();
-    let mut parser = Args { stdin: &mut stdin, handles: &mut BuiltinHandles };
+    let mut parser = Args { stdin: &mut stdin, handles: &mut CliInputs };
     let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let mut stdout = std::io::stdout().lock();

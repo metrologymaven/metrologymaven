@@ -271,7 +271,10 @@ impl AdapterSource for WgpuSource {
         let limits = adapter.limits();
         let desc = wgpu::DeviceDescriptor {
             label: Some("fid-render frame graph"),
-            required_features: wgpu::Features::empty(),
+            required_features: features
+                & (wgpu::Features::SHADER_INT64
+                    | wgpu::Features::SHADER_INT64_ATOMIC_MIN_MAX
+                    | wgpu::Features::SUBGROUP),
             required_limits: limits.clone(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
@@ -804,7 +807,7 @@ impl FrameGraph {
         self.lost_flag.store(true, Ordering::SeqCst);
     }
 
-    pub(crate) fn reset_passes(&mut self) {
+    pub fn reset_passes(&mut self) {
         self.passes = PassList::new();
     }
 

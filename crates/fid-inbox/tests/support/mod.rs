@@ -65,10 +65,11 @@ impl SaltSource for Salts {
 pub struct Record {
     pub branches: Branches,
     pub entries: Vec<VerifiedEntry>,
+    pub next_outputs: Vec<fid_journal::OutputDigest>,
 }
 impl Record {
     pub fn new() -> Self {
-        Self { branches: Branches::genesis(Digest::from_bytes([23; 32])), entries: vec![] }
+        Self { branches: Branches::genesis(Digest::from_bytes([23; 32])), entries: vec![], next_outputs: vec![] }
     }
     pub fn main(&self) -> Digest {
         self.branches.head("main").unwrap()
@@ -90,7 +91,7 @@ impl Record {
         let draft = EntryDraft {
             stream: "record".into(),
             branch: branch.to_string(),
-            logical_parent: Some(parent),
+            logical_parent: (seq > 1 || agent).then_some(parent),
             time: EntryTime { utc: format!("2026-12-01T12:00:{seq:02}Z"), mono_ns: seq, sync: "local".into() },
             principal: PrincipalDraft {
                 kind: if agent { PrincipalKind::Agent } else { PrincipalKind::Human },
@@ -112,7 +113,7 @@ impl Record {
                 events,
                 inputs: vec![],
                 consumed_r1: vec![],
-                outputs: vec![],
+                outputs: std::mem::take(&mut self.next_outputs),
                 algorithms: vec![],
                 event_sources: vec![],
             }),

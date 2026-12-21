@@ -455,6 +455,17 @@ impl UndoTree {
         self.heads.get(branch).copied()
     }
 
+    /// Commands leading to the state represented by any verified entry,
+    /// including session headers, principal upgrades and undo/redo moves.
+    /// An entry preceding the first command represents the empty document.
+    pub fn entry_path(&self, entry: Digest) -> Result<Vec<Digest>, UndoError> {
+        match self.resolve_entry(entry) {
+            Some(Some(state)) => self.path(&state),
+            Some(None) => Ok(vec![]),
+            None => Err(UndoError::UnknownState(entry)),
+        }
+    }
+
     /// The states from the first one to `state`, each the logical parent of the next: the commands
     /// whose events make up the project at `state`.
     pub fn path(&self, state: &Digest) -> Result<Vec<Digest>, UndoError> {

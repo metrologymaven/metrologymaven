@@ -48,5 +48,6 @@ pub use interop::TreeSnapshot;
 pub use reads::Commands;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
-    HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
+    Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
+pub use views::interactive::{DisplayFrame, Displays};

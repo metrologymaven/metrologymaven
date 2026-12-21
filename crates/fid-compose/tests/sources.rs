@@ -160,6 +160,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
     assert_eq!(findings, vec!["project.list_elements@1: UNWIRED entry has a handler".to_string()]);
     // Composing that project bus fails closed too: two handlers for one major.
     let parts = fid_compose::ProjectParts {
+        revisions: None,
         scan: None,
         tree: None,
         namespace: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),

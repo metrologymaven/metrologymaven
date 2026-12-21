@@ -11,6 +11,7 @@ struct InboxHandler {
     entries: Arc<dyn EntrySource>,
     target: String,
     reject: bool,
+    show: bool,
 }
 
 impl Handler for InboxHandler {
@@ -35,6 +36,14 @@ impl Handler for InboxHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
+        if self.show {
+            let id = crate::text(params.value(), "id").ok_or_else(|| validation("UnknownProposal"))?;
+            let detail = crate::diff::show::show(&branches, self.entries.as_ref(), &proposals, id)?;
+            if self.branches.branches()? != branches {
+                return Err(journal_error().into());
+            }
+            return Ok((vec![], Some(detail.to_value())));
+        }
         if self.reject {
             let (event, result) = reject::run(&proposals, params.value(), ctx)?;
             Ok((vec![event], Some(result)))
@@ -49,7 +58,7 @@ impl Handler for InboxHandler {
     }
 }
 
-/// Register only the manifest's R0 query and human-only W2 command. The bus routes
+/// Register the manifest's R0 queries and human-only W2 command. The bus routes
 /// agent and script calls to its pending-request machinery before running the handler.
 pub fn register(
     set: &mut HandlerSet,
@@ -58,6 +67,7 @@ pub fn register(
     target: String,
 ) -> Result<(), BusError> {
     for def in command_defs().map_err(|_| journal_error())? {
+        let show = def.id == "view.show_proposal";
         let reject = def.id == "view.reject_proposal";
         set.register(
             def,
@@ -66,6 +76,7 @@ pub fn register(
                 entries: Arc::clone(&entries),
                 target: target.clone(),
                 reject,
+                show,
             }),
         )?;
     }

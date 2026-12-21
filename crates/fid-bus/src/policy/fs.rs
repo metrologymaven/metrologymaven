@@ -1194,11 +1194,29 @@ pub fn resolve(
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
+    resolve_handle(handle, access, &allowed, roots)
+}
+
+/// Open a CLI input document for the bounded reader using an approved import handle.
+/// Both the requested and resolved names must be JSON and permitted by the
+/// root. Raw paths are not accepted, even from a person.
+pub fn open_json_input(roots: &Roots, value: &str) -> Result<File, BusError> {
+    let handle = FileHandle::parse(value)?;
+    let json = Ext::new("json").ok_or_else(|| invariant("invalid JSON extension"))?;
+    resolve_handle(handle, Access::Read, &BTreeSet::from([json]), roots)?.open_read()
+}
+
+fn resolve_handle(
+    handle: FileHandle,
+    access: Access,
+    allowed: &BTreeSet<Ext>,
+    roots: &Roots,
+) -> Result<ResolvedPath, BusError> {
     let root = roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
     if root.kind != access.root_kind() {
         return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
     }
-    check_extension(handle.rel.file_name(), &allowed, Some(root))?;
+    check_extension(handle.rel.file_name(), allowed, Some(root))?;
 
     let (canon, root_key, dir) = open_root(root)?;
     let segs = handle.rel.segments();
@@ -1206,7 +1224,7 @@ pub fn resolve(
         Access::Read => {
             let comps = walk(&canon, &root_key, segs)?;
             let name = comps.last().ok_or_else(|| bad_handle("the handle resolves to the root itself"))?;
-            check_extension(name.to_str().unwrap_or(""), &allowed, Some(root))?;
+            check_extension(name.to_str().unwrap_or(""), allowed, Some(root))?;
             let rel: PathBuf = comps.iter().collect();
             // Second, independent check: the OS's canonical path of the file.
             let full = std::fs::canonicalize(canon.join(&rel)).map_err(|e| io_refusal(&e))?;

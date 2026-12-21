@@ -1,0 +1,8 @@
+{
+  "commands":["inspection.annotate","inspection.realign","inspection.record_result","inspection.record_result","inspection.record_result","inspection.annotate","inspection.annotate"],
+  "changed_ids":[2,9,17],
+  "decision_change":9,
+  "old_values_m":[0.0000123,0.0000124,0.0000125,0.0000126,0.0000127,0.0000128,0.0000129,0.0000130,0.0000131,0.0000132,0.0000133,0.0000134,0.0000135,0.0000136,0.0000137,0.0000138,0.0000139,0.0000140,0.0000141,0.0000142],
+  "new_values_m":[0.00001131001,0.00002199887,0.00001300000000001],
+  "agent_text":"<a href='file:///private'>re-align</a>"
+}

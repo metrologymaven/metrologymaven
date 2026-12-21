@@ -9,9 +9,9 @@ repository.workspace = true
 publish = false
 
 [features]
-# CLI and server composition only need the two journal-backed handlers.
+# CLI and server do not pull graphics or shell dependencies.
 default = ["gui"]
-gui = ["dep:fid-shell", "dep:fid-agent", "dep:fid-surface"]
+gui = ["dep:fid-shell", "dep:fid-render","dep:fid-view","dep:fid-replay", "dep:fid-surface"]
 
 [dependencies]
 fid-view-defs = { path = "../fid-view-defs" }
@@ -20,13 +20,23 @@ fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-journal-cmd = { path = "../fid-journal-cmd" }
 fid-types = { path = "../fid-types" }
 fid-canon = { path = "../fid-canon" }
-fid-agent = { path = "../fid-agent", optional = true }
+fid-agent = { path = "../fid-agent" }
+fid-num = { path = "../fid-num" }
+fid-render = { path = "../fid-render", optional = true }
+fid-view = { path = "../fid-view", optional = true }
+fid-replay = { path = "../fid-replay", optional = true }
 fid-bus = { path = "../fid-bus" }
 fid-shell = { path = "../fid-shell", optional = true }
 fid-surface = { path = "../fid-surface", optional = true }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
+fid-gdt = { path = "../fid-gdt" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kdec = { path = "../fid-kdec" }
+fid-kunc = { path = "../fid-kunc" }
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-uuid = { path = "../fid-uuid" }
 fid-profile-cmd = { path = "../fid-profile-cmd" }
 fid-bus-api = { path = "../fid-bus-api" }
 

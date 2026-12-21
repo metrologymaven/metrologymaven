@@ -1,5 +1,6 @@
 //! Named views in the project command bus. A call operates on the active
 //! revision. Only the bus publishes an event, and only after validation.
+pub(crate) mod interactive;
 use crate::sources::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, ValidationReason},
@@ -50,7 +51,9 @@ pub(crate) fn snapshot(view: &dyn StateView, initial: &Store) -> Result<Store, B
     }
     for (entry, event) in view.project_events() {
         let kind = event.type_id().as_str();
-        if kind.starts_with("NamedView") {
+        if kind == "ViewportLayoutSet" {
+            fid_view::interaction::fold_layout(&mut store, event)?;
+        } else if kind.starts_with("NamedView") {
             store.fold_operation(kind, event.body(), Digest::from_bytes(entry.0)).map_err(domain)?;
         }
     }
@@ -94,6 +97,7 @@ impl Handler for Adapter {
 }
 
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    interactive::views(set, parts)?;
     for def in named::command_defs().map_err(|_| invalid("view declarations"))? {
         let tool = def.id.to_string().replace('.', "_");
         let adapter = Adapter { tool, ids: parts.ids.clone(), initial: parts.free.viewport.clone() };

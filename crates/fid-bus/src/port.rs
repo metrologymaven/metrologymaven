@@ -274,7 +274,7 @@ impl SessionHost {
             .write()
             .and_then(|mut table| table.open_session(label))
             .map_err(|e| self.api_error(&e, ApiStage::Session))?;
-        let channel = LocalChannel { kind, os_user: self.os_user.clone(), key, grant: None };
+        let channel = LocalChannel { kind, os_user: self.os_user.clone(), key, grant: None, review_branch: None };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
     }
 
@@ -313,6 +313,7 @@ struct LocalChannel {
     kind: PortKind,
     os_user: OsUser,
     key: SessionKey,
+    review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
 }
 
@@ -325,6 +326,10 @@ impl Channel for LocalChannel {
         let mut identity = Identity::new(PrincipalId::from(&self.os_user));
         identity.os_user = Some(self.os_user.clone());
         Some(identity)
+    }
+
+    fn review_branch(&self) -> Option<&fid_journal::branch::BranchName> {
+        self.review_branch.as_ref()
     }
 
     fn session(&self) -> &SessionKey {
@@ -413,6 +418,9 @@ impl LocalPort {
                 return Err(BusError::Precondition(PreconditionReason::False, Detail::new(OTHER_JOURNAL)));
             }
         }
+        if let Some(channel) = &mut self.channel {
+            channel.review_branch = None;
+        }
         self.bus = bus;
         Ok(())
     }
@@ -421,6 +429,15 @@ impl LocalPort {
     /// the composition root's raw-path rule).
     pub fn has_pending_upgrade(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Select a read-only proposal context on this connection, cleared
+    /// automatically upon attaching another project bus. This neither
+    /// assigns a write branch nor changes the authenticated principal.
+    pub fn set_review_branch(&mut self, branch: Option<fid_journal::branch::BranchName>) {
+        if let Some(channel) = &mut self.channel {
+            channel.review_branch = branch;
+        }
     }
 
     /// Closes the port: ends its session, revoking its grant (REQ-013).

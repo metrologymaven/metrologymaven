@@ -16,7 +16,7 @@ pub(super) struct GpuVertex {
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-pub(super) struct Uniform {
+pub(crate) struct Uniform {
     pub eye_offset: [f32; 4],
     pub right: [f32; 4],
     pub up: [f32; 4],
@@ -40,7 +40,7 @@ pub(super) struct Draw {
 fn vector(p: Point, w: f32) -> [f32; 4] {
     [p[0] as f32, p[1] as f32, p[2] as f32, w]
 }
-fn camera(view: &ViewState, size: [u32; 2], origin: Point, control: bool) -> Uniform {
+pub(crate) fn camera(view: &ViewState, size: [u32; 2], origin: Point, control: bool) -> Uniform {
     let c = view.camera;
     let forward = unit(sub(c.target_m, c.eye_m));
     let right = unit(cross(forward, c.up));

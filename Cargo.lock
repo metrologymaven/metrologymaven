@@ -1427,6 +1427,7 @@ dependencies = [
  "fid-mig",
  "fid-num",
  "fid-overlay",
+ "fid-pick",
  "fid-project",
  "fid-project-cmd",
  "fid-qif",
@@ -1904,14 +1905,24 @@ dependencies = [
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
+ "fid-gdt",
+ "fid-io-reg",
  "fid-journal",
  "fid-journal-cmd",
+ "fid-kdec",
+ "fid-kunc",
+ "fid-num",
  "fid-profile",
  "fid-profile-cmd",
  "fid-registry",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-replay",
  "fid-shell",
  "fid-surface",
  "fid-types",
+ "fid-uuid",
+ "fid-view",
  "fid-view-defs",
 ]
 
@@ -2351,11 +2362,36 @@ dependencies = [
  "fid-project",
  "fid-registry",
  "fid-render",
+ "fid-render-oracle",
  "fid-replay",
  "fid-scan-cmp",
  "fid-types",
  "fid-uuid",
  "fid-view-defs",
+ "fid-view-state",
+]
+
+[[package]]
+name = "fid-pick"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-dep",
+ "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-sel",
+ "fid-geo-types",
+ "fid-project",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-replay",
+ "fid-shell",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-defs",
+ "fid-view-state",
 ]
 
 [[package]]
@@ -2631,6 +2667,7 @@ dependencies = [
  "bytemuck",
  "fid-canon",
  "fid-geo-frame",
+ "fid-geo-ooc",
  "fid-geo-types",
  "fid-kci",
  "fid-kdec",
@@ -3166,6 +3203,7 @@ dependencies = [
 name = "fid-view"
 version = "0.0.1"
 dependencies = [
+ "fid-bus",
  "fid-canon",
  "fid-geo-frame",
  "fid-registry",

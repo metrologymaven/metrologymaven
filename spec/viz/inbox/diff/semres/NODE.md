@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-inbox, fid-agent]
+built_pr: 935
 satisfies: [REQ-VIZ.INBOX.DIFF-002]
 covers: []
 depends_on: [CORE.JRN.BR.DIFF, AGENT.PROPOSE.IMPACT, GDT.CHAR.RECORD, KRN.NUM.FMT.REG, VIZ.OVERLAY.STATUS]

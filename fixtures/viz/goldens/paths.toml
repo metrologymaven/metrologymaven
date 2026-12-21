@@ -188,3 +188,48 @@ mode = "shaded"
 size = [320, 240]
 tol_rgba = [2, 2, 2, 0]
 exclude = []
+
+[[path]]
+id = "lod-twopass32"
+fixture = "points-grid"
+module = "points"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "lod-sprites"
+fixture = "points-grid"
+module = "points/sprites"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "lod-compute64"
+fixture = "points-grid"
+module = "compute64"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "lod-subgroup64"
+fixture = "points-grid"
+module = "subgroup64"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "lod-edl"
+fixture = "points-grid"
+module = "edl"
+mode = "shaded"
+size = [640, 640]
+tol_rgba = [2, 2, 2, 0]
+exclude = []

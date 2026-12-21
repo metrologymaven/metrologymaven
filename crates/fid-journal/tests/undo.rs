@@ -433,6 +433,11 @@ fn an_entry_without_a_state_stands_for_the_one_before_it() {
     assert_eq!(tree.path(&hash(7)).unwrap(), [hash(2), hash(7)]);
     assert_eq!(tree.path(&hash(9)).unwrap(), [hash(2), hash(4), hash(9)]);
     assert_eq!(tree.path(&hash(3)), Err(UndoError::UnknownState(hash(3))));
+    assert_eq!(tree.entry_path(hash(1)).unwrap(), []);
+    assert_eq!(tree.entry_path(hash(3)).unwrap(), [hash(2)]);
+    assert_eq!(tree.entry_path(hash(5)).unwrap(), [hash(2)]);
+    assert_eq!(tree.entry_path(hash(8)).unwrap(), [hash(2), hash(4)]);
+    assert_eq!(tree.entry_path(hash(11)), Err(UndoError::UnknownState(hash(11))));
     assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
     assert_eq!(tree.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "false"));
     // A parent that is no entry is refused for every kind, also on a branch without a head, and so

@@ -39,6 +39,7 @@ pollster = "0.4"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 fid-view = { path = "../fid-view" }
 fid-render-oracle = { path = "../fid-render-oracle" }
 

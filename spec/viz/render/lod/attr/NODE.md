@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-render]
+built_pr: 935
 satisfies: [REQ-VIZ.RENDER.LOD-007]
 covers: []
 depends_on: [VIZ.RENDER.LOD.RASTER]

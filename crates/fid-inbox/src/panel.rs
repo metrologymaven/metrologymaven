@@ -1,5 +1,6 @@
 //! Toolkit-neutral shell panel. Journal notifications invalidate the projection; the
 //! next render observes that change. A short poll also sees other process commits.
+mod visual;
 use crate::{
     actions::chips::{self, ActionError, Kind, ResultOf, Reviewer},
     diff::header::ProposalHeader,
@@ -31,11 +32,22 @@ pub(crate) fn quoted(s: &UntrustedText) -> Label {
     plain(format!("\"{escaped}\""))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Commands,
+    Semantic,
+    Results,
+    Visual,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct Detail {
+    pub layers: Option<crate::diff::show::ProposalDetail>,
+    pub tab: Tab,
     pub summary: ProposalSummary,
     pub header: Option<ProposalHeader>,
     pub plan: GatePlan,
+    image: Option<(crate::diff::visual::review::Mode, fid_shell::panel::ViewportImage)>,
 }
 impl Detail {
     pub fn stale(&self) -> bool {
@@ -45,6 +57,33 @@ impl Detail {
         ui.with_scope("detail", |ui| {
             if let Some(header) = &self.header {
                 header.render(ui);
+            }
+            for (tab, name) in [
+                (Tab::Commands, "Commands"),
+                (Tab::Semantic, "Semantic"),
+                (Tab::Results, "Results"),
+                (Tab::Visual, "Visual"),
+            ] {
+                ui.button(name, plain(name), None, if self.tab == tab { "selected" } else { "enabled" });
+            }
+            if let Some(d) = &self.layers {
+                let layer = match self.tab {
+                    Tab::Commands => d.commands.clone(),
+                    Tab::Semantic => vec![d.semantic.clone()],
+                    Tab::Results => d.results.clone(),
+                    Tab::Visual => {
+                        visual::display(ui, self.image.as_ref());
+                        vec![]
+                    }
+                };
+                for (i, row) in layer.iter().enumerate() {
+                    if let Ok(bytes) = fid_canon::to_canonical_bytes(row) {
+                        let text = String::from_utf8_lossy(&bytes);
+                        ui.text(&format!("row{i}"), plain(text), Style::AgentText, Style::AgentSurface);
+                    }
+                }
+            } else {
+                ui.text("missing", plain("Diff unavailable"), Style::StatusStale, Style::SurfaceBase);
             }
             if self.stale() {
                 ui.status_chip("stale", "!", plain("target moved"), Style::StatusStale, Style::SurfaceBase);
@@ -64,6 +103,7 @@ pub struct InboxPanel {
     pub working: BranchName,
     rows: Vec<ProposalSummary>,
     detail: Option<Detail>,
+    visual: Option<visual::Visual>,
     error: Option<ActionError>,
     refreshed: Option<Instant>,
 }
@@ -76,12 +116,18 @@ impl InboxPanel {
             target,
             rows: vec![],
             detail: None,
+            visual: None,
             error: None,
             refreshed: None,
         }
     }
     pub fn rows(&self) -> &[ProposalSummary] {
         &self.rows
+    }
+    pub fn select_tab(&mut self, tab: Tab) {
+        if let Some(detail) = &mut self.detail {
+            detail.tab = tab;
+        }
     }
     pub fn detail(&self) -> Option<&Detail> {
         self.detail.as_ref()
@@ -98,6 +144,12 @@ impl InboxPanel {
             if let Some(updated) = rows.iter().find(|p| {
                 p.id == current.summary.id && p.head == current.summary.head && p.protected == current.summary.protected
             }) {
+                if current.summary.target_head != updated.target_head
+                    || current.summary.branch_head != updated.branch_head
+                {
+                    current.image = None;
+                    current.layers = crate::diff::show::show(&table, self.entries.as_ref(), &rows, &updated.id).ok();
+                }
                 current.summary = updated.clone();
             } else {
                 self.detail = None;
@@ -123,7 +175,10 @@ impl InboxPanel {
     ) -> ResultOf<()> {
         let p = self.rows.iter().find(|p| p.id == id).ok_or(ActionError::Unavailable("UnknownProposal"))?;
         let plan = plan::plan(profile, p.protected, p.command_count, principal, provider);
-        self.detail = Some(Detail { summary: p.clone(), header, plan });
+        let table = self.branches.branches().map_err(|_| ActionError::Unavailable("JournalUnavailable"))?;
+        let layers = crate::diff::show::show(&table, self.entries.as_ref(), &self.rows, id).ok();
+        let header = header.or_else(|| layers.as_ref().and_then(|d| ProposalHeader::from_show_brief(&d.header).ok()));
+        self.detail = Some(Detail { summary: p.clone(), header, plan, layers, tab: Tab::Commands, image: None });
         self.error = None;
         Ok(())
     }
@@ -220,7 +275,12 @@ impl InboxPanel {
                 });
             }
         });
-        if let Some(d) = &self.detail {
+        if let Some(d) = &mut self.detail {
+            if d.tab == Tab::Visual && d.image.is_none() {
+                if let (Some(visual), Some(layers)) = (&mut self.visual, &d.layers) {
+                    d.image = visual.render(&layers.visual).ok();
+                }
+            }
             d.render(ui);
         }
         if let Some(e) = &self.error {

@@ -941,3 +941,27 @@ fn windows_junction_and_verbatim_paths() {
     assert_reason(resolve(&agent, &read_def(), "source", &verbatim, &roots), Code::Policy, "raw_path_refused");
     resolve(&human, &read_def(), "source", &verbatim, &roots).unwrap().open_read().unwrap();
 }
+
+#[test]
+fn array_documents_are_checked_at_the_import_root() {
+    use fid_bus::policy::fs::open_json_input;
+    let tree = Tree::new();
+    let roots = tree.roots();
+    for name in ["imports/sub/good.json", "exports/no.json", "shop/no.json", "outside/no.json"] {
+        file(&tree.p(name), "[[1,2]]");
+    }
+    let mut value = String::new();
+    open_json_input(&roots, "root:imports/sub/good.json").unwrap().read_to_string(&mut value).unwrap();
+    assert_eq!(value, "[[1,2]]");
+    for handle in [
+        "root:imports/../outside/no.json",
+        "root:exports/no.json",
+        "root:shop/no.json",
+        "root:imports/part.stl",
+        "root:unknown/no.json",
+        "imports/sub/good.json",
+    ] {
+        assert!(open_json_input(&roots, handle).is_err(), "{handle}");
+    }
+    assert!(open_json_input(&roots, tree.p("imports/sub/good.json").to_str().unwrap()).is_err());
+}

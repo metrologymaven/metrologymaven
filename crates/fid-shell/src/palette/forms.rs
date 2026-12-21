@@ -4620,7 +4620,7 @@ impl CommandForm {
     /// Sets canonical locale-invariant ASCII numeric text (e.g. from deterministic fix-action
     /// prefill) for a `Decimal`, `Number`, or `Integer` field at `path`, preserving canonical
     /// semantics across all UI locales until the user edits the field via [`Self::set_text`].
-    pub(crate) fn set_canonical_numeric_text(&mut self, path: &str, text: impl Into<String>) -> Result<(), FormError> {
+    pub fn set_canonical_numeric_text(&mut self, path: &str, text: impl Into<String>) -> Result<(), FormError> {
         let raw = text.into();
         if raw.len() > MAX_TEXT_INPUT_BYTES {
             return Err(FormError::InvalidOperation(format!(

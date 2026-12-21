@@ -492,6 +492,11 @@ pub trait Channel {
     fn authenticated_identity(&self) -> Option<Identity>;
     /// The bus-issued key of this connection.
     fn session(&self) -> &SessionKey;
+    /// Explicit review context selected by the trusted host for this
+    /// connection. It has no effect on routing or authorization.
+    fn review_branch(&self) -> Option<&fid_journal::branch::BranchName> {
+        None
+    }
     /// The upgrade grant this connection holds, if any. Only CLI and Python channels ever
     /// hold one.
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {

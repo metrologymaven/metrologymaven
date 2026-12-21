@@ -8,6 +8,9 @@ use fid_geo_types::Aabb;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
+mod source;
+pub use source::DisplaySource;
+
 const DEPTH: u8 = 5;
 const BAD: OocError = OocError::InvalidParams { what: "lod" };
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +132,23 @@ pub fn build_lod(
 }
 
 impl Lod {
+    /// The display renderer can request one cell without rescanning the
+    /// complete octree. No measurement interfaces are exposed by the sample.
+    pub fn display_count(&self, cell: CellCode) -> Option<usize> {
+        self.nodes.get(&cell).map(Sample::len)
+    }
+    pub fn display_sample(&self, cell: CellCode) -> Option<LodPoints> {
+        let sample = self.nodes.get(&cell)?;
+        Some(LodPoints {
+            original_index: sample.values().map(|p| p.index).collect(),
+            xyz: sample.values().map(|p| p.xyz).collect(),
+            colour: self.channels.contains(Channel::Colour).then(|| sample.values().map(|p| p.colour).collect()),
+            intensity: self
+                .channels
+                .contains(Channel::Intensity)
+                .then(|| sample.values().map(|p| p.intensity).collect()),
+        })
+    }
     /// CellCode order starts with the sentinel bit, hence by depth, then Morton code.
     pub fn lod_query(&self, region: &Aabb, max_points: usize) -> LodPoints {
         let mut result = LodPoints {

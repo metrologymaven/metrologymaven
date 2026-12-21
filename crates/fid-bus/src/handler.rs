@@ -292,6 +292,7 @@ impl fmt::Debug for EntryReservation {
 #[derive(Debug, Clone)]
 pub struct HandlerCtx {
     principal: Principal,
+    review_branch: Option<fid_journal::branch::BranchName>,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -310,7 +311,14 @@ impl HandlerCtx {
         cancel: CancelToken,
     ) -> Result<HandlerCtx, BusError> {
         let principal = table.derive_principal(channel)?;
-        Ok(HandlerCtx { principal, seed, cancel, reservation: Arc::default(), session: channel.session().number() })
+        Ok(HandlerCtx {
+            principal,
+            seed,
+            cancel,
+            review_branch: None,
+            reservation: Arc::default(),
+            session: channel.session().number(),
+        })
     }
 
     /// A host-issued session number, for provenance on proposals.
@@ -344,6 +352,17 @@ impl HandlerCtx {
 
     pub(crate) fn entry_salts(&self) -> Option<&fid_journal::RecordedSalts> {
         self.reservation.0.get()?.as_ref().ok().map(|(_, salts)| salts)
+    }
+
+    /// The committed agent branch bound to this authenticated session by the
+    /// router. A read never reserves a branch or infers one from a client name.
+    pub fn review_branch(&self) -> Option<&str> {
+        self.review_branch.as_ref().map(|b| b.as_str())
+    }
+
+    pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {
+        self.review_branch = branch;
+        self
     }
 
     /// Replaces the cancel token for a background job whose principal was already derived

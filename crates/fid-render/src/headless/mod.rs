@@ -1,6 +1,6 @@
 //! Surface-free renderer. Every result is an illustration, never a measured value.
 mod pass;
-mod upload;
+pub(crate) mod upload;
 use crate::{
     frame::{graph::*, tier::CapabilityTier},
     prec,

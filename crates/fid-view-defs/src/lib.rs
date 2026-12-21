@@ -2,9 +2,15 @@
 //! The registry collector and the viewer use exactly the same schemas.
 
 mod inbox;
+pub mod interaction;
 pub mod named;
+pub mod pick;
+#[cfg(feature = "settings")]
+mod points;
 #[cfg(feature = "settings")]
 mod redaction;
+#[cfg(feature = "settings")]
+pub use points::point_settings;
 
 pub use inbox::command_defs as inbox_commands;
 #[cfg(feature = "settings")]

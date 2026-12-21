@@ -123,3 +123,113 @@ group = 0
 binding = 5
 name = "occluders"
 class = "depth"
+
+[[module]]
+path = "shaders/points.wgsl"
+
+[[module.pass]]
+entry = "stepped"
+streams = ["packed_bins"]
+resources = ["u", "palette"]
+
+[[module.pass]]
+entry = "stepped_visible"
+streams = ["packed_bins"]
+resources = ["u", "palette", "packed", "winners"]
+
+[[module.pass]]
+entry = "continuous"
+streams = ["packed_bins", "display_values"]
+resources = ["u", "palette"]
+
+[[module.pass]]
+entry = "continuous_visible"
+streams = ["packed_bins", "display_values"]
+resources = ["u", "palette", "packed", "winners"]
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "u"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "packed"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 2
+name = "cells"
+class = "id"
+
+[[module.binding]]
+group = 0
+binding = 3
+name = "winners"
+class = "id"
+
+[[module.binding]]
+group = 0
+binding = 4
+name = "palette"
+class = "input"
+
+[[module]]
+path = "shaders/compute64.wgsl"
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "u"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "packed"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 2
+name = "cells"
+class = "id"
+
+[[module]]
+path = "shaders/subgroup64.wgsl"
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "u"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "packed"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 2
+name = "cells"
+class = "id"
+
+[[module]]
+path = "shaders/edl.wgsl"
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "src"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "depth"
+class = "depth"

@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-view, fid-view-defs, fid-registry-build]
+built_pr: 935
 satisfies: [REQ-VIZ.VIEW.CAMERA-004]
 covers: []
 depends_on: [VIZ.RENDER.SCENE.IDTAB, CORE.BUS.PRIN, CORE.REG.DEF]

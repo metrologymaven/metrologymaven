@@ -2699,7 +2699,10 @@ fn paint_ui_node(
     let (style, enabled) = resolve_node_style(node, ctx.tokens, &ctx.visuals, ctx.opts.state);
     let role = node.ax.role_override.unwrap_or_else(|| AxRole::from_ui_role(node.role));
 
-    if node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
+    if let Some(image) = &node.viewport_image {
+        let [w, h] = image.size();
+        canvas.blit_rgba(rect, image.pixels().as_flattened(), w, h);
+    } else if node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
         paint_software_viewport_slot(canvas, rect, ctx.tokens);
     } else {
         canvas.fill_rect(rect, style.bg);

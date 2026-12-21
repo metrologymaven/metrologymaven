@@ -344,7 +344,7 @@ pub fn check_shaders(
         let Some(module) = manifest.module(rel) else {
             continue;
         };
-        let found = wgsl::bindings(text).map_err(|(line, reason)| ShlintError::WgslParse {
+        let found = wgsl::checked_bindings(text, &module.passes).map_err(|(line, reason)| ShlintError::WgslParse {
             path: rel.clone(),
             line,
             reason,
