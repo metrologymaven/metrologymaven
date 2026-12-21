@@ -1,0 +1,31 @@
+[[input]]
+name = "apps.toml"
+kind = "app_list"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/apps.toml"
+sha256 = "sha256:fb19fcc245221c1f43e45216be4f7578f15c24ccca02670792c40a6db7c10d52"
+
+[[input]]
+name = "parity.json"
+kind = "spec_report"
+release = "v0.1.0"
+date = "2026-02-10"
+path = "inputs/v0.1.0/parity.json"
+sha256 = "sha256:c6f2e44e1039e67d9d55ee147927001737a13b37377641a310bd09bb9abceebb"
+
+[[input]]
+name = "parity.md"
+kind = "spec_report"
+release = "v0.1.0"
+date = "2026-02-10"
+path = "inputs/v0.1.0/parity.md"
+sha256 = "sha256:78278d75d29991ea8eeb710ce376af86adac7452ecdde259da60e4ecccee4745"
+
+[[input]]
+name = "status.json"
+kind = "spec_report"
+release = "v0.1.0"
+date = "2026-02-10"
+path = "inputs/v0.1.0/status.json"
+sha256 = "sha256:2551559761035962532b98c2f255f674fc6edc9087c10f5aaf84138009cf96e9"

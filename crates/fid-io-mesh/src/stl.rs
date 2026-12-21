@@ -838,6 +838,16 @@ pub fn decode_staged_mesh_payload(
     frame: FrameRef,
     budget: &mut Budget,
 ) -> Result<Mesh, IoError> {
+    decode_staged_geometry(bytes, unit, frame, SourcePrecision::F32, budget).map(|built| built.mesh)
+}
+
+pub(crate) fn decode_staged_geometry(
+    bytes: &[u8],
+    unit: LengthUnit,
+    frame: FrameRef,
+    precision: SourcePrecision,
+    budget: &mut Budget,
+) -> Result<BuiltMesh, IoError> {
     let at0 = Position::byte(0);
     if bytes.get(..8) != Some(b"FIDSTL01".as_slice()) {
         return Err(IoError::Malformed { at: at0, reason: "bad_staged_mesh_magic" });
@@ -875,7 +885,7 @@ pub fn decode_staged_mesh_payload(
         return Err(IoError::TruncatedFile { at: Position::byte(u64::try_from(bytes.len()).unwrap_or(u64::MAX)) });
     }
     let scale = unit_scale_to_metres(unit);
-    let mut builder = MeshBuilder::new(SourcePrecision::F32);
+    let mut builder = MeshBuilder::new(precision);
     builder.reserve_vertices(v_count, budget, at0).map_err(|e| map_build_err(e, at0))?;
     builder.reserve_faces(f_count, budget, at0).map_err(|e| map_build_err(e, at0))?;
     let mut off = 24usize;
@@ -895,8 +905,7 @@ pub fn decode_staged_mesh_payload(
         builder.push_face_u64([i0, i1, i2], budget, pos).map_err(|e| map_build_err(e, pos))?;
         off += 24;
     }
-    let built = builder.build_mesh(frame, budget, Position::byte(total)).map_err(|e| map_build_err(e, at0))?;
-    Ok(built.mesh)
+    builder.build_mesh(frame, budget, Position::byte(total)).map_err(|e| map_build_err(e, at0))
 }
 
 /// `fid-io-reg` import reader for `mesh-stl` (`import.mesh_stl@1`).

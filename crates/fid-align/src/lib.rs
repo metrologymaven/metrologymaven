@@ -36,9 +36,11 @@ pub mod model;
 pub mod pairs;
 pub mod residuals;
 pub mod rps321;
+pub mod rps_run;
 pub mod scope;
 pub mod solver;
 mod store;
+pub mod workspace;
 
 pub use command::{
     command_defs, get_alignment, invoke_cli, invoke_cli_with, invoke_mcp, invoke_mcp_with, list_alignments,

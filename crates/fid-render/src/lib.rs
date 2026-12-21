@@ -14,4 +14,10 @@
 //! (CONSTITUTION §8).
 
 pub mod frame;
+pub mod glyph;
+pub mod headless;
+pub mod lod;
+pub mod prec;
+pub mod recover;
 pub mod scene;
+pub mod shade;

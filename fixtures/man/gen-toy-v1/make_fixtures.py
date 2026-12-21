@@ -19,10 +19,11 @@ The toy kernel:
     toolchain-record.json     a KRN.MAN.REPRO toolchain-and-flags record for the toy build
                               (canonical; its `lockfile` is the toy Cargo.lock digest)
     wasm-runtime.toml         replay runtime settings (KRN.MAN.WASM canonical form)
-    solver-limits.json        a toy solver-limits file (canonical JSON; KRN.SOLV.CONIC has not
-                              published the real file's name and schema yet)
-    rdl-release.json          a toy frozen RDL release file (canonical JSON with `suite_digest`
-                              and `results_digest`; UNC.RDL.FREEZE is not built yet)
+    solver-limits.json        a toy solver-limits file, in the format of
+                              crates/fid-solv/solver-limits.json (KRN.SOLV.CONIC.WRAP)
+    rdl-release.json          a frozen RDL release of two toy data sets (UNC.RDL.FREEZE.SET)
+    rdl-candidate.json        the same data sets as rdl-release-0.1.0-candidate.1: refused
+    rdl-rc.json               the same as rdl-release-0.1.0-rc.1: refused
     native-gate.toml          the committed native_gate policy (`measured-only`)
     manifest-gen.toml         the generator configuration naming every source above
     artifacts.toml            the artifact list for `finish` (the toy WASM module, run through
@@ -53,7 +54,9 @@ Digest rules (spec node KRN.MAN.MANI.GEN, as built):
     facade_selftest_digest    SHA-256 of canonical {"functions":[{"inputs":..,"name":..,
                               "outputs":..},..],"inputs_per_fn":"10000"} in self-test order
     solver_limits_digest      SHA-256 of the canonical limits file
-    reference_*_digest        `suite_digest` and `results_digest` of the RDL release file
+    reference_suite_digest    SHA-256 of the canonical {"members":[..],"name":..,"schema":..}
+                              of the RDL release, its `suite_digest`
+    reference_results_digest  SHA-256 of the canonical array of its members alone
     core digest               SHA-256 of the canonical core (KRN.MAN.MANI.SCHEMA)
 
 Usage: python make_fixtures.py [--check]
@@ -297,15 +300,19 @@ def build():
     })
     out["toolchain-record.json"] = record
     limits = canon({
-        "constants": {"max_iter": "200", "tol_feas": "0x3ddb7cdfd9d7bdbb", "tol_gap_abs": "0x3ddb7cdfd9d7bdbb"},
-        "name": "toy.conic.limits",
-        "version": "1",
+        "constants": {"equilibrate_enable": True, "max_iter": 200, "tol_feas": "3ddb7cdfd9d7bdbb"},
+        "name": "fid-solv.conic.limits",
+        "version": 1,
     })
     out["solver-limits.json"] = limits
-    suite = sha(b"toy RDL suite (gen-toy-v1)")
-    results = sha(b"toy RDL results (gen-toy-v1)")
-    rdl = canon({"name": "rdl-release-0.1.0", "results_digest": results, "suite_digest": suite})
-    out["rdl-release.json"] = rdl
+    members = [{"digest": sha(b"toy record " + i.encode("ascii")), "id": i}
+               for i in ("rdl:G/fit.toy.ls/one/0001", "rdl:G/fit.toy.ls/two/0001")]
+    release = {"members": members, "name": "rdl-release-0.1.0", "schema": "rdl-release/v1"}
+    suite, results = sha(canon(release)), sha(canon(members))
+    out["rdl-release.json"] = canon(dict(release, suite_digest=suite))
+    for part in ("candidate", "rc"):
+        early = dict(release, name=f"rdl-release-0.1.0-{part}.1")
+        out[f"rdl-{part}.json"] = canon(dict(early, suite_digest=sha(canon(early))))
 
     # Source tree: every tracked file except the generated constant.
     source = canon({

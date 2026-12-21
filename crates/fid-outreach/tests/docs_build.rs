@@ -126,13 +126,16 @@ fn ac1_builds_six_framed_pages_with_banner_and_notice_placeholder() {
     let edition = site.join("v0.2.0");
     let files = tree(&edition);
 
-    // Exactly six HTML pages, plus frame.css and assets/mark.svg.
+    // The six source pages, plus the generated root landing page and search UI.
     let html_pages: Vec<String> = files.keys().filter(|k| k.ends_with(".html")).cloned().collect();
-    assert_eq!(html_pages, EXPECTED_HTML_PAGES);
+    let mut expected = EXPECTED_HTML_PAGES.to_vec();
+    expected.extend(["index.html", "search.html"]);
+    expected.sort();
+    assert_eq!(html_pages, expected);
     assert!(files.contains_key(FRAME_CSS_PATH));
     assert!(files.contains_key("assets/mark.svg"));
 
-    // REQ-006: every written file is in the static allowlist and there are zero <script> elements.
+    // REQ-006: every written file is in the static allowlist. Only search needs scripts.
     for rel in files.keys() {
         assert!(is_static_path(rel), "non-static output file: {rel}");
     }
@@ -145,7 +148,15 @@ fn ac1_builds_six_framed_pages_with_banner_and_notice_placeholder() {
         assert!(html.contains("<nav class=\"site-nav\""), "{rel} missing nav");
         assert!(html.contains("<main id=\"main-content\">"), "{rel} missing main");
         assert!(html.contains("<footer class=\"site-footer\">"), "{rel} missing footer");
-        assert!(!html.contains("<script"), "{rel} must not contain raw <script>");
+        if rel == "search.html" {
+            assert!(html.contains("<script src=\"search-index.js\"></script>\n<script src=\"search.js\"></script>"));
+            assert!(html.contains("aria-live=\"polite\""));
+        } else {
+            assert!(!html.contains("<script"), "{rel} must not contain raw <script>");
+        }
+        let path = "../".repeat(rel.matches('/').count());
+        assert!(html.contains(&format!("action=\"{path}search.html\" method=\"get\"")));
+        assert!(html.contains("<label for=\"q\">") && html.contains("name=\"q\""));
 
         let banner_needle = "<div class=\"release-banner\" role=\"region\" aria-label=\"Release\">Documentation for release <strong class=\"release-tag\">v0.2.0</strong></div>\n<!-- edition-notice -->\n";
         assert!(
@@ -450,11 +461,31 @@ fn built_edition_passes_a11y_gate_and_search_index() {
     let tokens = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/outr/site/qa/a11y/clean/tokens.json");
     let report = a11y::run(&a11y::Options { root: edition.clone(), tokens, config: None }).unwrap();
     assert!(report.violations.is_empty(), "a11y violations: {:?}", report.violations);
-    assert_eq!(report.pages, 6);
+    assert_eq!(report.pages, 8);
+    let index = std::fs::read(edition.join("search-index.js")).unwrap();
+    assert!(String::from_utf8_lossy(&index).contains("demo.read_item@1"));
+    let js = std::fs::read_to_string(edition.join("search.js")).unwrap();
+    for api in ["fetch(", "XMLHttpRequest", "WebSocket", "import(", "navigator.sendBeacon", "innerHTML"] {
+        assert!(!js.contains(api), "search uses {api}");
+    }
 
     // Indexes cleanly with `search-index` and populates exact command names.
     let budget = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/outr/docs/search/search-budget.toml");
     let outcome = search_index::run(&edition, &budget).unwrap();
     assert_eq!(outcome.exit_code(), 0, "{}", outcome.render());
     assert!(edition.join("search-index.js").is_file());
+    assert_eq!(std::fs::read(edition.join("search-index.js")).unwrap(), index);
+}
+
+#[test]
+fn search_budget_exceeded_writes_nothing() {
+    let root = tmp("search-budget");
+    let src = root.join("src");
+    copy_dir(&fix("src"), &src);
+    std::fs::write(src.join("search-budget.toml"), "max_bytes = 1\n").unwrap();
+    let site = root.join("site");
+    let o = run_build(&src, &fix("ref"), "v0.2.0", &site, None);
+    assert_eq!(o.status.code(), Some(1), "{}", show(&o));
+    assert!(show(&o).contains("over_budget"));
+    assert!(!site.exists());
 }

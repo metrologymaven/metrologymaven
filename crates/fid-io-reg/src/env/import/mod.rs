@@ -155,6 +155,16 @@ pub enum ImportError {
     Io(IoError),
     /// The reader itself failed on the content (an error it returned).
     Reader(IoError),
+    /// A reader-specific validation refusal. Details are untrusted JSON pointers,
+    /// cell addresses or column names, kept separate from the static code.
+    Diagnostic {
+        /// Stable format-specific code.
+        code: &'static str,
+        /// Line and byte position when the source is line oriented.
+        at: Option<Position>,
+        /// Ordered and capped at a hundred entries.
+        details: Vec<crate::ReportText>,
+    },
     /// The import was cancelled.
     Cancelled,
     /// The named stage is not a live stage of the project.
@@ -198,6 +208,7 @@ impl ImportError {
                 IoError::Malformed { .. } | IoError::TruncatedFile { .. } | IoError::LimitExceeded { .. } => e.code(),
                 _ => "reader_failed",
             },
+            ImportError::Diagnostic { code, .. } => code,
             ImportError::Cancelled => "cancelled",
             ImportError::StageNotFound => "stage_not_found",
             ImportError::StageAmbiguous => "stage_ambiguous",
@@ -219,6 +230,8 @@ impl ImportError {
     pub fn bus_code(&self) -> (&'static str, &'static str) {
         match self {
             ImportError::Io(e) | ImportError::Reader(e) => io_bus_code(e, matches!(self, ImportError::Reader(_))),
+            ImportError::Diagnostic { code: "limit_exceeded", .. } => ("validation", "effect_limit"),
+            ImportError::Diagnostic { .. } => ("validation", "bad_artifact"),
             ImportError::Cancelled => ("cancelled", "requested"),
             ImportError::StageNotFound | ImportError::StageAmbiguous => ("validation", "bad_stage"),
             ImportError::BadParams(_) | ImportError::BadOptions(_) | ImportError::BadEvent(_) => {
@@ -268,6 +281,16 @@ impl fmt::Display for ImportError {
         match self {
             ImportError::Io(e) => write!(f, "{e}"),
             ImportError::Reader(e) => write!(f, "{}: {e}", self.code()),
+            ImportError::Diagnostic { code, at, details } => {
+                f.write_str(code)?;
+                if let Some(pos) = at {
+                    write!(f, " at {pos}")?;
+                }
+                for detail in details {
+                    write!(f, " {}", detail.text().as_display())?;
+                }
+                Ok(())
+            }
             ImportError::BadParams(r) | ImportError::BadOptions(r) | ImportError::BadEvent(r) => {
                 write!(f, "{}: {r}", self.code())
             }
@@ -440,8 +463,10 @@ pub struct StageSink<'s, 'b> {
     blobs: Option<&'b mut dyn BlobSink>,
     entities: Vec<StagedEntity>,
     declared_unit: Option<LengthUnit>,
+    caller_unit: Option<LengthUnit>,
     format_version: Option<VersionToken>,
     declared: BTreeMap<String, UntrustedText>,
+    refusal: Option<ImportError>,
     cancel: Option<&'s AtomicBool>,
     hooks: Hooks,
     cancelled: bool,
@@ -454,6 +479,24 @@ impl fmt::Debug for StageSink<'_, '_> {
 }
 
 impl<'s> StageSink<'s, '_> {
+    /// The caller's requested length unit, for readers that materialise SI geometry before staging.
+    pub fn caller_unit(&self) -> Option<LengthUnit> {
+        self.caller_unit
+    }
+
+    /// Abort staging with a format-specific diagnostic. Preserve the closed
+    /// IO.REG.LIMITS taxonomy at the reader boundary and propagate the richer
+    /// refusal through the command envelope. Cancellation still takes priority.
+    pub fn reject(
+        &mut self,
+        code: &'static str,
+        at: Option<Position>,
+        details: impl IntoIterator<Item = String>,
+    ) -> IoError {
+        let details = details.into_iter().take(100).map(|s| crate::ReportText::new(&UntrustedText::new(&s))).collect();
+        self.refusal = Some(ImportError::Diagnostic { code, at, details });
+        IoError::Malformed { at: at.unwrap_or_default(), reason: code }
+    }
     /// The file, through the cancellable, hashing, bounded source. Its budget
     /// ([`HashingSource::budget_mut`]) is the one budget of the import.
     pub fn source(&mut self) -> &mut ImportSource<'s> {
@@ -547,6 +590,11 @@ impl<'s> StageSink<'s, '_> {
 
 /// One format reader.
 pub trait Reader {
+    /// Readers must explicitly opt into unit replacement. A caller cannot
+    /// silently override a file declaration via unchecked option keys.
+    fn override_unit(&self, _effective: &CValue) -> bool {
+        false
+    }
     /// The format it reads; must be registered for import.
     fn format(&self) -> &FormatId;
 
@@ -1280,8 +1328,10 @@ fn prepare_with<R: Reader + ?Sized>(
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
         declared_unit: None,
+        caller_unit: params.unit,
         format_version: None,
         declared: BTreeMap::new(),
+        refusal: None,
         cancel: env.cancel,
         hooks: env.hooks,
         cancelled: false,
@@ -1289,6 +1339,9 @@ fn prepare_with<R: Reader + ?Sized>(
     let r = reader.read(&options, &mut sink, &mut report);
     if sink.cancelled || is_set(env.cancel) {
         return Err(ImportError::Cancelled);
+    }
+    if let Some(error) = sink.refusal.take() {
+        return Err(error);
     }
     match r {
         Ok(()) => {}
@@ -1301,7 +1354,7 @@ fn prepare_with<R: Reader + ?Sized>(
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit = crate::prov::resolve_unit(declared_unit, params.unit, false)?;
+    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {

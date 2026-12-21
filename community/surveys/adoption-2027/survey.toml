@@ -1,0 +1,30 @@
+id = "adoption-2027"
+purpose = "Learn how people use Metrology Maven and where they need help."
+retention_days = 30
+raw_readers = ["survey maintainers"]
+aggregate_publication = "the quarterly adoption report on the project website"
+announce_on = ["website"]
+
+[[question]]
+id = "adoption"
+text = "How often have you used Metrology Maven in the past month?"
+kind = "single"
+options = ["Never", "Once", "Several times", "Every week"]
+required = true
+reportable = ["Never", "Once", "Several times", "Every week"]
+
+[[question]]
+id = "use_case"
+text = "What is your main reason for using or exploring the software?"
+kind = "single"
+options = ["Learning", "Research", "Production inspection", "Evaluation", "Other"]
+required = true
+reportable = ["Learning", "Research", "Production inspection", "Evaluation", "Other"]
+
+[[question]]
+id = "workflow"
+text = "Which steps have you tried?"
+kind = "multi"
+options = ["Importing data", "Aligning measurements", "Fitting geometry", "Making a report"]
+required = false
+reportable = ["Importing data", "Aligning measurements", "Fitting geometry", "Making a report"]

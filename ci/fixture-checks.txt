@@ -20,6 +20,7 @@ python ci/keystore/key-bytes-scan
 python ci/keystore/key-bytes-scan --uv-release-issue
 python ci/trust/check-mapping --self-test
 python crates/fid-io-plugin/abi/gen_abi.py --check
+python crates/fid-qif-gen/tests/check_schema.py
 python crates/fid-report-pdf/fontgen/make_fonts.py --check
 python crates/fid-val/rdl/make_tables.py --check
 python fixtures/agent/harness/runs/make_record_fixtures.py --check
@@ -53,6 +54,7 @@ python fixtures/bench/make_fixtures.py --check
 python fixtures/chain/ckpt/make_fixtures.py --check
 python fixtures/chain/reslink/make_fixtures.py --check
 python fixtures/chain/tamper/make_fixtures.py --check
+python fixtures/cli/completions/make_fixtures.py --check
 python fixtures/cli/make_fixtures.py --check
 python fixtures/cons/auto-pair-block-v1/make_cases.py --check
 python fixtures/cons/check_row_schema.py
@@ -321,6 +323,8 @@ python fixtures/program/flow/make_fixtures.py --check
 python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
 python fixtures/projects/make_min_project.py --check
+python fixtures/qual/cra/class/make_fixtures.py --check
+python fixtures/qual/cra/support/make_fixtures.py --check
 python fixtures/qual/evid/anom/make_fixtures.py --check
 python fixtures/qual/evid/assemble/make_fixtures.py --check
 python fixtures/qual/evid/layout/make_fixtures.py --check

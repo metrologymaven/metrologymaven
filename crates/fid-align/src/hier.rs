@@ -364,6 +364,11 @@ pub fn check_parent(model: &AlignmentModel, id: Uuid, parent: Option<Uuid>) -> R
     if model.get(&id).is_none() {
         return Err(HierError::NotFound(id));
     }
+    check_parent_link(model, id, parent)
+}
+
+/// Also used for a new leaf that has no model row yet.
+pub(crate) fn check_parent_link(model: &AlignmentModel, id: Uuid, parent: Option<Uuid>) -> Result<(), HierError> {
     let parent_depth = match parent {
         None => 0,
         Some(pid) => {

@@ -1,0 +1,7 @@
+[[host]]
+name = "Releases.MAVEN.example"
+purpose = "release_host"
+
+[[host]]
+name = "maven.example"
+purpose = "site"

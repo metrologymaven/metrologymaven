@@ -334,11 +334,12 @@ class FieldGuideTest(unittest.TestCase):
             self.assertTrue(gp.exists(), f"missing built page {gp}")
             html_text = gp.read_text(encoding="utf-8")
             self.assertLess(len(html_text.encode("utf-8")), 500_000)
-            # No inline executable <script> tags (only type="application/json" or src="/guide-lab.js").
+            # No inline executable <script> tags (only type="application/json" or the local guide-lab.js).
             for m in re.finditer(r"<script\b([^>]*)>", html_text, re.I):
                 attrs = m.group(1)
                 is_json = 'type="application/json"' in attrs
-                is_same_origin_src = 'src="/guide-lab.js"' in attrs
+                prefix = "../" * len(gp.parent.relative_to(DIST).parts)
+                is_same_origin_src = f'src="{prefix}guide-lab.js"' in attrs
                 self.assertTrue(is_json or is_same_origin_src, f"disallowed script tag in {gp}: <script{attrs}>")
             # Zero third-party origins in src= links (REQ-OUTR.SITE-007).
             self.assertIsNone(re.search(r'src="https?://', html_text))

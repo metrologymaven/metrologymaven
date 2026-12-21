@@ -1,0 +1,7 @@
+[[input]]
+name = "COVERAGE.md"
+kind = "spec_report"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/COVERAGE.md"
+sha256 = "sha256:6146ef4dfe49eb1b6c1ba7a63420a8b1f8f4bc857adc916bdc3aed2867fa651b"

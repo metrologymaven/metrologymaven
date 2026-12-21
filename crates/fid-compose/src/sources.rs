@@ -31,8 +31,27 @@ pub fn not_wired_detail(id: &str) -> String {
     format!("handler not wired: {id}")
 }
 
+/// An isolated, pinned document fold, including untouched imported geometry.
+pub struct Revision {
+    pub view: Box<dyn StateView>,
+    pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
+}
+
+/// Project history for branch and entry-bound viewport reads.
+pub trait RevisionSource: Send + Sync {
+    fn revision(&self, head: fid_types::Digest) -> Result<Revision, BusError>;
+}
+
 /// What an entry's `project` registration gets from one open project.
 pub struct ProjectParts {
+    /// Unavailable in registration-only coverage checks.
+    pub revisions: Option<Arc<dyn RevisionSource>>,
+    /// The host-owned scan snapshot and project store. Absent only when checking coverage.
+    pub scan: Option<Arc<crate::scan::Host>>,
+    /// Read the tree at this call's exact head for staged document imports.
+    pub tree: Option<crate::TreeSnapshot>,
+    /// Committed CAD state at the bus view head.
+    pub geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
@@ -46,6 +65,8 @@ pub struct ProjectParts {
     pub diffs: Arc<dyn DiffSource>,
     /// The entries of that journal.
     pub history: Arc<dyn HistorySource>,
+    /// Full verified entries for the proposal history.
+    pub entries: Arc<dyn fid_inbox::EntrySource>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.
@@ -65,6 +86,14 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    pub displays: crate::views::interactive::Displays,
+    pub inspection: Arc<crate::inspection::Inputs>,
+    pub(crate) catalog_path: Option<std::path::PathBuf>,
+    /// Set only by project composition, never from command parameters.
+    pub project_root: Option<Arc<std::path::PathBuf>>,
+    /// Initial viewport state provided by the host.
+    pub viewport: Arc<fid_view::named::Store>,
+    pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
 }
 
@@ -99,7 +128,8 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
 /// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`) and the five builds by
 /// definition (`KRN.CONS.ELEM.PRIM`), all W2.
 fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_construct_cmd::register(set, parts.namespace, &parts.ids)
+    fid_construct_cmd::register(set, parts.namespace, &parts.ids)?;
+    crate::inspection::compound(set, parts)
 }
 
 /// `fid-fit-cmd`: the least-squares fits (`KRN.LSQ.CMD`, W2).
@@ -107,10 +137,16 @@ fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-geo-cmd`: `geo.create_point_set@1` (`GEO.TYPES.GIVEN`, W2). The other geometry commands
-/// have no handler for this bus yet.
+fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
+}
+
+/// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)
+    crate::scan::chunks(set, parts)?;
+    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
+    fid_geo_cmd::nurbs_cmds::register(set)?;
+    fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
@@ -130,6 +166,12 @@ fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_journal_cmd::register_undo(set, &parts.undo)
 }
 
+fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    reads::mig(set, &parts.free.roots)?;
+    crate::quality::declare(set, &parts.free)?;
+    crate::interop::forms(set, parts)
+}
+
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
 }
@@ -146,31 +188,48 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 24] = [
+pub const HANDLER_SOURCES: [HandlerSource; 37] = [
+    HandlerSource {
+        krate: "fid-accept",
+        project: |set, parts| crate::quality::accept(set, &parts.free, true),
+        free: Some(|set, parts| crate::quality::accept(set, parts, false)),
+    },
     src("fid-agent", none),
-    src("fid-align", none),
+    src("fid-align", crate::inspection::align),
     src("fid-bus", none),
+    src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
+    src("fid-inbox", inbox),
+    src("fid-io-cad-export", crate::quality_io::cad),
+    HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
+    src("fid-io-res", crate::interop::results),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
-    reads!("fid-mig", |set, _| reads::mig(set)),
+    HandlerSource { krate: "fid-mig", project: mig, free: Some(|set, parts| reads::mig(set, &parts.roots)) },
     src("fid-ors", none),
+    src("fid-overlay", crate::scan::overlay),
+    src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
     src("fid-project-cmd", project_cmd),
+    src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
-    src("fid-report", none),
+    src("fid-report", crate::inspection::report),
+    src("fid-report-forms", crate::inspection::forms),
+    src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
+    src("fid-scan-preview", crate::scan::preview),
     src("fid-store", none),
     reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
+    src("fid-view", crate::views::register),
 ];
 
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
@@ -223,36 +282,26 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("rdl.list_suite@1", "no handler in fid-ors"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
-    ("report.add_block@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
-    ("report.add_page@1", "no handler in fid-report"),
-    ("report.apply_template@1", "no handler in fid-report"),
     ("report.carry_drawing_balloon@1", "no handler in fid-report"),
     ("report.check_gauge@1", "no handler in fid-report"),
-    ("report.create_report@1", "no handler in fid-report"),
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),
     ("report.list_reading@1", "no handler in fid-report"),
-    ("report.list_template@1", "no handler in fid-report"),
     ("report.move_balloon@1", "no handler in fid-report"),
     ("report.move_block_layout@1", "no handler in fid-report"),
     ("report.propose_balloons@1", "no handler in fid-report"),
     ("report.relink_balloon@1", "no handler in fid-report"),
     ("report.remove_balloon@1", "no handler in fid-report"),
-    ("report.remove_block@1", "no handler in fid-report"),
-    ("report.remove_page@1", "no handler in fid-report"),
     ("report.renumber_balloon@1", "no handler in fid-report"),
-    ("report.save_template@1", "no handler in fid-report"),
     ("report.set_drawing_balloon@1", "no handler in fid-report"),
     ("report.set_page_layout@1", "no handler in fid-report"),
     ("report.set_size_drawing_balloon@1", "no handler in fid-report"),
     ("report.show_page_layout@1", "no handler in fid-report"),
-    ("report.show_report@1", "no handler in fid-report"),
-    ("report.show_template@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
     ("request.file_request@1", "no handler in fid-bus"),
     ("request.list_requests@1", "no handler in fid-bus"),

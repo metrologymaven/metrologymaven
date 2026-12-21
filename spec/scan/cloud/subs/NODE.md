@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-cloud, fid-scan-cmd]
+built_pr: 931
 satisfies: [REQ-SCAN.CLOUD-001, REQ-SCAN.CLOUD-003, REQ-SCAN.CLOUD-008]
 covers: [PW.PCL.02]
 depends_on: [GEO.INDEX, GEO.OOC, GEO.TYPES]
@@ -17,7 +19,7 @@ determinism: D2
 cli: [fid cloud subsample-grid, fid cloud subsample-count, fid cloud subsample-random, fid cloud subsample-curvature]
 mcp: [cloud_subsample_grid, cloud_subsample_count, cloud_subsample_random, cloud_subsample_curvature]
 journal: [cloud.subsample_grid@1, cloud.subsample_count@1, cloud.subsample_random@1, cloud.subsample_curvature@1]
-updated: 2026-11-16
+updated: 2026-12-20
 ---
 
 # SCAN.CLOUD.SUBS: Point cloud subsampling
@@ -67,7 +69,7 @@ Reduces the number of points in a cloud while keeping its shape: by spatial grid
 - **Grid:** cell index = floor((p − origin)/s) with origin the cloud's bounding-box minimum; cells visited in Morton order of their integer index; nearest-to-centre point per cell with lowest-index tie-break.
 - **Count:** bisection on spacing (fixed 48 iterations) for the largest grid spacing whose output count is ≥ N, then keep the first N kept points in Morton cell order.
 - **Random:** key_i = RNG(seed, i) from the `fid-num` counter-based generator; keep the N points with the smallest keys (ties by index); output in input index order.
-- **Curvature:** surface variation λ₀/(λ₀+λ₁+λ₂) from the k-neighbour covariance (deterministic 3×3 symmetric eigen-solver from `fid-num`); local spacing linearly interpolated between s_max and s_min over the variation range [0, 1/3]; greedy Poisson-disk acceptance in descending variation order, ties by index.
+- **Curvature** ([D-067](../../../../decisions/D-067-curvature-spacing-at-the-output-scale.md)): compute surface variation v = max(0, λ₀)/T from k neighbours excluding the point itself, using the deterministic 3×3 symmetric eigen-solver from `fid-num`. T is the trace of the population covariance. Use f = clamp(3v max(1, s_max²/T), 0, 1), or zero for degenerate neighbourhoods. Interpolate spacing s = s_min + (s_max − s_min)(1 − f). Visit by descending f with ties by index and accept greedily when every earlier kept point is at least s away. This enforces both local radii.
 - **Errors:** `scan.cloud.invalid_parameter`, `scan.cloud.empty_cloud`.
 - **Determinism:** frontmatter states D2, the weakest class among the four commands; grid, count and curvature are D0 (REQ-006).
 - **Performance budget:** REQ-008 [unverified].
@@ -82,7 +84,7 @@ Reduces the number of points in a cloud while keeping its shape: by spatial grid
 
 > In the Rust crate `fid-scan-cloud`, implement four W2 registry commands: `cloud.subsample_grid@1` (spacing in metres, D0), `cloud.subsample_count@1` (exact target count, D0), `cloud.subsample_random@1` (seed plus target or fraction, D2, seed journaled) and `cloud.subsample_curvature@1` (min and max spacing in metres, D0). CLI `fid cloud subsample-grid|subsample-count|subsample-random|subsample-curvature ... [--json]`; MCP tools `cloud_subsample_*`.
 >
-> Each creates a new cloud version referencing the input digest, keeps per-point attributes, never modifies the input, and may be restricted to a selection (unselected points pass through). Grid keeps the point nearest each occupied cell centre (ties: lowest index) with cells in Morton order. Count outputs exactly min(N, n) points (bisection on grid spacing, 48 fixed iterations, then first N in Morton order). Random keeps the N smallest counter-based RNG keys from `fid-num`. Curvature uses surface variation from k-neighbour PCA to interpolate a local spacing and accepts points greedily (descending variation, ties by index) so no two kept points are closer than their local spacing.
+> Each creates a new cloud version referencing the input digest, keeps per-point attributes, never modifies the input, and may be restricted to a selection (unselected points pass through). Grid keeps the point nearest each occupied cell centre (ties: lowest index) with cells in Morton order. Count outputs exactly min(N, n) points (bisection on grid spacing, 48 fixed iterations, then first N in Morton order). Random keeps the N smallest counter-based RNG keys from `fid-num`. Curvature uses surface variation from k-neighbour PCA to interpolate a local spacing and accepts points greedily (descending adjusted fraction f per D-067, ties by index) so no two kept points are closer than their local spacing.
 >
 > Constraints: KNP-1 (no FMA, no std HashMap/HashSet, fixed-order reductions, `fid-num` for transcendentals and RNG, NaN is an error); identical output across thread counts and in-memory versus chunked clouds via GEO.INDEX and GEO.OOC; no panic/unwrap/unsafe; typed errors `scan.cloud.invalid_parameter`, `scan.cloud.empty_cloud`.
 >

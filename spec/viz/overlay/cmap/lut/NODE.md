@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-overlay, fid-render, fid-shlint]
+built_pr: 935
 satisfies: [REQ-VIZ.OVERLAY.CMAP-001, REQ-VIZ.OVERLAY.CMAP-002]
 covers: []
 depends_on: [VIZ.OVERLAY.CMAP.REBIN, VIZ.RENDER.FRAME, VIZ.RENDER.ORACLE]

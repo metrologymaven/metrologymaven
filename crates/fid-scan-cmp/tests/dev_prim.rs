@@ -656,3 +656,21 @@ fn refusals() {
         assert!(deviation_field(&none, n, prov(), &one, &AtomicBool::new(false)).unwrap().is_empty());
     });
 }
+
+#[test]
+fn shortest_open_actual_mesh_uses_winding_on_the_edge_and_vertex() {
+    let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    for (triangle, sign) in [([0, 1, 2], 1.), ([0, 2, 1], -1.)] {
+        with_mesh(&points, &[triangle], |nominal| {
+            let NominalRef::Mesh(target) = nominal else { panic!() };
+            for z in [-0.00015, 0.00015] {
+                for x in [0., 0.5] {
+                    let p = [x, 0., z];
+                    let actual = NominalRef::ActualMesh(target);
+                    close(dev(p, actual, Method::Shortest), sign * z, "open actual");
+                    close(dev(p, nominal, Method::Shortest), z.abs(), "nominal border remains unsigned");
+                }
+            }
+        });
+    }
+}

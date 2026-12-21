@@ -1,0 +1,4 @@
+[[release]]
+tag = "v0.3.0-beta.1"
+channel = "beta"
+supported = true

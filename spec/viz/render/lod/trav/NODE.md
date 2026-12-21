@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-render, fid-view-defs, fid-registry-build]
+built_pr: 935
 satisfies: [REQ-VIZ.RENDER.LOD-001, REQ-VIZ.RENDER.LOD-003, REQ-VIZ.RENDER.LOD-004, REQ-VIZ.RENDER.LOD-006]
 covers: [PW.VIZ.01]
 depends_on: [VIZ.RENDER.SCENE.PROJ, VIZ.RENDER.FRAME.GRAPH, GEO.TYPES.POINTS]

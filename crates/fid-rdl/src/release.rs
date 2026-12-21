@@ -296,6 +296,12 @@ impl RdlRelease {
         &self.name
     }
 
+    /// Whether the version in the name has a pre-release part, such as `-candidate.1`.
+    /// [`release_name_ok`] allows a `-` nowhere else in it.
+    pub fn is_pre_release(&self) -> bool {
+        self.name.trim_start_matches(RELEASE_NAME_PREFIX).contains('-')
+    }
+
     /// ID and digest of every data set, ascending by ID.
     pub fn members(&self) -> impl ExactSizeIterator<Item = (&str, &Digest)> {
         self.members.iter().map(|(id, digest)| (id.as_str(), digest))

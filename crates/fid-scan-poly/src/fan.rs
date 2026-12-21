@@ -161,6 +161,14 @@ fn invalid(name: &'static str, reason: &'static str) -> PolyError {
 /// The fans of every vertex of `vs`, in vertex-set order, for the maximum gap `g` in metres
 /// (module documentation).
 pub fn fans(vs: &VertexSet, g: f64, threads: usize) -> Result<Vec<Fan>, PolyError> {
+    owned_fans(vs, g, threads, None)
+}
+pub(crate) fn owned_fans(
+    vs: &VertexSet,
+    g: f64,
+    threads: usize,
+    owned: Option<Vec<usize>>,
+) -> Result<Vec<Fan>, PolyError> {
     check_gap(g)?;
     if threads == 0 || threads > MAX_THREADS {
         return Err(invalid("threads", "not in 1..=256"));
@@ -197,8 +205,9 @@ pub fn fans(vs: &VertexSet, g: f64, threads: usize) -> Result<Vec<Fan>, PolyErro
     let index = PointIndex::build(&buf, 1)?;
     let ctx = Ctx { vs, index: &index, g, g2_short: (g * g) * EDGE_MARGIN };
 
+    let all = owned.unwrap_or_else(|| (0..n).collect());
+    let n = all.len();
     let workers = threads.min(n).max(1);
-    let all: Vec<usize> = (0..n).collect();
     if workers == 1 {
         return fan_block(&ctx, &all);
     }

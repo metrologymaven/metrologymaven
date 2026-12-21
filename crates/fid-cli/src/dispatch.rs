@@ -301,6 +301,11 @@ pub trait ArgParser {
     /// Parses one value token of `param` into its typed JSON value. For an array property it
     /// is called once per occurrence and returns one element.
     fn parse_value(&self, param: &CliParam, raw: &str) -> Result<CValue, Box<Envelope>>;
+    /// One ordinary occurrence is one element. Explicitly annotated
+    /// arrays may accept a list or a bounded input document instead.
+    fn array_items(&mut self, param: &CliParam, raw: &str) -> Result<Vec<CValue>, Box<Envelope>> {
+        self.parse_value(param, raw).map(|item| vec![item])
+    }
     /// Reads the `--params` document named by `source` (`-` is stdin) as an object keyed by
     /// property name, with the bounded reader of REQ-AUTO.CLI.ARGS-004.
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>>;
@@ -439,7 +444,7 @@ fn map_flags(
     major: &CliMajor,
     table: &FlagTable,
     rest: &[String],
-    args: &dyn ArgParser,
+    args: &mut dyn ArgParser,
     command_path: &str,
 ) -> Result<(ReservedFlags, BTreeMap<String, CValue>), Box<Envelope>> {
     let id = &major.command_id;
@@ -449,12 +454,18 @@ fn map_flags(
     while i < rest.len() {
         let arg = &rest[i];
         i += 1;
-        if !arg.starts_with('-') || arg == "-" {
+        let positional = crate::scan_args::positional(id.as_str()) && !arg.starts_with('-');
+        if (!arg.starts_with('-') || arg == "-") && !positional {
             return Err(usage_box(id, format!("unexpected argument `{arg}` for `{command_path}`")));
         }
         let (flag, inline) = match arg.split_once('=') {
             Some((f, v)) => (f, Some(v)),
             None => (arg.as_str(), None),
+        };
+        let (flag, inline) = if positional {
+            ("--element", Some(arg.as_str()))
+        } else {
+            crate::scan_args::alias(id.as_str(), flag, inline, rest.get(i))
         };
         let take_value = |i: &mut usize| -> Result<String, Box<Envelope>> {
             if let Some(v) = inline {
@@ -505,25 +516,50 @@ fn map_flags(
             return Err(usage_box(id, format!("flag `{flag}` given more than once")));
         }
         let raw = take_value(&mut i)?;
-        let value = if spec.is_object() {
-            read_object(id, flag, &raw)?
-        } else {
-            let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
-                return Err(Box::new(Envelope::failed(
-                    id.as_str(),
-                    ErrorCode::InternalError,
-                    "flag table and parameters disagree",
-                    None,
-                )));
-            };
-            args.parse_value(param, &raw).map_err(|e| answering(id, e))?
+        let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
+            return Err(Box::new(Envelope::failed(
+                id.as_str(),
+                ErrorCode::InternalError,
+                "flag table and parameters disagree",
+                None,
+            )));
         };
         if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
-            if let CValue::Arr(items) = slot {
-                items.push(value);
+            let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
+            let parse = |token: &str| {
+                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, token))
+                    .map_err(|e| answering(id, e))
+            };
+            match (id.as_str(), flag) {
+                ("compare.surface_bin@1", "--bands") | ("cloud.orient_normals@1", "--origin") => {
+                    for token in raw.split(',') {
+                        items.push(parse(token.trim())?);
+                    }
+                }
+                ("cloud.register_global@1", "--scans") => {
+                    items.push(parse(&raw)?);
+                    while let Some(token) = rest.get(i).filter(|v| !v.starts_with('-')) {
+                        items.push(parse(token)?);
+                        i += 1;
+                    }
+                }
+                _ => items.extend(args.array_items(param, &raw).map_err(|e| answering(id, e))?),
             }
         } else {
+            let value = if spec.is_object() {
+                if id.as_str() == "view.set_colormap@1" && flag == "--spec" && !raw.trim_start().starts_with('{') {
+                    // The named example is the distributed preset. Other files
+                    // use exactly the approved handle/standard input reader.
+                    let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
+                    CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
+                } else {
+                    read_object(id, flag, &raw)?
+                }
+            } else {
+                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, &raw))
+                    .map_err(|e| answering(id, e))?
+            };
             values.insert(spec.property.clone(), value);
         }
     }
@@ -576,10 +612,17 @@ pub fn prepare(
             return refused(Envelope::failed(command_id.as_str(), ErrorCode::InternalError, &msg, Some(details)));
         }
     };
-    let (reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
+    let (mut reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
         Ok(x) => x,
         Err(e) => return refused(hinted(*e, &params_only_hint(&major, args, &CValue::Null))),
     };
+    // This command runs on the user settings journal. Its project argument
+    // names a read-only source, never a project to open for writing.
+    if command_id.as_str() == "stats.register_catalog@1" {
+        if let Some(handle) = reserved.project.take() {
+            values.insert("project".to_string(), CValue::Str(handle));
+        }
+    }
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,

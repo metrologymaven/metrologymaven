@@ -760,6 +760,98 @@ impl Journal {
         self.core().for_each_verified_entry(visit)
     }
 
+    /// Verify a store's committed stream under one read snapshot without
+    /// acquiring an append claim. Readers cannot append or rebuild caches.
+    pub fn visit_verified_store<E>(
+        store: &Store,
+        stream: &str,
+        visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
+    ) -> Result<Result<(), E>, JournalError> {
+        Self::visit_verified_range(store, stream, None, i64::MAX, visit)
+    }
+
+    /// Verify only the suffix after a previously verified (sequence, hash)
+    /// cursor. Reject gaps and broken links before handing entries to the caller.
+    /// An inclusive upper bound pins a reader to its original snapshot head.
+    pub fn visit_verified_range<E>(
+        store: &Store,
+        stream: &str,
+        after: Option<(u64, Digest)>,
+        through: i64,
+        mut visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
+    ) -> Result<Result<(), E>, JournalError> {
+        check_stream_name(stream)?;
+        let (lower, prev) = after.unwrap_or((FIRST_SEQ - 1, GENESIS_PREV));
+        let lower_bound =
+            i64::try_from(lower).map_err(|_| JournalError::ChainInvalid("sequence out of bounds".into()))?;
+        let start = if after.is_some() { lower_bound.saturating_add(1) } else { i64::MIN };
+        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
+        type GuardedRow = (i64, String, String, String, String, Option<String>, String, Option<Vec<u8>>);
+        store
+            .read(|conn| {
+                let mut st = conn.prepare(
+                    "SELECT seq, hash, stream, branch, kind, prev_hash, \
+                            typeof(header), \
+                            CASE WHEN typeof(header) = 'blob' AND octet_length(header) <= ?1 \
+                                 THEN header ELSE NULL END \
+                     FROM entries WHERE seq>=?2 AND seq<=?3 ORDER BY seq",
+                )?;
+                let mut ref_st = conn.prepare(
+                    "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2 ORDER BY digest LIMIT 2",
+                )?;
+                let mut expected_seq: u64 = lower + 1;
+                let mut expected_prev = prev;
+                let mut iter = st.query_map([max_hdr, start, through], |r| -> Result<GuardedRow, _> {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+                })?;
+                while let Some((seq, hash, row_stream, row_branch, row_kind, prev, hdr_type, maybe_hdr)) =
+                    iter.next().transpose()?
+                {
+                    if hdr_type != "blob" {
+                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header is not a BLOB"))));
+                    }
+                    let Some(header_bytes) = maybe_hdr else {
+                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header over the size bound"))));
+                    };
+                    let row: TailRow = (seq, hash, row_stream, row_branch, row_kind, prev, header_bytes);
+                    let header = match verify_stored_header(&row, stream) {
+                        Ok(h) => h,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    if header.seq != expected_seq {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: expected sequence {expected_seq}",
+                            header.seq
+                        ))));
+                    }
+                    if header.prev != expected_prev {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: prev does not link to expected hash",
+                            header.seq
+                        ))));
+                    }
+                    expected_prev = header.hash;
+                    expected_seq = match expected_seq.checked_add(1) {
+                        Some(n) => n,
+                        None => return Ok(Err(JournalError::ChainInvalid("sequence numbers exhausted".into()))),
+                    };
+                    let payload_refs: Vec<String> = ref_st
+                        .query_map([row.1.as_str(), ROLE_PAYLOAD], |r| r.get::<_, String>(0))?
+                        .collect::<Result<_, _>>()?;
+                    let payload = match load_verified_payload(store.blobs(), &header, &payload_refs) {
+                        Ok(p) => p,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
+                    if let Err(err) = visit(VerifiedEntry { header, payload, decided_at }) {
+                        return Ok(Ok(Err(err)));
+                    }
+                }
+                Ok(Ok(Ok(())))
+            })
+            .map_err(|e| failed("read verified entries", e))?
+    }
+
     fn append_inner(&self, req: AppendRequest, idem: Option<IdempotencyWrite>) -> Result<EntryHash, JournalError> {
         self.core().precheck(&req, idem.as_ref())?;
         self.core().at(CrashPoint::Prechecked)?;
@@ -1244,76 +1336,12 @@ impl Core<'_> {
     /// header verification, and full payload commitment verification for every committed field.
     pub(crate) fn for_each_verified_entry<E>(
         &self,
-        mut visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
+        visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
     ) -> Result<Result<(), E>, JournalError> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
-        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
-        type GuardedRow = (i64, String, String, String, String, Option<String>, String, Option<Vec<u8>>);
-        self.store
-            .read(|conn| {
-                let mut st = conn.prepare(
-                    "SELECT seq, hash, stream, branch, kind, prev_hash, \
-                            typeof(header), \
-                            CASE WHEN typeof(header) = 'blob' AND octet_length(header) <= ?1 \
-                                 THEN header ELSE NULL END \
-                     FROM entries ORDER BY seq",
-                )?;
-                let mut ref_st = conn.prepare(
-                    "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2 ORDER BY digest LIMIT 2",
-                )?;
-                let mut expected_seq: u64 = FIRST_SEQ;
-                let mut expected_prev = GENESIS_PREV;
-                let mut iter = st.query_map([max_hdr], |r| -> Result<GuardedRow, _> {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
-                })?;
-                while let Some((seq, hash, row_stream, row_branch, row_kind, prev, hdr_type, maybe_hdr)) =
-                    iter.next().transpose()?
-                {
-                    if hdr_type != "blob" {
-                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header is not a BLOB"))));
-                    }
-                    let Some(header_bytes) = maybe_hdr else {
-                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header over the size bound"))));
-                    };
-                    let row: TailRow = (seq, hash, row_stream, row_branch, row_kind, prev, header_bytes);
-                    let header = match verify_stored_header(&row, self.stream) {
-                        Ok(h) => h,
-                        Err(e) => return Ok(Err(e)),
-                    };
-                    if header.seq != expected_seq {
-                        return Ok(Err(JournalError::ChainInvalid(format!(
-                            "entry {}: expected sequence {expected_seq}",
-                            header.seq
-                        ))));
-                    }
-                    if header.prev != expected_prev {
-                        return Ok(Err(JournalError::ChainInvalid(format!(
-                            "entry {}: prev does not link to expected hash",
-                            header.seq
-                        ))));
-                    }
-                    expected_prev = header.hash;
-                    expected_seq = match expected_seq.checked_add(1) {
-                        Some(n) => n,
-                        None => return Ok(Err(JournalError::ChainInvalid("sequence numbers exhausted".into()))),
-                    };
-                    let payload_refs: Vec<String> = ref_st
-                        .query_map([row.1.as_str(), ROLE_PAYLOAD], |r| r.get::<_, String>(0))?
-                        .collect::<Result<_, _>>()?;
-                    let payload = match load_verified_payload(self.store.blobs(), &header, &payload_refs) {
-                        Ok(p) => p,
-                        Err(e) => return Ok(Err(e)),
-                    };
-                    let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
-                    if let Err(err) = visit(VerifiedEntry { header, payload, decided_at }) {
-                        return Ok(Ok(Err(err)));
-                    }
-                }
-                Ok(Ok(Ok(())))
-            })
-            .map_err(|e| failed("read verified entries", e))?
+        Journal::visit_verified_store(self.store, self.stream, visit)
     }
 
     /// Calls the hook at `p`: `false` means the hook refused.

@@ -287,7 +287,7 @@ fn too_large_is_typed() {
     assert!(matches!(solve_lp(&p), Err(ConicError::TooLarge { kkt_dim: 20_001, kkt_nnz: 20_001 })));
 }
 
-/// AC-5: the descriptor lists every constant as hex (floats) and is a fixed byte string.
+/// AC-5: the descriptor lists every constant as hex (floats) and is the committed file to the byte.
 #[test]
 fn ac5_limits_descriptor() {
     let d = limits_descriptor();
@@ -308,47 +308,6 @@ fn ac5_limits_descriptor() {
     assert_eq!(json, EXPECTED_DESCRIPTOR);
 }
 
-/// Hand-written expected descriptor; float bits from Python's `struct.pack('<d', v)`.
-const EXPECTED_DESCRIPTOR: &str = concat!(
-    "{\"constants\":{",
-    "\"direct_kkt_solver\":true,",
-    "\"direct_solve_method\":\"qdldl\",",
-    "\"dynamic_regularization_delta\":\"3e8ad7f29abcaf48\",",
-    "\"dynamic_regularization_enable\":true,",
-    "\"dynamic_regularization_eps\":\"3d3c25c268497682\",",
-    "\"equilibrate_enable\":true,",
-    "\"equilibrate_max_iter\":10,",
-    "\"equilibrate_max_scaling\":\"40c3880000000000\",",
-    "\"equilibrate_min_scaling\":\"3f1a36e2eb1c432d\",",
-    "\"input_sparse_dropzeros\":false,",
-    "\"iterative_refinement_abstol\":\"3d719799812dea11\",",
-    "\"iterative_refinement_enable\":true,",
-    "\"iterative_refinement_max_iter\":10,",
-    "\"iterative_refinement_reltol\":\"3d3c25c268497682\",",
-    "\"iterative_refinement_stop_ratio\":\"4014000000000000\",",
-    "\"linesearch_backtrack_step\":\"3fe999999999999a\",",
-    "\"max_iter\":200,",
-    "\"max_step_fraction\":\"3fefae147ae147ae\",",
-    "\"min_switch_step_length\":\"3fb999999999999a\",",
-    "\"min_terminate_step_length\":\"3f1a36e2eb1c432d\",",
-    "\"ordering_max_dim\":20000,",
-    "\"ordering_max_fill\":4000000,",
-    "\"ordering_max_nnz\":1000000,",
-    "\"presolve_enable\":false,",
-    "\"reduced_tol_feas\":\"3f1a36e2eb1c432d\",",
-    "\"reduced_tol_gap_abs\":\"3f0a36e2eb1c432d\",",
-    "\"reduced_tol_gap_rel\":\"3f0a36e2eb1c432d\",",
-    "\"reduced_tol_infeas_abs\":\"3d95fd7fe1796495\",",
-    "\"reduced_tol_infeas_rel\":\"3f0a36e2eb1c432d\",",
-    "\"reduced_tol_ktratio\":\"3f1a36e2eb1c432d\",",
-    "\"static_regularization_constant\":\"3e45798ee2308c3a\",",
-    "\"static_regularization_enable\":true,",
-    "\"static_regularization_proportional\":\"3970000000000000\",",
-    "\"tol_feas\":\"3ddb7cdfd9d7bdbb\",",
-    "\"tol_gap_abs\":\"3ddb7cdfd9d7bdbb\",",
-    "\"tol_gap_rel\":\"3ddb7cdfd9d7bdbb\",",
-    "\"tol_infeas_abs\":\"3ddb7cdfd9d7bdbb\",",
-    "\"tol_infeas_rel\":\"3ddb7cdfd9d7bdbb\",",
-    "\"tol_ktratio\":\"3eb0c6f7a0b5ed8d\"",
-    "},\"name\":\"fid-solv.conic.limits\",\"version\":1}",
-);
+/// The committed file that the kernel manifest has the digest of (KRN.MAN.MANI.GEN). It was written
+/// by hand, the bits of the floats with Python's `struct.pack('>d', v)`, and is never made from the code.
+const EXPECTED_DESCRIPTOR: &str = include_str!("../solver-limits.json");

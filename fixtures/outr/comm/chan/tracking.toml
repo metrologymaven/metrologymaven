@@ -1,0 +1,27 @@
+[[channel]]
+id = "forum"
+kind = "forum"
+purpose = "Discuss measurement workflows."
+provider = "Example"
+url = "https://example.org/forum"
+moderation_rules = "https://example.org/rules"
+abuse_report = "mailto:abuse@example.org"
+readable_without_account = true
+public_archive = "none"
+provider_tracking = "none"
+self_hosted = true
+data_export = true
+
+[[channel]]
+id = "chat"
+kind = "chat"
+purpose = "Ask short questions."
+provider = "Example"
+url = "https://example.org/chat"
+moderation_rules = "https://example.org/rules"
+abuse_report = "mailto:abuse@example.org"
+readable_without_account = false
+public_archive = "https://example.org/archive"
+provider_tracking = "cannot_disable"
+self_hosted = true
+data_export = true

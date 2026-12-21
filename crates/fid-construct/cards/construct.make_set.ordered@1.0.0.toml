@@ -1,0 +1,9 @@
+id = "construct.make_set.ordered@1.0.0"
+title = "Ordered set of elements"
+method = "Validate distinct element references, then retain caller order."
+applicability = "One or more distinct elements."
+references = ["Metrology Maven KRN.CONS.ELEM.SET."]
+determinism = "D0"
+input_arity = "1..65535"
+failure_modes = ["An empty, duplicate, oversized or non-homogeneous list."]
+validation = "The compounds integration test uses fixtures/cons/set-v1."

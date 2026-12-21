@@ -388,6 +388,11 @@ pub fn check(map: &LayerMap, g: &Graph) -> Vec<String> {
                 p.reverse();
                 p.join(" -> ")
             };
+            // SCAN.CMP.GPUPV.PVFIELD: this restriction also applies to
+            // tools and test-support crates normally exempt from layer order.
+            if name(node) == "fid-scan-preview" && !matches!(root_layer.as_str(), "viewer" | "app") {
+                findings.insert(format!("LAYER-PREVIEW {}", path()));
+            }
             let direct = parent.get(&state) == Some(&start);
             let mut keep_walking = !g.members.contains(node);
             match layer_of(node).as_deref() {
@@ -432,4 +437,31 @@ pub fn run(workspace: &Path, map_file: &Path) -> Result<Vec<String>, String> {
     let map = parse_layer_map(&text)?;
     let g = Graph::load(workspace)?;
     Ok(check(&map, &g))
+}
+
+#[cfg(test)]
+mod preview_isolation {
+    use super::*;
+    #[test]
+    fn even_a_tool_cannot_depend_on_the_display_field() {
+        let name = "fid-scan-preview";
+        let mut graph = Graph::default();
+        for id in ["probe", name] {
+            graph.members.insert(id.into());
+            graph.names.insert(id.into(), id.into());
+        }
+        graph.edges.insert("probe".into(), vec![Edge { to: name.into(), dev_only: false }]);
+        for layer in ["kernel", "tool", "viewer", "app"] {
+            let map = LayerMap {
+                order: vec!["kernel".into(), "viewer".into(), "app".into(), "tool".into()],
+                crates: BTreeMap::from([("probe".into(), layer.into()), (name.into(), "viewer".into())]),
+            };
+            let errors = check(&map, &graph);
+            assert_eq!(
+                errors.iter().any(|v| v.starts_with("LAYER-PREVIEW")),
+                matches!(layer, "tool" | "kernel"),
+                "{errors:?}"
+            );
+        }
+    }
 }

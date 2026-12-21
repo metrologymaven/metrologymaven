@@ -68,6 +68,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # through fid-canon (model) and sha2, which the kernel graph (KNP-1, zero dependencies) cannot reach.
 "fid-gps" = "model"
 "fid-registry" = "model"
+# Shared inbox and recording declarations for the viewer and the registry collector.
+"fid-view-defs" = "model"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"
@@ -126,6 +128,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # SCAN mesh-operation command adapter (SCAN.MESHOP.CUT.INVERT): registry definition, CLI and MCP
 # of mesh.invert_normals@1 over fid-scan-mesh (kernel), fid-geo-cmd (engine) and fid-registry.
 "fid-scan-mesh-cmd" = "engine"
+"fid-scan-cmd" = "engine"
 "fid-hal-runtime" = "engine"
 # Uncertainty commands (UNC.MODEL.GRAPH.STORE first): model store, journal and surfaces over the
 # fid-kunc kernel types; needs fid-bus and fid-replay (engine), so engine, outside the kernel graph.
@@ -164,6 +167,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-e57" = "services"
 "fid-io-las" = "services"
 "fid-io-mesh" = "services"
+# Shared offline corpus manifest and scratch scorer (IO.CORP.SCORE).
+"fid-io-score" = "services"
 "fid-io-step" = "services"
 # Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
 "fid-io-iges" = "services"
@@ -176,6 +181,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-res" = "services"
 "fid-xml" = "services"
 "fid-qif" = "services"
+"fid-qif-model" = "services"
 "fid-ctrl" = "services"
 # Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
 "fid-ctrl-acl" = "services"
@@ -233,7 +239,10 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-brand-lint" = "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
+"fid-golden" = "tool"
+"fid-render-oracle" = "viewer"
 "fid-render" = "viewer"
+"fid-scan-preview" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"
 # Status markers, palette guard, provenance badges (VIZ.OVERLAY.STATUS).
@@ -247,7 +256,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # machinery below the `app` crates; over fid-registry and fid-store (model).
 "fid-app-manifest" = "viewer"
 # View state model (VIZ.VIEW.STATE): ViewState, its canonical form and digest.
+"fid-pick" = "viewer"
 "fid-view" = "viewer"
+"fid-view-state" = "viewer"
 # View and render commands on the bus (VIZ.RENDER.FRAME.TIER: view.get_render_info@1).
 "fid-view-cmd" = "viewer"
 "fid-eval-harness" = "tool"

@@ -1,0 +1,7 @@
+current_release = "v0.1.0"
+
+[app_names]
+inspect = "Inspect & tools"
+probe = "Probe & tools"
+network = "Network & tools"
+report = "Report & tools"

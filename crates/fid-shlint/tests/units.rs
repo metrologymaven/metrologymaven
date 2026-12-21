@@ -521,3 +521,24 @@ fn relative_include_paths() {
     assert_eq!(resolve_relative("src/b.rs", "../../x.wgsl"), None);
     assert_eq!(resolve_relative("src/b.rs", "/abs/x.wgsl"), None);
 }
+
+#[test]
+fn vertex_pass_inputs_follow_instance_locations() {
+    let manifest = include_str!("../../fid-render/shaders/manifest.toml");
+    let shaders = ShaderManifest::parse(manifest).unwrap();
+    let module = shaders.modules.iter().find(|m| m.path == "shaders/points.wgsl").unwrap();
+    let source = include_str!("../../fid-render/shaders/points.wgsl");
+    wgsl::checked_bindings(source, &module.passes).unwrap();
+    assert_eq!(module.passes.len(), 4);
+    for pass in &module.passes {
+        assert!(pass.resources.iter().any(|s| s == "palette"));
+        if pass.entry.starts_with("stepped") {
+            assert_eq!(pass.streams, ["packed_bins"]);
+        } else {
+            assert_eq!(pass.streams, ["packed_bins", "display_values"]);
+        }
+    }
+    let added = source.replace("fn stepped(@location(0)", "fn stepped(@location(1) unexpected:f32,@location(0)");
+    assert!(wgsl::checked_bindings(&added, &module.passes).is_err());
+    assert!(ShaderManifest::parse(&manifest.replace("resources = [\"u\"", "resources = [\"missing\"")).is_err());
+}

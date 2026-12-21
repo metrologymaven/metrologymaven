@@ -1,0 +1,25 @@
+# Derived from site/build.py, site/src/style.css and site/src/favicon.svg.
+# Type and spacing values are local to the release preview.
+[[input]]
+name = "apps.toml"
+kind = "app_list"
+source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
+date = "2026-12-19"
+path = "inputs/apps.toml"
+sha256 = "sha256:776b4475257f21a5a8c5a61330f675225fe6a0368a02d17d4c374d5c659b689c"
+
+[[input]]
+name = "favicon.svg"
+kind = "brand_asset"
+source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
+date = "2026-12-19"
+path = "inputs/assets/favicon.svg"
+sha256 = "sha256:d9178cd05ad77f96452e0cbd3eaa4879e4b6337ec12e5170dd74142ba187c78b"
+
+[[input]]
+name = "tokens.json"
+kind = "tokens"
+source_rev = "a53d2e974327176828475b8051fcff9db49fe76a"
+date = "2026-12-19"
+path = "inputs/tokens.json"
+sha256 = "sha256:47e943721b02af4d40ea535a9f16fafa6190b13995d21abb80e26c2842fda555"

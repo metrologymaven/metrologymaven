@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-catalog]
+built_pr: 934
 satisfies: [REQ-RPT.CATALOG.IMPORT-001]
 covers: []
 depends_on: [IO.RES.TRANS.MODEL, CORE.PRJ.CONT]

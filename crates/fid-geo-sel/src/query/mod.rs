@@ -7,6 +7,7 @@ pub mod ast;
 pub mod cad;
 pub mod canon;
 pub mod eval;
+pub mod near;
 pub mod parse;
 
 pub use ast::{
@@ -23,4 +24,5 @@ pub use canon::{
     to_canonical_bytes, to_opaque_query,
 };
 pub use eval::{evaluate, evaluate_selection, CadEvaluator, CadPred, EvalContext, EvalError, NearEvaluator, NearPred};
+pub use near::{ElementResolver, NearEvaluatorImpl, ResolvedTarget};
 pub use parse::{parse_opaque_query, parse_query};

@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-pick, fid-shell]
+built_pr: 935
 satisfies: [REQ-VIZ.PICK.SELSET-001]
 covers: []
 depends_on: [VIZ.PICK.RESOLVE, VIZ.SHELL.PALETTE, CORE.REG.DEF]

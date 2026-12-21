@@ -1,0 +1,13 @@
+[[channel]]
+id = "forum"
+kind = "forum"
+purpose = "Discuss measurement workflows."
+provider = "Example"
+url = "https://example.org/forum"
+moderation_rules = "https://example.org/rules"
+abuse_report = "mailto:abuse@example.org"
+readable_without_account = true
+public_archive = "none"
+provider_tracking = "none"
+self_hosted = true
+data_export = true

@@ -1,0 +1,22 @@
+# Synthetic claim rules for quarterly report fixtures (CC-BY-4.0).
+format = "fid-vocab-rules/1"
+version = "report-fixture-1"
+
+[[rule]]
+id = "CL001"
+kind = "claim"
+severity = "error"
+message = "A claim needs evidence."
+words = ["certified", "compliant", "conformant"]
+qualifiers = ["designator", "link"]
+scope = "sentence"
+
+[[rule]]
+id = "CL002"
+kind = "cooccur"
+severity = "error"
+message = "A comparison needs a benchmark."
+names_file = "incumbents.txt"
+comparison_words = ["faster"]
+link_prefixes = ["https://example.org/results/"]
+scope = "sentence"

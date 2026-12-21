@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-construct]
+built_pr: 934
 satisfies: [REQ-KRN.CONS.DERIV-006]
 covers: []
 depends_on: [KRN.CONS.DECL, KRN.NUM.FN, KRN.NUM.RED, KRN.NUM.KDEC, GEO.FRAME.UNITS, KRN.MAN.CARD]

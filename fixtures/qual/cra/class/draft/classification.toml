@@ -1,0 +1,13 @@
+# Invented data for the tests of `qual cra check-class` and `qual cra status` (QUAL.CRA.CLASS).
+schema = "qual-cra-class/1"
+final = false
+
+[product_class]
+value = "placeholder-a"
+status = "counsel_reviewed"
+reviewer_ref = "LEGAL-7"
+reviewed_on = "2027-01-10"
+
+[role]
+value = "placeholder-b"
+status = "draft"

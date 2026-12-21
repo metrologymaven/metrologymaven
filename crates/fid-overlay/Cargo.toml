@@ -10,6 +10,10 @@ publish = false
 
 # Viewer layer. No GPU, windowing or UI-toolkit crate: pure presentation models and commands.
 [dependencies]
+fid-num = { path = "../fid-num" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-view-defs = { path = "../fid-view-defs" }
 # The display status a scene node carries (VIZ.RENDER.SCENE.PROJ, same layer) and the kernel
 # outcome inside it (UNC.DEC, kernel layer).
 fid-render = { path = "../fid-render" }
@@ -26,6 +30,8 @@ fid-project = { path = "../fid-project" }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-view-state = { path = "../fid-view-state" }
 # D-045: the tests feed `fid_gdt::requires_provisional_label_bytes` into the item builder and
 # check the label constants. Test-only, so the viewer's runtime graph stays free of fid-gdt.
 fid-gdt = { path = "../fid-gdt" }

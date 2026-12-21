@@ -50,25 +50,9 @@ fn sources_are_sorted_unique_and_each_declares_commands() {
 }
 
 /// The merged workspace catalogue, typed by hand: the GEO.FRAME.UNITS catalogue fixture
-/// (`fixtures/core/reg/def/schema/catalogue/geo_frame_units.json`) plus fid-jobs'
+/// (`fixtures/core/reg/def/schema/catalogue/geo_frame_units.json`) plus square metres and fid-jobs'
 /// `dimensionless` (unit `1`) and `time` (`s`, `h` = 3600, `min` = 60, `ms` = 1/1000).
-const WORKSPACE_CATALOGUE: &str = concat!(
-    r#"{"format":"fid-quantity-catalogue/1","kinds":["#,
-    r#"{"canonical":"rad","kind":"angle","units":[{"den":"10800","num":"1","pi":true,"symbol":"arcmin"},"#,
-    r#"{"den":"648000","num":"1","pi":true,"symbol":"arcsec"},{"den":"180","num":"1","pi":true,"symbol":"deg"},"#,
-    r#"{"den":"200","num":"1","pi":true,"symbol":"gon"},{"den":"1","num":"1","pi":false,"symbol":"rad"}]},"#,
-    r#"{"canonical":"1","kind":"dimensionless","units":[{"den":"1","num":"1","pi":false,"symbol":"1"}]},"#,
-    r#"{"canonical":"m","kind":"length","units":[{"den":"100","num":"1","pi":false,"symbol":"cm"},"#,
-    r#"{"den":"1250","num":"381","pi":false,"symbol":"ft"},"#,
-    r#"{"den":"5000","num":"127","pi":false,"symbol":"in"},{"den":"1","num":"1","pi":false,"symbol":"m"},"#,
-    r#"{"den":"1000","num":"1","pi":false,"symbol":"mm"},{"den":"1000000000","num":"1","pi":false,"symbol":"nm"},"#,
-    r#"{"den":"5000000","num":"127","pi":false,"symbol":"thou"},"#,
-    r#"{"den":"1000000","num":"1","pi":false,"symbol":"um"}]},"#,
-    r#"{"canonical":"s","kind":"time","units":[{"den":"1","num":"3600","pi":false,"symbol":"h"},"#,
-    r#"{"den":"1","num":"60","pi":false,"symbol":"min"},{"den":"1000","num":"1","pi":false,"symbol":"ms"},"#,
-    r#"{"den":"1","num":"1","pi":false,"symbol":"s"}]}],"#,
-    r#""pi_hex":"c90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22"}"#,
-);
+const WORKSPACE_CATALOGUE: &str = include_str!("../../../fixtures/core/reg/def/schema/catalogue/workspace_units.json");
 
 /// The quantity-catalogue gap is closed: the workspace exports against GEO.FRAME plus the
 /// domain fragments, and the manifest carries the merged catalogue's digest.
@@ -76,9 +60,14 @@ const WORKSPACE_CATALOGUE: &str = concat!(
 fn workspace_builds_against_the_merged_catalogue() {
     let merged = workspace_catalogue().unwrap();
     assert_eq!(merged, Catalogue::from_json(WORKSPACE_CATALOGUE.as_bytes()).unwrap());
-    assert_eq!(merged.kind_names(), ["angle", "dimensionless", "length", "time"]);
+    assert_eq!(merged.kind_names(), ["angle", "area", "dimensionless", "length", "time"]);
     assert_ne!(merged.digest(), geo().digest());
     let export = build_workspace(&merged).unwrap();
+    // Include geometry in the order-invariance check even though its directions
+    // require the dimensionless unit from the workspace fragment.
+    let mut reversed = SOURCES;
+    reversed.reverse();
+    assert_eq!(export, build(&reversed, &merged).unwrap());
     assert_eq!(check_manifest(&export.bytes, &merged).unwrap(), export.digest);
     let CValue::Obj(top) = parse(&export.bytes).unwrap() else { panic!() };
     assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(merged.digest().to_string())));
@@ -91,11 +80,26 @@ fn workspace_builds_against_the_merged_catalogue() {
 #[test]
 fn geo_frame_alone_still_refuses_the_job_kinds() {
     let mut expected = vec![
+        unknown("align.create_frame", "/params_schema/properties/rotation/items/items/x-quantity"),
+        unknown("compare.surface_actual", "/params_schema/properties/min_valid_normal_fraction/x-quantity"),
+        unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
+        unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),
+        unknown("cloud.remove_outliers", "/params_schema/properties/multiplier/x-quantity"),
+        unknown("cloud.subsample_random", "/params_schema/properties/fraction/x-quantity"),
+        unknown("mesh.polygonize_cloud", "/params_schema/properties/max_invalid_normal_fraction/x-quantity"),
+        unknown("mesh.smooth", "/params_schema/properties/lambda/x-quantity"),
+        unknown("mesh.smooth", "/params_schema/properties/mu/x-quantity"),
+        unknown("geo.evaluate_curve", "/params_schema/properties/params/items/x-quantity"),
+        unknown("geo.evaluate_surface", "/params_schema/properties/params/items/items/x-quantity"),
+        unknown("geo.project_points", "/params_schema/properties/direction/items/x-quantity"),
         unknown("job.cancel_job", "/result_schema/properties/progress/x-quantity"),
         unknown("job.list_jobs", "/result_schema/properties/jobs/items/properties/progress/x-quantity"),
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
+        unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
+        unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
+        unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),
     ];
     expected.sort();
     let (features, mut got): (Vec<_>, Vec<_>) = errors(build_workspace(&geo()).unwrap_err())
@@ -137,7 +141,7 @@ fn src(krate: &'static str, kinds: fn() -> &'static str) -> QuantitySource {
 
 #[test]
 fn a_kind_defined_differently_by_two_crates_is_refused() {
-    let jobs = QUANTITY_SOURCES[0];
+    let jobs = QUANTITY_SOURCES.iter().find(|s| s.krate == "fid-jobs").copied().unwrap();
     let err = merge_catalogues(&[jobs, src("fid-other", time_hours)]).unwrap_err();
     assert_eq!(err, BuildError::KindConflict { kind: "time".into(), first: "fid-jobs", second: "fid-other" });
     assert_eq!(err.code(), "quantity_kind_conflict");
@@ -147,7 +151,9 @@ fn a_kind_defined_differently_by_two_crates_is_refused() {
         Some(&CValue::Arr(vec![CValue::Str("fid-jobs".into()), CValue::Str("fid-other".into())]))
     );
     // The same definition from a second crate is accepted once and changes nothing.
-    let twice = merge_catalogues(&[jobs, src("fid-other", fid_jobs::quantity_catalogue)]).unwrap();
+    let mut duplicate = QUANTITY_SOURCES.to_vec();
+    duplicate.push(src("fid-other", fid_jobs::quantity_catalogue));
+    let twice = merge_catalogues(&duplicate).unwrap();
     assert_eq!(twice, workspace_catalogue().unwrap());
 }
 
@@ -163,7 +169,11 @@ fn a_redefined_geo_kind_is_refused() {
 
 #[test]
 fn a_fragment_the_catalogue_refuses_names_its_crate() {
-    let err = merge_catalogues(&[QUANTITY_SOURCES[0], src("fid-dur", seconds_as_other_kind)]).unwrap_err();
+    let err = merge_catalogues(&[
+        QUANTITY_SOURCES.iter().find(|s| s.krate == "fid-jobs").copied().unwrap(),
+        src("fid-dur", seconds_as_other_kind),
+    ])
+    .unwrap_err();
     assert_eq!(err, BuildError::Catalogue { krate: "fid-dur", catalogue_code: "bad_catalogue" });
     assert_eq!(err.code(), "catalogue_invalid");
     let err = merge_catalogues(&[src("fid-unsorted", unsorted)]).unwrap_err();
@@ -177,8 +187,16 @@ fn merge_order_gives_a_stable_digest() {
     let a = workspace_catalogue().unwrap();
     let b = workspace_catalogue().unwrap();
     assert_eq!(a.digest(), b.digest());
-    let forward = merge_catalogues(&[QUANTITY_SOURCES[0], src("fid-temp", temperature)]).unwrap();
-    let backward = merge_catalogues(&[src("fid-temp", temperature), QUANTITY_SOURCES[0]]).unwrap();
+    let forward = merge_catalogues(&[
+        QUANTITY_SOURCES.iter().find(|s| s.krate == "fid-jobs").copied().unwrap(),
+        src("fid-temp", temperature),
+    ])
+    .unwrap();
+    let backward = merge_catalogues(&[
+        src("fid-temp", temperature),
+        QUANTITY_SOURCES.iter().find(|s| s.krate == "fid-jobs").copied().unwrap(),
+    ])
+    .unwrap();
     assert_eq!(forward, backward);
     assert_eq!(forward.kind_names(), ["angle", "dimensionless", "length", "temperature", "time"]);
     assert_ne!(forward.digest(), a.digest());
@@ -202,7 +220,11 @@ fn with_pi_hex() -> &'static str {
 #[test]
 fn one_differing_factor_or_canonical_unit_is_a_conflict() {
     for f in [time_h_3601 as fn() -> &'static str, time_in_ms] {
-        let err = merge_catalogues(&[QUANTITY_SOURCES[0], src("fid-other", f)]).unwrap_err();
+        let err = merge_catalogues(&[
+            QUANTITY_SOURCES.iter().find(|s| s.krate == "fid-jobs").copied().unwrap(),
+            src("fid-other", f),
+        ])
+        .unwrap_err();
         assert_eq!(err, BuildError::KindConflict { kind: "time".into(), first: "fid-jobs", second: "fid-other" });
     }
 }
@@ -214,18 +236,25 @@ fn a_fragment_carrying_pi_hex_is_refused() {
 }
 
 /// The merged workspace catalogue's digest, pinned: SHA-256 of `WORKSPACE_CATALOGUE`,
-/// computed independently with Python `hashlib` (and by the #259 reviewer).
+/// computed independently over canonical JSON, including the area fragment.
 #[test]
 fn the_workspace_catalogue_digest_is_pinned() {
     assert_eq!(
         workspace_catalogue().unwrap().digest().to_string(),
-        "sha256:a84ae1aec18503359642ab70fb1fbf8a4d88f9670a73e4fcca759e316973923f"
+        "sha256:3d0368f9f01215fdc1651c7cba38581cdc2433c2d82085431198ca0b5eb45eec"
     );
 }
 
 /// Every crate but those that need the quantity kinds of `fid-jobs`.
 fn without_jobs() -> Vec<Source> {
-    SOURCES.iter().copied().filter(|s| !["fid-jobs", "fid-fit-cmd", "fid-construct-cmd"].contains(&s.krate)).collect()
+    SOURCES
+        .iter()
+        .copied()
+        .filter(|s| {
+            !["fid-jobs", "fid-fit-cmd", "fid-align", "fid-construct-cmd", "fid-geo-cmd", "fid-pick", "fid-scan-cmd"]
+                .contains(&s.krate)
+        })
+        .collect()
 }
 
 #[test]
@@ -257,9 +286,9 @@ fn every_other_crate_exports_deterministically_and_checks() {
 
 #[test]
 fn a_command_declared_twice_across_crates_is_refused() {
-    let mut sources = without_jobs();
+    let mut sources = SOURCES.to_vec();
     sources.push(Source { krate: "fid-align-copy", defs: fid_align::command_defs });
-    let got = errors(build(&sources, &geo()).unwrap_err());
+    let got = errors(build(&sources, &workspace_catalogue().unwrap()).unwrap_err());
     assert!(!got.is_empty());
     assert!(got.iter().all(|(c, r, _)| *r == RuleCode::DuplicateCommand && c.starts_with("align.")), "{got:?}");
 }
@@ -656,4 +685,24 @@ fn names_matches_bare_words_only() {
     assert!(names_in(&doc, "cmm.move_to@1"));
     assert!(names_in(&parse(br#"{"cmm.move_to":1}"#).unwrap(), "cmm.move_to"));
     assert!(!names_in(&parse(br#"{"x":"cmm.move_tool"}"#).unwrap(), "cmm.move_to"));
+}
+
+#[test]
+fn lod_settings_are_display_only_and_have_machine_and_user_defaults() {
+    let registry = workspace_settings(&workspace_catalogue().unwrap()).unwrap();
+    for (key, default) in [
+        ("point_budget", "5000000"),
+        ("gpu_mem_fraction", "0.7"),
+        ("upload_per_frame", "67108864"),
+        ("point_path", r#""auto""#),
+        ("point_splat", r#""pixel""#),
+    ] {
+        let setting = registry.get(&format!("viz.render.{key}")).unwrap();
+        assert_eq!(setting.owner(), "viz");
+        assert!(!setting.admin());
+        assert_eq!(setting.default_value(), &parse(default.as_bytes()).unwrap());
+        assert!(setting.allows(fid_store::settings::Scope::User));
+        assert!(setting.allows(fid_store::settings::Scope::Machine));
+        assert!(!setting.allows(fid_store::settings::Scope::Project));
+    }
 }

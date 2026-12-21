@@ -68,6 +68,16 @@ fn ac2_every_major_is_wired_or_listed() {
     for id in ["project.list_elements@1", "project.describe_element@1"] {
         assert!(wired.contains(id), "{id} is not wired");
     }
+    for def in fid_geo_cmd::ooc_cmds::command_defs()
+        .unwrap()
+        .into_iter()
+        .chain(fid_scan_cmd::command_defs().unwrap())
+        .chain(fid_overlay::cmap::spec::command_defs().unwrap())
+        .chain(fid_scan_preview::command_defs().unwrap())
+    {
+        let id = format!("{}@{}", def.id, def.major);
+        assert!(wired.contains(&id), "{id} is not wired");
+    }
     // UNWIRED is sorted, has a reason for each entry, and every reason has one of the two forms.
     for (id, reason) in UNWIRED {
         assert!(
@@ -94,6 +104,14 @@ fn ac2_a_major_with_no_handler_and_no_entry_fails() {
 
 struct NoHistory;
 
+impl fid_inbox::EntrySource for NoHistory {
+    fn visit(
+        &self,
+        _: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), fid_bus::error::BusError>,
+    ) -> Result<(), fid_bus::error::BusError> {
+        Ok(())
+    }
+}
 impl fid_journal_cmd::BranchSource for NoHistory {
     fn branches(&self) -> Result<Branches, fid_bus::error::BusError> {
         Ok(Branches::default())
@@ -142,12 +160,19 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
     assert_eq!(findings, vec!["project.list_elements@1: UNWIRED entry has a handler".to_string()]);
     // Composing that project bus fails closed too: two handlers for one major.
     let parts = fid_compose::ProjectParts {
+        revisions: None,
+        scan: None,
+        tree: None,
         namespace: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),
+        geometry: std::sync::Arc::new(fid_geo_cmd::geometry::bus::GeometryState::new(fid_project::Uuid::from_u128(
+            0x0190_0000_0000_4000_8000_0000_0000_0002,
+        ))),
         ids: std::sync::Arc::new(std::sync::Mutex::new(fid_project::id::SystemSource)),
         branch: "main".to_string(),
         branches: std::sync::Arc::new(NoHistory),
         diffs: std::sync::Arc::new(NoHistory),
         history: std::sync::Arc::new(NoHistory),
+        entries: std::sync::Arc::new(NoHistory),
         undo: std::sync::Arc::new(NoHistory),
         free: comp.free_parts().clone(),
     };

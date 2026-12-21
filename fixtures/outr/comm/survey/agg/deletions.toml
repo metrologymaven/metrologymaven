@@ -1,0 +1,5 @@
+[[survey]]
+id = "demo"
+closed_on = 2027-05-31
+retention_days = 30
+planned_deletion = 2027-06-30

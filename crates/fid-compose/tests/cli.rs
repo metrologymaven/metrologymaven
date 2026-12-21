@@ -261,3 +261,193 @@ fn headless_a_project_that_is_not_there() {
     let left: Vec<_> = std::fs::read_dir(base.join("empty")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn register_raw_source_confirms_only_on_the_settings_journal() {
+    let base = temp_dir("cli-settings");
+    let dir = new_project(&base);
+    let settings = base.join("settings");
+    let session = || {
+        host(confirming_host(), PortKind::Cli, roots("work", "export", &base)).with_catalog_settings(settings.clone())
+    };
+    let argv = ["stats", "register-catalog", "--project", dir.to_str().unwrap(), "--confirm-human"];
+    let (exit, refused) = fid(session(), &argv[..4]);
+    assert_ne!(exit, ExitCode::Success, "{refused:?}");
+    assert!(journal_headers(&dir).is_empty());
+    let (exit, registered) = fid(session(), &argv);
+    assert_eq!(exit, ExitCode::Success, "{registered:?}");
+    assert_eq!(registered.outcome, Outcome::Committed);
+    assert_eq!(journal_headers(&settings).len(), 2);
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
+    use fid_canon::CValue as V;
+    let base = temp_dir("study-reopen");
+    let project = new_project(&base);
+    let inputs = base.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::write(inputs.join("data.json"), include_bytes!("../../../fixtures/flow/study/valid.json")).unwrap();
+    std::fs::write(inputs.join("decl.json"), include_bytes!("../../../fixtures/mig/study/proto/ref-decl.json"))
+        .unwrap();
+    let person = |args: &[&str]| {
+        let access = roots("files", "import", &inputs);
+        fid(
+            host(confirming_host(), PortKind::Cli, access),
+            &[args, &["--project", project.to_str().unwrap(), "--confirm-human"]].concat(),
+        )
+    };
+    let declaration = ["correlate", "declare-study", "--declaration", "root:files/decl.json"];
+    let (_, env) = person(&declaration);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(text_at(&env.result.unwrap(), &["study_id"]).is_some());
+    let (exit, _) = person(&declaration);
+    assert_ne!(exit, ExitCode::Success);
+    let (_, env) = person(&["accept", "import-timing", "--source", "root:files/data.json"]);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    std::fs::remove_dir_all(inputs).unwrap();
+    let read = || {
+        let (_, env) = fid(
+            host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+            &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+        );
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        let V::Obj(map) = env.result.unwrap() else { panic!() };
+        let V::Arr(rows) = &map["aggregates"] else { panic!() };
+        rows.clone()
+    };
+    let rows = read();
+    assert!(!rows.is_empty());
+    let dest = temp_dir("study-copy");
+    common::copy_project(&project, &dest);
+    for secret in ["partner_token", "a1a1a1a1", "stopwatch_s"] {
+        assert!(!format!("{rows:?}").contains(secret));
+        assert!(!format!("{:?}", journal_headers(&project)).contains(secret));
+    }
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+        &["journal", "undo", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(read().is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &dest)),
+        &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+    assert_eq!(env.result, Some(common::obj(&[("aggregates", V::Arr(rows))])));
+    std::fs::remove_dir_all(dest).unwrap();
+}
+
+/// A fresh host for every command. Only the first sees the clipped camera.
+#[test]
+fn named_view_entries_survive_reopens_and_undo_on_the_project_bus() {
+    use fid_compose::{Composition, ProjectRef};
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-views");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let clipped = state::parse_canonical(include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")).unwrap();
+    let digest = clipped.digest().unwrap();
+    initial.viewports.insert("main".into(), clipped);
+    let open = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let first = || {
+        InProcessHost::with_host(
+            plain_host(),
+            PortKind::Cli,
+            roots("work", "export", &base),
+            Composition::workspace().unwrap().with_viewports(initial.clone()),
+        )
+        .unwrap()
+    };
+    let create = ["view", "save-view", "--viewport", "main", "--name", "Top clip", "--project", "root:work/p"];
+    let (_, dry) = fid(first(), &[&create[..], &["--dry-run"]].concat());
+    assert_eq!(dry.outcome, Outcome::DryRun, "{dry:?}");
+    assert!(journal_headers(&project).is_empty());
+    let (_, saved) = fid(first(), &create);
+    assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
+    let hash = saved.journal_entry_hash.unwrap().to_string();
+    let result = saved.result.unwrap();
+    let id = text_at(&result, &["view_id"]).unwrap();
+    assert_eq!(text_at(&result, &["digest"]).as_deref(), Some(digest.as_str()));
+    assert_eq!(journal_headers(&project).len(), 1);
+    let run = |args: &[&str]| {
+        let (code, env) = fid(open(), &[args, &["--project", "root:work/p"]].concat());
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        env
+    };
+    run(&["view", "rename-view", "--view-id", &id, "--name", "Updated"]);
+    let list = || {
+        let result = run(&["view", "list-views"]).result.unwrap();
+        let fid_canon::CValue::Obj(m) = result else { panic!("object") };
+        let fid_canon::CValue::Arr(items) = &m["views"] else { panic!("list") };
+        items.clone()
+    };
+    let rows = list();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text_at(&rows[0], &["name"]).as_deref(), Some("Updated"));
+    assert_eq!(text_at(&rows[0], &["created_entry"]), Some(hash));
+    let restored = run(&["view", "restore-view", "--view-id", &id]).result.unwrap();
+    assert_eq!(text_at(&restored, &["view_state_digest"]).as_deref(), Some(digest.as_str()));
+    run(&["view", "delete-view", "--view-id", &id]);
+    assert!(list().is_empty());
+    run(&["journal", "undo"]);
+    assert_eq!(list(), rows);
+    let mut reader = host(plain_host(), PortKind::Mcp, roots("work", "export", &base));
+    reader.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let mut t = common::tracker(reader.into_transport());
+    let read = common::send(&mut t, "view.list_views@1", common::obj(&[]));
+    assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
+    assert_eq!(read.result, Some(common::obj(&[("views", fid_canon::CValue::Arr(rows))])));
+    drop(t);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
+    use fid_compose::Composition;
+    use fid_geo_types::{FrameRef, Mesh};
+    use fid_scan_cmd::Element;
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-layout-pick");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let view = state::parse_canonical(include_bytes!("../../../fixtures/viz/pick-sphere-plane/front.json")).unwrap();
+    initial.viewports.insert("main".into(), view);
+    let id = fid_project::Uuid::from_u128(2);
+    let run = |argv: &[&str]| {
+        let composition =
+            Composition::workspace().unwrap().with_viewports(initial.clone()).with_scan_loader(move |_, inputs| {
+                let mesh = Mesh::from_points(
+                    FrameRef::from_bytes([1; 16]),
+                    &[[-0.03, -0.03, 0.], [0.03, -0.03, 0.], [0., 0.03, 0.]],
+                    &[[0, 1, 2]],
+                )
+                .unwrap();
+                inputs.project.elements.insert(id, Element::Mesh(Box::new(mesh)));
+                Ok(())
+            });
+        let session =
+            InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), composition).unwrap();
+        fid(session, &[argv, &["--project", "root:work/p"]].concat())
+    };
+    let (code, env) = run(&["view", "set-viewports", "--layout", "split"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    assert_eq!(env.outcome, Outcome::Committed);
+    let headers = journal_headers(&project);
+    assert_eq!(headers.len(), 1);
+    let (code, env) = run(&["view", "highlight", "--viewport", "v2", "--mode", "clear"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    let (code, env) = run(&["view", "pick-point", "--view", "v2", "--x", "960", "--y", "540"]);
+    if cfg!(windows) || code == ExitCode::Success {
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        assert_eq!(text_at(&env.result.unwrap(), &["entity"]), Some(id.to_string()));
+    }
+    let (code, _) = run(&["view", "pick-point", "--view", "absent", "--x", "0", "--y", "0"]);
+    assert_ne!(code, ExitCode::Success);
+    assert_eq!(journal_headers(&project), headers);
+    std::fs::remove_dir_all(&base).unwrap();
+}

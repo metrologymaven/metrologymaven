@@ -39,11 +39,11 @@
 //!   else `FEATURES` if it flags features, else `RESULTS_ONLY`.
 //! - **IDs.** UUIDv5 from the CORE ID service ([`IdService::derive_v5`]) of
 //!   `{kind, file_sha256}` for the record and `{kind, file_sha256, characteristic, part}`
-//!   for a result, so re-importing a file gives the same IDs.
+//!   for a result, plus the source occurrence for a series. Re-importing a file gives the same IDs.
 //! - **Rows, in check order:** no characteristic or no value (empty or whitespace-only
 //!   counts as none) → `row_incomplete`; a text field over [`MAX_TEXT_BYTES`] →
 //!   `field_too_long`; a value outside the decimal grammar → `value_not_decimal`; a
-//!   `(characteristic, part)` key equal to an earlier row's once both are trimmed of
+//!   `(characteristic, part, source_occurrence)` key equal to an earlier row's once both texts are trimmed of
 //!   leading and trailing Unicode `White_Space` and ASCII-lowercased → `duplicate_row_key`
 //!   (the first row wins). A blank or whitespace-only part is `None` everywhere (key, ID,
 //!   output); non-blank text is never trimmed, so `C1` and `C1 ` keep different IDs but
@@ -64,6 +64,7 @@ use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason, UncertaintyStatement};
 use fid_project::{IdService, Uuid};
 use fid_types::Digest;
 
+pub use decimal::decimal_places;
 use decimal::Decimal;
 
 pub use rows::{load_rows, MAX_ROWS_FILE_BYTES, ROWS_SCHEMA};
@@ -258,6 +259,8 @@ pub struct SourceRow {
     pub characteristic: Option<String>,
     /// Part or instance identifier, when the source has several per characteristic.
     pub part: Option<String>,
+    /// Reading index in a historical series, independent of the part identifier.
+    pub source_occurrence: Option<u32>,
     /// Measurand name.
     pub measurand: Option<String>,
     /// Value as decimal text in `.` form (required).
@@ -347,7 +350,7 @@ pub enum DropReason {
     FieldTooLong,
     /// The value is not decimal text.
     ValueNotDecimal,
-    /// An earlier row has the same characteristic and part (ASCII case ignored).
+    /// An earlier row has the same characteristic, part and occurrence (ASCII case ignored).
     DuplicateRowKey,
 }
 
@@ -375,6 +378,7 @@ pub struct Dropped {
 /// One transcription record per source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptionRecord {
+    raw_fields: Vec<SourceText>,
     id: Uuid,
     source_software: SourceText,
     source_version: SourceText,
@@ -384,6 +388,12 @@ pub struct TranscriptionRecord {
 }
 
 impl TranscriptionRecord {
+    pub fn raw_fields(&self) -> &[SourceText] {
+        &self.raw_fields
+    }
+    pub fn to_canonical_json(&self) -> Result<Vec<u8>, TransError> {
+        fid_canon::to_canonical_bytes(&json::record_value(self)).map_err(|_| TransError::Internal("record_json"))
+    }
     /// The record ID.
     pub fn id(&self) -> Uuid {
         self.id
@@ -436,6 +446,7 @@ pub struct TranscribedResult {
     source_row: usize,
     characteristic: SourceText,
     part: Option<SourceText>,
+    source_occurrence: Option<u32>,
     measurand: Option<SourceText>,
     evaluation_basis: EvaluationBasis,
     value: SourceText,
@@ -469,6 +480,9 @@ impl TranscribedResult {
     }
     pub fn part(&self) -> Option<&SourceText> {
         self.part.as_ref()
+    }
+    pub fn source_occurrence(&self) -> Option<u32> {
+        self.source_occurrence
     }
     pub fn measurand(&self) -> Option<&SourceText> {
         self.measurand.as_ref()
@@ -679,6 +693,7 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
     let id =
         ids.derive_v5(&json::record_id_inputs(&source.file_sha256)).map_err(|_| TransError::Internal("id_service"))?;
     Ok(TranscriptionRecord {
+        raw_fields: vec![],
         id,
         source_software: SourceText::new(&source.software),
         source_version: SourceText::new(version),
@@ -695,13 +710,23 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
 /// `version`, `imported_at`, `format`. Rows are never an error: each unusable row becomes
 /// a [`Dropped`] entry.
 pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcription, TransError> {
-    if rows.len() > MAX_ROWS {
+    transcribe_with_fields(rows, source, ids, Vec::new())
+}
+
+pub fn transcribe_with_fields(
+    rows: &[SourceRow],
+    source: &SourceInfo,
+    ids: &IdService<'_>,
+    raw: Vec<SourceText>,
+) -> Result<Transcription, TransError> {
+    if rows.len() > MAX_ROWS || raw.len() > MAX_ROWS {
         return Err(TransError::TooManyRows);
     }
-    let record = build_record(source, ids)?;
+    let mut record = build_record(source, ids)?;
+    record.raw_fields = raw;
     let record_digest = record.digest()?;
     let uncertainty = uec0_statement()?;
-    let mut keys: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    let mut keys = BTreeSet::new();
     let mut results = Vec::with_capacity(rows.len());
     let mut dropped = Vec::new();
     for (n, row) in rows.iter().enumerate() {
@@ -724,7 +749,7 @@ pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) 
         };
         // A blank part is no part, for the key, the ID and the output alike.
         let part = row.part.as_deref().filter(|p| !p.trim().is_empty());
-        let key = (key_form(characteristic), part.map(key_form));
+        let key = (key_form(characteristic), part.map(key_form), row.source_occurrence);
         if !keys.insert(key) {
             dropped.push(drop(DropReason::DuplicateRowKey));
             continue;
@@ -751,7 +776,7 @@ pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) 
             EvaluationBasis::ResultsOnly
         };
         let id = ids
-            .derive_v5(&json::result_id_inputs(&source.file_sha256, characteristic, part))
+            .derive_v5(&json::result_id_inputs(&source.file_sha256, characteristic, part, row.source_occurrence))
             .map_err(|_| TransError::Internal("id_service"))?;
         results.push(TranscribedResult {
             id,
@@ -760,6 +785,7 @@ pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) 
             source_row: n,
             characteristic: SourceText::new(characteristic),
             part: part.map(SourceText::new),
+            source_occurrence: row.source_occurrence,
             measurand: text(&row.measurand),
             evaluation_basis,
             value: SourceText::new(value_text),

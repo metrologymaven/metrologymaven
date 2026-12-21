@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-render, fid-geo-ooc]
+built_pr: 935
 satisfies: [REQ-VIZ.RENDER.LOD-002, REQ-VIZ.RENDER.LOD-003]
 covers: []
 depends_on: [VIZ.RENDER.LOD.TRAV, VIZ.RENDER.FRAME.GRAPH, GEO.OOC.LOD]

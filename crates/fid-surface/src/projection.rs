@@ -143,6 +143,29 @@ impl fmt::Display for McpProjection {
     }
 }
 
+/// Explicit array shorthands for the generated CLI. Both forms produce the
+/// same typed array as repeated arguments; neither changes the bus schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayInput {
+    Csv,
+    JsonFile,
+}
+impl ArrayInput {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::JsonFile => "json_file",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "csv" => Some(Self::Csv),
+            "json_file" => Some(Self::JsonFile),
+            _ => None,
+        }
+    }
+}
+
 /// One parameter of a command, read from `params_schema.properties`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamSpec {
@@ -163,6 +186,9 @@ pub struct ParamSpec {
     pub accepts: JsonTypes,
     /// The elements, when the only type but `null` is `array`.
     pub items: Option<ItemSpec>,
+    /// Unambiguous named presets alongside structured JSON alternatives.
+    pub presets: Vec<String>,
+    pub array_input: Option<ArrayInput>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -399,7 +425,45 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(parse_err(format!("{pat}.path_like must be a boolean"))),
         };
+        let mut presets = Vec::new();
+        if matches!(accepts.names().as_slice(), ["array", "string"] | ["object", "string"]) {
+            if let Some(CValue::Arr(variants)) = p.get("anyOf") {
+                for variant in variants {
+                    let CValue::Obj(fields) = variant else {
+                        continue;
+                    };
+                    if !matches!(fields.get("type"),Some(CValue::Str(ty)) if ty=="string") {
+                        continue;
+                    }
+                    if let Some(CValue::Arr(keys)) = fields.get("enum") {
+                        presets.extend(keys.iter().filter_map(|v| match v {
+                            CValue::Str(s)
+                                if !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+                            {
+                                Some(s.clone())
+                            }
+                            _ => None,
+                        }));
+                    }
+                }
+            }
+        }
+        let items = (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema));
+        let array_input = if let (Some(item), Some(CValue::Obj(hints))) = (&items, p.get("x-ui")) {
+            let input = match hints.get("cli_array") {
+                Some(CValue::Str(s)) => ArrayInput::parse(s),
+                _ => None,
+            };
+            match (input, item.accepts.names().as_slice()) {
+                (Some(ArrayInput::Csv), ["string"]) | (Some(ArrayInput::JsonFile), ["array"]) if !path_like => input,
+                _ => None,
+            }
+        } else {
+            None
+        };
         out.push(ParamSpec {
+            array_input,
+            presets,
             name: name.clone(),
             ty: type_of(p, &pat)?,
             quantity_kind: opt_str(p, "x-quantity", &pat)?,
@@ -408,7 +472,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             required: required.contains(&name.as_str()),
             path_like,
             accepts,
-            items: (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema)),
+            items,
         });
     }
     Ok(out)

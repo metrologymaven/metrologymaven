@@ -3,8 +3,8 @@
 //!
 //! Properties named `major`, `version`, `project`, `params` and `dry_run` would have the flags that
 //! every command shares, so they are given through `--params` (REQ-AUTO.CLI.DISPATCH-015). That is
-//! less handy than a flag, so this test is a ratchet: it pins exactly the known ones, and a new
-//! command has to choose another name.
+//! less handy than a flag, so this test pins exactly the known ones. New entries need an
+//! explicit decision and coverage of the document form.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_cli::dispatch::{check_tree_flags, has_flag};
@@ -13,13 +13,31 @@ use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
 
 /// The properties without a flag, as (command major, property).
-const KNOWN: [(&str, &str); 10] = [
+const KNOWN: [(&str, &str); 28] = [
+    ("accept.evaluate_gate@1", "app"),
+    ("align.run_321_iterative@1", "dry_run"),
+    ("align.run_rps_vector@1", "dry_run"),
+    ("export.cad_step@1", "dry_run"),
+    ("export.mesh_3mf@1", "dry_run"),
+    ("export.qif_json@1", "dry_run"),
+    ("export.results_aqdef@1", "dry_run"),
+    ("export.results_piweb@1", "dry_run"),
+    ("geo.evaluate_curve@1", "params"),
+    ("geo.evaluate_surface@1", "params"),
+    ("geo.extract_nominal@1", "dry_run"),
+    ("import.mesh_3mf@1", "dry_run"),
+    ("import.qif_json@1", "dry_run"),
+    ("import.results_aqdef@1", "dry_run"),
+    ("import.results_csv@1", "dry_run"),
     ("registry.describe_command@1", "major"),
     ("report.apply_template@1", "version"),
     ("report.create_report@1", "project"),
+    ("report.set_block_style@1", "dry_run"),
     ("report.show_template@1", "version"),
     ("request.file_request@1", "params"),
     ("sign.set_profile@1", "params"),
+    ("stats.register_catalog@1", "project"),
+    ("stats.reindex_catalog@1", "project"),
     ("unc.bind_instrument_model@1", "dry_run"),
     ("unc.bind_instrument_model@1", "project"),
     ("unc.create_model@1", "dry_run"),

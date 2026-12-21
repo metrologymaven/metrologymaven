@@ -1,0 +1,1 @@
+Please keep customer parts and drawings out of this public channel. For help with a specific component, see [paid support](support.md). You can also submit the question again with a generated case that illustrates the same decision.

@@ -4,3 +4,5 @@
 # The incumbent source register and its inline review records (MIG.SRC.REG): a record's
 # authority is the code-owner-reviewed merge, not its own fields.
 /data/mig/sources.json @metrologymaven
+# Official channels require independent maintainer approval (OUTR.COMM.CHAN).
+/community/channels.toml @metrologymaven

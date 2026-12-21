@@ -11,6 +11,8 @@ publish = false
 # Viewer layer, as the rest of VIZ.CAPTURE will be (screenshots and video need fid-render). The
 # policy module itself is pure and needs no GPU, windowing or UI-toolkit crate.
 [dependencies]
+fid-view-defs = { path = "../fid-view-defs" }
+fid-shell = { path = "../fid-shell" }
 # The settings declaration macro, the resolver and its types (CORE.STO.SET, model layer). Brings
 # fid-store's bundled SQLite into this crate's build; no new crate in the lock.
 fid-store = { path = "../fid-store" }

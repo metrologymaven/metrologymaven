@@ -1,0 +1,14 @@
+base_url = "https://metrologymaven.io/"
+current_release = "none"
+support_matrix_url = "https://github.com/metrologymaven/metrologymaven/blob/main/platform/support-matrix.toml"
+
+[verify_guide]
+windows = "https://github.com/metrologymaven/metrologymaven/blob/main/VERIFY.md#windows-windows-powershell"
+linux = "https://github.com/metrologymaven/metrologymaven/blob/main/VERIFY.md#linux"
+macos = "https://github.com/metrologymaven/metrologymaven/blob/main/VERIFY.md#macos"
+
+[app_names]
+report = "Report"
+inspect = "Inspect"
+probe = "Probe"
+network = "Network"

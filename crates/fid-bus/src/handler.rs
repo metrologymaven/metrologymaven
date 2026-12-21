@@ -167,6 +167,13 @@ pub struct EntityRef<'a> {
 /// never depends on the project crate. Read methods only: every method takes `&self` and
 /// returns owned values or shared references.
 pub trait StateView {
+    /// Committed project operations at this head in replay order. Each pair
+    /// carries the actual entry hash and the immutable domain event. Hosts
+    /// without a project expose no operations. No activity or proposal entries
+    /// from another branch are visible here.
+    fn project_events(&self) -> &[(Digest, Arc<Event>)] {
+        &[]
+    }
     /// The entity with this ID, if it exists.
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>;
     /// The hash of the branch head the call runs against.
@@ -267,13 +274,29 @@ impl fmt::Debug for CancelToken {
     }
 }
 
+/// Private to the bus. Every HandlerCtx is per invocation, including background
+/// work. Clones share the same reservation, never two calls or two entries.
+#[derive(Default)]
+struct EntryReservation(
+    std::sync::OnceLock<Result<(fid_journal::PrincipalCommit, fid_journal::RecordedSalts), BusError>>,
+);
+
+impl fmt::Debug for EntryReservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EntryReservation")
+    }
+}
+
 /// The context of one handler call: principal, seed and cancel token (REQ-001). Owns all
 /// three, so it borrows no session table.
 #[derive(Debug, Clone)]
 pub struct HandlerCtx {
     principal: Principal,
+    review_branch: Option<fid_journal::branch::BranchName>,
     seed: u64,
     cancel: CancelToken,
+    reservation: Arc<EntryReservation>,
+    session: u64,
 }
 
 impl HandlerCtx {
@@ -288,7 +311,58 @@ impl HandlerCtx {
         cancel: CancelToken,
     ) -> Result<HandlerCtx, BusError> {
         let principal = table.derive_principal(channel)?;
-        Ok(HandlerCtx { principal, seed, cancel })
+        Ok(HandlerCtx {
+            principal,
+            seed,
+            cancel,
+            review_branch: None,
+            reservation: Arc::default(),
+            session: channel.session().number(),
+        })
+    }
+
+    /// A host-issued session number, for provenance on proposals.
+    pub fn session_number(&self) -> u64 {
+        self.session
+    }
+
+    /// The commitment which this invocation's journal header will contain if
+    /// committed. A handler can embed the commitment in evidence but cannot
+    /// supply or retrieve the salts. Unused reservations die with the call.
+    pub fn entry_principal(&self) -> Result<fid_journal::PrincipalCommit, BusError> {
+        let reservation = self.reservation.0.get_or_init(|| {
+            use fid_journal::{commitment, Field, PrincipalCommit, RecordedSalts};
+            let failed =
+                |_| BusError::Internal(InternalReason::JournalUnavailable, Detail::new("entry commitment unavailable"));
+            let mut salts = RecordedSalts::default();
+            for &field in Field::ALL {
+                salts.0.insert(field, OsSalts.salt(field).map_err(failed)?);
+            }
+            let draft = self.principal.to_draft();
+            let commit = commitment(&salts.salt(Field::Identity).map_err(failed)?, &draft.identity).map_err(failed)?;
+            let on_behalf_of_commit = draft
+                .on_behalf_of
+                .map(|value| commitment(&salts.salt(Field::OnBehalfOf)?, &value))
+                .transpose()
+                .map_err(failed)?;
+            Ok((PrincipalCommit { kind: draft.kind, commit, on_behalf_of_commit }, salts))
+        });
+        reservation.as_ref().map(|(commit, _)| *commit).map_err(Clone::clone)
+    }
+
+    pub(crate) fn entry_salts(&self) -> Option<&fid_journal::RecordedSalts> {
+        self.reservation.0.get()?.as_ref().ok().map(|(_, salts)| salts)
+    }
+
+    /// The committed agent branch bound to this authenticated session by the
+    /// router. A read never reserves a branch or infers one from a client name.
+    pub fn review_branch(&self) -> Option<&str> {
+        self.review_branch.as_ref().map(|b| b.as_str())
+    }
+
+    pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {
+        self.review_branch = branch;
+        self
     }
 
     /// Replaces the cancel token for a background job whose principal was already derived
@@ -737,6 +811,13 @@ impl fmt::Debug for HandlerOutcome {
 /// fn main() {}
 /// ```
 pub trait Handler: Send + Sync {
+    /// A W1 handler can explicitly identify an already-satisfied request.
+    /// Only an empty, validated, synchronous outcome without prepared files
+    /// or approvals can use this path. Other commands remain journaled.
+    fn unchanged(&self, _result: &CValue) -> bool {
+        false
+    }
+
     /// Runs the command against `view` and returns its events in order.
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError>;
 
@@ -996,6 +1077,12 @@ pub(crate) fn run_stage_extended<'s>(
 }
 
 impl Ran<'_> {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.events.is_empty()
+            && self.prepared.is_empty()
+            && self.result.as_ref().is_some_and(|result| self.entry.handler.unchanged(result))
+    }
+
     /// The effects-check stage of [`run_handler`]: checks the events against the command's own
     /// definition and binds them to its ID and `ctx`'s principal. If the check fails, `Drop`
     /// discards every prepared file automatically.

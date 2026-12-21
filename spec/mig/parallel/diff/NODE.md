@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 926
 satisfies: [REQ-MIG.PARALLEL-002, REQ-MIG.PARALLEL-003, REQ-MIG.PARALLEL-004]
 covers: []
 depends_on: [KRN.NUM, GDT.CHAR.RECORD, IO.RES.TRANS]

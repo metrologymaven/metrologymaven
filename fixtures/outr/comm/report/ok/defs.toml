@@ -1,0 +1,53 @@
+[[metric]]
+id = "downloads"
+title = "Release downloads"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["Automated downloads count."]
+
+[[metric]]
+id = "stars"
+title = "Repository stars"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["A star can mean a bookmark."]
+
+[[metric]]
+id = "forks"
+title = "Repository forks"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["Some forks are temporary."]
+
+[[metric]]
+id = "contributors"
+title = "Contributors"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["Aliases can inflate the count."]
+
+[[metric]]
+id = "issues"
+title = "Opened issues"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["A person can open several issues."]
+
+[[metric]]
+id = "feedback"
+title = "Public feedback"
+source = "example"
+method = "manual_public_count"
+unit = "count"
+aggregation = "last"
+biases = ["Private feedback is excluded."]

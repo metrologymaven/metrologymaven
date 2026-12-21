@@ -1,0 +1,21 @@
+{
+  "release": "v0.3.0",
+  "report_url": "repro-v0.3.0.html",
+  "items": [
+    {
+      "file": "guides/Zeta.md",
+      "state": "current",
+      "marker": ""
+    },
+    {
+      "file": "guides/Alpha.md",
+      "state": "outdated",
+      "marker": "Verify <again> & review."
+    },
+    {
+      "file": "guides/Migrate.md",
+      "state": "current",
+      "marker": ""
+    }
+  ]
+}

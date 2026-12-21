@@ -1,0 +1,272 @@
+# Proposed release gates. The role assignments and beta thresholds await maintainer review.
+version = 1
+
+[[milestone]]
+id = "report-alpha"
+app = "report"
+level = "alpha"
+
+[[milestone.criterion]]
+id = "RPT-A-01"
+kind = "node_status"
+node = "ECO.APPS.REPORT"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "RPT-A-02"
+kind = "node_status"
+node = "RPT.MODEL.DOC"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "RPT-A-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "report-beta"
+app = "report"
+level = "beta"
+scope_label = "Reporting from imported measurements"
+
+[[milestone.criterion]]
+id = "RPT-B-01"
+kind = "parity"
+app = "report"
+min_pct = 50
+note = "[unverified] to be confirmed by maintainers"
+
+[[milestone.criterion]]
+id = "RPT-B-02"
+kind = "parity"
+seeds = ["JOB.ACC.02", "JOB.ACC.03"]
+
+[[milestone.criterion]]
+id = "RPT-B-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "report-1-0"
+app = "report"
+level = "1.0"
+
+[[milestone.criterion]]
+id = "RPT-R-01"
+kind = "phase_done"
+phase = "P1b"
+scope = ["ECO.APPS.REPORT", "ECO.APPS.MANIFEST.SCHEMA", "ECO.APPS.HANDOFF.RO", "VIZ.SHELL.DOCK", "RPT.MODEL", "RPT.OUTPUT", "RPT.BALLOON", "IO.RES", "GDT.CHAR", "UNC.DEC", "TRUST.PKG"]
+
+[[milestone.criterion]]
+id = "RPT-R-02"
+kind = "parity"
+seeds = ["JOB.ACC.01", "JOB.ACC.02", "JOB.ACC.03", "JOB.ACC.05"]
+note = "Only sections and thickness of JOB.ACC.07 count for Inspect at launch-1. Gap and flush move to launch-2."
+
+[[milestone.criterion]]
+id = "RPT-R-03"
+kind = "signoff"
+role = "maintainer"
+note = "Confirm that the correlation study is published."
+
+[[milestone.criterion]]
+id = "RPT-R-04"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "inspect-alpha"
+app = "inspect"
+level = "alpha"
+
+[[milestone.criterion]]
+id = "INS-A-01"
+kind = "node_status"
+node = "ECO.APPS.INSPECT"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "INS-A-02"
+kind = "node_status"
+node = "RPT.MODEL.DOC"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "INS-A-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "inspect-beta"
+app = "inspect"
+level = "beta"
+scope_label = "File-based scan comparison"
+
+[[milestone.criterion]]
+id = "INS-B-01"
+kind = "parity"
+app = "inspect"
+min_pct = 50
+note = "[unverified] to be confirmed by maintainers"
+
+[[milestone.criterion]]
+id = "INS-B-02"
+kind = "parity"
+seeds = ["JOB.ACC.01"]
+
+[[milestone.criterion]]
+id = "INS-B-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "inspect-1-0"
+app = "inspect"
+level = "1.0"
+
+[[milestone.criterion]]
+id = "INS-R-01"
+kind = "phase_done"
+phase = "P1b"
+scope = ["ECO.APPS.INSPECT", "ECO.APPS.MANIFEST.SCHEMA", "ECO.APPS.HANDOFF.RO", "VIZ.SHELL.DOCK", "VIZ.OVERLAY", "IO.MESH", "IO.CLOUD", "IO.CAD", "SCAN.CMP", "SCAN.CLOUD", "ALN.BFIT", "ALN.DATUM", "GDT.CHAR", "RPT.MODEL", "TRUST.PKG"]
+
+[[milestone.criterion]]
+id = "INS-R-02"
+kind = "parity"
+seeds = ["JOB.ACC.01", "JOB.ACC.02", "JOB.ACC.03", "JOB.ACC.05"]
+note = "Only sections and thickness of JOB.ACC.07 count for Inspect at launch-1. Gap and flush move to launch-2."
+
+[[milestone.criterion]]
+id = "INS-R-03"
+kind = "signoff"
+role = "maintainer"
+note = "Confirm that the correlation study is published."
+
+[[milestone.criterion]]
+id = "INS-R-04"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "probe-alpha"
+app = "probe"
+level = "alpha"
+
+[[milestone.criterion]]
+id = "PRB-A-01"
+kind = "node_status"
+node = "ECO.APPS.PROBE"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "PRB-A-02"
+kind = "node_status"
+node = "ECO.APPS.MANIFEST.SCHEMA"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "PRB-A-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "probe-beta"
+app = "probe"
+level = "beta"
+scope_label = "Offline programming and simulation"
+
+[[milestone.criterion]]
+id = "PRB-B-01"
+kind = "parity"
+app = "probe"
+min_pct = 50
+note = "[unverified] to be confirmed by maintainers"
+
+[[milestone.criterion]]
+id = "PRB-B-02"
+kind = "signoff"
+role = "release-manager"
+note = "Confirm the scoped beta demonstration: Offline programming and simulation."
+
+[[milestone]]
+id = "probe-1-0"
+app = "probe"
+level = "1.0"
+
+[[milestone.criterion]]
+id = "PRB-R-01"
+kind = "phase_done"
+phase = "P2"
+scope = ["ECO.APPS.PROBE", "ECO.APPS.MANIFEST.SCHEMA", "ECO.APPS.HANDOFF.RO", "VIZ.SHELL.DOCK", "IO.CAD", "IO.DMIS", "CMM.GEN", "CMM.PATH", "CMM.SIM", "CMM.EXEC", "CMM.PROBE", "HAL.IPP", "ALN.DATUM", "GDT.CHAR", "RPT.MODEL", "TRUST.PKG"]
+
+[[milestone.criterion]]
+id = "PRB-R-02"
+kind = "parity"
+seeds = ["JOB.ACC.10"]
+
+[[milestone.criterion]]
+id = "PRB-R-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "network-alpha"
+app = "network"
+level = "alpha"
+
+[[milestone.criterion]]
+id = "NET-A-01"
+kind = "node_status"
+node = "ECO.APPS.NETWORK"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "NET-A-02"
+kind = "node_status"
+node = "ECO.APPS.MANIFEST.SCHEMA"
+in = ["leaf", "frozen"]
+
+[[milestone.criterion]]
+id = "NET-A-03"
+kind = "signoff"
+role = "release-manager"
+
+[[milestone]]
+id = "network-beta"
+app = "network"
+level = "beta"
+scope_label = "Offline network adjustment"
+
+[[milestone.criterion]]
+id = "NET-B-01"
+kind = "parity"
+app = "network"
+min_pct = 50
+note = "[unverified] to be confirmed by maintainers"
+
+[[milestone.criterion]]
+id = "NET-B-02"
+kind = "signoff"
+role = "release-manager"
+note = "Confirm the scoped beta demonstration: Offline network adjustment."
+
+[[milestone]]
+id = "network-1-0"
+app = "network"
+level = "1.0"
+
+[[milestone.criterion]]
+id = "NET-R-01"
+kind = "phase_done"
+phase = "P3"
+scope = ["ECO.APPS.NETWORK", "ECO.APPS.MANIFEST.SCHEMA", "ECO.APPS.HANDOFF.RO", "VIZ.SHELL.DOCK", "LVM.STATION", "LVM.ADJ", "LVM.SCALE", "LVM.MOVE", "LVM.RPT", "UNC.PROP", "ALN.XFM", "GDT.CHAR", "RPT.MODEL", "TRUST.PKG"]
+
+[[milestone.criterion]]
+id = "NET-R-02"
+kind = "parity"
+seeds = ["JOB.ACC.09"]
+
+[[milestone.criterion]]
+id = "NET-R-03"
+kind = "signoff"
+role = "release-manager"

@@ -1,0 +1,8 @@
+# Invented data for the tests of `qual cra support` (QUAL.CRA.SUPPORT).
+[[app]]
+id = "inspect"
+job = "Scan-to-CAD inspection"
+
+[[app]]
+id = "report"
+job = "Reports"

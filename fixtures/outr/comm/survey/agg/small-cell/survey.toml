@@ -1,0 +1,24 @@
+id = "demo"
+purpose = "Learn which workflows to improve."
+retention_days = 30
+raw_readers = ["survey stewards"]
+aggregate_publication = "the quarterly adoption report"
+announce_on = ["website", "forum"]
+
+[[question]]
+id = "workflow"
+text = "Which workflow do you use most often?"
+kind = "single"
+options = ["alignment", "inspection", "reporting"]
+required = true
+reportable = ["alignment", "inspection", "reporting"]
+merge_with = { reporting = "inspection" }
+
+[[question]]
+id = "comment"
+text = "Which step takes the most effort?"
+kind = "free_text"
+required = false
+may_identify = true
+why = "Examples help the team understand the steps. Please omit identifying details."
+reportable = []

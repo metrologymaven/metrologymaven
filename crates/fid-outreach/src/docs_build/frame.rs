@@ -9,7 +9,7 @@
 //! - `<main id="main-content">` holding the page body;
 //! - `<footer>` with the release tag and home link.
 //!
-//! No JavaScript is emitted here (search files are added by `OUTR.DOCS.SEARCH`).
+//! Only the search results page needs scripts. Every other page uses a plain GET form.
 //! All stylesheet colours resolve through CSS custom properties (`var(--...)`), with no literal
 //! colours and no off-origin URLs.
 
@@ -74,6 +74,7 @@ pub struct FrameParams<'a> {
 /// Renders one complete HTML page wrapped in the edition frame.
 pub fn render_page(p: &FrameParams<'_>) -> String {
     let css_href = relative_href(p.current_page, FRAME_CSS_PATH);
+    let search_css = relative_href(p.current_page, "search.css");
     let home_href = relative_href(p.current_page, p.home_page);
     let esc_release = escape_html(p.release);
     let esc_title = escape_html(p.title);
@@ -87,11 +88,18 @@ pub fn render_page(p: &FrameParams<'_>) -> String {
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     out.push_str(&format!("<title>{esc_title} — {esc_project} {esc_release}</title>\n"));
     out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">\n", escape_html(&css_href)));
+    out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">\n", escape_html(&search_css)));
     out.push_str("</head>\n");
     out.push_str("<body>\n");
     out.push_str("<a class=\"skip-link\" href=\"#main-content\">Skip to content</a>\n");
     out.push_str("<header class=\"site-header\">\n");
     out.push_str(&format!("<a class=\"site-brand\" href=\"{}\">{esc_project}</a>\n", escape_html(&home_href)));
+    if p.current_page != "search.html" {
+        let action = relative_href(p.current_page, "search.html");
+        out.push_str(
+            &include_str!("../../assets/search/search-box.html").replace("search.html", &escape_html(&action)),
+        );
+    }
     out.push_str("</header>\n");
     out.push_str(&format!(
         "<div class=\"release-banner\" role=\"region\" aria-label=\"Release\">Documentation for release <strong class=\"release-tag\">{esc_release}</strong></div>\n"

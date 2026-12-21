@@ -1,0 +1,3 @@
+version = 1
+designator = '(?i)\b(?:ASME|ISO|VDA|DIN|BS|JIS)(?:[ /-]+[a-z]{2,5})*[ \t-]+[a-z]?\d+'
+free_text = ["note", "notes", "text", "question", "reason", "description", "comment", "explanation", "rationale", "summary", "limitations"]

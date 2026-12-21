@@ -25,9 +25,15 @@
 mod cli;
 mod compose;
 mod host;
+pub mod inspection;
+mod interop;
 pub mod presence;
+mod quality;
+mod quality_io;
 mod reads;
+pub mod scan;
 mod sources;
+mod views;
 
 pub use cli::{workspace_tree, HostConnector};
 pub use compose::{
@@ -38,8 +44,10 @@ pub use host::{
     port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
     InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
+pub use interop::TreeSnapshot;
 pub use reads::Commands;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
-    HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
+    Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
+pub use views::interactive::{DisplayFrame, Displays};

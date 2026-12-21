@@ -10,8 +10,11 @@
 //! bounded). Side effects: none in the library except reading corpus files in
 //! [`roundtrip`] (R1). Determinism: D0; no floating point and no hash maps are used.
 
+pub mod ids;
+pub mod json;
 pub mod norm;
 pub mod roundtrip;
+pub mod xml;
 
 pub use norm::{
     check_version, compare, compare_with, normalise, normalise_with, Diff, Equality, NormError, NormRules, LOCK_FILE,

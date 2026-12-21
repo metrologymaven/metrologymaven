@@ -1,0 +1,136 @@
+{
+  "apps": [
+    {
+      "id": "inspect",
+      "status": "planned"
+    },
+    {
+      "id": "probe",
+      "status": "planned"
+    },
+    {
+      "id": "network",
+      "status": "planned"
+    },
+    {
+      "id": "report",
+      "status": "alpha",
+      "live": 12,
+      "total": 40,
+      "not_live": [
+        {
+          "id": "RPT.EXAMPLE.28",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.27",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.26",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.25",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.24",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.23",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.22",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.21",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.20",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.19",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.18",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.17",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.16",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.15",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.14",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.13",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.12",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.11",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.10",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.09",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.08",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.07",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.06",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.05",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.04",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.03",
+          "reason": "AC-FAIL"
+        },
+        {
+          "id": "RPT.EXAMPLE.02",
+          "reason": "NO-LEAF"
+        },
+        {
+          "id": "RPT.EXAMPLE.01",
+          "reason": "AC-FAIL"
+        }
+      ]
+    }
+  ]
+}

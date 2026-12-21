@@ -281,7 +281,7 @@ impl Channel for ResolveChannel {
 }
 
 /// A `script` principal of `os_user`, for handle resolution only.
-fn resolve_principal(os_user: &OsUser) -> Result<Principal, BusError> {
+pub(crate) fn resolve_principal(os_user: &OsUser) -> Result<Principal, BusError> {
     let mut table = SessionTable::new();
     let label = SessionId::new("fid-compose/resolve").map_err(|e| invariant(&format!("session label: {e:?}")))?;
     let key = table.open_session(label)?;
@@ -313,6 +313,7 @@ pub struct InProcessHost {
     project: Option<ProjectGuard>,
     composition: Composition,
     roots: Roots,
+    catalog_settings: Option<PathBuf>,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -335,7 +336,13 @@ impl InProcessHost {
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
         let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
-        InProcessHost::with_host(Arc::new(host), kind, roots_from_settings(), composition)
+        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_from_settings(), composition)?;
+        if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
+            session.composition.set_catalog_path(path);
+        }
+        session.catalog_settings = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key))
+            .map(|root| root.join("catalog-settings"));
+        Ok(session)
     }
 
     /// A host over a given session host, roots and composition, with one port of `kind` on the
@@ -347,6 +354,7 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
+        let composition = composition.with_roots(roots.clone());
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
@@ -355,7 +363,17 @@ impl InProcessHost {
             .map_err(|e| HostError::bus(&invariant(&format!("port identity: {e:?}"))))?;
         let closed = to_api_error(&invariant(PORT_CLOSED), ApiStage::Session)
             .map_err(|e| HostError::Internal(format!("closed-port error: {e}")))?;
-        Ok(InProcessHost { port: Some(port), kind, closed, os_user, no_project, project: None, composition, roots })
+        Ok(InProcessHost {
+            port: Some(port),
+            kind,
+            closed,
+            os_user,
+            no_project,
+            project: None,
+            composition,
+            roots,
+            catalog_settings: None,
+        })
     }
 
     /// The principal kind the bus derives for the port now; for a closed port, the kind before
@@ -372,6 +390,21 @@ impl InProcessHost {
         )
     }
 
+    /// Select an existing proposal in this session for implicit ghost
+    /// previews. Only a trusted host can supply this binding. The registry
+    /// handler resolves its head afresh, and attaching a bus clears it.
+    pub fn set_review_branch(&mut self, branch: Option<fid_journal::branch::BranchName>) -> Result<(), HostError> {
+        if self.project.is_none() || branch.as_ref().is_some_and(|b| b.owner() != fid_journal::branch::Owner::Agent) {
+            return Err(HostError::bus(&BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new("review requires an open project and an agent branch"),
+            )));
+        }
+        let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
+        port.set_review_branch(branch);
+        Ok(())
+    }
+
     /// Whether the port is still open.
     pub fn is_port_open(&self) -> bool {
         self.port.is_some()
@@ -384,7 +417,19 @@ impl InProcessHost {
 
     /// The majors that run on the no-project bus, as `name@major`.
     pub fn runs_without_project(&self) -> Result<BTreeSet<String>, HostError> {
-        self.composition.wired_free().map_err(|e| HostError::bus(&e))
+        let mut ids = self.composition.wired_free().map_err(|e| HostError::bus(&e))?;
+        if self.catalog_settings.is_some() {
+            ids.extend(crate::inspection::SETTINGS_COMMANDS.map(String::from));
+        }
+        Ok(ids)
+    }
+
+    /// The embedding host supplies its trusted per-user settings directory.
+    /// There is no command parameter that can override this location.
+    pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
+        self.composition.set_catalog_path(directory.with_extension("sqlite"));
+        self.catalog_settings = Some(directory);
+        self
     }
 
     /// Asks the session host to confirm a person for the port (CORE.BUS.PORT). With no project
@@ -476,13 +521,110 @@ impl InProcessHost {
     /// Hands out the transport (REQ-013, REQ-014): the in-process transport over the port,
     /// then the project guard.
     pub fn into_transport(self) -> HostTransport {
-        let InProcessHost { port, kind, closed, os_user, project, .. } = self;
+        let (port, closed, project) = self.split();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
-            None => Box::new(ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed }),
+            None => Box::new(closed),
         };
-        let transport = InProcTransport::new(port, Box::new(SystemKeySource::new()));
-        HostTransport { transport, project }
+        HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project }
+    }
+
+    pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
+        let (port, closed, project) = self.split();
+        let mut port = port.ok_or(HostError::Bus(closed.error))?;
+        let bus = port.settings_bus()?;
+        port.port.attach(bus).map_err(HostError::Bus)?;
+        port.on_settings = true;
+        Ok(HostTransport { transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())), project })
+    }
+
+    fn split(self) -> (Option<ScopedPort>, ClosedPort, Option<ProjectGuard>) {
+        let InProcessHost { port, kind, closed, os_user, project, composition, no_project, catalog_settings, .. } =
+            self;
+        let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
+        let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
+        let scoped = port.map(|port| ScopedPort {
+            port,
+            ordinary,
+            composition,
+            directory: catalog_settings,
+            settings: None,
+            on_settings: false,
+            unavailable: closed,
+        });
+        (scoped, unavailable, project)
+    }
+}
+
+// The same authenticated port routes catalog commands to a dedicated user
+// journal. LocalPort::attach retains its cross-journal elevation checks.
+// Keep both guards until the session ends, dropping the port first.
+struct ScopedPort {
+    port: LocalPort,
+    ordinary: Arc<LocalBus>,
+    composition: Composition,
+    directory: Option<PathBuf>,
+    settings: Option<crate::compose::ComposedProject>,
+    on_settings: bool,
+    unavailable: ApiError,
+}
+
+impl ScopedPort {
+    fn settings_bus(&mut self) -> Result<Arc<LocalBus>, HostError> {
+        if let Some(s) = &self.settings {
+            return Ok(s.bus().clone());
+        }
+        let root = self
+            .directory
+            .as_ref()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
+        if !root.try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
+            let parent = root.parent().ok_or_else(|| HostError::Internal("invalid settings directory".into()))?;
+            std::fs::create_dir_all(parent).map_err(|e| HostError::Internal(e.to_string()))?;
+            drop(Store::create(root).map_err(|e| HostError::Internal(e.to_string()))?);
+        }
+        let opened = OpenedProject::open(root, OpenMode::Write)?;
+        let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
+        let bus = settings.bus().clone();
+        self.settings = Some(settings);
+        Ok(bus)
+    }
+}
+
+impl BusPort for ScopedPort {
+    fn channel(&self) -> ChannelInfo {
+        self.port.channel()
+    }
+    fn principal_kind(&self) -> PrincipalKind {
+        self.port.principal_kind()
+    }
+    fn confirm_human(&mut self) -> Result<(), ApiError> {
+        self.port.confirm_human()
+    }
+    fn call(&mut self, call: &BusCall) -> ApiReply {
+        let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
+        if user != self.on_settings {
+            let bus = if user {
+                match self.settings_bus() {
+                    Ok(bus) => bus,
+                    Err(HostError::Bus(error)) => return ApiReply::Failed(error),
+                    Err(error) => {
+                        let failure = BusError::Internal(InternalReason::Storage, Detail::new(&error.to_string()));
+                        return ApiReply::Failed(
+                            to_api_error(&failure, ApiStage::Session).unwrap_or_else(|_| self.unavailable.clone()),
+                        );
+                    }
+                }
+            } else {
+                self.ordinary.clone()
+            };
+            if let Err(error) = self.port.attach(bus) {
+                return ApiReply::Failed(error);
+            }
+            self.on_settings = user;
+        }
+        self.port.call(call)
     }
 }
 

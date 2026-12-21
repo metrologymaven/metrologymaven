@@ -1,0 +1,22 @@
+format = "stl"
+
+[[entry]]
+path = "cube_binary.stl"
+source = "synthetic, make.py"
+licence = "CC-BY-4.0"
+sha256 = "sha256:cd937f7fb2ba7c7f3517f2fa811885d8651a22af73849d171b7fc644624ef918"
+expect = { accept = { counts = { facets = 12, meshes = 1 } } }
+
+[[entry]]
+path = "cube_ascii.stl"
+source = "synthetic, make.py"
+licence = "CC-BY-4.0"
+sha256 = "sha256:00d5463a27deddb08d776ad7f80730f380c37a1b4b573155ab458e6b7a8b3ca1"
+expect = { accept = { counts = { facets = 12, meshes = 1 } } }
+
+[[entry]]
+path = "short.stl"
+source = "synthetic, make.py"
+licence = "CC-BY-4.0"
+sha256 = "sha256:b65350ed9eac229506b9dff96bc7a9c752df28b9962627b72bb3b57250c55060"
+expect = { reject = { error = "truncated_file" } }

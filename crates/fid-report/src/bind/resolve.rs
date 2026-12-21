@@ -65,6 +65,11 @@ pub type RowSource = BTreeMap<FieldId, FieldValue>;
 
 /// Form data (FAI, PPAP) that supplies field values and table rows (`RPT.FORMS`).
 pub trait FieldSource {
+    /// Read-only transcription resolved from the same head as this source's rows.
+    /// Evaluated results take the separate, journal-backed ValueRecord path.
+    fn transcription(&self, _id: &Uuid) -> Option<&fid_io_res::csv::out::ResultRow> {
+        None
+    }
     fn field(&self, id: &FieldId) -> Option<FieldValue>;
     fn rows(&self, table: &FieldId) -> Vec<RowSource>;
 }

@@ -1,0 +1,9 @@
+theme,skin,layout,windows
+light,default,kiosk,2
+light,all-background,kiosk,2
+dark,default,kiosk,2
+dark,all-background,kiosk,2
+contrast,default,kiosk,2
+contrast,all-background,kiosk,2
+print,default,kiosk,2
+print,all-background,kiosk,2

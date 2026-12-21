@@ -529,3 +529,184 @@ fn ac6_cleanroom_label_check_catches_forbidden_hash_naming_label_key() {
         "expected CleanroomViolation naming report.forms.bad_label, got {err:?}"
     );
 }
+
+#[test]
+fn dimensional_results_use_locked_layout_and_latest_outcomes() {
+    use fid_kdec::Outcome;
+    use fid_report_forms::{hdr::PartRevisionId, ppap::*};
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(0x018f0000000070008000000000000000 + n)
+    }
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/rpt/forms/ppap_6parts_complete/ppap_6parts_complete.json"
+    ))
+    .unwrap();
+    let header: BTreeMap<String, String> = serde_json::from_value(data["header"].clone()).unwrap();
+    let rev = PartRevisionId::new(id(930)).unwrap();
+    let drawing = id(931);
+    let mut snapshot = Snapshot::default();
+    let parts = (1..=6).map(id).collect::<Vec<_>>();
+    for p in &parts {
+        snapshot.revisions.insert(*p, rev);
+    }
+    let mut formatter = StubFormatter { records: BTreeMap::new() };
+    for row in data["ppap_rows"].as_array().unwrap().iter().rev() {
+        let n = row["balloon"].as_str().unwrap().parse::<u32>().unwrap();
+        let characteristic = id(u128::from(n) + 100);
+        snapshot.drawings.entry(drawing).or_default().push(Balloon {
+            number: n,
+            characteristic,
+            specification: Untrusted::text(row["spec"].as_str().unwrap()).unwrap(),
+        });
+        for (i, part) in parts.iter().enumerate() {
+            let key = format!("part_{}", i + 1);
+            let value = row[&key].as_str().unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap();
+            let result = id(u128::from(n) * 10 + i as u128 + 500);
+            formatter.records.insert(result, (value / 1000.0, Unit::Mm, 3));
+            snapshot.readings.push(Reading {
+                id: result,
+                part: *part,
+                characteristic,
+                position: 5,
+                outcome: Outcome::Conforms,
+            });
+        }
+    }
+    let mut store = Store::default();
+    let call = |store: &mut Store, cmd: &str, p: serde_json::Value| {
+        let params = fid_canon::parse(&serde_json::to_vec(&p).unwrap()).unwrap();
+        store.execute(cmd, &params, &snapshot, 10, &formatter, &mut fid_project::live_source())
+    };
+    let CValue::Obj(created) =
+        call(&mut store, CREATE, serde_json::json!({"part_rev":id(930).to_string(),"drawing_rev":drawing.to_string()}))
+            .unwrap()
+    else {
+        panic!("expected record")
+    };
+    let CValue::Str(key) = &created["ppap"] else { panic!("expected id") };
+    let ppap: Uuid = key.parse().unwrap();
+    let set=call(&mut store,SET,serde_json::json!({"ppap":key,"parts":parts.iter().map(ToString::to_string).collect::<Vec<_>>(),"header":header})).unwrap();
+    assert_eq!(set, CValue::Obj(created.clone()));
+    let CValue::Obj(output) = call(&mut store, GENERATE, serde_json::json!({"ppap":key})).unwrap() else {
+        panic!("expected draft")
+    };
+    assert_eq!(
+        output["digest"],
+        CValue::Str(include_str!("../../../fixtures/rpt/forms/golden/ppap-dim.digest").trim().into())
+    );
+    let digest = fid_canon::digest_bytes(&fid_canon::to_canonical_bytes(&output["draft"]).unwrap());
+    assert_eq!(output["digest"], CValue::Str(fid_types::Digest::from_bytes(digest.0).to_string()));
+    assert_eq!(store.journal().len(), 2);
+    assert_eq!(store.get(ppap).unwrap().parts, parts);
+    assert_eq!(command_defs().unwrap().len(), 3);
+    let report = store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap();
+    assert_eq!(report.outcomes[&1], RowOutcome::Ok);
+    let report = report.layout;
+    assert_eq!(report.logical_name, "tmpl:ppap-dim");
+    let rows = &report.column_groups[0].rows;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["balloon"], "1");
+    assert_eq!(rows[0]["outcome"], "CONFORMS");
+    assert_eq!(report.column_groups[0].sample_parts.len(), 6);
+    assert_eq!(report.fields["part_number"], header["part_number"]);
+    assert_eq!(
+        report.canonical_digest,
+        store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap().layout.canonical_digest
+    );
+    assert_eq!(
+        report.canonical_digest.as_str(),
+        include_str!("../../../fixtures/rpt/forms/golden/ppap-dim.digest").trim()
+    );
+    let warned = store.generate_ppap(ppap, &snapshot, 10, &Provisional).unwrap();
+    let cell = &warned.layout.column_groups[0].rows[0]["part_1"];
+    assert!(cell.starts_with("57,3 "), "{cell}");
+    assert!(cell.contains("interpretation: provisional"), "{cell}");
+    assert!(cell.contains("side of the limit undecidable"), "{cell}");
+    assert!(cell.contains(Unit::Deg.symbol()));
+    let gap: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/rpt/forms/ppap_6parts_gap/changes.json")).unwrap();
+    let n = gap["balloon"].as_u64().unwrap() as u32;
+    let characteristic = id(777);
+    snapshot.drawings.get_mut(&drawing).unwrap().push(Balloon {
+        number: n,
+        characteristic,
+        specification: Untrusted::text("Slot width").unwrap(),
+    });
+    for (idx, p) in parts.iter().enumerate() {
+        let pos = idx as u64 + 1;
+        let result = id(800 + u128::from(pos));
+        formatter.records.insert(result, (0.004, Unit::Mm, 3));
+        let mut r = Reading { id: result, part: *p, characteristic, position: 1, outcome: Outcome::Conforms };
+        if pos == gap["missing"].as_u64().unwrap() {
+            r.position = 12
+        }
+        snapshot.readings.push(r);
+        if pos == gap["nonconforms"].as_u64().unwrap() {
+            snapshot.readings.push(Reading { outcome: Outcome::Nonconforms, position: 10, ..r });
+        }
+    }
+    let draft = store.generate_ppap(ppap, &snapshot, 10, &formatter).unwrap();
+    let last = draft.layout.column_groups[0].rows.last().unwrap();
+    assert_eq!(last["balloon"], "7");
+    assert_eq!(last["part_4"], "no result");
+    assert_eq!(last["outcome"], "not OK: NONCONFORMS [2], missing [4]");
+    assert_eq!(store.set_header_ppap(ppap, vec![parts[0]; 301], &header, &snapshot), Err(Error::PartsInvalid));
+    let wrong = id(999);
+    snapshot.revisions.insert(wrong, PartRevisionId::new(id(928)).unwrap());
+    assert_eq!(store.set_header_ppap(ppap, vec![wrong], &header, &snapshot), Err(Error::PartsInvalid));
+    for value in ["x".repeat(513), "a\0b".to_string()] {
+        assert_eq!(
+            store.set_header_ppap(ppap, parts.clone(), &BTreeMap::from([("part_name".into(), value)]), &snapshot),
+            Err(Error::TextInvalid)
+        );
+    }
+    assert_eq!(store.journal().len(), 2);
+    assert_eq!(Store::replay_exact(store.journal(), &snapshot).unwrap(), store);
+}
+
+struct Provisional;
+impl FormNumericFormatter for Provisional {
+    fn format_result(&self, id: &Uuid) -> Result<ValueText, LayoutError> {
+        use fid_kdec::{Catalog as Rules, Decision, EvidenceBasis, Outcome, RuleRef};
+        use fid_kunc::UncertaintyStatement;
+        use fid_num::fmt::ang::{format_with_ladder, PiEnclosure};
+        use fid_num::kdec::Decimal;
+        use fid_report::fmt::{fmt_value_with, InterpretationStatus, LimitSet, LimitUnit, ValueRecord};
+        let statement =
+            UncertaintyStatement::parse_canonical(include_bytes!("../../../fixtures/unc/stmt/valid/uec1_lpu.json"))
+                .unwrap();
+        let rule = Rules::builtin().unwrap().resolve(&RuleRef::parse("dr:simple-acceptance@1").unwrap()).unwrap();
+        let decision =
+            Decision::new(Some(&rule), Outcome::Indeterminate, Some(EvidenceBasis::of(&statement).unwrap())).unwrap();
+        let bytes = br#"{"interpretation":"provisional"}"#;
+        let record = ValueRecord {
+            id: id.to_string(),
+            value: SiValue::new(1.0),
+            basis: fid_gdt::chars::record::EvaluationBasis::Points,
+            decision: &decision,
+            statement: &statement,
+            acceptance: None,
+            transcription: None,
+            gauge: None,
+            record_digest: fid_types::Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
+            interpretation: InterpretationStatus::test_of_record_bytes(bytes),
+        };
+        let ch = Characteristic {
+            id: id.to_string(),
+            kind: Some(ValueKind::Angle),
+            nominal: None,
+            unit: Unit::Deg,
+            decimals: Some(1),
+            limits: Some(LimitSet { lower: None, upper: Some(Decimal::parse("57.29").unwrap()), unit: LimitUnit::Deg }),
+        };
+        let ctx = FmtContext {
+            locale: LocaleRules::new("de", "test-1", ',', Some('.'), 3, 3, "-").unwrap(),
+            units: UnitOverride::NONE,
+            default_decimals: DefaultDecimals::initial(),
+            catalog: &Catalog::english(),
+        };
+        let ladder = [PiEnclosure { lo: "3.141", hi: "3.142", digits: 3 }];
+        fmt_value_with(&record, &ch, &ctx, &|value, spec| format_with_ladder(value, spec, &ladder))
+            .map_err(|e| LayoutError::FormatterFailed(e.to_string()))
+    }
+}
