@@ -31,7 +31,10 @@ pub mod geometry;
 pub mod given;
 pub mod index_cmds;
 pub mod nurbs_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod ooc_cmds;
 pub mod register;
+pub mod scan_def;
 pub mod sel_cmds;
 #[cfg(not(target_family = "wasm"))]
 pub mod valued;
@@ -91,5 +94,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(dist_cmds::command_defs()?);
     #[cfg(not(target_family = "wasm"))]
     defs.extend(given::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
+    defs.extend(ooc_cmds::command_defs()?);
     Ok(defs)
 }

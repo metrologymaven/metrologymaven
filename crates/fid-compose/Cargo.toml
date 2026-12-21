@@ -13,6 +13,15 @@ name = "fid"
 path = "src/bin/fid.rs"
 
 [dependencies]
+# The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
+fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-jobs = { path = "../fid-jobs" }
+fid-overlay = { path = "../fid-overlay" }
+fid-render = { path = "../fid-render" }
+fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-scan-preview = { path = "../fid-scan-preview" }
+serde_json = "1"
 base64 = "0.23"
 fid-accept = { path = "../fid-accept" }
 fid-align = { path = "../fid-align" }
@@ -28,7 +37,6 @@ fid-num = { path = "../fid-num" }
 fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
 fid-view = { path = "../fid-view" }
-serde_json = "1"
 fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
@@ -78,7 +86,6 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
-fid-geo-types = { path = "../fid-geo-types" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.

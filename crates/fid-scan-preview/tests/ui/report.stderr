@@ -1,0 +1,7 @@
+error[E0277]: the trait bound `ValueRecord<'_>: From<PreviewField>` is not satisfied
+ --> tests/ui/report.rs:2:60
+  |
+2 |     let _: fid_report::fmt::ValueRecord<'static> = preview.into();
+  |                                                            ^^^^ the trait `From<PreviewField>` is not implemented for `ValueRecord<'_>`
+  |
+  = note: required for `PreviewField` to implement `Into<ValueRecord<'_>>`

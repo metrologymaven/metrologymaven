@@ -1,0 +1,10 @@
+{
+  "license": "CC0-1.0",
+  "description": "Synthetic freeform panel in metres. Sample first triangle centroids of each cell with deterministic Z residuals.",
+  "cells": 32,
+  "width": 0.2,
+  "height": 0.1,
+  "bow": 0.004,
+  "amplitude": 0.00015,
+  "seed": 82531
+}

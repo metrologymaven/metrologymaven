@@ -31,6 +31,7 @@ pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+pub mod scan;
 mod sources;
 mod views;
 

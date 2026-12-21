@@ -18,6 +18,7 @@ pub mod dispatch;
 pub mod exit;
 pub mod gate;
 pub mod output;
+mod scan_args;
 pub mod target;
 pub mod tree;
 

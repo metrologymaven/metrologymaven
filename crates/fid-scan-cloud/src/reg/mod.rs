@@ -13,3 +13,5 @@ pub mod overlap;
 pub mod report;
 pub mod target;
 mod uuid;
+
+pub mod global;

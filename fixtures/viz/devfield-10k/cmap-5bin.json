@@ -1,0 +1,7 @@
+{
+  "mode": "stepped",
+  "edges_m": ["-0.0005", "-0.0002", "0.0002", "0.0005"],
+  "display_unit": "mm",
+  "palette": {"id": "pal.step.cvd", "version": 1},
+  "out_of_range": "clamp_hatch"
+}

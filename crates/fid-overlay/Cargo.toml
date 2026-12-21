@@ -10,6 +10,10 @@ publish = false
 
 # Viewer layer. No GPU, windowing or UI-toolkit crate: pure presentation models and commands.
 [dependencies]
+fid-num = { path = "../fid-num" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-view-defs = { path = "../fid-view-defs" }
 # The display status a scene node carries (VIZ.RENDER.SCENE.PROJ, same layer) and the kernel
 # outcome inside it (UNC.DEC, kernel layer).
 fid-render = { path = "../fid-render" }
