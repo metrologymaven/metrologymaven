@@ -76,8 +76,9 @@ APPS = [
 
 SHARED_CORE_DOMAINS = ["CORE", "KRN", "GEO", "AUTO", "FLOW", "AGENT", "PLAT", "ECO", "UX", "OUTR"]
 
-NAV = [("/", "Home"), ("/apps/", "Apps"), ("/guide/", "Field Guide"), ("/how-it-works/", "How it works"),
-       ("/status/", "Status"), ("/roadmap/", "Roadmap"), ("/contribute/", "Contribute"), ("/company/", "Company")]
+NAV = [("/", "Home"), ("/guide/workbench/", "Workbench"), ("/guide/", "Field Guide"), ("/apps/", "Apps"),
+       ("/how-it-works/", "How it works"), ("/status/", "Status"), ("/roadmap/", "Roadmap"),
+       ("/contribute/", "Contribute"), ("/company/", "Company")]
 
 LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="4" fill="currentColor"/>'
         '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--sheet)" stroke-width="2"/>'
@@ -174,9 +175,19 @@ def load():
 
 # ---------------------------------------------------------------- layout
 
+def _nav_current(h: str, path: str) -> bool:
+    if h == path:
+        return True
+    if h == "/":
+        return False
+    if h == "/guide/" and path.startswith("/guide/workbench/"):
+        return False
+    return path.startswith(h)
+
+
 def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "") -> tuple[str, str]:
     nav = "".join(
-        f'<a href="{h}"{" aria-current=page" if (h == path or (h != "/" and path.startswith(h))) else ""}>{t}</a>'
+        f'<a href="{h}"{" aria-current=page" if _nav_current(h, path) else ""}>{t}</a>'
         for h, t in NAV
     )
     full = f"{title} · Metrology Maven" if path != "/" else "Metrology Maven: open-source dimensional metrology"
@@ -220,9 +231,10 @@ def fcf(*parts: str) -> str:
 
 
 def notice(d) -> str:
-    return (f'<p class="notice"><b>Honest status (pre-alpha):</b> nothing here is usable for measurement yet. '
-            f'The product is specified as testable work orders, and <b>{d["built"]:,} of {d["leaves"]:,}</b> '
-            f'leaves are built in code (<code>crates/</code>). Every number on this site is generated from the repository.</p>')
+    return (f'<p class="notice"><b>Honest status (pre-alpha):</b> not released for production shop-floor sign-off yet. '
+            f'<b>{d["built"]:,} of {d["leaves"]:,}</b> work orders are built in Rust (<code>crates/</code>), and you can run '
+            f'the real inspection, 3D ICP scan-to-CAD, minimum-zone, SPC, PDF report and package verifier crates right now '
+            f'in the <a href="/guide/workbench/">Live Workbench</a>. Every number on this site is generated from the repository.</p>')
 
 
 def app_counts(a, d) -> tuple[int, int]:
@@ -252,8 +264,19 @@ def home(d):
 {fcf("⌖", "OPEN SOURCE", "DIMENSIONAL METROLOGY")}
 <h1>Open-source inspection software for scanners, CMMs and laser trackers</h1>
 <p class="lead">Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It is free to use, local-first, and every result can be re-checked by anyone. People and AI agents drive it through the same typed commands.</p>
-<div class="btns"><a class="btn primary" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a><a class="btn" href="/status/">Live status</a><a class="btn" href="/how-it-works/">How it works</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a><a class="btn" href="/status/">Live status</a></div>
 {notice(d)}
+</section>
+<section class="sheet" aria-labelledby="live-h">
+{fcf("▶", "LIVE IN BROWSER", "RUST WASM", "ZERO UPLOAD")}
+<h2 id="live-h">Run the real Rust metrology kernel right now — nothing leaves your browser</h2>
+<p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> executes Metrology Maven's pure-Rust workspace crates compiled to WebAssembly directly in your browser RAM.</p>
+<div class="grid">
+<a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">01 · fid-fit + fid-gps + fid-report-pdf + fid-pkg</span><h3>Part Inspection &amp; Report Pack</h3><p>Run 3-2-1 datum simulation, bore GD&amp;T and download a real deterministic PDF report, AS9102 Form 3 CSV and Result Package (.zip).</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#scan"><span class="tag">02 · fid-align-solve + fid-scan-cmp</span><h3>3D Scan-to-CAD + SE(3) ICP</h3><p>Orbit a 3D deviation colour map, toggle Before vs After SE(3) ICP best-fit alignment, lock axes and inspect RMS &amp; conditioning.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#form"><span class="tag">03 · fid-fit MZ + fid-kdec + fid-stats</span><h3>Minimum-Zone Form &amp; SPC</h3><p>Paste raw CMM hits or batch readings (mm or in) to compare LSQ vs exact minimum-zone form, ISO 14253-1 guard bands and Cp/Cpk + Nelson rules.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#verify"><span class="tag">04 · fid-pkg + fid-canon</span><h3>Zero-Upload Package Verifier</h3><p>Drop any Result Package (.zip) or click 1-Byte Tamper Test to watch fail-closed SHA-256 manifest, in-toto statement and journal chain checks catch edits.</p><span class="pill ok">Live WASM</span></a>
+</div>
 </section>
 <section class="sheet" aria-labelledby="apps-h">
 {fcf("1", "FOUR APPS", "ONE CORE")}
@@ -610,6 +633,7 @@ def guide_index(d):
 <h1>Executable Dimensional Metrology Field Guide</h1>
 <p class="lead">Piece-by-piece dimensional metrology labs backed directly by Metrology Maven's implemented pure-Rust kernel crates compiled to WebAssembly—never a detached prose wiki, never hand-invented numbers.</p>
 <p>{wasm_note} <span class="pill p">Zero third-party requests</span></p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench →</a></div>
 {notice(d)}
 </section>
 <section class="sheet" aria-labelledby="chapters-h">
@@ -707,9 +731,50 @@ def guide_topic_page(topic: dict, d):
                 extra_head='<script src="/guide-lab.js" defer></script>\n')
 
 
+def workbench_page(d):
+    wasm_attrs = (f' data-wasm-url="/guide/fid-guide-wasm.wasm?v={e(d["wasm_sha256"][7:23])}"'
+                  f' data-wasm-sha256="{e(d["wasm_sha256"])}"'
+                  if d["wasm_sha256"] else "")
+    wasm_pill = (f'<span id="wb-wasm-status" class="pill p">Loading Rust WASM kernel ({d["wasm_size"] // 1024} KB)…</span>'
+                 if d["wasm_sha256"] else '<span id="wb-wasm-status" class="pill spec">Static fallback (compile fid-guide-wasm for live WASM)</span>')
+    body = f"""
+<section class="hero">
+{fcf("⌖", "LIVE WORKBENCH", "RUST WASM", "ZERO UPLOAD")}
+<h1>Metrology Maven Live Workbench</h1>
+<p class="lead">Run Metrology Maven's pure-Rust inspection, 3D SE(3) ICP scan-to-CAD, exact minimum-zone form, SPC capability, deterministic PDF report and cryptographic Result Package verifier crates directly in your browser. Zero installs, zero accounts, zero file uploads.</p>
+<div class="wb-status-bar">
+{wasm_pill}
+<span><span class="pill p">100% client-side RAM</span> <span class="pill spec">D-045 provisional GD&amp;T / SPC rules</span></span>
+</div>
+</section>
+<section class="sheet" aria-labelledby="wb-app-h">
+{fcf("▶", "INTERACTIVE", "D0 KERNEL")}
+<h2 id="wb-app-h">Browser metrology workspace</h2>
+<div id="workbench-root" class="wb"{wasm_attrs}>
+<p class="muted">Enable JavaScript and WebAssembly to run the live interactive 3D Workbench in your browser. Every operation below also runs bit-identically from the native CLI.</p>
+<div class="grid">
+<div class="card"><h3>1. Part Inspection &amp; Reports</h3><p>3-2-1 tangential planar datum frame (<code>fid-gps</code>), bore cylinder fit (<code>fid-fit</code>), AS9102 Form 3 CSV, deterministic PDF report (<code>fid-report-pdf</code>) and Result Package ZIP (<code>fid-pkg</code>).</p></div>
+<div class="card"><h3>2. 3D Scan-to-CAD + SE(3) ICP</h3><p>Signed mesh deviation fields (<code>fid-scan-cmp</code>) paired with deterministic point-to-plane and point-to-point ICP alignment and DoF locks (<code>fid-align-solve</code>).</p></div>
+<div class="card"><h3>3. Minimum-Zone Form &amp; SPC</h3><p>Paste 2D/3D CMM coordinates to compare LSQ vs exact minimum-zone roundness, flatness and cylindricity (<code>fid-fit</code>) with ISO 14253-1 guard bands (<code>fid-kdec</code>), plus Cp/Cpk and Nelson/Western Electric run rules (<code>fid-stats</code>).</p></div>
+<div class="card"><h3>4. Zero-Upload Package Verifier</h3><p>Drop any Result Package <code>.zip</code> to run fail-closed SHA-256 member, RFC 8785 manifest, in-toto statement and journal hash-chain verification locally via <code>fid-pkg</code>.</p></div>
+</div>
+</div>
+</section>
+<section class="sheet" aria-labelledby="wb-cli-h">
+{fcf("CLI", "REPRODUCE", "BIT-EXACT D0")}
+<h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
+<p class="muted">Every JSON result, PDF byte and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
+<pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.scan_compare","params":{{"preset":"stepped_block","metric":"point_to_plane"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
+</section>"""
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, SE(3) ICP scan-to-CAD, minimum-zone form, SPC capability and Result Package verification.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n')
+
+
 def not_found(d):
     body = f"""<section class="hero">{fcf("404", "NOT FOUND")}<h1>That page isn't here</h1>
-<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/">Field Guide</a> or the <a href="/status/">status page</a>.</p></section>"""
+<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/workbench/">Live Workbench</a>, the <a href="/guide/">Field Guide</a> or the <a href="/status/">status page</a>.</p></section>"""
     return page("/404", "Not found", "Page not found.", body, d)
 
 
@@ -735,7 +800,7 @@ def stylesheet(path: Path) -> str:
 
 def main() -> int:
     d = load()
-    pages = [home(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
+    pages = [home(d), workbench_page(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
     pages += [app_page(a, d) for a in APPS]
     pages += [guide_topic_page(t, d) for t in d["topics"]]
     if DIST.exists():

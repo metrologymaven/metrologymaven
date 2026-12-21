@@ -1,19 +1,20 @@
 //! Safe-Rust Field Guide kernel runner (spec node `OUTR.DOCS.GUIDE.WASM`).
 //!
 //! Compiles both natively and to `wasm32-wasip1` with `#![forbid(unsafe_code)]`, zero panics
-//! and zero third-party dependencies beyond the workspace's pure L0/model crates. Reads one
-//! bounded JSON request on stdin and emits one RFC 8785 canonical JSON response on stdout with
-//! its SHA-256 `result_digest`.
+//! and zero third-party dependencies beyond pure-Rust WASM-safe workspace crates (no SQLite,
+//! no OS network or filesystem syscalls). Reads one bounded JSON request on stdin and emits
+//! one RFC 8785 canonical JSON response on stdout with its SHA-256 `result_digest`.
 
 pub mod json_helpers;
 pub mod ops;
+pub mod workbench;
 
 use std::collections::BTreeMap;
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 
-/// Largest accepted stdin payload (256 KiB).
-pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
+/// Largest accepted stdin payload (1 MiB, supporting local Result Package ZIP verification).
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum JSON nesting depth accepted by the request parser.
 pub const MAX_REQUEST_DEPTH: usize = 32;
 
@@ -42,7 +43,7 @@ impl LabError {
 /// Dispatches one bounded JSON request into `(exit_code, canonical_json_bytes)`.
 pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
     if input.len() > MAX_REQUEST_BYTES {
-        return (EXIT_BAD_INPUT, error_bytes("oversized_request", "request exceeds 256 KiB limit"));
+        return (EXIT_BAD_INPUT, error_bytes("oversized_request", "request exceeds 1 MiB limit"));
     }
     let root = match parse_with_limits(input, MAX_REQUEST_BYTES, MAX_REQUEST_DEPTH) {
         Ok(v) => v,
@@ -67,6 +68,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "unc.propagate" => ops::unc_propagate(params),
         "dec.evaluate" => ops::dec_evaluate(params),
         "canon.digest" => ops::canon_digest(params),
+        "workbench.inspect_part" => workbench::inspect::inspect_part(params),
+        "workbench.verify_package" => workbench::verify::verify_package(params),
+        "workbench.scan_compare" => workbench::scan::scan_compare(params),
+        "workbench.form_fit" => workbench::form_spc::form_fit(params),
+        "workbench.spc_analyze" => workbench::form_spc::spc_analyze(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 
