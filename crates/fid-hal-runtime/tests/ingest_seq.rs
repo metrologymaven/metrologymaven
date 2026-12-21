@@ -155,8 +155,44 @@ fn rejected_end_of_space_cannot_exhaust_a_stream() {
         assert_eq!(stream.pending_gaps(), [rejected]);
         assert_eq!(stream.check(&batch(200, 249), &[], &granted), Admission::Admit);
         assert_eq!(stream.expected(), Some(250));
-        assert!(stream.pending_gaps().is_empty());
+        assert!(stream.take_stamp_gaps().is_empty());
+        assert_eq!(stream.pending_gaps(), [Gap { from: 250, ..rejected }]);
+        assert_eq!(stream.check(&batch(250, u64::MAX), &[], &granted), Admission::Admit);
+        assert!(stream.take_pending_gaps().is_empty());
     }
+}
+
+#[test]
+fn a_retry_recovers_only_its_own_span() {
+    let granted = session();
+    let mut stream = SeqState::default();
+    for h in [batch(0, 99), batch(100, 199)] {
+        let invalid = BatchHeader { bytes: u64::MAX, ..h };
+        assert!(matches!(stream.check(&invalid, &[], &granted), Admission::Reject(_)));
+    }
+    assert_eq!(stream.check(&batch(0, 99), &[], &granted), Admission::Admit);
+    assert!(stream.take_stamp_gaps().is_empty());
+    let later = Gap { from: 100, to: 199, reason: GapReason::Rejected };
+    let mut stopped = stream.clone();
+    assert_eq!(stopped.take_pending_gaps(), [later]);
+    assert_eq!(stopped.check(&batch(100, 199), &[], &granted), Admission::Reject(later));
+    assert!(stopped.pending_gaps().is_empty());
+
+    assert_eq!(stream.check(&batch(200, 299), &[], &granted), Admission::Admit);
+    assert_eq!(stream.take_stamp_gaps(), [later]);
+    assert!(stream.take_pending_gaps().is_empty());
+}
+
+#[test]
+fn a_middle_retry_splits_the_loss_between_stamps() {
+    let granted = session();
+    let mut stream = SeqState::default();
+    let invalid = BatchHeader { bytes: u64::MAX, ..batch(0, 299) };
+    assert!(matches!(stream.check(&invalid, &[], &granted), Admission::Reject(_)));
+    assert_eq!(stream.check(&batch(100, 199), &[], &granted), Admission::Admit);
+    assert_eq!(stream.take_stamp_gaps(), [Gap { from: 0, to: 99, reason: GapReason::Rejected }]);
+    assert_eq!(stream.check(&batch(300, 399), &[], &granted), Admission::Admit);
+    assert_eq!(stream.take_stamp_gaps(), [Gap { from: 200, to: 299, reason: GapReason::Rejected }]);
 }
 
 #[test]
@@ -269,5 +305,39 @@ fn reversed_range_does_not_poison_queue_and_successor_never_wraps() {
         let gap = Gap { from: h.seq_from, to: h.seq_to, reason: GapReason::Rejected };
         assert_eq!(stream.check(&h, &[], &granted), Admission::Reject(gap));
         assert_eq!(stream.expected(), None);
+    }
+}
+
+// Compare the interval implementation to individual sequence numbers. The two rejected
+// ranges can overlap or arrive out of order. A retry may cover all or part of either one.
+#[test]
+fn short_retry_scripts_match_individual_samples() {
+    let granted = session();
+    let spans = || (0..5).flat_map(|from| (from..5).map(move |to| (from, to)));
+    for a in spans() {
+        for b in spans() {
+            let mut initial = SeqState::default();
+            for (first, last) in [a, b] {
+                let h = BatchHeader { bytes: u64::MAX, ..batch(first, last) };
+                assert!(matches!(initial.check(&h, &[], &granted), Admission::Reject(_)));
+            }
+            for (first, last) in spans() {
+                let mut state = initial.clone();
+                assert_eq!(state.check(&batch(first, last), &[], &granted), Admission::Admit);
+                let mut losses = state.take_stamp_gaps();
+                assert!(losses.iter().all(|g| g.to < first));
+                assert!(state.pending_gaps().iter().all(|g| g.from > last));
+                losses.extend(state.take_pending_gaps());
+                let actual: Vec<_> = losses.iter().flat_map(|g| (g.from..=g.to).map(move |i| (i, g.reason))).collect();
+                let expected: Vec<_> = (0..=a.1.max(b.1).max(last))
+                    .filter(|i| !(first..=last).contains(i))
+                    .map(|i| {
+                        let rejected = (a.0..=a.1).contains(&i) || (b.0..=b.1).contains(&i);
+                        (i, if rejected { GapReason::Rejected } else { GapReason::DeviceDrop })
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "reject {a:?} and {b:?}, admit {first}..={last}");
+            }
+        }
     }
 }

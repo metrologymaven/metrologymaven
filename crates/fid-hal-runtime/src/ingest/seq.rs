@@ -107,8 +107,15 @@ impl SeqState {
         MAX_GAPS.saturating_sub(self.pending_gaps.len()) < 2
     }
 
-    /// Transfer the pending events once to the next stamp or, if stopping, the stop summary.
-    /// The sink owns assembly of the enclosing sequence range.
+    /// Return only gaps up to the last admission. A partial retry can leave a
+    /// provisional suffix beyond this stamp. Keep it for a later stamp or stop.
+    pub fn take_stamp_gaps(&mut self) -> Vec<Gap> {
+        let count = self.pending_gaps.partition_point(|g| self.expected.is_none_or(|n| g.to < n));
+        self.pending_gaps.drain(..count).collect()
+    }
+
+    /// Finalize all gaps for the stop summary or a full queue handoff. Once
+    /// reported missing, those numbers cannot be admitted by a later retry.
     pub fn take_pending_gaps(&mut self) -> Vec<Gap> {
         if let Some(last) = self.pending_gaps.last() {
             self.drained_through = Some(last.to);
@@ -116,38 +123,25 @@ impl SeqState {
         std::mem::take(&mut self.pending_gaps)
     }
 
-    /// A retry replaces provisional losses from its first sequence onward.
-    /// Previously admitted ranges and their preceding gaps are always earlier.
-    fn clip_at(&mut self, first: u64) {
-        while self.pending_gaps.last().is_some_and(|gap| gap.from >= first) {
-            self.pending_gaps.pop();
-        }
-        if let Some(last) = self.pending_gaps.last_mut() {
-            // last.from < first, so the subtraction is defined.
-            last.to = last.to.min(first - 1);
-        }
-    }
-
-    /// An explicit rejection supersedes any inferred jump it overlaps. Preserve
-    /// the reasons on both sides, with at most two extra entries after splitting.
-    fn record_rejection(&mut self, mut gap: Gap) {
-        if let Some(to) = self.drained_through {
-            if gap.to <= to {
-                return;
-            }
-            gap.from = gap.from.max(to + 1);
-        }
+    /// Replace only the offered interval in the ordered gap list. An explicit
+    /// rejection supersedes inferred loss. An admission recovers those samples.
+    /// Unaffected prefixes and suffixes retain their original reason.
+    fn reconcile(&mut self, header: &BatchHeader, replacement: Option<Gap>) {
         let gaps = &mut self.pending_gaps;
-        let start = gaps.partition_point(|g| g.to < gap.from);
+        let start = gaps.partition_point(|g| g.to < header.seq_from);
         if start == gaps.len() {
-            gaps.push(gap);
+            gaps.extend(replacement);
             return;
         }
-        let end = gaps.partition_point(|g| g.from <= gap.to);
-        let prefix = gaps.get(start).filter(|g| g.from < gap.from).map(|g| Gap { to: gap.from - 1, ..*g });
-        let suffix =
-            gaps.get(..end).and_then(|s| s.last()).filter(|g| g.to > gap.to).map(|g| Gap { from: gap.to + 1, ..*g });
-        gaps.splice(start..end, prefix.into_iter().chain([gap]).chain(suffix));
+        let end = gaps.partition_point(|g| g.from <= header.seq_to);
+        let prefix =
+            gaps.get(start).filter(|g| g.from < header.seq_from).map(|g| Gap { to: header.seq_from - 1, ..*g });
+        let suffix = gaps
+            .get(..end)
+            .and_then(|s| s.last())
+            .filter(|g| g.to > header.seq_to)
+            .map(|g| Gap { from: header.seq_to + 1, ..*g });
+        gaps.splice(start..end, prefix.into_iter().chain(replacement).chain(suffix));
     }
 
     /// Check one header after the sink checks [`Self::needs_drain`]. A forward jump
@@ -157,7 +151,7 @@ impl SeqState {
     /// admissions and reversed ranges cannot mark received data as missing.
     pub fn check(&mut self, h: &BatchHeader, events: &[SessionEvent], negotiated: &NegotiationResult) -> Admission {
         let rejected = Gap { from: h.seq_from, to: h.seq_to, reason: GapReason::Rejected };
-        if h.seq_from > h.seq_to {
+        if h.seq_from > h.seq_to || self.drained_through.is_some_and(|n| h.seq_from <= n) {
             return Admission::Reject(rejected);
         }
         let Some(expected) = self.expected.filter(|&n| h.seq_from >= n) else {
@@ -175,10 +169,10 @@ impl SeqState {
             self.pending_gaps.push(Gap { from: uncovered, to: h.seq_from - 1, reason });
         }
         if h.bytes > MAX_BATCH_BYTES || !h.schema_granted(negotiated) {
-            self.record_rejection(rejected);
+            self.reconcile(h, Some(rejected));
             return Admission::Reject(rejected);
         }
-        self.clip_at(h.seq_from);
+        self.reconcile(h, None);
         self.expected = h.seq_to.checked_add(1);
         self.drained_through = None;
         Admission::Admit
