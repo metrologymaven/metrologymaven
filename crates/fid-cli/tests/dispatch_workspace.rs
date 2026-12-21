@@ -13,15 +13,19 @@ use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
 
 /// The properties without a flag, as (command major, property).
-const KNOWN: [(&str, &str); 19] = [
+const KNOWN: [(&str, &str); 23] = [
     // These wire names are fixed by GEO.NURBS.CMD and GEO.CAD.NOMINAL.CMD.
     // tests/args.rs checks the generated commands with the real parser and gate.
+    ("accept.evaluate_gate@1", "app"),
+    ("export.cad_step@1", "dry_run"),
+    ("export.mesh_3mf@1", "dry_run"),
     ("export.qif_json@1", "dry_run"),
     ("export.results_aqdef@1", "dry_run"),
     ("export.results_piweb@1", "dry_run"),
     ("geo.evaluate_curve@1", "params"),
     ("geo.evaluate_surface@1", "params"),
     ("geo.extract_nominal@1", "dry_run"),
+    ("import.mesh_3mf@1", "dry_run"),
     ("import.qif_json@1", "dry_run"),
     ("import.results_aqdef@1", "dry_run"),
     ("import.results_csv@1", "dry_run"),

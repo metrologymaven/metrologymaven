@@ -166,6 +166,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-e57" = "services"
 "fid-io-las" = "services"
 "fid-io-mesh" = "services"
+# Shared offline corpus manifest and scratch scorer (IO.CORP.SCORE).
+"fid-io-score" = "services"
 "fid-io-step" = "services"
 # Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
 "fid-io-iges" = "services"

@@ -463,6 +463,7 @@ pub struct StageSink<'s, 'b> {
     blobs: Option<&'b mut dyn BlobSink>,
     entities: Vec<StagedEntity>,
     declared_unit: Option<LengthUnit>,
+    caller_unit: Option<LengthUnit>,
     format_version: Option<VersionToken>,
     declared: BTreeMap<String, UntrustedText>,
     refusal: Option<ImportError>,
@@ -478,6 +479,11 @@ impl fmt::Debug for StageSink<'_, '_> {
 }
 
 impl<'s> StageSink<'s, '_> {
+    /// The caller's requested length unit, for readers that materialise SI geometry before staging.
+    pub fn caller_unit(&self) -> Option<LengthUnit> {
+        self.caller_unit
+    }
+
     /// Abort staging with a format-specific diagnostic. Preserve the closed
     /// IO.REG.LIMITS taxonomy at the reader boundary and propagate the richer
     /// refusal through the command envelope. Cancellation still takes priority.
@@ -584,6 +590,11 @@ impl<'s> StageSink<'s, '_> {
 
 /// One format reader.
 pub trait Reader {
+    /// Readers must explicitly opt into unit replacement. A caller cannot
+    /// silently override a file declaration via unchecked option keys.
+    fn override_unit(&self, _effective: &CValue) -> bool {
+        false
+    }
     /// The format it reads; must be registered for import.
     fn format(&self) -> &FormatId;
 
@@ -1317,6 +1328,7 @@ fn prepare_with<R: Reader + ?Sized>(
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
         declared_unit: None,
+        caller_unit: params.unit,
         format_version: None,
         declared: BTreeMap::new(),
         refusal: None,
@@ -1342,7 +1354,7 @@ fn prepare_with<R: Reader + ?Sized>(
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit = crate::prov::resolve_unit(declared_unit, params.unit, false)?;
+    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {

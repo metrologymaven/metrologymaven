@@ -1,0 +1,60 @@
+{
+  "id": "correlate.declare_study",
+  "major": 1,
+  "title": "Record an immutable correlation protocol and dataset identities",
+  "description": "Record an immutable correlation protocol and dataset identities.",
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "declaration"
+    ],
+    "properties": {
+      "declaration": {
+        "type": "string",
+        "pattern": "^root:[^/]+/.+",
+        "path_like": true,
+        "x-extensions": [
+          "json"
+        ]
+      }
+    }
+  },
+  "result_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "study_id": {
+        "type": "string"
+      },
+      "declaration_digest": {
+        "type": "string"
+      }
+    }
+  },
+  "side_effect": "W2",
+  "mcp_projection": "exposed",
+  "determinism": "D0",
+  "idempotency": "none",
+  "fs_effect": "read_root",
+  "undo": "head_move",
+  "preconditions": [],
+  "effects": [
+    "ProjectOperation"
+  ],
+  "algorithms": [],
+  "exposure": [
+    "cli",
+    "mcp"
+  ],
+  "lifecycle": {
+    "state": "active",
+    "since": "2026-12-20"
+  },
+  "human_only": false,
+  "network": "none",
+  "web": "unavailable",
+  "cli_bare": false,
+  "web_note": "Reads a project-approved local JSON file through a native import root."
+}

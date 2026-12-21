@@ -71,6 +71,8 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    /// Set only by project composition, never from command parameters.
+    pub project_root: Option<Arc<std::path::PathBuf>>,
     /// Initial viewport state provided by the host.
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
@@ -146,6 +148,7 @@ fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
 
 fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     reads::mig(set, &parts.free.roots)?;
+    crate::quality::declare(set, &parts.free)?;
     crate::interop::forms(set, parts)
 }
 
@@ -165,7 +168,12 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 28] = [
+pub const HANDLER_SOURCES: [HandlerSource; 31] = [
+    HandlerSource {
+        krate: "fid-accept",
+        project: |set, parts| crate::quality::accept(set, &parts.free, true),
+        free: Some(|set, parts| crate::quality::accept(set, parts, false)),
+    },
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -176,6 +184,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 28] = [
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
     src("fid-inbox", inbox),
+    src("fid-io-cad-export", crate::quality_io::cad),
+    HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),

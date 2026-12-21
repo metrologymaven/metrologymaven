@@ -1,0 +1,29 @@
+[
+  {
+    "job_id": "JOB.ACC.02",
+    "release": "r1",
+    "partner_token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "session": 1,
+    "profile": "default",
+    "journal_start": "2026-04-30T23:59:00Z",
+    "journal_end": "2026-05-01T00:00:01Z",
+    "stopwatch_s": 61,
+    "success": false,
+    "sus": 75,
+    "assisted": false
+  },
+  {
+    "job_id": "JOB.ACC.02",
+    "release": "r1",
+    "partner_token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "session": 2,
+    "profile": "default",
+    "journal_start": "2026-04-30T23:59:00Z",
+    "journal_end": "2026-05-01T00:00:07Z",
+    "stopwatch_s": 67,
+    "success": true,
+    "sus": 75,
+    "assisted": false,
+    "part_name": "synthetic"
+  }
+]

@@ -262,6 +262,66 @@ fn headless_a_project_that_is_not_there() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+#[test]
+fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
+    use fid_canon::CValue as V;
+    let base = temp_dir("study-reopen");
+    let project = new_project(&base);
+    let inputs = base.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::write(inputs.join("data.json"), include_bytes!("../../../fixtures/flow/study/valid.json")).unwrap();
+    std::fs::write(inputs.join("decl.json"), include_bytes!("../../../fixtures/mig/study/proto/ref-decl.json"))
+        .unwrap();
+    let person = |args: &[&str]| {
+        let access = roots("files", "import", &inputs);
+        fid(
+            host(confirming_host(), PortKind::Cli, access),
+            &[args, &["--project", project.to_str().unwrap(), "--confirm-human"]].concat(),
+        )
+    };
+    let declaration = ["correlate", "declare-study", "--declaration", "root:files/decl.json"];
+    let (_, env) = person(&declaration);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(text_at(&env.result.unwrap(), &["study_id"]).is_some());
+    let (exit, _) = person(&declaration);
+    assert_ne!(exit, ExitCode::Success);
+    let (_, env) = person(&["accept", "import-timing", "--source", "root:files/data.json"]);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    std::fs::remove_dir_all(inputs).unwrap();
+    let read = || {
+        let (_, env) = fid(
+            host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+            &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+        );
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        let V::Obj(map) = env.result.unwrap() else { panic!() };
+        let V::Arr(rows) = &map["aggregates"] else { panic!() };
+        rows.clone()
+    };
+    let rows = read();
+    assert!(!rows.is_empty());
+    let dest = temp_dir("study-copy");
+    common::copy_project(&project, &dest);
+    for secret in ["partner_token", "a1a1a1a1", "stopwatch_s"] {
+        assert!(!format!("{rows:?}").contains(secret));
+        assert!(!format!("{:?}", journal_headers(&project)).contains(secret));
+    }
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+        &["journal", "undo", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(read().is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &dest)),
+        &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+    assert_eq!(env.result, Some(common::obj(&[("aggregates", V::Arr(rows))])));
+    std::fs::remove_dir_all(dest).unwrap();
+}
+
 /// A fresh host for every command. Only the first sees the clipped camera.
 #[test]
 fn named_view_entries_survive_reopens_and_undo_on_the_project_bus() {

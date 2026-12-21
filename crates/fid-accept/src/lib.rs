@@ -13,9 +13,16 @@
 //! - [`unassist`]: unassisted-run principal check over golden journals and Activity Logs
 //!   (spec node FLOW.RUNNER.UNASSIST).
 
+pub mod commands;
+pub mod fixes;
+pub mod gate;
 pub mod journey;
 pub mod package;
 pub mod persona;
 pub mod report;
 pub mod study;
 pub mod unassist;
+mod values;
+pub mod checks {
+    pub mod value;
+}

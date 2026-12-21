@@ -2,7 +2,7 @@
 //! the active head; only the staged journal hook changes the tree. Writers
 //! provide PreparedFile so a failed commit never publishes a destination.
 mod forms;
-mod imports;
+pub(crate) mod imports;
 mod records;
 use crate::ProjectParts;
 use fid_bus::{
@@ -42,8 +42,8 @@ use std::{
 };
 
 pub type TreeSnapshot = Arc<dyn Fn(&dyn StateView) -> Result<Arc<TreeState>, BusError> + Send + Sync>;
-type Fields = BTreeMap<String, CValue>;
-type Reply = Result<HandlerOutcome, BusError>;
+pub(crate) type Fields = BTreeMap<String, CValue>;
+pub(crate) type Reply = Result<HandlerOutcome, BusError>;
 
 pub(crate) fn bad(text: impl std::fmt::Display) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(&text.to_string()))
@@ -110,14 +110,15 @@ pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> R
 }
 
 pub(crate) struct Host {
-    roots: Arc<Roots>,
+    pub(crate) geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
+    pub(crate) roots: Arc<Roots>,
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
-    namespace: Uuid,
-    def: CommandDef,
-    id: String,
+    pub(crate) namespace: Uuid,
+    pub(crate) def: CommandDef,
+    pub(crate) id: String,
 }
-type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
+pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
 struct Adapter(Host, Run);
 impl Handler for Adapter {
     fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
@@ -145,6 +146,7 @@ pub(crate) fn register(
     for def in defs {
         let id = format!("{}@{}", def.id, def.major);
         let host = Host {
+            geometry: Arc::clone(&parts.geometry),
             roots: Arc::clone(&parts.free.roots),
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),

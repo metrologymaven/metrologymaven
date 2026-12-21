@@ -1,0 +1,353 @@
+//! 3MF core. ZIP sizes and OPC relationships are checked before model decoding.
+use fid_canon::CValue::{self, Arr, Bool, Obj, Str};
+use fid_io_reg::{
+    env::{export, import},
+    *,
+};
+use fid_registry::{CommandDef, DefError};
+use std::collections::{BTreeMap, BTreeSet};
+pub const FORMAT: &str = "mesh-3mf";
+pub const IMPORT: &str = "import.mesh_3mf@1";
+pub const EXPORT: &str = "export.mesh_3mf@1";
+fn bad(reason: &'static str) -> IoError {
+    IoError::Malformed { at: Position::byte(0), reason }
+}
+pub fn register(reg: &mut Registry) -> Result<(), IoError> {
+    let id = FormatId::new(FORMAT).map_err(|_| bad("invalid_format"))?;
+    for dir in [Direction::Import, Direction::Export] {
+        reg.register(FormatDescriptor::new(
+            id.clone(),
+            VersionRange::new("1", "1")?,
+            vec![],
+            vec!["3mf".into()],
+            Obj(BTreeMap::new()),
+            Phase::new(1).ok_or_else(|| bad("phase"))?,
+            Origin::FirstParty,
+            dir,
+        )?)?;
+    }
+    Ok(())
+}
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut reg = Registry::new();
+    let err = || DefError::BadId(FORMAT.into());
+    register(&mut reg).map_err(|_| err())?;
+    let id = FormatId::new(FORMAT).map_err(|_| err())?;
+    let mut read = import::command::format_def(&reg, &id, &[]).map_err(|_| err())?;
+    let mut write = export::command::format_def(&reg, &id, &[]).map_err(|_| err())?;
+    let Obj(schema) = &mut read.params_schema else { return Err(err()) };
+    let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
+    props.insert(
+        "override_unit".into(),
+        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
+    );
+    let Obj(schema) = &mut write.params_schema else { return Err(err()) };
+    let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
+    let mut source = props.remove("source").ok_or_else(err)?;
+    // The IO.REG layer checks the syntax, the host resolves each original
+    // element ID against the active stage under the journal's head guard.
+    let Obj(inner) = &mut source else { return Err(err()) };
+    let Some(Arr(branches)) = inner.get_mut("anyOf") else { return Err(err()) };
+    for branch in branches {
+        let Obj(fields) = branch else { return Err(err()) };
+        fields.remove("x-ref");
+        fields.remove("x-selector");
+    }
+    props.insert("meshes".into(), source);
+    props.insert(
+        "unit".into(),
+        Obj(BTreeMap::from([
+            ("type".into(), Str("string".into())),
+            ("enum".into(), Arr(["mm", "m", "in", "um", "cm", "ft"].into_iter().map(|x| Str(x.into())).collect())),
+        ])),
+    );
+    schema.insert("required".into(), Arr(vec![Str("meshes".into()), Str("target".into())]));
+    Ok(vec![read, write])
+}
+
+mod core;
+mod package;
+pub use self::core::{Item, Model, Transform, IDENTITY};
+use fid_geo_frame::LengthUnit;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub code: &'static str,
+    pub limit: Option<&'static str>,
+}
+impl Error {
+    fn limit(kind: &'static str) -> Self {
+        Self { code: "limit_exceeded", limit: Some(kind) }
+    }
+}
+impl From<&'static str> for Error {
+    fn from(code: &'static str) -> Self {
+        Self { code, limit: None }
+    }
+}
+impl From<IoError> for Error {
+    fn from(e: IoError) -> Self {
+        match e {
+            IoError::LimitExceeded { limit, .. } => Self::limit(limit.as_str()),
+            _ => e.code().into(),
+        }
+    }
+}
+pub type TmfResult<T> = Result<T, Error>;
+const UNITS: [(LengthUnit, &str); 6] = [
+    (LengthUnit::Mm, "millimeter"),
+    (LengthUnit::Um, "micron"),
+    (LengthUnit::Cm, "centimeter"),
+    (LengthUnit::M, "meter"),
+    (LengthUnit::In, "inch"),
+    (LengthUnit::Ft, "foot"),
+];
+fn to_unit(s: &str) -> TmfResult<LengthUnit> {
+    UNITS.iter().find(|(_, name)| *name == s).map(|p| p.0).ok_or_else(|| "malformed".into())
+}
+fn unit_name(unit: LengthUnit) -> TmfResult<&'static str> {
+    UNITS.iter().find(|p| p.0 == unit).map(|p| p.1).ok_or_else(|| "unit_unsupported".into())
+}
+pub fn read(data: &[u8], unit: Option<LengthUnit>, override_unit: bool, budget: &mut Budget) -> TmfResult<Model> {
+    if data.len() as u64 > budget.limits().bytes() {
+        return Err(Error::limit("bytes"));
+    }
+    core::read(data, unit, override_unit, budget)
+}
+pub fn write(items: &[Item], unit: Option<LengthUnit>) -> TmfResult<Vec<u8>> {
+    core::write(items, unit.unwrap_or(LengthUnit::Mm))
+}
+
+pub struct Codec {
+    format: FormatId,
+    info: ReaderInfo,
+}
+impl Codec {
+    fn new() -> TmfResult<Self> {
+        let format = FormatId::new(FORMAT).map_err(|_| "invalid_format")?;
+        let id = ReaderId::new("fid-io-mesh-3mf").map_err(|_| "invalid_reader")?;
+        let version = VersionToken::new("1.0.0").map_err(|_| "invalid_version")?;
+        Ok(Self { format, info: ReaderInfo { id, version } })
+    }
+}
+pub fn import_command() -> TmfResult<import::ImportCommand<Codec>> {
+    import::ImportCommand::new(Codec::new()?, &[]).map_err(|e| e.code().into())
+}
+pub fn export_command() -> TmfResult<export::ExportCommand<Codec>> {
+    export::ExportCommand::new(Codec::new()?, &[]).map_err(|e| e.code().into())
+}
+fn refusal(e: Error) -> IoError {
+    bad(e.limit.unwrap_or(e.code))
+}
+impl import::Reader for Codec {
+    fn format(&self) -> &FormatId {
+        &self.format
+    }
+    fn info(&self) -> &ReaderInfo {
+        &self.info
+    }
+    fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
+        let Obj(map) = given else { return Err("bad_options") };
+        if map.iter().any(|(k, v)| k != "override_unit" || !matches!(v, Bool(_))) {
+            return Err("bad_options");
+        }
+        Ok(given.clone())
+    }
+    fn override_unit(&self, opts: &CValue) -> bool {
+        matches!(opts,Obj(o) if o.get("override_unit")==Some(&Bool(true)))
+    }
+    fn read(
+        &self,
+        opts: &CValue,
+        sink: &mut import::StageSink<'_, '_>,
+        report: &mut ReportBuilder,
+    ) -> Result<(), IoError> {
+        let mut data = vec![];
+        let mut chunk = vec![0u8; 65536];
+        loop {
+            let n = sink.source().read_bounded(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            sink.source().budget_mut().charge_alloc(n as u64, Position::byte(data.len() as u64))?;
+            data.extend_from_slice(chunk.get(..n).ok_or_else(|| bad("read"))?);
+        }
+        let caller = sink.caller_unit();
+        let model = read(&data, caller, self.override_unit(opts), sink.source().budget_mut())
+            .map_err(|e| sink.reject(e.code, None, e.limit.into_iter().map(str::to_owned)))?;
+        sink.declare_unit(model.declared);
+        sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
+        if model.ignored_extensions > 0 {
+            report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
+        }
+        for (i, item) in model.items.iter().enumerate() {
+            // Each occurrence owns a frame chain. The payload embeds the
+            // untransformed object mesh in metres, not a world-space copy.
+            let at = Position::byte(0);
+            let cost = (item.geometry.counts.vertices + item.geometry.counts.faces)
+                .saturating_mul(24)
+                .saturating_add(64 + item.frames.len() as u64 * 96);
+            sink.source().budget_mut().charge_alloc(cost.saturating_mul(2), at)?;
+            let mut bytes = b"FID3MF01".to_vec();
+            bytes.extend(item.object.to_le_bytes());
+            bytes.extend((item.frames.len() as u32).to_le_bytes());
+            for frame in &item.frames {
+                for n in frame {
+                    bytes.extend(n.to_le_bytes());
+                }
+            }
+            bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
+            report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
+            report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
+            sink.add_entity("geo.mesh", &UntrustedText::new(&format!("3mf-{}-{i}", item.object)), &bytes, at, report)?;
+        }
+        Ok(())
+    }
+}
+impl export::Writer for Codec {
+    type Source = [Item];
+    fn format(&self) -> &FormatId {
+        &self.format
+    }
+    fn version(&self) -> &VersionToken {
+        &self.info.version
+    }
+    fn write(
+        &self,
+        items: &[Item],
+        opts: &CValue,
+        sink: &mut dyn export::ByteSink,
+        _: &mut ReportBuilder,
+    ) -> Result<(), IoError> {
+        let Obj(map) = opts else { return Err(bad("bad_options")) };
+        let unit = match map.get("unit") {
+            None => None,
+            Some(Str(s)) => {
+                Some(UNITS.iter().map(|p| p.0).find(|u| u.symbol() == s).ok_or_else(|| bad("unit_unsupported"))?)
+            }
+            _ => return Err(bad("bad_options")),
+        };
+        sink.write_bytes(&write(items, unit).map_err(refusal)?)
+    }
+}
+fn normalize(path: &mut String) {
+    if !path.starts_with("root://") {
+        if let Some(rest) = path.strip_prefix("root:") {
+            *path = format!("root://{rest}");
+        }
+    }
+}
+/// Bind caller parameters to the checked staging envelope. Propagate file
+/// diagnostics rather than returning the skeleton's generic reader refusal.
+pub fn prepare(
+    env: &import::ImportEnv<'_>,
+    value: &CValue,
+    blobs: Option<&mut dyn import::BlobSink>,
+) -> TmfResult<import::PreparedImport> {
+    use import::ImportRun;
+    let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
+    if let Some(v) = params.remove("override_unit") {
+        let Obj(options) = params.entry("options".into()).or_insert_with(|| Obj(BTreeMap::new())) else {
+            return Err("bad_options".into());
+        };
+        if options.insert("override_unit".into(), v).is_some() {
+            return Err("bad_options".into());
+        }
+    }
+    let mut p = import::ImportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
+    normalize(&mut p.source);
+    import_command()?.prepare(env, &p, blobs).map_err(|e| match e {
+        import::ImportError::Diagnostic { code, details, .. } => {
+            let limit = LimitKind::ALL
+                .iter()
+                .map(|kind| kind.as_str())
+                .chain([
+                    "compression_ratio",
+                    "entries",
+                    "attributes",
+                    "name_length",
+                    "text_length",
+                    "token_length",
+                    "uri_length",
+                    "namespaces",
+                ])
+                .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
+            Error { code, limit }
+        }
+        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
+        _ => e.code().into(),
+    })
+}
+pub fn run_export(
+    env: &export::ExportEnv<'_>,
+    value: &CValue,
+    meshes: &BTreeMap<String, Item>,
+) -> TmfResult<export::ExportOutput> {
+    use export::ExportRun;
+    let p = export_params(value)?;
+    let items = export_ids(&p)
+        .iter()
+        .map(|id| meshes.get(id).cloned().ok_or("mesh_not_found"))
+        .collect::<Result<Vec<_>, _>>()?;
+    export_command()?.run(env, &p, &items).map_err(|e| e.code().into())
+}
+pub fn export_params(value: &CValue) -> TmfResult<export::ExportParams> {
+    let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
+    let refs = params.remove("meshes").ok_or("bad_params")?;
+    if params.insert("source".into(), refs).is_some() {
+        return Err("bad_params".into());
+    }
+    if let Some(v) = params.remove("unit") {
+        let Obj(options) = params.entry("options".into()).or_insert_with(|| Obj(BTreeMap::new())) else {
+            return Err("bad_options".into());
+        };
+        if options.insert("unit".into(), v).is_some() {
+            return Err("bad_options".into());
+        }
+    }
+    let mut p = export::ExportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
+    normalize(&mut p.target);
+    Ok(p)
+}
+pub fn export_ids(p: &export::ExportParams) -> &[String] {
+    match &p.source {
+        export::SourceRef::One(id) => std::slice::from_ref(id),
+        export::SourceRef::Selection(ids) => ids.as_slice(),
+    }
+}
+
+/// Rehydrate a checked staged occurrence for export without reopening the source file.
+pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
+    fn take<const N: usize>(bytes: &mut &[u8]) -> TmfResult<[u8; N]> {
+        let (head, rest) = bytes.split_at_checked(N).ok_or("truncated_file")?;
+        *bytes = rest;
+        head.try_into().map_err(|_| "truncated_file".into())
+    }
+    if take::<8>(&mut bytes)? != *b"FID3MF01" {
+        return Err("malformed".into());
+    }
+    let object = u32::from_le_bytes(take(&mut bytes)?);
+    let count = u32::from_le_bytes(take(&mut bytes)?);
+    if !(1..=64).contains(&count) || object == 0 {
+        return Err("malformed".into());
+    }
+    budget.charge_alloc(u64::from(count) * 96, Position::byte(16))?;
+    let mut frames = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut frame = [0_f64; 12];
+        for v in &mut frame {
+            *v = f64::from_le_bytes(take(&mut bytes)?);
+            if !v.is_finite() {
+                return Err("malformed".into());
+            }
+        }
+        frames.push(frame);
+    }
+    let geometry = crate::stl::decode_staged_geometry(
+        bytes,
+        LengthUnit::M,
+        fid_geo_types::FrameRef::from_bytes([0; 16]),
+        crate::SourcePrecision::F64,
+        budget,
+    )?;
+    Ok(Item { object, frames, geometry: std::sync::Arc::new(geometry) })
+}

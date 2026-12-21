@@ -42,6 +42,7 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     let mut defs = src::reg::command_defs()?;
     defs.push(cover::gen::command_def()?);
     defs.push(src::gate::command_def()?);
+    defs.push(study::proto::command_def()?);
     defs.extend(templ::command_defs()?);
     Ok(defs)
 }

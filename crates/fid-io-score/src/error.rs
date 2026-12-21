@@ -41,7 +41,7 @@ impl CorpError {
         }
     }
 
-    pub(crate) fn malformed(at: impl Into<String>, detail: impl Into<String>) -> CorpError {
+    pub fn malformed(at: impl Into<String>, detail: impl Into<String>) -> CorpError {
         CorpError::Malformed { at: at.into(), detail: detail.into() }
     }
 }

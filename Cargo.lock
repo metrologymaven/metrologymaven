@@ -1192,6 +1192,8 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-fixes",
+ "fid-geo-frame",
  "fid-registry",
  "fid-registry-build",
  "fid-types",
@@ -1384,6 +1386,8 @@ dependencies = [
 name = "fid-compose"
 version = "0.0.1"
 dependencies = [
+ "base64",
+ "fid-accept",
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
@@ -1391,16 +1395,23 @@ dependencies = [
  "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
+ "fid-fit",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-inbox",
+ "fid-io-cad-export",
+ "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",
+ "fid-io-score",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
  "fid-mig",
+ "fid-num",
  "fid-project",
  "fid-project-cmd",
  "fid-qif",
@@ -1888,7 +1899,11 @@ dependencies = [
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-nurbs",
+ "fid-io-reg",
+ "fid-io-step",
  "fid-num",
+ "fid-registry",
+ "fid-replay",
  "fid-types",
  "fid-uuid",
 ]
@@ -1899,7 +1914,9 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-io-e57",
+ "fid-io-mesh",
  "fid-io-reg",
+ "fid-io-score",
  "fid-num",
  "fid-types",
  "fid-xml",
@@ -1959,6 +1976,7 @@ dependencies = [
 name = "fid-io-mesh"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-canon",
  "fid-geo-frame",
  "fid-geo-types",
@@ -1967,6 +1985,8 @@ dependencies = [
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-xml",
+ "flate2",
  "sha2 0.10.9",
 ]
 
@@ -2024,6 +2044,24 @@ dependencies = [
  "fid-types",
  "fid-xml",
  "flate2",
+ "sha2 0.10.9",
+ "toml",
+]
+
+[[package]]
+name = "fid-io-score"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-types",
+ "fid-io-mesh",
+ "fid-io-reg",
+ "fid-io-res",
+ "fid-io-step",
+ "fid-project",
+ "fid-qif",
+ "fid-types",
  "sha2 0.10.9",
  "toml",
 ]
@@ -2259,15 +2297,18 @@ dependencies = [
 name = "fid-outreach"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "crc32fast",
  "fid-canon",
  "fid-types",
  "fid-vocab",
  "flate2",
+ "glob",
  "pulldown-cmark",
  "regex",
  "roxmltree 0.21.2",
  "semver",
+ "serde_json",
  "sha2 0.10.9",
  "shlex",
  "tempfile",
@@ -2514,6 +2555,8 @@ dependencies = [
  "fid-geo-cmd",
  "fid-geo-types",
  "fid-hal-runtime",
+ "fid-io-cad-export",
+ "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",
  "fid-jobs",
@@ -2677,6 +2720,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-io-res",
  "fid-journal",
  "fid-program",
  "fid-program-rec",
@@ -3464,6 +3508,12 @@ name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gpu-alloc"
