@@ -17,12 +17,14 @@
 //!   cap and the canonical digest that excludes the signature block (`HAL.IDL.PROFILE`).
 //! - [`negotiate`]: capability declarations, the runtime-support table, the fail-closed
 //!   negotiation function and the capability-package semver rules (`HAL.IDL.NEG`).
-//! - [`caps`]: the sensor capability packages; so far [`caps::stream`], the shared streaming
+//! - [`caps`]: device capability packages including [`caps::stream`], the shared streaming
 //!   template, the vendor-extension rule and the `Stream-common@1` profile
 //!   (`HAL.IDL.SENS.STREAM`); [`caps::linescan`], the `LineScan@1` package with its
 //!   columnar profile batches and `LineScan-core@1` (`HAL.IDL.SENS.LINE`); and
 //!   [`caps::gauge`] and [`caps::environment`], the `Gauge@1` and `Environment@1` packages
 //!   with their readings, reading batches and core profiles (`HAL.IDL.SENS.GAUENV`).
+//!   [`caps::rotary`] and [`caps::tactile`] define read-only axis reports and tactile
+//!   probe payloads (`HAL.IDL.CNC.ROT` and `HAL.IDL.CNC.TACT`).
 
 pub mod base;
 pub mod caps;
@@ -92,3 +94,9 @@ pub use caps::gauge::{
 };
 
 pub use caps::environment::{EnvBatch, EnvReading, EnvironmentPackage, EnvironmentSettings, ENVIRONMENT_CORE};
+
+pub use caps::rotary::{AngleReport, AxisInfo, AxisKind, RotaryError, RotaryPackage, ROTARY_CORE};
+
+pub use caps::tactile::{
+    ProbePoint, ScanPointBatch, TactileError, TactileOperation, TactileProbePackage, TipInfo, TACTILE_CORE,
+};

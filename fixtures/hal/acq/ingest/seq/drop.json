@@ -1,0 +1,5 @@
+[
+  {"seq_from": "0", "seq_to": "99", "bytes": "1000000", "payload_schema": "line-scan-profile/1"},
+  {"seq_from": "100", "seq_to": "199", "bytes": "1000000", "payload_schema": "line-scan-profile/1"},
+  {"seq_from": "300", "seq_to": "399", "bytes": "1000000", "payload_schema": "line-scan-profile/1"}
+]

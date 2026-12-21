@@ -414,6 +414,12 @@ impl DeviceText {
         self.truncated
     }
 
+    /// A reference must be complete and contain more than whitespace.
+    /// Check the original text without exposing the raw device string.
+    pub fn is_complete_reference(&self) -> bool {
+        !self.truncated && !self.text.raw().trim().is_empty()
+    }
+
     /// The wire value.
     pub fn to_value(&self) -> CValue {
         obj([("bytes", CValue::Str(self.text.raw().to_string())), ("truncated", CValue::Bool(self.truncated))])
