@@ -179,7 +179,7 @@ select_tip selects an already qualified tip without rack or axis motion. It cann
 - A probe-point/1 record carries three coordinates in m in a machine or device frame and a three-component \
 unit direction pointing out of the material. The squared length may differ from 1 by at most 16 binary64 epsilons. \
 The radius in m accompanies even a compensated point. Quality is optional and ranges from 0 to 1.\n\
-- Each scan uses one tip and frame. Its inclusive sequence range, mask and columns share one row count. \
+- Each scan-point-batch/1 (tactile.scan_points) uses one tip and frame. Its inclusive sequence range, mask and columns share one row count. \
 Valid rows carry x, y, z in m and unit directions i, j, k. Masked rows keep their timestamps.\n\
 - Times are integer nanoseconds. Host time never decreases. Device time is optional and increases strictly.\n";
 

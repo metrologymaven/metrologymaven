@@ -23,6 +23,8 @@ pub use package::{
 
 /// Wire tag for a single probe point.
 pub const POINT_TAG: &str = "probe-point/1";
+/// Stamp payload tag for the `tactile.scan_points` columnar batch.
+pub const SCAN_TAG: &str = "scan-point-batch/1";
 
 /// A failed payload check. Codes are stable across the JSON and typed APIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

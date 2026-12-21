@@ -3,6 +3,7 @@
 
 use fid_canon::CValue;
 use fid_hal_idl::base::device::MAX_DCC_DIGESTS;
+use fid_hal_idl::caps::{environment, linescan, rotary, tactile};
 use fid_hal_idl::stamp::{AlgorithmSource, BatchRef, CalibrationStatus, ClaimedQuantity, MAX_METHOD_CHARS};
 use fid_hal_idl::{
     CalDate, CalibrationState, CapabilityPackage, ErrorCode, ExternalClaim, Quantity, SiUnit, UntrustedText,
@@ -162,11 +163,30 @@ impl CapabilitySchema {
     ) -> Result<Self, PolicyInputInvalid> {
         let package = P::description();
         package.validate().map_err(|_| PolicyInputInvalid)?;
-        let schema = package.batch_schemas.iter().find(|s| s.id == payload_schema).ok_or(PolicyInputInvalid)?;
+        // Rotary has a scalar response instead of a batch layout. Use the same field
+        // and unit as its wire decoder. Require a package match even for an empty list.
+        let scalar = package.manifest.name == rotary::PACKAGE_NAME && payload_schema == rotary::REPORT_TAG;
+        let columns = if scalar {
+            &[][..]
+        } else {
+            let id = match payload_schema {
+                tactile::SCAN_TAG | tactile::POINT_TAG => tactile::BATCH_SCHEMA_ID,
+                linescan::HEADER_TAG | "line-scan-profile/1" => linescan::BATCH_SCHEMA_ID,
+                environment::BATCH_TAG | environment::READING_TAG => environment::BATCH_SCHEMA_ID,
+                // Gauge's wire tag covers both lengths and angles. The caller selects
+                // the batch schema with gauge::batch_schema_for before projecting it.
+                id => id,
+            };
+            &package.batch_schemas.iter().find(|s| s.id == id).ok_or(PolicyInputInvalid)?.columns[..]
+        };
         let mut raw = BTreeMap::new();
         for &field in raw_fields {
-            let column = schema.columns.iter().find(|c| c.name == field).ok_or(PolicyInputInvalid)?;
-            if raw.insert(column.name.clone(), column.unit).is_some() {
+            let unit = if scalar && field == rotary::ANGLE_FIELD {
+                rotary::ANGLE_UNIT
+            } else {
+                columns.iter().find(|c| c.name == field).ok_or(PolicyInputInvalid)?.unit
+            };
+            if raw.insert(field.into(), unit).is_some() {
                 return Err(PolicyInputInvalid);
             }
         }
@@ -227,7 +247,7 @@ impl Classification {
 /// Only exact field and SI unit matches are observations.
 pub fn classify(q: &ReportedQuantity, cap: &CapabilitySchema) -> Classification {
     if cap.raw.get(&q.claim.quantity) == Some(&q.value.unit()) {
-        Classification::Observation { field: q.claim.quantity.clone(), value: q.value, batch: q.claim.batch.clone() }
+        Classification::Observation { field: q.claim.quantity.clone(), value: q.value, batch: q.claim.batch }
     } else {
         Classification::ExternalClaim(q.claim.clone())
     }

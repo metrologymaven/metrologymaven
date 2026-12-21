@@ -36,21 +36,36 @@ pub enum Admission {
     Reject(Gap),
 }
 
-/// Negotiation grants capability majors, not arbitrary schema strings. Match the
-/// package's batch IDs and wire tags exactly. `line-scan-profile/1` is the payload ID
-/// of the v0 LineScan stamp. A prefix, unknown spelling or different major fails closed.
-fn schema_granted(schema: &str, negotiated: &NegotiationResult) -> bool {
-    let package = match schema {
-        linescan::HEADER_TAG | linescan::BATCH_SCHEMA_ID | "line-scan-profile/1" => linescan::PACKAGE_NAME,
-        gauge::READING_TAG | gauge::BATCH_TAG | gauge::BATCH_SCHEMA_ID | gauge::ANGLE_BATCH_SCHEMA_ID => {
-            gauge::PACKAGE_NAME
-        }
-        environment::READING_TAG | environment::BATCH_TAG | environment::BATCH_SCHEMA_ID => environment::PACKAGE_NAME,
-        tactile::POINT_TAG | tactile::BATCH_SCHEMA_ID => tactile::PACKAGE_NAME,
-        rotary::REPORT_TAG => rotary::PACKAGE_NAME,
-        _ => return false,
-    };
-    negotiated.granted(package).is_some_and(|grant| grant.major == 1)
+impl BatchHeader {
+    /// Exact package and wire tag pairs for the implemented major-1 payloads.
+    /// Package batch IDs contain dots and cannot go directly into a v0 stamp.
+    fn schema(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.payload_schema.as_str() {
+            linescan::HEADER_TAG | linescan::BATCH_SCHEMA_ID => (linescan::PACKAGE_NAME, linescan::HEADER_TAG),
+            "line-scan-profile/1" => (linescan::PACKAGE_NAME, "line-scan-profile/1"),
+            gauge::READING_TAG => (gauge::PACKAGE_NAME, gauge::READING_TAG),
+            gauge::BATCH_TAG | gauge::BATCH_SCHEMA_ID | gauge::ANGLE_BATCH_SCHEMA_ID => {
+                (gauge::PACKAGE_NAME, gauge::BATCH_TAG)
+            }
+            environment::READING_TAG => (environment::PACKAGE_NAME, environment::READING_TAG),
+            environment::BATCH_TAG | environment::BATCH_SCHEMA_ID => {
+                (environment::PACKAGE_NAME, environment::BATCH_TAG)
+            }
+            tactile::POINT_TAG => (tactile::PACKAGE_NAME, tactile::POINT_TAG),
+            tactile::SCAN_TAG | tactile::BATCH_SCHEMA_ID => (tactile::PACKAGE_NAME, tactile::SCAN_TAG),
+            rotary::REPORT_TAG => (rotary::PACKAGE_NAME, rotary::REPORT_TAG),
+            _ => return None,
+        })
+    }
+
+    /// Wire ID to use for an admitted payload in both the envelope and its stamp.
+    pub fn stamp_schema(&self) -> Option<&'static str> {
+        self.schema().map(|(_, tag)| tag)
+    }
+
+    fn schema_granted(&self, negotiated: &NegotiationResult) -> bool {
+        self.schema().and_then(|(package, _)| negotiated.granted(package)).is_some_and(|grant| grant.major == 1)
+    }
 }
 
 /// One stream's successor and gap history. The default stream starts at sequence zero.
@@ -58,6 +73,8 @@ fn schema_granted(schema: &str, negotiated: &NegotiationResult) -> bool {
 pub struct SeqState {
     expected: Option<u64>,
     pending_gaps: Vec<Gap>,
+    /// Gaps already handed off during a long run of rejections.
+    drained_through: Option<u64>,
 }
 
 impl Default for SeqState {
@@ -69,15 +86,16 @@ impl Default for SeqState {
 impl SeqState {
     /// Start at the sequence number advertised when opening the stream.
     pub fn new(expected: u64) -> Self {
-        Self { expected: Some(expected), pending_gaps: Vec::new() }
+        Self { expected: Some(expected), pending_gaps: Vec::new(), drained_through: None }
     }
 
-    /// Next sequence number, or `None` after the last representable number.
+    /// Successor of the last admission, or `None` after admitting sequence `u64::MAX`.
     pub fn expected(&self) -> Option<u64> {
         self.expected
     }
 
-    /// All undelivered gap events in arrival order.
+    /// All undelivered gaps. Entries from the expected successor onward are provisional
+    /// until the next admission, or until handed off by [`Self::take_pending_gaps`].
     pub fn pending_gaps(&self) -> &[Gap] {
         &self.pending_gaps
     }
@@ -92,15 +110,51 @@ impl SeqState {
     /// Transfer the pending events once to the next stamp or, if stopping, the stop summary.
     /// The sink owns assembly of the enclosing sequence range.
     pub fn take_pending_gaps(&mut self) -> Vec<Gap> {
+        if let Some(last) = self.pending_gaps.last() {
+            self.drained_through = Some(last.to);
+        }
         std::mem::take(&mut self.pending_gaps)
+    }
+
+    /// A retry replaces provisional losses from its first sequence onward.
+    /// Previously admitted ranges and their preceding gaps are always earlier.
+    fn clip_at(&mut self, first: u64) {
+        while self.pending_gaps.last().is_some_and(|gap| gap.from >= first) {
+            self.pending_gaps.pop();
+        }
+        if let Some(last) = self.pending_gaps.last_mut() {
+            // last.from < first, so the subtraction is defined.
+            last.to = last.to.min(first - 1);
+        }
+    }
+
+    /// An explicit rejection supersedes any inferred jump it overlaps. Preserve
+    /// the reasons on both sides, with at most two extra entries after splitting.
+    fn record_rejection(&mut self, mut gap: Gap) {
+        if let Some(to) = self.drained_through {
+            if gap.to <= to {
+                return;
+            }
+            gap.from = gap.from.max(to + 1);
+        }
+        let gaps = &mut self.pending_gaps;
+        let start = gaps.partition_point(|g| g.to < gap.from);
+        if start == gaps.len() {
+            gaps.push(gap);
+            return;
+        }
+        let end = gaps.partition_point(|g| g.from <= gap.to);
+        let prefix = gaps.get(start).filter(|g| g.from < gap.from).map(|g| Gap { to: gap.from - 1, ..*g });
+        let suffix =
+            gaps.get(..end).and_then(|s| s.last()).filter(|g| g.to > gap.to).map(|g| Gap { from: gap.to + 1, ..*g });
+        gaps.splice(start..end, prefix.into_iter().chain([gap]).chain(suffix));
     }
 
     /// Check one header after the sink checks [`Self::needs_drain`]. A forward jump
     /// uses the most recent session event, if any.
-    /// An in-order range rejected for size or schema is accounted for as `REJECTED`
-    /// so the next batch does not count it again as `DEVICE_DROP`. Overlaps and
-    /// reversed ranges are returned verbatim to the caller without moving the
-    /// successor or marking previously received data as missing.
+    /// Only an admission advances the successor. A size or schema rejection records
+    /// a provisional gap so a valid retry can recover the data. Overlaps with prior
+    /// admissions and reversed ranges cannot mark received data as missing.
     pub fn check(&mut self, h: &BatchHeader, events: &[SessionEvent], negotiated: &NegotiationResult) -> Admission {
         let rejected = Gap { from: h.seq_from, to: h.seq_to, reason: GapReason::Rejected };
         if h.seq_from > h.seq_to {
@@ -109,19 +163,24 @@ impl SeqState {
         let Some(expected) = self.expected.filter(|&n| h.seq_from >= n) else {
             return Admission::Reject(rejected);
         };
-        if h.seq_from > expected {
+        // Never report a rejected span twice, even after the sink drained a full queue.
+        let through = self.pending_gaps.last().map(|gap| gap.to).or(self.drained_through);
+        let uncovered = through.map_or(expected, |to| expected.max(to.saturating_add(1)));
+        if h.seq_from > uncovered {
             let reason = match events.last() {
                 Some(SessionEvent::CommLost) => GapReason::CommLost,
                 Some(SessionEvent::DriverRestart) => GapReason::DriverRestart,
                 None => GapReason::DeviceDrop,
             };
-            self.pending_gaps.push(Gap { from: expected, to: h.seq_from - 1, reason });
+            self.pending_gaps.push(Gap { from: uncovered, to: h.seq_from - 1, reason });
         }
-        self.expected = h.seq_to.checked_add(1);
-        if h.bytes > MAX_BATCH_BYTES || !schema_granted(&h.payload_schema, negotiated) {
-            self.pending_gaps.push(rejected);
+        if h.bytes > MAX_BATCH_BYTES || !h.schema_granted(negotiated) {
+            self.record_rejection(rejected);
             return Admission::Reject(rejected);
         }
+        self.clip_at(h.seq_from);
+        self.expected = h.seq_to.checked_add(1);
+        self.drained_through = None;
         Admission::Admit
     }
 }

@@ -132,7 +132,7 @@ fn reports(file: &str, cap: &CapabilitySchema) -> (BatchRef, Vec<Classification>
                 text(row, "field"),
                 Quantity::from_value(field(row, "value").clone()).unwrap(),
                 text(row, "method"),
-                batch.clone(),
+                batch,
             )
             .unwrap();
             let result = classify(&q, cap);
@@ -184,6 +184,28 @@ fn arm_fit_is_an_untrusted_claim_even_when_it_uses_the_same_unit_as_position() {
 }
 
 #[test]
+fn scalar_rotary_report_uses_the_wire_field_and_radian_unit() {
+    use fid_hal_idl::{caps::rotary, AngleReport, RotaryPackage};
+
+    let report = AngleReport::from_json(include_bytes!("../../../fixtures/hal/idl/cnc/rot/report_ok.json")).unwrap();
+    let schema = CapabilitySchema::from_package::<RotaryPackage>(rotary::REPORT_TAG, &["angle"]).unwrap();
+    let (batch, _) = reports("gauge_report", &gauge_schema());
+    let q = |field, value| ReportedQuantity::new(field, value, "rotary head", batch).unwrap();
+    assert!(
+        matches!(classify(&q("angle", report.angle), &schema), Classification::Observation { value, .. } if value == report.angle)
+    );
+    let length = Quantity::new(report.angle.value(), SiUnit::Metre).unwrap();
+    for derived in [q("mean", report.angle), q("angle", length)] {
+        assert!(matches!(classify(&derived, &schema), Classification::ExternalClaim(_)));
+    }
+    assert!(CapabilitySchema::from_package::<RotaryPackage>(rotary::REPORT_TAG, &["mean"]).is_err());
+    assert!(CapabilitySchema::from_package::<GaugePackage>(rotary::REPORT_TAG, &["angle"]).is_err());
+    for tag in [tactile::SCAN_TAG, tactile::POINT_TAG] {
+        assert!(CapabilitySchema::from_package::<TactileProbePackage>(tag, &["x", "y", "z"]).is_ok());
+    }
+}
+
+#[test]
 fn schema_and_report_boundaries_fail_closed() {
     for (schema, fields) in [
         ("missing", &["value"][..]),
@@ -196,12 +218,12 @@ fn schema_and_report_boundaries_fail_closed() {
     let cap = gauge_schema();
     let (batch, _) = reports("gauge_report", &cap);
     let angle = Quantity::new(0.1, SiUnit::Radian).unwrap();
-    let q = ReportedQuantity::new("value", angle, "read", batch.clone()).unwrap();
+    let q = ReportedQuantity::new("value", angle, "read", batch).unwrap();
     assert!(matches!(classify(&q, &cap), Classification::ExternalClaim(_)));
     let angles = CapabilitySchema::from_package::<GaugePackage>(gauge::ANGLE_BATCH_SCHEMA_ID, &["value"]).unwrap();
     assert!(matches!(classify(&q, &angles), Classification::Observation { .. }));
     for (name, method) in [("bad\nname", "read"), ("mean", ""), ("value", &"x".repeat(MAX_METHOD_CHARS + 1))] {
-        let err = ReportedQuantity::new(name, angle, method, batch.clone()).unwrap_err();
+        let err = ReportedQuantity::new(name, angle, method, batch).unwrap_err();
         assert_eq!(err.code(), "policy_input_invalid");
     }
 }

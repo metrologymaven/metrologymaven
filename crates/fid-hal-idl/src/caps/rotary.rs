@@ -20,6 +20,9 @@ pub const PACKAGE_NAME: &str = "Rotary";
 pub const PACKAGE_VERSION: &str = "1.0.0";
 pub const PROFILE_ID: &str = "Rotary-core@1";
 pub const REPORT_TAG: &str = "angle-report/1";
+/// The scalar observation field and its only permitted unit.
+pub const ANGLE_FIELD: &str = "angle";
+pub const ANGLE_UNIT: SiUnit = SiUnit::Radian;
 
 /// Kind of axis declared in `describe_axes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,14 +140,14 @@ pub struct AngleReport {
     pub indexed: bool,
 }
 
-const REPORT_FIELDS: [&str; 7] = ["angle", "axis_id", "indexed", "kind", "schema", "t_dev", "t_host"];
+const REPORT_FIELDS: [&str; 7] = [ANGLE_FIELD, "axis_id", "indexed", "kind", "schema", "t_dev", "t_host"];
 
 impl AngleReport {
     /// Reject angles outside (-pi, pi] without changing the device reading.
     pub fn validate(&self) -> Result<(), RotaryError> {
         check_identity("axis_id", &self.axis_id)?;
-        if self.angle.unit() != SiUnit::Radian {
-            return Err(ReadingError::unit("angle", self.angle.unit()).into());
+        if self.angle.unit() != ANGLE_UNIT {
+            return Err(ReadingError::unit(ANGLE_FIELD, self.angle.unit()).into());
         }
         let angle = self.angle.value();
         if angle <= -PI || angle > PI {
@@ -160,7 +163,7 @@ impl AngleReport {
             ("schema", text(REPORT_TAG)),
             ("axis_id", untrusted(&self.axis_id)),
             ("kind", text(self.kind.as_str())),
-            ("angle", self.angle.to_value()),
+            (ANGLE_FIELD, self.angle.to_value()),
             ("t_dev", CValue::I64(self.t_dev)),
             ("t_host", CValue::I64(self.t_host)),
             ("indexed", CValue::Bool(self.indexed)),
@@ -179,7 +182,7 @@ impl AngleReport {
         let report = Self {
             axis_id: fields.identity("axis_id")?,
             kind: AxisKind::read(&fields)?,
-            angle: fields.quantity("angle")?,
+            angle: fields.quantity(ANGLE_FIELD)?,
             t_dev: fields.i64("t_dev")?,
             t_host: fields.i64("t_host")?,
             indexed: *indexed,
@@ -255,7 +258,7 @@ fn definitions() -> BTreeMap<String, CValue> {
     );
     let report = closed(
         vec![
-            ("angle", def_ref("Angle")),
+            (ANGLE_FIELD, def_ref("Angle")),
             ("axis_id", def_ref("AxisId")),
             ("indexed", obj(vec![("type", text("boolean"))])),
             ("kind", def_ref("AxisKind")),
@@ -271,7 +274,10 @@ fn definitions() -> BTreeMap<String, CValue> {
         ("AxisKind".into(), enumeration(&kinds)),
         (
             "Angle".into(),
-            closed(vec![("unit", enumeration(&["rad"])), ("value", string_schema(18))], &["unit", "value"]),
+            closed(
+                vec![("unit", enumeration(&[ANGLE_UNIT.as_str()])), ("value", string_schema(18))],
+                &["unit", "value"],
+            ),
         ),
         ("AxisInfo".into(), info),
         ("AngleReport".into(), report),

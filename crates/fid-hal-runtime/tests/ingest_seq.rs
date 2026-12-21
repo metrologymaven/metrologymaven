@@ -100,7 +100,9 @@ fn ac3_ac4_ac5_overlap_size_and_schema_fail_but_stream_continues() {
     let too_large = rejected(200, 299);
     let unsupported = rejected(300, 399);
     assert_eq!(stream.check(&script[1], &[], &granted), Admission::Reject(too_large));
+    assert_eq!(stream.expected(), Some(200));
     assert_eq!(stream.check(&script[2], &[], &granted), Admission::Reject(unsupported));
+    assert_eq!(stream.expected(), Some(200));
     assert_eq!(stream.check(&script[3], &[], &granted), Admission::Admit);
     assert_eq!(stream.take_pending_gaps(), [too_large, unsupported]);
     assert_eq!(stream.expected(), Some(500));
@@ -134,6 +136,64 @@ fn sink_can_reserve_space_for_both_gaps_before_checking() {
     assert!(stream.needs_drain());
     assert_eq!(stream.take_pending_gaps().len(), stamp::MAX_GAPS);
     assert!(!stream.needs_drain());
+    assert_eq!(stream.expected(), Some(0));
+    assert_eq!(stream.check(&batch(n + 2, n + 3), &[], &granted), Admission::Admit);
+    assert!(stream.pending_gaps().is_empty());
+}
+
+#[test]
+fn rejected_end_of_space_cannot_exhaust_a_stream() {
+    let granted = session();
+    for invalid in [
+        BatchHeader { bytes: u64::MAX, ..batch(200, u64::MAX) },
+        BatchHeader { payload_schema: "unknown/1".into(), ..batch(200, u64::MAX) },
+    ] {
+        let mut stream = SeqState::new(200);
+        let rejected = Gap { from: 200, to: u64::MAX, reason: GapReason::Rejected };
+        assert_eq!(stream.check(&invalid, &[], &granted), Admission::Reject(rejected));
+        assert_eq!(stream.expected(), Some(200));
+        assert_eq!(stream.pending_gaps(), [rejected]);
+        assert_eq!(stream.check(&batch(200, 249), &[], &granted), Admission::Admit);
+        assert_eq!(stream.expected(), Some(250));
+        assert!(stream.pending_gaps().is_empty());
+    }
+}
+
+#[test]
+fn a_late_invalid_offer_refines_an_inferred_loss() {
+    let granted = session();
+    let mut stream = SeqState::new(100);
+    for h in [batch(200, 299), batch(130, 149)] {
+        let invalid = BatchHeader { bytes: u64::MAX, ..h };
+        assert!(matches!(stream.check(&invalid, &[SessionEvent::CommLost], &granted), Admission::Reject(_)));
+    }
+    assert_eq!(stream.check(&batch(300, 399), &[], &granted), Admission::Admit);
+    assert_eq!(
+        stream.take_pending_gaps(),
+        [
+            Gap { from: 100, to: 129, reason: GapReason::CommLost },
+            Gap { from: 130, to: 149, reason: GapReason::Rejected },
+            Gap { from: 150, to: 199, reason: GapReason::CommLost },
+            Gap { from: 200, to: 299, reason: GapReason::Rejected },
+        ]
+    );
+}
+
+#[test]
+fn exact_and_partial_retries_keep_only_unrecovered_prefixes() {
+    let granted = session();
+    let mut stream = SeqState::new(100);
+    let invalid = BatchHeader { bytes: u64::MAX, ..batch(200, 299) };
+    for _ in 0..2 {
+        assert!(matches!(stream.check(&invalid, &[SessionEvent::CommLost], &granted), Admission::Reject(_)));
+    }
+    let mut partial = stream.clone();
+    let lost = Gap { from: 100, to: 199, reason: GapReason::CommLost };
+    assert_eq!(stream.check(&batch(200, 299), &[], &granted), Admission::Admit);
+    assert_eq!(stream.take_pending_gaps(), [lost]);
+    assert_eq!(partial.check(&batch(250, 349), &[], &granted), Admission::Admit);
+    assert_eq!(partial.take_pending_gaps(), [lost, Gap { from: 200, to: 249, reason: GapReason::Rejected }]);
+    assert_eq!(partial.expected(), Some(350));
 }
 
 #[test]
@@ -147,16 +207,31 @@ fn known_schema_requires_exact_negotiated_capability_and_major() {
     let support = RuntimeSupport::from_json(include_bytes!("../../../fixtures/hal/idl/neg/support_v1.json")).unwrap();
     let failed = negotiate_json(&support, include_bytes!("../../../fixtures/hal/idl/neg/decl_future.json")).unwrap();
     assert!(matches!(SeqState::default().check(&batch(0, 1), &[], &failed), Admission::Reject(_)));
-    for (name, schema) in [
-        ("LineScan", "linescan.profile_batch"),
-        ("Gauge", "gauge-batch/1"),
-        ("Gauge", "gauge.readings.angle"),
-        ("Environment", "env-batch/1"),
-        ("TactileProbe", "tactile.scan_points"),
-        ("TactileProbe", "probe-point/1"),
-        ("Rotary", "angle-report/1"),
+    let raw = include_bytes!("../../../fixtures/hal/idl/stamp/valid_linescan.json");
+    let Record::Batch(mut envelope) = stamp::validate(raw).unwrap() else { panic!("batch") };
+    for (name, schema, wire) in [
+        ("LineScan", "linescan.profile_batch", "linescan-batch/1"),
+        ("LineScan", "linescan-batch/1", "linescan-batch/1"),
+        ("LineScan", "line-scan-profile/1", "line-scan-profile/1"),
+        ("Gauge", "gauge-reading/1", "gauge-reading/1"),
+        ("Gauge", "gauge-batch/1", "gauge-batch/1"),
+        ("Gauge", "gauge.readings", "gauge-batch/1"),
+        ("Gauge", "gauge.readings.angle", "gauge-batch/1"),
+        ("Environment", "env-reading/1", "env-reading/1"),
+        ("Environment", "env-batch/1", "env-batch/1"),
+        ("Environment", "environment.readings", "env-batch/1"),
+        ("TactileProbe", "tactile.scan_points", "scan-point-batch/1"),
+        ("TactileProbe", "scan-point-batch/1", "scan-point-batch/1"),
+        ("TactileProbe", "probe-point/1", "probe-point/1"),
+        ("Rotary", "angle-report/1", "angle-report/1"),
     ] {
         let h = BatchHeader { payload_schema: schema.into(), ..batch(0, 1) };
+        assert_eq!(h.stamp_schema(), Some(wire));
+        envelope.payload_schema = h.stamp_schema().unwrap().into();
+        envelope.stamp.payload_schema.clone_from(&envelope.payload_schema);
+        envelope.stamp.capability.name = name.into();
+        let bytes = envelope.canonical_bytes().unwrap();
+        assert!(stamp::validate(&bytes).is_ok(), "{schema}");
         let mut result = granted.clone();
         for major in [1, 2] {
             let grant = Negotiated { major, minor: 0, features: vec![], deprecated: false };
