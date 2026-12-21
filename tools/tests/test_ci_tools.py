@@ -126,6 +126,12 @@ class TestCiScope(unittest.TestCase):
         self.assertEqual(out["wasm_crates"], "fid-geo-nurbs,fid-num")
         self.assertEqual(out["run_nurbs_oracle"], "true")
 
+    def test_golden_calls_run_through_both_kernel_artifacts(self) -> None:
+        for calls in ["fixtures/man/asm/golden-v1.txt", "fixtures/man/repro/calls-reference-v1.txt"]:
+            out = self._run("pull_request", [calls])
+            self.assertEqual((out["run_kernel_repro"], out["run_wasm_kernel"]), ("true", "true"), calls)
+        self.assertEqual(self._run("pull_request", ["fixtures/viz/labels/part20/project.json"])["run_kernel_repro"], "false")
+
     def test_validation_tables_run_the_reference_module(self) -> None:
         out = self._run("pull_request", ["crates/fid-val/rdl/mappings.toml"])
         self.assertEqual((out["run_wasm_kernel"], out["run_wasm32"]), ("true", "true"))

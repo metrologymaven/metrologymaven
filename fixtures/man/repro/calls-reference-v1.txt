@@ -1,4 +1,4 @@
-# KRN.MAN.REPRO golden calls for the reproducible reference artifact (no algorithms registered).
+# KRN.MAN.REPRO golden calls for the reproducible reference artifact (no test algorithms registered).
 # Written by fixtures/man/repro/make_fixtures.py from fixtures/man/wasm/calls-v1.txt. CC-BY-4.0.
 # Format: <name><TAB><any | wasm><TAB><canonical call><TAB><runner exit><TAB><expected stdout>.
 kci-call-00	any	{"algorithm":"test.echo.identity@1.0.0","inputs":[],"params":""}	1	{"error":"unknown_algorithm"}
