@@ -210,6 +210,10 @@ impl PackageDescription {
         let mut op_names = BTreeSet::new();
         for (i, op) in self.operations.iter().enumerate() {
             let op_ptr = format!("/operations/{i}");
+            // HAL.IDL.CNC.ROT applies even to a modified or imported Rotary description.
+            if self.manifest.name == crate::caps::rotary::PACKAGE_NAME && op.class != SideEffect::R0 {
+                return Err(PackageError::invalid(format!("{op_ptr}/class"), "rotary_has_actuation"));
+            }
             let name_ptr = format!("{op_ptr}/name");
             if !is_snake_id(&op.name) {
                 return Err(PackageError::invalid(name_ptr, format!("invalid operation name {:?}", op.name)));

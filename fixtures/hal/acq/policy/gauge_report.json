@@ -1,0 +1,24 @@
+{
+  "batch": {
+    "batch_id": "019a89f6-2000-70a5-9d2c-3b4a59687706",
+    "batch_digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "reports": [
+    {
+      "field": "value",
+      "value": {
+        "unit": "m",
+        "value": "0x3f8999999999999a"
+      },
+      "method": "direct reading"
+    },
+    {
+      "field": "mean",
+      "value": {
+        "unit": "m",
+        "value": "0x3f8999999999999b"
+      },
+      "method": "on-board mean"
+    }
+  ]
+}
