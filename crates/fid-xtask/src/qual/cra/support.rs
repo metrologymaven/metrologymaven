@@ -237,7 +237,7 @@ fn parse_entry(entry: &Value) -> Result<(String, Entry), String> {
 }
 
 /// `YYYY-MM-DD`, as year, month and day; a day that the month has.
-fn date(s: &str) -> Option<(i64, i64, i64)> {
+pub(crate) fn date(s: &str) -> Option<(i64, i64, i64)> {
     let b = s.as_bytes();
     let digits = |r: std::ops::Range<usize>| -> Option<i64> {
         let part = s.get(r)?;
