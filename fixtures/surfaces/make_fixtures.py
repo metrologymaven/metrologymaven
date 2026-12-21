@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Independent stdlib-Python fixture generator for AUTO.SURF.CHECK (AC-1..AC-5).
 
-Builds four fixture trees under `fixtures/surfaces/` from `fixtures/manifest/min-classes.json`
-and `fixtures/mcp/min-classes.tools.json`:
-- `complete/`: complete `cli`, `mcp`, `py`, `docs` surface indexes + exact `mcp/mcp-tools.json`
+Builds four fixture trees under `fixtures/surfaces/` from `fixtures/manifest/min-classes.json`,
+`fixtures/mcp/min-classes.tools.json` and the completion scripts of
+`fixtures/cli/completions/min-classes/` (AUTO.CLI.COMP):
+- `complete/`: complete `cli`, `mcp`, `py`, `docs` surface indexes + exact `mcp/mcp-tools.json`,
+  and the `completions` surface with its four scripts under the `#` header
 - `missing-py/`: identical to `complete/`, with `align.run_bestfit@1` removed from `py/surface-index.json`
 - `orphan/`: identical to `complete/`, with `demo.ghost_cmd@1` added to `cli/surface-index.json`
 - `m1-listed/`: identical to `complete/`, with M1 command `motion.move_axis@1` added to `mcp/surface-index.json`
@@ -23,6 +25,8 @@ MANIFEST = ROOT / "fixtures" / "manifest" / "min-classes.json"
 MCP_TOOLS = ROOT / "fixtures" / "mcp" / "min-classes.tools.json"
 DOCS_FIXTURES = ROOT / "fixtures" / "docs"
 CLI_TREE = ROOT / "fixtures" / "cli" / "min-classes.tree.json"
+COMPLETIONS = ROOT / "fixtures" / "cli" / "completions" / "min-classes"
+COMPLETION_FILES = ("_fid", "fid.bash", "fid.fish", "fid.ps1")
 
 NON_MCP_CLASSES = {"M1", "S1", "A0"}
 
@@ -61,6 +65,10 @@ def build_trees() -> dict[Path, bytes]:
     mcp_tools_raw = MCP_TOOLS.read_bytes()
     docs_files = docs_generated_files()
     cli_tree_raw = CLI_TREE.read_bytes()
+    hash_header = (
+        f"# generated, do not edit\n# manifest {manifest_digest}\n# generator fid-surface-gen 1\n"
+    ).encode("utf-8")
+    completion_files = {name: hash_header + (COMPLETIONS / name).read_bytes() for name in COMPLETION_FILES}
 
     all_cmds: list[tuple[str, int]] = []
     mcp_cmds: list[tuple[str, int]] = []
@@ -93,6 +101,9 @@ def build_trees() -> dict[Path, bytes]:
         }
         for rel, data in docs_files.items():
             tree[base / "docs" / rel] = data
+        for name, data in completion_files.items():
+            tree[base / "completions" / name] = data
+        tree[base / "completions" / "surface-index.json"] = index_bytes(manifest_digest, "completions", all_cmds)
         return tree
 
     files: dict[Path, bytes] = {}
