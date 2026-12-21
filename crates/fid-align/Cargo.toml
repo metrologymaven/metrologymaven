@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Deterministic vector reductions and measured surface acceleration.
+fid-num = { path = "../fid-num" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-dist = { path = "../fid-geo-dist" }
 # The residual report type, builder, fixed-order statistics and digest (ALN.QA.REPORT).
 # Layer kernel.
 fid-align-solve = { path = "../fid-align-solve" }

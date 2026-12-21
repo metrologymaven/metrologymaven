@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fid-geo-frame = { path = "../fid-geo-frame" }
 fid-fit = { path = "../fid-fit" }
 fid-kci = { path = "../fid-kci" }
 fid-num = { path = "../fid-num" }

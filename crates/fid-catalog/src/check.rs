@@ -183,6 +183,20 @@ pub fn entry_value(e: &CatalogEntryRow, tags: &[CatalogText]) -> CValue {
     CValue::Obj(o)
 }
 
+/// Lexical source evidence is part of the indexed result and hence its
+/// content digest. Native results keep exactly their original wire shape.
+pub(crate) fn indexed_value(
+    catalog: &Catalog,
+    e: &CatalogEntryRow,
+    tags: &[CatalogText],
+) -> Result<CValue, CatalogError> {
+    let mut value = entry_value(e, tags);
+    if let (CValue::Obj(fields), Some(source)) = (&mut value, catalog.transcription(e)?) {
+        fields.insert("transcription".into(), source);
+    }
+    Ok(value)
+}
+
 /// Streams the canonical JSON array of entries into a SHA-256.
 struct DigestWriter {
     hasher: Sha256,
@@ -196,9 +210,9 @@ impl DigestWriter {
         DigestWriter { hasher, first: true }
     }
 
-    fn push(&mut self, tag_st: &mut Statement<'_>, e: &CatalogEntryRow) -> Result<(), CheckError> {
+    fn push(&mut self, catalog: &Catalog, tag_st: &mut Statement<'_>, e: &CatalogEntryRow) -> Result<(), CheckError> {
         let tags = read_tags(tag_st, &e.project_id, &e.record_id)?;
-        let bytes = fid_canon::to_canonical_bytes(&entry_value(e, &tags))
+        let bytes = fid_canon::to_canonical_bytes(&indexed_value(catalog, e, &tags)?)
             .map_err(|err| CheckError::Canon(format!("entry cannot be written canonically: {err}")))?;
         if !self.first {
             self.hasher.update(b",");
@@ -240,7 +254,7 @@ pub fn content_digest(catalog: &Catalog) -> Result<Digest, CheckError> {
     // One prepared tag query for the whole pass.
     let mut tag_st = catalog.tag_statement()?;
     let mut w = DigestWriter::new();
-    each_entry(catalog, |e| w.push(&mut tag_st, e))?;
+    each_entry(catalog, |e| w.push(catalog, &mut tag_st, e))?;
     Ok(w.finish())
 }
 

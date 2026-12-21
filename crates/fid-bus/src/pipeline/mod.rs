@@ -1980,6 +1980,7 @@ impl Bus {
                     self.handle.handshake_hosts.as_deref(),
                 )?;
                 self.enter(at, Stage::Effects)?;
+                let unchanged = def.side_effect == SideEffect::W1 && approval.is_none() && ran.unchanged();
                 let CheckedOutcome { checked, result, prepared: raw_prepared } = ran.check(&ctx)?;
                 let prepared = PreparedBatch::new(raw_prepared);
                 check_prepared_allowed(&prepared, def, inv.dry_run, read)?;
@@ -1987,6 +1988,13 @@ impl Bus {
                     resolved.validate_result(val)?;
                 }
                 let (_, _, mut events) = checked.into_parts();
+                if unchanged {
+                    return Ok(if inv.dry_run {
+                        CommandResult::DryRun { events }
+                    } else {
+                        CommandResult::Done { result, events, entry: None, activity: None }
+                    });
+                }
                 // The stage that added each event, recorded in the entry header (CORE.JRN.ENTRY
                 // REQ-013): optional `BranchCreated` from `bus_route`, then handler events, then
                 // the authorisation stage's `RequestApproved`, then optional W3 `BranchProtected`.

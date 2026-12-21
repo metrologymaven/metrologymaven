@@ -792,6 +792,13 @@ impl fmt::Debug for HandlerOutcome {
 /// fn main() {}
 /// ```
 pub trait Handler: Send + Sync {
+    /// A W1 handler can explicitly identify an already-satisfied request.
+    /// Only an empty, validated, synchronous outcome without prepared files
+    /// or approvals can use this path. Other commands remain journaled.
+    fn unchanged(&self, _result: &CValue) -> bool {
+        false
+    }
+
     /// Runs the command against `view` and returns its events in order.
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError>;
 
@@ -1051,6 +1058,12 @@ pub(crate) fn run_stage_extended<'s>(
 }
 
 impl Ran<'_> {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.events.is_empty()
+            && self.prepared.is_empty()
+            && self.result.as_ref().is_some_and(|result| self.entry.handler.unchanged(result))
+    }
+
     /// The effects-check stage of [`run_handler`]: checks the events against the command's own
     /// definition and binds them to its ID and `ctx`'s principal. If the check fails, `Drop`
     /// discards every prepared file automatically.

@@ -297,7 +297,11 @@ fn cmp_balloon(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn ppap_resolved_to_value(fields: &BTreeMap<String, String>, groups: &[PpapColumnGroup], pages: &[PpapPage]) -> CValue {
+pub(crate) fn ppap_resolved_to_value(
+    fields: &BTreeMap<String, String>,
+    groups: &[PpapColumnGroup],
+    pages: &[PpapPage],
+) -> CValue {
     let mut fm = BTreeMap::new();
     for (k, v) in fields {
         fm.insert(k.clone(), CValue::Str(v.clone()));

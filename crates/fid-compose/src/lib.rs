@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod host;
+pub mod inspection;
 mod interop;
 pub mod presence;
 mod quality;

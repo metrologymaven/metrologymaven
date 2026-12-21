@@ -220,7 +220,7 @@ impl ElementRef {
 /// The parameters of an alignment: a map sorted by name. Each keeps its authored text and
 /// unit and its SI value from exactly one rounding (GEO.FRAME.UNITS).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ParamSet(BTreeMap<String, AuthoredQuantity>);
+pub struct ParamSet(BTreeMap<String, AuthoredQuantity>, Option<Digest>);
 
 fn quantity(text: &str, unit: &str) -> Result<AuthoredQuantity, AlignError> {
     let unit = Unit::from_symbol(unit).ok_or_else(|| AlignError::UnknownKind(kept(unit)))?;
@@ -271,8 +271,20 @@ impl ParamSet {
     }
 
     /// `{name: si bits}`: the hashed form.
+    /// Content address of the complete command recipe, separate from authored quantities.
+    pub fn recipe(&self) -> Option<Digest> {
+        self.1
+    }
+    pub(crate) fn bind(&mut self, recipe: Digest) {
+        self.1 = Some(recipe);
+    }
+    fn recipe_pair(&self) -> Option<(String, CValue)> {
+        self.1.map(|d| ("$recipe".into(), digest_value(&d)))
+    }
     fn si_value(&self) -> CValue {
-        CValue::Obj(self.0.iter().map(|(k, q)| (k.clone(), CValue::F64Bits(q.si()))).collect())
+        CValue::Obj(
+            self.0.iter().map(|(k, q)| (k.clone(), CValue::F64Bits(q.si()))).chain(self.recipe_pair()).collect(),
+        )
     }
 
     /// `{name: {"si", "text", "unit"}}`: the stored form.
@@ -288,6 +300,7 @@ impl ParamSet {
                     ]);
                     (k.clone(), v)
                 })
+                .chain(self.recipe_pair())
                 .collect(),
         )
     }
@@ -295,11 +308,15 @@ impl ParamSet {
     /// Reads the stored form. The text is converted again and must give the stored SI bits.
     pub fn from_value(v: &CValue) -> Result<ParamSet, AlignError> {
         let CValue::Obj(o) = v else { return Err(AlignError::BadElement("params")) };
-        if o.len() > MAX_PARAMS {
+        if o.len() > MAX_PARAMS + usize::from(o.contains_key("$recipe")) {
             return Err(AlignError::InputLimit("params"));
         }
         let mut set = ParamSet::new();
         for (name, p) in o {
+            if name == "$recipe" {
+                set.bind(digest_from(p, "recipe")?);
+                continue;
+            }
             if !code_ok(name) || name.len() > MAX_PARAM_NAME {
                 return Err(AlignError::BadElement("param name"));
             }

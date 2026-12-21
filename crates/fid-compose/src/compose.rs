@@ -85,6 +85,13 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "report.add_block@1",
+    "report.add_page@1",
+    "report.apply_template@1",
+    "report.create_report@1",
+    "report.remove_block@1",
+    "report.remove_page@1",
+    "report.save_template@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -259,6 +266,8 @@ impl Composition {
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
         let free = FreeParts {
+            inspection: Arc::default(),
+            catalog_path: None,
             project_root: None,
             viewport: Arc::default(),
             roots: Arc::default(),
@@ -334,6 +343,16 @@ impl Composition {
     /// Use the same approved filesystem snapshot as the host that opened the project.
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
+        self
+    }
+
+    pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
+        self.free.catalog_path = Some(path);
+    }
+
+    /// Supply the immutable, approved inspection inputs for this project.
+    pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
+        self.free.inspection = Arc::new(inputs);
         self
     }
 
@@ -642,6 +661,9 @@ impl fmt::Debug for ProjectGuard {
 }
 
 impl ProjectGuard {
+    pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
+        self.bus.clone()
+    }
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {
         matches!(self.hold, Some(ProjectHold::Writable(_)))
@@ -919,10 +941,7 @@ struct History {
 
 impl fid_inbox::EntrySource for History {
     fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
-        Journal::on_store(&self.store, RECORD_STREAM)
-            .map_err(|e| journal_error(&e))?
-            .for_each_verified_entry(visit)
-            .map_err(|e| journal_error(&e))?
+        Journal::visit_verified_store(&self.store, RECORD_STREAM, visit).map_err(|e| journal_error(&e))?
     }
 }
 impl fid_inbox::EntrySource for NoProjectJournal {
@@ -1360,7 +1379,7 @@ impl JournalAppend for UpgradeAppend {
 struct ReadOnlyJournal(Arc<Store>);
 
 /// The last entry `(seq, hash)` of the record stream, or of `branch` on it.
-fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
+pub(crate) fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>, BusError> {
     store
         .read(|conn| match branch {
             None => {

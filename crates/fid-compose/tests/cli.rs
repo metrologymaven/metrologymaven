@@ -263,6 +263,26 @@ fn headless_a_project_that_is_not_there() {
 }
 
 #[test]
+fn register_raw_source_confirms_only_on_the_settings_journal() {
+    let base = temp_dir("cli-settings");
+    let dir = new_project(&base);
+    let settings = base.join("settings");
+    let session = || {
+        host(confirming_host(), PortKind::Cli, roots("work", "export", &base)).with_catalog_settings(settings.clone())
+    };
+    let argv = ["stats", "register-catalog", "--project", dir.to_str().unwrap(), "--confirm-human"];
+    let (exit, refused) = fid(session(), &argv[..4]);
+    assert_ne!(exit, ExitCode::Success, "{refused:?}");
+    assert!(journal_headers(&dir).is_empty());
+    let (exit, registered) = fid(session(), &argv);
+    assert_eq!(exit, ExitCode::Success, "{registered:?}");
+    assert_eq!(registered.outcome, Outcome::Committed);
+    assert_eq!(journal_headers(&settings).len(), 2);
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
     use fid_canon::CValue as V;
     let base = temp_dir("study-reopen");

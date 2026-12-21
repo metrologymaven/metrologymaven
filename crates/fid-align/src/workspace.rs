@@ -1,0 +1,518 @@
+//! Atomic alignment hierarchy edits. The caller supplies the recorded entity
+//! observation on creation. CLI, MCP and replay all take the same path.
+pub mod adapter;
+use crate::{
+    element::{id_value, obj, parse_id, transform_value},
+    hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
+    AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
+};
+use fid_canon::{to_canonical_bytes, CValue as V};
+use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
+use fid_geo_frame::{AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigid, Unit};
+use fid_types::Digest;
+use fid_uuid::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
+pub(crate) type Fields = BTreeMap<String, V>;
+pub(crate) type R<T> = Result<T, EditError>;
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditError {
+    pub code: String,
+    pub detail: V,
+}
+impl EditError {
+    pub(crate) fn new(code: &str) -> Self {
+        Self { code: code.into(), detail: V::Null }
+    }
+    pub(crate) fn with(code: &str, detail: V) -> Self {
+        Self { code: code.into(), detail }
+    }
+}
+pub(crate) fn invalid() -> EditError {
+    EditError::new("invalid_params")
+}
+pub(crate) fn missing() -> EditError {
+    EditError::new("not_found")
+}
+pub(crate) fn graph<T>(_: T) -> EditError {
+    EditError::new("dependency_error")
+}
+pub(crate) fn text(s: &str) -> V {
+    V::Str(s.into())
+}
+pub(crate) fn string(v: &V) -> R<&str> {
+    if let V::Str(s) = v {
+        Ok(s)
+    } else {
+        Err(invalid())
+    }
+}
+pub(crate) fn id(v: &V) -> R<Uuid> {
+    parse_id(string(v)?).ok_or_else(invalid)
+}
+pub(crate) fn optional(v: Option<&V>) -> R<Option<Uuid>> {
+    match v {
+        None | Some(V::Null) => Ok(None),
+        Some(x) => id(x).map(Some),
+    }
+}
+pub(crate) fn field<'a>(o: &'a Fields, k: &str) -> R<&'a V> {
+    o.get(k).ok_or_else(invalid)
+}
+pub(crate) fn arr(v: &V) -> R<&[V]> {
+    if let V::Arr(a) = v {
+        Ok(a)
+    } else {
+        Err(invalid())
+    }
+}
+fn ids(v: &V) -> R<BTreeSet<Uuid>> {
+    let a = arr(v)?;
+    let set: BTreeSet<_> = a.iter().map(id).collect::<R<_>>()?;
+    if a.len() != set.len() {
+        return Err(invalid());
+    }
+    Ok(set)
+}
+fn list(a: impl IntoIterator<Item = Uuid>) -> V {
+    V::Arr(a.into_iter().map(|x| id_value(&x)).collect())
+}
+pub(crate) fn length(v: &V, u: &str) -> R<AuthoredQuantity> {
+    let unit = Unit::from_symbol(u).filter(|x| matches!(x, Unit::Length(_))).ok_or_else(invalid)?;
+    let s = match v {
+        V::Num(x) if x.is_finite() => x.to_string(),
+        V::Str(x) => x.clone(),
+        _ => return Err(invalid()),
+    };
+    AuthoredQuantity::parse(&s, unit).map_err(|_| invalid())
+}
+pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
+    let mut t = [0.; 3];
+    let a = arr(v)?;
+    if a.len() != 3 {
+        return Err(invalid());
+    }
+    for (dest, x) in t.iter_mut().zip(a) {
+        let q = length(x, u)?;
+        *dest = q.si();
+        conversions.push(fid_canon::parse(q.to_record_json().as_bytes()).map_err(graph)?);
+    }
+    Ok(t)
+}
+pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
+    let [V::Num(x), V::Num(y), V::Num(z)] = arr(v)? else { return Err(invalid()) };
+    Ok([*x, *y, *z])
+}
+#[derive(Clone, Debug)]
+pub struct NamedFrame {
+    pub frame: Frame,
+    pub source: Option<ElementRef>,
+}
+#[derive(Clone, Debug)]
+pub struct AlignmentGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<Uuid>,
+    pub alignment: Option<Uuid>,
+    pub membership_digest: Digest,
+}
+#[derive(Clone, Debug)]
+pub struct MeasuredCloud {
+    pub frame: FrameId,
+    pub points: Vec<[f64; 3]>,
+}
+/// State owned by a project transaction. Results owned by other domains use
+/// the same edge/state indexes and are returned as tombstones on cascade.
+#[derive(Clone, Default)]
+pub struct Workspace {
+    pub model: AlignmentModel,
+    pub edges: EdgeIndex,
+    pub states: ElementStates,
+    pub reports: ResidualStore,
+    pub clouds: BTreeMap<Uuid, MeasuredCloud>,
+    frames: BTreeMap<Uuid, NamedFrame>,
+    groups: BTreeMap<Uuid, AlignmentGroup>,
+    pub(crate) journal: Vec<Vec<u8>>,
+    pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
+}
+impl Workspace {
+    pub fn journal(&self) -> &[Vec<u8>] {
+        &self.journal
+    }
+    pub fn frame(&self, key: Uuid) -> Option<&NamedFrame> {
+        self.frames.get(&key)
+    }
+    pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
+        self.groups.get(&key)
+    }
+    pub fn source_changed(&self, key: Uuid) -> R<bool> {
+        let f = self.frame(key).ok_or_else(missing)?;
+        Ok(f.source.as_ref().is_some_and(|s| self.model.get(&s.id).is_none_or(|a| a.digest() != s.digest)))
+    }
+    pub fn tree(&self) -> R<FrameTree> {
+        let h = AlignmentHierarchy::from_model(&self.model).map_err(|e| EditError::new(e.code()))?;
+        FrameTree::from_frames(
+            h.frame_tree().frames().cloned().chain(self.frames.values().map(|f| f.frame.clone())).collect(),
+        )
+        .map_err(|_| EditError::new("invalid_frame"))
+    }
+    pub fn placement(&self, member: Uuid) -> R<Transform> {
+        if !self.clouds.contains_key(&member) {
+            return Err(missing());
+        }
+        self.groups
+            .values()
+            .find(|g| g.members.binary_search(&member).is_ok())
+            .and_then(|g| g.alignment)
+            .map(|a| compose_to_root(&self.model, a).map_err(|e| EditError::new(e.code())))
+            .unwrap_or(Ok(Transform::IDENTITY))
+    }
+    pub fn solver_input(&self, key: Uuid) -> R<(ElementRef, Vec<[f64; 3]>)> {
+        let g = self.group(key).ok_or_else(missing)?;
+        let mut points = Vec::new();
+        for m in &g.members {
+            points.extend_from_slice(&self.clouds.get(m).ok_or_else(missing)?.points)
+        }
+        Ok((ElementRef { id: key, digest: g.membership_digest }, points))
+    }
+    pub fn update_transform(&mut self, key: Uuid, t: Transform) -> R<()> {
+        let mut h = AlignmentHierarchy::from_model(&self.model).map_err(|e| EditError::new(e.code()))?;
+        crate::hier::update_alignment_transform(&mut self.model, &mut h, &self.edges, &mut self.states, key, t)
+            .map_err(|e| EditError::new(e.code()))?;
+        Ok(())
+    }
+    /// An error, including a failed replay digest comparison, publishes no state.
+    pub fn execute(&mut self, command: &str, entity: Option<Uuid>, params: &V) -> R<V> {
+        let V::Obj(p) = params else { return Err(invalid()) };
+        let mut stage = self.clone();
+        let creating = matches!(command, "align.create_frame@1" | "align.create_group@1");
+        if creating != entity.is_some() {
+            return Err(invalid());
+        }
+        if let Some(k) = entity {
+            if parse_id(&k.to_string()).is_none() || stage.edges.contains(&k) || stage.model.get(&k).is_some() {
+                return Err(EditError::new("id_collision"));
+            }
+        }
+        let result = match command {
+            "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
+            "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
+            "align.delete_alignment@1" => stage.delete(p)?,
+            _ => return Err(invalid()),
+        };
+        let event = obj([
+            ("command", text(command)),
+            ("entity", entity.as_ref().map_or(V::Null, id_value)),
+            ("params", params.clone()),
+            ("result", result.clone()),
+        ]);
+        stage.journal.push(to_canonical_bytes(&event).map_err(graph)?);
+        *self = stage;
+        Ok(result)
+    }
+    pub fn replay(&mut self, event: &[u8]) -> R<V> {
+        let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
+        let mut stage = self.clone();
+        let result = stage.execute(string(field(&o, "command")?)?, optional(o.get("entity"))?, field(&o, "params")?)?;
+        if stage.journal.last().map(Vec::as_slice) != Some(event) {
+            return Err(EditError::new("replay_mismatch"));
+        }
+        *self = stage;
+        Ok(result)
+    }
+    fn set_edges(&mut self, key: Uuid, inputs: impl IntoIterator<Item = Uuid>) -> R<()> {
+        let set = EdgesSet::from_set(key, &inputs.into_iter().collect()).map_err(graph)?;
+        self.edges.apply(&[set]).map_err(graph)?;
+        if self.states.get(&key).is_none() {
+            self.states.insert(key, ElementState::Current);
+        }
+        Ok(())
+    }
+    fn replace_dependency(&mut self, key: Uuid, remove: Option<Uuid>, add: Option<Uuid>) -> R<()> {
+        let mut inputs = self.edges.inputs_of(&key).cloned().unwrap_or_default();
+        if let Some(d) = remove {
+            inputs.remove(&d);
+        }
+        inputs.extend(add);
+        self.set_edges(key, inputs)
+    }
+    fn create_frame(&mut self, key: Uuid, p: &Fields) -> R<V> {
+        let name = string(field(p, "name")?)?;
+        let mut tree = self.tree()?;
+        if tree.find_by_name(name).is_some() {
+            return Err(EditError::new("frame_name_exists"));
+        }
+        let alignment = optional(p.get("parent_alignment"))?;
+        let frame = optional(p.get("parent_frame"))?;
+        if alignment.is_some() && frame.is_some() {
+            return Err(invalid());
+        }
+        let owner = alignment.or(frame);
+        if owner == Some(key) {
+            return Err(EditError::new("hierarchy_cycle"));
+        }
+        if frame.is_some_and(|f| !self.frames.contains_key(&f)) {
+            return Err(missing());
+        }
+        check_parent(&self.model, key, alignment).map_err(|e| EditError::new(e.code()))?;
+        let parent = owner.map(mirror_frame_id).unwrap_or(tree.world());
+        if tree.get(parent).is_none() {
+            return Err(missing());
+        }
+        let mut conversions = Vec::new();
+        let (local, source) = match string(field(p, "mode")?)? {
+            "nested" => {
+                if p.contains_key("source") {
+                    return Err(invalid());
+                }
+                let t = match p.get("translate") {
+                    None => [0.; 3],
+                    Some(v) => lengths(v, p.get("unit").map(string).transpose()?.unwrap_or("m"), &mut conversions)?,
+                };
+                let rotation = match p.get("rotation") {
+                    None => Transform::IDENTITY.rotation(),
+                    Some(v) => {
+                        let [a, b, c] = arr(v)? else { return Err(invalid()) };
+                        [vector(a)?, vector(b)?, vector(c)?]
+                    }
+                };
+                (Transform::Rigid(Rigid::new(rotation, t).map_err(|_| invalid())?), None)
+            }
+            "from_alignment" => {
+                if p.contains_key("translate") || p.contains_key("rotation") {
+                    return Err(invalid());
+                }
+                let source = id(field(p, "source")?)?;
+                let digest = self.model.get(&source).ok_or_else(missing)?.digest();
+                let t = compose_to_root(&self.model, source).map_err(|e| EditError::new(e.code()))?;
+                let rel = tree.resolve(tree.world(), parent).map_err(graph)?.compose(&t).map_err(graph)?;
+                (rel, Some(ElementRef { id: source, digest }))
+            }
+            _ => return Err(invalid()),
+        };
+        let f = Frame {
+            id: mirror_frame_id(key),
+            name: name.into(),
+            kind: FrameKind::User,
+            parent: Some(parent),
+            to_parent: local,
+        };
+        tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
+        self.set_edges(key, owner)?;
+        self.frames.insert(key, NamedFrame { frame: f, source });
+        Ok(obj([
+            ("id", id_value(&key)),
+            ("transform", transform_value(&local)),
+            ("conversions", V::Arr(conversions)),
+            ("source", source.as_ref().map_or(V::Null, ElementRef::to_value)),
+            ("source_changed", V::Bool(false)),
+        ]))
+    }
+
+    fn invalidate(&mut self, key: Uuid) -> R<()> {
+        for node in self.edges.transitive_dependents(&key).map_err(graph)? {
+            if self.states.get(&node).is_some_and(fid_dep::is_markable) {
+                self.states.insert(node, ElementState::Outdated);
+            }
+            if let Some(a) = self.model.get(&node) {
+                let updated = a.with_status(AlignmentStatus::Outdated, None).map_err(graph)?;
+                self.model.replace_alignment(updated).map_err(graph)?;
+            }
+        }
+        Ok(())
+    }
+    fn modify_group(&mut self, entity: Option<Uuid>, p: &Fields) -> R<V> {
+        let (key, name, members, alignment, old) = if let Some(k) = entity {
+            (
+                k,
+                string(field(p, "name")?)?.to_owned(),
+                ids(field(p, "members")?)?,
+                optional(p.get("alignment"))?,
+                Vec::new(),
+            )
+        } else {
+            let key = id(field(p, "group")?)?;
+            let mut g = self.group(key).cloned().ok_or_else(missing)?;
+            if p.len() != 2 {
+                return Err(invalid());
+            }
+            let mut set: BTreeSet<_> = g.members.iter().copied().collect();
+            if let Some(a) = p.get("add") {
+                set.extend(ids(a)?);
+            } else if let Some(r) = p.get("remove") {
+                for x in ids(r)? {
+                    if !set.remove(&x) {
+                        return Err(missing());
+                    }
+                }
+            } else if let Some(a) = p.get("set_alignment") {
+                g.alignment = optional(Some(a))?;
+            } else if let Some(n) = p.get("rename") {
+                g.name = string(n)?.into();
+            } else {
+                return Err(invalid());
+            }
+            (key, g.name, set, g.alignment, g.members)
+        };
+        if name.trim().is_empty() || name.len() > 256 {
+            return Err(invalid());
+        }
+        if members.is_empty() {
+            return Err(EditError::new("empty_group"));
+        }
+        if alignment.is_some_and(|a| self.model.get(&a).is_none()) {
+            return Err(missing());
+        }
+        let mut frame = None;
+        for m in &members {
+            if let Some(other) = self.groups.values().find(|g| g.id != key && g.members.binary_search(m).is_ok()) {
+                return Err(EditError::with(
+                    "element_in_other_group",
+                    obj([("element", id_value(m)), ("group", id_value(&other.id))]),
+                ));
+            }
+            let cloud = self.clouds.get(m).ok_or_else(missing)?;
+            if frame.replace(cloud.frame).is_some_and(|f| f != cloud.frame) {
+                return Err(EditError::new("frame_mismatch"));
+            }
+        }
+        let ordered = list(members.iter().copied());
+        let membership_digest = Digest::from_bytes(fid_canon::digest(&ordered).map_err(graph)?.0);
+        if entity.is_none() {
+            self.invalidate(key)?;
+        }
+        self.set_edges(key, alignment)?;
+        for m in old {
+            if !members.contains(&m) {
+                self.replace_dependency(m, Some(key), None)?;
+            }
+        }
+        for &m in &members {
+            self.replace_dependency(m, None, Some(key))?;
+        }
+        self.invalidate(key)?;
+        self.groups.insert(
+            key,
+            AlignmentGroup {
+                id: key,
+                name: name.clone(),
+                members: members.into_iter().collect(),
+                alignment,
+                membership_digest,
+            },
+        );
+        self.states.insert(key, ElementState::Current);
+        Ok(obj([
+            ("id", id_value(&key)),
+            ("name", text(&name)),
+            ("members", ordered),
+            ("alignment", alignment.as_ref().map_or(V::Null, id_value)),
+            ("membership_digest", text(membership_digest.as_str())),
+        ]))
+    }
+    fn delete(&mut self, p: &Fields) -> R<V> {
+        let key = id(field(p, "alignment")?)?;
+        let a = self.model.get(&key).cloned().ok_or_else(missing)?;
+        let mode = p.get("mode").map(string).transpose()?.unwrap_or("reject");
+        if !matches!(mode, "reject" | "cascade" | "re_parent") {
+            return Err(invalid());
+        }
+        let direct = self.edges.dependents(&key).map_err(graph)?;
+        if mode == "reject" && !direct.is_empty() {
+            return Err(EditError::with(
+                "has_dependents",
+                obj([("ids", list(direct.iter().take(100).copied())), ("total", V::Num(direct.len() as f64))]),
+            ));
+        }
+        let mut deleted = BTreeSet::from([key]);
+        let mut cleared = BTreeSet::new();
+        let mut moved = BTreeSet::new();
+        if mode == "cascade" {
+            // Groups are links, not owned data. Their members survive. Invalidate
+            // results reached through them before detaching those links.
+            let mut queue = vec![key];
+            while let Some(parent) = queue.pop() {
+                for d in self.edges.dependents(&parent).map_err(graph)? {
+                    if self.groups.contains_key(&d) {
+                        cleared.insert(d);
+                        continue;
+                    }
+                    if self.frames.get(&d).is_some_and(|v| v.source.is_some()) {
+                        let tree = self.tree()?;
+                        let world = tree.resolve(mirror_frame_id(d), tree.world()).map_err(graph)?;
+                        let frame = &mut self.frames.get_mut(&d).ok_or_else(missing)?.frame;
+                        frame.parent = Some(tree.world());
+                        frame.to_parent = world;
+                        self.replace_dependency(d, Some(parent), None)?;
+                        moved.insert(d);
+                        continue;
+                    }
+                    if deleted.insert(d) {
+                        queue.push(d);
+                    }
+                }
+            }
+        } else if mode == "re_parent" {
+            let parent = a.parent().copied();
+            for d in direct {
+                if self.groups.contains_key(&d) {
+                    cleared.insert(d);
+                    continue;
+                }
+                if let Some(child) = self.model.get(&d).cloned().filter(|c| c.parent().is_some_and(|b| b.id == key)) {
+                    let transform = a.transform().compose(child.transform()).map_err(graph)?;
+                    let child = child
+                        .with_parent(parent, AlignmentStatus::Outdated)
+                        .map_err(graph)?
+                        .with_transform(transform)
+                        .map_err(graph)?;
+                    self.model.replace_alignment(child).map_err(graph)?;
+                    moved.insert(d);
+                } else if let Some(f) = self.frames.get_mut(&d) {
+                    f.frame.to_parent = a.transform().compose(&f.frame.to_parent).map_err(graph)?;
+                    f.frame.parent = Some(parent.map_or(FrameId::WORLD, |v| mirror_frame_id(v.id)));
+                    moved.insert(d);
+                } else {
+                    self.states.insert(d, ElementState::Outdated);
+                }
+                self.replace_dependency(d, Some(key), parent.filter(|_| moved.contains(&d)).map(|x| x.id))?;
+            }
+        }
+        for g in &cleared {
+            self.invalidate(*g)?;
+            self.groups.get_mut(g).ok_or_else(missing)?.alignment = None;
+            self.set_edges(*g, [])?;
+        }
+        // Strip incoming edges as one batch, then remove leaves. The external
+        // state store is rebuilt without deleted IDs, preserving all other states.
+        let empty = deleted.iter().map(|k| EdgesSet::new(*k, vec![])).collect::<Result<Vec<_>, _>>().map_err(graph)?;
+        self.edges.apply(&empty).map_err(graph)?;
+        let mut kept = ElementStates::new();
+        for (k, state) in self.states.iter() {
+            if !deleted.contains(k) {
+                kept.insert(*k, *state);
+            }
+        }
+        self.states = kept;
+        for &d in deleted.iter().filter(|&&x| x != key).chain(std::iter::once(&key)) {
+            self.edges.remove_leaf(&d).map_err(graph)?;
+            self.frames.remove(&d);
+            if let Some(x) = self.model.get(&d) {
+                let report = x.report().id;
+                self.model.remove(&d);
+                self.runs.remove(&d);
+                if !self.model.iter().any(|a| a.report().id == report) {
+                    self.reports.remove(&report);
+                }
+            }
+        }
+        self.tree()?;
+        Ok(obj([("deleted", list(deleted)), ("cleared", list(cleared)), ("moved", list(moved))]))
+    }
+}
+pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
+    use fid_registry::{CommandDef, DefError};
+    let V::Arr(defs) = fid_canon::parse(include_bytes!("workspace.json")).map_err(|_| DefError::Json("align"))? else {
+        return Err(DefError::Json("align"));
+    };
+    defs.into_iter().map(CommandDef::from_value).collect()
+}
