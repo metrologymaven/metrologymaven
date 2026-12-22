@@ -206,7 +206,8 @@ fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) 
     let sources = &a.inputs.measurements;
     for entry in history(v, "alignment") {
         if c.cancel().is_cancelled() {
-            return Err(HandlerError::Cancelled);
+            let why = Detail::new("cancel requested while the alignments were read");
+            return Err(BusError::Cancelled(fid_bus::error::CancelledReason::Requested, why));
         }
         let data = entry?;
         let bytes = to_canonical_bytes(data).map_err(invalid)?;
