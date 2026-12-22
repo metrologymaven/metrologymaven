@@ -1,20 +1,32 @@
-//! Makes the cases of the Open Reference Suites (spec node `UNC.ORS.ALN.EXACT`).
+//! Makes the cases of the Open Reference Suites (spec nodes `UNC.ORS.ALN.EXACT` and `UNC.ORS.ALN.BEST`).
 
-use fid_ors_gen::aln_exact::{generate, write_draft, write_suite, GenError, SEED};
+use fid_ors_gen::aln_exact::{write_draft, Case, GenError};
+use fid_ors_gen::{aln_best, aln_exact};
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: ors-gen aln-exact draft [--seed <n>] --out <dir>
-       ors-gen aln-exact suite [--seed <n>] --oracle <file> --out <dir>
+usage: ors-gen <family> draft [--seed <n>] --out <dir>
+       ors-gen <family> suite [--seed <n>] --oracle <file> --out <dir>
 
-draft  writes the records and inputs of the alignment cases with an exact solution.
-       Then run tools/rdl/align_oracle.py on <dir>.
-suite  makes the same cases again, enters the results of the oracle and writes the suite.
-Without --seed the seed is that of the published cases, 1095519793.
+Families: aln-exact  alignment cases with an exact solution     tools/rdl/align_oracle.py
+          aln-best   best fits whose points do not fit exactly  tools/rdl/bestfit_oracle.py
+
+draft  writes the records and inputs of the cases. Then run the oracle of the family on <dir>.
+suite  makes the same cases again, enters the results of the oracle and writes the suite. That of
+       aln-best has the exact cases as well.
+Without --seed the seed is that of the published cases, 1095519793 and 1095519794.
 The program returns 1 if the work fails and 2 for a wrong command line.";
 
+/// A family of cases.
+struct Family {
+    seed: u64,
+    generate: fn(u64) -> Result<Vec<Case>, GenError>,
+    write_suite: fn(&Path, &[Case], &Path) -> Result<usize, GenError>,
+}
+
 struct Args {
+    family: Family,
     suite: bool,
     seed: u64,
     oracle: Option<String>,
@@ -23,9 +35,13 @@ struct Args {
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let [family, step, rest @ ..] = args else { return Err("the family and the step are needed".into()) };
-    if family != "aln-exact" {
-        return Err(format!("there is no family {family}"));
-    }
+    let family = match family.as_str() {
+        "aln-exact" => {
+            Family { seed: aln_exact::SEED, generate: aln_exact::generate, write_suite: aln_exact::write_suite }
+        }
+        "aln-best" => Family { seed: aln_best::SEED, generate: aln_best::generate, write_suite: aln_best::write_suite },
+        _ => return Err(format!("there is no family {family}")),
+    };
     let suite = match step.as_str() {
         "draft" => false,
         "suite" => true,
@@ -46,21 +62,21 @@ fn parse(args: &[String]) -> Result<Args, String> {
         }
     }
     let seed = match seed {
-        None => SEED,
+        None => family.seed,
         Some(text) => text.parse().map_err(|_| "--seed is not a whole number".to_owned())?,
     };
     if suite && oracle.is_none() {
         return Err("--oracle is needed".into());
     }
-    Ok(Args { suite, seed, oracle, out: out.ok_or("--out is needed")? })
+    Ok(Args { family, suite, seed, oracle, out: out.ok_or("--out is needed")? })
 }
 
 fn work(args: &Args) -> Result<String, GenError> {
-    let cases = generate(args.seed)?;
+    let cases = (args.family.generate)(args.seed)?;
     let out = Path::new(&args.out);
     match (&args.oracle, args.suite) {
         (Some(oracle), true) => {
-            write_suite(out, &cases, Path::new(oracle)).map(|n| format!("{n} cases in {}", args.out))
+            (args.family.write_suite)(out, &cases, Path::new(oracle)).map(|n| format!("{n} cases in {}", args.out))
         }
         _ => {
             write_draft(out, &cases)?;

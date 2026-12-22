@@ -139,6 +139,16 @@ impl Rigid {
         Quat(self.q.0, self.q.1.map(|x| -x)).rotate(sub(p, self.t))
     }
 
+    /// A direction turned by the rotation.
+    pub fn turn(&self, d: V3) -> V3 {
+        self.q.rotate(d)
+    }
+
+    /// The direction that the rotation turns to `d`.
+    pub fn unturn(&self, d: V3) -> V3 {
+        Quat(self.q.0, self.q.1.map(|x| -x)).rotate(d)
+    }
+
     /// This transform, then a rotation by `rotation` about the origin, then a shift.
     pub fn then(&self, rotation: V3, shift: V3) -> Result<Rigid, HpError> {
         let step = Quat::from_vector(rotation)?;
@@ -155,7 +165,7 @@ pub struct Equation {
 }
 
 /// Solves the 6 by 6 system `a x = b` by elimination with the largest pivot of the column.
-fn solve6(mut a: [[Hp; 7]; 6]) -> Result<[Hp; 6], SolveError> {
+pub(crate) fn solve6(mut a: [[Hp; 7]; 6]) -> Result<[Hp; 6], SolveError> {
     let mut top = Hp::ZERO;
     for x in a.iter().flat_map(|row| &row[..6]) {
         if x.abs() > top {

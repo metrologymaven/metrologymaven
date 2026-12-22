@@ -1,0 +1,36 @@
+{
+ "run_bestfit.block": {
+  "gradient": "1.48e-54"
+ },
+ "run_bestfit.cylinder": {
+  "gradient": "1.75e-54"
+ },
+ "run_bestfit.freeform": {
+  "gradient": "7.57e-54"
+ },
+ "run_bestfit.large": {
+  "gradient": "7.33e-51",
+  "moved_per_tolerance": "1.02e-8",
+  "points": 100001
+ },
+ "run_bestfit.spheres": {
+  "gradient": "1.61e-54"
+ },
+ "run_bestfit_features.holes": {
+  "gradient": "1.67e-55"
+ },
+ "run_bestfit_features.large": {
+  "gradient": "2.33e-51",
+  "moved_per_tolerance": "3.73e-10",
+  "points": 100000
+ },
+ "run_bestfit_features.mixed": {
+  "gradient": "9.26e-55"
+ },
+ "run_bestfit_features.points": {
+  "gradient": "1.21e-54"
+ },
+ "run_bestfit_features.vector_points": {
+  "gradient": "2.58e-55"
+ }
+}
