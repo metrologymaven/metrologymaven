@@ -47,9 +47,9 @@ Lets an administrator lock settings for everybody on a computer, for example tel
 - **REQ-PLAT.DEPLOY.MCONF-004** If the file cannot be parsed, exceeds 1 MiB, has a format or member this version does not know, names an unknown key in `locked`, gives a locked setting or an administrator's setting a wrong value, or has a key in both tables, then every command but those of REQ-007 shall be refused with a message that names the file and the mistake.
 - **REQ-PLAT.DEPLOY.MCONF-005** If somebody who is no administrator can change the file or a folder on the way to it, or one of them is a link, then the file shall not be used and every command but those of REQ-007 shall be refused with that reason.
 - **REQ-PLAT.DEPLOY.MCONF-006** `settings.list_values@1` shall show for each locked key its value, the source `managed`, and to anyone but an agent the path and SHA-256 of the file.
-- **REQ-PLAT.DEPLOY.MCONF-007** While REQ-004 or REQ-005 refuses commands, the help, the version, `fid doctor`, `fid canon`, `fid ctrl`, `settings.list_values@1` and `settings.show_privacy@1` shall still run, and each row of the listing shall say why the file is not used, because each setting can be locked in it.
+- **REQ-PLAT.DEPLOY.MCONF-007** While REQ-004 or REQ-005 refuses commands, the help, the version, `fid doctor`, `fid canon`, `fid ctrl`, `fid kernel-call`, `settings.list_values@1` and `settings.show_privacy@1` shall still run, and each row of the listing shall say why the file is not used, because each setting can be locked in it.
 - **REQ-PLAT.DEPLOY.MCONF-008** If a file `policy.toml` is in the folder of the machine settings, then the settings shall not be used, and the refusal shall say that the rules belong in `locked` of `settings.json` and that `policy.toml` has to be removed.
-- **REQ-PLAT.DEPLOY.MCONF-009** When the folder `fiducial` does not exist, the layer shall lock nothing, whoever the system folder belongs to; if the folder or the file exists and its owner is unknown in this container, then the refusal shall say so.
+- **REQ-PLAT.DEPLOY.MCONF-009** When the folder `fiducial` does not exist and nobody but the owner of the system folder can write there, the layer shall lock nothing, if that owner is the administrator or is unknown in this container; if the folder or the file exists and its owner is unknown, then the refusal shall say so.
 - **REQ-PLAT.DEPLOY.MCONF-010** The refusal of a file or folder with a wrong owner or wrong permissions shall name the commands that correct them, on systems that have such commands.
 
 ## Acceptance criteria
@@ -85,7 +85,7 @@ Texts in the tests; no files. `crates/fid-compose/tests/settings_program.rs` run
 
 > In crate `fid-store`, module `settings::machine`, read the table `locked` of the machine settings file (format `fid-settings/2`; format 1 has none) from the bytes that the owner check of D-101 gave. Refuse an unknown format or member, a key in both tables, a locked name that is no setting, and a wrong value in `locked` or of an administrator's setting, each with the file and the mistake. Give the locks to every reader of the machine settings, before project, user, machine and default. In `fid-compose`, refuse every command while the file is there and not used, but `settings.list_values@1`, `settings.show_privacy@1` and the two of `doctor`. Name the file and its SHA-256 in the listing, but not to an agent.
 >
-> Acceptance tests: the eight criteria above with the real program. Constraints: CONSTITUTION §8 (no panic, no `unsafe`; bounded parsing, fail closed). Commit: `feat(PLAT.DEPLOY.MCONF): one file of the administrator (D-112)`.
+> Acceptance tests: the acceptance criteria above with the real program. Constraints: CONSTITUTION §8 (no panic, no `unsafe`; bounded parsing, fail closed). Commit: `feat(PLAT.DEPLOY.MCONF): one file of the administrator (D-112)`.
 
 ## Open questions
 

@@ -50,6 +50,12 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **REQ-AUTO.CLI.OUT-005** Without `--json`, the CLI shall show every number of a result that is known to be a length in metres, an area in square metres or an angle in radians in millimetres, square millimetres or degrees, or in the units that the user chose (`I18N.UNITS.PREF`), with the unit beside it.
 - **REQ-AUTO.CLI.OUT-006** When `--json` or `--si` is given, the CLI shall write the numbers of a result as the command gave them, in SI.
 - **REQ-AUTO.CLI.OUT-007** If neither the result schema, nor a unit beside the number, nor the name of its member says what a number is, then the CLI shall show it unchanged.
+- **REQ-AUTO.CLI.OUT-008** Without `--json`, when standard output is a terminal, the CLI shall show a result as lines of "what: value" and each list of objects as a table, by one rule for all commands; when it is a pipe or a file, the CLI shall write the text of REQ-004 with the result as one line of JSON.
+- **REQ-AUTO.CLI.OUT-009** A table shall have the names of the entries first, shall leave out digests, and shall leave out IDs unless nothing else tells the entries apart or `--show-ids` is given; if it leaves out an ID, the CLI shall say how to see it. A single answer shall have its IDs whole.
+- **REQ-AUTO.CLI.OUT-010** If a table is wider than the terminal, then the CLI shall say once below it what is the same for all entries, and if it is still too wide, show each entry as a block of lines.
+- **REQ-AUTO.CLI.OUT-011** When a command has made something at a terminal, the last line shall be a command that takes the ID of that thing, if there is one, as it is typed.
+- **REQ-AUTO.CLI.OUT-012** A refusal of a path shall name the approved folders by their handles, and a refusal of a command that a person has to confirm shall say how to confirm it, or that this program cannot ask a person yet.
+- **REQ-AUTO.CLI.OUT-013** No text of a result shall make a line, a column or a control sequence of its own at a terminal.
 
 ## Acceptance criteria
 
@@ -61,6 +67,11 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **AC-6** Given results with lengths, areas and angles that are known by their schema, by `{"unit", "value"}` and by a name that ends with `_m`, `_m2` or `_rad`, then the readable text has them in mm, mm^2 and deg, and one line of `--json` is unchanged SI.
 - **AC-7** Given numbers of unknown kind, texts that somebody wrote with a unit, and keys of a map that end with `_m`, then the readable text has them unchanged.
 - **AC-8** Given the `fid` program and a point set typed in mm, then the readable text of its value has the typed numbers with mm, and with `--si` metres.
+- **AC-9** Given a list of two named elements, when it is shown at a terminal, then it is a table with the names first, lengths in mm and no ID, and the last line names `--show-ids`; with `--show-ids` the IDs are whole.
+- **AC-10** Given the same list at a narrow terminal, then the column with one value for all is said once below, and at a narrower one each element is a block.
+- **AC-11** Given the `fid` program at a terminal, when a part is created, then its ID is whole and the last line is `fid project create-revision --part <that ID> --label <label>`; in a pipe the result is one line of JSON.
+- **AC-12** (error path) Given a name with a line break, an escape sequence and a mark that turns the text, then none of them reaches the terminal.
+- **AC-13** (error path) Given a raw path of a script, then the refusal names the approved folders as `root:` handles; given `--confirm-human` where nobody can be asked, then the refusal says that.
 
 ## Design
 
@@ -68,6 +79,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **Data structures:** `enum ExitCode` with `#[repr(u8)]` and a `from_envelope(&Envelope) -> ExitCode` function; the table is the single source for docs.
 - **Algorithm:** a single `Output` sink that holds stdout until the final envelope is ready; everything else goes to stderr.
 - **Units:** one function, `units::readable(result, schema, units)`, for every command. It follows the result schema of the manifest (`x-quantity`, `x-unit`, references, the branches of a choice that the value fits). The digits come from `fmt.length@1` and `fmt.angle@1` with 15 significant digits, without zeros at the end. A list of numbers of one quantity is one text, `[0, 50, 0] mm`. In an object with `metres_per_unit`, lengths are counted in units of a frame and multiplied by it. The text decides nothing, so no limits are given to the formatter.
+- **People at a terminal:** one function, `show::answer`, which knows no command. The next command follows from the manifest: a command that needs a parameter of the name that the ID has in the result; one that shows the thing first, then one of the same domain, then the one that needs least.
 - **Errors:** an encoding failure becomes exit 1 with an envelope `internal_error` written to stderr.
 - **Determinism:** D0 for the rendering function.
 - **Performance budget:** negligible.
