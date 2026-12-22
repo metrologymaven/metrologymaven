@@ -376,7 +376,10 @@ fn a_scan_and_a_design_are_not_swapped_without_a_word() {
     let role = |role: &str| ("role", s(role));
     let of = |made: &V| text_at(&list(made, "created")[0], &["role"]).unwrap();
     let design = bench.commit("import.mesh_obj@1", &[source("design.obj"), mm.clone(), role("nominal")]);
-    let scan = bench.commit("import.file@1", &[source("scan.obj"), mm.clone(), role("actual")]);
+    let scan = bench.commit(
+        "import.file@1",
+        &[source("scan.obj"), ("format", s("mesh-obj")), mm.clone(), role("actual")],
+    );
     let open = bench.commit("import.mesh_obj@1", &[source("open.obj"), mm.clone()]);
     assert_eq!([of(&design), of(&scan), of(&open)], ["nominal", "actual", "not_stated"]);
     let [design, scan, open] = [design, scan, open].map(|made| element(&made));

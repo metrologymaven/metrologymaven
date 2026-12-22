@@ -53,7 +53,7 @@ pub fn extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
         let pcurves = derive_pcurves(body, DEFAULT_TOL_M).ok()?;
         for f in body.faces().iter().filter(|f| round(f.surface())) {
             let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
-            face(TrimIndex::build(body, &pcurves, ix).ok(), f.surface(), &mut out);
+            face(TrimIndex::build(body, &pcurves, ix).ok(), f.loops().is_empty(), f.surface(), &mut out);
         }
     }
     let ok = out.lo.iter().chain(&out.hi).all(|x| x.is_finite());
@@ -138,10 +138,10 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
     }
 }
 
-fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
-    // Where the boundary cannot be decided, all between its ends counts as inside: the extent is then
-    // rather too large than too small, but not by more than the face is long. A chamfer would reach to the
-    // far tip of its cone otherwise.
+fn face(index: Option<TrimIndex>, whole: bool, s: &SurfaceDef, out: &mut Extent) {
+    // Where the boundary cannot be decided, all between its ends counts as inside, and only its edges count
+    // where not even those are known. A chamfer would reach to the far tip of its cone otherwise, and a
+    // rounded corner would have the size of its sphere.
     let known = index.as_ref().is_some_and(|i| i.undecidable().is_none());
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
@@ -162,7 +162,7 @@ fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         Some(i) if known => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
         // All values of `u` meet at a tip.
         Some(_) if lo[0].is_finite() => between(1, v, round_v) && (is_tip(s, v) || between(0, u, round_u)),
-        _ => !matches!(s.as_analytic(), Some(AnalyticSurface::Cone(_))),
+        _ => whole,
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
@@ -207,9 +207,9 @@ fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
     }
     if let Some(n) = s.as_nurbs() {
         let ((u0, u1), (v0, v1)) = n.domain();
-        let whole = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
+        let all = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
         let range =
-            if whole { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
+            if all { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
         patch(n, range, &inside, out);
     }
 }
