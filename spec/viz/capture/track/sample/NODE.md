@@ -70,6 +70,7 @@ While a recording with source `view_track` is active, samples each viewport's Vi
 ## Open questions
 
 - Highlight sets live in `VIZ.VIEW.CAMERA` (open); if they are not part of ViewState, the sampler needs a second read; assumed to be in ViewState here.
+- Partial build (2026-12-22): `fid-capture` module `track::sample`, without a timer or a recording. AC-3 and AC-4 and the sampling and patches of AC-1 and AC-2 have passing tests on a scripted view and a fake clock. Open: `capture.attach_track_segment@1`, the store and the `view_track` observer, which need the recording session, and `viewtrack.schema.json` (AC-5). Times are decimal text in the format, because a JSON number holds nanoseconds exactly only up to 2^53.
 
 ## Children
 
