@@ -8,8 +8,8 @@ use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::{
     strip_override_args, strip_override_args_for_schema, AgentPrincipal, BranchRef, McpTransport, NoBusTransport,
     RequestId, Session, SessionCatalog, SessionConfig, SessionError, Uuid, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
-    ERR_METHOD_NOT_FOUND, ERR_NOT_INITIALIZED, ERR_PARSE, MAX_ECHO_PATH_LEN, MAX_MESSAGE_ELEMENTS,
-    MAX_RETAINED_VIOLATIONS, MAX_SANITIZE_DEPTH, MAX_SANITIZE_WARNINGS, MCP_PROTOCOL_VERSION,
+    ERR_METHOD_NOT_FOUND, ERR_PARSE, MAX_ECHO_PATH_LEN, MAX_MESSAGE_ELEMENTS, MAX_RETAINED_VIOLATIONS,
+    MAX_SANITIZE_DEPTH, MAX_SANITIZE_WARNINGS, MCP_PROTOCOL_VERSION,
 };
 use fid_mcp::taint::{delimiters_balanced, render_untrusted_text, Untrusted, DELIM_CLOSE, DELIM_OPEN};
 use fid_mcp::text::first_forbidden;
@@ -881,7 +881,7 @@ fn ac5_oversized_5mib_and_malformed_jsonrpc_keep_session_alive() {
     .unwrap();
 
     let mut stream: Vec<u8> = Vec::new();
-    // 1. Pre-init operational calls rejected with -32002
+    // 1. Without a handshake and without the `_meta` of revision 2026-07-28: -32602 (D-070)
     stream.extend_from_slice(b"{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}\n");
     stream.extend_from_slice(
         b"{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"demo_show_plan\"}}\n",
@@ -928,8 +928,8 @@ fn ac5_oversized_5mib_and_malformed_jsonrpc_keep_session_alive() {
     assert_eq!(msgs.len(), 17, "got {} messages", msgs.len());
 
     // Pre-init errors
-    assert_eq!(as_num(obj_get(obj_get(&msgs[0], "error"), "code")), f64::from(ERR_NOT_INITIALIZED));
-    assert_eq!(as_num(obj_get(obj_get(&msgs[1], "error"), "code")), f64::from(ERR_NOT_INITIALIZED));
+    assert_eq!(as_num(obj_get(obj_get(&msgs[0], "error"), "code")), f64::from(ERR_INVALID_PARAMS));
+    assert_eq!(as_num(obj_get(obj_get(&msgs[1], "error"), "code")), f64::from(ERR_INVALID_PARAMS));
     // Init ok + duplicate init rejected
     assert!(matches!(obj_get(&msgs[2], "result"), CValue::Obj(_)));
     assert_eq!(as_num(obj_get(obj_get(&msgs[3], "error"), "code")), f64::from(ERR_INVALID_REQUEST));

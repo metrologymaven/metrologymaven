@@ -43,6 +43,8 @@ OPTIONS:
     --headless         Serve from this process, also without a project
     --bridge           Act in the running app
     --server PROFILE   The tools to offer: `core` (the default) or `inspect` (every domain)
+    --tools WHICH      What clients of MCP 2026-07-28 see: `all` tools of the profile (the default;
+                       the client picks what its model sees) or the `front-door` only
     --agent-name NAME  Names the agent's branch, agent/<name>/<n> (default fid-mcp)
     --help             Print this help
 

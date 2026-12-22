@@ -20,6 +20,7 @@ pub mod bridge;
 pub mod headless;
 pub mod select;
 pub mod stop;
+pub mod worker;
 
 pub use stop::{stoppable, StopHandle, StoppableInput};
 
@@ -29,7 +30,7 @@ use crate::profiles::{
 };
 use crate::session::{
     manifest_major, validate_agent_name, AgentPrincipal, BranchRef, McpTransport, Session, SessionCatalog,
-    SessionConfig, DEFAULT_AGENT_NAME,
+    SessionConfig, DEFAULT_AGENT_NAME, DEFAULT_CALL_TIMEOUT,
 };
 use crate::skills::{self, Skill};
 use fid_canon::CValue;
@@ -122,6 +123,8 @@ pub struct Options {
     pub server: Option<String>,
     /// The name the person who configures the client gives the agent. It names the agent's branch.
     pub agent_name: String,
+    /// List only the front door to clients of MCP 2026-07-28 (`--tools front-door`).
+    pub front_door: bool,
 }
 
 impl Options {
@@ -137,8 +140,9 @@ impl Options {
             project: None,
             server: None,
             agent_name: DEFAULT_AGENT_NAME.to_string(),
+            front_door: false,
         };
-        let mut agent = None;
+        let (mut agent, mut tools) = (None, None);
         let mut rest = args.iter();
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -153,6 +157,7 @@ impl Options {
                         "--project" => &mut o.project,
                         "--server" => &mut o.server,
                         "--agent-name" => &mut agent,
+                        "--tools" => &mut tools,
                         _ => return Err(usage(format!("unknown mcp option `{name}`"))),
                     };
                     let value = joined.or_else(|| rest.next().cloned()).filter(|v| !v.is_empty());
@@ -163,6 +168,11 @@ impl Options {
                 }
             }
         }
+        o.front_door = match tools.as_deref() {
+            None | Some("all") => false,
+            Some("front-door") => true,
+            Some(_) => return Err(usage("--tools is `all` or `front-door`".into())),
+        };
         if let Some(name) = agent {
             o.agent_name = name;
         }
@@ -318,6 +328,7 @@ pub struct ModeTransport<T> {
     profile: String,
     queue: VecDeque<BusEvent>,
     keys: SystemKeySource,
+    call_timeout: Duration,
 }
 
 impl<T> fmt::Debug for ModeTransport<T> {
@@ -343,7 +354,14 @@ impl<T> ModeTransport<T> {
             profile: profile.name.clone(),
             queue: VecDeque::new(),
             keys: SystemKeySource::new(),
+            call_timeout: DEFAULT_CALL_TIMEOUT,
         }
+    }
+
+    /// How long a call may take before it is answered with what is certain.
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = timeout;
+        self
     }
 
     /// The transport below this one.
@@ -459,6 +477,10 @@ impl<T: McpTransport> McpTransport for ModeTransport<T> {
     fn idle(&mut self) {
         self.inner.idle();
     }
+
+    fn set_waker(&mut self, wake: Box<dyn Fn() + Send>) {
+        self.inner.set_waker(wake);
+    }
 }
 
 // ------------------------------------------------------------------ the session
@@ -486,6 +508,8 @@ where
         agent_name: options.agent_name.clone(),
         branch_index: branch_index.unwrap_or(1),
         tell_branch: branch_index.is_some(),
+        list_front_door: options.front_door,
+        call_timeout: transport.call_timeout,
         init_meta: BTreeMap::from([
             ("manifestDigest".to_string(), text(surface.manifest_digest())),
             ("mode".to_string(), text(mode)),

@@ -5,8 +5,10 @@
 //! read-only and says who holds the lock. The lock lives in the transport, which the session drops
 //! when it ends, whatever ended it.
 
+use super::worker::WorkerTransport;
 use super::{run_session, shown, Access, EmbeddedSurface, ModeFailure, ModeTransport, Options, EXIT_FAILED};
 use crate::session::McpTransport;
+use fid_surface::jobs::MAX_WAIT;
 use std::io::{Read, Write};
 
 /// What the composition root opened for a session.
@@ -49,6 +51,7 @@ pub fn run<H, R, W>(
 ) -> Result<(), ModeFailure>
 where
     H: HeadlessHost,
+    H::Transport: Send + 'static,
     R: Read + Send + 'static,
     W: Write,
 {
@@ -60,6 +63,9 @@ where
     if opened.branch_index == 0 {
         return Err(ModeFailure::new("invalid_config", EXIT_FAILED, "the host named no branch for the agent"));
     }
-    let transport = ModeTransport::new(opened.transport, opened.access, surface, &profile);
+    let bus = WorkerTransport::new(opened.transport)
+        .map_err(|e| ModeFailure::new("io_error", EXIT_FAILED, &format!("the bus thread: {e}")))?;
+    // A bus in this process cannot get lost, so a long command is waited for. The client can cancel.
+    let transport = ModeTransport::new(bus, opened.access, surface, &profile).with_call_timeout(MAX_WAIT);
     run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason), input, output)
 }

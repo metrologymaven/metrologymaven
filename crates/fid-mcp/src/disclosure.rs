@@ -562,7 +562,7 @@ pub(crate) fn resolve_invoke_readonly<'a>(
             CMD_INVOKE_READONLY,
             ErrorCode::PolicyRefused,
             &format!(
-                "command `{}` has side-effect class {}; enable tool `{}` with tools.enable_tools@1 instead",
+                "command `{}` has side-effect class {}; call the tool `{}` instead (a client that began with initialize enables it first with tools.enable_tools@1)",
                 entry.tool.command.as_str(),
                 entry.projection.side_effect.as_str(),
                 entry.tool.name
