@@ -37,6 +37,7 @@ use fid_kunc::dist::coverage_factor;
 use fid_kunc::model::{InputSourceKind, UncertaintyModel};
 use fid_kunc::prop::estimates::NON_NEGATIVE_KINDS;
 use fid_kunc::prop::lpu::comb::{CombError, LpuOutput, LpuResult, PROFILE_VERSION};
+use fid_kunc::prop::lpu::tan::TanError;
 use fid_kunc::prop::mcm::adapt::{tolerance, DEFAULT_N_DIG};
 use fid_kunc::prop::nlin::NlinOutcome;
 use fid_kunc::prop::propagate::LpuError;
@@ -188,7 +189,11 @@ fn no_line(e: &PropagateError) -> Option<&'static str> {
     match e {
         PropagateError::Engine(LpuError::Comb(
             c @ (CombError::Tangent { .. } | CombError::Num(_) | CombError::TooLarge),
-        )) => Some(c.code()),
+        )) => Some(match c {
+            // What the operator itself says, such as no_derivative.
+            CombError::Tangent { error: TanError::Provider { error, .. }, .. } => error.code,
+            c => c.code(),
+        }),
         _ => None,
     }
 }

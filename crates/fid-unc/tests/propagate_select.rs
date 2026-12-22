@@ -1,12 +1,12 @@
 //! `UNC.PROP.SELECT` on a project in memory: which method, what the statement says, and what is attached.
-//! `crates/fid-compose` runs the commands over the bus. The operator with a kink is a test operator: a real fit is
-//! no operator of a model yet.
+//! `crates/fid-compose` runs the commands over the bus. The operator with a kink is a test operator.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
 use common::*;
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_kunc::contrib::circle::{port, CircleParams, FitMethod, Output};
 use fid_kunc::contrib::product::{Power, ProductParams};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{CorrelationGroup, Edge, Endpoint, InPort, InputSourceKind};
@@ -469,6 +469,36 @@ fn a_product_is_linear_only_if_the_uncertainties_are_small() {
         let u = made.u_std().unwrap();
         assert!((u - want).abs() < if method == Method::Lpu { 1e-8 } else { 1e-2 } * want, "{u} {want}");
     }
+}
+
+/// UNC.MODEL.CONTRIB.CIRC AC-5: eight points with u = 1 um each. The least-squares diameter is a weighted sum, with
+/// `2 u / sqrt(8)`; a roundness is not smooth and never below zero.
+#[test]
+fn a_fitted_circle_is_linear_only_with_least_squares() {
+    let model = |method, output, kind: &str| {
+        let ports: Vec<String> = (0..8).map(port).collect();
+        let inputs: Vec<_> = ports.iter().map(|p| (p.as_str(), "length", normal(0.0, 1e-6, M))).collect();
+        let mut parts = budget(&inputs);
+        let directions = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(y, x)| [x, y]);
+        let params = CircleParams::new(directions.collect(), method, output).unwrap();
+        let (id, version) = fid_kunc::contrib::circle::ALGORITHM_ID.split_once('@').unwrap();
+        let op = &mut parts.operators[0];
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
+        op.ports_out[0].quantity_kind = kind.into();
+        parts.outputs[0].quantity_kind = kind.into();
+        World::new(parts, &[])
+    };
+    let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
+    let made = statement(&got);
+    assert_eq!((texts(&got, "why").len(), made.method()), (0, Some(Method::Lpu)));
+    assert!((made.u_std().unwrap() / (2e-6 / 8f64.sqrt()) - 1.0).abs() < 1e-14);
+
+    let got = auto(&model(FitMethod::MinimumZone, Output::Roundness, "form"));
+    let made = statement(&got);
+    assert_eq!((texts(&got, "why"), made.method()), (vec!["no_derivative".into()], Some(Method::Mcm)));
+    assert_eq!((get(&got, "bias_disclosed"), number(&got, "y").to_bits()), (&CValue::Bool(true), 0));
+    let interval = made.interval().unwrap();
+    assert!(made.bias().unwrap() > 1e-6 && interval.low > 0.0 && made.expanded().is_none(), "{:?}", made.bias());
 }
 
 /// `y = x + s x^2 / u`, with x of the standard uncertainty u around zero.
