@@ -108,7 +108,7 @@ fn hit_bytes(h: &mut Sha256, r: &Result<FaceProjection, FaceError>) {
 
 /// Regression pin over every face result of every query of `ref_v1` (AC-5); see the module
 /// documentation.
-const OUTPUT_PIN: &str = "52ba780bc80554bdc0b508e65b50e5b0d67b3158e4ad5924ddaaece2acc4db28";
+const OUTPUT_PIN: &str = "769eb531c323d5bea1c7d42460bd7a2c76c6cebc6f3dd4053bb2f142e587a7fc";
 
 /// AC-1: every single-face query of the reference bodies agrees with the oracle: foot and
 /// distance within 1e-9 m and the feature by the fixture rule (the body answer is the

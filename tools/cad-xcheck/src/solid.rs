@@ -111,7 +111,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
             Ok(Some(h)) => {
                 // Our trim tolerance is 1e-8 m; nearer than that to the skin is a finding of its own.
                 let near = x.abs() < 1e-5 && tag.is_empty();
-                let tag = if near { " within 1e-5 mm of it [O6]" } else { tag };
+                let tag = if near { " within 1e-5 mm of it" } else { tag };
                 let id = format!("3 body: distance to the boundary{tag}");
                 r.diff(&id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
                 let sign = match h.sign {

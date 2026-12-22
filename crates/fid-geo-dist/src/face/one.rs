@@ -48,14 +48,30 @@
 //! boundary band the side is decided on the exact boundary instead, so a candidate just
 //! outside the trim is not taken for the face (the band is `1e-8 m` by default, ten times the
 //! comparison tolerance of REQ-002): the nearest boundary point `c` of the candidate foot is
-//! found on the exact edges and corners; nearest to a corner, with no edge, or within
-//! `1e-12 m` of the edge the candidate is kept (the band rule). It is also kept when `c` is
+//! found on the exact edges and corners. Without a boundary, or within `1e-12 m` of it, the
+//! candidate is kept (the band rule). It is also kept when `c` is
 //! farther than `2 max(topo_tol_m, DEFAULT_TOL_M)`: a trimming curve lies within
 //! [`DEFAULT_TOL_M`] of its edge, so the band met no boundary edge but a seam that is no period
-//! line of the surface (a slit) or a pole, and the face lies on both sides of those. Otherwise
-//! the parameters
-//! `uv_c + s (uv - uv_c)` with `s |x - c| = 4, 16, 64 tol_m` are classified and the first
-//! Inside or Outside answer decides (three band answers keep it). When the band search
+//! line of the surface (a slit) or a pole, and the face lies on both sides of those. Otherwise,
+//! with `x` the candidate foot:
+//!
+//! - **`c` on an edge.** The face lies on one side of an edge all along it. Which side is
+//!   found at the middle of the edge's range, away from its corners: the points `4, 16, 64
+//!   tol_m` from it along `+-(N x T)` (`N` the surface normal, `T` the edge's tangent) are
+//!   classified until one of the two is Inside and the other Outside or past the end of the
+//!   surface (a spline patch may end at the edge; the surface's nearest point is then more than
+//!   half as far from the probe as the edge is). The candidate is in the
+//!   face when `(x - c) . (N x T)` at `c` has the inner side's sign. Where a normal, a tangent or
+//!   the side cannot be had, the parameters `uv_c + s (uv - uv_c)` with `s |x - c| = 4, 16, 64
+//!   tol_m` are classified instead and the first Inside or Outside answer decides.
+//! - **`c` a corner.** Then neither edge has a point nearer to `x`, so the ray from `c`
+//!   through `x` makes at least a right angle with both, and all of it near `c` lies on one
+//!   side of the boundary. Its points at `4, 16, 64 tol_m` are put on the surface and
+//!   classified with a quarter of that length as the band; the first Inside or Outside
+//!   answer decides.
+//!
+//! When every answer is the band (the face or a gap in it is narrower than these points reach),
+//! no side is guessed: the query fails with [`FaceError::Side`]. When the band search
 //! exceeds its budget ([`TrimError::Budget`], next to a sphere pole, whose coedge is a single
 //! point) and the candidate is farther than `2 tol_m` from every edge and corner, the
 //! classification is repeated with half that distance as the band; only Outside drops it.
@@ -108,6 +124,8 @@ const LIPSCHITZ_INFLATE: f64 = 1.0 + 1.0 / 1_048_576.0;
 const AXIS_REL: f64 = 1e-14;
 /// An interior candidate in the trim band this close to the exact boundary is kept (metres).
 const SIDE_FLOOR_M: f64 = 1e-12;
+/// Distances from the boundary at which its sides are told apart, in topology tolerances.
+const REACH: [f64; 3] = [4.0, 16.0, 64.0];
 /// Samples of a circle of stationary points.
 const RING: usize = 16;
 
@@ -192,6 +210,9 @@ pub enum FaceError {
     NoEdgeGeometry { edge: TopologyId },
     /// The face is outside what this leaf handles.
     Unsupported(Unsupported),
+    /// The nearest point of the surface lies within the topology tolerance of the boundary, and
+    /// the face or a gap in it is too narrow there to tell whether it is on the face.
+    Side,
     /// An evaluation failed or overflowed.
     NonFinite,
     /// The NURBS search could not resolve every part of the face that might hold a closer
@@ -210,6 +231,7 @@ impl FaceError {
             FaceError::Trim(_) => "Trim",
             FaceError::NoEdgeGeometry { .. } => "NoEdgeGeometry",
             FaceError::Unsupported(_) => "Unsupported",
+            FaceError::Side => "Side",
             FaceError::NonFinite => "NonFinite",
             FaceError::NonConvergence { .. } => "NonConvergence",
         }
@@ -220,6 +242,7 @@ impl fmt::Display for FaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FaceError::NonFiniteQuery => f.write_str("query point is not finite"),
+            FaceError::Side => f.write_str("the face is too narrow at its boundary to tell which side a point is on"),
             FaceError::BadOptions => f.write_str("bad options: topology tolerance or maximum distance"),
             FaceError::UnknownFace => f.write_str("face is not in the body"),
             FaceError::Pcurve(e) => write!(f, "pcurves: {e}"),
@@ -344,7 +367,15 @@ struct BEdge<'a> {
 #[derive(Debug, Clone, Copy)]
 struct EdgeFoot {
     foot: [f64; 3],
+    /// Parameter on the edge (a circle's up to whole turns).
+    t: f64,
     uv: Option<[f64; 2]>,
+}
+
+/// The nearest point of the boundary: on an edge, or a corner.
+enum Near<'s, 'a> {
+    Edge(&'s BEdge<'a>, EdgeFoot),
+    Corner([f64; 3]),
 }
 
 /// One face of a body, prepared for repeated queries.
@@ -733,22 +764,22 @@ impl<'a> FaceProjector<'a> {
         }
     }
 
-    /// The nearest boundary point of `x`: distance, and the edge foot unless a corner is at
-    /// least as near (`None` without edges and corners).
-    fn nearest_boundary(&self, x: [f64; 3]) -> Result<Option<(f64, Option<EdgeFoot>)>, FaceError> {
-        let mut near: Option<(f64, Option<EdgeFoot>)> = None;
+    /// The nearest boundary point of `x` and its distance; a corner before an edge as near
+    /// (`None` without edges and corners).
+    fn nearest_boundary(&self, x: [f64; 3]) -> Result<Option<(f64, Near<'_, 'a>)>, FaceError> {
+        let mut near: Option<(f64, Near<'_, 'a>)> = None;
         for e in &self.edges {
             if let Some(f) = self.edge_foot(e, x)? {
                 let d = norm3(sub3(f.foot, x))?;
                 if near.as_ref().map_or(true, |n| d < n.0) {
-                    near = Some((d, Some(f)));
+                    near = Some((d, Near::Edge(e, f)));
                 }
             }
         }
         for (_, pt) in &self.vertices {
             let d = norm3(sub3(*pt, x))?;
             if near.as_ref().map_or(true, |n| d <= n.0) {
-                near = Some((d, None));
+                near = Some((d, Near::Corner(*pt)));
             }
         }
         Ok(near)
@@ -758,13 +789,13 @@ impl<'a> FaceProjector<'a> {
     fn edge_foot(&self, e: &BEdge<'a>, q: [f64; 3]) -> Result<Option<EdgeFoot>, FaceError> {
         let [t0, t1] = e.range;
         let at_end = |t: f64| !e.closed && (t <= t0 || t >= t1);
-        let (foot, uv) = match e.geom {
+        let (foot, t, uv) = match e.geom {
             Geom::Line(l) => {
                 let t = l.placement().to_local(q).map_err(|_| FaceError::NonFinite)?[0];
                 if at_end(t) {
                     return Ok(None);
                 }
-                (l.eval(t, 0).map_err(|_| FaceError::NonFinite)?.p, None)
+                (l.eval(t, 0).map_err(|_| FaceError::NonFinite)?.p, t, None)
             }
             Geom::Circle(c) => {
                 let cf = c.invert(q).map_err(|_| FaceError::NonFinite)?;
@@ -784,7 +815,7 @@ impl<'a> FaceProjector<'a> {
                 if at_end(t) {
                     return Ok(None);
                 }
-                (cf.foot, None)
+                (cf.foot, cf.t, None)
             }
             Geom::Curve(c) => {
                 let ev = |t: f64| -> Result<curve::Eval3, FaceError> {
@@ -796,7 +827,7 @@ impl<'a> FaceProjector<'a> {
                 if at_end(cf.t) {
                     return Ok(None);
                 }
-                (cf.foot, None)
+                (cf.foot, cf.t, None)
             }
             Geom::OnSurface(pc) => {
                 let s = self.surf.dyn_surface();
@@ -806,29 +837,127 @@ impl<'a> FaceProjector<'a> {
                     return Ok(None);
                 }
                 let uv = pcurve_eval(pc, cf.t)?[0];
-                (cf.foot, Some(uv))
+                (cf.foot, cf.t, Some(uv))
             }
         };
-        Ok(Some(EdgeFoot { foot, uv }))
+        Ok(Some(EdgeFoot { foot, t, uv }))
+    }
+
+    /// Point and tangent of a boundary edge at `t`.
+    fn edge_at(&self, e: &BEdge<'a>, t: f64) -> Result<[[f64; 3]; 2], FaceError> {
+        let of = |c: &dyn Curve| {
+            let d = c.eval(t, 1).map_err(|_| FaceError::NonFinite)?;
+            Ok([d.p, d.d1.ok_or(FaceError::NonFinite)?])
+        };
+        match e.geom {
+            Geom::Line(l) => of(l),
+            Geom::Circle(c) => of(c),
+            Geom::Curve(c) => of(c),
+            Geom::OnSurface(pc) => on_surface_eval(self.surf.dyn_surface(), pc, t).map(|[p, d, _]| [p, d]),
+        }
+    }
+
+    /// Unit `N x T` at the point with surface parameters `uv` and edge tangent `t`; `None`
+    /// where the normal or the tangent is not defined.
+    fn across(&self, uv: [f64; 2], t: [f64; 3]) -> Result<Option<[f64; 3]>, FaceError> {
+        let Some(n) = self.surf.dyn_surface().normal(uv[0], uv[1]).map_err(|_| FaceError::NonFinite)? else {
+            return Ok(None);
+        };
+        let c = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
+        let l = norm3(c)?;
+        Ok((l > 0.0).then(|| c.map(|x| x / l)))
+    }
+
+    /// Whether the face holds the point of its surface next to `y` in space; `None` in the
+    /// band `tol` of the boundary. The search budget is an error. With `reach`, the distance of
+    /// `y` from the boundary, the face does not hold a `y` past the end of the surface.
+    fn holds(&self, y: [f64; 3], tol: f64, reach: Option<f64>) -> Result<Option<bool>, FaceError> {
+        let uv = self.uv_of(y)?;
+        if let Some(reach) = reach {
+            let p = self.surf.dyn_surface().eval(uv[0], uv[1], 0).map_err(|_| FaceError::NonFinite)?.p;
+            if norm3(sub3(p, y))? > 0.5 * reach {
+                return Ok(Some(false));
+            }
+        }
+        if self.nappe.is_some_and(|(va, side)| (uv[1] - va) * side < 0.0) {
+            return Ok(Some(false));
+        }
+        match classify_uv(&self.trim, uv[0], uv[1], tol) {
+            Ok(TrimClass::Inside) => Ok(Some(true)),
+            Ok(TrimClass::Outside) => Ok(Some(false)),
+            Ok(TrimClass::OnBoundary) | Err(TrimError::OutsideDomain { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The side of edge `e` the face lies on (module docs): the sign of its direction along
+    /// `N x T`, `None` when no distance tells.
+    fn edge_side(&self, e: &BEdge<'a>, tol: f64) -> Result<Option<f64>, FaceError> {
+        let tm = e.range[0] + (e.range[1] - e.range[0]) * 0.5;
+        let [c, t] = self.edge_at(e, tm)?;
+        let uv = match e.geom {
+            Geom::OnSurface(pc) => pcurve_eval(pc, tm)?[0],
+            _ => self.uv_of(c)?,
+        };
+        let Some(a) = self.across(uv, t)? else { return Ok(None) };
+        for k in REACH {
+            let at = |s: f64| self.holds(core::array::from_fn(|i| c[i] + (s * (k * tol)) * a[i]), tol, Some(k * tol));
+            let (plus, minus) = match (at(1.0), at(-1.0)) {
+                (Err(FaceError::Trim(TrimError::Budget)), _) | (_, Err(FaceError::Trim(TrimError::Budget))) => continue,
+                (p, m) => (p?, m?),
+            };
+            match (plus, minus) {
+                (Some(true), Some(false)) => return Ok(Some(1.0)),
+                (Some(false), Some(true)) => return Ok(Some(-1.0)),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// The side of `x`, whose nearest boundary point is the corner `c` at distance `d`.
+    fn corner_side(&self, x: [f64; 3], c: [f64; 3], d: f64, tol: f64) -> Result<bool, FaceError> {
+        let mut budget = false;
+        for k in REACH {
+            let s = (k * tol) / d;
+            match self.holds(core::array::from_fn(|i| c[i] + s * (x[i] - c[i])), (k * tol) * 0.25, None) {
+                Ok(Some(side)) => return Ok(side),
+                Ok(None) => {}
+                Err(FaceError::Trim(TrimError::Budget)) => budget = true,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(if budget { TrimError::Budget.into() } else { FaceError::Side })
     }
 
     /// Whether an interior candidate at `uv` (foot `x`) that the trim classification puts in
     /// the boundary band lies inside the face (REQ-002 refinement, module docs). The nearest
-    /// boundary point `c` of `x` is found on the exact edges and corners. Nearest to a corner,
-    /// with no edge, or within [`SIDE_FLOOR_M`] of the edge, the candidate is kept (band rule), and
-    /// so it is beyond the reach of the band, which then met a slit or a pole.
-    /// Otherwise the parameter `uv_c + s (uv - uv_c)` is classified for `s` with
-    /// `s |x - c| = 4 tol, 16 tol, 64 tol` (periodic differences reduced to half a period):
-    /// the first Inside or Outside answer decides; three band answers keep the candidate.
+    /// boundary point `c` of `x` is found on the exact edges and corners. Without one, within
+    /// [`SIDE_FLOOR_M`] of it, or beyond the reach of the band, which then met a slit or a pole,
+    /// the candidate is kept. In the last resort, the parameters `uv_c + s (uv - uv_c)`, periodic
+    /// differences are reduced to half a period.
     fn band_side(&self, uv: [f64; 2], x: [f64; 3], tol: f64) -> Result<bool, FaceError> {
-        let Some((d, Some(f))) = self.nearest_boundary(x)? else { return Ok(true) };
+        let Some((d, near)) = self.nearest_boundary(x)? else { return Ok(true) };
         if d <= SIDE_FLOOR_M || d > 2.0 * fmax(tol, DEFAULT_TOL_M) {
             return Ok(true);
         }
+        let (e, f) = match near {
+            Near::Corner(c) => return self.corner_side(x, c, d, tol),
+            Near::Edge(e, f) => (e, f),
+        };
         let uc = match f.uv {
             Some(uv) => uv,
             None => self.uv_of(f.foot)?,
         };
+        if let Some(a) = self.across(uc, self.edge_at(e, f.t)?[1])? {
+            // `x - c` is across the edge but for its curvature: a smaller part is no answer.
+            let h = dot3(sub3(x, f.foot), a);
+            if h.abs() >= 0.5 * d {
+                if let Some(side) = self.edge_side(e, tol)? {
+                    return Ok(h * side > 0.0);
+                }
+            }
+        }
         let periods = self.periods();
         let w: [f64; 2] = core::array::from_fn(|i| {
             let mut dw = uv[i] - uc[i];
@@ -838,9 +967,8 @@ impl<'a> FaceProjector<'a> {
             }
             dw
         });
-        let mut reach = 4.0 * tol;
-        for _ in 0..3 {
-            let sc = reach / d;
+        for k in REACH {
+            let sc = (k * tol) / d;
             let y = [uc[0] + sc * w[0], uc[1] + sc * w[1]];
             match classify_uv(&self.trim, y[0], y[1], tol) {
                 Ok(TrimClass::Inside) => return Ok(true),
@@ -848,9 +976,8 @@ impl<'a> FaceProjector<'a> {
                 Ok(TrimClass::OnBoundary) | Err(TrimError::OutsideDomain { .. }) => {}
                 Err(e) => return Err(e.into()),
             }
-            reach *= 4.0;
         }
-        Ok(true)
+        Err(FaceError::Side)
     }
 
     /// Periods of the surface parameters (`None` where not periodic).

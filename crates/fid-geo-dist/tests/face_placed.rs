@@ -4,19 +4,23 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../fid-geo-cad/tests/common/outline.rs"]
+mod outline;
 #[path = "../../fid-geo-cad/tests/common/solids.rs"]
 mod solids;
 #[path = "../../fid-geo-cad/tests/common/torus.rs"]
 mod torus;
 
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI, TAU};
 
 use fid_geo_cad::Sense;
 use fid_geo_dist::{
-    summary, BodyTarget, HitSign, Projection, ProjectionOptions, ProjectionTarget, SignStatus, SignUndefined,
+    project_face, summary, BodyTarget, FaceProjection, FaceQueryOptions, HitSign, Projection, ProjectionOptions,
+    ProjectionTarget, SignStatus, SignUndefined,
 };
 use fid_geo_types::FrameRef;
-use solids::{metres, turns, Place, Rng, Shape, IDENTITY, SKEW};
+use outline::outline;
+use solids::{half_cone, metres, turns, Place, Rng, Shape, IDENTITY, SKEW};
 use torus::{holds, torus_face, Rect};
 
 /// REQ-GEO.DIST.FACE's distance tolerance, 1e-9 m, in millimetres.
@@ -32,43 +36,50 @@ fn at_apex(shape: Shape, l: [f64; 3]) -> bool {
     }
 }
 
-/// `queries` seeded points about `shape` at each placement: a list of the ones that are wrong,
-/// refused or without a sign (at an apex: with one).
-fn faults(shape: Shape, places: &[Place], queries: usize) -> Vec<String> {
+/// What is wrong with the answer at `l`: the distance, the sign or a refusal, or no sign (at an
+/// apex: one).
+fn fault(shape: Shape, at: &Place, t: &BodyTarget<'_>, l: [f64; 3]) -> Option<String> {
+    let want = shape.sdf(l);
+    match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
+        Ok(Projection::Hit(h)) => {
+            let off = h.distance * 1e3 - want.abs();
+            let expected = if at_apex(shape, l) {
+                SignStatus::Undefined(SignUndefined::Degenerate)
+            } else if want < 0.0 {
+                SignStatus::Inside
+            } else {
+                SignStatus::Outside
+            };
+            // GEO.DIST.FACE.INCID leaves the side open when `|(p - foot) . N| <= 1e-9 m |N|_1`.
+            // At a box corner `(p - foot) . N >= d |N| / sqrt 3`, and `|N|_1 <= sqrt 3 |N|`.
+            let open = h.sign == HitSign::Cad(SignStatus::Undecidable) && want.abs() < 3.0 * TOL_MM;
+            let side = h.sign == HitSign::Cad(expected) || want.abs() < TOL_MM || open;
+            (off.abs() > TOL_MM || !side)
+                .then(|| format!("{at:?} at {l:?}: off by {off:e} mm, sign {:?}, exact {want}", h.sign))
+        }
+        other => Some(format!("{at:?} at {l:?}: {other:?}")),
+    }
+}
+
+/// The faults of `shape` at every placement for the points `gen` gives.
+fn faults(shape: Shape, places: &[Place], gen: &mut dyn FnMut() -> Vec<[f64; 3]>) -> Vec<String> {
     let mut out = Vec::new();
-    let mut rng = Rng::new("dist-placed");
     for at in places {
         let body = shape.body(*at).unwrap().body;
         let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
-        for _ in 0..queries {
-            let l = rng.point(shape.local_box(), 5.0);
-            let want = shape.sdf(l);
-            match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
-                Ok(Projection::Hit(h)) => {
-                    let off = h.distance * 1e3 - want.abs();
-                    let expected = if at_apex(shape, l) {
-                        SignStatus::Undefined(SignUndefined::Degenerate)
-                    } else if want < 0.0 {
-                        SignStatus::Inside
-                    } else {
-                        SignStatus::Outside
-                    };
-                    let side = h.sign == HitSign::Cad(expected) || want.abs() < TOL_MM;
-                    if off.abs() > TOL_MM || !side {
-                        out.push(format!("{at:?} at {l:?}: off by {off:e} mm, sign {:?}, exact {want}", h.sign));
-                    }
-                }
-                other => out.push(format!("{at:?} at {l:?}: {other:?}")),
-            }
-        }
+        out.extend(gen().into_iter().filter_map(|l| fault(shape, at, &t, l)));
     }
     out
 }
 
+fn none(shape: Shape, bad: &[String]) {
+    assert!(bad.is_empty(), "{shape:?}: {} faults, first {}", bad.len(), bad[0]);
+}
+
 fn check(shape: Shape) {
     let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(100)).collect();
-    let bad = faults(shape, &places, 20);
-    assert!(bad.is_empty(), "{shape:?}: {} faults, first {}", bad.len(), bad[0]);
+    let mut rng = Rng::new("dist-placed");
+    none(shape, &faults(shape, &places, &mut || (0..20).map(|_| rng.point(shape.local_box(), 5.0)).collect()));
 }
 
 /// The smallest reproducer: a hole of radius 6 in a plate turned by the quaternion (0, 0, 5, 4),
@@ -318,8 +329,139 @@ fn special_positions() {
         }
     }
     let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(5)).collect();
+    let mut rng = Rng::new("dist-special");
     for shape in shapes {
-        let bad = faults(shape, &places, 40);
-        assert!(bad.is_empty(), "{shape:?}: {} faults, first {}", bad.len(), bad[0]);
+        let mut points = || (0..40).map(|_| rng.point(shape.local_box(), 5.0)).collect();
+        none(shape, &faults(shape, &places, &mut points));
     }
+}
+
+/// O6: queries up to 2e-5 mm (twice the trim band) from a corner of the solid, where the foot on
+/// a face's plane is just outside its trim. It was taken for a point of the face.
+#[test]
+fn beside_corners_and_edges() {
+    let mut rng = Rng::new("dist-corners");
+    for (shape, x, y, z) in [
+        (Shape::Box(40.0, 25.0, 10.0), [0.0, 40.0], [0.0, 25.0], [0.0, 10.0]),
+        (Shape::Plate(60.0, 40.0, 8.0, 22.0, 17.0, 6.0), [0.0, 60.0], [0.0, 40.0], [0.0, 8.0]),
+    ] {
+        let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(10)).collect();
+        let mut points = || {
+            let mut out = vec![[x[1] + 5e-6, y[1] + 5e-6, z[1] + 1e-6]];
+            for k in 0..8 {
+                let c = [x[k & 1], y[(k >> 1) & 1], z[k >> 2]];
+                for size in [2e-5, 4e-6] {
+                    out.extend((0..4).map(|_| c.map(|v| v + rng.within(-size, size))));
+                }
+                // The same beside the edge that leaves the corner along x.
+                let along = rng.within(1.0, x[1] - 1.0);
+                let near = [along, c[1] + rng.within(-2e-5, 2e-5), c[2] + rng.within(-2e-5, 2e-5)];
+                out.push(near);
+            }
+            out
+        };
+        none(shape, &faults(shape, &places, &mut points));
+    }
+}
+
+/// Half a cone of a micrometre, a hundred times the trim band. Beside its flat side the round side
+/// was dropped and the edge between them taken, whose foot lies 2.8 nm farther off and across the
+/// edge: a point outside was inside.
+#[test]
+fn half_a_cone_of_a_micrometre() {
+    let (r, h) = (9.787665661390116e-4, 6.786119211816878e-2);
+    let shape = Shape::HalfCone(r, h);
+    let mut rng = Rng::new("dist-half-cone");
+    let (mut wrong, mut refused, mut asked) = (Vec::new(), 0, 0);
+    for at in turns(400) {
+        let body = half_cone(at, r, h, rng.within(0.0, 0.9 * h), rng.within(0.0, TAU)).unwrap().body;
+        let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+        let first = [-1.1798316442107333e-3, 1.2936376016357094e-3, 6.72923885106283e-2];
+        let about = |c: [f64; 3], by: f64, rng: &mut Rng| c.map(|x| x + rng.within(-by, by));
+        let mut points = vec![first];
+        points.extend((0..5).map(|_| about(first, 1e-5, &mut rng)));
+        points.extend((0..5).map(|_| rng.point(shape.local_box(), 2e-3)));
+        for l in points {
+            asked += 1;
+            let want = shape.sdf(l);
+            match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
+                Ok(Projection::Hit(hit)) => {
+                    let off = hit.distance * 1e3 - want.abs();
+                    let other = if want < 0.0 { SignStatus::Outside } else { SignStatus::Inside };
+                    if off.abs() > TOL_MM || hit.sign == HitSign::Cad(other) && want.abs() > TOL_MM {
+                        wrong.push(format!("{at:?} at {l:?}: off by {off:e} mm, {:?}, exact {want}", hit.sign));
+                    }
+                }
+                _ => refused += 1,
+            }
+        }
+    }
+    println!("{asked} asked, {refused} refused");
+    assert!(wrong.is_empty(), "{} of {asked}, first {}", wrong.len(), wrong[0]);
+    assert!(refused * 20 < asked, "{refused} of {asked} refused");
+}
+
+/// The same where the rounds are B-splines that end at their edges: beyond those there is no
+/// surface to classify.
+#[test]
+fn beside_the_corners_of_spline_rounds() {
+    let (a, b, c, r) = (50.0, 30.0, 12.0, 4.0);
+    let shape = Shape::Fillet4(a, b, c, r, true);
+    let mut rng = Rng::new("dist-rounds");
+    let mut points = || {
+        let mut out = vec![[49.99999708493792, 3.9999902445233073, 1.4700760479156144e-6]];
+        for [x, y] in [[a, r], [a, b - r], [a - r, b], [r, b], [0.0, b - r], [0.0, r], [r, 0.0], [a - r, 0.0]] {
+            for z in [0.0, c] {
+                out.extend((0..4).map(|_| [x, y, z].map(|v| v + rng.within(-2e-5, 2e-5))));
+                // The same beside the edge along z.
+                out.push([x + rng.within(-2e-5, 2e-5), y + rng.within(-2e-5, 2e-5), rng.within(1.0, 11.0)]);
+            }
+        }
+        out
+    };
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(3)).collect();
+    none(shape, &faults(shape, &places, &mut points));
+}
+
+/// Distance in the plane from `p` to the triangle `t` (zero inside).
+fn to_triangle(p: [f64; 2], t: [[f64; 2]; 3]) -> f64 {
+    let mut inside = true;
+    let mut d = f64::INFINITY;
+    for i in 0..3 {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        let (e, q) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+        inside &= e[0] * q[1] - e[1] * q[0] >= 0.0;
+        let s = ((q[0] * e[0] + q[1] * e[1]) / (e[0] * e[0] + e[1] * e[1])).clamp(0.0, 1.0);
+        d = d.min((q[0] - s * e[0]).hypot(q[1] - s * e[1]));
+    }
+    if inside {
+        0.0
+    } else {
+        d
+    }
+}
+
+/// A planar face with a corner of 11 degrees: within the trim band of one edge the other one is
+/// just as near, so a point is easily taken for the wrong side of either.
+#[test]
+fn beside_a_sharp_corner() {
+    let tri = [[0.0, 0.0], [50.0, 0.0], [50.0, 10.0]];
+    let mut rng = Rng::new("dist-sharp");
+    let mut bad = Vec::new();
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(30)) {
+        let body = outline(&tri, at);
+        let face = body.loops()[0].face();
+        for _ in 0..40 {
+            let along = rng.within(0.0, 2e-4);
+            let l = [along, 0.2 * along + rng.within(-3e-5, 3e-5), rng.within(-2e-6, 2e-6)];
+            let want = to_triangle([l[0], l[1]], tri).hypot(l[2]);
+            let got = project_face(&body, face, metres(at.point(l)), FaceQueryOptions::default());
+            let Ok(FaceProjection::Hit(h)) = got else { panic!("{at:?} {l:?}: {got:?}") };
+            let off = h.distance * 1e3 - want;
+            if off.abs() > TOL_MM {
+                bad.push(format!("{at:?} at {l:?}: off by {off:e} mm, exact {want:e}, on {:?}", h.feature));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} faults, first {}", bad.len(), bad[0]);
 }

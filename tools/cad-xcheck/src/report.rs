@@ -50,7 +50,6 @@ struct Row {
 pub const KNOWN: &[(&str, &str)] = &[
     ("O4", "ours: a normal is made up from rounding noise at a rational pole"),
     ("O5", "ours: validate reports SelfIntersectingLoop on sound turned bodies"),
-    ("O6", "ours: up to 1e-8 m of error beside a corner (trim band)"),
     ("O7", "ours: torus closed both ways is refused (documented gap)"),
     ("O8", "ours: refused beside a corner that is a sphere's pole (Trim Budget)"),
     ("O9", "ours: a B-spline face search that does not converge refuses the body, even when it cannot win"),
