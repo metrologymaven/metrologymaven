@@ -49,12 +49,16 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **REQ-IO.CAD.STEP.BREP-001** When a STEP file is read, the builder shall create one GEO CAD body per `manifold_solid_brep`, `brep_with_voids` or shell-based surface model, and one per free `open_shell`.
 - **REQ-IO.CAD.STEP.BREP-002** Every created face, edge, vertex, loop and shell shall carry its STEP entity number as its imported ID and its `name` attribute (if non-empty) as untrusted text.
 - **REQ-IO.CAD.STEP.BREP-003** If a face, edge or loop references geometry that `IO.CAD.STEP.GEOM` skipped, then the builder shall omit that face, list it with entity number and cause, and mark the body `incomplete`.
-- **REQ-IO.CAD.STEP.BREP-004** The builder shall run GEO.CAD.TOPO validation on every body and list each defect by entity number, and shall not alter the body to remove a defect.
+- **REQ-IO.CAD.STEP.BREP-004** The builder shall run GEO.CAD.TOPO validation on every body and list each defect by entity number, and shall not alter the body to remove a defect, other than by turning a whole shell round (REQ-IO.CAD.STEP.BREP-010).
 - **REQ-IO.CAD.STEP.BREP-005** Face colours and layer names shall be attached to faces as untrusted metadata and never used as identifiers.
 - **REQ-IO.CAD.STEP.BREP-006** If GEO.CAD.TOPO.MODEL cannot hold what the file says (an edge used by more than two loops, an open edge in a closed shell, one point with several vertices, an edge without length), then the builder shall record how the body differs from the file as an adjustment with its code and entity number.
 - **REQ-IO.CAD.STEP.BREP-007** If a loop is not closed by its vertices within the tolerance of the file, then the builder shall omit the face with cause `loop_open`, since a body cannot hold such a loop.
 - **REQ-IO.CAD.STEP.BREP-008** The builder shall count, by type, the shape entities of the file that belong to no body (free curves and points, faceted display data and others), so that nothing is left out in silence.
 - **REQ-IO.CAD.STEP.BREP-009** When the caller cancels or a limit of the budget is reached, the builder shall return `cancelled` or `limit_exceeded` and no body.
+- **REQ-IO.CAD.STEP.BREP-010** If a closed shell shows its inside to the outside at every face (or the shell of a void its outside), and nothing else in the file contradicts that, then the builder shall turn all its faces round and record the adjustment `shell_turned`.
+- **REQ-IO.CAD.STEP.BREP-011** If the sense of a face contradicts the direction of its bounds, or two faces of a closed shell run along a common edge in the same direction, then the builder shall name the faces as `turned`, so that nobody measures against the body.
+- **REQ-IO.CAD.STEP.BREP-012** The builder shall project a point onto every face with the projection that comparisons use, and name each face that takes none with the reason.
+- **REQ-IO.CAD.STEP.BREP-013** If a face whose boundary is not known could reach further than all that is known of the body, then the body shall have no extent.
 
 ## Acceptance criteria
 
@@ -65,6 +69,8 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **AC-5** Given the `accept` entries of `corpus/step.toml` tagged `brep`, then face counts match each entry's expected counts.
 - **AC-6** Given the parts of `fixtures/io/cad/step/brep/occt/` (written by an independent kernel, see its README: boxes, cylinders, cones, spheres, tori, fillets, drilled plates, revolved, lofted and rational B-spline faces, in mm, inch and metre, as AP203, AP214 and AP242), then the number of bodies, faces and edges is that of the reference, and area, volume and extent agree with it within 1e-6 relative; a part that does not is listed in Open questions with its value.
 - **AC-7** Given `hand/non_manifold.stp` (an edge with three faces) and `hand/unsewn.stp` (six faces of a cube, each with its own edges, in a `closed_shell`), then all faces are in the body and the adjustments `edge_shared_by_many` and `shell_not_closed` name the entities.
+- **AC-9** Given a block with a hole, a solid with a void and a plate with fillets, when the sense and the bounds of every face are exchanged, then the body has the volume and the extent of the original and the adjustment `shell_turned`; when only the senses or only the bounds are, or one face is turned in any of the three ways, then the faces are named as `turned`; and in no part of AC-6 is a face `turned`.
+- **AC-10** Given a hole whose surface has a radius 5e-8 m larger than its edges, then every face takes a projection, and the adjustment `trimmed_at_tolerance` has the distance.
 - **AC-8** Given arbitrary bytes and mutated parts (fuzz targets `step_brep`), then the builder returns without a panic; the node says how long this ran.
 
 ## Design
@@ -78,7 +84,9 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **Closed surfaces.** A B-spline surface whose first and last row of control points agree within 1e-9 m is marked periodic in that direction, so that its seam is treated like that of a cylinder.
 - **Whole surfaces.** A `vertex_loop` bounds nothing that a body can hold: on a sphere, a cone or a B-spline pole it names the pole. It is left out and counted; a face that has only that has no loops, which is the whole surface.
 - **A shell with reversed orientation** (the voids of a solid): the sense of each face is exchanged and each loop runs backwards.
-- **Adjustments** (closed list): `vertices_joined` (with the distance), `edge_without_length`, `edge_shared_by_many`, `edge_shared_by_shells`, `shell_not_closed` (with the number of open edges), `vertex_loop_left_out`, `several_outer_bounds`, `trimmed_at_tolerance` (with the distance), `entity_used_twice`.
+- **Adjustments** (closed list): `vertices_joined` (with the distance), `edge_without_length`, `edge_shared_by_many`, `edge_shared_by_shells`, `shell_not_closed` (with the number of open edges), `vertex_loop_left_out`, `several_outer_bounds`, `trimmed_at_tolerance` (with the distance), `entity_used_twice`, `shell_turned` (with the number of faces), `side_unknown`.
+- **Trimming.** Every edge of a face is trimmed within the tolerance of a comparison (1e-8 m). One that lies further off its surface is trimmed where it lies, up to 1e-4 m, and is recorded as `trimmed_at_tolerance`.
+- **Which side the material is on.** Three rules, each true of every solid. The area that the bounds of a face enclose in its parameters has the sign of its sense, and a face of a cylinder or a cone does not go on without an end (a sphere and a torus say nothing here: a bound can go round what is not the face). Two faces of a closed shell run along a common edge in opposite directions; of two groups that disagree the smaller one is named. From points outside of the box around the body one sees the outside of an outer shell and the inside of the shell of a void.
 - **Errors:** `limit_exceeded`, `cancelled`. A topology entity with wrong references makes its face omitted with cause `malformed`; omissions and defects are report entries, not errors.
 - **Determinism:** D0 (walk order by ascending entity number).
 - **Performance budget:** 10^5 faces in < 10 s, memory < 2 GiB [unverified until measured on the CAx-IF corpus].
@@ -96,7 +104,9 @@ Hand-written STEP files under `fixtures/io/cad/step/brep/` and `fixtures/io/cad/
 
 - Large assemblies (10^5 faces) memory targets need tuning on the CAx-IF corpus [unverified; carried from IO.CAD.STEP].
 - **Built, not finished (no `built_in`).** AC-1 to AC-4, AC-6 and AC-7 pass (`crates/fid-io-step/tests/brep.rs`, `tests/brep_parts.rs`). AC-5 needs `corpus/step.toml`, which does not exist yet. The fuzz target of AC-8 is there and has not run in this branch.
-- AC-6 holds for 58 of the 60 parts. `torus_cut` and `torus_part` have a torus face with a seam, whose inside GEO.CAD.TOPO.TRIM does not decide: area and volume cannot be compared, and their extent is that of the whole torus, 25 mm too large on one side. On parts with B-spline faces the limit for area and volume is 3e-3, because the reference integrates them that inexactly.
+- AC-6 holds for 58 of the 60 parts. `torus_cut` and `torus_part` have a torus face with a seam, whose inside GEO.CAD.TOPO.TRIM does not decide: area and volume cannot be compared, and they have no extent.
+- Seven of the parts have a face without a projection (`surface_unsupported`): surfaces of revolution of a spline and an extruded ellipse, whose B-spline form has an interior knot as high as its degree (GEO.DIST.FACE.ONE).
+- On parts with B-spline faces the limit for area and volume is 3e-3, because the reference integrates them that inexactly.
 - GEO.CAD.TOPO.VALID reports `SelfIntersectingLoop` on 30 of the 60 sound parts, at the joints of trimming curves (D-075, O5). The import shows it as a warning.
 - Most of the time goes into trimming curves on B-spline faces.
 
