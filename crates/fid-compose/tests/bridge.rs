@@ -9,7 +9,7 @@ use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
 use fid_ctrl::{Config, ExecHandler, ExecHost, ExecSession, MemoryLog, Server};
 use fid_mcp::modes::select::AppClosedAction;
-use fid_store::settings::{FileStore, Scope, Sources};
+use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::OpenMode;
 use fid_surface::jobs::{
     BusEvent, BusRequest, BusTransport, InstantClock, KeySource, Purpose, SendError, State, SystemKeySource, Tracker,
@@ -305,6 +305,32 @@ fn ac2_ac3_without_an_app_nothing_is_served() {
         assert!(String::from_utf8(out.stderr).unwrap().contains(code), "{args:?}");
         assert!(start.elapsed() < Duration::from_secs(6), "{args:?}");
     }
+}
+
+/// A value of the setting that does not count is named on standard error, without the value; a setting
+/// of another area is no matter of this command.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_invalid_setting_is_told_and_refuses() {
+    let base = temp_dir("bridge-told");
+    let config = base.join("config");
+    let file = user_config_dir("linux", |k| (k == "XDG_CONFIG_HOME").then(|| config.clone().into())).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let values = r#"{"mcp.app_closed_action":"alwayss","view.other":1}"#;
+    std::fs::write(&file, format!(r#"{{"format":"fid-settings/1","values":{values}}}"#)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fid"))
+        .arg("mcp")
+        .env("XDG_CONFIG_HOME", &config)
+        .env("FID_CTRL_RUNTIME_DIR", base.join("run"))
+        .env("FID_CTRL_TOKEN_FILE", base.join("ctrl.token"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let told = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(6), "{told}");
+    assert!(told.contains("app_unreachable"), "{told}");
+    assert!(told.contains("setting mcp.app_closed_action in scope user: invalid_value"), "{told}");
+    assert!(!told.contains("alwayss") && !told.contains("view.other"), "{told}");
 }
 
 /// SELECT REQ-001 and AC-5: the setting refuses by default, is an admin setting, and an agent has no

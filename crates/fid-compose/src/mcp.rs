@@ -18,7 +18,10 @@ use fid_mcp::modes::{headless, stoppable, Access, EmbeddedSurface, ModeFailure, 
 use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
 use fid_mcp::watch::ClientWatch;
-use fid_store::settings::{resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingsRegistry, Sources};
+use fid_store::settings::{
+    resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning, SettingsRegistry, Sources,
+    WarningReason,
+};
 use fid_store::OpenMode;
 use std::io::Write;
 use std::path::PathBuf;
@@ -185,27 +188,50 @@ impl AppLauncher for NoLauncher {
 /// The value of [`APP_CLOSED_ACTION`] in the settings `sources`. A setting that cannot be read
 /// refuses.
 pub fn app_closed_action(sources: &Sources<'_>) -> AppClosedAction {
-    let Ok(registry) = SettingsRegistry::build(&fid_bus::policy::mcp::mcp_settings()) else {
-        return AppClosedAction::Refuse;
-    };
-    let (values, _) = resolve_settings(&registry, sources, |d| d.key() == APP_CLOSED_ACTION);
-    match values.into_iter().find(|v| v.key == APP_CLOSED_ACTION).map(|v| v.value) {
-        Some(CValue::Str(value)) => AppClosedAction::parse(&value),
-        _ => AppClosedAction::Refuse,
-    }
+    explained_action(sources).0
 }
 
-/// [`app_closed_action`] of the settings files of this user and machine.
+/// [`app_closed_action`], and what in the settings files was not used for it. A stored value is never
+/// repeated there.
+fn explained_action(sources: &Sources<'_>) -> (AppClosedAction, Vec<String>) {
+    let registry = match SettingsRegistry::build(&fid_bus::policy::mcp::mcp_settings()) {
+        Ok(registry) => registry,
+        Err(e) => return (AppClosedAction::Refuse, e.iter().map(ToString::to_string).collect()),
+    };
+    let (values, warnings) = resolve_settings(&registry, sources, |d| d.key() == APP_CLOSED_ACTION);
+    let action = match values.into_iter().find(|v| v.key == APP_CLOSED_ACTION).map(|v| v.value) {
+        Some(CValue::Str(value)) => AppClosedAction::parse(&value),
+        _ => AppClosedAction::Refuse,
+    };
+    // The settings of the other areas are unknown to this registry; they are no matter of this command.
+    let ours = |w: &SettingWarning| match w.key.as_deref() {
+        Some(key) => key == APP_CLOSED_ACTION,
+        None => w.reason == WarningReason::Unreadable,
+    };
+    (action, warnings.into_iter().filter(ours).map(|w| w.to_string()).collect())
+}
+
+/// [`app_closed_action`] of the settings files of this user and machine. Tells on standard error why
+/// a file or a value of them does not count.
 fn configured_action() -> AppClosedAction {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let Some(user) = user_config_dir(os, env) else {
-        return AppClosedAction::Refuse;
-    };
-    // Machine settings that others than an administrator can change say nothing (D-101), so they refuse.
-    match (FileStore::new(Scope::User, user), FileStore::machine()) {
-        (Ok(user), Ok(machine)) => app_closed_action(&Sources { project: None, user: &user, machine: &machine }),
-        _ => AppClosedAction::Refuse,
+    let user = user_config_dir(os, env)
+        .ok_or_else(|| "the folder of the user settings is unknown".to_string())
+        .and_then(|path| FileStore::new(Scope::User, path).map_err(|e| e.to_string()));
+    let (action, reasons) = action_of(user, FileStore::machine().map_err(|e| e.to_string()));
+    for reason in reasons {
+        let _ = writeln!(std::io::stderr(), "fid mcp: {reason}");
+    }
+    action
+}
+
+/// The action of two settings files. Machine settings that others than an administrator can change say
+/// nothing (D-101), so they refuse, as does every file that cannot be used.
+fn action_of(user: Result<FileStore, String>, machine: Result<FileStore, String>) -> (AppClosedAction, Vec<String>) {
+    match (user, machine) {
+        (Ok(user), Ok(machine)) => explained_action(&Sources { project: None, user: &user, machine: &machine }),
+        (user, machine) => (AppClosedAction::Refuse, user.err().into_iter().chain(machine.err()).collect()),
     }
 }
 
@@ -238,5 +264,33 @@ fn serve(args: &[String]) -> Result<(), ModeFailure> {
             let host = InProcessHost::for_agent(&options.agent_name).map_err(|e| failure(&e))?;
             headless::run(AgentHost::new(host), &surface, &options, reason, input, &mut stdout)
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// D-101: a refused machine file refuses, whatever the user's file says, and its reason is told.
+    #[test]
+    fn a_refused_settings_file_refuses_and_says_why() {
+        let dir = std::env::temp_dir().join(format!("fid-compose-mcp-action-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("user.json");
+        let values = r#"{"format":"fid-settings/1","values":{"mcp.app_closed_action":"headless"}}"#;
+        std::fs::write(&file, values).unwrap();
+        let store = |scope, path: PathBuf| FileStore::new(scope, path).map_err(|e| e.to_string());
+        let user = || store(Scope::User, file.clone());
+
+        let machine = store(Scope::Machine, dir.join("none.json"));
+        assert_eq!(action_of(user(), machine), (AppClosedAction::Headless, vec![]));
+
+        let path = PathBuf::from("/etc/fid/settings.json");
+        let why = fid_store::settings::MachineSettingsRefused::NotOnlyAdministrators(path).to_string();
+        assert_eq!(action_of(user(), Err(why.clone())), (AppClosedAction::Refuse, vec![why.clone()]));
+        let both = action_of(Err("no folder".into()), Err(why.clone()));
+        assert_eq!(both, (AppClosedAction::Refuse, vec!["no folder".to_string(), why]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
