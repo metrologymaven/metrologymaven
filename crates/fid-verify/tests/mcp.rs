@@ -183,6 +183,7 @@ fn ac2_every_result_is_that_of_the_command_line() {
     ];
     let flags: [&[&str]; 4] = [&[], &["--replay"], &["--fail-fast"], &["--as-of", "2027-06-01T00:00:00Z"]];
     let mut verdicts = std::collections::BTreeSet::new();
+    let mut reports = std::collections::BTreeSet::new();
     for files in settings {
         let mut c = Client::trusting(&[&golden], files);
         let given: Vec<&str> = files.iter().flat_map(|(o, f)| [*o, *f]).collect();
@@ -193,6 +194,9 @@ fn ac2_every_result_is_that_of_the_command_line() {
                 let args = [&[path.as_str(), "--json"][..], &given, flag].concat();
                 same(&r, &program(&args).output().unwrap().stdout);
                 verdicts.insert(s(at(&r, "structuredContent.result.verdict")).to_string());
+                if name == "two-signatures.zip" && option.is_empty() {
+                    reports.insert(to_canonical_bytes(at(&r, "structuredContent.result")).unwrap());
+                }
             }
             let as_of = [package.clone(), ("as_of", CValue::Str("2027-06-01T00:00:00Z".into()))];
             let args = [&["check-chain", &path, "--json"][..], &given, flags[3]].concat();
@@ -208,6 +212,7 @@ fn ac2_every_result_is_that_of_the_command_line() {
         }
     }
     assert!(verdicts.contains("PASS") && verdicts.len() > 1, "{verdicts:?}");
+    assert_eq!(reports.len(), settings.len(), "each setting has to change the report");
     // And the errors.
     let mut c = Client::new(&[&malformed]);
     let mut errors = 0;
@@ -560,4 +565,21 @@ fn a_name_that_deceives_is_shown_with_escapes() {
     let CValue::Arr(content) = at(&r, "content") else { panic!() };
     let shown = s(at(&content[0], "text"));
     assert!(shown.contains(r"root:0/a\u202eb\u200b\udb40\udc41ä.zip"), "{shown}");
+}
+
+/// The client is told which files of the person there are, since no report says it.
+#[test]
+fn a_missing_trust_root_or_list_of_revoked_keys_is_told() {
+    let golden = fixture("pkg/golden");
+    let file = |rel: &str| fixture(rel).to_str().unwrap().to_string();
+    let (both, revoked) = (file("troot/roots/both.json"), file(&first("troot/revoked")));
+    let told = |files: &[&str]| {
+        let args = [&["mcp", "--root", golden.to_str().unwrap()][..], files].concat();
+        String::from_utf8(talk(program(&args), format!("{HELLO}\n").as_bytes()).1).unwrap()
+    };
+    let none = told(&[]);
+    assert!(none.contains("NO trust root") && none.contains("NO list of revoked keys"), "{none}");
+    let root = told(&["--trust-root", &both]);
+    assert!(root.contains("gave a trust root") && root.contains("NO list of revoked keys"), "{root}");
+    assert!(!told(&["--trust-root", &both, "--revoked", &revoked]).contains("NO "));
 }

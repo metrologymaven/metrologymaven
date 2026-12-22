@@ -54,6 +54,21 @@ impl Trust {
         Ok(())
     }
 
+    /// What a report does not say: which of these files there are. A signer whom nobody named is something else than an
+    /// unknown one, and without revocations a withdrawn key passes.
+    pub(super) fn told(&self) -> String {
+        let given = |parameter: &str| self.0.contains_key(parameter);
+        let root = match given("trust_root") {
+            true => "The person gave a trust root.",
+            false => "The person gave NO trust root: no signature is trusted, whoever signed, and the verdict cannot be PASS. Say so.",
+        };
+        let revoked = match given("revoked") {
+            true => "They gave a list of revoked keys.",
+            false => "They gave NO list of revoked keys: a signature by a key that was withdrawn is not noticed. Say so with every PASS.",
+        };
+        format!("{root} {revoked}")
+    }
+
     /// Adds the files to the `arguments` of a command. `takes` says of a parameter whether the command has it, and
     /// whether it is required.
     pub(super) fn add_to(&self, arguments: &mut BTreeMap<String, CValue>, takes: impl Fn(&str) -> (bool, bool)) {
