@@ -6,12 +6,16 @@
 
 #[path = "../../fid-geo-cad/tests/common/solids.rs"]
 mod solids;
+#[path = "../../fid-geo-cad/tests/common/torus.rs"]
+mod torus;
 
+use fid_geo_cad::Sense;
 use fid_geo_dist::{
     summary, BodyTarget, HitSign, Projection, ProjectionOptions, ProjectionTarget, SignStatus, SignUndefined,
 };
 use fid_geo_types::FrameRef;
 use solids::{metres, turns, Place, Rng, Shape, IDENTITY, SKEW};
+use torus::{holds, torus_face, Rect};
 
 /// REQ-GEO.DIST.FACE's distance tolerance, 1e-9 m, in millimetres.
 const TOL_MM: f64 = 1e-6;
@@ -206,5 +210,41 @@ fn a_line_over_the_apex_of_a_flat_cone_misses_it() {
         assert_eq!(along(5e-6), Projection::NoHit, "{at:?}");
         let Projection::Hit(hit) = along(0.0) else { panic!("{at:?}: no hit at the apex") };
         assert!((hit.distance * 1e3 - 20.0).abs() < 1e-4, "{at:?}: {}", hit.distance * 1e3);
+    }
+}
+
+/// A torus face with a window and no seam: beyond the window the face is as near as the torus.
+/// At (-45, 0, 0) the answer was 75.97 mm, to the window's edge; it is 5 mm.
+#[test]
+fn a_torus_with_a_window() {
+    let window = [Rect::new([0.5, 0.9], [-0.4, 0.4], true)];
+    let mut rng = Rng::new("torus-window");
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+        for sense in [Sense::Same, Sense::Reversed] {
+            let body = torus_face(at, 30.0, 10.0, sense, &window, false).unwrap();
+            let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+            for i in 0..40 {
+                let l = if i == 0 {
+                    [-45.0, 0.0, 0.0]
+                } else {
+                    rng.point([[-40.0, -40.0, -10.0], [40.0, 40.0, 10.0]], 5.0)
+                };
+                let rho = l[0].hypot(l[1]);
+                let uv = [l[1].atan2(l[0]), l[2].atan2(rho - 30.0)];
+                let torus = (rho - 30.0).hypot(l[2]) - 10.0;
+                let Projection::Hit(h) = t.project(metres(at.point(l)), &ProjectionOptions::default()).unwrap() else {
+                    panic!("{at:?} {l:?}")
+                };
+                if holds(&window, uv) {
+                    assert!((h.distance * 1e3 - torus.abs()).abs() < TOL_MM, "{at:?} {l:?}: {h:?}, exact {torus}");
+                    let outside = (torus > 0.0) == (sense == Sense::Same);
+                    let side = if outside { SignStatus::Outside } else { SignStatus::Inside };
+                    assert!(h.sign == HitSign::Cad(side) || torus.abs() < TOL_MM, "{at:?} {l:?}: {h:?}, exact {torus}");
+                } else {
+                    // Over the window the nearest point is on its edge, farther than the torus.
+                    assert!(h.distance * 1e3 > torus.abs() - TOL_MM, "{at:?} {l:?}: {h:?}");
+                }
+            }
+        }
     }
 }

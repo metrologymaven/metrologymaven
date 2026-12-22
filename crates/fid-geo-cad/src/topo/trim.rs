@@ -55,11 +55,17 @@
 //!
 //! # Inside and outside
 //!
-//! - **No periodic direction (or two, e.g. a torus):** even-odd crossing number of the ray
-//!   `+u` from `q`, half-open rule (a segment counts when exactly one end has `v >= q.v` and
-//!   the crossing lies right of `q`); on a doubly periodic face over every chart copy, inside
-//!   if inside any. A doubly periodic face with a winding loop or a seam is
-//!   [`Undecidable::Winding`] / [`Undecidable::DoublyPeriodicSeam`].
+//! - **No periodic direction:** even-odd crossing number of the ray `+u` from `q`, half-open rule
+//!   (a segment counts when exactly one end has `v >= q.v` and the crossing lies right of `q`).
+//! - **Two periodic directions (e.g. a torus):** a loop that winds, or a seam, is
+//!   [`Undecidable::Winding`] / [`Undecidable::DoublyPeriodicSeam`], so every loop closes in the
+//!   chart. The crossings of the same ray are counted over *all* chart copies together: their
+//!   parity is that of the number of times the loops go round `q` in any copy, so it does not
+//!   depend on which copy each loop was written in. `q` is inside when `far_end XOR (crossings
+//!   odd)`; here `far_end` says whether the material is what lies outside every loop. Loops that
+//!   enclose it (a patch, less its holes) have a positive signed area in total and loops that
+//!   only cut windows into the whole surface a negative one, by the argument below with both
+//!   directions capped at their periods.
 //! - **One periodic direction `p` (cylinder, cone, sphere, NURBS periodic in one direction):**
 //!   the ray goes along the other direction `n` (`+v` for analytic surfaces). The crossings of
 //!   the *counted cycle* (all chart copies `k` in `p`) above `q` are counted with the half-open
@@ -397,8 +403,9 @@ pub struct TrimSeg {
 /// How inside and outside are decided.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rule {
-    /// Even-odd with the ray `+u` (no or two periodic directions).
-    EvenOdd,
+    /// Even-odd with the ray `+u` (no or two periodic directions). `far_end`: what no loop
+    /// encloses is material (only on a doubly periodic face, whose loops are all windows).
+    EvenOdd { far_end: bool },
     /// The ray along `n`, periodic direction `p`, far end material or not.
     Column { p: usize, n: usize, far_end: bool },
 }
@@ -1054,7 +1061,14 @@ impl TrimIndex {
                 };
                 Rule::Column { p, n, far_end }
             }
-            _ => Rule::EvenOdd,
+            [_, _] if !segs.is_empty() => {
+                let far_end = match far {
+                    Some(f) => f,
+                    None => !encloses(&segs, s, self, 0, 1)?,
+                };
+                Rule::EvenOdd { far_end }
+            }
+            _ => Rule::EvenOdd { far_end: false },
         };
         let roots = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
         Ok(Asm { segments: segs, cycle, winds, lifts, roots, lo, hi, rule })
@@ -1151,10 +1165,10 @@ impl TrimIndex {
 
 /// Whether the far end of the ray (greatest `n`) is material (see the module docs).
 fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize) -> Result<bool, Undecidable> {
-    let Some(first) = cycle.first() else {
+    if cycle.is_empty() {
         // Seams only: the face is the whole closed surface.
         return if index.has_loops { Ok(true) } else { Err(Undecidable::FarEnd) };
-    };
+    }
     let period = index.periods[p].ok_or(Undecidable::FarEnd)?;
     // The net winding along `p`.
     let (mut turns, mut rest) = (0i64, 0.0);
@@ -1176,19 +1190,31 @@ fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize
         _ => return Err(Undecidable::FarEnd),
     }
     // No net winding: both ends of the ray are alike, and the signed area tells which.
+    encloses(cycle, s, index, p, n).map(|patch| !patch)
+}
+
+/// Whether the closed curves of `cycle`, which wind round nothing, enclose the material rather
+/// than what is missing (the sign of their area, module docs).
+fn encloses(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize) -> Result<bool, Undecidable> {
+    let first = cycle.first().ok_or(Undecidable::FarEnd)?;
+    let period = index.periods[p].ok_or(Undecidable::FarEnd)?;
     let tol = index.curve_tol();
     let reference = first.a[n];
     let (mut area, mut bound) = (0.0, 0.0);
     for g in cycle {
         let dp = (g.pb.x[p] - g.pa.x[p]) + (g.pb.k[p] - g.pa.k[p]) as f64 * period;
         let dn = g.b[n] - g.a[n];
+        // A curve moves by at most `tol / speed` in a parameter, and never by more than a period.
+        let shift = |speed: f64, most: Option<f64>| {
+            let d = tol / speed;
+            most.filter(|&m| d.is_nan() || d > m).unwrap_or(d)
+        };
         area += ((g.a[n] - reference) + (g.b[n] - reference)) * 0.5 * dp;
         let mid = [(g.a[0] + g.b[0]) * 0.5, (g.a[1] + g.b[1]) * 0.5];
         let speed = s.speeds(clamped(&index.periods, &index.domain, mid)).ok_or(Undecidable::FarEnd)?;
-        let along_p = tol / speed[p];
-        bound += abs(dn) * if along_p < period { along_p } else { period };
+        bound += abs(dn) * shift(speed[p], Some(period));
         if dp != 0.0 {
-            bound += abs(dp) * (tol / speed[n]);
+            bound += abs(dp) * shift(speed[n], index.periods[n]);
         }
     }
     // `area` is the integral of n dp: minus the area on the left when p = u, plus it when p = v.
@@ -1196,7 +1222,7 @@ fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize
         return Err(Undecidable::FarEnd);
     }
     let left_inside = (area < 0.0) == (p == 0);
-    Ok(left_inside == index.reversed)
+    Ok(left_inside != index.reversed)
 }
 
 // ---------------------------------------------------------------- classification
@@ -1245,7 +1271,7 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
         Ok(a) if !index.has_nurbs || flat == index.flat_tol => a,
         _ => {
             let far = match &index.asm {
-                Ok(Asm { rule: Rule::Column { far_end, .. }, .. }) => Some(*far_end),
+                Ok(Asm { rule: Rule::Column { far_end, .. } | Rule::EvenOdd { far_end }, .. }) => Some(*far_end),
                 _ => None,
             };
             tmp = index.assemble(s, flat, far).map_err(TrimError::Undecidable)?;
@@ -1274,9 +1300,9 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
                 Shifted { x: v, k: 0 - kv, p: index.periods[1].unwrap_or(0.0) },
             ];
             match asm.rule {
-                Rule::EvenOdd => match even_odd(index, asm, qs)? {
+                Rule::EvenOdd { .. } => match even_odd(index, asm, qs)? {
                     Pass::OnBoundary => return Ok(TrimClass::OnBoundary),
-                    Pass::Count(odd, _) => parity |= odd,
+                    Pass::Count(odd, _) => parity ^= odd,
                 },
                 Rule::Column { p, n, .. } => match column(index, asm, qs, p, n)? {
                     Pass::OnBoundary => return Ok(TrimClass::OnBoundary),
@@ -1302,7 +1328,7 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
         }
     }
     let inside = match asm.rule {
-        Rule::EvenOdd => parity,
+        Rule::EvenOdd { far_end } => far_end != parity,
         Rule::Column { far_end, .. } => on_seam || (far_end != (crossings % 2 == 1)),
     };
     Ok(if inside { TrimClass::Inside } else { TrimClass::Outside })
