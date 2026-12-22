@@ -562,6 +562,10 @@ pub fn lock_warning(w: &StoreWarning) -> String {
         StoreWarning::UnknownDrive(name) => {
             format!("the program does not know this kind of drive ({name}); do not open the project from two computers")
         }
+        StoreWarning::ForeignFolder(name) => format!(
+            "the folder {name}, beside the project, is named like a copy that was not finished, but something in it \
+             is not from fid. It was left as it is. If nobody needs it, delete it"
+        ),
     }
 }
 

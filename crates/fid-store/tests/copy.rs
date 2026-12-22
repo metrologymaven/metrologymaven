@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{set_copy_fault, set_copy_hook, CopyStep, COPY_PREFIX, DB_FILE};
-use fid_store::{CopyTarget, FolderId, OpenMode, Store, StoreError, TxnError, Value, VerifiedFolder};
+use fid_store::{CopyTarget, FolderId, OpenMode, Store, StoreError, StoreWarning, TxnError, Value, VerifiedFolder};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
@@ -750,6 +750,49 @@ fn rollback_after_publish_failure_checks_the_target_identity() {
     assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"mine");
     assert!(out.join("moved").join("format").exists(), "the moved copy is not touched either");
     assert!(temps(&out).is_empty());
+}
+
+/// Somebody's file deep in a folder that looks like a leftover copy keeps the folder, and the user is told.
+#[test]
+fn a_file_below_the_blobs_keeps_the_folder() {
+    let t = TempDir::new("below");
+    let store = source(&t.0, 1, 1, 0);
+    let out = t.0.join("out");
+    let shard = "blobs/sha256/ab/cd";
+    let blob = "ab".repeat(32);
+    let cases = [
+        ("blobs/mine/thesis.odt".to_owned(), false),
+        ("blobs/thesis.odt".to_owned(), false),
+        (format!("{shard}/thesis.odt"), false),
+        (format!("{shard}/{blob}/x"), false),
+        (format!("blobs/sha256/{blob}"), false),
+        (format!("blobs/tmp/{}/x", "0".repeat(32)), false),
+        ("kernels/ab/cd/thesis.odt".to_owned(), false),
+        ("tmp/thesis.odt".to_owned(), false),
+        (format!("{shard}/{blob}"), true),
+        (format!("blobs/tmp/{}", "0".repeat(32)), true),
+        (format!("kernels/ab/{blob}"), true),
+    ];
+    let (mut kept, mut gone) = (Vec::new(), Vec::new());
+    for (n, (file, ours)) in cases.iter().enumerate() {
+        for dead in ["", "dead-"] {
+            let name = format!("{COPY_PREFIX}{dead}{n:032x}");
+            let file = out.join(&name).join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            if *ours {
+                gone.push(file)
+            } else {
+                kept.push((name, file))
+            }
+        }
+    }
+    let target = Target::new(&out, "a");
+    let made = store.copy_into(&target, |_| Ok(()), plain_publish).unwrap();
+    kept.sort();
+    let told: Vec<_> = kept.iter().map(|(name, _)| StoreWarning::ForeignFolder(name.clone())).collect();
+    assert_eq!(made.warnings(), told);
+    assert!(kept.iter().all(|(_, file)| file.exists()) && !gone.iter().any(|file| file.exists()));
 }
 
 /// Cleanup goes by what is in a folder and not only by its name: a folder with anything that the

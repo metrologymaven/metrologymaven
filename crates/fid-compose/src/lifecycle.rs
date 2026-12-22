@@ -40,8 +40,8 @@ use fid_registry::{CommandDef, DefError};
 use fid_store::settings::machine_config_dir;
 use fid_store::{Store, StoreWarning};
 use std::fmt;
-use std::fs::TryLockError;
-use std::io::Write;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -103,7 +103,7 @@ impl Warnings {
         let texts = found.iter().map(|w| {
             let once = match w {
                 StoreWarning::UnknownDrive(name) => Some(format!("{uuid} {}", name.escape_default())),
-                StoreWarning::StaleLockTaken(_) => None,
+                StoreWarning::StaleLockTaken(_) | StoreWarning::ForeignFolder(_) => None,
             };
             (life::lock_warning(w), once)
         });
@@ -119,18 +119,50 @@ impl Warnings {
     }
 }
 
-/// Whether `line` is in the file at `path`. If not, adds it; a file that is too long starts again. Best
-/// effort: if the file cannot be read or written, the user is warned once more.
-fn known_drive(path: &Path, line: &str) -> bool {
-    let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_RECENT_BYTES);
-    if small && std::fs::read_to_string(path).is_ok_and(|all| all.lines().any(|l| l == line)) {
-        return true;
+/// Opens a file of the program in the user's folder. A link, a pipe and anything else that is no regular
+/// file is refused: what is written must not end up in another file, and opening must not wait.
+fn open_own(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
+    let regular = |m: std::fs::Metadata| match m.is_file() {
+        true => Ok(()),
+        false => Err(std::io::Error::other("not a regular file")),
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        found => regular(found?)?,
     }
+    // For what takes its place after this look.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    regular(file.metadata()?)?;
+    Ok(file)
+}
+
+/// Whether `line` is in the file at `path`. If not, adds it. Best effort: if the file cannot be read or
+/// written, or is too long, the user is warned once more, and it stays as it is.
+fn known_drive(path: &Path, line: &str) -> bool {
     let _ = path.parent().map(std::fs::create_dir_all);
-    let mut file = std::fs::OpenOptions::new();
-    let file = if small { file.append(true) } else { file.write(true).truncate(true) };
-    let _ = file.create(true).open(path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
-    false
+    let Ok(mut file) = open_own(path, OpenOptions::new().read(true).append(true).create(true)) else { return false };
+    let mut all = Vec::new();
+    if (&file).take(MAX_RECENT_BYTES + 1).read_to_end(&mut all).is_err() {
+        return false;
+    }
+    let known = all.split(|b| *b == b'\n').any(|l| l == line.as_bytes());
+    if !known && all.len() as u64 <= MAX_RECENT_BYTES {
+        let start = if all.last().is_none_or(|b| *b == b'\n') { "" } else { "\n" };
+        let _ = file.write_all(format!("{start}{line}\n").as_bytes());
+    }
+    known
 }
 
 impl fmt::Debug for LifeParts {
@@ -172,11 +204,8 @@ fn write_recent(path: &Path, recent: &RecentProjects) -> std::io::Result<()> {
 fn add_recent(path: &Path, touched: &RecentProjects) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
     std::fs::create_dir_all(dir)?;
-    let lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join(format!("{RECENT_FILE}.lock")))?;
+    let lock = dir.join(format!("{RECENT_FILE}.lock"));
+    let lock = open_own(&lock, OpenOptions::new().write(true).create(true).truncate(false))?;
     // It is held for the time of one small write. A list is not worth waiting for longer than this.
     let end = Instant::now() + MAX_RECENT_WAIT;
     while let Err(e) = lock.try_lock() {
@@ -478,6 +507,32 @@ mod tests {
         std::fs::remove_file(&drives).unwrap();
         std::fs::create_dir(&drives).unwrap();
         assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 1]);
+        // A file of any bytes serves, and is only added to.
+        std::fs::remove_dir(&drives).unwrap();
+        std::fs::write(&drives, b"\xff no line end").unwrap();
+        assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 0]);
+        assert_eq!(std::fs::read(&drives).unwrap(), b"\xff no line end\np gocryptfs\n");
+        // One that is too long stays as it is, and so does what a link leads to. A pipe is not waited for.
+        let long = vec![b'x'; 1 + usize::try_from(MAX_RECENT_BYTES).unwrap()];
+        std::fs::write(&drives, &long).unwrap();
+        assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 1]);
+        assert_eq!(std::fs::read(&drives).unwrap(), long);
+        #[cfg(unix)]
+        for size in [0, 10, long.len()] {
+            let other = base.join("other");
+            std::fs::write(&other, &long[..size]).unwrap();
+            std::fs::remove_file(&drives).unwrap();
+            std::os::unix::fs::symlink(&other, &drives).unwrap();
+            assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 1]);
+            assert_eq!(std::fs::metadata(&other).unwrap().len(), size as u64);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{mknodat, FileType, Mode, CWD};
+            std::fs::remove_file(&drives).unwrap();
+            mknodat(CWD, &drives, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+            assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 1]);
+        }
         // Without a place to remember, and for the lock of a crashed program, every time.
         let w = Warnings::default();
         for _ in 0..2 {

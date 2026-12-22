@@ -157,19 +157,72 @@ fn dead_name() -> String {
     format!("{DEAD_PREFIX}{}", new_uuid().replace('-', ""))
 }
 
-/// Whether `name` in `parent` can be a folder that a copy or a creation left: it is empty, or holds
-/// nothing but what the store puts into a project, and no process holds its lock. The name alone is
-/// no proof, because anybody can give it to a folder.
-fn is_ours(parent: &sys::Dir, name: &str) -> bool {
-    let known = |(entry, is_dir): (String, bool)| match entry.as_str() {
-        BLOBS_DIR | KERNELS_DIR | TMP_DIR => is_dir,
-        LOCK_FILE | FORMAT_FILE => !is_dir,
-        file => {
-            !is_dir && file.strip_prefix(DB_FILE).is_some_and(|end| matches!(end, "" | "-wal" | "-shm" | "-journal"))
+/// A place in a project folder, for [`only_ours`].
+#[derive(Clone, Copy)]
+enum Place {
+    Top,
+    Blobs,
+    /// Below `blobs/sha256/`, so many folders deep.
+    Shards(u32),
+    /// `tmp/` of the project or of its blobs.
+    Tmp,
+    /// `kernels/`, or so many folders deep in it.
+    Kernels(u32),
+}
+
+/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. Links
+/// are not followed and are not ours.
+fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
+    let hex = |name: &str, len: usize| name.len() == len && HexName::new(name).is_ok();
+    let db =
+        |name: &str| name.strip_prefix(DB_FILE).is_some_and(|end| matches!(end, "" | "-wal" | "-shm" | "-journal"));
+    for (name, is_dir) in dir.entries()? {
+        let below = match (place, name.as_str(), is_dir) {
+            (Place::Top, BLOBS_DIR, true) => Some(Place::Blobs),
+            (Place::Top, KERNELS_DIR, true) => Some(Place::Kernels(0)),
+            (Place::Top, TMP_DIR, true) | (Place::Blobs, crate::cas::TMP_DIR, true) => Some(Place::Tmp),
+            (Place::Top, LOCK_FILE | FORMAT_FILE, false) => None,
+            (Place::Top, file, false) if db(file) => None,
+            (Place::Blobs, crate::cas::SHA256_DIR, true) => Some(Place::Shards(0)),
+            (Place::Shards(depth @ 0..2), shard, true) if hex(shard, 2) => Some(Place::Shards(depth + 1)),
+            (Place::Shards(2), blob, false) if hex(blob, 64) => None,
+            (Place::Tmp, file, false) if HexName::new(file).is_ok() => None,
+            (Place::Kernels(depth), name, _) if depth <= MAX_KERNEL_DEPTH && HexName::new(name).is_ok() => {
+                is_dir.then_some(Place::Kernels(depth + 1))
+            }
+            _ => return Ok(false),
+        };
+        if let Some(place) = below {
+            if !only_ours(&dir.sub(&name, false)?, place)? {
+                return Ok(false);
+            }
         }
-    };
-    let Ok(dir) = parent.sub(name, false) else { return false };
-    dir.entries().is_ok_and(|entries| entries.into_iter().all(known)) && matches!(dir.lock_held(LOCK_FILE), Ok(false))
+    }
+    Ok(true)
+}
+
+/// What a folder with the name of a leftover copy is.
+#[derive(PartialEq, Eq)]
+enum Leftover {
+    /// A copy or a creation left it: no process holds its lock, and everything in it is of the store
+    /// ([`only_ours`]). The name alone is no proof, because anybody can give it to a folder.
+    Ours,
+    /// Something in it is not of the store.
+    Foreign,
+    /// A process holds its lock, or it cannot be read.
+    Unknown,
+}
+
+fn leftover(parent: &sys::Dir, name: &str) -> Leftover {
+    let Ok(dir) = parent.sub(name, false) else { return Leftover::Unknown };
+    if !matches!(dir.lock_held(LOCK_FILE), Ok(false)) {
+        return Leftover::Unknown;
+    }
+    match only_ours(&dir, Place::Top) {
+        Ok(true) => Leftover::Ours,
+        Ok(false) => Leftover::Foreign,
+        Err(_) => Leftover::Unknown,
+    }
 }
 
 /// The error of a no-replace rename that failed for no reason found in the folder.
@@ -182,7 +235,8 @@ fn rename_refusal(e: io::Error) -> StoreError {
 }
 
 /// Removes every temporary copy folder in `parent` whose lock no live process holds, and
-/// every claimed (`.fid-copy-dead-*`) folder, if they are what a copy leaves ([`is_ours`]).
+/// every claimed (`.fid-copy-dead-*`) folder, if they are what a copy leaves ([`leftover`]). Returns the names
+/// of those that hold something else, which stay as they are.
 ///
 /// A folder whose lock is free is first claimed by a no-replace rename to a fresh
 /// `.fid-copy-dead-*` name, and only the claimed name is deleted. The lock can be free while
@@ -190,10 +244,19 @@ fn rename_refusal(e: io::Error) -> StoreError {
 /// folder in place could race that copier's rename and publish a half-deleted project. With
 /// the claim, either the copier's rename happened first (the name is gone and nothing is
 /// claimed) or the claim did (the copier's rename finds no folder and fails cleanly).
-fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<(), StoreError> {
+fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<Vec<String>, StoreError> {
+    let mut foreign = Vec::new();
     for (name, is_dir) in parent.entries()? {
-        if !is_dir || !(is_dead_name(&name) || is_temp_name(&name)) || !is_ours(parent, &name) {
+        if !is_dir || !(is_dead_name(&name) || is_temp_name(&name)) {
             continue;
+        }
+        match leftover(parent, &name) {
+            Leftover::Ours => {}
+            Leftover::Foreign => {
+                foreign.push(name);
+                continue;
+            }
+            Leftover::Unknown => continue,
         }
         if is_dead_name(&name) {
             // Claimed by a cleanup or rollback that did not finish; nothing publishes it.
@@ -219,7 +282,8 @@ fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<(), StoreError>
             Ok(sys::TryLock::Busy) | Err(_) => {}
         }
     }
-    Ok(())
+    foreign.sort();
+    Ok(foreign)
 }
 
 /// Removes the temporary folder on drop unless disarmed.
@@ -396,6 +460,8 @@ struct Staged {
     temp: String,
     id: FolderId,
     guard: TempGuard,
+    /// Folders in the parent that look like leftovers and hold something of somebody else.
+    foreign: Vec<String>,
 }
 
 impl Staged {
@@ -416,7 +482,7 @@ impl Staged {
             return Err(StoreError::NetworkFsUnsupported);
         }
         let _turn = turn(&parent_path);
-        remove_stale(&parent, &parent_path)?;
+        let foreign = remove_stale(&parent, &parent_path)?;
         if fs::symlink_metadata(parent_path.join(&name)).is_ok() {
             return Err(StoreError::NotEmpty);
         }
@@ -428,7 +494,7 @@ impl Staged {
         let lock = acquire_on_local_disk(&dir)?;
         let id = dir.identity()?;
         step(CopyStep::TempLocked)?;
-        Ok((Staged { parent, parent_path, name, temp, id, guard }, dir, lock))
+        Ok((Staged { parent, parent_path, name, temp, id, guard, foreign }, dir, lock))
     }
 
     fn path(&self) -> &Path {
@@ -441,7 +507,7 @@ impl Staged {
         project: Store,
         publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
     ) -> Result<Published, TxnError> {
-        let Staged { parent, parent_path, name, temp, id: temp_id, guard } = &mut self;
+        let Staged { parent, parent_path, name, temp, id: temp_id, guard, foreign } = &mut self;
         let (temp_id, temp_path) = (*temp_id, guard.path.clone());
         // 5. Close everything inside the temporary folder (the connection checkpoints its WAL
         // into project.db), then flush every file and folder. Closing first means no handle of
@@ -449,7 +515,8 @@ impl Staged {
         // Windows (the held `lock` refuses writers), and Windows cannot rename a folder with
         // open handles in it.
         let waiting = turn(parent_path);
-        let (uuid, warnings) = (project.location().uuid().to_owned(), project.lock_warnings().to_vec());
+        let (uuid, mut warnings) = (project.location().uuid().to_owned(), project.lock_warnings().to_vec());
+        warnings.extend(foreign.drain(..).map(StoreWarning::ForeignFolder));
         drop(project);
         step(CopyStep::Closed)?;
         // On Unix, take the temporary folder's lock again and hold it through the rename, so

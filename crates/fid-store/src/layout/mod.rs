@@ -153,6 +153,9 @@ pub enum StoreWarning {
     /// The system does not say whether the files are on this computer ([`Drive::Unknown`]). If they are
     /// not, the lock may not keep other computers out. Carries the name of the file system.
     UnknownDrive(String),
+    /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
+    /// not put there. It was left as it is. Carries its name.
+    ForeignFolder(String),
 }
 
 impl StoreWarning {
@@ -160,6 +163,7 @@ impl StoreWarning {
         match self {
             StoreWarning::StaleLockTaken(_) => "stale_lock_taken",
             StoreWarning::UnknownDrive(_) => "unknown_drive",
+            StoreWarning::ForeignFolder(_) => "foreign_folder",
         }
     }
 }

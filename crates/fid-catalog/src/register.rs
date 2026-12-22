@@ -75,6 +75,9 @@ impl Commands<'_> {
         Ok(())
     }
     pub fn register(&mut self, principal: Principal, handle: &str) -> Result<Registration, Error> {
+        // The file policy writes a handle `root:id/...`, and the catalog keeps `root://id/...`.
+        let kept = handle.strip_prefix("root:").filter(|rest| !rest.starts_with("//")).map(|r| format!("root://{r}"));
+        let handle = kept.as_deref().unwrap_or(handle);
         if handle.starts_with("root://") {
             let h = RootHandle::parse(handle).map_err(|_| Error::Forbidden)?;
             if h.rel.is_empty() {
