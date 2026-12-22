@@ -51,6 +51,12 @@ pub(crate) fn say(text: &dyn UiText, id: &str, args: &Args) -> String {
     MessageId::parse(id).map(|id| text.message(&id, args).into_owned()).unwrap_or_default()
 }
 
+/// The label of the control that shows what the host has to tell.
+pub(crate) fn remarks(text: &dyn UiText, count: usize) -> String {
+    let count = UiNumber::Count(i64::try_from(count).unwrap_or(i64::MAX));
+    say(text, "desktop.remarks", &Args::new().with_ui_number("count", count))
+}
+
 /// Whether an importer made the name up from the numbers inside the file.
 fn made_up(row: &TreeRowModel) -> bool {
     let numbers = row.name.strip_prefix("3mf-");

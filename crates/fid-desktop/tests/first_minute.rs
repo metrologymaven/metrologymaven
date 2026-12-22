@@ -243,3 +243,26 @@ fn a_press_is_answered_before_a_slow_picture() {
     points(&mut session, "Another", sheet(5, |_, _| 0.));
     assert!(!draw(&mut session, &mut view).1);
 }
+
+/// What the command line tells as a warning waits behind a control of the window.
+#[test]
+fn a_lock_that_was_taken_over_is_told_when_asked() {
+    let project = Project::new("first-remark");
+    let session = project.open(OpenMode::Write);
+    let lock = project.0.join("p/lock");
+    let left = std::fs::read(&lock).unwrap();
+    drop(session);
+    let mut session = project.open(OpenMode::Write);
+    assert!(see(&mut session, "first-no-remark").get_str("viz.viewport/remarks").is_none());
+    drop(session);
+    // The note of a program that ended without closing.
+    std::fs::write(&lock, left).unwrap();
+    let mut session = project.open(OpenMode::Write);
+    let ax = see(&mut session, "first-remark");
+    assert_eq!(ax.get_str("viz.viewport/remarks").unwrap().name, "Remarks on opening: 1");
+    assert!(session.dialog().is_none() && !ax.iter().any(|n| n.name.contains("taken over")), "nobody is stopped");
+    session.activate("viz.viewport/remarks");
+    let ax = see(&mut session, "first-remark-open");
+    let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
+    assert!(said.starts_with("Process ") && said.contains("its lock was taken over"), "{said}");
+}

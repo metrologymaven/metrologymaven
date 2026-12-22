@@ -76,6 +76,8 @@ pub(crate) struct Start {
     /// The code and detail of it, for whoever helps, and whether they are shown.
     support: Option<String>,
     support_open: bool,
+    /// How many things the host has to tell.
+    pub(crate) remarks: usize,
     /// A project that did not open, but can perhaps be read.
     readable: Option<String>,
     chosen: Option<Chosen>,
@@ -162,6 +164,10 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                 if start.support_open {
                     ui.text("support_text", UntrustedText::from_content(support), soft, ground);
                 }
+            }
+            if start.remarks > 0 {
+                let label = names::remarks(ui.ui_text(), start.remarks);
+                ui.button("remarks", UntrustedText::from_content(&label), None, "enabled");
             }
             ui.text("intro", intro.clone(), soft, ground);
             ui.heading("new", fresh.clone(), None);
@@ -308,6 +314,8 @@ impl Session {
             let mut start = lock(&self.start);
             let handle = start.recent.get(i).map(|r| r.handle.clone());
             start.chosen = handle.map(|handle| Chosen { handle, write: true, import: false });
+        } else if widget == "remarks" {
+            self.show_remarks();
         } else if widget == "support" {
             let mut start = lock(&self.start);
             start.support_open = !start.support_open;

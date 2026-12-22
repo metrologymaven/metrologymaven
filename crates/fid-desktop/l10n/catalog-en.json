@@ -192,6 +192,7 @@
     "desktop.read_only.reason": "This project was opened only to look at, so it cannot be changed. To change it, open it from the start screen. It must not be in use then, and you must be allowed to write in its folder.",
     "desktop.read_only.sign": "Opened only to look at: nothing is saved",
     "desktop.requested": "{name} waits for the decision of someone else. Request {id}",
+    "desktop.remarks": "Remarks on opening: {count}",
     "desktop.start.create": "Create project",
     "desktop.start.create_denied": "You may not write in the folder {place}, so {name} could not be made. Ask the administrator of this computer for access.",
     "desktop.start.create_full": "There is no room left on the drive of {place}, so {name} could not be made. Make room and try again.",

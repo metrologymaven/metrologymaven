@@ -74,6 +74,8 @@ struct ViewportChrome {
     empty: bool,
     /// Why something of the project is not in the view, when it cannot be drawn.
     not_drawn: Option<String>,
+    /// How many things the host has to tell.
+    remarks: usize,
     /// Whether the elements behind a coloured surface are shown; none where there are none.
     reference: Option<bool>,
     /// Why the scene cannot be drawn.
@@ -337,6 +339,9 @@ pub struct Session {
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
     pub(crate) read_only: bool,
+    /// What the host has to tell the person, and what it has told so far.
+    messages: fid_compose::HostMessages,
+    remarks: Vec<String>,
     /// The open project, in words.
     pub(crate) place: Option<String>,
     /// Elements whose saved visibility flag is off, which no viewport shows.
@@ -472,7 +477,9 @@ impl Session {
         let (displays, namespace) = (host.displays(), host.project_namespace());
         let files = crate::files::Files::of(host.import_roots());
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
-        let (port, worker) = WorkerPort::start(host.into_port()).map_err(|e| fault("thread", &e))?;
+        let port = host.into_port();
+        let messages = port.messages();
+        let (port, worker) = WorkerPort::start(port).map_err(|e| fault("thread", &e))?;
         let bus = ShellBus::new(Box::new(port)).with_manifest_bytes(&manifest.bytes)?;
 
         let mut catalogs = CatalogSet::bundled_english();
@@ -579,6 +586,8 @@ impl Session {
             why,
             rail,
             read_only: false,
+            messages,
+            remarks: Vec::new(),
             place: None,
             saved_off: BTreeSet::new(),
             unfitted: true,
@@ -597,6 +606,7 @@ impl Session {
             answer: None,
         };
         session.look_along(StdView::Isometric);
+        session.gather_remarks();
         Ok(session)
     }
 
@@ -987,6 +997,25 @@ impl Session {
         let _ = lock(&self.problems).push_problem(note);
     }
 
+    /// Takes what the host has to tell. It waits behind a control, so that it stops nobody.
+    fn gather_remarks(&mut self) {
+        let new = self.messages.take();
+        if new.is_empty() {
+            return;
+        }
+        self.remarks.extend(new.iter().map(|text| {
+            let mut letters = text.chars();
+            let first: String = letters.next().into_iter().flat_map(char::to_uppercase).collect();
+            format!("{first}{}.", letters.as_str().trim_end_matches('.'))
+        }));
+        lock(&self.chrome).remarks = self.remarks.len();
+        lock(&self.start).remarks = self.remarks.len();
+    }
+    /// Shows it at the control.
+    pub(crate) fn show_remarks(&self) {
+        self.say(&self.remarks.join(" "));
+    }
+
     /// Says something at the place where the person just acted.
     fn say(&self, text: &str) {
         let mut notice = lock(&self.notice);
@@ -1013,6 +1042,7 @@ impl Session {
         Ok(reply)
     }
     fn after(&mut self, reply: &Envelope) {
+        self.gather_remarks();
         if let Some(ticket) = Worker::ticket(reply) {
             return self.wait_for(ticket, &reply.command_id, What::Command, false);
         }
@@ -2007,6 +2037,7 @@ impl Session {
     fn press_view(&mut self, name: &str) {
         let mode = match name {
             "commands" => return self.open_palette(),
+            "remarks" => return self.show_remarks(),
             "cancel" => return self.cancel(),
             "fit" => return self.fit(),
             "iso" => return self.look_along(StdView::Isometric),
@@ -2740,6 +2771,10 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         }
         if chrome.cpu {
             ui.text("cpu", text.cpu.clone(), UiStyleToken::StatusIndeterminate, raised);
+        }
+        if chrome.remarks > 0 {
+            let label = names::remarks(ui.ui_text(), chrome.remarks);
+            ui.button("remarks", fid_shell::UntrustedText::from_content(&label), None, "enabled");
         }
         if chrome.stale {
             ui.text("stale", text.stale.clone(), UiStyleToken::StatusStale, raised);

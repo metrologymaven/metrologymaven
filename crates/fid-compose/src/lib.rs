@@ -53,7 +53,8 @@ pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use fid_scan_cmd::default_number;
 pub use host::{
     is_folder_name, open_json_input, port_kind_for, presence_provider, process_label, process_os_user,
-    roots_from_settings, HostError, HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    roots_from_settings, HostError, HostMessages, HostPort, HostTransport, InProcessHost, Platform, ProjectRef,
+    PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;

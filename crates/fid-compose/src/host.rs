@@ -633,13 +633,14 @@ impl InProcessHost {
     /// Hands out the port itself, for a surface that calls in process and waits for each answer
     /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
     pub fn into_port(self) -> HostPort {
+        let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
         let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostPort { port, canceller, _project: project }
+        HostPort { port, canceller, messages: HostMessages(warnings), _project: project }
     }
 
     /// The namespace of the open project, under which its viewports are published
@@ -802,10 +803,28 @@ impl BusPort for ClosedPort {
 pub struct HostPort {
     port: Box<dyn BusPort + Send>,
     canceller: CallCanceller,
+    messages: HostMessages,
     _project: Option<ProjectGuard>,
 }
 
+/// What the user of this process has to know and no answer says, such as that the lock of a program that
+/// has ended was taken over. It is for the person at the computer: a front end shows it, and gives it to no
+/// agent.
+#[derive(Debug, Clone, Default)]
+pub struct HostMessages(Warnings);
+
+impl HostMessages {
+    /// What has come since the last call.
+    pub fn take(&self) -> Vec<String> {
+        self.0.take()
+    }
+}
+
 impl HostPort {
+    /// What this host has to tell its user, now and after later calls.
+    pub fn messages(&self) -> HostMessages {
+        self.messages.clone()
+    }
     /// What cancels a call of this port from another thread.
     pub fn canceller(&self) -> CallCanceller {
         self.canceller.clone()
