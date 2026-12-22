@@ -291,11 +291,7 @@ fn write_settings(page: &str, steps: &[Step], folder: &Path) -> Result<PathBuf, 
         "macos" => "macOS",
         _ => "Linux",
     };
-    let mut path = settings_path(page, system).ok_or("the page names no settings file for this system")?;
-    if let Some(rest) = path.strip_prefix('%') {
-        let (name, rest) = rest.split_once('%').ok_or("the path of the settings file is not one")?;
-        path = format!("{}{rest}", std::env::var(name).map_err(|_| format!("%{name}% is not set"))?);
-    }
+    let path = settings_path(page, system).ok_or("the page names no settings file for this system")?;
     let text = steps.iter().find_map(|s| if let Step::Settings { text } = s { Some(text) } else { None });
     let text = fill(text.ok_or("the page has no settings")?, &BTreeMap::from([("folder".into(), slashes(folder))]))?;
     let path = PathBuf::from(path);

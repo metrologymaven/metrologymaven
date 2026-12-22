@@ -38,9 +38,12 @@ with the path of your folder in place of `<folder>`:
 
 | System | Settings file |
 |---|---|
-| Windows | `%ProgramData%\fiducial\settings.json` |
+| Windows | `C:\Program Files\Fiducial\settings.json` |
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
+
+**On Windows this version cannot allow a folder yet.** It reads no settings file there, so this page ends here on
+Windows until the next version.
 
 Write the path with `/`, on Windows too: `C:/Users/ada/metrology/projects`. If the file is there already, add the two
 lines to its list. No `fid` command can change this list.
