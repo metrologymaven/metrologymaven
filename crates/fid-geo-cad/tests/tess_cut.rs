@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6, PI, TAU};
 
 use fid_geo_cad::{
-    derive_pcurves, mesh_face, tessellate_edges, Body, EdgeTessParams, FaceFailReason, FaceIx, FaceMeshParams,
-    FaceNote, Sense, VertexRef, DEFAULT_TOL_M,
+    derive_pcurves, mesh_face, tessellate_edges, Body, BodyBuilder, CurveDef, CurveParams, EdgeTessParams,
+    FaceFailReason, FaceIx, FaceMeshParams, FaceNote, Frame, Sense, SurfaceDef, SurfaceParams, VertexRef,
+    DEFAULT_TOL_M,
 };
-use solids::{cross, diff, dot, len, turns, Place, Shape, IDENTITY, P3, SKEW};
+use solids::{add, cross, diff, dot, len, metres, sc, turns, Place, Shape, IDENTITY, P3, SKEW};
 use torus::{band_face, torus_face, Band, Rect};
 
 /// Chordal tolerance of the solids, metres.
@@ -41,6 +42,9 @@ struct Joined {
     points: Vec<P3>,
     tris: Vec<[usize; 3]>,
     cuts: usize,
+    /// The largest [`fid_geo_cad::FaceMesh::deviation_m`], and the faces that got closer seeds.
+    deviation: f64,
+    closer: usize,
 }
 
 impl Joined {
@@ -67,6 +71,8 @@ impl Joined {
             }
             out.cuts +=
                 m.notes().iter().map(|n| if let FaceNote::CutOpen { cuts } = n { *cuts } else { 0 }).sum::<usize>();
+            out.deviation = out.deviation.max(m.deviation_m());
+            out.closer += m.notes().iter().filter(|n| matches!(n, FaceNote::SeedsCloser { .. })).count();
             let first = out.tris.len();
             out.tris.extend(m.tris().iter().map(|t| t.map(|v| at[v as usize])));
             let once = edges_of(&out.tris[first..]).values().all(|&c| c == 1);
@@ -95,6 +101,128 @@ impl Joined {
         let o = self.points[0];
         self.tris.iter().map(|t| dot(self.normal(t), diff(self.points[t[0]], o)) / 6.0).sum()
     }
+}
+
+/// The largest `off` (metres) at 28 points of every triangle.
+fn farthest(m: &Joined, off: impl Fn(P3) -> f64) -> f64 {
+    let mut worst = 0.0f64;
+    for t in &m.tris {
+        let [a, b, c] = t.map(|i| m.points[i]);
+        for i in 0..=6 {
+            for j in 0..=6 - i {
+                let (u, v) = (f64::from(i) / 6.0, f64::from(j) / 6.0);
+                worst = worst.max(off(add(a, add(sc(diff(b, a), u), sc(diff(c, a), v)))).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// The round face of a pointed cone, radius `r` at z = 0 and apex at `h`, as an open body: with a
+/// window (azimuths, and parts of the height), or with a seam that has a vertex at a part of it.
+fn cone_face(at: Place, r: f64, h: f64, window: Option<[[f64; 2]; 2]>, joint: Option<f64>) -> Body {
+    let frame = |z: f64| Frame {
+        origin: at_m(&at, [0.0, 0.0, z]),
+        axis: at.dir([0.0, 0.0, -1.0]),
+        ref_dir: at.dir([1.0, 0.0, 0.0]),
+    };
+    let point = |u: f64, w: f64| at_m(&at, [r * (1.0 - w) * u.cos(), -r * (1.0 - w) * u.sin(), h * w]);
+    let mut b = BodyBuilder::new(*b"cone-with-window");
+    let arc = |w: f64| {
+        CurveDef::analytic(CurveParams::Circle { frame: frame(h * w), radius: r * (1.0 - w) / 1000.0 }).unwrap()
+    };
+    // Up a ruling, by its length.
+    let ruling = |u: f64, w: [f64; 2]| {
+        let (from, to) = (point(u, w[0]), point(u, w[1]));
+        let l = len(diff(to, from));
+        let across = at.dir([u.sin(), u.cos(), 0.0]);
+        let frame = Frame { origin: from, axis: across, ref_dir: sc(diff(to, from), 1.0 / l) };
+        (CurveDef::analytic(CurveParams::Line { frame }).unwrap(), [0.0, l])
+    };
+    let foot = b.add_vertex(point(0.0, 0.0), None);
+    let rim = b.add_edge(Some(arc(0.0)), foot, foot, [0.0, TAU], None);
+    let mut walks = vec![vec![(rim, Sense::Reversed)]];
+    if let Some(joint) = joint {
+        let (mid, top) = (b.add_vertex(point(0.0, joint), None), b.add_vertex(point(0.0, 1.0), None));
+        let mut up = |from, to, w| {
+            let (c, range) = ruling(0.0, w);
+            b.add_edge(Some(c), from, to, range, None)
+        };
+        let (low, high) = (up(foot, mid, [0.0, joint]), up(mid, top, [joint, 1.0]));
+        walks[0].extend([(low, Sense::Same), (high, Sense::Same), (high, Sense::Reversed), (low, Sense::Reversed)]);
+    }
+    if let Some([u, w]) = window {
+        let vs = [(u[0], w[0]), (u[1], w[0]), (u[1], w[1]), (u[0], w[1])].map(|(u, w)| b.add_vertex(point(u, w), None));
+        let low = b.add_edge(Some(arc(w[0])), vs[0], vs[1], u, None);
+        let high = b.add_edge(Some(arc(w[1])), vs[3], vs[2], u, None);
+        let [left, right] = [(u[0], vs[0], vs[3]), (u[1], vs[1], vs[2])].map(|(u, from, to)| {
+            let (c, range) = ruling(u, w);
+            b.add_edge(Some(c), from, to, range, None)
+        });
+        // Up the cone is towards smaller v: the material is on the left, round the window.
+        walks.push(vec![(low, Sense::Same), (right, Sense::Same), (high, Sense::Reversed), (left, Sense::Reversed)]);
+    }
+    let loops = walks.iter().enumerate().map(|(k, walk)| {
+        let cs = walk.iter().map(|&(e, s)| b.add_coedge(e, s, None, None)).collect();
+        b.add_loop(cs, k == 0, None)
+    });
+    let loops = loops.collect();
+    let surface = SurfaceParams::Cone { frame: frame(0.0), radius: r / 1000.0, half_angle: (r / h).atan() };
+    let f = b.add_face(SurfaceDef::analytic(surface).unwrap(), Sense::Same, loops, None);
+    b.add_shell(vec![f], false);
+    b.build().unwrap()
+}
+
+fn at_m(at: &Place, p: P3) -> P3 {
+    metres(at.point(p))
+}
+
+/// No triangle may run through the inside of a cone: the face is meshed close to its surface or
+/// refused.
+#[test]
+fn cones_with_windows_and_joints() {
+    let (r, h) = (5.0, 13.0);
+    let windows = [[[1.0, 1.6], [0.3, 0.6]], [[-0.7, 0.9], [0.5, 0.95]], [[2.0, 5.5], [0.05, 0.1]]];
+    let cases = windows.map(|w| (Some(w), None)).into_iter().chain([0.2, 0.8, 0.97].map(|j| (None, Some(j))));
+    for (window, joint) in cases {
+        for at in places() {
+            let body = cone_face(at, r, h, window, joint);
+            for t in [1e-4, 2e-6] {
+                let name = format!("{window:?} {joint:?} {t} {at:?}");
+                match Joined::of(&body, t) {
+                    Ok(m) => {
+                        let slope = (r / h).atan().cos();
+                        let off = |p: P3| {
+                            let [x, y, z] = at.local(sc(p, 1000.0));
+                            (x.hypot(y) - r * (1.0 - z / h)) * slope / 1000.0
+                        };
+                        let far = farthest(&m, off);
+                        assert!(far <= 10.0 * t, "{name}: {far:e} m off");
+                    }
+                    Err(e) => assert!(matches!(e, FaceFailReason::FarFromSurface { .. }), "{name}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// On a ring whose hole is small against its tube the chart stretches most: the seeds are set
+/// closer until the mesh is as near as elsewhere, and what it says of itself is so.
+#[test]
+fn fat_tori() {
+    let mut closer = 0;
+    for (big, small) in [(20.0, 10.0), (20.0, 15.0), (20.0, 17.0), (20.0, 19.0)] {
+        let t = 2e-4;
+        let shape = Shape::Torus(big, small);
+        let m = Joined::of(&shape.body(SKEW).unwrap().body, t).unwrap();
+        assert!(m.open_edges().is_empty());
+        let far = farthest(&m, |p| shape.sdf(SKEW.local(sc(p, 1000.0))) / 1000.0);
+        assert!(far <= 10.0 * t, "{shape:?}: {far:e} m off");
+        let said = m.deviation;
+        assert!(said <= 1.000001 * far && far <= 1.5 * said, "{shape:?}: {far:e} m off, not {said:e}");
+        closer += m.closer;
+    }
+    assert!(closer > 0);
 }
 
 /// Volume in closed form, cubic millimetres.

@@ -62,8 +62,8 @@
 //!    [`CURVATURE_GRID`]^2 grid of the uv box (degenerate points skipped and counted; that the
 //!    grid maximum bounds the face is \[unverified\] for NURBS). The spacing is
 //!    `h = sqrt(8 t / kappa)`, the chord of an arc of radius `1 / kappa` whose sagitta is `t`;
-//!    `kappa = 0` (a plane) gives no seeds. `t` (`chordal_m`) only sets this seed spacing: the
-//!    mesh is not claimed to meet a chordal bound, which GEO.CAD.TESS.REFINE owns. The metric box `W x H` gets `nx = ceil(W / h)`,
+//!    `kappa = 0` (a plane) gives no seeds. `t` (`chordal_m`) only sets this seed spacing; what
+//!    the mesh is held to is rule 9. The metric box `W x H` gets `nx = ceil(W / h)`,
 //!    `ny = ceil(H / h)` cells and the seeds `x0 + (W i) / nx`, `y0 + (H j) / ny` for
 //!    `0 < i < nx`, `0 < j < ny`, row-major (`j` outer). More than `max_seeds` seeds widens
 //!    `h` by 5/4 until they fit ([`FaceNote::SeedSpacingWidened`]). A seed closer than
@@ -105,6 +105,16 @@
 //!    order), then seeds (row-major), only those a triangle uses; each triangle starts at its
 //!    smallest vertex number (orientation kept) and the list is sorted, so the output does not
 //!    depend on memory layout (REQ-006).
+//! 9. **Distance from the surface.** The centroid and the three side midpoints of every triangle
+//!    are measured against the untrimmed surface: an analytic one in closed form, a NURBS one by
+//!    projection from the parameters of the point, which never gives less than the true distance.
+//!    The largest is [`FaceMesh::deviation_m`]. It may be [`FAR_CHORDS`]` * t`, or as many times
+//!    the sagitta of the spacing used, where the grid of rule 5 is least curved, if `max_seeds`
+//!    widened it, and twice the distance of the
+//!    midpoints of the boundary segments, which the caller sampled. Beyond that the face is meshed again with seeds as much closer ([`FaceNote::SeedsCloser`]), as long as that
+//!    helps; a face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle
+//!    that runs through the inside of a part never comes out. Points between the four are not
+//!    measured: a guaranteed bound is GEO.CAD.TESS.REFINE's.
 //!
 //! # Bounds
 //!
@@ -150,6 +160,14 @@ pub const ORIENT_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
 /// Bucket registrations allowed per seed cell (the memory bound of the seed clearance test).
 pub const REG_PER_CELL: usize = 8;
+/// Rule 9: how many chordal tolerances a triangle may lie from the surface. A right triangle of the
+/// seed grid has a circumradius of `h / sqrt 2` and stays within `kappa h^2 / 4 = 2 t`; this allows
+/// one of twice that radius.
+pub const FAR_CHORDS: f64 = 8.0;
+/// Most times a face is meshed again with closer seeds.
+const MAX_CLOSER: usize = 5;
+/// Newton steps of the projection onto a NURBS surface.
+const FOOT_STEPS: usize = 8;
 /// Seed spacing growth when the seeds exceed `max_seeds`.
 const WIDEN: f64 = 1.25;
 /// Cells of the seed grid per direction above which the grid is refused (2^24).
@@ -162,9 +180,9 @@ const NONE: u32 = u32::MAX;
 /// Tolerances and limits of [`mesh_face`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FaceMeshParams {
-    /// Chordal tolerance `t`, metres; finite and positive. It only sets the seed spacing
-    /// `sqrt(8 t / kappa)`; the mesh is not claimed to be within `t` of the surface
-    /// (GEO.CAD.TESS.REFINE owns that).
+    /// Chordal tolerance `t`, metres; finite and positive. It sets the seed spacing
+    /// `sqrt(8 t / kappa)`; the mesh can be some [`FAR_CHORDS`]` * t` from the surface (rule 9), and
+    /// [`FaceMesh::deviation_m`] says how far it is. (A bound of `t` is GEO.CAD.TESS.REFINE's.)
     pub chordal_m: f64,
     /// Boundary band of the REQ-003 centroid classification, metres; finite and positive.
     pub trim_tol_m: f64,
@@ -241,6 +259,8 @@ pub enum FaceFailReason {
     CentroidNotInside { class: TrimClass },
     /// A triangle's normal does not agree with the face's outward normal (REQ-003).
     OrientationMismatch,
+    /// A triangle lies farther from the surface than rule 9 allows, and closer seeds do not help.
+    FarFromSurface { deviation_m: f64, limit_m: f64 },
     /// The triangulation lost an invariant (never expected; fails closed).
     Triangulation,
 }
@@ -264,6 +284,7 @@ impl FaceFailReason {
             FaceFailReason::BoundaryNotConforming => "BoundaryNotConforming",
             FaceFailReason::CentroidNotInside { .. } => "CentroidNotInside",
             FaceFailReason::OrientationMismatch => "OrientationMismatch",
+            FaceFailReason::FarFromSurface { .. } => "FarFromSurface",
             FaceFailReason::Triangulation => "Triangulation",
         }
     }
@@ -286,6 +307,9 @@ impl fmt::Display for FaceFailReason {
             FaceFailReason::Budget { what } => write!(f, "face meshing exceeded its {what} bound"),
             FaceFailReason::CentroidNotInside { class } => {
                 write!(f, "a triangle centroid is classified {} by the trimming", class.letter())
+            }
+            FaceFailReason::FarFromSurface { deviation_m, limit_m } => {
+                write!(f, "a triangle lies {deviation_m:e} m from the surface, more than {limit_m:e} m")
             }
             other => f.write_str(other.code()),
         }
@@ -349,6 +373,9 @@ pub enum FaceNote {
     CutOpen { cuts: usize },
     /// A sphere was meshed about another axis (rule 3b).
     ChartTurned,
+    /// The seeds were set for this chordal tolerance, because those for `chordal_m` left triangles
+    /// too far from the surface (rule 9).
+    SeedsCloser { chordal_m: f64 },
 }
 
 /// How many checks [`mesh_face`] made on its result.
@@ -393,9 +420,16 @@ pub struct FaceMesh {
     seeds: SeedReport,
     metric: [f64; 2],
     twins: Vec<[u64; 2]>,
+    deviation_m: f64,
 }
 
 impl FaceMesh {
+    /// The largest distance from the surface of a triangle's centroid or a side's midpoint, metres
+    /// (rule 9).
+    pub fn deviation_m(&self) -> f64 {
+        self.deviation_m
+    }
+
     /// The source face's ID, carried by every triangle (REQ-004).
     pub fn face(&self) -> &TopologyId {
         &self.face
@@ -520,6 +554,48 @@ fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
         }
         _ => Err(Fail::SurfaceEval),
     }
+}
+
+/// How far `q`, a point of a flat triangle whose place in the chart is `uv`, is from the surface;
+/// infinite when that cannot be told. On a NURBS surface never less than the true distance.
+fn distance(s: Surf<'_>, q: [f64; 3], uv: [f64; 2]) -> f64 {
+    let n = match s {
+        Surf::A(a) => return a.invert(q).map_or(f64::INFINITY, |i| i.distance),
+        Surf::N(n) => n,
+    };
+    let ((u0, u1), (v0, v1)) = n.domain();
+    let into = |x: f64, lo: f64, hi: f64| if x < lo { lo } else { smaller(x, hi) };
+    let mut at = s.param(uv);
+    let mut best = f64::INFINITY;
+    for _ in 0..FOOT_STEPS {
+        let Ok((p, su, sv)) = eval1(s, at) else { break };
+        let e = sub3(q, p);
+        let Some(d) = norm3(e).filter(|&d| d < best) else { break };
+        let settled = best - d <= 1e-3 * d;
+        best = d;
+        // The step to the foot on the tangent plane.
+        let (a, b, c) = (dot3(su, su), dot3(su, sv), dot3(sv, sv));
+        let (x, y, det) = (dot3(e, su), dot3(e, sv), a * c - b * b);
+        let step = [(x * c - y * b) / det, (y * a - x * b) / det];
+        if settled || !(step[0].is_finite() && step[1].is_finite()) {
+            break;
+        }
+        at = [into(at[0] + step[0], u0, u1), into(at[1] + step[1], v0, v1)];
+    }
+    best
+}
+
+fn smaller(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// The point halfway.
+fn mid<const N: usize>(a: [f64; N], b: [f64; N]) -> [f64; N] {
+    core::array::from_fn(|i| 0.5 * (a[i] + b[i]))
 }
 
 /// Largest `|k1|`, `|k2|` at `uv`; `None` at a degenerate point or on failure.
@@ -1260,12 +1336,13 @@ pub fn mesh_face(
     params: &FaceMeshParams,
 ) -> Result<FaceMesh, FaceFailed> {
     let id = body.face(face).map(|f| f.id().clone());
-    let first = match run(body, pcurves, edges, face, params, None) {
+    let first = match close(body, pcurves, edges, face, params, None) {
         Err(
             reason @ (Fail::Cut
             | Fail::SelfIntersectingBoundary
             | Fail::CentroidNotInside { .. }
             | Fail::OrientationMismatch
+            | Fail::FarFromSurface { .. }
             | Fail::BoundaryNotConforming),
         ) => reason,
         r => return r.map_err(|reason| FaceFailed { face, id, reason }),
@@ -1283,11 +1360,44 @@ pub fn mesh_face(
         cut::turned(Surf::of(f.surface())?, &chords)
     });
     if let Some(s) = turned {
-        if let Ok(m) = run(body, pcurves, edges, face, params, Some(&s)) {
+        if let Ok(m) = close(body, pcurves, edges, face, params, Some(&s)) {
             return Ok(m);
         }
     }
     Err(FaceFailed { face, id, reason: first })
+}
+
+/// [`run`], again with closer seeds while triangles lie too far from the surface (rule 9).
+fn close(
+    body: &Body,
+    pcurves: &Pcurves,
+    edges: &EdgeTess,
+    face: FaceIx,
+    params: &FaceMeshParams,
+    turned: Option<&AnalyticSurface>,
+) -> Result<FaceMesh, Fail> {
+    let mut seeded = *params;
+    let mut far = None;
+    let mut last = f64::INFINITY;
+    for _ in 0..=MAX_CLOSER {
+        match run(body, pcurves, edges, face, [params, &seeded], turned) {
+            Err(Fail::FarFromSurface { deviation_m, limit_m }) => {
+                far = Some(Fail::FarFromSurface { deviation_m, limit_m });
+                if deviation_m.is_infinite() || deviation_m > 0.75 * last {
+                    break;
+                }
+                last = deviation_m;
+                seeded.chordal_m *= 0.5 * (limit_m / deviation_m);
+            }
+            Ok(mut m) if far.is_some() => {
+                m.notes.push(FaceNote::SeedsCloser { chordal_m: seeded.chordal_m });
+                return Ok(m);
+            }
+            Err(e) => return Err(far.unwrap_or(e)),
+            ok => return ok,
+        }
+    }
+    Err(far.unwrap_or(Fail::Triangulation))
 }
 
 /// The edges that loops run out and back along, in the same copy of the chart.
@@ -1402,6 +1512,8 @@ pub(super) fn metric_at(s: Surf<'_>, lo: [f64; 2], hi: [f64; 2]) -> Result<[f64;
 /// The seed grid of a uv box (rule 5).
 pub(super) struct SeedGrid {
     kappa: f64,
+    /// The least of the samples it is the largest of.
+    least: f64,
     /// Curvature samples skipped.
     skipped: usize,
     /// Spacing used and spacing wanted; `None` on a plane.
@@ -1417,19 +1529,24 @@ pub(super) fn seed_grid(
     metric: [f64; 2],
     params: &FaceMeshParams,
 ) -> Result<SeedGrid, Fail> {
-    let mut out = SeedGrid { kappa: 0.0, skipped: 0, spacing: None, n: [1, 1] };
+    let mut out = SeedGrid { kappa: 0.0, least: 0.0, skipped: 0, spacing: None, n: [1, 1] };
+    let mut least = f64::INFINITY;
     let g = CURVATURE_GRID;
     for j in 0..g {
         for i in 0..g {
             let u = lo[0] + ((hi[0] - lo[0]) * i as f64) / (g - 1) as f64;
             let v = lo[1] + ((hi[1] - lo[1]) * j as f64) / (g - 1) as f64;
             match kappa_at(s, [u, v]) {
-                Some(k) => out.kappa = larger(out.kappa, k),
+                Some(k) => {
+                    out.kappa = larger(out.kappa, k);
+                    least = smaller(least, k);
+                }
                 None => out.skipped += 1,
             }
         }
     }
     if out.kappa > 0.0 {
+        out.least = smaller(least, out.kappa);
         let w = hi[0] * metric[0] - lo[0] * metric[0];
         let h_box = hi[1] * metric[1] - lo[1] * metric[1];
         let q = (8.0 * params.chordal_m) / out.kappa;
@@ -1456,15 +1573,16 @@ pub(super) fn seed_grid(
     Ok(out)
 }
 
+/// One attempt; `params` are the caller's and those the seeds are set for.
 fn run(
     body: &Body,
     pcurves: &Pcurves,
     edges: &EdgeTess,
     face: FaceIx,
-    params: &FaceMeshParams,
+    [asked, params]: [&FaceMeshParams; 2],
     turned: Option<&AnalyticSurface>,
 ) -> Result<FaceMesh, Fail> {
-    params.check()?;
+    asked.check()?;
     let f = body.face(face).ok_or(Fail::UnknownFace)?;
     if pcurves.curves.len() != body.coedges().len()
         || pcurves.charts.len() != body.faces().len()
@@ -1804,6 +1922,20 @@ fn run(
         }
         verts.push(vr);
     }
+    // Rule 9: what the boundary and the seed spacing leave open.
+    let mut chord = asked.chordal_m;
+    if let Some((h, _)) = grid.spacing.filter(|(h, wanted)| h > wanted && !apex) {
+        chord = larger(chord, ((h * h) * grid.least) / 8.0);
+    }
+    let mut rim = 0.0;
+    for &(a, b, _) in segs.iter().filter(|s| s.2) {
+        let at = |i: usize| Some((bpts.get(i)?.uv, *edges.points.get(usize::try_from(bpts.get(i)?.ix).ok()?)?));
+        if let (Some((ua, pa)), Some((ub, pb))) = (at(a), at(b)) {
+            let d = distance(s, mid(pa, pb), mid(ua, ub));
+            rim = if d.is_finite() { larger(rim, d) } else { rim };
+        }
+    }
+    let mut deviation_m = 0.0;
     let sign = if reversed { -1.0 } else { 1.0 };
     let mut tris: Vec<[u64; 3]> = Vec::with_capacity(kept.len());
     let mut edge_list: Vec<(u32, u32)> = Vec::with_capacity(3 * kept.len());
@@ -1849,6 +1981,12 @@ fn run(
             return Err(Fail::OrientationMismatch);
         }
         checks.orientations += 1;
+        let centre = core::array::from_fn(|i| ((ps[0][i] + ps[1][i]) + ps[2][i]) / 3.0);
+        deviation_m = larger(deviation_m, distance(s, centre, c));
+        for k in 0..3 {
+            let j = (k + 1) % 3;
+            deviation_m = larger(deviation_m, distance(s, mid(ps[k], ps[j]), mid(uvs[k], uvs[j])));
+        }
         for k in 0..3 {
             let (a, b) = (end(x[k]), end(x[(k + 1) % 3]));
             edge_list.push(if a < b { (a, b) } else { (b, a) });
@@ -1889,6 +2027,10 @@ fn run(
         }
         checks.boundary_segments += usize::from(kind);
     }
+    let limit_m = FAR_CHORDS * chord + 2.0 * rim;
+    if deviation_m > limit_m {
+        return Err(Fail::FarFromSurface { deviation_m, limit_m });
+    }
     if tris.is_empty() {
         // Only reachable for a face whose every segment merged away: no mesh, with a reason.
         return Err(Fail::Triangulation);
@@ -1903,5 +2045,44 @@ fn run(
         seeds: report,
         metric: [su, sv],
         twins,
+        deviation_m,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use fid_geo_nurbs::{NurbsSurface, NurbsSurfaceParts};
+
+    /// Rule 9 on a NURBS surface: a quarter of a cylinder of radius 2, whose parameter does not run
+    /// evenly. From a start that is off, the distance comes out right, and never too small.
+    #[test]
+    fn distance_from_a_nurbs_surface() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let ctrl = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let n = NurbsSurface::new(NurbsSurfaceParts {
+            degree_u: 2,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            n_u: 3,
+            n_v: 2,
+            ctrl: ctrl.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 5.0]]).collect(),
+            weights: Some(vec![1.0, 1.0, w, w, 1.0, 1.0]),
+            periodic_u: false,
+            periodic_v: false,
+        })
+        .unwrap();
+        for (i, off) in [0.0, 1e-6, -1e-3, 0.3, -1.0].into_iter().enumerate() {
+            for k in 1..8 {
+                let (s, c) = (f64::from(k) * 0.19).sin_cos();
+                let q = [(2.0 + off) * c, (2.0 + off) * s, 0.5 + i as f64];
+                let u = f64::from(k) * 0.19 / core::f64::consts::FRAC_PI_2;
+                let d = distance(Surf::N(&n), q, [u + 0.05, 0.3]);
+                assert!(d >= abs(off) - 1e-15 && d <= abs(off) * 1.001 + 1e-9, "{off} {k}: {d:e}");
+            }
+        }
+    }
 }
