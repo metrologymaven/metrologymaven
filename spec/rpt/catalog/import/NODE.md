@@ -27,7 +27,7 @@ Brings years of results from earlier systems into the catalog: CSV (with a colum
 ## Scope
 
 **In:**
-- Files of a folder or a list of files into the open project, in as many calls as their size needs
+- The files of a folder into the open project, in as many calls as their size needs
 - Mapping of imported files to parts, revisions, runs and characteristics, preserving source characteristic IDs, timestamps and source-software name
 - Duplicate-file detection by SHA-256
 - Fail-closed behaviour and size limits

@@ -24,17 +24,17 @@ updated: 2026-12-22
 
 ## Purpose
 
-`stats.import_history@1` takes the result files of a folder, or a list of files (CSV or workbook with a column map, Q-DAS DFQ), into the open project in one go. It names files that are already in, that have changed, that are faulty and that it does not read, and it can be repeated until nothing is left (D-115).
+`stats.import_history@1` takes the result files of a folder (CSV or workbook with a column map, Q-DAS DFQ) into the open project in one go. It names files that are already in, that have changed, that are faulty and that it does not read, and it can be repeated until nothing is left (D-115).
 
 ## Scope
 
-**In:** the command; folder and file handles; order; duplicates and changed files against the imports of the project; checking all files before the first write; as many files as fit into one entry; the next command.
+**In:** the command; the folder; order; duplicates and changed files against the imports of the project; checking all files before the first write; as many files as fit into one entry; the next command.
 
 **Out:** parsing (`IO.RES.CSV`, `IO.RES.AQDEF`); QIF Statistics until `IO.RES.QIFR.STATS` is built; registering with the catalog (`RPT.CATALOG.STORE.REG`) and indexing (`RPT.CATALOG.STORE.INDEX`).
 
 ## Requirements
 
-- **REQ-RPT.CATALOG.IMPORT.BATCH-001** `stats.import_history@1` shall be side-effect class W2 and accept a folder or files only as handles of approved import roots.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-001** `stats.import_history@1` shall be side-effect class W2 and accept the folder only as a handle of an approved import root, except from a person.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-002** The command shall take the files in the order of their names, with numbers in names compared as numbers, and list them in that order.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-003** If any file cannot be read, is malformed or has more results than one journal entry holds, then the command shall journal nothing and name every such file with its first offending line or its reason.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-004** Where the caller asks to leave faulty files out (`skip_faulty`), the command shall import the others and list the faulty ones in the answer.
@@ -48,7 +48,7 @@ updated: 2026-12-22
 ## Acceptance criteria
 
 - **AC-1** Given a folder with `part2.csv`, `part10.csv`, a DFQ file and a text file, when `fid stats import-history --folder root:in/history --map root:in/map.json --source-software CMM --json` runs, then one entry is journaled, the files stand in the answer as `part2`, `part10`, the text file is ignored, and a data set over the project has the results in that order.
-- **AC-2** When the same command runs again, then every file is a duplicate and nothing is journaled; a copy under another name is a duplicate that names the first; a file with changed content is listed as changed and not imported.
+- **AC-2** When the same command runs again, then every file is a duplicate and no result is added; a copy under another name is a duplicate that names the first; a file with changed content is listed as changed and not imported.
 - **AC-3** (error path) Given two malformed files and a good one, then the command fails, names both with their lines and journals nothing; with `skip_faulty` the good one is imported and both are listed.
 - **AC-4** Given files that together do not fit into one entry, when the command that the answer gives is run until nothing is left, then every result is in the project exactly once, and one undo takes back one call.
 - **AC-5** (error path) Given a symbolic link in the folder, then it is faulty; given a subfolder, then it is read only with `recursive`; given an agent with a raw path, then it is refused.
@@ -56,7 +56,7 @@ updated: 2026-12-22
 
 ## Design
 
-- **Registry command:** `stats.import_history@1(folder?, files?, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Exactly one of `folder` and `files`. Characteristics that the project does not have are created.
+- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
 - **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
 - **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
 - **Errors:** `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
@@ -73,6 +73,7 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 
 ## Open questions
 
+- A call that finds nothing new still leaves an entry without events in the journal, because the bus lets only a W1 command say that nothing changed. One undo then takes back nothing.
 - QIF Statistics files are ignored until their reader is built.
 - How long the commands take with many results is measured below.
 

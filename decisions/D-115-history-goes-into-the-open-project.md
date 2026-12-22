@@ -20,7 +20,7 @@ RPT.CATALOG.IMPORT.BATCH wanted up to 10 000 000 records in one journaled event,
 ## Decision
 
 1. **The open project takes the results**, as ordinary import events. Statistics, the catalog, exports and undo work on them as on any import. A user who wants the history apart makes a project for it. The mapping of RPT.CATALOG.IMPORT.MAP into parts and runs is not used by the command.
-2. **A folder or a list of files.** Subfolders only when asked for. A symbolic link is never followed and counts as a faulty file. Files of other types are listed as ignored.
+2. **A folder.** A single file has the ordinary imports. A list of files is not offered: the file policy checks one path for each parameter. Subfolders only when asked for. A symbolic link is never followed and counts as a faulty file. Files of other types are listed as ignored.
 3. **The order is by name**, with numbers in names compared as numbers (`part2` before `part10`), and stands in the answer. It is the order of the rows for the statistics (D-104).
 4. **Everything is read before anything is written.** All faulty files are named at once and nothing is written, unless the caller asks to leave faulty files out. They are then listed in the answer.
 5. **As many whole files as fit go into one entry.** The answer says how many are left and ends with the exact next command. A file that is in is skipped by its content, so the command can be repeated, also after an interruption. One undo takes back one call.
