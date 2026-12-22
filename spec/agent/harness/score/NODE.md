@@ -81,6 +81,8 @@ Project-authored archived run directories under `fixtures/agent/harness/runs/` (
 
 ## Open questions
 
+- **`recomputable` came on 2026-12-22.** A score written before that has other bytes than the same score now, so AGENT.BOARD.RECOMP refuses it. No such archive was published; score one again if you have it.
+
 - The R0 command that lists ResultRecords on a branch is owned by CORE or RPT; this leaf names it once that command exists.
 
 ## Children
