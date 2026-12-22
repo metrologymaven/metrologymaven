@@ -50,6 +50,7 @@ struct Interactive {
     scan: Option<Arc<crate::scan::Host>>,
     poses: Arc<Poses>,
     nominal: Arc<nominal::Found>,
+    imported: Arc<points::Imported>,
 }
 fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -214,6 +215,7 @@ impl Interactive {
             }
         }
         points::read(state, self.namespace, ctx, &mut elements)?;
+        points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
         Ok((elements, colours, document))
     }
@@ -405,7 +407,7 @@ impl Handler for Interactive {
 }
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
     let poses = Arc::new(Poses::of(parts));
-    let nominal = Arc::default();
+    let (nominal, imported) = (Arc::default(), Arc::default());
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
         set.register(
@@ -421,6 +423,7 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
                 scan: parts.scan.clone(),
                 poses: Arc::clone(&poses),
                 nominal: Arc::clone(&nominal),
+                imported: Arc::clone(&imported),
             }),
         )?;
     }
