@@ -1,26 +1,41 @@
 //! The desktop window over a temporary demo project: a nominal sheet, a scan of it, their
 //! comparison and its colour map. `--headless FILE.png` writes one frame instead.
+//!
+//! `--part DIR` shows a measured part instead: `DIR/scan.3mf` is imported, aligned to
+//! `DIR/nominal.3mf` and compared with it. `--keep DIR` keeps the project in `DIR` and opens it
+//! again the next time.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use common::*;
+use fid_canon::CValue as V;
 use fid_desktop::view3d::View3d;
 use fid_desktop::window::{run, Options};
+use fid_desktop::Session;
 use fid_render::frame::graph::WgpuSource;
 use fid_shell::ThemeId;
 use fid_store::OpenMode;
+use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cpu = args.iter().any(|a| a == "--cpu");
     let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)?.split_once('x'));
     let size = size.map_or([1280, 800], |(w, h)| [w, h].map(|v| v.parse().expect("a size")));
-    let project = Project::new("demo");
-    let mut session = project.open(OpenMode::Write);
-    let (_, field) = compared(&mut session);
-    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
-    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let kept = value("--keep").map(PathBuf::from);
+    let made = kept.as_ref().is_some_and(|dir| dir.join("p").exists());
+    let project = match &kept {
+        Some(dir) => ManuallyDrop::new(Project::at(dir)),
+        None => ManuallyDrop::new(Project::new("demo")),
+    };
+    let _remove = kept.is_none().then(|| Project(project.0.clone()));
+    let mut session = match value("--part") {
+        Some(dir) => measured(&project, &dir, made),
+        None => sheets(&project, made),
+    };
     if let Some(theme) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)) {
         session.set_theme(ThemeId::parse_any(theme).expect("a theme"));
     }
@@ -30,4 +45,57 @@ fn main() {
         return fid_desktop::still::write_png(path.as_ref(), &frame).unwrap();
     }
     run(session, Options { size, scale: 1., cpu }).unwrap();
+}
+
+fn sheets(project: &Project, made: bool) -> Session {
+    let mut session = project.open(OpenMode::Write);
+    if !made {
+        let (_, field) = compared(&mut session);
+        let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+        commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    }
+    session
+}
+
+/// The commands of an inspection of a part against its nominal shape.
+fn measured(project: &Project, dir: &str, made: bool) -> Session {
+    let mut session = project.with_part(dir);
+    if made {
+        return session;
+    }
+    let mesh = |file: &str, session: &mut Session| {
+        let before: Vec<String> = meshes(session);
+        commit(session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+        meshes(session).into_iter().find(|id| !before.contains(id)).expect("the imported mesh")
+    };
+    let [nominal, scan] = ["nominal", "scan"].map(|file| mesh(file, &mut session));
+    let fit = [("measured", s(&scan)), ("reference", s(&nominal)), ("metric", s("point_to_plane"))];
+    let alignment = commit(&mut session, "align.run_bestfit@1", &fit);
+    let field = commit(
+        &mut session,
+        "compare.surface_cad@1",
+        &[
+            ("actual", s(&scan)),
+            ("nominal", s(&nominal)),
+            ("alignment", s(&alignment)),
+            ("method", s("shortest")),
+            ("max_distance", V::Num(0.001)),
+            ("max_angle", V::Num(std::f64::consts::FRAC_PI_4)),
+        ],
+    );
+    let edges = ["-0.00015", "-0.0001", "-0.00005", "-0.00002", "0.00002", "0.00005", "0.0001", "0.00015"];
+    let spec = obj(&[
+        ("mode", s("stepped")),
+        ("display_unit", s("mm")),
+        ("out_of_range", s("clamp_hatch")),
+        ("edges_m", V::Arr(edges.map(s).to_vec())),
+        ("palette", obj(&[("id", s("pal.step.cvd")), ("version", V::Num(1.))])),
+    ]);
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    session
+}
+
+fn meshes(session: &Session) -> Vec<String> {
+    let tree = session.tree();
+    tree.shown().filter(|id| tree.row(id).is_some_and(|r| r.kind == "geo.mesh")).map(str::to_string).collect()
 }

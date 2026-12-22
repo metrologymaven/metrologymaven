@@ -112,7 +112,8 @@ pub struct Layers<'a> {
     /// The bar above the panels.
     pub top: &'a [UiNode],
     /// The bar below them.
-    pub status: &'a [UiNode],
+    /// The bar at the bottom, which keeps its height while it has nothing to say.
+    pub status: Option<&'a [UiNode]>,
     /// A panel over the others. While it is open, nothing under it takes the pointer.
     pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
 }
@@ -352,7 +353,7 @@ pub fn paint_window(
         let h = p.strip(top, Rect { h: dims.row + dims.pad, ..window });
         area = Rect { y: h, h: (area.h - h).max(0.), ..area };
     }
-    if !status.is_empty() {
+    if let Some(status) = status {
         let h = (dims.row + dims.unit * 2.).min(area.h);
         p.strip(status, Rect { y: window.bottom() - h, h, ..window });
         area.h -= h;

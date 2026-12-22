@@ -559,6 +559,7 @@ pub struct StatusBar {
     render_detail: Option<RenderSourceDetail>,
     project_open: bool,
     layout_mode: StatusBarLayoutMode,
+    brief: bool,
     user_hidden: bool,
     focus_mode_active: bool,
     counts_refresh_interval_ms: u64,
@@ -587,6 +588,7 @@ impl StatusBar {
             render_detail: None,
             project_open: true,
             layout_mode: StatusBarLayoutMode::Desktop,
+            brief: false,
             user_hidden: false,
             focus_mode_active: false,
             counts_refresh_interval_ms: COUNTS_REFRESH_INTERVAL_MS,
@@ -605,6 +607,14 @@ impl StatusBar {
     pub fn with_counts_refresh_interval_ms(mut self, interval_ms: u64) -> Self {
         self.counts_refresh_interval_ms = interval_ms.max(1);
         self
+    }
+
+    /// Shows in the bar only what a person acts on: the units, slow graphics and a recording. The
+    /// panel of [`StatusBar::panel_decl`] and [`StatusBar::render_ui`] keep every field, so a host
+    /// that sets this must offer them elsewhere (D-069).
+    pub fn set_brief(&mut self, brief: bool) {
+        self.brief = brief;
+        self.bump_epoch();
     }
 
     // ---- Read-only state accessors ----
@@ -1210,6 +1220,21 @@ impl StatusBar {
         }
     }
 
+    /// The bar of [`StatusBar::set_brief`]. What is not known is left out here, not shown as fine:
+    /// the full list says that it is unavailable.
+    fn render_brief(&self, ui: &mut PanelUi) {
+        if self.model.units.is_some() {
+            self.render_units_widget(ui);
+        }
+        if self.render_detail.as_ref().is_some_and(|d| d.degraded) {
+            self.render_tier_widget(ui);
+        }
+        if self.model.recording.active {
+            self.render_recording_widget(ui, false);
+        }
+        self.render_recording_announcement(ui);
+    }
+
     /// Renders only the floating recording chip into `ui` when recording is active (`AC-3`).
     pub fn render_floating_recording_chip(&self, ui: &mut PanelUi) {
         if self.model.recording.active {
@@ -1226,7 +1251,11 @@ impl StatusBar {
         ui_text: Arc<dyn UiText>,
     ) -> Result<Vec<UiNode>, DockError> {
         let mut ui = PanelUi::with_l10n(PanelId::parse(STATBAR_CHROME_ID)?, scale_ctx, ui_text);
-        self.render_ui(&mut ui);
+        if self.brief && self.project_open && self.visibility() == StatusBarVisibility::FullBar {
+            self.render_brief(&mut ui);
+        } else {
+            self.render_ui(&mut ui);
+        }
         Ok(ui.finish())
     }
 

@@ -157,7 +157,8 @@ impl App {
                 }
                 if let Some(graph) = self.view.graph() {
                     let targets = self.view.targets().zip(slot);
-                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets) {
+                    let corner = slot.and_then(|s| self.session.triad(s, scale));
+                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, corner) {
                         return self.leave_gpu(&e);
                     }
                 }

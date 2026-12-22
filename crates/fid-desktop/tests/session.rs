@@ -417,7 +417,7 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     keep("key", &shown);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
-    assert_eq!(name("key"), "Deviation in mm");
+    assert_eq!(name("key"), "Deviation from Nominal (mm)");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
     let texts: Vec<String> = (0..5).map(|i| name(&format!("bin_{i}"))).collect();
     let ranges: Vec<&str> = texts.iter().map(|t| t.split(':').next().unwrap()).collect();
@@ -444,4 +444,98 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     session.activate(&format!("viz.tree/{mesh}/visibility"));
     let bare = still(&mut session, &mut view, [1280, 800]);
     assert!(session.ax_tree(&bare.frame).unwrap().get_str("viz.viewport/key").is_none());
+}
+
+/// Names, places and views of what scan commands make (D-069).
+#[test]
+fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
+    let (_project, mut session) = project_with_map("names");
+    let ids: Vec<String> = session.tree().shown().map(str::to_string).collect();
+    let mut tree = Vec::new();
+    for id in &ids {
+        let row = session.tree().row(id).unwrap().clone();
+        let parent = row.parent.and_then(|p| Some(session.tree().row(&p)?.name.clone()));
+        tree.push((parent, row.name, row.visible));
+    }
+    let row = |parent: Option<&str>, name: &str, visible| (parent.map(str::to_string), name.to_string(), visible);
+    let want = [
+        row(None, "Nominal", false),
+        row(Some("Nominal"), "With normals", false),
+        row(Some("Nominal"), "With oriented normals", false),
+        row(None, "Scan", false),
+        row(Some("Scan"), "With normals", false),
+        row(Some("Scan"), "With oriented normals", false),
+        row(Some("Scan"), "Surface", true),
+        row(Some("Scan"), "Deviation from Nominal", true),
+    ];
+    assert_eq!(tree, want);
+    let steps: Vec<_> = session.rail().statuses().iter().map(|s| s.state).collect();
+    assert_eq!(steps, [fid_shell::StepState::Done; 3]);
+
+    // Only the coloured surface is drawn, until the reference is asked for: all of it, or one.
+    let drawn = |s: &fid_desktop::Session| (s.scene().0.meshes.len(), s.scene().0.points.len());
+    assert_eq!(drawn(&session), (1, 0));
+    let mut view = View3d::cpu();
+    let first = still(&mut session, &mut view, [1280, 800]);
+    keep("names", &first);
+    let ax = session.ax_tree(&first.frame).unwrap();
+    assert_eq!(ax.get_str("viz.viewport/key").unwrap().name, "Deviation from Nominal (mm)");
+    assert!(session.activate("viz.viewport/reference"));
+    assert_eq!(drawn(&session), (1, 6));
+    assert!(session.tree().row(&ids[0]).unwrap().visible);
+    assert!(session.activate("viz.viewport/reference"));
+    let entries = _project.entries();
+    assert!(session.activate(&format!("viz.tree/{}/visibility", ids[0])));
+    assert_eq!(drawn(&session), (1, 1));
+    assert_eq!(session.tree().row(&ids[0]).map(|r| r.visible), Some(true));
+    assert!(session.activate(&format!("viz.tree/{}/visibility", ids[0])));
+    assert_eq!((drawn(&session), _project.entries()), ((1, 0), entries));
+
+    // The details of the field, with the IDs and digests that the other panels leave out.
+    let field = ids.last().unwrap();
+    session.activate(&format!("viz.tree/{field}"));
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
+    assert_eq!(line("name"), "Name: Deviation from Nominal");
+    assert_eq!(line("command"), "Made by: compare.surface_actual@1");
+    assert_eq!(line("from"), "Made from: Surface, With oriented normals");
+    assert_eq!(line("id"), format!("ID: {field}"));
+    assert!(line("journal_head").starts_with("Journal: "));
+    assert!(ax.get_str("shell.status_bar/journal_head").is_none());
+    assert!(ax.get_str("viz.results/filters").is_none());
+    assert!(ax.get_str("viz.results/empty").unwrap().name.starts_with("No results yet"));
+    assert!(session.problems().is_empty());
+}
+
+#[test]
+fn a_fit_fills_the_view_beside_the_colour_key() {
+    let (_project, mut session) = project_with_map("fit");
+    let mut view = View3d::cpu();
+    for button in ["iso", "top", "fit"] {
+        session.activate(&format!("viz.viewport/{button}"));
+        session.settle();
+        let still = still(&mut session, &mut view, [1280, 800]);
+        keep(&format!("fit-{button}"), &still);
+        let slot = still.frame.viewports[0].rect;
+        let key = still.frame.bounds["viz.viewport/key"].right() - slot.x;
+        // What is not background, beside the key and left of the axes.
+        let shown = pixels_of(&still);
+        let (width, empty) = (slot.right() as usize - slot.x as usize, shown[2]);
+        let mut reach = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        for (i, _) in shown.iter().enumerate().filter(|(_, c)| **c != empty) {
+            let at = [i % width, i / width];
+            let axes = at[0] + 80 >= width && at[1] + 80 >= slot.h as usize;
+            if at[0] > key as usize && !axes {
+                for (r, x) in reach.iter_mut().zip(at) {
+                    *r = [r[0].min(x as f64), r[1].max(x as f64)];
+                }
+            }
+        }
+        let [[left, right], [top, bottom]] = reach;
+        let room = [f64::from(slot.w - key), f64::from(slot.h)];
+        let share = ((right - left) / room[0]).max((bottom - top) / room[1]);
+        assert!((0.85..=0.95).contains(&share), "{button}: {share} {reach:?}");
+        assert!(left >= f64::from(key) && right <= f64::from(slot.w) && top >= 0. && bottom <= f64::from(slot.h));
+    }
 }

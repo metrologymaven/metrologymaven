@@ -31,7 +31,7 @@ mod colour;
 mod display;
 mod document;
 mod points;
-pub use colour::{KeyRow, MappedField, NO_DATA_COLOUR};
+pub use colour::{KeyRow, Made, MappedField, NO_DATA_COLOUR};
 pub use display::{DisplayFrame, Displays};
 
 struct Interactive {
@@ -68,12 +68,17 @@ fn samples(element: &GeometryElement) -> u64 {
     }
 }
 
+/// The colour of a body, and of a body beside one with a colour map: a grey, which no palette
+/// shows, so that it cannot be read as a deviation (linear RGB).
+const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+const BESIDE_MAP: [f32; 3] = [0.34, 0.34, 0.34];
+
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
     for (&entity, t) in targets {
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
-        let colour = [0.3, 0.65, 0.9];
+        let colour = if colours.is_empty() { BODY } else { BESIDE_MAP };
         // A field measured on other samples than these is not drawn on them.
         let samples = samples(&t.geometry);
         let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
@@ -184,6 +189,7 @@ impl Interactive {
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, ctx)?;
+            colours.made = colour::made(&snapshot.project);
             for (id, e) in snapshot.project.elements {
                 let element = match e {
                     Element::Cloud(c) => GeometryElement::PointCloud(std::sync::Arc::unwrap_or_clone(c.data)),
@@ -310,7 +316,8 @@ impl Handler for Interactive {
                 };
                 let mut fields = colours.fields;
                 fields.retain(drawn);
-                let fields: Arc<[MappedField]> = fields.into();
+                let extras =
+                    display::Extras { table, fields: fields.into(), hidden: hidden.into(), made: colours.made.into() };
                 let mut session = interaction::Session { store, heads, working, ..Default::default() };
                 let mut names = BTreeSet::new();
                 if let Some(CValue::Arr(rows)) = args.get("ghosts") {
@@ -333,14 +340,7 @@ impl Handler for Interactive {
                     let (branch, _) = scene(&targets, &colours.colours)?;
                     session.branches.insert(name.to_owned(), branch);
                 }
-                let result = self.displays.publish(
-                    self.namespace,
-                    viewport,
-                    session,
-                    (table, fields, hidden.into()),
-                    p.value(),
-                    c,
-                )?;
+                let result = self.displays.publish(self.namespace, viewport, session, extras, p.value(), c)?;
                 Ok((vec![], Some(result)))
             }
             _ => {

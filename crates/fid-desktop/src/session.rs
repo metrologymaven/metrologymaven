@@ -1,10 +1,12 @@
 //! One open project in the shell: its bus, its panels, the scene and the camera
 //! (REQ-VIZ.SHELL.DOCK.WINDOW-001, -002, -006, -008).
+use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::input::{Key, Mods};
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Rect, Target};
 use crate::view3d::View3d;
 use crate::DesktopError;
+use crate::{names, triad};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, NO_DATA_COLOUR};
@@ -54,6 +56,8 @@ struct ViewportChrome {
     mode: MeshDisplayMode,
     cpu: bool,
     empty: bool,
+    /// Whether the elements behind a coloured surface are shown; none where there are none.
+    reference: Option<bool>,
     /// Why the scene cannot be drawn.
     fault: Option<String>,
     /// The last refresh failed: the panels show the project as it was before.
@@ -65,6 +69,9 @@ struct ViewportChrome {
 /// The key of a colour map.
 #[derive(Debug, Clone, PartialEq)]
 struct Key3d {
+    /// The field, by its ID until the tree has its name.
+    field: String,
+    name: String,
     unit: &'static str,
     rows: Vec<KeyRow>,
     no_data: u64,
@@ -88,6 +95,7 @@ struct ViewportText {
     stale: MessageId,
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
+    reference: MessageId,
     /// Title, above, at, below, between, with a count, no value.
     key: [MessageId; 7],
 }
@@ -131,6 +139,14 @@ pub struct Session {
     saved_off: BTreeSet<String>,
     /// The camera waits for the first painted size to fit the scene.
     unfitted: bool,
+    /// What the coloured surfaces were made from and compared with, which the view leaves out
+    /// until it is asked for: it would cover the colours.
+    behind: BTreeSet<String>,
+    /// The elements of `behind` that are shown.
+    uncovered: BTreeSet<String>,
+    /// The part of the width of the viewport that the colour key covers.
+    key_share: f64,
+    details: details::Shown,
 }
 
 impl std::fmt::Debug for Session {
@@ -183,7 +199,10 @@ impl Session {
         let results = Arc::new(Mutex::new(ResultsPanel::with_shipped_fixes()));
         let problems = Arc::new(Mutex::new(ProblemsPanel::with_shipped_fixes()));
         let status = Arc::new(Mutex::new(StatusBar::new()));
-        let chrome = Arc::new(Mutex::new(ViewportChrome::default()));
+        // A mapped surface is drawn unlit, so that it has the colours of the key. Its creases give it
+        // shape.
+        let mode = MeshDisplayMode::ShadedEdges;
+        let chrome = Arc::new(Mutex::new(ViewportChrome { mode, ..ViewportChrome::default() }));
         let mut dock = DockHost::new(1);
         dock.register(viewport_panel(Arc::clone(&chrome))?)?;
         dock.register(ElementTree::panel_decl(Arc::clone(&tree))?)?;
@@ -196,6 +215,9 @@ impl Session {
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
+        let details = details::Shown::default();
+        dock.register(details::panel(Arc::clone(&details), Arc::clone(&status))?)?;
+        lock(&status).set_brief(true);
         let steps = RailSpec::from_json_bytes(include_bytes!("../rail-scan.json")).map_err(|e| fault("steps", &e))?;
         let rail = Arc::new(Mutex::new(WorkflowRail::new(steps)));
         dock.register(WorkflowRail::panel_decl(Arc::clone(&rail))?)?;
@@ -236,6 +258,10 @@ impl Session {
             read_only: false,
             saved_off: BTreeSet::new(),
             unfitted: true,
+            behind: BTreeSet::new(),
+            uncovered: BTreeSet::new(),
+            key_share: 0.,
+            details,
         };
         session.look_along(StdView::Isometric);
         session.refresh();
@@ -252,6 +278,7 @@ impl Session {
             status.set_project_open(self.namespace.is_some());
             status.sync_manifest_from_bus_projection(&self.bus);
             status.sync_head_from_bus(&self.bus);
+            status.refresh_display_units_from_bus(&mut self.bus);
         }
         if self.namespace.is_none() {
             return;
@@ -263,10 +290,12 @@ impl Session {
                 self.publish();
                 self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
                 let rows = self.with_view(rows);
-                self.follow_steps(&rows);
-                if let Err(e) = lock(&self.tree).set_rows(rows) {
+                lock(&self.rail).update(&rows);
+                let set = lock(&self.tree).set_rows(rows);
+                if let Err(e) = set {
                     self.out_of_date(e.code(), &e.to_string());
                 }
+                self.name_key();
             }
             Err(e) => self.out_of_date(e.code(), &e.to_string()),
         }
@@ -296,44 +325,26 @@ impl Session {
         }
     }
 
-    /// The rows with what the viewport hides marked. Clouds and meshes made by scan commands are
-    /// not in the element list, so they get a row here: all that can be shown is listed.
-    fn with_view(&self, mut rows: Vec<TreeRowModel>) -> Vec<TreeRowModel> {
-        let hidden: BTreeMap<String, &str> =
-            self.frame.iter().flat_map(|f| f.hidden.iter()).map(|(id, kind)| (id.to_string(), kind.as_str())).collect();
-        let listed: BTreeSet<String> = rows.iter().map(|r| r.entity_id.clone()).collect();
-        let shown = self.scene.meshes.iter().map(|m| (m.entity.to_string(), "scan.mesh"));
-        let shown = shown.chain(self.scene.points.iter().map(|(e, _)| (e.to_string(), "scan.cloud")));
-        let all: BTreeMap<String, &str> = hidden.clone().into_iter().chain(shown).collect();
-        let extra = all.into_iter().filter(|(id, _)| !listed.contains(id));
-        rows.extend(extra.map(|(id, kind)| TreeRowModel {
-            name: format!("{kind} {}", id.get(..8).unwrap_or_default()),
-            entity_id: id,
-            parent: None,
-            kind: kind.into(),
-            status: ResultOutcome::NotEvaluated,
-            visible: true,
-        }));
+    /// The rows with what the viewport does not show marked, and one for each element that scan
+    /// commands made, which the element list does not have.
+    fn with_view(&self, rows: Vec<TreeRowModel>) -> Vec<TreeRowModel> {
+        let Some(frame) = &self.frame else { return rows };
+        let mut rows = names::with_made(rows, &frame.made, self.text.as_ref());
+        let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
         for row in &mut rows {
-            row.visible &= !hidden.contains_key(&row.entity_id);
+            let id = &row.entity_id;
+            row.visible &= !hidden.contains(id) && (!self.behind.contains(id) || self.uncovered.contains(id));
         }
         rows
     }
 
-    /// Shows how far the job is. A comparison is known by its colour map, because no command lists
-    /// the fields of a project.
-    fn follow_steps(&self, rows: &[TreeRowModel]) {
-        let field = |id: Uuid| TreeRowModel {
-            entity_id: id.to_string(),
-            parent: None,
-            kind: "scan.field".into(),
-            name: String::new(),
-            status: ResultOutcome::NotEvaluated,
-            visible: true,
-        };
-        let mut rows = rows.to_vec();
-        rows.extend(self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| field(f.field)));
-        lock(&self.rail).update(&rows);
+    /// Gives the colour key the name that its field has in the tree.
+    fn name_key(&self) {
+        if let Some(key) = &mut lock(&self.chrome).key {
+            if let Some(row) = lock(&self.tree).row(&key.field) {
+                key.name.clone_from(&row.name);
+            }
+        }
     }
 
     /// Asks the bus to publish the viewport with the selection highlighted, and takes the frame.
@@ -342,8 +353,14 @@ impl Session {
         let Some(namespace) = self.namespace else { return };
         let mapped: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string()).collect();
-        let selected: Vec<CValue> =
-            lock(&self.tree).selection().iter().filter(|id| !mapped.contains(*id)).cloned().map(CValue::Str).collect();
+        let selected: Vec<CValue> = {
+            let tree = lock(&self.tree);
+            // Fields and alignments have no shape to highlight.
+            let shape =
+                |id: &String| tree.row(id).is_some_and(|r| !matches!(r.kind.as_str(), "scan.field" | "scan.alignment"));
+            let chosen = tree.selection().iter().filter(|id| !mapped.contains(*id) && shape(id));
+            chosen.cloned().map(CValue::Str).collect()
+        };
         let args = CValue::Obj(BTreeMap::from([
             ("viewport".to_string(), CValue::Str(VIEWPORT.into())),
             ("entities".to_string(), CValue::Arr(selected)),
@@ -357,13 +374,46 @@ impl Session {
         }
         match self.displays.frame(namespace, VIEWPORT) {
             Ok(Some(frame)) => {
-                self.scene = frame.scene.clone();
                 self.frame = Some(frame);
-                self.restyle();
+                self.take_scene();
             }
             Ok(None) => {}
             Err(e) => self.out_of_date(&e.code().to_string(), &e.to_string()),
         }
+    }
+
+    /// Takes the scene of the frame, without what would cover a coloured surface.
+    fn take_scene(&mut self) {
+        let Some(frame) = &self.frame else { return };
+        let ids = |of: fn(&fid_compose::MappedField) -> Uuid| frame.fields.iter().map(|f| of(f).to_string()).collect();
+        self.behind = names::behind(&frame.made, &ids(|f| f.element), &ids(|f| f.field));
+        self.uncovered.retain(|id| self.behind.contains(id));
+        let mut scene = frame.scene.clone();
+        let mut left_out = 0_usize;
+        let mut keep = |id: &Uuid| {
+            let id = id.to_string();
+            let covers = self.behind.contains(&id);
+            left_out += usize::from(covers);
+            !covers || self.uncovered.contains(&id)
+        };
+        scene.meshes.retain(|m| keep(&m.entity));
+        scene.points.retain(|(id, _)| keep(id));
+        lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
+        self.scene = scene;
+        self.restyle();
+    }
+
+    /// Shows or leaves out elements behind the coloured surfaces. The project does not change.
+    fn uncover(&mut self, ids: &[String], show: bool) {
+        for id in ids {
+            if show {
+                self.uncovered.insert(id.clone());
+            } else {
+                self.uncovered.remove(id);
+            }
+        }
+        self.take_scene();
+        self.refresh();
     }
 
     /// Applies the display mode to the scene, which makes it a new one.
@@ -378,11 +428,12 @@ impl Session {
             let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
                 || self.scene.points.iter().any(|(e, _)| *e == f.element);
             let rows = f.key().ok().filter(|_| shown)?;
-            Some(Key3d { unit: f.unit(), rows, no_data: f.no_data })
+            Some(Key3d { field: f.field.to_string(), name: String::new(), unit: f.unit(), rows, no_data: f.no_data })
         });
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
         drop(chrome);
+        self.name_key();
         self.extent = self.measure();
     }
 
@@ -436,11 +487,27 @@ impl Session {
     pub fn fit(&mut self) {
         if let Some(bounds) = self.bounds() {
             self.camera.fit_bounds(bounds, self.view_port(), false);
+            self.fill_view();
         }
     }
     pub fn look_along(&mut self, view: StdView) {
         let (tree, world) = (FrameTree::new(), None::<FrameId>);
         self.camera.apply_std_view(view, &tree, world, self.bounds(), self.view_port(), false);
+        self.fill_view();
+    }
+
+    /// Moves the end of the camera transition so that what is shown fills the part of the view
+    /// beside the colour key. A sphere around a flat part would leave most of the view empty.
+    fn fill_view(&mut self) {
+        let (Some(bounds), Some(anim)) = (self.bounds(), &mut self.camera.anim) else { return };
+        let meshes = self.scene.meshes.iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+        let points = self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position));
+        let aspect = f64::from(self.viewport[0]) / f64::from(self.viewport[1].max(1));
+        let key = if self.key_share < 0.4 { self.key_share } else { 0. };
+        if let Some(end) = fill(&anim.end, bounds.center_m, meshes.chain(points), aspect, key) {
+            anim.end = end;
+            self.camera.set_pivot(bounds.center_m);
+        }
     }
     /// Moves the camera with the pointer. Nothing is journaled (REQ-008).
     pub fn drag(&mut self, how: Drag, dx: f64, dy: f64) {
@@ -557,6 +624,7 @@ impl Session {
     /// Paints the window at a size and a scale. Panels that scroll by rows get as many rows as
     /// fit, so a second pass runs when the number changes.
     pub fn paint(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
+        self.fill_details();
         let mut frame = self.paint_once(fonts, size, scale)?;
         if self.fit_rows(&frame, scale) {
             frame = self.paint_once(fonts, size, scale)?;
@@ -569,6 +637,8 @@ impl Session {
         }
         if let Some(slot) = frame.viewports.first() {
             self.viewport = pixels(slot.rect);
+            let key = frame.bounds.get("viz.viewport/key").map_or(0., |k| k.right() - slot.rect.x);
+            self.key_share = f64::from((key / slot.rect.w).clamp(0., 1.));
             if self.unfitted && self.bounds().is_some() {
                 self.unfitted = false;
                 self.look_along(StdView::Isometric);
@@ -576,6 +646,30 @@ impl Session {
             }
         }
         Ok(frame)
+    }
+
+    fn fill_details(&self) {
+        let tree = lock(&self.tree);
+        let mut chosen = tree.selection().iter().filter_map(|id| tree.row(id));
+        let row = chosen.next().filter(|_| chosen.next().is_none());
+        *lock(&self.details) = row.map(|row| {
+            let mut made = self.frame.iter().flat_map(|f| f.made.iter());
+            let made = made.rfind(|m| m.element.to_string() == row.entity_id).cloned();
+            let name = |id: &Uuid| tree.row(&id.to_string()).map_or_else(|| id.to_string(), |r| r.name.clone());
+            let from = made.iter().flat_map(|m| &m.from).map(name).collect();
+            Selected { row: row.clone(), made, from }
+        });
+    }
+
+    /// The directions of the project's axes, as an image in the corner of a 3D view.
+    pub(crate) fn triad(&self, slot: Rect, scale: f32) -> Option<(Rect, Vec<u8>)> {
+        let tokens = self.theme.active_tokens()?;
+        let side = (80. * scale).round();
+        let room = slot.w > side * 4. && slot.h > side * 2.;
+        let at = Rect::new((slot.right() - side).round(), (slot.bottom() - side).round(), side, side);
+        let colours = [UiStyleToken::StatusNonconforms, UiStyleToken::StatusConforms, UiStyleToken::BrandAccent];
+        let image = || triad::image(&self.camera.live, colours.map(|c| tokens.color_of(c)), side as u32);
+        (room && self.extent.is_some()).then(|| (at, image()))
     }
 
     fn row_height(&self, scale: f32) -> f32 {
@@ -634,7 +728,8 @@ impl Session {
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let layers = Layers { dock: self.dock.primary_tree(), panels: &panels, top: &top, status: &status, dialog };
+        let layers =
+            Layers { dock: self.dock.primary_tree(), panels: &panels, top: &top, status: Some(&status), dialog };
         let mut frame = paint_window(fonts, look, size, layers)?;
         // The title of the bar takes its whole width.
         if let Some(bar) = frame.bounds.get("viz.rail/title").copied() {
@@ -771,6 +866,10 @@ impl Session {
             "right" => return self.look_along(StdView::Right),
             "shaded" => MeshDisplayMode::Shaded,
             "edges" => MeshDisplayMode::ShadedEdges,
+            "reference" => {
+                let all: Vec<String> = self.behind.iter().cloned().collect();
+                return self.uncover(&all, self.uncovered.is_empty());
+            }
             _ => return,
         };
         lock(&self.chrome).mode = mode;
@@ -784,6 +883,11 @@ impl Session {
                 self.report(e.code(), &e.to_string());
             }
             self.publish();
+            return Ok(());
+        }
+        let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
+        if self.behind.contains(entity) && !hidden {
+            self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
             return Ok(());
         }
         if self.saved_off.contains(entity) {
@@ -1149,6 +1253,60 @@ fn setting(theme: ThemeId) -> ThemeSetting {
     }
 }
 
+/// The camera of `camera`'s direction in which `points` fill the view but for a margin and the
+/// share `key` of its width at the left.
+fn fill(
+    camera: &fid_view::state::Camera,
+    centre: [f64; 3],
+    points: impl Iterator<Item = [f64; 3]>,
+    aspect: f64,
+    key: f64,
+) -> Option<fid_view::state::Camera> {
+    use fid_view::draw::{cross, unit};
+    use fid_view::state::Projection;
+    const SHARE: f64 = 0.92;
+    let forward = unit(sub(camera.target_m, camera.eye_m));
+    let right = unit(cross(forward, camera.up));
+    let up = cross(right, forward);
+    // The slopes of the four sides of the room, right and up. All slopes are zero for parallel
+    // rays, and the sides are then lengths in units of the half height.
+    let (parallel, tan) = match camera.projection {
+        Projection::Perspective { fov_y_rad } => (false, (fov_y_rad / 2.).tan()),
+        Projection::Ortho { .. } => (true, 1.),
+    };
+    let sides = [[-(1. - 2. * key) * aspect * tan * SHARE, aspect * tan * SHARE], [-tan * SHARE, tan * SHARE]];
+    let mut reach = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut near = f64::INFINITY;
+    for p in points {
+        let p = sub(p, centre);
+        let depth = dot(p, forward);
+        near = near.min(depth);
+        let bend = if parallel { 0. } else { depth };
+        for ((r, s), axis) in reach.iter_mut().zip(sides).zip([right, up]) {
+            let x = dot(p, axis);
+            *r = [r[0].min(x - s[0] * bend), r[1].max(x - s[1] * bend)];
+        }
+    }
+    let size = reach.iter().zip(sides).map(|(r, s)| (r[1] - r[0]) / (s[1] - s[0])).fold(0., f64::max);
+    if !size.is_finite() || size <= 0. {
+        return None;
+    }
+    // The middle of the room for the eye that is left on each axis.
+    let shift = |k: usize| {
+        let (r, s): ([f64; 2], [f64; 2]) = (reach[k], sides[k]);
+        (r[1] - s[1] * size + r[0] - s[0] * size) / 2.
+    };
+    let [x, y] = [shift(0), shift(1)];
+    let along = |a: f64| std::array::from_fn(|i| centre[i] + right[i] * x + up[i] * y + forward[i] * a);
+    let mut out = *camera;
+    let distance = if parallel { dot(sub(camera.target_m, camera.eye_m), forward) } else { size.max(-near * 1.01) };
+    if parallel {
+        out.projection = Projection::Ortho { height_m: 2. * size };
+    }
+    (out.eye_m, out.target_m) = (along(-distance), along(0.));
+    Some(out)
+}
+
 /// Tree at the left; the 3D view over the results, and the problems with Why? behind them.
 fn default_layout() -> Result<DockTree, DesktopError> {
     let leaf = |id: &str| Ok::<_, DesktopError>(DockTree::single(panel(id)?));
@@ -1158,7 +1316,8 @@ fn default_layout() -> Result<DockTree, DesktopError> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let beside = DockTree::Leaf { tabs: vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?], active: 0 };
+    let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?, panel(DETAILS_PANEL_ID)?];
+    let beside = DockTree::Leaf { tabs, active: 0 };
     let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, beside);
     let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
     Ok(split(SplitAxis::Horizontal, 2600, leaf(TREE_PANEL_ID)?, main))
@@ -1178,6 +1337,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         fault: msg("desktop.view.fault")?,
         stale: msg("desktop.view.stale")?,
         buttons,
+        reference: msg("desktop.view.reference")?,
         key: [
             msg("desktop.key.title")?,
             msg("desktop.key.above")?,
@@ -1210,8 +1370,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         for (name, label) in &text.buttons {
             ui.button(name, label.clone(), None, "enabled");
         }
-        for (name, mode, label) in &text.modes {
-            let on = *mode == chrome.mode;
+        let modes = text.modes.iter().map(|(name, mode, label)| (*name, *mode == chrome.mode, label));
+        for (name, on, label) in modes.chain(chrome.reference.map(|on| ("reference", on, &text.reference))) {
             let (ink, under) = if on {
                 (UiStyleToken::BrandOnAccent, UiStyleToken::BrandAccent)
             } else {
@@ -1246,7 +1406,7 @@ fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
 
 fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
     let [title, above, at, below, between, counted, no_data] = &text.key;
-    let title = ui.message(title, &Args::new().with_text("unit", key.unit));
+    let title = ui.message(title, &Args::new().with_text("name", &key.name).with_text("unit", key.unit));
     let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
     ui.ax_list("key", title, "legend", |ui| {
         let line = |ui: &mut PanelUi, name: &str, label| {

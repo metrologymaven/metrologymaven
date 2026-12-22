@@ -41,6 +41,20 @@ pub fn compose(
         if session.view_failed(fault) {
             return compose(session, view, fonts, size, scale);
         }
+        let mut under = under;
+        if let Some((at, image)) = session.triad(slot.rect, scale) {
+            let (left, top) = ((at.x - slot.rect.x) as usize, (at.y - slot.rect.y) as usize);
+            for (row, line) in image.chunks_exact(at.w as usize * 4).enumerate() {
+                let start = ((top + row) * w as usize + left) * 4;
+                let Some(target) = under.get_mut(start..start + line.len()) else { continue };
+                for (px, over) in target.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                    let share = u32::from(over[3]);
+                    for (c, new) in px.iter_mut().zip(over).take(3) {
+                        *c = ((u32::from(*new) * share + u32::from(*c) * (255 - share) + 127) / 255) as u8;
+                    }
+                }
+            }
+        }
         let [x0, y0] = [slot.rect.x, slot.rect.y].map(|v| v.round() as usize);
         let stride = size[0] as usize * 4;
         for (row, line) in under.chunks_exact(w as usize * 4).enumerate() {

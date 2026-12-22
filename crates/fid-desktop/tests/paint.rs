@@ -38,7 +38,7 @@ fn paint(size: [u32; 2], scale: f32, theme: ThemeId, dock: &DockTree, panels: &[
         &mut Fonts::bundled().unwrap(),
         look,
         size,
-        Layers { dock: Some(dock), panels: &panels, top: &[], status: &[], dialog: None },
+        Layers { dock: Some(dock), panels: &panels, top: &[], status: None, dialog: None },
     )
     .unwrap()
 }

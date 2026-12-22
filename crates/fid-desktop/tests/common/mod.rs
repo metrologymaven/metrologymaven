@@ -32,11 +32,30 @@ impl Project {
         drop(Store::create(&base.join("p")).unwrap());
         Self(base)
     }
+    /// A project `p` that stays in `dir`, made when it is not there.
+    pub fn at(dir: &Path) -> Self {
+        if !dir.join("p").exists() {
+            std::fs::create_dir_all(dir).unwrap();
+            drop(Store::create(&dir.join("p")).unwrap());
+        }
+        Self(dir.to_path_buf())
+    }
     pub fn host(&self) -> InProcessHost {
-        let root = obj(&[("id", s("work")), ("kind", s("export")), ("path", s(&self.0.to_string_lossy()))]);
+        self.host_with(None)
+    }
+    /// A session that may import from `dir`, as `root:part`.
+    pub fn with_part(&self, dir: &str) -> Session {
+        let mut host = self.host_with(Some(dir));
+        host.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        Session::over(host).unwrap()
+    }
+    fn host_with(&self, part: Option<&str>) -> InProcessHost {
+        let root = |id: &str, kind: &str, path: &str| obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(path))]);
+        let mut roots = vec![root("work", "export", &self.0.to_string_lossy())];
+        roots.extend(part.map(|dir| root("part", "import", dir)));
         let user = process_os_user().unwrap();
         let sessions = Arc::new(SessionHost::new(user, None, Box::new(SystemUpgradeClock)).unwrap());
-        let roots = Roots::from_value(&V::Arr(vec![root])).unwrap();
+        let roots = Roots::from_value(&V::Arr(roots)).unwrap();
         InProcessHost::with_host(sessions, PortKind::Cli, roots, Composition::workspace().unwrap()).unwrap()
     }
     pub fn try_open(&self, handle: &str, mode: OpenMode) -> Result<Session, DesktopError> {
@@ -74,6 +93,7 @@ pub fn commit(session: &mut Session, command: &str, params: &[(&str, V)]) -> Str
     let made = match (o.get("outputs"), o.get("element")) {
         (Some(V::Arr(rows)), _) => at(&rows[0], "element"),
         (_, Some(id)) => id,
+        _ if o.contains_key("alignment") => &o["alignment"],
         _ => return String::new(),
     };
     let V::Str(id) = made else { panic!("{result:?}") };

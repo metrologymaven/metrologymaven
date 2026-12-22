@@ -101,11 +101,48 @@ impl MappedField {
     }
 }
 
+/// What a scan command made: no command lists these elements, so the frame does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub element: Uuid,
+    /// `scan.cloud`, `scan.mesh`, `scan.field`, `scan.alignment` or `scan.cad`.
+    pub kind: &'static str,
+    /// The command, for example `cloud.estimate_normals@1`.
+    pub command: String,
+    /// What it was made from. The measured element of a field comes first.
+    pub from: Vec<Uuid>,
+}
+
+/// The elements of the scan journal that still exist, in the order they were made.
+pub(super) fn made(project: &fid_scan_cmd::Project) -> Vec<Made> {
+    let mut out: Vec<Made> = Vec::new();
+    for entry in &project.journal {
+        for (id, _) in &entry.outputs {
+            let Some(element) = project.elements.get(id) else { continue };
+            let mut from: Vec<Uuid> = entry.inputs.iter().map(|(id, _)| *id).collect();
+            let kind = match element {
+                Element::Cloud(_) => "scan.cloud",
+                Element::Mesh(_) | Element::DerivedMesh(_) => "scan.mesh",
+                Element::Alignment { .. } => "scan.alignment",
+                Element::Cad { .. } => "scan.cad",
+                Element::Field { actual, .. } => {
+                    from.sort_by_key(|id| id != actual);
+                    "scan.field"
+                }
+            };
+            out.retain(|m| m.element != *id);
+            out.push(Made { element: *id, kind, command: entry.command.to_string(), from });
+        }
+    }
+    out
+}
+
 /// The colours of a scene and the fields they come from.
 #[derive(Default)]
 pub(super) struct Mapped {
     pub colours: Colours,
     pub fields: Vec<MappedField>,
+    pub made: Vec<Made>,
 }
 
 /// The colour of samples without a deviation. No shipped palette has it or one like it.

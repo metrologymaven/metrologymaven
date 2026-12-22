@@ -126,6 +126,7 @@ impl GpuPresenter {
         frame: &Frame,
         number: u64,
         targets: Option<(&FrameTargets, Rect)>,
+        corner: Option<(Rect, Vec<u8>)>,
     ) -> Result<(), DesktopError> {
         let device = graph_device;
         let output = match self.surface.get_current_texture() {
@@ -142,16 +143,7 @@ impl GpuPresenter {
         if self.panels.as_ref().is_none_or(|(t, n)| *n != number || t.size() != size) {
             let texture = match self.panels.take() {
                 Some((t, _)) if t.size() == size => t,
-                _ => device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("panels"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                }),
+                _ => picture(device, "panels", size),
             };
             let layout = wgpu::TexelCopyBufferLayout {
                 offset: 0,
@@ -163,6 +155,14 @@ impl GpuPresenter {
         }
         let Some((panels, _)) = &self.panels else { return Ok(()) };
         let panels = panels.create_view(&Default::default());
+        let corner = corner.map(|(at, image)| {
+            let size = wgpu::Extent3d { width: at.w as u32, height: at.h as u32, depth_or_array_layers: 1 };
+            let texture = picture(device, "axes", size);
+            let layout =
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: None };
+            queue.write_texture(texture.as_image_copy(), &image, layout, size);
+            (texture.create_view(&Default::default()), at)
+        });
         let into = output.texture.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -203,12 +203,29 @@ impl GpuPresenter {
             if let Some((targets, slot)) = targets {
                 put(targets.colour_view(), srgb, slot);
             }
+            if let Some((image, at)) = &corner {
+                put(image, painted, *at);
+            }
             put(&panels, painted, frame.canvas.bounds());
         }
         queue.submit([encoder.finish()]);
         output.present();
         Ok(())
     }
+}
+
+/// A texture that takes painted pixels.
+fn picture(device: &wgpu::Device, label: &str, size: wgpu::Extent3d) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 
 /// A window that takes finished pixels.

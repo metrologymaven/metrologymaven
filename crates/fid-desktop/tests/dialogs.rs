@@ -175,7 +175,7 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     session.key(Key::Escape, Mods::default());
 
     compared(&mut session);
-    assert_eq!(states(&session), [Done, Done, Todo], "a comparison without a colour map is not known");
+    assert_eq!(states(&session), [Done, Done, Done], "a comparison counts before it has a colour map");
 }
 
 #[test]

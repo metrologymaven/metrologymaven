@@ -1734,6 +1734,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("results.filter.not_decidable", "NOT_DECIDABLE ({count})"),
     ("results.filter.not_evaluated", "NOT_EVALUATED ({count})"),
     ("results.filter.stale", "STALE ({count})"),
+    ("results.none", "No results yet"),
     ("results.outcome.conforms", "CONFORMS"),
     ("results.outcome.indeterminate", "INDETERMINATE"),
     ("results.outcome.nonconforms", "NONCONFORMS"),

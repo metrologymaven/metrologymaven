@@ -259,8 +259,8 @@ fn query(bus: &mut ShellBus, id: &str, args: CValue) -> Result<CValue, TreeError
     }
 }
 
-/// The status chip of an element slot: a stale slot is stale, and an element is not a decision,
-/// so any other state is not evaluated.
+/// The status of an element slot: a stale slot is stale, and an element is not a decision, so any
+/// other state is not evaluated, which shows no chip.
 fn status_of(state: &str) -> ResultOutcome {
     if state == "stale" {
         ResultOutcome::Stale
@@ -355,7 +355,7 @@ impl ElementTree {
     }
 
     /// Shows these rows. What was open, selected and focused stays so while its row exists; a
-    /// group that was not there before starts open.
+    /// row starts open when it gets its first children.
     pub fn set_rows(&mut self, rows: Vec<TreeRowModel>) -> Result<(), TreeError> {
         if rows.len() > MAX_TREE_ROWS {
             return Err(TreeError::TooManyRows { count: rows.len(), limit: MAX_TREE_ROWS });
@@ -404,8 +404,12 @@ impl ElementTree {
             roots.push(lost);
             queue.push((lost, 1));
         }
+        let had_none = |id: &String| {
+            let before = self.by_id.get(id).and_then(|&i| self.nodes.get(i));
+            before.is_none_or(|n| n.children.is_empty())
+        };
         for node in &nodes {
-            if !node.children.is_empty() && !self.by_id.contains_key(&node.row.entity_id) {
+            if !node.children.is_empty() && had_none(&node.row.entity_id) {
                 self.open.insert(node.row.entity_id.clone());
             }
         }
@@ -775,8 +779,8 @@ impl ElementTree {
                 let text = ui.message(&msg("tree.children"), &Args::new().with_ui_number("count", count));
                 ui.text("count", text, UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
             }
-            if node.row.kind != "group" {
-                let status = node.row.status;
+            let status = node.row.status;
+            if status != ResultOutcome::NotEvaluated {
                 ui.ax_status_chip(
                     "status",
                     status.glyph(),
@@ -786,6 +790,10 @@ impl ElementTree {
                     None,
                     None,
                 );
+            }
+            // A field and an alignment have no shape of their own to hide.
+            if matches!(node.row.kind.as_str(), "scan.field" | "scan.alignment") {
+                return;
             }
             let eye = msg(if node.row.visible { "tree.action.hide" } else { "tree.action.show" });
             let act = command(TREE_VISIBILITY_CMD).ok();

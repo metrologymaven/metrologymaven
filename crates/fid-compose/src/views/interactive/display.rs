@@ -17,10 +17,18 @@ pub struct DisplayFrame {
     pub fields: Arc<[MappedField]>,
     /// The entities that the view hides, with their types.
     pub hidden: Arc<BTreeMap<Uuid, String>>,
+    /// What the scan commands of the project made, in order.
+    pub made: Arc<[Made]>,
 }
 
 /// What a frame holds besides the drawn layers.
-type Extras = (IdTable, Arc<[MappedField]>, Arc<BTreeMap<Uuid, String>>);
+#[derive(Clone)]
+pub(super) struct Extras {
+    pub table: IdTable,
+    pub fields: Arc<[MappedField]>,
+    pub hidden: Arc<BTreeMap<Uuid, String>>,
+    pub made: Arc<[Made]>,
+}
 
 struct Published {
     session: interaction::Session,
@@ -36,7 +44,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    (mut table, fields, hidden): Extras,
+    Extras { mut table, fields, hidden, made }: Extras,
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -53,7 +61,7 @@ fn compose(
             table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
         })
         .map_err(|e| invalid(&format!("{e:?}")))?;
-    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden }))
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden, made }))
 }
 
 type Surfaces = BTreeMap<(Uuid, String), Published>;

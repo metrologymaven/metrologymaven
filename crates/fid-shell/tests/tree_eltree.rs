@@ -233,8 +233,8 @@ fn ac5_rows_and_actions_have_stable_ids_and_commands() {
         assert_eq!(act.attrs.command.as_ref().unwrap().as_str(), "view.set_visibility@1");
     }
     // The chip has an icon and a text, never the colour alone.
-    let chip = ax.get_str(&format!("viz.tree/{}/status", uid(2))).unwrap();
-    assert_eq!(chip.name, "[-] NOT_EVALUATED");
+    // An element carries no decision, so it has no chip; one that is out of date says so.
+    assert!(ax.get_str(&format!("viz.tree/{}/status", uid(2))).is_none());
     assert!(WidgetId::parse(&format!("viz.tree/{}", uid(1))).is_ok());
 }
 
@@ -314,4 +314,26 @@ fn a_menu_offers_registry_commands_that_take_an_element() {
     let (open, locked) = (menu(&uid(5)), menu(&uid(2)));
     assert!(open[TREE_RENAME_CMD] && open["project.describe_element@1"]);
     assert!(!locked[TREE_RENAME_CMD] && locked["project.describe_element@1"]);
+}
+
+#[test]
+fn a_row_opens_with_its_first_children_and_stays_as_it_was_put() {
+    let mut tree = ElementTree::default();
+    let scan = || row(1, None, "scan.mesh", "Scan");
+    let field = |id| row(id, Some(1), "scan.field", "Deviation");
+    tree.set_rows(vec![scan()]).unwrap();
+    tree.set_rows(vec![scan(), field(2)]).unwrap();
+    assert_eq!(shown(&tree), ["Scan", "Deviation"]);
+    tree.set_open(&uid(1), false).unwrap();
+    tree.set_rows(vec![scan(), field(2), field(3)]).unwrap();
+    assert_eq!(shown(&tree), ["Scan"]);
+    tree.set_open(&uid(1), true).unwrap();
+    let mut stale = field(3);
+    stale.status = ResultOutcome::Stale;
+    tree.set_rows(vec![scan(), field(2), stale]).unwrap();
+    let ax = ax(tree);
+    // Only what is out of date has a status, and a field has no shape to hide.
+    let has = |n: u64, what: &str| ax.get_str(&format!("viz.tree/{}/{what}", uid(n))).is_some();
+    assert_eq!([has(1, "status"), has(2, "status"), has(3, "status")], [false, false, true]);
+    assert_eq!([has(1, "visibility"), has(2, "visibility")], [true, false]);
 }
