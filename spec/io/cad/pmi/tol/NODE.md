@@ -1,6 +1,6 @@
 ---
 id: IO.CAD.PMI.TOL
-title: Geometric tolerances and modifiers to QIF characteristics
+title: Geometric tolerances to characteristics
 level: 4
 parent: IO.CAD.PMI
 kind: task
@@ -11,7 +11,7 @@ owners: []
 claimed_by:
 satisfies: [REQ-IO.CAD.PMI-001, REQ-IO.CAD.PMI-004, REQ-IO.CAD.PMI-005]
 covers: []
-depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DAT, GDT.CHAR.MODEL.TYPES]
+depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DIM, IO.CAD.PMI.DAT, GDT.CHAR.MODEL.TYPES]
 side_effect: R1
 determinism: D0
 cli: []
@@ -20,63 +20,85 @@ journal: []
 updated: 2026-12-22
 ---
 
-# IO.CAD.PMI.TOL: Geometric tolerances to QIF characteristics
+# IO.CAD.PMI.TOL: Geometric tolerances to characteristics
 
 ## Purpose
 
-Maps each semantic geometric tolerance (form, orientation, location, profile, runout) into one QIF characteristic definition, nominal and item, with its tolerance value as authored, its zone and material modifiers carried by a fixed table, its DRF reference from `IO.CAD.PMI.DAT`, and links to the toleranced faces.
+Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.CHAR.MODEL.TYPES` with its feature control frame: value as authored, zone, modifiers, the datum system of `IO.CAD.PMI.DAT`, and the toleranced faces. What the file does not say is asked for. Everything stays a proposal: read from the file, not confirmed.
 
 ## Scope
 
 **In:**
-- Tolerance types: straightness, flatness, roundness, cylindricity, line and surface profile, angularity, parallelism, perpendicularity, position, concentricity/coaxiality, symmetry, circular and total runout [unverified: complete AP242 subtype list]
-- Tolerance value, unequally disposed and projected zone values, per-unit-area or per-length refinements, all as authored lexemes with unit
-- Zone and feature modifiers (material condition, free state, tangent plane, statistical, and others) through a fixed STEP→QIF table
-- Composite and multi-segment tolerances when the file models them semantically; otherwise `unsupported`
-- Link to the DRF created by `IO.CAD.PMI.DAT` and to toleranced faces via `StepEntityMap`
+- The tolerance types that the reader knows, each to one kind of characteristic
+- Value, zone form, projected zone, displacement of an unequal zone, value per unit length or area, maximum value
+- Modifiers through a checked-in table
+- Composite frames: tolerances that the file ties as composite become the segments of one frame
+- What cannot be taken over, by entity number and reason
 
 **Out:**
-- Dimensions (`IO.CAD.PMI.DIM`), datums (`IO.CAD.PMI.DAT`)
-- Evaluation and dialect semantics (GDT)
+- Dimensions (`IO.CAD.PMI.DIM`), datums and datum systems (`IO.CAD.PMI.DAT`)
+- Meaning and evaluation (GDT); whether a frame is good practice (`GDT` lint)
+- A tolerance on the whole part, such as the profile of a general note
 
 ## Requirements
 
-- **REQ-IO.CAD.PMI.TOL-001** For each semantic geometric tolerance, the mapper shall create exactly one QIF characteristic definition, one nominal and one item, the item linked to the toleranced faces by their imported IDs.
-- **REQ-IO.CAD.PMI.TOL-002** A tolerance with datum references shall reference the QIF DRF created for its datum system, and if that DRF was reported `unsupported`, then the tolerance shall also be reported `unsupported` with cause `drf_unsupported`.
-- **REQ-IO.CAD.PMI.TOL-003** Tolerance values and zone refinements shall keep their authored lexeme and unit; no value shall be re-printed from f64.
-- **REQ-IO.CAD.PMI.TOL-004** If a tolerance's type or any of its modifiers has no row in the mapping tables, then it shall be reported `unsupported` with its entity number and the missing name, and no characteristic shall be created for it.
+- **REQ-IO.CAD.PMI.TOL-001** Every geometric tolerance of the graph shall be a segment of exactly one mapped tolerance, or be reported `unsupported` with entity number and reason.
+- **REQ-IO.CAD.PMI.TOL-002** A tolerance shall refer to the datum system that the file names; if `IO.CAD.PMI.DAT` could not take that system over, then the tolerance shall be `unsupported` with cause `datum_system_unsupported`.
+- **REQ-IO.CAD.PMI.TOL-003** Every value shall keep the digits and the unit of the file.
+- **REQ-IO.CAD.PMI.TOL-004** If the type, a modifier, a zone form or a companion of a tolerance has no row in the tables, or two of them contradict each other, then the tolerance shall be `unsupported` with the missing name.
+- **REQ-IO.CAD.PMI.TOL-005** Tolerances of one kind and one set of faces that the file ties as `composite` shall become the segments of one frame in the order of the file; if one of them is unsupported or the order is not clear, then all of them shall be `unsupported`.
+- **REQ-IO.CAD.PMI.TOL-006** The displacement of an unequal zone shall be kept as authored, and its meaning (the part of the zone outside the material, or the shift of its middle) shall be named in `asks`, as shall the referenced component of datums; the characteristic shall be made only with the answers.
+- **REQ-IO.CAD.PMI.TOL-007** If the file has no zone for a tolerance whose kind needs one, then the mapper shall take the zone that has no diameter sign and, where a toleranced face is a cylinder or a sphere, say so in `doubts`.
+- **REQ-IO.CAD.PMI.TOL-008** If a value has another unit than the geometry or a unit read by its factor alone, is negative, is zero without a material modifier, a lower segment is larger than the one above, a kind that needs a datum has none, or the datum system has doubts, then `doubts` shall say so.
+- **REQ-IO.CAD.PMI.TOL-009** What the file says about a tolerance and the characteristic has no member for shall be listed in `remarks`.
+- **REQ-IO.CAD.PMI.TOL-010** Every zone, zone form, projected zone and relationship of tolerances that no tolerance uses shall be listed in `unused`.
+- **REQ-IO.CAD.PMI.TOL-011** If the result would need more memory than the caller allows, then the mapper shall fail with `limit_exceeded` before it uses it.
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/io/cad/pmi/tol/position_mmc_abc.stp` (position ⌀0.1 at MMC to A|B|C on a hole), when mapped, then one position characteristic exists with value lexeme `0.1`, diameter zone, MMC modifier, the DRF A|B|C, and an item linked to the hole's face.
-- **AC-2** Given `fixtures/io/cad/pmi/tol/profile_unequal.stp` (surface profile 0.4 unequally disposed 0.1), then the characteristic carries both lexemes.
-- **AC-3** Given `fixtures/io/cad/pmi/tol/flatness_per_area.stp` (0.05 overall, 0.01 per 25 × 25 mm), then both values and the area are present as lexemes.
-- **AC-4** (error path) Given `fixtures/io/cad/pmi/tol/unmapped_modifier.stp`, then the tolerance is `unsupported` naming the modifier and no characteristic exists.
-- **AC-5** Given a tolerance whose DRF is unsupported, then the tolerance is `unsupported{cause: drf_unsupported}`.
+- **AC-1** Given `fixtures/io/cad/pmi/tol/position_mmc_abc.stp` (position of diameter 0.1 at maximum material to A|B|C on a hole), when mapped, then one position with value `0.1` mm, a diametrical zone, material `MAXIMUM`, the datums A, B, C, and the face of the hole.
+- **AC-2** Given `fixtures/io/cad/pmi/tol/profile_unequal.stp` (surface profile 0.4 with the displacement 0.1), then both values, `asks` has the meaning of the displacement, and each answer sets its own member of the frame.
+- **AC-3** Given `fixtures/io/cad/pmi/tol/flatness_per_area.stp` (0.01 for each 25 x 20 mm), then a value per area with both sizes and no value for the whole; the same for a round and a square area, and for straightness per length.
+- **AC-4** (error path) Given a modifier, zone form or type without a row, then the tolerance is `unsupported` with the name.
+- **AC-5** (error path) Given a tolerance whose datum system is unsupported, then `datum_system_unsupported` and the system's entity.
+- **AC-6** Given `fixtures/io/cad/pmi/tol/composite.stp` (position 0.5 to A|B|C over 0.2 to A), then one frame with two segments in this order; given a third tied to the second, then three; given another kind, other faces, a ring or two lower ones for one upper, then all are `unsupported`.
+- **AC-7** Given each modifier of the table on a kind that has its member, then that member is set; on another kind the tolerance is `unsupported`.
+- **AC-8** Given a position without a zone on a hole, then `no_diameter_sign`; on planes, then no such doubt.
+- **AC-9** Given each fault of REQ-008, then its doubt, and the value unchanged; given 0.05 with the unit metre on a part in millimetres, then `unit_not_of_part`.
+- **AC-10** Given the parts of `fixtures/io/cad/pmi/occt/` with tolerances, then kind, value as written, zone, modifiers, datums and faces are those the case asked for, and `unit_not_of_part` marks the wrong unit that this exporter writes.
+- **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their tolerances are those of `fixtures/io/cad/pmi/nist/expected-tolerances.txt`, which was compared with the drawings and indexes of NIST.
+- **AC-12** Given changed fixtures and arbitrary bytes, then no panic, and every tolerance, zone and relationship is in a result.
+- **AC-13** (error path) Given many tolerances on one large feature and a small allowance, then `limit_exceeded`.
 
 ## Design
 
 - **Registry commands:** none (library, document-process side).
-- **Data structures:** `TolMapOut { characteristics: Vec<(Definition, Nominal, Item)>, unsupported }`; `TOL_TYPE_TABLE`, `TOL_MODIFIER_TABLE` checked in, one row per supported name.
-- **Algorithm:** iterate semantic tolerances in ascending entity number; look up type and modifiers; build QIF entities through `fid-qif-model`; IDs via `IO.QIF.IDS` UUIDv5 over (blob digest, entity number, role).
-- **Errors:** none fatal; `unsupported` entries.
+- **API:** `map_tolerances(&PmiGraph, &DatMapOut, &Digest) -> Result<TolMapOut, PmiError>` and `map_tolerances_with(.., &PmiOptions)`. `TolMapOut { file, state, interpretation, tolerances, unsupported, unused }`. `MappedTolerance { entity, id, kind, definition, segments: Vec<MappedSegment>, faces, remarks, asks, doubts }`, `MappedSegment { entity, segment: CompositeSegment, value, displacement, system }`, where `segment` has every member that the file states and no datums. `MappedTolerance::characteristic(&DatMapOut, &Answers) -> Result<Characteristic, ToleranceError>` puts in the datums and the answers; without a needed answer it fails with the question. The mapper tries it with every answer, so a refusal of the model is an `unsupported` entry and no surprise later.
+- **Identity:** as `IO.CAD.PMI.DIM`, by the first segment.
+- **Tables** (`interpretation: provisional`; names as an independent exporter and the files of the NIST MBE PMI project have them [unverified: against the CAx-IF recommended practices]).
+  - Types: one row for each of the 15; roundness is `Circularity`.
+  - Modifiers: maximum and least material requirement (`material`); reciprocity requirement beside one of them; free state, statistical tolerance, common zone (members of the definition); tangent plane, each radial element, not convex (members of the segment). Separate requirement is a remark, because a group for it can only be made where all tolerances are known. Any other is `unsupported`.
+  - Zone forms: `cylindrical or circular`, `within a cylinder`, `within a circle`: diametrical. `spherical`, `within a sphere`: spherical. `between two equidistant surfaces`, `between two parallel planes`, `between two equidistant curves`: no diameter sign. On a kind whose frame has no zone the form is a remark.
+  - Relationships: `composite`, from the upper to the lower segment. A relationship of another name is a remark on both.
+- **Per unit:** the value is that per unit and none is for the whole, because the file has one value. Straightness per length; flatness per area, whose circular size is a diameter. Any other kind is `unsupported`.
+- **Extent:** an aspect that is all around makes the extent of a profile `ALL_AROUND`; on another kind it is a remark.
+- **Errors:** `limit_exceeded` (REQ-011); everything else is an `unsupported` entry.
 - **Determinism:** D0.
-- **Performance budget:** negligible.
-- **Crate:** `fid-io-pmi`.
+- **Crate:** `fid-io-pmi`, module `tol`.
 
 ## Test fixtures
 
-Hand-written AP242 fixtures under `fixtures/io/cad/pmi/tol/` (CC-BY-4.0).
+Hand-written AP242 fixtures under `fixtures/io/cad/pmi/tol/` (CC-BY-4.0), made by `make_cases.py` there; parts of an independent exporter under `fixtures/io/cad/pmi/occt/`.
 
 ## Build prompt
 
-> In crate `fid-io-pmi`, map semantic geometric tolerances from `PmiGraph` to `fid-qif-model` characteristic definitions, nominals and items: one of each per tolerance, item linked to toleranced faces via `StepEntityMap` imported IDs, DRF from the datum mapper (`drf_unsupported` propagates). Values, unequal-disposal, projected-zone and per-unit refinements stay authored lexemes with unit. Types and modifiers go through checked-in one-to-one tables; any miss → `unsupported` with entity number and missing name, no characteristic. IDs via `IO.QIF.IDS`. Do not interpret semantics. CONSTITUTION §8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-5.
+> In crate `fid-io-pmi`, module `tol`, implement `map_tolerances` from `PmiGraph` and `DatMapOut` as the Design says. Values keep the digits of the file. Nothing is supplied that the file does not say, except the zone without a diameter sign (REQ-007). Any name without a row makes the tolerance `unsupported`; nothing is missing. Do not interpret. CONSTITUTION section 8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-13; the fuzz target `pmi_map` covers this mapper too.
 
 ## Open questions
 
-- Composite position and profile tolerances: which AP242 encodings are semantically representable in QIF without interpretation [unverified]; until checked, they map to `unsupported`.
-
-- 2026-12-22: the target is the characteristic model of GDT (`fid_gdt::chars::model::Characteristic`), not the QIF types named above; `IO.CAD.PMI.DIM` has the reasons and the common rules (digits of the file, `asks`, state `read_from_file_not_confirmed`, cause `unit_unresolved`), which hold here too. The requirements and the Design get their final words before this leaf is built, after `IO.CAD.PMI.DAT`.
+- 2026-12-22: the target was changed from the QIF types to the characteristic model of GDT, as for `IO.CAD.PMI.DIM`. An acceptance criterion with a value for the whole and one per area in one tolerance was dropped, because the file has one value for a tolerance.
+- The displacement: the three unequal profiles of the NIST files have the number that stands after the U sign on the drawing. Whether other exporters write the shift of the middle there is not known, so it is asked for.
+- That a missing zone means no diameter sign is a reading of how exporters write files [unverified].
 
 ## Children
 
