@@ -70,7 +70,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Build prompt
 
-> Register `rdl.freeze_release@1` (side-effect class W3: human-only; on MCP an agent call only files an approval request; CLI `fid rdl freeze-release`) and `rdl.show_release@1` (R0; `fid rdl show-release`), both with `--json`. Freeze reads the selection file through an import-root handle, calls `fid_rdl::RdlRelease::freeze` on the RDL store, refuses a name that exists (`release_exists`) and stores the release append-only, with one journal entry holding the `suite_digest`. Show returns members and digest.
+> Register `rdl.freeze_release@1` (side-effect class W3: human-only; on MCP an agent call only files an approval request; CLI `fid rdl freeze-release`) and `rdl.show_release@1` (R0; `fid rdl show-release`), both with `--json`. Freeze reads the selection file through an import-root handle, compares the suite digest of the release directory with the one given as reviewed, checks every selected record and point file, refuses a name that exists (`release_exists`) and stores the release append-only, with one journal entry holding the `suite_digest`. Show returns members and digest.
 > Tests with `fixtures/rdl/freeze/`: AC-1 to AC-5 of spec node UNC.RDL.FREEZE.CMD. No panics, no `unwrap`.
 
 ## Open questions
@@ -79,7 +79,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 - **AC-4 is not met.** For both reasons the leaf is not marked as built. An agent freezes nothing. But the program refuses its call and files no request, because the host has no agent branches yet (`AUTO.MCP`).
 - **A frozen release does not reach the kernel manifest or the program by itself.** `KRN.MAN.MANI` takes the `suite_digest`, and a build has to bring the directory along. Neither step has a command, and `rdl.run_selftest@1` does not know a release that the project froze.
 - **What freezing does not check:** the licence of a record, and which oracle agreed with it. `tools/rdl/candidate_sheet.py` checks both for a candidate.
-- **Size:** one entry of the journal holds the release, so it has at most 8 MiB, about 40 000 data sets with long IDs. `release_too_large` comes before any record is read.
+- **Size:** one entry of the journal holds the release, so it has at most 8 MiB, between 28 000 and 58 000 data sets by the length of their IDs. `release_too_large` comes before any record is read.
 - **A name is unique within a project** and against the releases of the program and the host. Two projects can freeze different data under one name; the digests tell them apart.
 - **Resolved 2026-12-22:** the program has no store of datasets and needs none for this. The call names the reviewed release directory. Candidate names and names that differ only in case are refused (REQ-006, REQ-002).
 

@@ -118,7 +118,10 @@ impl fmt::Display for FreezeError {
                 write!(f, "{code}: the folder has the release with the digest {}, not the reviewed one", found.as_str())
             }
             FreezeError::SourceInvalid(e) => write!(f, "{code}: the {RELEASE_FILE} in the folder: {e}"),
-            FreezeError::TooLarge => write!(f, "{code}: select fewer data sets; about 40000 fit in a release"),
+            FreezeError::TooLarge => write!(
+                f,
+                "{code}: select fewer data sets; between 28000 and 58000 fit in a release, by the length of their IDs"
+            ),
             FreezeError::Journal(x) => write!(f, "{code}: {x}"),
             FreezeError::BadEvent(x) => write!(f, "{code}: {x}"),
         }
