@@ -456,6 +456,9 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// Only one test of this process replays at a time, so that one can look for what it leaves.
+static REPLAYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// What `fid` answers and how it ends, for a project in `folder/p` that a root for imports leads to:
 /// nothing there may be written.
 fn sent(folder: &std::path::Path, argv: &[&str]) -> (u8, Envelope) {
@@ -486,6 +489,7 @@ fn listing(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// there, in this process and in the worker, and the exit code says what came out.
 #[test]
 fn a_sent_project_is_replayed_without_touching_it() {
+    let _one = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     let base = temp_dir("cli-replay");
     let dir = new_project(&base);
     let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
@@ -523,7 +527,7 @@ fn a_sent_project_is_replayed_without_touching_it() {
     assert_eq!(listing(&dir), before);
     assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().all(|e| {
         let name = e.unwrap().file_name().into_string().unwrap_or_default();
-        !name.starts_with(&format!("fid-replay-{}", std::process::id()))
+        !name.starts_with(&format!("fid-replay-{}-", std::process::id()))
     }));
 }
 
@@ -531,6 +535,7 @@ fn a_sent_project_is_replayed_without_touching_it() {
 #[cfg(unix)]
 #[test]
 fn a_verifier_that_fails_is_no_success() {
+    let _one = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     let base = temp_dir("cli-verifier");
     new_project(&base);
     let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
@@ -544,4 +549,31 @@ fn a_verifier_that_fails_is_no_success() {
     }
     let (exit, envelope) = fid(script(), &verify);
     assert_eq!((exit, &envelope.outcome), (ExitCode::Failed, &Outcome::Failed), "{envelope:?}");
+}
+
+/// A whole project folder of a program that kept no inputs: it opens, nothing in it is called a match
+/// but the undo, and nothing in it changes.
+#[test]
+fn an_older_project_is_not_checkable() {
+    let _one = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let base = temp_dir("cli-older");
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/core/rpl/exec/report/older/p");
+    for (file, bytes) in listing(&from) {
+        let to = base.join("p").join(file.strip_prefix(&from).unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    for dir in ["blobs/tmp", "kernels", "tmp"] {
+        std::fs::create_dir_all(base.join("p").join(dir)).unwrap();
+    }
+    let before = listing(&base);
+    for command in ["replay-exact", "replay-verify"] {
+        let (exit, envelope) = sent(&base, &["journal", command]);
+        assert_eq!(exit, 10, "{envelope:?}");
+        let report = envelope.result.unwrap();
+        let count = |name: &str| text_at(&report, &["counts", name]).unwrap();
+        assert_eq!((count("identical").as_str(), count("not_replayable").as_str()), ("1", "3"), "{report:?}");
+        assert_eq!(count("divergent"), "0");
+    }
+    assert_eq!(listing(&base), before);
 }

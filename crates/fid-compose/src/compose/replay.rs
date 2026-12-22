@@ -61,6 +61,10 @@ const MAX_ENTRIES: u64 = 10_000;
 const WINDOW: u64 = 64;
 /// Earlier states that are kept, for a change after an undo. They share what did not change.
 const MAX_STATES: usize = 64;
+/// Bytes of payloads that are read at a time, unless one entry has more.
+const WINDOW_BYTES: u64 = 16 << 20;
+/// Commands that are folded again, over the whole replay, for states that are not kept any more.
+const MAX_REFOLDED: u64 = 1_000_000;
 /// Principals whose port is kept open.
 const MAX_PORTS: usize = 64;
 
@@ -70,6 +74,7 @@ pub(super) struct Again {
     pub(super) identified: bool,
     pub(super) journal: Arc<dyn RecordJournal>,
     pub(super) table: Arc<BranchHook>,
+    pub(super) tree: Arc<Mutex<UndoTree>>,
     pub(super) env: Arc<dyn BusEnv>,
 }
 
@@ -86,6 +91,17 @@ struct Scratch {
     _dir: tempfile::TempDir,
 }
 
+/// A new folder for a replay, removed when it is dropped. Its name holds the process that made it.
+pub(super) fn scratch_dir(parent: Option<&Path>) -> std::io::Result<tempfile::TempDir> {
+    let name = format!("fid-replay-{}-", std::process::id());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&name);
+    match parent {
+        Some(parent) => builder.tempdir_in(parent),
+        None => builder.tempdir(),
+    }
+}
+
 /// A row of `entries`.
 struct Row {
     seq: i64,
@@ -98,11 +114,12 @@ struct Row {
 }
 
 impl Scratch {
-    fn new() -> Result<Scratch, BusError> {
+    /// In `parent`, or in the folder for temporary files.
+    fn new(parent: Option<&Path>) -> Result<Scratch, BusError> {
         let failed = |e: &dyn fmt::Display| {
             BusError::Internal(InternalReason::Storage, Detail::new(&format!("the scratch project: {e}")))
         };
-        let dir = tempfile::Builder::new().prefix("fid-replay-").tempdir().map_err(|e| failed(&e))?;
+        let dir = scratch_dir(parent).map_err(|e| failed(&e))?;
         let store = Store::create(&dir.path().join("project")).map_err(|e| failed(&e))?;
         let roots = dir.path().join("roots");
         std::fs::create_dir(&roots).map_err(|e| failed(&e))?;
@@ -247,6 +264,8 @@ struct Steps {
     states: VecDeque<(Digest, Held)>,
     /// The entries since the branch table was read may have changed it.
     branched: bool,
+    /// Commands folded again ([`MAX_REFOLDED`]).
+    refolded: u64,
     moved: Vec<Moved>,
 }
 
@@ -273,6 +292,8 @@ struct Replay<'a> {
     state: Arc<ProjectState>,
     journal: Arc<Capture>,
     table: Arc<BranchHook>,
+    /// Of the entries in the scratch project.
+    tree: Arc<Mutex<UndoTree>>,
     env: Arc<Env>,
 }
 
@@ -341,8 +362,10 @@ impl<'a> Replay<'a> {
         past: &'a Past,
         cancel: &'a CancelToken,
         span: &Span,
+        parent: Option<&Path>,
     ) -> Result<Replay<'a>, BusError> {
-        let scratch = Scratch::new()?;
+        let scratch = Scratch::new(parent)?;
+        let tree = Arc::new(Mutex::new(UndoTree::new()));
         let journal = Arc::new(Capture { store: Arc::clone(&scratch.store), taken: Mutex::default() });
         let table = Arc::new(BranchHook::new(Branches::default()));
         let env = Arc::new(Env::default());
@@ -351,6 +374,7 @@ impl<'a> Replay<'a> {
             identified: past.identified,
             journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
             table: Arc::clone(&table),
+            tree: Arc::clone(&tree),
             env: Arc::clone(&env) as Arc<dyn BusEnv>,
         };
         let project = OpenedProject { inner: Inner::ReadOnly { store: Arc::clone(&scratch.store) } };
@@ -368,12 +392,14 @@ impl<'a> Replay<'a> {
                 ports: BTreeMap::new(),
                 states: VecDeque::new(),
                 branched: true,
+                refolded: 0,
                 moved: Vec::new(),
             }),
             bus: Arc::clone(composed.bus()),
             state,
             journal,
             table,
+            tree,
             env,
         })
     }
@@ -433,15 +459,32 @@ impl<'a> Replay<'a> {
         if let Some(held) = held {
             steps.keep(header.hash, held);
         }
+        let defs = &self.composition.defs;
+        let undoable =
+            |id: &str, major: u32| defs.get(&format!("{id}@{major}")).is_some_and(|d| d.undo == Undo::HeadMove);
+        let entry = fid_journal::undo::UndoEntry::from_header(&header, undoable);
+        self.tree.lock().map_err(|_| poisoned())?.apply(&entry).map_err(|e| undo_bus_error(&e))?;
         Ok(())
     }
 
     /// The state after the entry `head`.
-    fn state_at(&self, steps: &Steps, head: Digest) -> Result<Held, BusStepError> {
-        match steps.states.iter().find(|(at, _)| *at == head) {
-            Some((_, held)) => Ok(held.clone()),
-            None => self.past.at(&head).map_err(|e| cannot(format!("the state before the entry: {}", e))),
+    fn state_at(&self, steps: &mut Steps, head: Digest) -> Result<Held, BusStepError> {
+        if let Some((_, held)) = steps.states.iter().find(|(at, _)| *at == head) {
+            return Ok(held.clone());
         }
+        let path = if head == GENESIS_PREV {
+            Vec::new()
+        } else {
+            let tree = self.tree.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?;
+            tree.entry_path(fid_types::Digest::from_bytes(head.0)).map_err(|e| cannot(e.detail()))?
+        };
+        steps.refolded = steps.refolded.saturating_add(path.len() as u64);
+        if steps.refolded > MAX_REFOLDED {
+            return Err(cannot("resource: the entries jump between too many distant states"));
+        }
+        let held = self.past.along(&path).map_err(|e| cannot(format!("the state before the entry: {e}")))?;
+        steps.keep(head, held.clone());
+        Ok(held)
     }
 
     /// The port for whoever recorded `header`.
@@ -571,6 +614,7 @@ impl<'a> Replay<'a> {
                 files.insert(served.digest.to_bytes(), Arc::from(served.bytes));
             }
         }
+        self.on_main()?;
         // The loop has asked for a complete record. The program has to know the command as one whose
         // record can be complete.
         if crate::observe::AUDITED.binary_search(&command.as_str()).is_err() {
@@ -661,6 +705,14 @@ impl<'a> Replay<'a> {
         ))
     }
 
+    /// The bus of this composition commits to the working branch, so it cannot make an entry of another.
+    fn on_main(&self) -> Result<(), BusStepError> {
+        if self.branch == WORKING_BRANCH {
+            return Ok(());
+        }
+        Err(cannot(format!("this program replays the branch {WORKING_BRANCH} only")))
+    }
+
     // ------------------------------------------------------------------ undo and redo
 
     /// Plans the recorded undo or redo `seq` again.
@@ -687,8 +739,9 @@ impl<'a> Replay<'a> {
 
     fn plan_move(&self, steps: &mut Steps, entry: &ReplayEntry, name: &mut String) -> Result<(), BusStepError> {
         let HeaderBody::HeadMove(moved) = &entry.header.body else { return Err(cannot("not a head move")) };
+        self.on_main()?;
         let payload = entry.payload.as_ref().ok_or_else(|| cannot("the payload is not in the project"))?;
-        let tree = undo_tree(&steps.scratch.store).map_err(cannot)?;
+        let tree = self.tree.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?.clone();
         let state = |d: &Digest| fid_types::Digest::from_bytes(d.0);
         let (from, to) = (state(&moved.from), state(&moved.to));
         let path = |d| tree.path(d).map_err(|e| cannot(e.detail()));
@@ -786,6 +839,8 @@ impl SpanSource for Loaded {
 pub(super) struct Replayer {
     pub(super) composition: Composition,
     pub(super) past: Past,
+    /// Where the scratch project goes, if not in the folder for temporary files.
+    pub(super) scratch: Option<PathBuf>,
 }
 
 /// Where a replay runs, which its report says.
@@ -821,23 +876,12 @@ struct Findings {
     kernels: BTreeSet<String>,
     attested: bool,
     any: bool,
+    /// Entries of the span on other branches, and whether the replay was asked for one branch only.
+    elsewhere: Vec<CValue>,
+    one_branch: bool,
     /// The last entry that was reached.
     head: Option<(u64, Digest)>,
     cancelled: bool,
-}
-
-/// `span` in parts of at most [`WINDOW`] sequence numbers.
-fn windows(span: &Span) -> Result<Vec<Span>, BusError> {
-    let mut out = Vec::new();
-    let mut from = span.from_seq;
-    loop {
-        let to = span.to_seq.min(from.saturating_add(WINDOW - 1));
-        out.push(Span::new(span.branch.as_str(), from, to).map_err(|e| run_error(&e))?);
-        if to >= span.to_seq {
-            return Ok(out);
-        }
-        from = to + 1;
-    }
 }
 
 /// Sequence, hash and kind or command of an entry, and whether it holds a change.
@@ -873,6 +917,18 @@ fn reason(step: &StepRecord) -> String {
     }
 }
 
+/// What the replay record of `entry` lacks, if it is not complete.
+fn incomplete(entry: &ReplayEntry) -> Option<String> {
+    let HeaderBody::Command(_) = &entry.header.body else { return None };
+    let payload = entry.payload.as_ref()?;
+    let Some(record) = payload.values.get(&Field::Replay) else {
+        return Some("the program that recorded the entry did not keep its inputs".to_string());
+    };
+    let gaps = ReplayRecord::from_value(record).ok()?.gaps;
+    let names: Vec<&str> = gaps.iter().map(String::as_str).collect();
+    (!names.is_empty()).then(|| format!("the entry says that it lacks an input: {}", names.join(", ")))
+}
+
 impl Findings {
     /// The entries of a window before they are replayed.
     fn note(&mut self, entries: &[ReplayEntry], kernel: &Digest) {
@@ -885,7 +941,7 @@ impl Findings {
         }
     }
 
-    fn step(&mut self, step: &StepRecord, outcome: ReplayOutcome) {
+    fn step(&mut self, step: &StepRecord, outcome: ReplayOutcome, incomplete: Option<&String>) {
         let mut item = vec![
             ("seq", number(step.seq)),
             ("entry", text(step.entry_hash.as_str())),
@@ -897,7 +953,7 @@ impl Findings {
             item.push(("events_differ", CValue::Bool(step.events_differ)));
         }
         if outcome != ReplayOutcome::Identical {
-            item.push(("reason", text(&reason(step))));
+            item.push(("reason", text(&incomplete.cloned().unwrap_or_else(|| reason(step)))));
         }
         self.items.insert(step.seq, (outcome, object(item)));
     }
@@ -933,7 +989,8 @@ impl Findings {
     }
 
     fn aggregate(&self) -> ReplayOutcome {
-        let whole = !self.cancelled && self.skipped.is_empty() && !self.items.is_empty();
+        let here = self.one_branch || self.elsewhere.is_empty();
+        let whole = !self.cancelled && here && self.skipped.is_empty() && !self.items.is_empty();
         let least = if whole { ReplayOutcome::Identical } else { ReplayOutcome::NotReplayable };
         self.items.values().map(|(o, _)| *o).fold(least, ReplayOutcome::max)
     }
@@ -947,7 +1004,7 @@ impl Replayer {
             .read(|conn| {
                 conn.query_row(
                     "SELECT min(seq), max(seq) FROM entries WHERE stream = ?1 AND branch = ?2",
-                    [RECORD_STREAM, query.branch.as_str()],
+                    [RECORD_STREAM, query.branch()],
                     |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
                 )
             })
@@ -955,17 +1012,17 @@ impl Replayer {
         let seq = |n: i64| u64::try_from(n).map_err(|_| invariant("a sequence is negative"));
         let (Some(first), Some(last)) = ends else {
             let table = replay_branches_store(&self.past.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
-            if table.get(&query.branch).is_some() {
-                let detail = format!("the branch {} has no entries of its own to replay", query.branch);
+            if table.get(query.branch()).is_some() {
+                let detail = format!("the branch {} has no entries of its own to replay", query.branch());
                 return Err(BusError::Validation(ValidationReason::BadRange, Detail::new(&detail)));
             }
-            let detail = format!("there is no entry on a branch {}", query.branch);
+            let detail = format!("there is no entry on a branch {}", query.branch());
             return Err(BusError::NotFound(NotFoundReason::UnknownBranch, Detail::new(&detail)));
         };
         let (first, last) = (seq(first)?, seq(last)?);
         let (from, to) = (query.from_seq.unwrap_or(first), query.to_seq.unwrap_or(last));
         if from < first || to > last {
-            let detail = format!("the branch {} has the entries {first} to {last}", query.branch);
+            let detail = format!("the branch {} has the entries {first} to {last}", query.branch());
             return Err(BusError::Validation(ValidationReason::BadRange, Detail::new(&detail)));
         }
         if to >= from && to - from >= MAX_ENTRIES {
@@ -973,7 +1030,72 @@ impl Replayer {
                 format!("one replay takes at most {MAX_ENTRIES} entries; name a part with from_seq and to_seq");
             return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&detail)));
         }
-        Span::new(query.branch.as_str(), from, to).map_err(|e| run_error(&e))
+        Span::new(query.branch(), from, to).map_err(|e| run_error(&e))
+    }
+
+    /// `span` in parts of at most [`WINDOW`] sequence numbers and [`WINDOW_BYTES`] of payloads.
+    fn windows(&self, span: &Span) -> Result<Vec<Span>, BusError> {
+        let bound = |n: u64| i64::try_from(n).map_err(|_| invariant("a sequence is out of range"));
+        let (first, last) = (bound(span.from_seq)?, bound(span.to_seq)?);
+        let payloads: Vec<(i64, String)> = self
+            .past
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare(
+                    "SELECT e.seq, b.digest FROM entries e JOIN entry_blobs b ON b.entry_hash = e.hash \
+                     WHERE e.seq >= ?1 AND e.seq <= ?2 AND b.role = 'payload' ORDER BY e.seq",
+                )?;
+                let rows = st.query_map([first, last], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect()
+            })
+            .map_err(storage)?;
+        let mut sizes: BTreeMap<u64, u64> = BTreeMap::new();
+        for (seq, digest) in payloads {
+            let digest = fid_types::Digest::parse(&digest).map_err(|_| invariant("malformed payload digest"))?;
+            // A payload that is not there takes no memory; its entry says that it is missing.
+            let size = std::fs::metadata(self.past.store.blobs().path_of(&digest)).map_or(0, |m| m.len());
+            let sum = sizes.entry(u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?).or_default();
+            *sum = sum.saturating_add(size);
+        }
+        let mut out = Vec::new();
+        let (mut from, mut bytes) = (span.from_seq, 0_u64);
+        let part = |from, to| Span::new(span.branch.as_str(), from, to).map_err(|e| run_error(&e));
+        for seq in span.from_seq..=span.to_seq {
+            let size = sizes.get(&seq).copied().unwrap_or(0);
+            if seq > from && (seq - from >= WINDOW || bytes.saturating_add(size) > WINDOW_BYTES) {
+                out.push(part(from, seq - 1)?);
+                (from, bytes) = (seq, 0);
+            }
+            bytes = bytes.saturating_add(size);
+        }
+        out.push(part(from, span.to_seq)?);
+        Ok(out)
+    }
+
+    /// Notes the entries of the span that are on other branches, which this replay does not visit. Asked
+    /// for a project and not for a branch, it is then no match.
+    fn elsewhere(&self, span: &Span, query: &ReplayQuery, found: &mut Findings) -> Result<(), BusError> {
+        let bound = |n: u64| i64::try_from(n).map_err(|_| invariant("a sequence is out of range"));
+        let ends = (bound(span.from_seq)?, bound(span.to_seq)?, span.branch.as_str());
+        let rows: Vec<(i64, String, String)> = self
+            .past
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare(
+                    "SELECT seq, branch, kind FROM entries WHERE seq >= ?1 AND seq <= ?2 AND branch <> ?3 ORDER BY seq",
+                )?;
+                let rows = st.query_map(ends, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                rows.collect()
+            })
+            .map_err(storage)?;
+        found.one_branch = query.branch.is_some();
+        found.elsewhere = rows
+            .into_iter()
+            .map(|(seq, branch, kind)| {
+                object(vec![("seq", text(&seq.to_string())), ("branch", text(&branch)), ("kind", text(&kind))])
+            })
+            .collect();
+        Ok(())
     }
 
     /// Replays `span` window by window. Every entry goes into `found`, or stops it.
@@ -988,14 +1110,16 @@ impl Replayer {
         let mut composition = self.composition.clone();
         composition.free.displays = Default::default();
         composition.free.catalog_path = None;
-        let bus = Replay::new(&composition, &self.past, cancel, span)?;
+        let bus = Replay::new(&composition, &self.past, cancel, span, self.scratch.as_deref())?;
         // No quantity has a tolerance here: exact is exact.
         let exact: BTreeMap<String, Tolerance> = BTreeMap::new();
-        for part in windows(span)? {
+        for part in self.windows(span)? {
             let (from, to) = (part.from_seq, part.to_seq);
             let entries = StoreSpanSource::from_store(&self.past.store).entries(&part).map_err(|e| run_error(&e))?;
             found.note(&entries, &composition.manifests.kernel);
             let headers = headers(&entries);
+            let lacking: BTreeMap<u64, String> =
+                entries.iter().filter_map(|e| Some((e.header.seq, incomplete(e)?))).collect();
             let recorded = span_to_recorded_span(&entries).map_err(|e| run_error(&e))?;
             let blobs = StoreBlobSource::new(self.past.store.blobs());
             let observations = Observations::new(&recorded, &blobs);
@@ -1021,7 +1145,7 @@ impl Replayer {
             let outcomes =
                 run.classify_all(&exact, Some(&observations)).map_err(|e| invariant(&format!("replay: {e}")))?;
             for (step, result) in run.steps.iter().zip(&outcomes) {
-                found.step(step, result.outcome);
+                found.step(step, result.outcome, lacking.get(&step.seq));
             }
             let mut reached = run.steps.last().map_or(from.saturating_sub(1), |s| s.seq);
             if !run.cancelled && !cancel.is_cancelled() {
@@ -1050,13 +1174,21 @@ impl Replayer {
         let identified = fold(&store, head_payloads(&store, WORKING_BRANCH)?)?.identified;
         let namespace = namespace_of(&store, identified)?;
         let base = Arc::new(GeometryState::new(namespace));
-        Ok(Replayer { composition, past: Past { base, store, namespace, identified } })
+        Ok(Replayer { composition, past: Past { base, store, namespace, identified }, scratch: None })
     }
 
     /// The report of a replay that runs no command, because of `why`.
-    pub(super) fn refuse(&self, mode: Mode, span: &Span, query: &ReplayQuery, why: &str) -> Result<CValue, BusError> {
-        let mut found = Findings { attested: true, ..Findings::default() };
-        for part in windows(span)? {
+    pub(super) fn refuse(
+        &self,
+        mode: Mode,
+        span: &Span,
+        query: &ReplayQuery,
+        why: &str,
+        cancelled: bool,
+    ) -> Result<CValue, BusError> {
+        let mut found = Findings { attested: true, cancelled, ..Findings::default() };
+        self.elsewhere(span, query, &mut found)?;
+        for part in self.windows(span)? {
             let entries = StoreSpanSource::from_store(&self.past.store).entries(&part).map_err(|e| run_error(&e))?;
             found.note(&entries, &self.composition.manifests.kernel);
             let headers = headers(&entries);
@@ -1080,9 +1212,10 @@ impl Replayer {
         let span = self.span(query)?;
         let used = fid_types::Digest::from_bytes(self.composition.manifests.kernel.0);
         if let Some(kernel) = query.kernel.filter(|k| *k != used) {
-            return self.refuse(mode, &span, query, &format!("kernel {kernel}: this program does not have it"));
+            return self.refuse(mode, &span, query, &format!("kernel {kernel}: this program does not have it"), false);
         }
         let mut found = Findings { attested: true, ..Findings::default() };
+        self.elsewhere(&span, query, &mut found)?;
         self.walk(&span, cancel, &mut found)?;
         Ok(self.report(mode, &span, query, found))
     }
@@ -1097,6 +1230,14 @@ impl Replayer {
             Some(d) if d.to_bytes() == head.0 && seq > 0 => "same",
             Some(_) => "other",
         };
+        let of = |outcome| number(found.items.values().filter(|(o, _)| *o == outcome).count() as u64);
+        let counts = object(vec![
+            ("identical", of(ReplayOutcome::Identical)),
+            ("divergent", of(ReplayOutcome::Divergent)),
+            ("not_replayable", of(ReplayOutcome::NotReplayable)),
+            ("skipped", number(found.skipped.len() as u64)),
+            ("other_branches", number(found.elsewhere.len() as u64)),
+        ]);
         let first = found.items.iter().find(|(_, (o, _))| *o == ReplayOutcome::Divergent).map(|(seq, _)| *seq);
         let mut report = vec![
             ("schema", text(REPORT_SCHEMA)),
@@ -1123,9 +1264,11 @@ impl Replayer {
             ("trusted_head", text(trusted)),
             ("aggregate", text(aggregate.as_str())),
             ("cancelled", CValue::Bool(found.cancelled)),
+            ("counts", counts),
             ("entries", CValue::Arr(found.items.into_values().map(|(_, item)| item).collect())),
             ("skipped", CValue::Arr(found.skipped)),
             ("no_change", CValue::Arr(found.no_change)),
+            ("other_branches", CValue::Arr(found.elsewhere)),
         ];
         if let Some(seq) = first {
             report.push(("first_divergence", number(seq)));

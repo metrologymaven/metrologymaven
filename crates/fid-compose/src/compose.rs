@@ -533,7 +533,12 @@ impl Composition {
         let root = scan.location().root().to_path_buf();
         let undoable =
             self.defs.iter().filter(|(_, def)| def.undo == Undo::HeadMove).map(|(id, _)| id.clone()).collect();
-        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
+        let history = Arc::new(History {
+            store: Arc::clone(&scan),
+            seen: Mutex::new(None),
+            undoable,
+            tree: again.as_ref().map(|a| Arc::clone(&a.tree)),
+        });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
         // `journal.verify_chain@1` can name it.
@@ -620,16 +625,19 @@ impl Composition {
         };
         // A replay has no replay inside.
         if !replays {
-            parts.replay = Some(Arc::new(replay::Replayer { composition: self.clone(), past }));
+            parts.replay = Some(Arc::new(replay::Replayer { composition: self.clone(), past, scratch: None }));
         }
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, env, root.join("tmp").join("activity"))?;
-        bus.register_hook(Arc::new(StateHook {
-            state: Arc::clone(&state),
-            displays: self.free.displays.clone(),
-            initial: Arc::clone(&self.free.viewport),
-            namespace,
-        }));
+        // A replay sets the state for each command, and nothing that it runs is installed.
+        if !replays {
+            bus.register_hook(Arc::new(StateHook {
+                state: Arc::clone(&state),
+                displays: self.free.displays.clone(),
+                initial: Arc::clone(&self.free.viewport),
+                namespace,
+            }));
+        }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         bus.set_replay_context([("namespace".to_string(), namespace.to_string())].into());
         if let Some(opening) = &opening {
@@ -1082,6 +1090,8 @@ struct History {
     seen: Mutex<Option<(Option<String>, Branches)>>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
+    /// The undo tree of a replay, which grows with its scratch project instead of being read each time.
+    tree: Option<Arc<Mutex<UndoTree>>>,
 }
 
 impl History {
@@ -1167,6 +1177,9 @@ impl BranchSource for History {
 
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
+        if let Some(tree) = &self.tree {
+            return tree.lock().map(|t| t.clone()).map_err(|_| UndoError::Storage("a lock is poisoned".to_string()));
+        }
         undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
     }
 
@@ -1353,15 +1366,9 @@ impl Past {
         folded.held(self.namespace, Arc::clone(&self.base))
     }
 
-    /// The project at the entry `head`, whichever branch that is on.
-    fn at(&self, head: &Digest) -> Result<Held, BusError> {
-        let path = if *head == GENESIS_PREV {
-            Vec::new()
-        } else {
-            let head = fid_types::Digest::from_bytes(head.0);
-            undo_tree(&self.store)?.entry_path(head).map_err(|e| undo_bus_error(&e))?
-        };
-        fold(&self.store, payloads_of(&self.store, &path)?)?.held(self.namespace, Arc::clone(&self.base))
+    /// The project after the commands of `path`, from the first one on.
+    fn along(&self, path: &[fid_types::Digest]) -> Result<Held, BusError> {
+        fold(&self.store, payloads_of(&self.store, path)?)?.held(self.namespace, Arc::clone(&self.base))
     }
 
     /// The project after the move `from` one state `to` another on `branch`, read again from the

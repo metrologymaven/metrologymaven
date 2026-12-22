@@ -254,7 +254,7 @@ pub fn import_file_def_value(reg: &Registry) -> Result<CValue, ImportError> {
         "Import a file",
         "Reads an untrusted file from an approved import root with the detected (or named) format's reader, \
          under the read limits, and adds its entities to one stage in one commit, or adds nothing. The \
-         project keeps a copy of the whole file.",
+         project keeps a copy of the whole file, up to 8 MiB.",
         params_schema(reg, None)?,
     ))
 }
@@ -273,7 +273,7 @@ pub fn format_def_value(reg: &Registry, format: &FormatId, taken: &[&str]) -> Re
         &format!(
             "Reads an untrusted {} file from an approved import root under the read limits and adds its \
              entities to one stage in one commit, or adds nothing. The project keeps a copy of the whole \
-             file.",
+             file, up to 8 MiB.",
             format.as_str()
         ),
         params_schema(reg, Some(format))?,

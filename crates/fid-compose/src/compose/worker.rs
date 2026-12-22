@@ -22,6 +22,8 @@ const MAX_REPORT: u64 = 64 << 20;
 const BUDGET: Duration = Duration::from_secs(3600);
 /// How often the caller looks at the worker and at the cancellation.
 const POLL: Duration = Duration::from_millis(20);
+/// How long a worker may take to end after its report.
+const LAST: Duration = Duration::from_secs(10);
 /// Makes a process without a network, on Linux.
 const UNSHARE: &str = "/usr/bin/unshare";
 /// Its exit code when it cannot. The worker itself never ends with it.
@@ -36,14 +38,16 @@ fn text(s: &str) -> CValue {
 }
 
 /// The task: the project, how to open it, and what to replay.
-fn task(root: &Path, immutable: bool, query: &ReplayQuery) -> Result<Vec<u8>, BusError> {
+fn task(root: &Path, immutable: bool, scratch: &Path, query: &ReplayQuery) -> Result<Vec<u8>, BusError> {
     let root = root.to_str().ok_or_else(|| failed("the path of the project is not Unicode"))?;
+    let scratch = scratch.to_str().ok_or_else(|| failed("the path of the scratch folder is not Unicode"))?;
     let mut o = BTreeMap::from([
-        ("branch".to_string(), text(&query.branch)),
         ("immutable".to_string(), CValue::Bool(immutable)),
         ("project".to_string(), text(root)),
+        ("scratch".to_string(), text(scratch)),
     ]);
     let optional = [
+        ("branch", query.branch.clone()),
         ("from_seq", query.from_seq.map(|n| n.to_string())),
         ("to_seq", query.to_seq.map(|n| n.to_string())),
         ("trusted_head", query.trusted_head.map(|d| d.to_string())),
@@ -57,7 +61,10 @@ fn task(root: &Path, immutable: bool, query: &ReplayQuery) -> Result<Vec<u8>, Bu
     to_canonical_bytes(&CValue::Obj(o)).map_err(failed)
 }
 
-fn read_task(bytes: &[u8]) -> Option<(PathBuf, bool, ReplayQuery)> {
+/// The project, whether its folder can only be read, the scratch folder and what to replay.
+type Task = (PathBuf, bool, PathBuf, ReplayQuery);
+
+fn read_task(bytes: &[u8]) -> Option<Task> {
     let CValue::Obj(o) = parse_with_limits(bytes, MAX_TASK as usize, 4).ok()? else { return None };
     let get = |key: &str| match o.get(key) {
         None => Some(None),
@@ -68,14 +75,14 @@ fn read_task(bytes: &[u8]) -> Option<(PathBuf, bool, ReplayQuery)> {
     let digest =
         |key: &str| get(key)?.map(|s| fid_types::Digest::parse(s).ok()).map_or(Some(None), |d: Option<_>| d.map(Some));
     let query = ReplayQuery {
-        branch: get("branch")??.to_string(),
+        branch: get("branch")?.map(str::to_string),
         from_seq: number("from_seq")?,
         to_seq: number("to_seq")?,
         trusted_head: digest("trusted_head")?,
         kernel: digest("kernel")?,
     };
     let Some(CValue::Bool(immutable)) = o.get("immutable") else { return None };
-    Some((PathBuf::from(get("project")??), *immutable, query))
+    Some((PathBuf::from(get("project")??), *immutable, PathBuf::from(get("scratch")??), query))
 }
 
 // ------------------------------------------------------------------ the caller
@@ -121,15 +128,17 @@ fn run(mut command: Command, task: &[u8], cancel: &CancelToken) -> Result<Ran, B
     // A worker that ends early closes its end; its status then tells.
     let _ = stdin.write_all(task);
     drop(stdin);
-    let end = Instant::now() + BUDGET;
+    let mut end = Instant::now() + BUDGET;
     let status: Option<ExitStatus> = loop {
         if let Some(status) = child.0.try_wait().map_err(failed)? {
             break Some(status);
         }
-        if cancel.is_cancelled() || Instant::now() >= end || reader.is_finished() {
-            // Its output is complete or too long. Give it a moment to end by itself.
-            std::thread::sleep(POLL);
-            break child.0.try_wait().map_err(failed)?;
+        if cancel.is_cancelled() || Instant::now() >= end {
+            break None;
+        }
+        if reader.is_finished() {
+            // Its output is complete, or too long and nobody reads on. It has a while to end by itself.
+            end = end.min(Instant::now() + LAST);
         }
         std::thread::sleep(POLL);
     };
@@ -149,7 +158,9 @@ impl Replayer {
         let span = self.span(query)?;
         let query = ReplayQuery { from_seq: Some(span.from_seq), to_seq: Some(span.to_seq), ..query.clone() };
         let store = &self.past.store;
-        let task = task(store.location().root(), store.is_immutable(), &query)?;
+        // The worker may be stopped at any moment, so its folder belongs to this process.
+        let scratch = super::replay::scratch_dir(self.scratch.as_deref()).map_err(failed)?;
+        let task = task(store.location().root(), store.is_immutable(), scratch.path(), &query)?;
         let mut sandboxed = Command::new(UNSHARE);
         sandboxed.args(["--user", "--map-root-user", "--net", "--"]).arg(program.as_path()).arg(REPLAY_WORKER);
         let mut plain = Command::new(program.as_path());
@@ -167,12 +178,13 @@ impl Replayer {
                 return Ok(report);
             }
         }
-        let why = if cancel.is_cancelled() {
+        let cancelled = cancel.is_cancelled();
+        let why = if cancelled {
             "resource: the replay was cancelled"
         } else {
             "resource: the worker ended without a report"
         };
-        self.refuse(Mode::Verify { no_network: false }, &span, &query, why)
+        self.refuse(Mode::Verify { no_network: false }, &span, &query, why, cancelled)
     }
 }
 
@@ -217,10 +229,11 @@ fn no_network() -> bool {
 pub fn replay_worker(input: &mut dyn Read, output: &mut dyn Write) -> Result<(), String> {
     let mut bytes = Vec::new();
     input.take(MAX_TASK + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    let (path, immutable, query) = read_task(&bytes).ok_or("the task is malformed")?;
+    let (path, immutable, scratch, query) = read_task(&bytes).ok_or("the task is malformed")?;
     let store = open(path, immutable)?;
     let composition = Composition::workspace().map_err(|e| e.to_string())?;
-    let replayer = Replayer::of(composition, Arc::new(store)).map_err(|e| e.to_string())?;
+    let mut replayer = Replayer::of(composition, Arc::new(store)).map_err(|e| e.to_string())?;
+    replayer.scratch = Some(scratch);
     let mode = Mode::Verify { no_network: no_network() };
     // Whoever cancels ends the process.
     let source = CancelSource::new();
@@ -230,7 +243,7 @@ pub fn replay_worker(input: &mut dyn Read, output: &mut dyn Write) -> Result<(),
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -238,19 +251,85 @@ mod tests {
     fn a_task_is_read_as_it_was_written() {
         let digest = fid_types::Digest::from_bytes([7; 32]);
         let whole = ReplayQuery {
-            branch: "main".to_string(),
+            branch: Some("main".to_string()),
             from_seq: Some(3),
             to_seq: Some(u64::MAX),
             trusted_head: Some(digest),
             kernel: Some(digest),
         };
-        let least = ReplayQuery { from_seq: None, to_seq: None, trusted_head: None, kernel: None, ..whole.clone() };
+        let least = ReplayQuery { branch: None, from_seq: None, to_seq: None, trusted_head: None, kernel: None };
         for query in [whole, least] {
-            let bytes = task(Path::new("/a/b"), true, &query).unwrap();
-            assert_eq!(read_task(&bytes), Some((PathBuf::from("/a/b"), true, query)));
+            let bytes = task(Path::new("/a/b"), true, Path::new("/c"), &query).unwrap();
+            assert_eq!(read_task(&bytes), Some((PathBuf::from("/a/b"), true, PathBuf::from("/c"), query)));
         }
-        for bad in [&b"{}"[..], b"[]", br#"{"branch":"main","immutable":true,"project":"/a","from_seq":"x"}"#] {
+        for bad in
+            [&b"{}"[..], b"[]", br#"{"branch":"main","immutable":true,"project":"/a","scratch":"/c","from_seq":"x"}"#]
+        {
             assert_eq!(read_task(bad), None);
         }
+    }
+
+    /// A worker that is stopped leaves nothing, and the report says that it was stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_verification_says_so_and_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        drop(Store::create(&base.path().join("p")).unwrap());
+        let (location, lock) = ProjectLocation::open(&base.path().join("p"), OpenMode::Write).unwrap();
+        let journal = Journal::open(location, lock.unwrap(), RECORD_STREAM).unwrap();
+        let header = fid_journal::EntryDraft {
+            stream: RECORD_STREAM.into(),
+            branch: WORKING_BRANCH.into(),
+            logical_parent: None,
+            time: host_time(),
+            principal: fid_journal::PrincipalDraft {
+                kind: fid_types::PrincipalKind::System,
+                identity: text("fid"),
+                on_behalf_of: None,
+            },
+            ai_assistance: fid_journal::AiAssistance::None,
+            manifests: Manifests { registry: Digest([1; 32]), kernel: NO_KERNEL_MANIFEST },
+            reason: None,
+            human_assertion: None,
+            agent_coedited: false,
+            body: fid_journal::DraftBody::SessionHeader(fid_journal::SessionInfo {
+                session_id: "s".into(),
+                app_version: "1".into(),
+            }),
+        };
+        journal.append(AppendRequest::new(header)).unwrap();
+        drop(journal);
+        // It fills its folder and never ends.
+        let program = base.path().join("slow");
+        let script = "#!/bin/sh\ntask=$(cat)\ndir=${task#*\\\"scratch\\\":\\\"}\necho x > \"${dir%%\\\"*}/copy\"\nexec sleep 60\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut composition = Composition::workspace().unwrap();
+        composition.set_verifier(program);
+        let store = Arc::new(open(base.path().join("p"), false).unwrap());
+        let scratch = base.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let mut replayer = Replayer::of(composition, store).unwrap();
+        replayer.scratch = Some(scratch.clone());
+        let source = CancelSource::new();
+        let token = source.token();
+        let copies =
+            || std::fs::read_dir(&scratch).unwrap().map(|d| d.unwrap().path().join("copy")).any(|f| f.exists());
+        let query = ReplayQuery { branch: None, from_seq: None, to_seq: None, trusted_head: None, kernel: None };
+        let report = std::thread::scope(|s| {
+            let run = s.spawn(|| replayer.verify(&query, &token));
+            let begun = Instant::now();
+            while !copies() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "the worker has not begun");
+                std::thread::sleep(POLL);
+            }
+            source.cancel();
+            run.join().unwrap().unwrap()
+        });
+        let CValue::Obj(report) = report else { panic!() };
+        assert_eq!(report["cancelled"], CValue::Bool(true));
+        assert_eq!(report["aggregate"], text("NOT_REPLAYABLE"));
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
     }
 }

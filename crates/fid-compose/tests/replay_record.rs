@@ -293,6 +293,10 @@ fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<Str
         let refused = step.who == Who::Human && ONLY_A_PERSON.contains(&step.command.as_str());
         let expected = if refused || gaps.contains_key(&step.command) { "NOT_REPLAYABLE" } else { "IDENTICAL" };
         whole &= expected == "IDENTICAL";
+        if let Some(gaps) = gaps.get(&step.command) {
+            let reason = text_at(item, &["reason"]).unwrap();
+            assert!(gaps.iter().all(|gap| reason.contains(gap)), "{}: {reason}", step.command);
+        }
         if text_at(item, &["outcome"]).unwrap() != expected {
             wrong.push(format!("{}: {:?}", step.command, text_at(item, &["reason"])));
         }
@@ -700,7 +704,7 @@ fn an_import_through_links_replays_from_its_entry() {
     let entry = entries(&lab.base.join("p")).pop().unwrap();
     let facts = record_of(&entry).observations.into_iter().find(|o| o.kind() == FILE_FACTS).unwrap();
     let ObservedInput::Inline { value, .. } = facts else { panic!() };
-    assert_eq!(value, obj(&[("hard_links", list(&["2"])), ("path", s(&path))]));
+    assert_eq!(value, obj(&[("hard_links", list(&["2"])), ("path", s("latest.json"))]));
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }

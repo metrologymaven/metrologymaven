@@ -69,7 +69,13 @@ fn params(verify: bool) -> CValue {
         |d: &str| obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))]);
     let mut properties = BTreeMap::from(
         [
-            ("branch", string("The branch to replay; main when omitted.")),
+            (
+                "branch",
+                string(
+                    "The branch to replay. When omitted it is main, and an entry of the span on another branch then \
+                     keeps the outcome from being IDENTICAL.",
+                ),
+            ),
             ("from_seq", seq("First sequence to replay (decimal); the first entry of the branch when omitted.")),
             ("to_seq", seq("Last sequence to replay (decimal); the head of the branch when omitted.")),
             (
@@ -155,6 +161,8 @@ fn result() -> CValue {
             "entries",
             "skipped",
             "no_change",
+            "other_branches",
+            "counts",
         ],
         obj([
             ("schema", obj([("type", text("string")), ("enum", strs(&[REPORT_SCHEMA]))])),
@@ -196,6 +204,33 @@ fn result() -> CValue {
                 list(
                     "Entries with a change that nothing here can replay. With one, the aggregate is no match.",
                     other(),
+                ),
+            ),
+            (
+                "other_branches",
+                list(
+                    "Entries of the span on other branches. This replay did not visit them.",
+                    object(
+                        &["seq", "branch", "kind"],
+                        obj([
+                            ("seq", number("Sequence of the entry.")),
+                            ("branch", string("Its branch.")),
+                            ("kind", string("Kind of the entry.")),
+                        ]),
+                    ),
+                ),
+            ),
+            (
+                "counts",
+                object(
+                    &["identical", "divergent", "not_replayable", "skipped", "other_branches"],
+                    obj([
+                        ("identical", number("Entries that came out the same.")),
+                        ("divergent", number("Entries that came out different.")),
+                        ("not_replayable", number("Entries that could not be carried out again.")),
+                        ("skipped", number("Entries in the list skipped.")),
+                        ("other_branches", number("Entries in the list other_branches.")),
+                    ]),
                 ),
             ),
             (

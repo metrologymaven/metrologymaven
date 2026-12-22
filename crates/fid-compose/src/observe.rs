@@ -71,6 +71,8 @@ pub enum Mismatch {
     Value(&'static str),
     /// The handler read a file with other bytes than recorded.
     File { read: Digest, recorded: Digest },
+    /// The record says itself that it lacks an input, which the run would have taken from the host.
+    Incomplete(String),
     /// The handler left this many observations unread.
     Unread(usize),
 }
@@ -181,7 +183,8 @@ pub(crate) fn replay<T>(
         next,
         salts: salts.clone(),
         made: CallRecord::default(),
-        fault: None,
+        // With a fault nothing is served, so the run fails instead of reading the host.
+        fault: record.gaps.first().map(|gap| Mismatch::Incomplete(gap.clone())),
         outside,
     }));
     let out = {
@@ -452,7 +455,12 @@ impl Files {
                     let (digest, bytes): (Digest, Arc<[u8]>) = (digest_bytes(&bytes), bytes.into());
                     observe_file(digest, files.store.is_some())?;
                     if let Some(opened) = opened {
-                        let (path, warnings) = file_facts(opened.path, opened.warnings)?;
+                        // The path of a person's own file stays out of the record: it can hold a user name.
+                        let path = match (&opened.root, opened.path.file_name()) {
+                            (None, Some(name)) => PathBuf::from(name),
+                            _ => opened.path,
+                        };
+                        let (path, warnings) = file_facts(path, opened.warnings)?;
                         let bytes = Arc::clone(&bytes);
                         roots.pin(handle, PinnedFile { root: opened.root, path, warnings, bytes });
                     }
@@ -688,6 +696,41 @@ mod tests {
         let (got, _, out) = read_twice(None, |f| fs::write(f, "late").unwrap());
         assert_eq!(got.as_deref(), Some("late"));
         assert!(matches!(out, Err(BusError::Conflict(ConflictReason::HeadMoved, _))));
+    }
+
+    #[test]
+    fn a_record_that_lacks_an_input_serves_nothing() {
+        let clock = |ms| ObservedInput::Inline { kind: CLOCK.into(), value: Observation::NowMs(ms).to_cvalue() };
+        let mut record = ReplayRecord { observations: vec![clock(5)], ..Default::default() };
+        let salts = RecordedSalts::default();
+        assert_eq!(with_recorded(&record, &salts, || ids().now_ms()), (Ok(5), Ok(())));
+        record.gaps.insert(FILE_SIZE.to_string());
+        let (read, verdict) = with_recorded(&record, &salts, || ids().now_ms());
+        assert_eq!((read, verdict), (Err(IdError::ReplayMismatch), Err(Mismatch::Incomplete(FILE_SIZE.into()))));
+    }
+
+    /// An import with a column map reads two files. Neither may change between their recording and
+    /// their reader.
+    #[test]
+    fn every_file_of_a_command_is_read_before_any_is_used() {
+        let dir = std::env::temp_dir().join(format!("fid-observe-two-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["data.csv", "map.json"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let mut roots = RootSet::new();
+        roots.insert(RootId::new("src").unwrap(), RootAccess::Import, &dir);
+        let handles = ["root://src/data.csv", "root://src/map.json"];
+        let _scope = Scope::open(Call::Live(CallRecord::default()));
+        let files = Files::observe(&roots, Principal::Script, &handles, None).unwrap();
+        for (handle, name) in handles.iter().zip(["data.csv", "map.json"]) {
+            fs::write(dir.join("map.json"), "another map").unwrap();
+            let mut got = String::new();
+            roots.resolve_import(Principal::Script, handle).unwrap().file.read_to_string(&mut got).unwrap();
+            assert_eq!(got, name);
+        }
+        assert_eq!(files.keep(&roots), Ok(()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

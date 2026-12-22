@@ -342,19 +342,12 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
 /// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. A `-wal` or
 /// `-journal` file with content means the database cannot be read without it, so the open fails with
-/// `read_only_unavailable`. An empty one holds nothing, nor does a `-shm` file, the index of the WAL:
-/// a project that was last open for reading has both. The same schema and integrity checks as [`open_read`] run.
+/// `read_only_unavailable`. A project that was last open
+/// for reading has an empty `-wal` and a `-shm` file, its index, and opens. The same schema and integrity checks as [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
     let root = std::fs::canonicalize(loc.root()).map_err(StoreError::Io)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(StoreError::Io(e).into()),
-            Ok(m) if m.is_file() && (m.len() == 0 || suffix == "-shm") => {}
-            Ok(_) => return Err(StoreError::ReadOnlyUnavailable.into()),
-        }
-    }
+    nothing_beside(&root)?;
     let path = root.join(DB_FILE);
     let meta = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?;
     if meta.file_type().is_symlink() {
@@ -371,7 +364,27 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
     let conn = Connection::open_with_flags(uri, flags)?;
     harden(&conn)?;
     let version = checked_version(&conn, &PLAN, true)?;
+    // Somebody may have begun to write in the meantime.
+    nothing_beside(&root)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
+}
+
+/// Checks that no file beside the database holds commits that it lacks. `-shm` is the index of the WAL.
+/// With content it is only accepted next to an empty `-wal`: alone it says that a `-wal` was lost, as
+/// when a project in use is copied.
+fn nothing_beside(root: &Path) -> Result<(), SchemaError> {
+    let size = |suffix: &str| match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Io(e)),
+        Ok(m) if m.is_file() => Ok(Some(m.len())),
+        Ok(_) => Err(StoreError::ReadOnlyUnavailable),
+    };
+    let (wal, index, journal) = (size("-wal")?, size("-shm")?, size("-journal")?);
+    let index_fits = index.unwrap_or(0) == 0 || wal == Some(0);
+    if wal.unwrap_or(0) > 0 || journal.unwrap_or(0) > 0 || !index_fits {
+        return Err(StoreError::ReadOnlyUnavailable.into());
+    }
+    Ok(())
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but

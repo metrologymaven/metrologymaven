@@ -13,13 +13,21 @@ use std::sync::Arc;
 /// What to replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayQuery {
-    pub branch: String,
+    /// `None`: the working branch, for a caller who asks about the project and not about a branch.
+    pub branch: Option<String>,
     pub from_seq: Option<u64>,
     pub to_seq: Option<u64>,
     /// The hash that the last entry must have, from somewhere else than the project.
     pub trusted_head: Option<Digest>,
     /// The kernel to replay with instead of the program's own (`journal.replay_verify@1` only).
     pub kernel: Option<Digest>,
+}
+
+impl ReplayQuery {
+    /// The branch to replay.
+    pub fn branch(&self) -> &str {
+        self.branch.as_deref().unwrap_or(fid_journal::branch::MAIN)
+    }
 }
 
 /// What replays a journal: the composition of a project, which has the handlers of its commands.
@@ -52,8 +60,8 @@ fn query(params: &CValue) -> Result<ReplayQuery, BusError> {
         Some(_) => Err(schema(&format!("{key} is not a string"))),
     };
     let branch = match o.get("branch") {
-        None => fid_journal::branch::MAIN.to_string(),
-        Some(CValue::Str(s)) => s.clone(),
+        None => None,
+        Some(CValue::Str(s)) => Some(s.clone()),
         Some(_) => return Err(schema("branch is not a string")),
     };
     let digest = |key: &str| match o.get(key) {

@@ -287,7 +287,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
     base_def(
         SAVE_PROJECT_AS,
         "Save project as",
-        "Atomically copies the open project into an approved export root with a new project ID and identical entity IDs.",
+        "Atomically copies the open project into an approved export root with a new project ID and identical entity IDs. The copy also holds the source files of imports, which the project keeps.",
         "W1",
         "write_root",
         "not_undoable",

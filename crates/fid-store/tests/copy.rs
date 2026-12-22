@@ -513,6 +513,24 @@ fn req011_read_only_open_writes_nothing() {
         assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
         std::fs::remove_file(file).unwrap();
     }
+    // An index without its log: the log was lost. A link or a folder is no log either.
+    let beside = |suffix: &str| root.join(format!("{DB_FILE}{suffix}"));
+    std::fs::write(beside("-shm"), b"x").unwrap();
+    assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable");
+    std::fs::remove_file(beside("-shm")).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        std::fs::create_dir(beside(suffix)).unwrap();
+        assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
+        std::fs::remove_dir(beside(suffix)).unwrap();
+        #[cfg(unix)]
+        {
+            let empty = root.parent().unwrap().join("empty");
+            std::fs::write(&empty, b"").unwrap();
+            std::os::unix::fs::symlink(&empty, beside(suffix)).unwrap();
+            assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
+            std::fs::remove_file(beside(suffix)).unwrap();
+        }
+    }
     // What a session that only reads leaves behind holds nothing.
     assert_eq!(entries(&Store::open(&root, OpenMode::Read).unwrap()).len(), 3);
     assert_eq!(std::fs::metadata(root.join(format!("{DB_FILE}-wal"))).unwrap().len(), 0);

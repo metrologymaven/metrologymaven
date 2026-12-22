@@ -260,10 +260,10 @@ fn entries(dir: &Path, to: u64) -> Vec<ReplayEntry> {
 
 /// Appends a copy of `like` to the journal, past the bus, after `change` has had its events.
 fn forge(dir: &Path, like: &ReplayEntry, change: impl FnOnce(&mut CValue)) {
-    append(dir, like, like.payload.as_ref().unwrap().values.get(&Field::Replay), change);
+    append(dir, "main", like, like.payload.as_ref().unwrap().values.get(&Field::Replay), change);
 }
 
-fn append(dir: &Path, like: &ReplayEntry, record: Option<&CValue>, change: impl FnOnce(&mut CValue)) {
+fn append(dir: &Path, branch: &str, like: &ReplayEntry, record: Option<&CValue>, change: impl FnOnce(&mut CValue)) {
     let HeaderBody::Command(c) = &like.header.body else { panic!() };
     let payload = like.payload.as_ref().unwrap();
     let mut events = payload.values[&Field::Events].clone();
@@ -289,7 +289,7 @@ fn append(dir: &Path, like: &ReplayEntry, record: Option<&CValue>, change: impl 
     });
     let draft = EntryDraft {
         stream: "record".into(),
-        branch: "main".into(),
+        branch: branch.into(),
         logical_parent,
         time: host_time(),
         principal: PrincipalDraft {
@@ -384,7 +384,7 @@ fn what_cannot_be_compared_is_not_a_match() {
     std::fs::create_dir(&older).unwrap();
     copy_dir(&dir, &older.join("p"));
     made(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("c"))]);
-    append(&older.join("p"), &entries(&dir, 3).pop().unwrap(), None, |_| {});
+    append(&older.join("p"), "main", &entries(&dir, 3).pop().unwrap(), None, |_| {});
     let mut o = open(&older, OpenMode::Write);
     made(&mut o, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("d"))]);
     let report = replay(&mut o, &[]);
@@ -392,7 +392,7 @@ fn what_cannot_be_compared_is_not_a_match() {
     let got: Vec<String> = outcomes(&report).into_iter().map(|(_, o)| o).collect();
     assert_eq!(got, ["IDENTICAL", "NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
     let item = &list(&report, "entries")[1];
-    assert!(at(item, &["reason"]).contains("record"), "{item:?}");
+    assert!(at(item, &["reason"]).contains("did not keep its inputs"), "{item:?}");
     assert!(format!("{item:?}").contains("\"events_compared\": Bool(false)"));
 
     let head = at(journal_headers_of(&mut t).last().unwrap(), &["hash"]);
@@ -412,4 +412,52 @@ fn what_cannot_be_compared_is_not_a_match() {
     }
     drop(t);
     assert!(journal_headers(&dir).len() >= 2);
+}
+
+/// An entry of another branch between those of `main` is never passed over in silence. Whoever asks for
+/// the project gets no match; whoever asks for `main` gets one for `main`, and the entry is listed.
+#[test]
+fn an_entry_of_another_branch_is_named() {
+    let base = temp_dir("replay-elsewhere");
+    let dir = new_project(&base);
+    let ring = points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let copy = base.join("other");
+    std::fs::create_dir(&copy).unwrap();
+    copy_dir(&dir, &copy.join("p"));
+    made(&mut open(&base, OpenMode::Write), "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("c"))]);
+    let like = entries(&dir, 4).pop().unwrap();
+    append(&copy.join("p"), "other", &like, like.payload.as_ref().unwrap().values.get(&Field::Replay), |_| {});
+    made(&mut open(&copy, OpenMode::Write), "fit.ls_plane@1", &[("element", s(&ring)), ("name", s("after"))]);
+
+    let mut t = open(&copy, OpenMode::Read);
+    for (params, aggregate) in [(vec![], "NOT_REPLAYABLE"), (vec![("branch", s("main"))], "IDENTICAL")] {
+        let report = replay(&mut t, &params);
+        assert_eq!(at(&report, &["aggregate"]), aggregate, "{report:?}");
+        let [other] = list(&report, "other_branches") else { panic!("{report:?}") };
+        assert_eq!((at(other, &["branch"]).as_str(), at(other, &["kind"]).as_str()), ("other", "command"));
+        assert_eq!(at(&report, &["counts", "identical"]), "2");
+        assert_eq!(at(&report, &["counts", "other_branches"]), "1");
+    }
+    let report = replay(&mut t, &[("branch", s("other"))]);
+    assert_eq!(outcomes(&report)[0].1, "NOT_REPLAYABLE");
+    assert!(at(&list(&report, "entries")[0], &["reason"]).contains("main only"), "{report:?}");
+}
+
+/// More chunks than one entry can name: the entry names groups of them, and the replay has to bring
+/// each chunk to its scratch project for the command that reads them.
+#[test]
+fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
+    let base = temp_dir("replay-groups");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let count = fid_journal::append::MAX_BLOBS + 5;
+    let cloud: Vec<[f64; 3]> = (0..count).map(|i| [i as f64 * 1e-5, 0.0, 1e-6 * (i % 7) as f64]).collect();
+    let cloud = points(&mut t, "cloud", &cloud);
+    let to = |to: &str, element: &str| vec![("to", s(to)), ("element", s(element))];
+    let mut p = to("chunked", &cloud);
+    p.push(("max_chunk_points", CValue::Num(1.0)));
+    let chunked = made(&mut t, "geo.convert_chunks@1", &p);
+    made(&mut t, "geo.convert_chunks@1", &to("memory", &chunked));
+    let report = replay(&mut t, &[]);
+    assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
 }
