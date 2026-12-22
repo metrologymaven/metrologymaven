@@ -12,6 +12,8 @@
 //!   at once.
 //! - Create and save-as append their entries themselves
 //!   ([`fid_bus::handler::OWN_ENTRY_COMMANDS`]).
+//! - **An agent** has `open_project` only, and only for a project of an import root, which is opened for
+//!   reading. The other four are `never` on MCP.
 //! - A dry run resolves the handle and checks the label and the target, and writes nothing.
 //!
 //! **Recent projects** are in `recent-projects.json` beside the user's `settings.json`. They are a
@@ -23,6 +25,7 @@ use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
 use fid_bus::policy::fs::{resolve_folder, Roots};
+use fid_bus::PrincipalKind;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_journal::append::SystemClock;
 use fid_journal::checkpoint::Reason;
@@ -234,9 +237,20 @@ impl Lifecycle {
     }
 
     fn open(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
+        let handle = text(params, "source").unwrap_or_default();
+        let folder = resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?;
+        let agent = ctx.principal().kind() == PrincipalKind::Agent;
+        if agent && !folder.is_read_only() {
+            return Err(BusError::Policy(
+                PolicyReason::AgentWriteForbidden,
+                Detail::new(
+                    "opening a project for writing takes its lock and writes to `main`; an agent opens a project of \
+                     an import root, for reading",
+                ),
+            ));
+        }
         if caps.dry_run() {
-            let handle = text(params, "source").unwrap_or_default();
-            resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?.open_project()?;
+            folder.open_project()?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
         let mut touched = RecentProjects::new();
@@ -250,7 +264,10 @@ impl Lifecycle {
             self.manifests()?,
         )?;
         drop(session);
-        self.keep(&touched);
+        // The list is of what the user opened.
+        if !agent {
+            self.keep(&touched);
+        }
         Ok(HandlerOutcome::with_result(Vec::new(), Some(opened.to_value())))
     }
 

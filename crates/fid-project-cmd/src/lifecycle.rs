@@ -123,8 +123,17 @@ fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
 
+/// Whether an agent has a lifecycle command. An agent writes to a branch of its own, and creating,
+/// copying and closing a project write its `main`; the list names projects that nobody gave the agent.
+#[derive(Clone, Copy)]
+enum Agents {
+    Yes,
+    No,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn base_def(
+    agents: Agents,
     id: &str,
     title: &str,
     description: &str,
@@ -135,20 +144,24 @@ fn base_def(
     params_schema: CValue,
     result_schema: CValue,
 ) -> Result<CommandDef, DefError> {
+    let (exposure, projection): (&[&str], _) = match agents {
+        Agents::Yes => (&["cli", "mcp"], "exposed"),
+        Agents::No => (&["cli"], "never"),
+    };
     CommandDef::from_value(obj([
         ("algorithms", CValue::Arr(Vec::new())),
         ("cli_bare", CValue::Bool(false)),
         ("description", text(description)),
         ("determinism", text("D0")),
         ("effects", strs(effects)),
-        ("exposure", strs(&["cli", "mcp"])),
+        ("exposure", strs(exposure)),
         ("fs_effect", text(fs_effect)),
         ("human_only", CValue::Bool(false)),
         ("id", text(id)),
         ("idempotency", text("none")),
         ("lifecycle", obj([("since", text(LIFECYCLE_SINCE)), ("state", text("active"))])),
         ("major", CValue::Num(1.0)),
-        ("mcp_projection", text("exposed")),
+        ("mcp_projection", text(projection)),
         ("network", text("none")),
         ("params_schema", params_schema),
         ("preconditions", CValue::Arr(Vec::new())),
@@ -185,6 +198,7 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
+        Agents::No,
         CREATE_PROJECT,
         "Create project",
         "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID.",
@@ -220,6 +234,7 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
+        Agents::Yes,
         OPEN_PROJECT,
         "Open project",
         "Opens a project folder, acquiring its lock and starting a journal session (or opening read-only in an import root).",
@@ -246,6 +261,7 @@ pub fn close_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
+        Agents::No,
         CLOSE_PROJECT,
         "Close project",
         "Writes a close checkpoint (when writable), releases the project lock and ends the session.",
@@ -287,6 +303,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
+        Agents::No,
         SAVE_PROJECT_AS,
         "Save project as",
         "Atomically copies the open project into an approved export root with a new project ID and identical entity IDs.",
@@ -327,6 +344,7 @@ pub fn list_projects_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
+        Agents::No,
         LIST_PROJECTS,
         "List projects",
         "Lists the user's recent projects sorted by last opened, newest first, at most 100.",
