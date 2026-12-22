@@ -92,6 +92,36 @@ fn the_model_keeps_the_same_points() {
     }
 }
 
+/// AC-2: the digests of those sets, worked out from the fixture with Python's `hashlib`, on each target.
+#[test]
+fn the_digests_of_the_excluded_sets() {
+    let want = [
+        ("plane", 7, "sha256:045bb86a913aa3a2ec8b3adfd5d87befd9992aa337808f9606c8067c7b575d6d"),
+        ("plane", 8, "sha256:045bb86a913aa3a2ec8b3adfd5d87befd9992aa337808f9606c8067c7b575d6d"),
+        ("line3", 7, "sha256:fb6e7947a93856143688505b86a5e1859659a2a70820c2af5a5f9c3192afd413"),
+        ("line3", 8, "sha256:fb6e7947a93856143688505b86a5e1859659a2a70820c2af5a5f9c3192afd413"),
+        ("circle3", 7, "sha256:6f85dc348275d6cd224e2a89b84d333c4b98bd2d22dd0644621701a03c3e4def"),
+        ("circle3", 8, "sha256:6f85dc348275d6cd224e2a89b84d333c4b98bd2d22dd0644621701a03c3e4def"),
+        ("circle2", 7, "sha256:71a75a31f07505015ad51c8513e2163647531d513526a0a680f5786abee92f45"),
+        ("circle2", 8, "sha256:71a75a31f07505015ad51c8513e2163647531d513526a0a680f5786abee92f45"),
+        ("sphere", 7, "sha256:a6b9fad472076a3e6243730c1b34e073fc002cb9863391ca82ab41a91f8538d4"),
+        ("sphere", 8, "sha256:a6b9fad472076a3e6243730c1b34e073fc002cb9863391ca82ab41a91f8538d4"),
+    ];
+    let mut got = Vec::new();
+    for c in cases() {
+        for (seed, _) in &c.kept {
+            let pts = PointsView::new(&c.xyz, None).unwrap();
+            let p = policy(c.threshold_m, c.iterations, 100, *seed);
+            let spec = PolicySpec { policy: p, max_excluded_fraction: 0.6, target: c.primitive };
+            let method = Ransac::new(p, c.primitive, &params()).unwrap();
+            let r = apply(&spec, &method, &pts, &ANY, &vec![0.0; pts.len()], None).unwrap();
+            got.push((c.primitive.slug(), *seed, r.exclusion().digest().to_string()));
+        }
+    }
+    let got: Vec<(&str, u64, &str)> = got.iter().map(|(p, s, d)| (*p, *s, d.as_str())).collect();
+    assert_eq!(got, want);
+}
+
 /// The spec of a round: more rounds never give a smaller consensus, and the first rounds are the same.
 #[test]
 fn rounds_do_not_depend_on_their_number() {
