@@ -98,7 +98,7 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 - **macOS.** The 3D view is drawn on the CPU there, because `fid-render` compiles no Metal backend (D-068). `fid-desktop --help` says so.
 - **Not checked.** AC-3, AC-4 and AC-5 ran on Linux with a software Vulkan adapter (llvmpipe) and the CPU path. REQ-010 is checked only as a tree conversion (AC-8): no screen reader has read it, and the Windows and macOS builds have not been run.
 - **Tests in CI (proposal).** AC-3 runs the example `demo`, which `cargo test` does not build: the steps are `cargo build -p fid-desktop --example demo` and then `cargo test -p fid-desktop`, on a system with `Xvfb`, `libxkbcommon-x11-0` and a software Vulkan driver.
-- **Package names.** The names of the packages for Fedora and Arch in the sentence of REQ-017 are not checked on those systems [unverified].
+- **Package names.** The names of the packages in the sentence of REQ-017 were tried on Ubuntu 22.04 to 26.04, Debian 12 and Fedora 43, in empty containers. Those for Arch are not checked [unverified].
 - **Palette scope.** No command names `gui` in its `exposure` yet. The session's port is a command-line one, so the command palette (Ctrl+K) lists the commands declared for `cli`; the bus applies its own policy to each call.
 - Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and is empty otherwise.
 
