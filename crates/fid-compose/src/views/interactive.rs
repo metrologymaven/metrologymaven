@@ -224,6 +224,25 @@ impl Interactive {
         }
         Ok((targets, colours, hidden))
     }
+
+    /// The scene of a revision as `view` shows it, and what the frame says about it.
+    fn draw(
+        &self,
+        active: &dyn StateView,
+        ctx: &HandlerCtx,
+        source: Option<Digest>,
+        view: &ViewState,
+    ) -> Result<(Scene, display::Extras), HandlerError> {
+        let (targets, mapped, hidden) = self.targets(active, ctx, source, view)?;
+        let (working, table) = scene(&targets, &mapped.colours)?;
+        // A field that is not drawn on its element has no key either.
+        let count = |id: &Uuid| mapped.colours.get(id).map(|c| c.len() as u64);
+        let drawn =
+            |f: &MappedField| targets.get(&f.element).is_none_or(|t| Some(samples(&t.geometry)) == count(&f.element));
+        let fields: Vec<_> = mapped.fields.iter().filter(|f| drawn(f)).cloned().collect();
+        let made = mapped.made.clone().into();
+        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
+    }
 }
 impl Interactive {
     /// Runs a command that changes one view, and gives the members of its result.
@@ -307,17 +326,11 @@ impl Handler for Interactive {
                 };
                 let source = self.source(&store, viewport, &heads)?;
                 let view = store.viewports.get(viewport).cloned().ok_or_else(|| invalid("UnknownViewport"))?;
-                let (targets, colours, hidden) = self.targets(state, c, source, &view)?;
-                let (working, table) = scene(&targets, &colours.colours)?;
-                // A field that is not drawn on its element has no key either.
-                let count = |id: &Uuid| colours.colours.get(id).map(|c| c.len() as u64);
-                let drawn = |f: &MappedField| {
-                    targets.get(&f.element).is_none_or(|t| Some(samples(&t.geometry)) == count(&f.element))
+                let drawn = (source.unwrap_or_else(|| Digest::from_bytes(state.head().0)), view.clone());
+                let (working, extras) = match self.displays.drawn(self.namespace, viewport, &drawn) {
+                    Some(same) => same,
+                    None => self.draw(state, c, source, &view)?,
                 };
-                let mut fields = colours.fields;
-                fields.retain(drawn);
-                let extras =
-                    display::Extras { table, fields: fields.into(), hidden: hidden.into(), made: colours.made.into() };
                 let mut session = interaction::Session { store, heads, working, ..Default::default() };
                 let mut names = BTreeSet::new();
                 if let Some(CValue::Arr(rows)) = args.get("ghosts") {
@@ -340,7 +353,7 @@ impl Handler for Interactive {
                     let (branch, _) = scene(&targets, &colours.colours)?;
                     session.branches.insert(name.to_owned(), branch);
                 }
-                let result = self.displays.publish(self.namespace, viewport, session, extras, p.value(), c)?;
+                let result = self.displays.publish((self.namespace, viewport), drawn, session, extras, p.value(), c)?;
                 Ok((vec![], Some(result)))
             }
             _ => {

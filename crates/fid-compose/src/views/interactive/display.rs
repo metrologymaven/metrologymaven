@@ -30,7 +30,11 @@ pub(super) struct Extras {
     pub made: Arc<[Made]>,
 }
 
+/// What a drawn revision depends on: its head and the state of the view.
+pub(super) type Drawn = (Digest, ViewState);
+
 struct Published {
+    drawn: Drawn,
     session: interaction::Session,
     actor: PrincipalKind,
     client: String,
@@ -103,10 +107,18 @@ impl Displays {
         Ok(Some(Arc::clone(&item.frame)))
     }
 
+    /// The scene that a viewport shows, without its highlights, if it was drawn from the same
+    /// revision and view. To highlight something else then reads nothing again.
+    pub(super) fn drawn(&self, namespace: Uuid, viewport: &str, drawn: &Drawn) -> Option<(Scene, Extras)> {
+        let surfaces = self.surfaces.lock().ok()?;
+        let shown = surfaces.get(&(namespace, viewport.to_owned())).filter(|s| s.drawn == *drawn)?;
+        Some((shown.session.working.clone(), shown.extras.clone()))
+    }
+
     pub(super) fn publish(
         &self,
-        namespace: Uuid,
-        viewport: &str,
+        (namespace, viewport): (Uuid, &str),
+        drawn: Drawn,
         mut session: interaction::Session,
         extras: Extras,
         params: &CValue,
@@ -131,7 +143,7 @@ impl Displays {
         let result = session.invoke_mcp("view_highlight", params, actor, client, now)?;
         let frame = compose(&mut session, actor, client, viewport, now, extras.clone())?;
         surfaces.retain(|(ns, id), _| *ns != namespace || session.store.viewports.contains_key(id));
-        surfaces.insert(key, Published { session, actor, client: client.to_owned(), extras, frame });
+        surfaces.insert(key, Published { drawn, session, actor, client: client.to_owned(), extras, frame });
         Ok(result)
     }
 }

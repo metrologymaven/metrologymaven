@@ -40,6 +40,7 @@ pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
+pub use fid_bus::port::CallCanceller;
 pub use host::{
     port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostPort,
     HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,

@@ -38,7 +38,7 @@
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
-use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
+use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
     UpgradeGrant,
@@ -533,11 +533,12 @@ impl InProcessHost {
     /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
     pub fn into_port(self) -> HostPort {
         let (port, closed, project) = self.split();
+        let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostPort { port, _project: project }
+        HostPort { port, canceller, _project: project }
     }
 
     /// The namespace of the open project, under which its viewports are published
@@ -683,7 +684,15 @@ impl BusPort for ClosedPort {
 /// and then releases the project and its lock (REQ-013): fields drop in declaration order.
 pub struct HostPort {
     port: Box<dyn BusPort + Send>,
+    canceller: CallCanceller,
     _project: Option<ProjectGuard>,
+}
+
+impl HostPort {
+    /// What cancels a call of this port from another thread.
+    pub fn canceller(&self) -> CallCanceller {
+        self.canceller.clone()
+    }
 }
 
 impl BusPort for HostPort {
