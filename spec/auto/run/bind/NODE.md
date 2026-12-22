@@ -87,6 +87,7 @@ Everything that must be true before a run starts, and the record that says what 
 - Single owner (maintainer decision): `RunStarted` is reserved to `program.run@1` alone. `AUTO.RUN.BATCH` must start each of its runs through `program.run@1`.
 - `AUTO.PROG.FMT` has no per-step `retargetable` field yet (see `AUTO.REC.LIFT`), so `steps_retargetable` marks every step `true`.
 - REQ-005's trial mark on results is carried by the record's `trial` flag; marking each result is `AUTO.RUN.EXEC`'s job.
+- A run names every input file ([D-099](../../../../decisions/D-099-one-stage-per-program-run.md), 14): a recorded default or literal is `recorded_input` unless `use_recorded_inputs` is set or the program shares the file. The record holds the flag and the `serial`.
 
 ## Children
 

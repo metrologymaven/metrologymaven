@@ -10,7 +10,7 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
+//! 3. **authorise**: [`check_raw_paths`] and [`check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -116,6 +116,7 @@ mod head_move;
 mod hooks;
 mod jobs;
 mod outputs;
+mod promote;
 mod rebuild;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
@@ -135,7 +136,7 @@ use crate::handler::{
     ExecCaps, HandlerCtx, HandlerSet, StateView,
 };
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::check_raw_paths;
+use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
     authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
@@ -504,7 +505,8 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
-        | JournalError::ReadOnly(_) => AppendOutcome::NotAppended,
+        | JournalError::ReadOnly(_)
+        | JournalError::NotOpened { .. } => AppendOutcome::NotAppended,
     }
 }
 
@@ -532,7 +534,8 @@ pub fn journal_error(e: &JournalError) -> BusError {
         JournalError::AppendFailed(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)
-        | JournalError::EmptyStream(_) => BusError::Internal(InternalReason::JournalUnavailable, d),
+        | JournalError::EmptyStream(_)
+        | JournalError::NotOpened { .. } => BusError::Internal(InternalReason::JournalUnavailable, d),
     }
 }
 
@@ -1450,6 +1453,9 @@ impl BusHandle {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
         }
+        if let Some(source_head) = promote::source_of(events, branch)? {
+            draft.logical_parent = Some(source_head);
+        }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
         }
@@ -1783,6 +1789,7 @@ impl Bus {
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
         check_raw_paths(&derived, def, &inv.params)?;
+        check_handles(def, &inv.params)?;
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
@@ -1912,7 +1919,8 @@ impl Bus {
                     self.handle.router.review_branch(call.channel)?
                 } else {
                     None
-                });
+                })
+                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -1970,13 +1978,13 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?.with_review_branch(
-            if principal.kind() == PrincipalKind::Agent {
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?
+            .with_review_branch(if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
                 None
-            },
-        );
+            })
+            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;

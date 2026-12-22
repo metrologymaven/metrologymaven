@@ -165,9 +165,13 @@ pub(super) fn current(project: &ImpactProject<'_>, branch: &str) -> Result<Optio
         .get(branch)
         .and_then(|b| b.created_from)
         .ok_or_else(|| invariant("agent branch lacks a fork point"))?;
-    let origin =
-        project.rows.iter().find(|r| r.hash == fork.as_str()).ok_or_else(|| invariant("unknown fork point"))?;
-    let mut rows = project.rows.iter().rev().take_while(|r| r.seq > origin.seq).filter(|r| r.branch == branch);
+    // An agent that starts in an empty project forks before the first entry, from the zero digest.
+    let origin = match project.rows.iter().find(|r| r.hash == fork.as_str()) {
+        Some(row) => row.seq,
+        None if fork.to_bytes() == [0; 32] => 0,
+        None => return Err(invariant("unknown fork point")),
+    };
+    let mut rows = project.rows.iter().rev().take_while(|r| r.seq > origin).filter(|r| r.branch == branch);
     let mut stale = false;
     while let Some(row) = rows.next() {
         if row.kind != "command" {
@@ -186,7 +190,7 @@ pub(super) fn current(project: &ImpactProject<'_>, branch: &str) -> Result<Optio
         // digest on the first write. Only the impact diff folds logical states.
         let prior = rows.next();
         let head = header.logical_parent.map(|d| Digest::from_bytes(d.0)).ok_or_else(|| invariant("unbound attach"))?;
-        if head.as_str() != prior.unwrap_or(origin).hash {
+        if head.as_str() != prior.map_or(fork.as_str(), |r| r.hash.as_str()) {
             return Err(invariant("attach logical parent is not the prior branch head"));
         }
         let brief = brief_of(&header, open(project, row, &header)?, head, prior.is_none().then_some(fork))?;

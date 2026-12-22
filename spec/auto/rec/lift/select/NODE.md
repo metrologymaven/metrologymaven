@@ -77,6 +77,7 @@ A recorded selection is usually an index set (these 4 812 triangles of this mesh
 
 - `GEO.SEL.QUERY` is still open; the candidate kinds listed here (face set, group, layer, tangent growth) are those its REQ-005 promises. Additional kinds (by feature name, by region) can be added to the fixed order later.
 - The `retargetable` marker needs a place on the step; `AUTO.REC.CONV` stores step metadata that `AUTO.PROG.FMT` does not yet define (FMT uses `deny_unknown_fields`). FMT needs an additive per-step metadata field.
+- Not built (2026-12-22): nothing can be translated yet. The five commands of `GEO.SEL.CMD` have no handler in `fid`, so no recording holds an index set, and `geo.query_selection@1` of `GEO.SEL.QUERY.CMD` is not registered, so a step has no argument that takes a query: the commands that use a selection take the UUID of its element. Both must be wired first. A recorded selection is an element of the recorded target, so until then D-080 guards it like any other.
 
 ## Children
 

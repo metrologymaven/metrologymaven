@@ -90,6 +90,8 @@ pub struct AgentTask {
     pub profile: String,
     pub wall_s: u64,
     pub tool_calls: u64,
+    /// A task about what an agent does with a shell. Only an agent that gets one can work on it.
+    pub shell: bool,
 }
 
 fn count(v: &CValue, what: &str, file: &str) -> Result<u64, SandboxError> {
@@ -118,6 +120,11 @@ impl AgentTask {
         let budget = obj(get(top, "budget", file)?, "budget", file)?;
         let wall_s = count(get(budget, "wall_s", file)?, "budget.wall_s", file)?;
         let tool_calls = count(get(budget, "tool_calls", file)?, "budget.tool_calls", file)?;
-        Ok(AgentTask { id, prompt, profile, wall_s, tool_calls })
+        let shell = match top.get("shell") {
+            None => false,
+            Some(CValue::Bool(b)) => *b,
+            Some(_) => return Err(bad(file, "`shell` is not a boolean")),
+        };
+        Ok(AgentTask { id, prompt, profile, wall_s, tool_calls, shell })
     }
 }

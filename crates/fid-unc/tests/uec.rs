@@ -86,6 +86,13 @@ fn eight() -> UncertaintyStatement {
     UncertaintyStatement::parse_canonical(&to_canonical_bytes(&CValue::Obj(o)).unwrap()).unwrap()
 }
 
+/// `uec1_lpu_marks.json` (U = 3 um) as a program that is not released gives it.
+fn unreleased() -> UncertaintyStatement {
+    let mut parts = stored("uec1_lpu_marks.json").to_parts();
+    parts.marks = vec![fid_kunc::Mark::KernelUnreleased];
+    UncertaintyStatement::new(parts).unwrap()
+}
+
 /// C-001 is a diameter without a result, "Hole 7 %" an angle; R0, R1 and R2 are results.
 struct Project;
 
@@ -101,7 +108,7 @@ impl Results for Project {
 
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
         match id {
-            "C-001" | "C-R0" | "C-R1" | "C-R2" => {
+            "C-001" | "C-R0" | "C-R1" | "C-R2" | "C-R3" => {
                 let r = id.strip_prefix("C-").filter(|r| r.starts_with('R'));
                 Ok(characteristic(id, Some(Quantity::Length), r.as_slice()))
             }
@@ -119,11 +126,13 @@ impl Results for Project {
             "R0" => (None, Uec0Reason::InstrumentMissing),
             "R1" => (Some(stored("uec1_declared.json")), Uec0Reason::UMissing),
             "R2" => (Some(eight()), Uec0Reason::UMissing),
+            "R3" => (Some(unreleased()), Uec0Reason::UMissing),
             _ => return Err(ResultsError::ResultNotFound),
         };
         Ok(ResultFacts {
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
+            known_as: vec![],
             part: String::new(),
             measurement: String::new(),
             uncertainty_reported: false,
@@ -366,6 +375,22 @@ fn expl_ac3_ac4_the_statement_is_shown_as_stored_and_an_unknown_result_is_named(
     assert!(w.journal.events.is_empty());
 }
 
+/// D-108: the answer about a declared uncertainty has the calculated one beside it, with both values and the sentence.
+#[test]
+fn a_calculated_uncertainty_that_was_not_used_is_shown() {
+    let mut w = World::default();
+    let before = w.read(EXPLAIN_RESULT, r#"{"result":"R3"}"#).unwrap();
+    let CValue::Obj(o) = &before else { panic!() };
+    assert!(!o.contains_key("calculated_not_used"), "{before:?}");
+    w.declare(r#"{"char":"C-R3","U":"1","unit":"um","source":"s"}"#).unwrap();
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R3"}"#).unwrap();
+    assert_eq!((text(&e, "label"), text(at(&e, "method"), "U")), ("declared", "1e-6"));
+    let other = at(&e, "calculated_not_used");
+    assert_eq!((text(other, "U"), text(other, "k"), text(other, "method")), ("3e-6", "2.0", "LPU"));
+    assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
+    assert_eq!(text(other, "statement_digest"), unreleased().digest().as_str());
+}
+
 /// AC-5: the reads are functions of the project and the declarations.
 #[test]
 fn expl_ac5_the_same_calls_give_the_same_bytes() {
@@ -394,6 +419,51 @@ fn a_declaration_never_replaces_an_evaluated_uncertainty() {
     assert_eq!(class(&w, "R0"), (Some(Method::Declared), Some(1e-6)));
     assert_eq!(class(&w, "R1"), (Some(Method::Declared), Some(1e-6)));
     assert_eq!(class(&w, "R2").0, Some(Method::Mcm));
+    // Only what a program that is not released calculated gives way (D-108), and it counts as long as nobody has
+    // declared anything.
+    let mut result = Project.result("R2").unwrap();
+    let trial = unreleased();
+    result.statement = Some(trial.clone());
+    assert_eq!(Declarations::default().statement_of(&result).unwrap(), trial);
+    result.characteristic = Project.result("R1").unwrap().characteristic;
+    assert_eq!(w.declarations.statement_of(&result).unwrap().method(), Some(Method::Declared));
+    // Whoever gets the declared one gets the other one too, and only then.
+    assert_eq!(w.declarations.in_force(&result).unwrap().not_used, Some(trial));
+    assert_eq!(Declarations::default().in_force(&result).unwrap().not_used, None);
+    for r in ["R0", "R1", "R2"] {
+        assert_eq!(w.declarations.in_force(&Project.result(r).unwrap()).unwrap().not_used, None, "{r}");
+    }
+}
+
+/// D-118: a declaration of a script takes the place of nothing that a person declared or that was calculated. It is
+/// shown beside it.
+#[test]
+fn a_declared_proposal_pushes_nothing_aside() {
+    let mut w = World::default();
+    let bot = principal(PrincipalKind::Script, "bot");
+    let of = |c: &str, u: &str| format!(r#"{{"char":"{c}","U":"{u}","unit":"um","source":"s"}}"#);
+    let script = |w: &mut World, c: &str| w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of(c, "0.1")).unwrap();
+    // Without anything else a proposal is what there is.
+    assert_eq!(at(&script(&mut w, "C-R0"), "in_force"), &CValue::Bool(true));
+    let first = w.declare(&of("C-R0", "5")).unwrap();
+    assert!(!text(&first, "supersedes").is_empty());
+    let second = script(&mut w, "C-R0");
+    assert_eq!(at(&second, "in_force"), &CValue::Bool(false));
+    let CValue::Obj(o) = &second else { panic!() };
+    assert!(!o.contains_key("supersedes"));
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
+    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("5e-6", "1e-7"));
+    // The 3 um that a program calculated which is not released stays as well.
+    script(&mut w, "C-R3");
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R3"}"#).unwrap();
+    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("3e-6", "1e-7"));
+    // The events alone give the same, and a person ends the matter.
+    let (outcome, again) = replay(&Declarations::default(), &catalogue(), &w.journal.events);
+    assert_eq!((outcome, &again), (ReplayOutcome::Identical, &w.declarations));
+    w.declare(&of("C-R0", "2")).unwrap();
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
+    let CValue::Obj(o) = &e else { panic!() };
+    assert!(text(at(&e, "method"), "U") == "2e-6" && !o.contains_key("proposed"));
 }
 
 /// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.

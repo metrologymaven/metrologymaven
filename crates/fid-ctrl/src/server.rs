@@ -17,9 +17,10 @@ use crate::error::{StartError, WireError};
 use crate::frame::{Frame, LineReader};
 use crate::msg::{
     auth_event, auth_params, hello_event, hello_versions, negotiate, parse_request, reply_limit, request_limit, Reply,
-    ReplyBody, Request, HELLO_OP, PROTOCOL_VERSIONS,
+    ReplyBody, Request, HELLO_OP, MANIFEST_DIGEST, PROTOCOL_VERSIONS,
 };
 use crate::token::{Permissions, TokenFile};
+use fid_canon::CValue;
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -81,6 +82,58 @@ impl Log for StderrLog {
 /// Answers every request other than `hello` (operations live in other nodes).
 pub trait Handler: Send + Sync {
     fn handle(&self, req: &Request) -> ReplyBody;
+
+    /// What answers one authenticated connection, if it has state of its own or replies more than
+    /// once to a request (AUTO.CTRL.EXEC). Called once, right after the client proof verified; dropped
+    /// when the connection ends. `None`: every request goes to [`Handler::handle`].
+    fn connect(&self) -> Option<Box<dyn Connection>> {
+        None
+    }
+
+    /// `sha256:` digest of the registry manifest the app runs. Told to a client that has
+    /// authenticated, in the reply to its next `hello`.
+    fn manifest_digest(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Answers the requests of one authenticated connection. Must not block for long: the next line of
+/// the connection is read when this returns.
+pub trait Connection: Send {
+    fn request(&mut self, req: Request, replies: Replies);
+
+    /// Whether a request still runs, so that a client that says nothing is waiting for its reply and its
+    /// connection is not idle.
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+/// Where the replies to one request go. May be used from any thread, and after
+/// [`Connection::request`] returned; a reply after the connection ended is an error.
+#[derive(Debug, Clone)]
+pub struct Replies {
+    out: Out,
+    v: u16,
+    id: u64,
+    op: String,
+}
+
+impl Replies {
+    /// Sends one reply, whole, whatever else is being sent on the connection.
+    pub fn send(&self, body: ReplyBody) -> io::Result<()> {
+        send(&self.out, &Reply { v: self.v, id: Some(self.id), body }, &self.op)
+    }
+}
+
+/// The writing half of a connection: one line at a time.
+#[derive(Debug, Clone)]
+struct Out(Arc<Mutex<TcpStream>>);
+
+impl Out {
+    fn shutdown(&self, how: Shutdown) {
+        let _ = lock(&self.0).shutdown(how);
+    }
 }
 
 /// Listener configuration.
@@ -453,7 +506,8 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
         return;
     };
     let cfg = &shared.config;
-    let mut writer = stream;
+    let writer = Out(Arc::new(Mutex::new(stream)));
+    let mut connection: Option<Box<dyn Connection>> = None;
     let mut reader = LineReader::new(Deadline {
         stream: read_half,
         idle: cfg.first_request_timeout,
@@ -472,8 +526,8 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
         match reader.next_line(request_limit("")) {
             Ok(Frame::Line(line)) => {
                 reader.get_mut().idle = cfg.idle_timeout;
-                if let Next::Close = on_line(&line, &mut writer, shared, &mut state) {
-                    close(&mut reader, &mut writer, cfg.drain_timeout);
+                if let Next::Close = on_line(&line, &writer, shared, &mut state, &mut connection) {
+                    close(&mut reader, &writer, cfg.drain_timeout);
                     return;
                 }
                 if let AuthState::Authenticated = state {
@@ -482,11 +536,11 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
             }
             Ok(Frame::TooLarge) => {
                 shared.log.log(WireError::MessageTooLarge.code(), "request line over the bound");
-                let _ = send(&mut writer, &Reply::error(None, WireError::MessageTooLarge, "line exceeds 1 MiB"), "");
+                let _ = send(&writer, &Reply::error(None, WireError::MessageTooLarge, "line exceeds 1 MiB"), "");
                 reader.get_mut().line = cfg.drain_timeout;
                 reader.get_mut().arm(true);
                 let _ = reader.discard_line(DRAIN_BUDGET);
-                close(&mut reader, &mut writer, cfg.drain_timeout);
+                close(&mut reader, &writer, cfg.drain_timeout);
                 return;
             }
             Ok(Frame::Eof) => return,
@@ -494,10 +548,15 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
                 shared.log.log("ctrl_partial_frame", "peer closed mid-line");
                 return;
             }
+            // Not idle: the client waits for the end of what it asked for.
+            Err(e)
+                if e.kind() == ErrorKind::TimedOut
+                    && !reader.has_pending()
+                    && connection.as_ref().is_some_and(|c| c.is_busy()) => {}
             Err(e) if e.kind() == ErrorKind::TimedOut => {
                 shared.log.log(WireError::ReadTimeout.code(), "line or idle deadline passed");
-                let _ = send(&mut writer, &Reply::error(None, WireError::ReadTimeout, "read deadline passed"), "");
-                close(&mut reader, &mut writer, cfg.drain_timeout);
+                let _ = send(&writer, &Reply::error(None, WireError::ReadTimeout, "read deadline passed"), "");
+                close(&mut reader, &writer, cfg.drain_timeout);
                 return;
             }
             Err(_) => return,
@@ -507,8 +566,8 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
 
 /// Half-closes, discards what the peer still sends (bounded), then drops the socket, so
 /// the peer reads the last reply instead of a connection reset.
-fn close(reader: &mut LineReader<Deadline>, writer: &mut TcpStream, drain_timeout: Duration) {
-    let _ = writer.shutdown(Shutdown::Write);
+fn close(reader: &mut LineReader<Deadline>, writer: &Out, drain_timeout: Duration) {
+    writer.shutdown(Shutdown::Write);
     let d = reader.get_mut();
     d.line = drain_timeout;
     d.idle = drain_timeout;
@@ -516,7 +575,7 @@ fn close(reader: &mut LineReader<Deadline>, writer: &mut TcpStream, drain_timeou
     let _ = reader.drain(DRAIN_BUDGET);
 }
 
-fn send(writer: &mut TcpStream, reply: &Reply, op: &str) -> io::Result<()> {
+fn send(writer: &Out, reply: &Reply, op: &str) -> io::Result<()> {
     let line = match reply.encode() {
         Ok(l) if l.len().saturating_sub(1) <= reply_limit(op) => l,
         Ok(_) => Reply::error(reply.id, WireError::MessageTooLarge, "reply exceeds its bound")
@@ -526,11 +585,18 @@ fn send(writer: &mut TcpStream, reply: &Reply, op: &str) -> io::Result<()> {
             .encode()
             .map_err(|e| io::Error::new(ErrorKind::InvalidData, e.code()))?,
     };
+    let mut writer = lock(&writer.0);
     writer.write_all(&line)?;
     writer.flush()
 }
 
-fn on_line(line: &[u8], writer: &mut TcpStream, shared: &Arc<Shared>, state: &mut AuthState) -> Next {
+fn on_line(
+    line: &[u8],
+    writer: &Out,
+    shared: &Arc<Shared>,
+    state: &mut AuthState,
+    connection: &mut Option<Box<dyn Connection>>,
+) -> Next {
     let ok = |r: io::Result<()>| if r.is_ok() { Next::Continue } else { Next::Close };
     let req = match parse_request(line) {
         Ok(r) => r,
@@ -569,29 +635,43 @@ fn on_line(line: &[u8], writer: &mut TcpStream, shared: &Arc<Shared>, state: &mu
         if let Some(n) = nonce {
             *state = AuthState::Challenged(n);
         }
-        let event = hello_event(v, &shared.instance_id, hex.as_deref());
+        let mut event = hello_event(v, &shared.instance_id, hex.as_deref());
+        if let (AuthState::Authenticated, CValue::Obj(o), Some(digest)) =
+            (&*state, &mut event, shared.handler.manifest_digest())
+        {
+            o.insert(MANIFEST_DIGEST.to_string(), CValue::Str(digest));
+        }
         let reply = Reply { v, id: Some(req.id), body: ReplyBody::Event(event) };
         return ok(send(writer, &reply, HELLO_OP));
     }
     if req.op.as_str() == AUTH_OP {
-        return authenticate(&req, writer, shared, state);
+        let next = authenticate(&req, writer, shared, state);
+        if let AuthState::Authenticated = state {
+            *connection = shared.handler.connect();
+        }
+        return next;
     }
     if !matches!(state, AuthState::Authenticated) {
         return refuse_auth(writer, shared, req.id, AuthError::AuthFailed, "not authenticated");
+    }
+    if let Some(connection) = connection {
+        let replies = Replies { out: writer.clone(), v: req.v, id: req.id, op: req.op.as_str().to_string() };
+        connection.request(req, replies);
+        return Next::Continue;
     }
     let body = shared.handler.handle(&req);
     ok(send(writer, &Reply { v: req.v, id: Some(req.id), body }, req.op.as_str()))
 }
 
 /// Sends an authentication error and closes. The message is fixed text: never token bytes.
-fn refuse_auth(writer: &mut TcpStream, shared: &Arc<Shared>, id: u64, code: AuthError, why: &str) -> Next {
+fn refuse_auth(writer: &Out, shared: &Arc<Shared>, id: u64, code: AuthError, why: &str) -> Next {
     shared.log.log(code.code(), why);
     let _ = send(writer, &Reply::auth_error(Some(id), code, why), "");
     Next::Close
 }
 
 /// One `auth` attempt: consumes the pending server nonce whatever the outcome.
-fn authenticate(req: &Request, writer: &mut TcpStream, shared: &Arc<Shared>, state: &mut AuthState) -> Next {
+fn authenticate(req: &Request, writer: &Out, shared: &Arc<Shared>, state: &mut AuthState) -> Next {
     let pending = std::mem::replace(state, AuthState::Fresh);
     let server_nonce = match pending {
         AuthState::Challenged(n) => n,

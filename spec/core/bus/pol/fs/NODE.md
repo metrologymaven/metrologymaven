@@ -63,6 +63,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-026** When `RootFolders::open` runs, the bus shall check the name as REQ-021 says and open that direct child folder as REQ-013 says, returning a `ReadFolder` that is bound to the root and has the handle `root:<root_id>/<name>`.
 - **REQ-CORE.BUS.POL.FS-027** When the folder comes from a human's raw path, the bus shall apply REQ-012 to REQ-021 without the root-kind rule, the hard-link rule and the root extension list, and give that path, as the person gave it, as the handle text.
 - **REQ-CORE.BUS.POL.FS-028** `ReadFolder`, `RootFolders`, their listings and their refusals shall never expose a path the policy derived; they give the handle or root ID, entry names, entry kinds and counts only (REQ-010).
+- **REQ-CORE.BUS.POL.FS-029** If a call carries, in a parameter declared `path_like`, a handle that can name neither a file or folder below a root nor a root itself, then the bus shall return `policy` with reason `outside_root` for a `..` segment and `bad_handle` otherwise, before it files a request or runs the command.
 
 ## Acceptance criteria
 
@@ -180,6 +181,7 @@ The trees of AC-9 to AC-23 are built by the tests at run time in a temporary fol
   - A `read_root` folder parameter resolves an existing folder for `open_project`; a `write_root` one resolves a folder to create or a copy target. The folder use comes from the command's `fs_effect`, and calling the other method is `internal/invariant_violated`.
   - A human's raw path is a folder below its canonical parent. It is never read-only, and the same link and copy-name rules apply.
   - `open_project` reads `format` through the opened folder with the module's checked open (`open_checked`). A link or non-regular `format` file is `precondition/false`, like a missing one.
+  - The detail of `precondition/false` from `open_project` starts with the store's code for the cause (`not_a_project`, `not_permitted`, `part_missing` or `format_invalid`; `CORE.STO.LAYOUT`, "Why a project does not open"). It names a part of the project and no path. An agent reads it too: it reaches only approved folders, where it may know the cause.
   - The folder identity comes from the opened capability handle through `fid_store::FolderId::of`.
   - The `.fid-copy-*` prefix (ASCII case-insensitive) is refused as `bad_handle` in every segment of a handle's relative part and of a human's raw path, not only the last one (#406 review), so no handle reaches into a copy in progress. This is stricter than REQ-007's wording, never looser.
   - `Store::open_at` with `OpenMode::Write` on a read-only target is `invariant_violated`, as `CORE.STO.LAYOUT` Design says (the store error `ReadOnlyTarget` carries that code).

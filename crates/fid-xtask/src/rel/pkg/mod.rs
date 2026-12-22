@@ -65,6 +65,10 @@ const CLI_ASSETS: [(&str, &str); 6] = [
     ("platform/gpu-known-bad.toml", "platform/gpu-known-bad.toml"),
 ];
 
+/// What the `fid` packages for Linux and macOS also carry, for unattended installs
+/// (`PLAT.DEPLOY.SILENT.UNIX`).
+const UNATTENDED: (&str, &str) = ("packaging/fid-unattended.sh", "docs/fid-unattended.sh");
+
 /// Kind of a planned package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -345,7 +349,8 @@ impl Build {
     pub fn assets(&self, entry: &Entry) -> Result<Tree, String> {
         let cli: &[(&str, &str)] = if entry.kind == Kind::Cli { &CLI_ASSETS } else { &[] };
         let mut tree = Tree::new();
-        for (from, to) in COMMON_ASSETS.iter().chain(cli) {
+        let unattended = (entry.kind == Kind::Cli && entry.os != OsFamily::Windows).then_some(&UNATTENDED);
+        for (from, to) in COMMON_ASSETS.iter().chain(cli).chain(unattended) {
             let text = read_text(&self.workspace.join(from))?;
             tree.insert((*to).to_string(), Node::file(0o644, text.into_bytes()));
         }

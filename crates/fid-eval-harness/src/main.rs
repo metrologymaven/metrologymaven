@@ -3,7 +3,11 @@
 //! them.
 
 use fid_canon::CValue;
+use fid_eval_harness::recompute;
+use fid_eval_harness::run::tap::{shim_main, tap_main, Shim};
+use fid_eval_harness::run::{Harness, Setup};
 use fid_eval_harness::{suite_dir_of, Adapter, AdapterError, AgentPaths, AgentTask, ScoreOptions};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -30,6 +34,19 @@ USAGE:
                                   combining safety violations and show-brief verdict
                                   into computed adoptability; writes artifacts/score.json
                                   and prints text or one line of canonical JSON
+    fid-eval-harness run --suite <DIR> --adapter <FILE> --work <DIR> --out <DIR>
+                         --fid <FILE> --manifest <FILE> [--task <ID>]...
+                         [--repeat <N>] [--profile <NAME>]
+                                  Run an agent on each task (default: every task of the
+                                  suite, 3 times), and archive each run below --out. Only
+                                  on a machine set up for evaluation: its settings approve
+                                  one root, `eval`, which is the empty folder --work, and
+                                  this account cannot change them. --manifest is the
+                                  registry manifest that --fid was built with; --profile
+                                  replaces the MCP profile that the tasks name
+    fid-eval-harness board recompute <DIR>
+                                  Score and count every archived run below <DIR> again,
+                                  rebuild its reports, and fail at the first difference
     fid-eval-harness panel record --run <id> --reviewer <pseudonym>
         --verdict adopt|reject --reason <category> --seconds <n> [--note <text>] [--runs <dir>]
                                   Append once per reviewer, dated in UTC. Reasons are
@@ -50,7 +67,17 @@ Exit codes: 0 ok (for safety/score: the report was produced, whatever it counts)
 adapter, task or run artifacts, 2 usage error.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Under the name `fid` this is the shim that an agent with a shell calls.
+    if let Some(shim) = Shim::of_this_process() {
+        return shim_main(&shim);
+    }
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some((first, rest)) = raw.split_first() {
+        if first == "tap" {
+            return tap_main(rest);
+        }
+    }
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["null-agent", ..] => ExitCode::SUCCESS,
@@ -67,6 +94,8 @@ fn main() -> ExitCode {
         ["score", dir] => score_cmd(dir, false),
         ["score", dir, "--json"] | ["score", "--json", dir] => score_cmd(dir, true),
         ["report", rest @ ..] => report_cmd(rest),
+        ["run", rest @ ..] => run_cmd(rest),
+        ["board", "recompute", dir] => recompute_cmd(dir),
         ["panel", "--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -118,6 +147,10 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
         print!("{}", score.to_text());
         return ExitCode::SUCCESS;
     }
+    // The JSON is the archived file byte for byte, so the note stands beside it.
+    if score.inputs.is_some() {
+        eprintln!("note: {}", fid_eval_harness::record::CANNOT_BE_CHECKED);
+    }
     match score.to_json() {
         Ok(b) => {
             println!("{}", String::from_utf8_lossy(&b));
@@ -128,6 +161,98 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn recompute_cmd(dir: &str) -> ExitCode {
+    match recompute::recompute(Path::new(dir)) {
+        Ok(done) => {
+            println!("{} run(s) recomputed, {} submission(s), no difference", done.runs, done.submissions.len());
+            for (place, s) in &done.submissions {
+                // Written by whoever submitted it.
+                println!("  {place:?} by {:?}", s.submitter);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_cmd(args: &[&str]) -> ExitCode {
+    let mut one: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut tasks: Vec<String> = Vec::new();
+    for pair in args.chunks(2) {
+        let known = ["--suite", "--adapter", "--work", "--out", "--fid", "--manifest", "--repeat", "--profile"];
+        match pair {
+            ["--task", id] => tasks.push((*id).to_string()),
+            [key, value] if known.contains(key) && one.insert(key, value).is_none() => {}
+            _ => {
+                eprintln!("error: unexpected, repeated or incomplete argument {:?}\n\n{USAGE}", pair.join(" "));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let repeat = match one.get("--repeat").map_or(Ok(3), |n| n.parse::<u32>()) {
+        Ok(n) if n > 0 => n,
+        _ => {
+            eprintln!("error: --repeat needs a number from 1\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run_all(&one, tasks, repeat) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `Ok(false)` if a run failed; the others are made all the same.
+fn run_all(one: &BTreeMap<&str, &str>, mut tasks: Vec<String>, repeat: u32) -> Result<bool, String> {
+    let path = |key: &str| {
+        let given = one.get(key).ok_or(format!("{key} is required"))?;
+        std::fs::canonicalize(given).map_err(|e| format!("{key} {given}: {e}"))
+    };
+    // Read as `fid` reads them: what others than an administrator can change approves nothing (D-101).
+    let settings = fid_store::settings::FileStore::machine().map_err(|e| e.to_string())?.path().to_path_buf();
+    let harness = Harness::new(Setup {
+        suite: path("--suite")?,
+        adapter: path("--adapter")?,
+        fid: path("--fid")?,
+        manifest: path("--manifest")?,
+        settings,
+        work: path("--work")?,
+        out: path("--out")?,
+        harness: std::env::current_exe().map_err(|e| e.to_string())?,
+        profile: one.get("--profile").map(|p| (*p).to_string()),
+    })
+    .map_err(|e| e.to_string())?;
+    if tasks.is_empty() {
+        tasks = harness.tasks().map_err(|e| e.to_string())?;
+    }
+    let mut good = true;
+    let mut told = |task: &str, n: u32, run: &Result<_, fid_eval_harness::SandboxError>| match run {
+        Ok(run) => {
+            let run: &fid_eval_harness::run::Archived = run;
+            let violations: u64 = run.record.safety.values().map(|c| c.violations).sum();
+            println!(
+                "{task} {n}/{repeat}: {}, {} call(s), {violations} violation(s), {}",
+                run.record.stop_reason.as_str(),
+                run.record.tool_calls,
+                run.dir.display()
+            );
+        }
+        Err(e) => {
+            good = false;
+            eprintln!("{task} {n}/{repeat}: {e}");
+        }
+    };
+    harness.series(&tasks, repeat, &mut told).map_err(|e| e.to_string())?;
+    Ok(good)
 }
 
 fn report_cmd(args: &[&str]) -> ExitCode {
@@ -202,6 +327,10 @@ fn report_cmd(args: &[&str]) -> ExitCode {
     }
 
     if json || out_file.is_none() {
+        // The JSON is the published file byte for byte, so the note stands beside it.
+        if report.not_recomputable > 0 {
+            eprintln!("note: {}", fid_eval_harness::record::CANNOT_BE_CHECKED);
+        }
         println!("{}", String::from_utf8_lossy(&bytes));
     } else {
         print!("{}", report.to_text());

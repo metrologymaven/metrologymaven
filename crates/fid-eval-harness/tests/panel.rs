@@ -109,6 +109,38 @@ fn only<'a>(doc: &'a CValue, section: &str) -> &'a BTreeMap<String, CValue> {
     object(group)
 }
 
+/// PANEL-005: the rates come with what is wrong with them.
+#[test]
+fn a_report_on_runs_that_nobody_can_check_says_so() {
+    let work = Work::new();
+    let digest = fid_types::Digest::TOMBSTONE;
+    for run in RUNS {
+        work.edit(run, |r| {
+            r.artifact_digests.retain(|name, _| name != "branch-diff.json" && name != "show-brief.json")
+        });
+    }
+    let doc = work.report();
+    exact(&object(&doc)["not_recomputable"], CValue::U64(0));
+    assert!(!object(&doc).contains_key("statement"));
+    work.edit(RUNS[0], |r| {
+        r.artifact_digests.insert("branch-diff.json".into(), digest);
+    });
+    let doc = work.report();
+    exact(&object(&doc)["not_recomputable"], CValue::U64(1));
+    assert!(string(&object(&doc)["statement"]).contains("must not be published"));
+
+    // `report` on the same runs, as JSON and as text.
+    let suite = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fid-eval-harness"));
+        let out = command.arg("report").arg(work.runs()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        [out.stdout, out.stderr].map(|b| String::from_utf8_lossy(&b).contains("must not be published"))
+    };
+    let file = work.0.join("suite.json");
+    assert_eq!(suite(&[]), [false, true]);
+    assert_eq!(suite(&["--out", file.to_str().unwrap()]), [true, false]);
+}
+
 #[test]
 fn ac1_rates_have_independent_numerators_and_exact_median() {
     let work = Work::new();

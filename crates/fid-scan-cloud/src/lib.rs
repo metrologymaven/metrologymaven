@@ -9,6 +9,7 @@
 //! [`write_registered`], see [`reg::report`]). Global registration is in [`reg::global`].
 //! Point filtering, subsampling and normals are in [`process`].
 
+pub mod mgmt;
 pub mod reg;
 
 pub use reg::graph::{pair_graph, pair_graph_with, PairGraph, PairOverlap, ScanInput, DEFAULT_MIN_OVERLAP, MAX_SCANS};

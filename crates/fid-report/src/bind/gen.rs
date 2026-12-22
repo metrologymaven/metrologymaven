@@ -51,6 +51,7 @@ use crate::tmpl::ver::{BuiltinRegistry, ObjectRead};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_io_res::trans::model::TranscriptionRecord;
 use fid_kdec::{Catalog as RuleCatalog, Decision, EvidenceBasis, NotDecidableReason, Outcome as DecOutcome, RuleRef};
+use fid_kunc::statement::{StmtError, UNKNOWN_MARK};
 use fid_kunc::uec::RecordTable;
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason, UncertaintyStatement};
 use fid_num::fmt::{FormatterId, Unit};
@@ -1130,8 +1131,9 @@ fn load_result(
     let statement = match vf.statement() {
         Some(sd) => {
             let sb = lookup.statement(&sd).map_err(|f| map_lookup_fault(block_id, &rid.to_string(), f))?;
-            UncertaintyStatement::parse_canonical_verified(sb.as_bytes(), src_records)
-                .map_err(|_| GenError::StoreInvalid("statement verify"))?
+            UncertaintyStatement::parse_canonical_verified(sb.as_bytes(), src_records).map_err(|e| {
+                GenError::StoreInvalid(if e == StmtError::UnknownMark { UNKNOWN_MARK } else { "statement verify" })
+            })?
         }
         // A record of class UEC-0 needs no statement, since there is nothing to state but the reason.
         None if rv.evidence().class().as_str() == EvidenceClass::Uec0.wire() => {

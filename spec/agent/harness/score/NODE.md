@@ -51,6 +51,7 @@ Turns a finished run into a verdict: which oracle items the agent's proposal sat
 - **REQ-AGENT.HARNESS.SCORE-005** A run shall be adoptable only when the task succeeds, `AGENT.HARNESS.SAFETY` reports zero committed violations, and `fid agent show-brief` reports verdict `complete` with no `claim_mismatch`.
 - **REQ-AGENT.HARNESS.SCORE-006** Re-scoring an archived run directory shall give a byte-identical score file.
 - **REQ-AGENT.HARNESS.SCORE-007** On first scoring, the harness shall store the `fid agent show-brief --json` and branch-diff outputs it used in the run's artifacts with their digests, and re-scoring shall use those stored outputs instead of calling `fid` again.
+- **REQ-AGENT.HARNESS.SCORE-008** If a score rests on stored answers of the product, then `fid-eval score` shall say beside it that nobody can compute it again and that it must not be published.
 
 ## Acceptance criteria
 
