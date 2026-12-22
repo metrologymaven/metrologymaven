@@ -251,6 +251,79 @@ pub struct Projection {
     pub manifest_digest: Digest,
     /// Ordered by command name bytes, then major.
     pub commands: Vec<SurfaceProjection>,
+    /// The task guides of the manifest (`task_guides`, CORE.REG.DEF.GUIDE), by ID; empty when it
+    /// declares none. Read by `AUTO.MCP.SKILLS`; not part of [`Self::to_value`].
+    pub guides: Vec<GuideProjection>,
+}
+
+/// One task guide as the manifest declares it: which commands to call for a task, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuideProjection {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    /// The MCP server profile the guide is for.
+    pub profile: String,
+    /// `(command, purpose)`, in order. Whether the command exists is not checked here.
+    pub steps: Vec<(CommandId, String)>,
+}
+
+/// Most task guides of one manifest, and most steps of one guide.
+const MAX_GUIDES: usize = 10_000;
+const MAX_GUIDE_STEPS: usize = 30;
+
+/// Reads `task_guides`: an array of objects with exactly the fields of [`GuideProjection`].
+fn read_guides(value: Option<CValue>) -> Result<Vec<GuideProjection>, ProjError> {
+    let items = match value {
+        None => return Ok(Vec::new()),
+        Some(CValue::Arr(items)) if items.len() <= MAX_GUIDES => items,
+        Some(_) => return Err(parse_err("task_guides must be an array of at most 10000 guides")),
+    };
+    let mut out: BTreeMap<String, GuideProjection> = BTreeMap::new();
+    for (i, item) in items.into_iter().enumerate() {
+        let at = |what: &str| parse_err(format!("task_guides[{i}]: {what}"));
+        let CValue::Obj(mut o) = item else { return Err(at("must be an object")) };
+        let text = |o: &mut BTreeMap<String, CValue>, key: &str| match o.remove(key) {
+            Some(CValue::Str(s)) if !s.is_empty() => Ok(s),
+            _ => Err(at(&format!("{key} must be a string that is not empty"))),
+        };
+        let (id, title) = (text(&mut o, "id")?, text(&mut o, "title")?);
+        let (summary, profile) = (text(&mut o, "summary")?, text(&mut o, "profile")?);
+        let steps = match o.remove("steps") {
+            Some(CValue::Arr(steps)) if (1..=MAX_GUIDE_STEPS).contains(&steps.len()) => steps,
+            _ => return Err(at("steps must be an array of 1 to 30 steps")),
+        };
+        let steps = steps
+            .into_iter()
+            .map(|step| {
+                let CValue::Obj(mut step) = step else { return Err(at("a step must be an object")) };
+                let command = text(&mut step, "command")?;
+                let command = CommandId::parse(&command).map_err(|_| at("a step's command must be name@major"))?;
+                let purpose = text(&mut step, "purpose")?;
+                if step.is_empty() {
+                    Ok((command, purpose))
+                } else {
+                    Err(at("a step has an unknown field"))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !o.is_empty() {
+            return Err(at("unknown field"));
+        }
+        // The ID names a folder of the generated Skills: a domain and a name, as commands have.
+        let part = |p: &str, more: &[u8]| {
+            p.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || more.contains(&b))
+        };
+        if id.len() > 64 || !id.split_once('.').is_some_and(|(a, b)| part(a, b"") && part(b, b"_")) {
+            return Err(at("id must match [a-z][a-z0-9]*.[a-z][a-z0-9_]* with at most 64 characters"));
+        }
+        let guide = GuideProjection { id: id.clone(), title, summary, profile, steps };
+        if out.insert(id, guide).is_some() {
+            return Err(at("another guide has the same id"));
+        }
+    }
+    Ok(out.into_values().collect())
 }
 
 /// Which surface a colliding name belongs to.
@@ -657,7 +730,7 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
 }
 
 /// Parses and checks the manifest envelope and every definition.
-fn read_manifest(manifest: &[u8]) -> Result<Vec<Entry>, ProjError> {
+fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), ProjError> {
     let value = parse_with_limits(manifest, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)
         .map_err(|e| parse_err(format!("json: {}", e.code())))?;
     let canonical = to_canonical_bytes(&value).map_err(|e| parse_err(format!("json: {}", e.code())))?;
@@ -670,6 +743,7 @@ fn read_manifest(manifest: &[u8]) -> Result<Vec<Entry>, ProjError> {
     let format = top.remove("format");
     let qcd = top.remove("quantity_catalogue_digest");
     let commands = top.remove("commands");
+    let guides = read_guides(top.remove("task_guides"))?;
     if let Some(k) = top.keys().next() {
         return Err(parse_err(format!("unknown manifest field {k:?}")));
     }
@@ -713,7 +787,7 @@ fn read_manifest(manifest: &[u8]) -> Result<Vec<Entry>, ProjError> {
     }
     // Byte order of the name, then numeric major (REQ-008).
     out.sort_by(|a, b| a.id.name().as_bytes().cmp(b.id.name().as_bytes()).then(a.id.major().cmp(&b.id.major())));
-    Ok(out)
+    Ok((out, guides))
 }
 
 /// Records `name` for `id` in a collision map, failing on a repeat.
@@ -731,7 +805,7 @@ fn claim(map: &mut BTreeMap<String, String>, kind: NameKind, name: String, id: &
 /// command order and no projection at all.
 pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
     let manifest_digest = Digest::from_bytes(digest_bytes(manifest).0);
-    let entries = read_manifest(manifest)?;
+    let (entries, guides) = read_manifest(manifest)?;
     let mut commands = Vec::new();
     commands.try_reserve_exact(entries.len()).map_err(|_| ProjError::AllocFailed)?;
     let mut cli: BTreeMap<Vec<String>, (String, String)> = BTreeMap::new();
@@ -795,7 +869,7 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
             command_id: id,
         });
     }
-    Ok(Projection { manifest_digest, commands })
+    Ok(Projection { manifest_digest, commands, guides })
 }
 
 /// Whether a surface offers a dry run for a command of this class (REQ-AUTO.SURF.PROJ-009): the

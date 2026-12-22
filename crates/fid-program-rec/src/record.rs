@@ -165,7 +165,7 @@ fn run_mark(c: &Call<'_>) -> Reply {
 fn run_stop(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let recording = state.recording().ok_or_else(|| refuse(MarkError::NotRecording))?;
-    let path = c.host.history(c.host.branch())?;
+    let path = c.history()?;
     let within = recorded(&path, &recording.start);
     let picked = |i: usize, _: &RecordedCommand| within.get(i) == Some(&true);
     let id = c.host.new_id()?;

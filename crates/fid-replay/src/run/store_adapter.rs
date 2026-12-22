@@ -397,6 +397,7 @@ impl SpanSource for StoreSpanSource<'_> {
                 payload,
                 recorded_outputs: Vec::new(),
                 recorded_decisions: Vec::new(),
+                decisions_unavailable: true,
                 recorded_limits: Vec::new(),
                 observations: Vec::new(),
                 inline_observations: BTreeMap::new(),

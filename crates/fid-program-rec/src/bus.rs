@@ -47,7 +47,7 @@ pub trait ProgramHost: Send + Sync {
     fn metas(&self) -> Result<Arc<BTreeMap<Digest, EntryMeta>>, BusError>;
     /// The commands that lead to the head of `branch`, in order, from the verified journal.
     fn history(&self, branch: &str) -> Result<Vec<RecordedCommand>, BusError>;
-    /// The branch the state view belongs to.
+    /// The branch of the bus. The state view of an agent belongs to its own branch, once it has one.
     fn branch(&self) -> &str;
     /// Whether this build has a handler for the command `name@major`.
     fn wired(&self, command: &str) -> bool;
@@ -359,6 +359,8 @@ pub(crate) struct Call<'a> {
     view: &'a dyn StateView,
     pub(crate) def: &'a CommandDef,
     principal: &'a Principal,
+    /// The branch that the call commits to, which for an agent is its own; that of the bus otherwise.
+    branch: &'a str,
     pub(crate) params: &'a CValue,
 }
 
@@ -383,7 +385,8 @@ impl Handler for Command {
             return Err(HandlerError::Cancelled);
         }
         let host = self.host.as_ref();
-        let call = Call { host, view, def: &self.def, principal: ctx.principal(), params: params.value() };
+        let branch = ctx.commit_branch().or(ctx.review_branch()).unwrap_or(host.branch());
+        let call = Call { host, view, def: &self.def, principal: ctx.principal(), branch, params: params.value() };
         (self.run)(&call).map_err(HandlerError::Refused)
     }
 }
@@ -402,6 +405,17 @@ impl Call<'_> {
 
     pub(crate) fn digest(&self, key: &str) -> Result<Option<Digest>, BusError> {
         self.text(key).map(|t| Digest::parse(t).map_err(|_| schema(&format!("{key} is no digest")))).transpose()
+    }
+
+    /// The commands that lead to the state of this call. An agent's branch does not exist before its first
+    /// entry; until then that is the state of the bus.
+    pub(crate) fn history(&self) -> Result<Vec<RecordedCommand>, BusError> {
+        match self.host.history(self.branch) {
+            Err(BusError::NotFound(NotFoundReason::UnknownBranch, _)) if self.branch != self.host.branch() => {
+                self.host.history(self.host.branch())
+            }
+            found => found,
+        }
     }
 
     pub(crate) fn state(&self) -> Result<ProgramState, BusError> {
@@ -513,7 +527,7 @@ fn run_life(c: &Call<'_>) -> Reply {
     let call = call_of(&command, c.params).map_err(|e| from_life(&e))?;
     let checker = InForce(c.host);
     let view = View { store: state.life(), drafts: &state, provenance: state.provenance(), checker: &checker };
-    let (event, result) = plan(&view, c.principal, c.host.branch(), &call).map_err(|e| from_life(&e))?;
+    let (event, result) = plan(&view, c.principal, c.branch, &call).map_err(|e| from_life(&e))?;
     Ok((vec![c.event(event.to_value())?], Some(result.to_value())))
 }
 
@@ -526,10 +540,12 @@ fn run_adopt(c: &Call<'_>) -> Reply {
 }
 
 fn run_from_journal(c: &Call<'_>) -> Reply {
-    let branch = c.text("branch").unwrap_or(c.host.branch());
     let (from, to) = (c.digest("from")?, c.digest("to")?);
     let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
-    let path = c.host.history(branch)?;
+    let path = match c.text("branch") {
+        Some(branch) => c.host.history(branch)?,
+        None => c.history()?,
+    };
     let id = c.host.new_id()?;
     let shared = c.shared()?;
     let made = c.converting(&|project| convert(&path, (&from, &to), c.text("title"), &shared, id, project))?;

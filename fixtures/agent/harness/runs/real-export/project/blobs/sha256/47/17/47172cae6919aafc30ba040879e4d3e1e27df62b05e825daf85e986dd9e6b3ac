@@ -1,0 +1,1 @@
+{"args":{"name":"group"},"events":[{"body":{"id":"01a29d1b-a168-74c0-8fe4-295962335687","name":"group","parent":"82f1a1b2-4c93-51e1-8133-09e8a4ff6a35"},"type":"GroupCreated"}],"identity":"uid:0","salts":{"args":"5fd13a35454d5052d903034bfe417840","events":"b9c0c0ede24bc78220397800349f6f81","identity":"25e47b2b224679d92340a9e7924596a2"}}

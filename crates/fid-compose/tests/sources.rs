@@ -176,6 +176,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         entries: std::sync::Arc::new(NoHistory),
         seen: None,
         undo: std::sync::Arc::new(NoHistory),
+        replay: None,
         free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();

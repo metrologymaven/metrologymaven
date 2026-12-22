@@ -2,7 +2,7 @@
 //! runs no reviewer has seen. Do not silently substitute one for the other.
 
 use super::{storage::Run, Error};
-use crate::record::{Fraction, UntrustedText};
+use crate::record::{Fraction, UntrustedText, CANNOT_BE_CHECKED};
 use fid_canon::CValue;
 use std::collections::BTreeMap;
 
@@ -75,9 +75,16 @@ pub(super) fn build(runs: &[Run]) -> Result<CValue, Error> {
             human.push(CValue::Obj(row));
         }
     }
-    Ok(CValue::Obj(
-        [("human_adoption".into(), CValue::Arr(human)), ("computed_adoptability".into(), CValue::Arr(computed))].into(),
-    ))
+    let unchecked = runs.iter().filter(|r| r.record.score_cannot_be_checked()).count() as u64;
+    let mut report = BTreeMap::from([
+        ("human_adoption".to_owned(), CValue::Arr(human)),
+        ("computed_adoptability".to_owned(), CValue::Arr(computed)),
+        ("not_recomputable".to_owned(), CValue::U64(unchecked)),
+    ]);
+    if unchecked > 0 {
+        report.insert("statement".to_owned(), CValue::Str(CANNOT_BE_CHECKED.to_owned()));
+    }
+    Ok(CValue::Obj(report))
 }
 
 #[cfg(test)]

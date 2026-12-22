@@ -1,0 +1,50 @@
+# Inspect MCP server profile (spec node AUTO.MCP.SRV): a whole inspection, from import to report.
+format = "fid.mcp-profile"
+version = 1
+name = "inspect"
+title = "Metrology Maven Inspect"
+domains = [
+  "tools",
+  "accept",
+  "agent",
+  "align",
+  "cloud",
+  "compare",
+  "construct",
+  "correlate",
+  "decide",
+  "device",
+  "doctor",
+  "export",
+  "expr",
+  "fit",
+  "geo",
+  "import",
+  "job",
+  "journal",
+  "mesh",
+  "migrate",
+  "program",
+  "project",
+  "rdl",
+  "registry",
+  "report",
+  "request",
+  "script",
+  "settings",
+  "sign",
+  "stats",
+  "unc",
+  "units",
+  "validate",
+  "view",
+]
+commands = []
+front_door = [
+  "tools.search_tools@1",
+  "tools.describe_tool@1",
+  "tools.invoke_readonly@1",
+  "tools.enable_tools@1",
+  "tools.list_domains@1",
+  "tools.get_workflow@1",
+]
