@@ -89,6 +89,10 @@ impl Connector for HostConnector {
         Ok(Box::new(Session { transport, kind: TargetKind::None }))
     }
 
+    fn app(&self) -> Option<fid_ctrl::client::Target> {
+        crate::mcp::app_target()
+    }
+
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
         Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
     }

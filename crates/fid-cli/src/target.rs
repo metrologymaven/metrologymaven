@@ -19,7 +19,7 @@ use fid_surface::inproc::envelope_for;
 use fid_surface::jobs::{KeySource, MonotonicClock, ProgressSubscriber};
 use fid_surface::roots::{is_handle, may_pass_raw_path, PrincipalKind, RootError};
 use fid_surface::{Envelope, ErrorCode};
-use fid_types::{CommandId, SideEffect};
+use fid_types::{CommandId, Digest, SideEffect};
 
 use crate::args::escaped;
 use crate::dispatch::{
@@ -32,6 +32,8 @@ use crate::{ExitCode, Output};
 /// Names the project when neither `--project` nor `--app` is given.
 pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
 
+/// The flag that names the running app.
+const APP: &str = "--app";
 /// The flag that asks for the confirmation by a person.
 const CONFIRM: &str = "--confirm-human";
 /// Longest text of the storage layer or of a lock record that a message repeats, in characters.
@@ -178,6 +180,10 @@ pub trait Connector {
     fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
         Err(OpenError::Store { code: "no_user_settings".into(), detail: "user settings are unavailable".into() })
     }
+    /// Where the running app announces itself; `None` if this computer does not say.
+    fn app(&self) -> Option<fid_ctrl::client::Target> {
+        None
+    }
     /// The session without a project.
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport>;
 }
@@ -234,6 +240,7 @@ fn connect(
     kind: PrincipalKind,
     command: &CommandId,
     class: SideEffect,
+    manifest: &Digest,
 ) -> Result<Box<dyn TargetTransport>, Box<Envelope>> {
     let id = command.as_str();
     let needs_project = !connector.runs_without_project(command);
@@ -241,8 +248,10 @@ fn connect(
     let target = resolve_target(flags, variable, needs_project).map_err(usage)?;
     let project = match target {
         Target::App => {
-            let m = "this build cannot reach the running app (`--app`); nothing was run";
-            return Err(Box::new(Envelope::failed(id, ErrorCode::PreconditionFailed, m, None)));
+            if flags.confirm_human {
+                return Err(Box::new(not_confirmed(command, "the running app cannot be asked for a confirmation")));
+            }
+            return Ok(Box::new(crate::app::connect(connector.app(), manifest, command)?));
         }
         Target::None if flags.confirm_human && id != "stats.register_catalog@1" => {
             return Err(usage(TargetError::ConfirmNeedsProject));
@@ -303,21 +312,31 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
-    let (prepared, kind) = prepare_for(&mut d, argv, connector.principal_kind());
+    // In the app the session is that of an agent, whoever starts this program.
+    let app = argv.iter().any(|a| a == APP);
+    let base = if app { PrincipalKind::Agent } else { connector.principal_kind() };
+    let (prepared, kind) = prepare_for(&mut d, argv, base);
     let (invocation, reserved, json, view) = match prepared {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
         Prepared::Send { invocation, reserved, json, view } => (invocation, reserved, json, view),
     };
-    if argv.iter().any(|a| a == CONFIRM) && !reserved.confirm_human {
-        let m = format!("`{CONFIRM}` stands where a value belongs; a value of that text is written `--flag={CONFIRM}`");
+    let asks = argv.iter().any(|a| a == CONFIRM);
+    if let Some(flag) = [(APP, app && !reserved.app), (CONFIRM, asks && !reserved.confirm_human)]
+        .into_iter()
+        .find_map(|(flag, stray)| stray.then_some(flag))
+    {
+        let m = format!("`{flag}` stands where a value belongs; a value of that text is written `--flag={flag}`");
         let envelope = usage_detail(invocation.command_id.as_str(), "ambiguous_flag", m);
         return Output::new(json, stdout, stderr).finish(&envelope);
     }
     let major = view.domains.values().flatten().flat_map(|c| &c.majors).find(|m| m.command_id == invocation.command_id);
     let opened = match major {
-        Some(m) => connect(connector, &reserved, variable, kind, &invocation.command_id, m.side_effect)
-            .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params)))),
+        Some(m) => {
+            let id = &invocation.command_id;
+            connect(connector, &reserved, variable, kind, id, m.side_effect, &d.tree.manifest_digest)
+        }
+        .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params)))),
         None => {
             let (id, m) = (invocation.command_id.as_str(), "the command is not in the tree; nothing was run");
             Err(Box::new(Envelope::failed(id, ErrorCode::InternalError, m, None)))

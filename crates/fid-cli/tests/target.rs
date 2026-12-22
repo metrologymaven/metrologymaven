@@ -236,8 +236,12 @@ fn select_ac2_ac3_nothing_is_opened_without_one_target() {
     assert_eq!((run.exit, run.log[0].as_str()), (ExitCode::Success, "no project"));
 
     let run = fid(Fake::default(), None, "demo run-w2 --app --json");
-    assert_eq!((run.exit, run.log.len()), (ExitCode::Failed, 0));
-    assert!(run.refusal().1.contains("cannot reach the running app"));
+    let outcome = run.envelope().outcome;
+    assert_eq!((run.exit, outcome, run.log.len()), (ExitCode::NotRun, Outcome::NotRun, 0));
+    assert!(run.out.contains("app_not_found"), "{}", run.out);
+    let run = fid(Fake::default(), None, "demo run-w2 --app --confirm-human --json");
+    assert_eq!((run.exit, run.log.len()), (ExitCode::PolicyRefused, 0), "nobody is asked and nothing is opened");
+    assert_eq!(run.refusal().2.as_deref(), Some("human_confirmation_failed"));
 }
 
 /// SELECT AC-4: what the program says about itself does not depend on a target.

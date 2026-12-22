@@ -54,7 +54,7 @@ updated: 2026-11-17
 - **AC-1** Given the `AUTO.CTRL` test app with fixture project `fixtures/projects/min.fid`, when an MCP test client starts `fid mcp --bridge` and calls `demo_set_offset`, then the app's journal holds the entry on an agent branch and the `fid mcp` process executed no command (fake in-process bus untouched).
 - **AC-2** (error path) Given no app running, then `fid mcp --bridge` fails with `app_unreachable` within 6 s and never answers `tools/list`.
 - **AC-3** (error path) Given a test app built with manifest `fixtures/manifest/min-classes-v2.json`, then bridge fails with `manifest_mismatch` naming both digests.
-- **AC-4** Given a fake server that accepts a call and drops the connection, then the tool result is `no_reply` with the job ID; given a drop before acceptance, `not_run`.
+- **AC-4** Given a fake server that accepts a call and drops the connection, then the tool result is `no_reply` with the job ID; given a drop before acceptance, `no_reply` without one, because the command may have run (REQ-AUTO.CTRL.CLIENT-003).
 - **AC-5** Given `tools/list` in bridge mode, then it equals `fixtures/mcp/modes/bridge-list.json` and contains no M1, S1 or A0 tool.
 
 ## Design

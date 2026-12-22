@@ -1,0 +1,202 @@
+//! AUTO.CLI.TARGET.APP with the real program: `fid --app` against an app over a real project, and
+//! against fake servers that drop the connection.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_canon::CValue;
+use fid_compose::app::{control_handler, AppSessions};
+use fid_compose::{Composition, OpenedProject, ProjectRef};
+use fid_ctrl::server::{Connection, Handler, Replies};
+use fid_ctrl::{Config, MemoryLog, ReplyBody, Request, Server};
+use fid_store::OpenMode;
+use fid_surface::{Envelope, Outcome};
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const JOB: &str = "0190a3b2-0000-7000-8000-000000000007";
+
+fn run(base: Option<&Path>, args: &[&str]) -> (i32, Envelope) {
+    let mut fid = Command::new(env!("CARGO_BIN_EXE_fid"));
+    fid.args(args).arg("--json").env_remove("FID_CTRL_RUNTIME_DIR").env_remove("FID_CTRL_TOKEN_FILE");
+    // `--app` wins over it: a script that sets it must not work on another project by surprise.
+    fid.env("FID_PROJECT", "root:nowhere/p");
+    if let Some(base) = base {
+        fid.env("FID_CTRL_RUNTIME_DIR", base.join("run")).env("FID_CTRL_TOKEN_FILE", base.join("profile/ctrl.token"));
+    }
+    let out = fid.output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap(), Envelope::decode(text.trim_end().as_bytes()).unwrap_or_else(|e| panic!("{e}: {text}")))
+}
+
+fn serve(base: &Path, handler: Arc<dyn Handler>) -> Server {
+    let config = Config::new("127.0.0.1", &base.join("run"), &base.join("profile/ctrl.token"));
+    Server::start(config, handler, Arc::new(MemoryLog::default())).unwrap()
+}
+
+fn reason(e: &Envelope) -> String {
+    text_at(e.result.as_ref().unwrap(), &["reason"]).unwrap()
+}
+
+/// AC-1, and who the app takes the command line for.
+#[test]
+fn ac1_a_command_runs_in_the_app_as_an_agent() {
+    let base = temp_dir("app-target");
+    let dir = new_project(&base);
+    let (bus, guard) = Composition::workspace()
+        .unwrap()
+        .compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap())
+        .unwrap()
+        .into_parts();
+    let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
+
+    let read = ["journal", "list-branches"];
+    let (code, there) = run(Some(&base), &[&read[..], &["--app"]].concat());
+    assert_eq!((code, there.outcome.clone()), (0, Outcome::Computed), "{there:?}");
+    let (code, dry) = run(Some(&base), &["project", "create-group", "--name", "g", "--app", "--dry-run"]);
+    assert_eq!((code, dry.outcome.clone()), (0, Outcome::DryRun), "{dry:?}");
+    // A person at the command line is still an agent there: this only files a request.
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let promote = [
+        &["journal", "promote-branch", "--source", "agent/ctrl/1", "--target", "main", "--source-head", &zero][..],
+        &["--target-head", &zero, "--diff", &zero, "--app"],
+    ]
+    .concat();
+    let (_, filed) = run(Some(&base), &promote);
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    // AC-4: there is no way to ask the person in front of the app, so nothing is sent.
+    let before = journal_headers(&dir).len();
+    let (code, refused) = run(Some(&base), &["project", "create-group", "--name", "g", "--app", "--confirm-human"]);
+    assert_eq!(code, 3, "{refused:?}");
+    assert!(refused.error.unwrap().message.contains("human_confirmation_failed"));
+    assert_eq!(journal_headers(&dir).len(), before);
+
+    let (code, made) = run(Some(&base), &["project", "create-group", "--name", "g", "--app"]);
+    assert_eq!((code, made.outcome.clone()), (0, Outcome::Committed), "{made:?}");
+    server.stop().unwrap();
+    drop(guard);
+    let headers = journal_headers(&dir);
+    let last = headers.last().unwrap();
+    assert_eq!(text_at(last, &["principal", "kind"]).unwrap(), "agent");
+    assert!(text_at(last, &["branch"]).unwrap().starts_with("agent/ctrl/"));
+    assert!(headers.iter().all(|h| text_at(h, &["branch"]).unwrap() != "main"), "nothing reached main");
+
+    // The same read headless gives the same envelope, but for what the agent did since.
+    let base = temp_dir("app-target-headless");
+    new_project(&base);
+    let mut host = host(plain_host(), fid_bus_api::PortKind::Cli, roots("projects", "export", &base));
+    host.open_project(ProjectRef::Handle("root:projects/p".into()), OpenMode::Read).unwrap();
+    let mut t = tracker(host.into_transport());
+    let here = send(&mut t, "journal.list_branches@1", obj(&[]));
+    drop(t);
+    assert_eq!(here.encode().unwrap(), there.encode().unwrap());
+}
+
+#[test]
+fn ac2_without_an_app_nothing_runs() {
+    let base = temp_dir("app-target-none");
+    // A place where apps have announced themselves, with none there now.
+    serve(&base, Arc::new(Fake { says: Says::Nothing, manifest: None, got: sync_channel(1).0, held: Arc::default() }))
+        .stop()
+        .unwrap();
+    // A debug build needs seconds to start; the 6 s are for looking for the app.
+    let start = Instant::now();
+    assert_eq!(run(None, &["project", "create-group", "--name", "g", "--app", "--confirm-human"]).0, 3);
+    let starting = start.elapsed();
+    for app in [None, Some(base.as_path())] {
+        let start = Instant::now();
+        let (code, e) = run(app, &["project", "create-group", "--name", "g", "--app"]);
+        assert_eq!((code, e.outcome.clone()), (6, Outcome::NotRun));
+        assert_eq!(reason(&e), "app_not_found");
+        assert!(start.elapsed() < 2 * starting + Duration::from_secs(6));
+    }
+}
+
+/// What the fake app says to a command before the test stops it.
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    Nothing,
+    Accepted,
+    Refused,
+}
+
+struct Fake {
+    says: Says,
+    manifest: Option<String>,
+    got: SyncSender<String>,
+    held: Arc<Mutex<Vec<Replies>>>,
+}
+
+struct Line(Says, SyncSender<String>, Arc<Mutex<Vec<Replies>>>);
+
+impl Handler for Fake {
+    fn handle(&self, _: &Request) -> ReplyBody {
+        panic!("every request goes to the connection")
+    }
+    fn connect(&self) -> Option<Box<dyn Connection>> {
+        Some(Box::new(Line(self.says, self.got.clone(), Arc::clone(&self.held))))
+    }
+    fn manifest_digest(&self) -> Option<String> {
+        self.manifest.clone()
+    }
+}
+
+impl Connection for Line {
+    fn request(&mut self, req: Request, replies: Replies) {
+        let accepted = obj(&[("job", CValue::Str(JOB.into())), ("kind", CValue::Str("accepted".into()))]);
+        let event = match self.0 {
+            Says::Nothing => None,
+            Says::Accepted => Some(accepted),
+            Says::Refused => Some(fid_ctrl::msg::coded_error_event("unknown_op", "no")),
+        };
+        if let Some(event) = event {
+            replies.send(ReplyBody::Event(event)).unwrap();
+        }
+        self.2.lock().unwrap().push(replies);
+        self.1.send(req.op.as_str().to_string()).unwrap();
+    }
+}
+
+/// AC-3: the connection drops after the acceptance, and before it, when the app may have run the
+/// command all the same; and an app that refuses the request has not run it.
+#[test]
+fn ac3_a_dropped_connection_is_reported_as_it_is() {
+    let surface = fid_compose::mcp::workspace_surface().unwrap();
+    for (says, name, code, outcome) in [
+        (Says::Accepted, "accepted", 7, Outcome::NoReply),
+        (Says::Nothing, "silent", 7, Outcome::NoReply),
+        (Says::Refused, "refused", 6, Outcome::NotRun),
+    ] {
+        let base = temp_dir(&format!("app-target-{name}"));
+        let (got, seen) = sync_channel(4);
+        let manifest = Some(surface.manifest_digest().to_string());
+        let server = serve(&base, Arc::new(Fake { says, manifest, got, held: Arc::default() }));
+        let asked = {
+            let base = base.clone();
+            std::thread::spawn(move || run(Some(&base), &["project", "create-group", "--name", "g", "--app"]))
+        };
+        assert_eq!(seen.recv_timeout(Duration::from_secs(20)).unwrap(), "command.execute");
+        server.stop().unwrap();
+        let (exit, e) = asked.join().unwrap();
+        assert_eq!((exit, e.outcome.clone()), (code, outcome), "{e:?}");
+        assert_eq!(e.job_id.as_deref(), (says == Says::Accepted).then_some(JOB));
+    }
+}
+
+/// An app of another version could understand the command that was typed as another one.
+#[test]
+fn an_app_with_another_manifest_gets_nothing() {
+    for manifest in [None, Some(format!("sha256:{}", "ab".repeat(32)))] {
+        let base = temp_dir("app-target-other");
+        let (got, seen) = sync_channel(4);
+        let server = serve(&base, Arc::new(Fake { says: Says::Accepted, manifest, got, held: Arc::default() }));
+        let (code, e) = run(Some(&base), &["project", "create-group", "--name", "g", "--app"]);
+        assert_eq!((code, reason(&e).as_str()), (6, "manifest_mismatch"));
+        assert!(seen.try_recv().is_err());
+        server.stop().unwrap();
+    }
+}

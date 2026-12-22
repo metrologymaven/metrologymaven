@@ -143,7 +143,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 /// Where a running app announces itself, as `fid ctrl` is told it: until the platform fixes the
 /// locations, both have to be in the environment.
-fn app_target() -> Option<Target> {
+pub(crate) fn app_target() -> Option<Target> {
     let path = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     Some(Target {
         runtime_dir: path(RUNTIME_DIR_ENV)?,
