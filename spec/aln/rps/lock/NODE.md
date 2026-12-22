@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align run-rps]
 mcp: [align_run_rps]
 journal: [align.run_rps@1]
-updated: 2026-11-16
+built_in: [fid-align-solve, fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.RPS.LOCK: RPS alignment with per-point direction locks

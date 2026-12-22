@@ -101,7 +101,7 @@ pub enum IoKind {
     TooDeep,
     /// A file on disk below a hashed directory, or a Cargo configuration file, is not tracked.
     Untracked,
-    /// `git ls-files` could not be run or its output is malformed.
+    /// The output of `git ls-files` is malformed.
     Git,
 }
 
@@ -139,6 +139,8 @@ pub enum ImplError {
     /// A source file or directory could not be read (build time only); `path` is relative to
     /// the workspace root, or the metadata file's path as given.
     Io { path: String, kind: IoKind },
+    /// Git could not list the tracked files of the workspace `path`; `reason` is what it said.
+    Git { path: String, reason: String },
     /// The `cargo metadata` file is malformed or describes a layout the digest cannot cover.
     MetadataInvalid { reason: &'static str },
     /// The registrations or the allowlist are malformed (duplicates).
@@ -153,6 +155,7 @@ impl ImplError {
             ImplError::NoRegisteringCrate { .. } => "no_registering_crate",
             ImplError::NotAllowlisted { .. } => "not_allowlisted",
             ImplError::Io { .. } => "io",
+            ImplError::Git { .. } => "git",
             ImplError::MetadataInvalid { .. } => "metadata_invalid",
             ImplError::InputInvalid { .. } => "input_invalid",
         }
@@ -168,6 +171,7 @@ impl fmt::Display for ImplError {
                 write!(f, "not_allowlisted: crate {crate_name:?} in the closure of {algorithm}")
             }
             ImplError::Io { path, kind } => write!(f, "io: {}: {path:?}", kind.code()),
+            ImplError::Git { path, reason } => write!(f, "git: {path:?}: {reason}"),
             ImplError::MetadataInvalid { reason } => write!(f, "metadata_invalid: {reason}"),
             ImplError::InputInvalid { reason } => write!(f, "input_invalid: {reason}"),
         }

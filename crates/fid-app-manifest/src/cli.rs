@@ -8,13 +8,18 @@ use crate::{load_manifest, Catalogues};
 use std::path::PathBuf;
 
 /// Usage text.
-pub const USAGE: &str = "usage: fid-app-manifest check --manifest <file> --catalogues <dir> [--seeds <dir>]\n";
+pub const USAGE: &str = "usage: fid-app-manifest check --manifest <file> --catalogues <dir> [--seeds <dir>]\n       fid-app-manifest export-status --manifests <dir> --apps <file> --registry-manifest <file> --out <dir>\n";
 const MAX_ARGS: usize = 7;
 
 /// Runs the command line `args` (without the program name) and returns the exit code,
 /// stdout and stderr.
 pub fn run_cli(args: &[String]) -> (i32, String, String) {
     let usage = |why: &str| (2, String::new(), format!("fid-app-manifest: {why}\n{USAGE}"));
+    if let Some((sub, rest)) = args.split_first() {
+        if sub == "export-status" {
+            return crate::export::run(rest);
+        }
+    }
     if args.len() > MAX_ARGS {
         return usage("too many arguments");
     }

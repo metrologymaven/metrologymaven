@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align compare-alignments]
 mcp: [align_compare_alignments]
 journal: [align.compare_alignments@1]
-updated: 2026-11-16
+built_in: [fid-align-solve, fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.QA.CMP: Comparison of two alignments
@@ -77,7 +78,7 @@ Answers "how different are these two alignments?" as numbers: the relative trans
 
 ## Open questions
 
-- None blocking.
+- **AC-5:** the digest pinned in `crates/fid-align/tests/compare.rs` is this code's own output on x86-64, not an independent reference. The same digest came out on aarch64 emulated with qemu. macOS on ARM has not confirmed it yet.
 
 ## Children
 

@@ -22,6 +22,9 @@
 //!   rotated files beyond `keep`. A line is written whole with one
 //!   `write_all`; a line that would take the current file past `max_bytes` goes to a fresh
 //!   file, so no line is split across files. A line longer than [`MAX_LINE_BYTES`] is refused.
+//! - **Links.** The directory and the current file must not be links: a line would land in the file
+//!   that the link names. Not covered: a link higher up in the path, and on Windows a file that is
+//!   replaced between the check and the opening.
 //! - **Flush.** Lines are not fsynced one by one (the Activity Log is not a record of state);
 //!   the file is synced at rotation and at [`ActivityLog::close`] or drop.
 //! - **Recovery.** The directory is opened lazily at the first write and again after any
@@ -226,6 +229,7 @@ struct State {
 
 /// The local, unchained, rotating Activity Log.
 pub struct ActivityLog {
+    /// Empty for a log that writes nowhere.
     dir: PathBuf,
     config: ActivityLogConfig,
     manifests: Manifests,
@@ -246,6 +250,12 @@ impl ActivityLog {
     /// `manifests` are the registry and kernel manifests stamped on lifecycle records.
     pub fn new(dir: impl Into<PathBuf>, config: ActivityLogConfig, manifests: Manifests) -> ActivityLog {
         ActivityLog::with_clock(dir, config, manifests, Arc::new(SystemUtc))
+    }
+
+    /// A log with no place to write, for a process that has no project open. Every write is an
+    /// [`UNAVAILABLE`] warning and no file is touched.
+    pub fn nowhere(manifests: Manifests) -> ActivityLog {
+        ActivityLog::new(PathBuf::new(), ActivityLogConfig::default(), manifests)
     }
 
     /// [`ActivityLog::new`] with an injected wall clock.
@@ -427,8 +437,14 @@ impl ActivityLog {
 
     /// Opens (creating if needed) the directory and the current file.
     fn open_current(&self, st: &mut State) -> Result<(), ActivityWarning> {
+        if self.dir.as_os_str().is_empty() {
+            return Err(ActivityWarning::new("no project is open, so there is no Activity Log"));
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| ActivityWarning::new(format!("create {}: {e}", self.dir.display())))?;
+        if !std::fs::symlink_metadata(&self.dir).is_ok_and(|m| m.is_dir()) {
+            return Err(ActivityWarning::new(format!("{} is a link, not a folder", self.dir.display())));
+        }
         if st.lock.is_none() {
             let lock = self.dir.join(LOCK_FILE);
             OpenOptions::new()
@@ -441,12 +457,7 @@ impl ActivityLog {
         let rotated = self.rotated()?;
         st.next_rotation = rotated.last().map_or(1, |(n, _)| n.saturating_add(1));
         let path = self.dir.join(CURRENT_FILE);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .open(&path)
-            .map_err(|e| ActivityWarning::new(format!("open {}: {e}", path.display())))?;
+        let mut file = open_own(&path).map_err(|e| ActivityWarning::new(format!("open {}: {e}", path.display())))?;
         let mut size = file.metadata().map_err(|e| ActivityWarning::new(format!("stat {CURRENT_FILE}: {e}")))?.len();
         if size > 0 && last_byte(&mut file, size)? != b'\n' {
             file.write_all(b"\n").map_err(|e| ActivityWarning::new(format!("repair {CURRENT_FILE}: {e}")))?;
@@ -530,6 +541,31 @@ impl Drop for ActivityLog {
             let _ = std::fs::remove_file(lock);
         }
     }
+}
+
+/// Opens `path` for appending, creating it if it is missing, and never through a link: the lines
+/// would go into whatever file the link names. A new file is made with `create_new`, which does not
+/// follow a link; one that exists has to be a plain file, and still the same one once it is open.
+fn open_own(path: &Path) -> std::io::Result<File> {
+    match OpenOptions::new().read(true).append(true).create_new(true).open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        done => return done,
+    }
+    let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "is a link, not a plain file");
+    let named = std::fs::symlink_metadata(path)?;
+    if !named.is_file() {
+        return Err(refused());
+    }
+    let file = OpenOptions::new().read(true).append(true).open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(refused());
+        }
+    }
+    Ok(file)
 }
 
 fn last_byte(file: &mut File, size: u64) -> Result<u8, ActivityWarning> {

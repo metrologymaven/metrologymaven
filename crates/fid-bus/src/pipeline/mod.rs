@@ -98,6 +98,12 @@
 //! effects for each listed command against one view and commits nothing; only a `system`
 //! principal may call it (`policy/system_only`).
 //!
+//! **Commands that append their own entry.** The first entries of a new project go to that
+//! project's journal, and the source's entry of a save-as must follow the rename of the copy under
+//! one commit lock ([`crate::handler::OWN_ENTRY_COMMANDS`]). For these two commands stages 1 to 7
+//! run as for any other, the commit lock is held around the handler, and stage 8 appends nothing:
+//! the entry in the result is the one the handler names. No other command can do this.
+//!
 //! **Deferred to other leaves** (see the leaf's NODE.md): `human_assertion` (`TRUST.ESIG`),
 //! `promoted_from`/`head_move` (`CORE.JRN.BR.PROMO`), and multi-entry leading session headers
 //! (`CORE.PRJ.CONT.LIFE` Part 2). Appends made outside the bus (not through [`Bus::execute`])
@@ -129,8 +135,8 @@ use crate::error::{
     ValidationReason,
 };
 use crate::handler::{
-    effects_check, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType, ExecCaps,
-    HandlerCtx, HandlerError, HandlerSet, StateView,
+    effects_check, own_entry, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType,
+    ExecCaps, HandlerCtx, HandlerError, HandlerSet, StateView,
 };
 use crate::observe::{CallRecord, EGRESS_RESPONSE, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
@@ -2101,6 +2107,32 @@ impl Bus {
                 (events, sources, Some(sent.result), PreparedBatch::new(Vec::new()))
             }
             Stage3Exec::Handler { approval } => {
+                // A handler that appends its own entry does so under the commit lock, on a bus
+                // that could commit now.
+                let own = own_entry(&def.id, def.major).filter(|_| !inv.dry_run);
+                let _lock = match own {
+                    Some(main_only) => {
+                        if approval.is_some() {
+                            return Err(invariant("a command that appends its own entry cannot carry an approval"));
+                        }
+                        if main_only && target.as_ref().is_none_or(|t| t.branch.as_str() != MAIN) {
+                            return Err(BusError::Policy(
+                                PolicyReason::BadRoot,
+                                Detail::new(&format!("{} is only allowed on branch main", inv.command.as_str())),
+                            ));
+                        }
+                        let Ok(lock) = self.handle.sync.commit_lock.lock() else {
+                            self.handle.poison();
+                            return Err(invariant(
+                                "an earlier commit panicked; the bus is poisoned; reopen the project",
+                            ));
+                        };
+                        self.handle.refuse_if_poisoned()?;
+                        Some(lock)
+                    }
+                    None => None,
+                };
+                let append_unknown = Cell::new(false);
                 let ran = run_stage_with_permits(
                     &self.handle.handlers,
                     inv.command.as_str(),
@@ -2110,8 +2142,21 @@ impl Bus {
                     &ctx,
                     inv.dry_run,
                     self.handle.handshake_hosts.as_deref(),
-                )?;
+                    &append_unknown,
+                );
+                if own.is_some() && append_unknown.get() {
+                    self.handle.poison();
+                }
+                let ran = ran?;
                 self.enter(at, Stage::Effects)?;
+                let committed = ran.committed();
+                if committed.is_some() != own.is_some() {
+                    return Err(invariant(&format!(
+                        "{} {} its own entry",
+                        inv.command.as_str(),
+                        if own.is_some() { "did not append" } else { "may not append" }
+                    )));
+                }
                 let unchanged = def.side_effect == SideEffect::W1 && approval.is_none() && ran.unchanged();
                 let CheckedOutcome { checked, result, prepared: raw_prepared } = ran.check(&ctx)?;
                 let prepared = PreparedBatch::new(raw_prepared);
@@ -2120,6 +2165,9 @@ impl Bus {
                     resolved.validate_result(val)?;
                 }
                 let (_, _, mut events) = checked.into_parts();
+                if let Some(entry) = committed {
+                    return Ok(CommandResult::Done { result, events, entry: Some(entry), activity: None });
+                }
                 if unchanged {
                     return Ok(if inv.dry_run {
                         CommandResult::DryRun { events }

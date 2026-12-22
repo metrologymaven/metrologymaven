@@ -47,6 +47,7 @@ Runs RDL cases against the kernel and decides pass or fail per case: the absolut
 - **REQ-UNC.RDL.AST-004** When a self-test run completes without `--dry-run`, the system shall journal one `rdl.run_selftest@1` event whose record holds the kernel manifest digest, artifact digest, release or subset digest, MPE table version and per-case outcome.
 - **REQ-UNC.RDL.AST-005** If a case's aim is not provided by the running kernel, then the runner shall record the case as `not_applicable`, not as passed, and the run summary shall count it.
 - **REQ-UNC.RDL.AST-006** Axis directions shall be compared without sign (the angle between lines), and axis locations by the distance from the computed axis point to the reference axis line.
+- **REQ-UNC.RDL.AST-007** If the kernel refuses a case for exactly the reason that `rdl-refusals@1` states for this data set and this version of the fit, then the runner shall record the case as `refused_as_stated`, neither passed nor failed, and count it. Any other refusal shall fail the case. An answer to such a case by this version of the fit shall fail it with the error `answered_although_a_refusal_is_stated`, without a comparison.
 
 ## Acceptance criteria
 
@@ -56,11 +57,13 @@ Runs RDL cases against the kernel and decides pass or fail per case: the absolut
 - **AC-4** Given a case with aim `fit.torus.ls` that the kernel lacks, then it is `not_applicable` and counted separately.
 - **AC-5** (dry run) Given `--dry-run`, then the record is returned and the journal head is unchanged.
 - **AC-6** (replay) Given the journal from AC-1, when replayed in exact mode on the same platform class, then the outcome is `IDENTICAL`.
+- **AC-7** Given a sphere case whose points cover 10 degrees, when the kernel refuses it with `insufficient_coverage`, then it is `refused_as_stated` and the outcome of the run is `passed_except_stated_refusals`; with another reason, from another version of the fit or with any answer, the run is `failed`. A fit whose coverage check is switched off therefore fails, although its answers are within the MPE.
 
 ## Design
 
 - **Registry command(s):** `rdl.run_selftest@1` (W2; `release: String | subset: ImportHandle`, `mpe_table: String = "rdl-mpe@1"`, `dry_run: bool`; returns `RunRecord`).
-- **Data structures:** `RunRecord { kernel_manifest_digest, artifact_digest, set_digest, mpe_table, cases: Vec<CaseOutcome{id, outputs: Vec<{name, abs_d_plus_ud, mpe, pass}>, verdict}>, summary{passed, failed, not_applicable} }`.
+- **Data structures:** `RunRecord { kernel_manifest_digest, artifact_digest, set_digest, mpe_table, cases: Vec<CaseOutcome{id, outputs: Vec<{name, abs_d_plus_ud, mpe, pass}>, verdict}>, summary{passed, failed, not_applicable, refused_as_stated}, refusals_table, outcome }` (`rdl-selftest-run/v2`). `outcome` is `passed`, `passed_except_stated_refusals`, `incomplete` or `failed`; `passed` is true only for the first. A run in which no case passed is `incomplete` unless one failed.
+- **Stated refusals `rdl-refusals@1`:** four data sets by their full ID (the generated cases of circle and sphere on 5 and 10 degrees), each with version `1.0.0` of the fit and the reason `insufficient_coverage`. The default parameters of these fits ask for 20 degrees, because a result on less would be unreliable (`KRN.MAN.VAL.TRUTH` AC-2). They are properties of the fits and not of the data, so they are in the program and not in the release.
 - **Algorithm:** for each case in ID order, convert inputs to SI as declared by the record, call the kernel through the bus with the case aim, compare each output with its comparison function using `fid-num` operations, evaluate |d| + U_d ≤ MPE with exact comparison of the decimal MPE.
 - **Errors:** `release_not_found`, `subset_invalid`, kernel errors recorded per case as `error` verdict (failing the case).
 - **Determinism:** D1 (outcome depends on the artifact's outputs; the WASM reference artifact is D0).

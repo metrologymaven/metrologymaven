@@ -69,6 +69,9 @@ The `chart` block kind: places a trend chart, histogram, control chart or vector
 
 - Phase P1b: the series sources (`RPT.STATS`) start in P1b; P1a reports ship without chart blocks, and the PDF exporter reports `report.unsupported_block` for charts until `RPT.OUTPUT.PDF.CHART` lands.
 - LVM sits above RPT in the L2 order, so vector group plots arrive through the `SeriesProvider` registry, never through a code edge from RPT to LVM.
+- **Not marked built (2026-12-22):** the command `report.set_chart_block@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project chart provider and report backend adapter). The library functions and their tests exist.
+- **Labels and drawn values.** A data label and a reference-line label must show the drawn value to the last place printed, else the block is refused. The series has no value for an axis tick, an annotation or a legend entry, so nothing checks those texts (`crates/fid-report/src/blocks/chart/labels.rs`, `validate`). An angle in degrees, minutes and seconds is refused, because its text is not one number.
+- AC-4 is checked by `tools/rpt_float_lint.py`, which allows floats in `fid_report::fmt` only.
 
 ## Children
 

@@ -1,0 +1,1 @@
+{"cases":["ors:mini-b/flatness.001","ors:mini-b/flatness.002","ors:mini-b/flatness.003"],"changelog":[{"cases":[],"reason":"Synthetic cases for the runner.","version":"1.0.0"}],"dmt_digest":"sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2","licence":"CC-BY-4.0","name":"ors-mini-b","schema":"ors-suite/v1","version":"1.0.0"}

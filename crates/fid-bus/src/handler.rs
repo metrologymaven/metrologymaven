@@ -41,6 +41,7 @@ use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_IN
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
 use fid_types::{CommandId, CommandName, SideEffect};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::OpenOptions;
@@ -294,6 +295,26 @@ impl CancelToken {
     /// A token that shows the flag of a caller.
     pub fn of(flag: Arc<dyn CancelFlag>) -> Self {
         CancelToken { flag: Some(Flag::Caller(flag, Arc::default())) }
+    }
+
+    /// A flag for a kernel loop that polls one; `None` for a token that is never cancelled. The flag of a
+    /// caller is no such flag, so a thread looks at it as long as the returned one is held.
+    pub fn flag(&self) -> Option<Arc<AtomicBool>> {
+        match self.flag.as_ref()? {
+            Flag::Source(flag) => Some(Arc::clone(flag)),
+            Flag::Caller(..) => {
+                let (token, out) = (self.clone(), Arc::new(AtomicBool::new(self.is_cancelled())));
+                let seen = Arc::clone(&out);
+                // Without the thread the loop still ends, and the look after it still counts.
+                let _ = std::thread::Builder::new().name("cancel".to_string()).spawn(move || {
+                    while Arc::strong_count(&seen) > 1 && !seen.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        seen.store(token.is_cancelled(), Ordering::Release);
+                    }
+                });
+                Some(out)
+            }
+        }
     }
 
     /// True once cancellation was requested.
@@ -672,6 +693,21 @@ impl From<BusError> for HandlerError {
     }
 }
 
+/// The commands whose entry the bus cannot append itself (`CORE.PRJ.CONT.LIFE` REQ-001, REQ-011):
+/// the first entries of a new project belong to that project's journal, not to the one this bus
+/// commits to, and the source's entry of a save-as is only valid between the rename of the copy
+/// and the end of the same commit lock. Their handlers append and call [`ExecCaps::set_committed`].
+/// The pipeline runs every earlier stage and the effects check as for any other command, and holds
+/// the bus's commit lock around the handler. `true` marks a command allowed on branch `main` only.
+pub const OWN_ENTRY_COMMANDS: [(&str, bool); 2] =
+    [("project.create_project@1", false), ("project.save_project_as@1", true)];
+
+/// Whether `name@major` is one of [`OWN_ENTRY_COMMANDS`], and if so its `main`-only mark.
+pub(crate) fn own_entry(name: &str, major: u32) -> Option<bool> {
+    let id = format!("{name}@{major}");
+    OWN_ENTRY_COMMANDS.iter().find(|(c, _)| *c == id).map(|(_, main_only)| *main_only)
+}
+
 /// Scoped execution capabilities granted by the pipeline for Stage 6 (`CORE.BUS.PIPE.STAGE`
 /// REQ-011, `CORE.BUS.POL.EGRESS` REQ-004, REQ-010).
 ///
@@ -681,6 +717,8 @@ pub struct ExecCaps<'a, 's> {
     dry_run: bool,
     net_permit: Option<&'a NetPermit<'s>>,
     handshake_permit: Option<&'a HandshakePermit<'s>>,
+    committed: Cell<Option<Digest>>,
+    unknown: Cell<bool>,
 }
 
 impl<'a, 's> ExecCaps<'a, 's> {
@@ -689,7 +727,7 @@ impl<'a, 's> ExecCaps<'a, 's> {
         net_permit: Option<&'a NetPermit<'s>>,
         handshake_permit: Option<&'a HandshakePermit<'s>>,
     ) -> Self {
-        ExecCaps { dry_run, net_permit, handshake_permit }
+        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None), unknown: Cell::new(false) }
     }
 
     /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler
@@ -710,6 +748,28 @@ impl<'a, 's> ExecCaps<'a, 's> {
     /// runs and on every other command class.
     pub fn handshake_permit(&self) -> Option<&'a HandshakePermit<'s>> {
         self.handshake_permit
+    }
+
+    /// Reports that the handler itself appended the command's entry, whose hash is `entry`. Only
+    /// the commands of [`OWN_ENTRY_COMMANDS`] may, and they must: the pipeline then appends
+    /// nothing. From any other command this is `internal/invariant_violated`.
+    pub fn set_committed(&self, entry: Digest) {
+        self.committed.set(Some(entry));
+    }
+
+    pub(crate) fn committed(&self) -> Option<Digest> {
+        self.committed.get()
+    }
+
+    /// Reports that the handler of one of [`OWN_ENTRY_COMMANDS`] cannot tell whether its append went
+    /// through ([`crate::AppendOutcome::Unknown`]). The bus is then poisoned, as after a commit of its
+    /// own that ended so.
+    pub fn set_append_unknown(&self) {
+        self.unknown.set(true);
+    }
+
+    pub(crate) fn append_unknown(&self) -> bool {
+        self.unknown.get()
     }
 }
 
@@ -1167,6 +1227,8 @@ pub(crate) struct Ran<'s> {
     events: Vec<Event>,
     result: Option<CValue>,
     prepared: Vec<Box<dyn PreparedFile>>,
+    /// The entry the handler appended itself ([`ExecCaps::set_committed`]).
+    committed: Option<Digest>,
 }
 
 impl Drop for Ran<'_> {
@@ -1201,16 +1263,27 @@ pub(crate) fn run_stage_extended<'s>(
 ) -> Result<Ran<'s>, BusError> {
     let entry = set.entry(id)?;
     let outcome = entry.handler.run_extended(view, params, ctx, caps).map_err(HandlerError::into_bus_error)?;
-    if ctx.stops_commit(entry.def.side_effect).is_some_and(CancelToken::is_cancelled) {
+    // What the handler has appended itself cannot be cancelled any more.
+    if caps.committed().is_none() && ctx.stops_commit(entry.def.side_effect).is_some_and(CancelToken::is_cancelled) {
         for file in outcome.prepared {
             file.discard();
         }
         return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("cancel requested during handler")));
     }
-    Ok(Ran { entry, events: outcome.events, result: outcome.result, prepared: outcome.prepared })
+    Ok(Ran {
+        entry,
+        events: outcome.events,
+        result: outcome.result,
+        prepared: outcome.prepared,
+        committed: caps.committed(),
+    })
 }
 
 impl Ran<'_> {
+    pub(crate) fn committed(&self) -> Option<Digest> {
+        self.committed
+    }
+
     pub(crate) fn unchanged(&self) -> bool {
         self.events.is_empty()
             && self.prepared.is_empty()

@@ -65,7 +65,7 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
         ],
     );
     let result = rec(
-        &["preview", "badge", "values", "status", "params", "actual_digest", "nominal_digest"],
+        &["preview", "badge", "values", "status", "params", "actual_digest", "nominal_digest", "alignment"],
         [
             ("preview", obj([("type", s("boolean")), ("const", V::Bool(true))])),
             ("badge", ty("string")),
@@ -74,14 +74,16 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
             ("params", ty("object")),
             ("actual_digest", ty("string")),
             ("nominal_digest", ty("string")),
+            ("alignment", ty("object")),
         ],
     );
     let resident = rec(
-        &["preview", "badge", "point_count"],
+        &["preview", "badge", "point_count", "alignment"],
         [
             ("preview", obj([("type", s("boolean")), ("const", V::Bool(true))])),
             ("badge", ty("string")),
             ("point_count", ty("integer")),
+            ("alignment", ty("object")),
         ],
     );
     let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);

@@ -532,6 +532,52 @@ fn one_writer_per_directory() {
     check_line(&lines[1], 2);
 }
 
+/// A log with no place to write gives a warning for each write and touches no file.
+#[test]
+fn a_log_that_writes_nowhere() {
+    let log = ActivityLog::nowhere(manifests());
+    let e = log.append(&call(SideEffect::R0, 1)).unwrap_err();
+    assert_eq!(e.code, UNAVAILABLE);
+    assert!(e.detail.contains("no project is open"), "{}", e.detail);
+    assert_eq!(log.warning_count(), 1);
+    for name in [CURRENT_FILE, LOCK_FILE] {
+        assert!(!Path::new(name).exists(), "{name} is not made in the working directory");
+    }
+}
+
+/// The lines never go through a link: neither as the file (also one that names nothing yet) nor as
+/// the folder.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let t = TempDir::new("link");
+    let write = |dir: &Path| {
+        let log = ActivityLog::new(dir, ActivityLogConfig::default(), manifests());
+        log.append(&call(SideEffect::R0, 1))
+    };
+    let victim = t.p("victim");
+    std::fs::write(&victim, b"mine").unwrap();
+    for (tag, target) in [("a", victim.clone()), ("b", t.p("missing"))] {
+        let dir = t.p(tag);
+        std::fs::create_dir(&dir).unwrap();
+        symlink(target, dir.join(CURRENT_FILE)).unwrap();
+        let e = write(&dir).unwrap_err();
+        assert_eq!(e.code, UNAVAILABLE);
+        assert!(e.detail.contains("is a link"), "{}", e.detail);
+    }
+    assert_eq!(std::fs::read(&victim).unwrap(), b"mine");
+    assert!(!t.p("missing").exists());
+
+    let real = t.p("real");
+    std::fs::create_dir(&real).unwrap();
+    symlink(&real, t.p("dir")).unwrap();
+    let e = write(&t.p("dir")).unwrap_err();
+    assert!(e.detail.contains("is a link, not a folder"), "{}", e.detail);
+    assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+    write(&real).unwrap();
+}
+
 /// Rotation never replaces a file: a rotated name that appeared after the log opened is
 /// skipped and left as it was.
 #[test]

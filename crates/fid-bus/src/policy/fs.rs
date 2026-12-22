@@ -256,7 +256,8 @@ fn storage(e: &io::Error) -> BusError {
 }
 
 /// Maps a failed file-system call: a capability escape is `outside_root`, a missing file
-/// `precondition/false`, an existing one `would_overwrite`, anything else `internal/storage`.
+/// or one without permission `precondition/false`, an existing one `would_overwrite`, anything else
+/// `internal/storage`.
 fn io_refusal(e: &io::Error) -> BusError {
     if is_escape(e) {
         return outside("the path leads outside its approved root");
@@ -265,6 +266,8 @@ fn io_refusal(e: &io::Error) -> BusError {
         missing("the file or its folder does not exist")
     } else if e.kind() == io::ErrorKind::AlreadyExists {
         policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+    } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+        missing("the operating system does not permit this in that folder")
     } else {
         storage(e)
     }
@@ -560,6 +563,8 @@ impl std::error::Error for RootsError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roots {
     roots: BTreeMap<RootId, Root>,
+    /// Why the machine settings are not used, if they are not.
+    refused: Option<String>,
 }
 
 impl Roots {
@@ -612,7 +617,7 @@ impl Roots {
             }
             roots.insert(id.clone(), Root { id, kind, path, extensions });
         }
-        Ok(Roots { roots })
+        Ok(Roots { roots, refused: None })
     }
 
     /// Reads [`ROOTS_KEY`] through the settings layer (CORE.STO.SET, read only), with the
@@ -632,6 +637,52 @@ impl Roots {
         let (values, warnings) = resolve_settings(&registry, sources, |d| d.key() == ROOTS_KEY);
         let value = values.into_iter().find(|r| r.key == ROOTS_KEY).ok_or_else(|| RootsError("not resolved".into()))?;
         Ok((Roots::parse_value(&value.value)?, warnings))
+    }
+
+    /// No roots, because the machine settings are not used: every handle is refused with this reason
+    /// (D-101).
+    pub fn refused(why: &str) -> Roots {
+        Roots { roots: BTreeMap::new(), refused: Some(why.to_owned()) }
+    }
+
+    /// The reason of [`Roots::refused`].
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// The refusal if the machine settings are not used. For a command that asks for every root: an
+    /// empty list would look like an answer (D-101).
+    pub fn check_usable(&self) -> Result<(), BusError> {
+        match &self.refused {
+            Some(why) => Err(policy(PolicyReason::BadRoot, &format!("no folder is approved on this computer. {why}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Roots::check_usable`] if a text in `params` is a handle. For a command that gives a code of its
+    /// own for a file that it cannot open, and would hide the reason.
+    pub fn check_usable_for(&self, params: &CValue) -> Result<(), BusError> {
+        fn names_a_root(v: &CValue) -> bool {
+            match v {
+                CValue::Str(s) => is_handle(s),
+                CValue::Arr(items) => items.iter().any(names_a_root),
+                CValue::Obj(fields) => fields.values().any(names_a_root),
+                _ => false,
+            }
+        }
+        if self.refused.is_some() && names_a_root(params) {
+            return self.check_usable();
+        }
+        Ok(())
+    }
+
+    /// The root with this ID, or the refusal of a handle that names it.
+    pub(crate) fn approved(&self, id: &RootId) -> Result<&Root, BusError> {
+        let root = self.get(id);
+        if root.is_none() {
+            self.check_usable()?;
+        }
+        root.ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))
     }
 
     /// The root with this ID.
@@ -1212,7 +1263,7 @@ fn resolve_handle(
     allowed: &BTreeSet<Ext>,
     roots: &Roots,
 ) -> Result<ResolvedPath, BusError> {
-    let root = roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
+    let root = roots.approved(&handle.root)?;
     if root.kind != access.root_kind() {
         return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
     }
@@ -1716,6 +1767,29 @@ fn canonical_below(canon: &Path, rel: &Path, root_key: &[KeyPart]) -> Result<Pat
     }
 }
 
+/// Whether `folder` is a project: its `format` file starts with the layout tag, as
+/// [`FolderTarget::open_project`] requires. What cannot be looked at counts as one.
+fn holds_project(folder: &Path) -> bool {
+    let file = folder.join(FORMAT_FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return false,
+        Err(e) => return !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    }
+    let mut head = Vec::new();
+    let read = File::open(&file).and_then(|f| f.take(FORMAT_TAG.len() as u64).read_to_end(&mut head));
+    read.is_err() || head == FORMAT_TAG.as_bytes()
+}
+
+/// Refuses a new folder below `parent` if that is, or lies in, a project (`bad_handle`). A project
+/// holds only what the store puts there, and one with anything else in it can no longer be copied.
+fn refuse_inside_project(parent: &Path) -> Result<(), BusError> {
+    if parent.ancestors().any(holds_project) {
+        return Err(bad_handle("the target is inside a project; choose a folder that is not part of one"));
+    }
+    Ok(())
+}
+
 /// The parameter must be a top-level `path_like` property without `x-extensions`: a folder has
 /// no extension (Design, "Folder targets").
 fn folder_param(def: &CommandDef, param: &str) -> Result<(), BusError> {
@@ -1744,7 +1818,8 @@ fn folder_param(def: &CommandDef, param: &str) -> Result<(), BusError> {
 /// link followed out of the root and no extension rule. A `write_root` command resolves a
 /// folder to create or a copy target in an export root; a `read_root` command resolves an
 /// existing project folder, for [`FolderTarget::open_project`], in an import root (read-only,
-/// REQ-011) or an export root. A segment starting `.fid-copy-` is `bad_handle`. A folder that
+/// REQ-011) or an export root. A segment starting `.fid-copy-` is `bad_handle`, and so is a new
+/// folder inside a project. A folder that
 /// is read without being a project is resolved with [`resolve_read_folder`].
 ///
 /// Errors: `policy` with reason `raw_path_refused`, `bad_handle`, `bad_root`, `outside_root` or
@@ -1810,8 +1885,7 @@ fn resolve_folder_for(
         if handle.rel.segments().iter().any(|s| is_copy_name(s)) {
             return Err(bad_handle("the name is reserved for a copy in progress"));
         }
-        let root =
-            roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
+        let root = roots.approved(&handle.root)?;
         match (folder_use, root.kind) {
             (FolderUse::Write, RootKind::Import) => {
                 return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))
@@ -1856,6 +1930,10 @@ fn resolve_folder_for(
         let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
         (dir, canon, root_key, PathBuf::from(name), None, None)
     };
+    if folder_use == FolderUse::Write {
+        let below = rel.parent().map_or_else(|| canon.clone(), |p| canon.join(p));
+        refuse_inside_project(&std::fs::canonicalize(below).map_err(|e| io_refusal(&e))?)?;
+    }
     match (folder_use, entry_state(&dir, &rel)?) {
         (FolderUse::Write, Some(_)) => {
             return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))

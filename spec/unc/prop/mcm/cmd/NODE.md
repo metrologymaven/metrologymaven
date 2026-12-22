@@ -78,6 +78,8 @@ The registry command that runs adaptive Monte Carlo on the model bound to a resu
 
 ## Open questions
 
+- **What a mapped measured value does** is [D-089](../../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (proposed, provisional). It has to be accepted before this is built.
+- **Prepared:** `fid_unc::inputs::inputs_for` gathers, for one result, the measured value of each input with its result, and refuses or marks by rules 3, 4 and 7 of D-089. It moves no distribution (rule 1) and does not look at values below zero, sizes in operators or corrections (rules 5, 6 and part of 1).
 - The 0.1 % failure limit is from the parent and unreviewed [unverified].
 - **From `UNC.PROP.MCM.ADAPT` (#311):** the stop-rule checks on the three worked examples without a closed form are AC-H3 here. They need end-to-end models and published reference values, and ADAPT's own AC-H1 covers the two closed-form additive-model examples.
 

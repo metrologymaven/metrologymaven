@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # ECO.REL.PROC.RUNBOOK: Release runbook and its consistency check
@@ -63,7 +63,7 @@ The written release procedure in two forms that cannot drift apart: `release/RUN
 ## Design
 
 - **Registry command(s):** none; repository tool `cargo xtask rel runbook-check --dir <release dir> [--workflow <file>] [--json]` and `cargo xtask rel runbook-render`. Reads files only (R0).
-- **Data structures:** `[[step]] id, title, performer, job, gates = [], channels = [], notes`. Initial order: `tag-validate`, `build-packages`, `build-web`, `sbom`, `vuln-gate`, `platform-gate`, `evidence-complete`, `threat-review-minor`, `eu-venue-gate`, `redteam-verdict`, `ga-gate`, `i18n-gate`, `kernel-patch-gate`, `lts-gate`, `gates-summary`, `notes`, `sign-approval` (`role:release-approver`), `os-sign`, `sums`, `sign-statements`, `publish`, `feeds`, `rebuild-compare`.
+- **Data structures:** `[[step]] id, title, performer, job, gates = [], channels = [], notes`. Initial order: `tag-validate`, `build-packages`, `build-web`, `sbom`, `vuln-gate`, `platform-gate`, `evidence-complete`, `threat-review-minor`, `eu-venue-gate`, `redteam-verdict`, `ga-gate`, `i18n-gate`, `kernel-patch-gate`, `lts-gate`, `gates-summary`, `notes`, `sign-approval` (`role:release-approver`), `sign-programs`, `package-signed`, `os-sign`, `sbom-signed`, `sums`, `sign-statements`, `publish`, `feeds`, `rebuild-compare`.
 - **Algorithm:** parse TOML (bounded), parse the workflow YAML only for its job IDs, compare sets, render Markdown deterministically.
 - **Errors:** `RUNBOOK-HUMAN-STEP`, `RUNBOOK-ORPHAN-JOB`, `RUNBOOK-UNKNOWN-JOB`, `RUNBOOK-UNKNOWN-GATE`, `RUNBOOK-UNUSED-GATE`, `RUNBOOK-DRIFT`, `RUNBOOK-PARSE` (exit 2).
 - **Determinism:** D0.

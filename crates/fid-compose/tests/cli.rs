@@ -305,6 +305,14 @@ fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
         )
     };
     let declaration = ["correlate", "declare-study", "--declaration", "root:files/decl.json"];
+    // If the machine settings are not used, the refusal says so and gives no code about the file (D-101).
+    for args in [&declaration[..], &["accept", "import-timing", "--source", "root:files/data.json"]] {
+        let access = Roots::refused("the reason");
+        let project = ["--project", project.to_str().unwrap(), "--confirm-human"];
+        let (_, env) = fid(host(confirming_host(), PortKind::Cli, access), &[args, &project].concat());
+        let e = env.error.unwrap();
+        assert!(e.code == ErrorCode::PolicyRefused && e.message.contains("the reason"), "{args:?}: {e:?}");
+    }
     let (_, env) = person(&declaration);
     assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
     assert!(text_at(&env.result.unwrap(), &["study_id"]).is_some());

@@ -1,4 +1,4 @@
-//! The journal events of the two write commands, as canonical JSON (RFC 8785).
+//! The journal events of the three write commands, as canonical JSON (RFC 8785).
 //!
 //! `unc.import_instrument_model@1`:
 //!
@@ -26,6 +26,16 @@
 //! `evidence_size` address the blob holding both documents, so a replay re-derives the digests
 //! from recorded bytes instead of from the live device.
 //!
+//! `unc.derive_instrument_model@1`:
+//!
+//! ```text
+//! {"author_kind","blob","blob_size","branch","by","command":"unc.derive_instrument_model@1",
+//!  "derivation_digest","digest","evidence","evidence_size","model"}
+//! ```
+//!
+//! `evidence` addresses the mapping table, the datasheet values and the derivation record in one
+//! document, and `derivation_digest` is the SHA-256 of the record alone ([`crate::mpe`]).
+//!
 //! The reader is strict: unknown, missing or mistyped members and bytes that are not exactly
 //! this canonical form are refused. The blobs an event names are permanent GC roots of the
 //! content-addressed store (as for `unc.create_model@1`).
@@ -41,6 +51,9 @@ use std::collections::BTreeMap;
 pub const IMPORT_INSTRUMENT_MODEL: &str = "unc.import_instrument_model@1";
 /// `unc.bind_instrument_model@1`.
 pub const BIND_INSTRUMENT_MODEL: &str = "unc.bind_instrument_model@1";
+
+/// `unc.derive_instrument_model@1`.
+pub const DERIVE_INSTRUMENT_MODEL: &str = "unc.derive_instrument_model@1";
 
 /// Largest event, in bytes.
 pub const MAX_EVENT_BYTES: usize = 4096;
@@ -60,6 +73,27 @@ pub struct ImportEvent {
     pub digest: Digest,
     /// Where the canonical bytes are.
     pub blob: BlobKey,
+    /// The author principal kind.
+    pub author_kind: AuthorKind,
+    /// The bus-derived principal identity.
+    pub by: String,
+    /// The branch.
+    pub branch: String,
+}
+
+/// One committed derivation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeriveEvent {
+    /// `im:<name>@<semver>`.
+    pub model: String,
+    /// The model digest.
+    pub digest: Digest,
+    /// Where the canonical bytes are.
+    pub blob: BlobKey,
+    /// SHA-256 of the canonical derivation record.
+    pub derivation_digest: Digest,
+    /// The document with the mapping table, the values and the record.
+    pub evidence: BlobKey,
     /// The author principal kind.
     pub author_kind: AuthorKind,
     /// The bus-derived principal identity.
@@ -115,6 +149,8 @@ pub enum InstEvent {
     Import(ImportEvent),
     /// `unc.bind_instrument_model@1`.
     Bind(BindEvent),
+    /// `unc.derive_instrument_model@1`.
+    Derive(DeriveEvent),
 }
 
 /// Why event bytes were refused.
@@ -136,6 +172,7 @@ impl InstEvent {
         match self {
             InstEvent::Import(_) => IMPORT_INSTRUMENT_MODEL,
             InstEvent::Bind(_) => BIND_INSTRUMENT_MODEL,
+            InstEvent::Derive(_) => DERIVE_INSTRUMENT_MODEL,
         }
     }
 
@@ -162,6 +199,16 @@ impl InstEvent {
                     o.insert("evidence".to_owned(), text(d.evidence.address.as_str()));
                     o.insert("evidence_size".to_owned(), size(d.evidence.size));
                 }
+                (e.author_kind, &e.by, &e.branch)
+            }
+            InstEvent::Derive(e) => {
+                o.insert("blob".to_owned(), text(e.blob.address.as_str()));
+                o.insert("blob_size".to_owned(), size(e.blob.size));
+                o.insert("derivation_digest".to_owned(), text(e.derivation_digest.as_str()));
+                o.insert("digest".to_owned(), text(e.digest.as_str()));
+                o.insert("evidence".to_owned(), text(e.evidence.address.as_str()));
+                o.insert("evidence_size".to_owned(), size(e.evidence.size));
+                o.insert("model".to_owned(), text(&e.model));
                 (e.author_kind, &e.by, &e.branch)
             }
         };
@@ -240,6 +287,16 @@ impl InstEvent {
                     branch,
                 })
             }
+            DERIVE_INSTRUMENT_MODEL => InstEvent::Derive(DeriveEvent {
+                model: model.to_owned(),
+                digest: digest("digest")?,
+                blob: blob("blob", "blob_size")?,
+                derivation_digest: digest("derivation_digest")?,
+                evidence: blob("evidence", "evidence_size")?,
+                author_kind,
+                by,
+                branch,
+            }),
             _ => return Err(BadEvent("unknown command")),
         };
         // Strict: the bytes must be exactly what this event writes (no extra keys, canonical).

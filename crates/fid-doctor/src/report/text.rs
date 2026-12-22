@@ -190,6 +190,13 @@ pub(super) fn render(report: &CValue) -> Result<String, ReportError> {
     walk_opt(&mut out, "assessment_schema_version", get(assessment, "schema_version"), 2)?;
     walk_opt(&mut out, "profiles", get(assessment, "profiles"), 2)?;
 
+    if let Some(install) = get(root, "install").and_then(obj) {
+        out.push_str("\nInstall\n");
+        for key in ["status", "reason", "detail", "counts", "missing", "modified", "extra"] {
+            walk_opt(&mut out, key, install.get(key), 2)?;
+        }
+    }
+
     out.push_str("\nUnknowns\n");
     let mut lines = Vec::new();
     let items = [

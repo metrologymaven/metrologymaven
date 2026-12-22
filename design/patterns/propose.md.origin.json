@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/propose.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.PROPOSE requirements and pattern template in this repository",
+    "VIZ.INBOX list, diff, batch, chip and rejection contracts",
+    "The constitution, AUTO.PROG.CHECK and the per-01 and per-02 journey maps"
+  ],
+  "statement_version": "originality-statement@1"
+}

@@ -1,0 +1,24 @@
+{
+ "schema": "ors-unc-case/v1",
+ "case": "ors:unc/interval_stub.001",
+ "aim": "test.interval_stub@1",
+ "generator": {
+  "id": "test.uniform_error",
+  "params": {
+   "half_width": "0x3ff0000000000000"
+  }
+ },
+ "base_seed": "4ed2f835d412576c0c980329f3beee74",
+ "model": {
+  "id": "um:interval-stub@1.0.0",
+  "digest": "sha256:8da960f7004a6bd2c66b8e575a60f90119bbb84869f99cbe92037fac7b38425b"
+ },
+ "n": 1000,
+ "nightly": false,
+ "true_value": {
+  "unit": "si:m",
+  "values": [
+   "0x3f99999999999999"
+  ]
+ }
+}

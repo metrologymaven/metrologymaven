@@ -1,0 +1,11 @@
+{
+  "artefact": "components/panel.md",
+  "author": "OpenAI Codex, agent author of UX.COMP.CONT",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.COMP.CONT and UX.COMP.SCHEMA spec nodes in this repository",
+    "The component template, writing guide and design tokens in design/ in this repository",
+    "The accessibility role and state identifiers in crates/fid-design/src/comp.rs"
+  ],
+  "statement_version": "originality-statement@1"
+}

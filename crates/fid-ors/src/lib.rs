@@ -9,12 +9,20 @@
 //! - [`command`]: `rdl.check_suite@1` (R1) and `rdl.list_suite@1` (R0), one handler behind
 //!   the CLI and MCP forms, an Activity Log record per call and exact replay.
 //!
+//! - [`coverage`]: the coverage harness of ORS-UNC (`UNC.ORS.UNC.HARNESS`): how often a stated 95 %
+//!   interval holds a known true value, against an exact binomial band.
+//!
+//! - [`run`]: `rdl.run_suite@1` (W2), the runner of the suites, its record, shards and statistics
+//!   (`UNC.ORS.RUN`).
+//!
 //! Nothing here panics. No error or finding holds text taken from the input. The checker
 //! never computes, alters or claims any uncertainty value, and the review check reads the
 //! declared review fields only: it never reports anything as signed off (D-009, D-045).
 
 pub mod check;
 pub mod command;
+pub mod coverage;
+pub mod run;
 pub mod suite;
 
 pub use check::{check_suite, CheckReport, Coverage, Finding, CODES};

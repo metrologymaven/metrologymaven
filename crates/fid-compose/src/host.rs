@@ -37,7 +37,7 @@
 
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
-use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
+use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
 use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
@@ -45,13 +45,13 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
+use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ errors
@@ -238,19 +238,34 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
-/// unreadable setting gives no roots, so every handle is refused (fail closed).
+/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that
+/// is not valid, or a file that somebody else than an administrator can change
+/// ([`FileStore::machine`]), gives no roots: every handle is refused, with that reason (D-101).
 pub fn roots_from_settings() -> Roots {
+    read_roots().unwrap_or_else(|why| Roots::refused(&why))
+}
+
+/// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
+/// who can approve a folder, or why the machine settings are not used, if there is none.
+pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle)
+        .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
+}
+
+fn read_roots() -> Result<Roots, String> {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
-        return Roots::default();
-    };
-    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
-        return Roots::default();
-    };
-    Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
-        .map_or_else(|_| Roots::default(), |(r, _)| r)
+    let machine = FileStore::machine().map_err(|e| e.to_string())?;
+    // The user settings cannot approve a folder; without a folder of their own they count as empty.
+    let user = FileStore::new(Scope::User, user_config_dir(os, env).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let file = machine.path().display();
+    let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
+        .map_err(|e| format!("{file} is not used: {e}"))?;
+    match warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(ROOTS_KEY)) {
+        Some(w) => Err(format!("{file} is not used: {w}")),
+        None => Ok(roots),
+    }
 }
 
 // ------------------------------------------------------------------ handles
@@ -340,8 +355,12 @@ impl InProcessHost {
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
-        session.catalog_settings = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key))
-            .map(|root| root.join("catalog-settings"));
+        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
+        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
+        if let Some(folder) = user.as_deref().and_then(Path::parent) {
+            session.catalog_settings = Some(folder.join("catalog-settings"));
+            session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
+        }
         Ok(session)
     }
 
@@ -431,6 +450,25 @@ impl InProcessHost {
         Ok(ids)
     }
 
+    /// Keeps the user's recent projects in the file `path` (`CORE.PRJ.CONT.LIFE` REQ-006), which
+    /// the embedding host supplies; no parameter can name it. Only before the session is used.
+    pub fn with_recent_projects(mut self, path: PathBuf) -> Result<Self, HostError> {
+        self.set_recent_projects(path)?;
+        Ok(self)
+    }
+
+    fn set_recent_projects(&mut self, path: PathBuf) -> Result<(), HostError> {
+        self.composition.set_recent_projects(path);
+        // The bus without a project was composed before the file was known.
+        let bus = self.composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
+        if self.project.is_none() {
+            let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
+            port.attach(Arc::clone(&bus)).map_err(HostError::Bus)?;
+        }
+        self.no_project = bus;
+        Ok(())
+    }
+
     /// The embedding host supplies its trusted per-user settings directory.
     /// There is no command parameter that can override this location.
     pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
@@ -507,7 +545,7 @@ impl InProcessHost {
         let principal = resolve_principal(&self.os_user).map_err(|e| HostError::bus(&e))?;
         let folder = resolve_folder(&principal, &def, "source", handle, &self.roots)
             .and_then(|t| t.open_project())
-            .map_err(|e| HostError::bus(&e))?;
+            .map_err(|e| HostError::bus(&crate::lifecycle::with_first_root_hint(e, &self.roots)))?;
         match mode {
             OpenMode::Read => {
                 let store = Store::open_at(&folder, OpenMode::Read).map_err(|e| HostError::from_txn(&e))?;
@@ -622,6 +660,17 @@ impl BusPort for ScopedPort {
     }
     fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
+        // The catalog belongs to the person and holds the results of every project they registered.
+        // An agent works in the one project it was started for: it neither changes nor reads it.
+        if user && self.port.principal_kind() == PrincipalKind::Agent {
+            let refused = BusError::Policy(
+                PolicyReason::OutsideRoot,
+                Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
+            );
+            return ApiReply::Failed(
+                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
+            );
+        }
         if user != self.on_settings {
             let bus = if user {
                 match self.settings_bus() {

@@ -120,23 +120,29 @@ pub fn get_alignment(model: &AlignmentModel, params: &GetParams) -> Result<CValu
     model.get(&params.id).map(|a| a.to_value()).ok_or(AlignError::NotFound(params.id))
 }
 
-/// The one handler behind both surfaces.
+/// The one handler behind every surface: the result of one of the four reads.
+pub fn read(
+    model: &AlignmentModel,
+    reports: &ResidualStore,
+    command: &str,
+    params: &CValue,
+) -> Result<CValue, AlignError> {
+    match command {
+        LIST_ALIGNMENTS => Ok(list_alignments(model, &ListParams::from_value(params)?)),
+        GET_RESIDUALS => residuals::get_residuals(model, reports, &ResidualsParams::from_value(params)?),
+        GET_DIAGNOSTICS => diagnostics::get_diagnostics(model, reports, &DiagnosticsParams::from_value(params)?),
+        GET_ALIGNMENT => get_alignment(model, &GetParams::from_value(params)?),
+        other => Err(AlignError::UnknownKind(kept(other))),
+    }
+}
+
 fn run(
     model: &AlignmentModel,
     reports: &ResidualStore,
     command: &'static str,
     params: &CValue,
 ) -> Result<Vec<u8>, AlignError> {
-    let result = if command == LIST_ALIGNMENTS {
-        list_alignments(model, &ListParams::from_value(params)?)
-    } else if command == GET_RESIDUALS {
-        residuals::get_residuals(model, reports, &ResidualsParams::from_value(params)?)?
-    } else if command == GET_DIAGNOSTICS {
-        diagnostics::get_diagnostics(model, reports, &DiagnosticsParams::from_value(params)?)?
-    } else {
-        get_alignment(model, &GetParams::from_value(params)?)?
-    };
-    to_canonical_bytes(&result).map_err(|_| AlignError::Internal("canonical json"))
+    to_canonical_bytes(&read(model, reports, command, params)?).map_err(|_| AlignError::Internal("canonical json"))
 }
 
 /// [`invoke_mcp_with`] on a project without residual reports (`align_get_residuals` then
@@ -259,6 +265,10 @@ fn status_schema(description: &str) -> CValue {
     obj([("type", text("string")), ("enum", strs(&names)), ("description", text(description))])
 }
 
+fn metres() -> CValue {
+    obj([("type", strs(&["number", "null"])), ("x-quantity", text("length")), ("x-unit", text("m"))])
+}
+
 fn summary_schema() -> CValue {
     obj([
         ("type", text("object")),
@@ -272,6 +282,21 @@ fn summary_schema() -> CValue {
                 ("id", obj([("type", text("string")), ("pattern", text(ID_PATTERN))])),
                 ("parent", obj([("type", strs(&["string", "null"]))])),
                 ("status", status_schema("Alignment status.")),
+                ("active", obj([("type", text("boolean"))])),
+                ("coarse", obj([("type", text("boolean"))])),
+                ("poor_fit", obj([("type", text("boolean"))])),
+                (
+                    "custody",
+                    obj([
+                        ("type", text("object")),
+                        ("description", text("Who stands behind it: state is human, proposed or adopted.")),
+                    ]),
+                ),
+                ("command", obj([("type", text("string"))])),
+                ("recalled_from", obj([("type", strs(&["object", "null"]))])),
+                ("rms_m", metres()),
+                ("max_abs_m", metres()),
+                ("n_used", obj([("type", strs(&["integer", "null"]))])),
             ]),
         ),
     ])
@@ -410,7 +435,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         def(
             "align.list_alignments",
             "List alignments",
-            "Lists alignment summaries sorted by alignment ID, optionally filtered by parent and status.",
+            "Lists the alignments sorted by ID, optionally filtered by parent and status: what made each, its status, \
+             the RMS and the largest deviation in metres (null when nothing was measured), whether it is the active \
+             one and whether it is only a rough start.",
             list_params,
             list_result,
         )?,

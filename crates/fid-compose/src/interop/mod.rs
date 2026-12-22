@@ -3,7 +3,7 @@
 //! provide PreparedFile so a failed commit never publishes a destination.
 mod forms;
 pub(crate) mod imports;
-mod records;
+pub(crate) mod records;
 use crate::observe::{self, Files};
 use crate::ProjectParts;
 use fid_bus::{
