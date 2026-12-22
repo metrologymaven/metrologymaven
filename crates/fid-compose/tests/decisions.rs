@@ -67,6 +67,23 @@ impl Project {
         assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
     }
 
+    /// A new part with a revision, a plan, a run and a stage; the IDs of plan and stage.
+    fn stage(&self, part: &str) -> (String, String) {
+        let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&self.done(true, command, params), name);
+        let part = make("project.create_part@1", &[("label", s(part))], "part");
+        let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+        self.stage_of(&revision)
+    }
+
+    /// A new plan of a revision with a run and a stage; the IDs of plan and stage.
+    fn stage_of(&self, revision: &str) -> (String, String) {
+        let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&self.done(true, command, params), name);
+        let plan = make("project.create_plan@1", &[("revision", s(revision))], "plan");
+        let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(revision))], "run");
+        let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s(&format!("S-{plan}")))], "stage");
+        (plan, stage)
+    }
+
     fn call(&self, person: bool, command: &str, params: &[(&str, CValue)]) -> Envelope {
         let root = |id: &str, kind: &str, dir: &Path| {
             obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
@@ -171,7 +188,9 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
     assert!(flag(&d, "releasable"));
     let CValue::Obj(o) = &d else { panic!() };
     // A claim stays a claim.
-    assert!(matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("claimed_uncertainty"))));
+    assert!(
+        matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("claimed_uncertainty")) && f.contains(&s("k_assumed")))
+    );
     let e = p.done(false, "decide.explain_decision@1", &[("result", s("C02"))]);
     assert_eq!(text_at(&e, &["decision", "outcome"]).unwrap(), "NONCONFORMS");
 
@@ -351,16 +370,20 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
         let map = MAP.replace(r#""header":"actual""#, &format!(r#""header":"{column}""#));
         std::fs::write(p.0.join("in/map.json"), map.replace("example.results", id)).unwrap();
     };
-    map("before", "example.before");
-    p.import();
-    let id = text(&p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(SIMPLE))]), "result");
     let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
     let part = make("project.create_part@1", &[("label", s("P"))], "part");
     let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
     let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
     let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
-    let stage = text(&p.done(true, "project.add_stage@1", &[("run", s(&run)), ("label", s("B"))]), "stage");
-    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let activate = |label: &str| {
+        let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
+        p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    };
+    activate("A");
+    map("before", "example.before");
+    p.import();
+    let id = text(&p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(SIMPLE))]), "result");
+    activate("B");
     map("after", "example.after");
     p.import();
     p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.001", "mm"));
@@ -371,4 +394,157 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
     let changed = p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
     let CValue::Obj(o) = &changed else { panic!() };
     assert_eq!(o["marked_results"], CValue::Arr(vec![s(&id)]));
+}
+
+/// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says
+/// nothing about the other: its uncertainty would otherwise give the second a false CONFORMS.
+#[test]
+fn a_characteristic_of_one_part_is_not_that_of_another() {
+    let p = Project::empty("decide-parts");
+    let [first, second] = ["P1", "P2"].map(|part| p.stage(part));
+    let [(plan_1, stage_1), (plan_2, stage_2)] = [&first, &second];
+    let import = |stage: &str, value: &str| {
+        p.done(true, "project.set_active_stage@1", &[("stage", s(stage))]);
+        std::fs::write(p.0.join("in/results.csv"), CSV.replace("10,004", value)).unwrap();
+        p.import();
+    };
+    import(stage_1, "10,004");
+    // Half a micrometre, for the part that is measured so well.
+    let declared = p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    assert_eq!(text(&declared, "characteristic"), format!("{plan_1}/C01"));
+    p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
+    import(stage_2, "10,0095");
+
+    // The plain ID is in two plans now. The one in the active stage is not picked.
+    let (one, two) = (format!("{plan_1}/C01"), format!("{plan_2}/C01"));
+    for (command, params) in [
+        ("decide.evaluate_rule@1", vec![("result", s("C01"))]),
+        ("unc.explain_result@1", vec![("result", s("C01"))]),
+        ("unc.declare_uncertainty@1", declare("C01", "0.004", "mm").to_vec()),
+        ("decide.change_rule@1", change(&["C01"], Some("r"))),
+    ] {
+        let (code, why) = refused(p.call(true, command, &params));
+        assert_eq!(code, ErrorCode::ValidationError, "{why}");
+        assert!(why.contains("in_several_plans") && why.contains(&one) && why.contains(&two), "{command}: {why}");
+    }
+    let d = p.decide(&two);
+    assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE".into(), "label_only".into()));
+    let try_guard = |id: &str| p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(GUARD))]);
+    assert_eq!(text(&try_guard(&two), "reason"), "u_missing");
+    // With what belongs to it: 10.0095 is above 10.01 - 0.004.
+    p.done(true, "unc.declare_uncertainty@1", &declare(&two, "0.004", "mm"));
+    assert_eq!((text(&try_guard(&two), "outcome"), text(&try_guard(&two), "U")), ("NONCONFORMS".into(), "4e-6".into()));
+
+    // The default of a plan reaches its own results only, and has to say which plan.
+    let default = |plan: Option<&str>| {
+        let mut params = vec![("plan_default", CValue::Bool(true)), ("rule", s(SIMPLE)), ("reason", s("r"))];
+        params.extend(plan.map(|x| ("plan", s(x))));
+        p.call(true, "decide.change_rule@1", &params)
+    };
+    assert!(refused(default(None)).1.contains("in_several_plans"));
+    assert!(refused(default(Some("11111111-1111-4111-8111-111111111111"))).1.contains("plan_not_found"));
+    let CValue::Obj(changed) = default(Some(plan_2)).result.unwrap() else { panic!() };
+    let CValue::Arr(marked) = &changed["marked_results"] else { panic!() };
+    assert_eq!(marked.len(), 2, "{marked:?}");
+    assert!(marked.iter().all(|m| matches!(m, CValue::Str(m) if m.starts_with(plan_2.as_str()))));
+    assert_eq!(text(&p.decide(&two), "resolved_from"), "plan_default");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(stage_1))]);
+    let d = p.decide(&one);
+    assert_eq!(
+        (text(&d, "outcome"), text(&d, "U"), text(&d, "resolved_from")),
+        ("CONFORMS".into(), "5e-7".into(), "char_binding".into())
+    );
+    let other = p.decide(&format!("{plan_1}/C02"));
+    assert_eq!(
+        (text(&other, "resolved_from"), text(&other, "rule")),
+        ("transcription".into(), "dr:as-reported-by-source@1".into())
+    );
+
+    // Once the second stage is removed, its results are no results and the plain ID means one again.
+    p.done(true, "project.remove_stage@1", &[("stage", s(stage_2))]);
+    assert_eq!(text(&p.decide("C01"), "characteristic"), one);
+    assert!(refused(p.script("decide.evaluate_rule@1", &[("result", s(&two))])).1.contains("result_not_found"));
+}
+
+/// QIF documents number their characteristics from 1. Two plans of one part, each with a 42.
+#[test]
+fn two_plans_of_one_part_do_not_share_a_number() {
+    let p = Project::empty("decide-plans");
+    let part = text(&p.done(true, "project.create_part@1", &[("label", s("P"))]), "part");
+    let revision = [("part", s(&part)), ("label", s("A"))];
+    let revision = text(&p.done(true, "project.create_revision@1", &revision), "revision");
+    let plans = [p.stage_of(&revision), p.stage_of(&revision)];
+    let document = |kind: &str| {
+        format!(
+            r#"{{"$form":"qif-json/lossless@1","{kind}CharacteristicItem":{{"@id":42,"Name":"N","CharacteristicNominalId":{{"$value":1}}}}}}"#
+        )
+    };
+    for ((plan, stage), kind) in plans.iter().zip(["Diameter", "Radius"]) {
+        p.done(true, "project.set_active_stage@1", &[("stage", s(stage))]);
+        std::fs::write(p.0.join("in/plan.json"), document(kind)).unwrap();
+        p.done(false, "import.qif_json@1", &[("source", s("root:in/plan.json")), ("unit", s("mm"))]);
+        let id = format!("{plan}/42");
+        let params = [("chars", CValue::Arr(vec![s(&id)])), ("rule", s(GUARD))];
+        if kind == "Diameter" {
+            p.done(true, "decide.bind_rule@1", &params);
+            p.done(true, "unc.declare_uncertainty@1", &declare(&id, "0.0005", "mm"));
+        }
+    }
+    for result in [
+        p.call(true, "unc.declare_uncertainty@1", &declare("42", "0.004", "mm")),
+        p.call(true, "decide.bind_rule@1", &[("chars", CValue::Arr(vec![s("42")])), ("rule", s(GUARD))]),
+    ] {
+        assert!(refused(result).1.contains("in_several_plans"));
+    }
+    // A result of the second plan, whose stage is the active one.
+    std::fs::write(p.0.join("in/results.csv"), CSV.replace("C01", "42")).unwrap();
+    p.import();
+    let d = p.decide(&format!("{}/42", plans[1].0));
+    assert_eq!((text(&d, "reason"), text(&d, "resolved_from")), ("label_only".into(), "transcription".into()));
+}
+
+/// What is measured before there is a run stays apart from the parts that come later, even when the run
+/// of the first one takes the stage over.
+#[test]
+fn what_came_before_the_first_run_is_not_that_of_a_part() {
+    let p = Project::new("decide-adopt");
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
+    let before = text(&p.decide("C01"), "characteristic");
+    let (plan, stage) = p.stage("P1");
+    let d = p.decide("C01");
+    assert_eq!((text(&d, "outcome"), text(&d, "characteristic")), ("CONFORMS".into(), before.clone()));
+
+    // The stage of the new part is active and has nothing yet: the plain ID does not reach back.
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let commands = p.commands();
+    for (command, params) in [
+        ("unc.declare_uncertainty@1", declare("C01", "0.0001", "mm").to_vec()),
+        ("decide.change_rule@1", change(&["C01"], Some("r"))),
+    ] {
+        let (_, why) = refused(p.call(true, command, &params));
+        assert!(why.contains("in_other_plan") && why.contains(&before), "{command}: {why}");
+    }
+    assert_eq!(p.commands(), commands);
+    std::fs::write(p.0.join("in/results.csv"), CSV.replace("10,004", "10,0095")).unwrap();
+    p.import();
+    let d = p.decide(&format!("{plan}/C01"));
+    assert_eq!((text(&d, "reason"), text(&d, "resolved_from")), ("label_only".into(), "transcription".into()));
+}
+
+/// A project without data has no plan whose default could be set: the first real stage would replace it
+/// and the rule would be lost without a word.
+#[test]
+fn an_empty_project_has_no_plan_default() {
+    let p = Project::empty("decide-empty");
+    let default = [("plan_default", CValue::Bool(true)), ("rule", s(GUARD))];
+    assert!(refused(p.call(true, "decide.bind_rule@1", &default)).1.contains("plan_not_found"));
+    let (plan, stage) = p.stage("P1");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let CValue::Obj(bound) = p.done(true, "decide.bind_rule@1", &default) else { panic!() };
+    let CValue::Arr(rows) = &bound["bindings"] else { panic!() };
+    assert_eq!(text(&rows[0], "plan"), plan);
+    std::fs::write(p.0.join("in/results.csv"), CSV).unwrap();
+    p.import();
+    assert_eq!(text(&p.decide("C01"), "resolved_from"), "plan_default");
 }

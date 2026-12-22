@@ -431,3 +431,58 @@ fn a_temperature_is_never_the_value_of_a_result() {
     assert_eq!(e, BindError::QuantityMismatch { node: "tilt".into() });
     w.person(BIND_MODEL, &good).unwrap();
 }
+
+/// Results of two parts whose plans both have a characteristic DIM-1, and one whose ID is so long that
+/// no event could name it with its plan.
+#[test]
+fn an_input_never_comes_from_another_plan() {
+    const A: &str = "11111111-1111-4111-8111-111111111111";
+    const B: &str = "22222222-2222-4222-8222-222222222222";
+    struct Plans;
+    impl Results for Plans {
+        fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
+            Ok(vec![])
+        }
+        fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
+            // As a host does: the answer has the plan, whatever the call said.
+            let id = if id.contains('/') { id.to_owned() } else { format!("{B}/{id}") };
+            Ok(Characteristic { id, quantity: Some(Quantity::Length), dialect: None, results: vec![] })
+        }
+        fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
+            Err(ResultsError::ResultNotFound)
+        }
+    }
+    let mut w = World::new();
+    w.journal.kind = Some(PrincipalKind::Human);
+    let mut n = 0;
+    let mut run = |chars: &str, first: &str| {
+        let mut ctx = BindCtx {
+            principal: &principal(PrincipalKind::Human),
+            branch: "main",
+            results: &Plans,
+            models: &w.models,
+            blobs: &w.blobs,
+            bindings: &mut w.bindings,
+            new_id: &mut || {
+                n += 1;
+                Ok(format!("b-{n}"))
+            },
+            journal: &mut w.journal,
+        };
+        dispatch(&mut ctx, BIND_MODEL, &parse(bind("2.0.0", chars, first).as_bytes()).unwrap())
+    };
+    for (chars, first) in [
+        (format!("\"{A}/DIM-1\""), "C-2.value".to_owned()),
+        (format!("\"{A}/DIM-1\""), format!("{B}/DIM-1.value")),
+        (format!("\"{A}/DIM-1\",\"{B}/DIM-1\""), format!("{A}/C-2.value")),
+    ] {
+        let e = run(&chars, &first).unwrap_err();
+        assert!(e.to_string().contains("another plan"), "{chars} {first}: {e}");
+    }
+    let long = "x".repeat(300);
+    assert_eq!(run(&format!("\"{B}/DIM-1\""), &format!("{long}.value")).unwrap_err().code(), "bad_params");
+    run(&format!("\"{A}/DIM-1\""), &format!("{A}/C-2.value")).unwrap();
+    assert_eq!(w.journal.entries.len(), 1);
+    assert!(BindingEvent::from_canonical_bytes(&w.journal.entries[0].event).is_ok());
+    assert!(w.bindings.get(&format!("{A}/DIM-1")).is_some() && w.bindings.get("DIM-1").is_none());
+}

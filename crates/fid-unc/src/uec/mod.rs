@@ -28,7 +28,7 @@ pub use command::{
     DeclareResult, ExplainParams, ShowParams, StatementDocument, UecCtx, DECLARE_UNCERTAINTY, EXPLAIN_RESULT,
     SHOW_STATEMENT,
 };
-pub use declare::{replay, Declarations, DeclareEvent, Declared, MAX_EVENT_BYTES, MAX_SOURCE_CHARS};
+pub use declare::{replay, Declarations, DeclareEvent, Declared, InForce, MAX_EVENT_BYTES, MAX_SOURCE_CHARS};
 pub use explain::{fix_commands, ContributorRow, Explanation, FixAction, MethodFacts, DEFAULT_TOP, MAX_TOP};
 
 use crate::results::ResultsError;

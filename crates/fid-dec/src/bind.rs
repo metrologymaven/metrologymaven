@@ -5,7 +5,7 @@ use crate::store::{DecEvent, Marked, Rules, Target, MAX_TARGETS};
 use crate::DecError;
 use fid_kdec::rule::RuleRef;
 use fid_unc::model_store::AuthorKind;
-use fid_unc::results::Results;
+use fid_unc::results::{plan_of, Results, ResultsError};
 use std::collections::BTreeSet;
 
 /// Longest reason of a change, in characters.
@@ -22,13 +22,34 @@ pub struct Author {
     pub branch: String,
 }
 
-/// The targets of a call: characteristics that exist, each once, or the plan.
-fn targets(chars: &[String], plan: bool, results: &dyn Results) -> Result<Vec<Target>, DecError> {
-    if plan != chars.is_empty() {
+/// What a call names: characteristics, or the default of a plan.
+#[derive(Debug, Clone, Copy)]
+pub struct Named<'a> {
+    /// The characteristics.
+    pub chars: &'a [String],
+    /// Whether the default of a plan is meant.
+    pub plan_default: bool,
+    /// Which plan, needed as soon as the project has several.
+    pub plan: Option<&'a str>,
+}
+
+/// The targets of a call: characteristics that exist, each once, or one plan.
+fn targets(named: Named<'_>, results: &dyn Results) -> Result<Vec<Target>, DecError> {
+    let Named { chars, plan_default, plan } = named;
+    if plan_default != chars.is_empty() {
         return Err(DecError::BadParams { detail: "give either chars or plan_default" });
     }
-    if plan {
-        return Ok(vec![Target::Plan]);
+    if plan_default {
+        let mut plans = results.plans()?;
+        let chosen = match plan {
+            Some(p) => plans.into_iter().find(|x| x == p).ok_or(DecError::PlanNotFound)?,
+            None if plans.len() > 1 => return Err(ResultsError::InSeveralPlans { places: plans }.into()),
+            None => plans.pop().ok_or(DecError::PlanNotFound)?,
+        };
+        return Ok(vec![Target::Plan(chosen)]);
+    }
+    if plan.is_some() {
+        return Err(DecError::BadParams { detail: "plan goes with plan_default" });
     }
     if chars.len() > MAX_TARGETS {
         return Err(DecError::BadParams { detail: "too many characteristics" });
@@ -49,9 +70,9 @@ fn affected(targets: &[Target], rules: &Rules, results: &dyn Results) -> Result<
     for t in targets {
         match t {
             Target::Characteristic(id) => out.push(id.clone()),
-            Target::Plan => {
+            Target::Plan(plan) => {
                 let all = results.characteristics()?;
-                out.extend(all.into_iter().filter(|id| rules.of_characteristic(id).is_none()));
+                out.extend(all.into_iter().filter(|id| plan_of(id) == plan && rules.of_characteristic(id).is_none()));
             }
         }
     }
@@ -71,14 +92,13 @@ pub fn bind(
     rules: &Rules,
     book: &RuleBook,
     results: &dyn Results,
-    chars: &[String],
-    plan: bool,
+    named: Named<'_>,
     rule: &str,
     author: Author,
     new_id: NewId<'_>,
 ) -> Result<DecEvent, DecError> {
     let rule = book.named(rule)?.rule_ref();
-    let targets = targets(chars, plan, results)?;
+    let targets = targets(named, results)?;
     for id in affected(&targets, rules, results)? {
         if !results.characteristic(&id)?.results.is_empty() {
             return Err(DecError::ResultsExist { characteristic: id });
@@ -123,8 +143,7 @@ pub fn change(
     rules: &Rules,
     book: &RuleBook,
     results: &dyn Results,
-    chars: &[String],
-    plan: bool,
+    named: Named<'_>,
     rule: &str,
     reason: Option<&str>,
     author: Author,
@@ -132,7 +151,7 @@ pub fn change(
 ) -> Result<DecEvent, DecError> {
     let reason = reason_of(reason)?.ok_or(DecError::ReasonRequired)?;
     let rule = book.named(rule)?.rule_ref();
-    let targets = targets(chars, plan, results)?;
+    let targets = targets(named, results)?;
     let unchanged = |t: &Target| rules.of(t).is_some_and(|b| b.rule == rule);
     if targets.iter().all(unchanged) {
         return Err(DecError::RuleUnchanged);
@@ -181,7 +200,8 @@ pub fn set_default(
     }
     let reason = reason_of(reason)?;
     // A default of the plan goes before that of the tenant.
-    let reached = if rules.plan_default().is_some() { Vec::new() } else { affected(&[Target::Plan], rules, results)? };
+    let own = |id: &String| rules.of_characteristic(id).is_some() || rules.plan_default(id).is_some();
+    let reached = results.characteristics()?.into_iter().filter(|id| !own(id)).collect();
     let marks = marks(rules, results, reached, &rule)?;
     let change = match reason {
         Some(reason) => Some((reason.to_owned(), marks)),

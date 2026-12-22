@@ -11,10 +11,35 @@
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_registry::QuantityCatalogue;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// Longest ID of a characteristic or a result, in bytes.
-pub const MAX_ID_BYTES: usize = 256;
+pub const MAX_ID_BYTES: usize = 320;
+
+/// Splits a project-wide ID `<plan>/<id>`, where `<plan>` is a UUID.
+///
+/// Characteristic IDs are local to a plan: a QIF document numbers its own from 1, so two parts have a
+/// characteristic 42 each. What is declared or chosen for one must never reach the other, so whatever
+/// is kept is kept under the project-wide ID. A host without plans gives IDs without one.
+pub fn split_plan(id: &str) -> Option<(&str, &str)> {
+    let (plan, rest) = (id.get(..36)?, id.get(36..)?.strip_prefix('/')?);
+    let uuid = plan.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+    });
+    (uuid && !rest.is_empty()).then_some((plan, rest))
+}
+
+/// The plan of a project-wide ID, or an empty text.
+pub fn plan_of(id: &str) -> &str {
+    split_plan(id).map_or("", |(plan, _)| plan)
+}
+
+/// The ID within its plan.
+pub fn local_id(id: &str) -> &str {
+    split_plan(id).map_or(id, |(_, local)| local)
+}
 
 /// The kind of a characteristic's quantity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -66,7 +91,7 @@ pub enum Dialect {
 /// A characteristic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Characteristic {
-    /// Its ID.
+    /// Its project-wide ID ([`split_plan`]).
     pub id: String,
     /// Its quantity, if the project says.
     pub quantity: Option<Quantity>,
@@ -124,6 +149,16 @@ pub enum ResultsError {
     ResultNotFound,
     /// Several results have this ID or characteristic; one has to be named.
     ResultAmbiguous,
+    /// The ID is one in several plans. Which is meant is for the caller to say.
+    InSeveralPlans {
+        /// The project-wide IDs.
+        places: Vec<String>,
+    },
+    /// Only another plan than that of the active stage has the ID.
+    InOtherPlan {
+        /// The project-wide ID.
+        place: String,
+    },
     /// The text is no decimal number.
     NotANumber,
     /// The unit is missing or none of the catalogue.
@@ -141,6 +176,8 @@ impl ResultsError {
             ResultsError::CharNotFound => "char_not_found",
             ResultsError::ResultNotFound => "result_not_found",
             ResultsError::ResultAmbiguous => "result_ambiguous",
+            ResultsError::InSeveralPlans { .. } => "in_several_plans",
+            ResultsError::InOtherPlan { .. } => "in_other_plan",
             ResultsError::NotANumber => "invalid_number",
             ResultsError::UnitUnknown => "unit_unknown",
             ResultsError::UnitNotExact => "unit_not_exact",
@@ -152,6 +189,13 @@ impl ResultsError {
 impl fmt::Display for ResultsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ResultsError::InSeveralPlans { places } => {
+                let shown: Vec<&str> = places.iter().take(10).map(String::as_str).collect();
+                write!(f, "{}: name one of {} as it is here: {}", self.code(), places.len(), shown.join(", "))
+            }
+            ResultsError::InOtherPlan { place } => {
+                write!(f, "{}: the plan of the active stage has none; the other one is {place}", self.code())
+            }
             ResultsError::Host(e) => write!(f, "{}: {e}", self.code()),
             ResultsError::ResultAmbiguous => {
                 write!(f, "{}: several results have this ID or characteristic; name one by its ID, or make its stage the active one", self.code())
@@ -167,7 +211,13 @@ impl std::error::Error for ResultsError {}
 pub trait Results {
     /// The ID of every characteristic, in ascending order.
     fn characteristics(&self) -> Result<Vec<String>, ResultsError>;
-    /// The characteristic `id`, or [`ResultsError::CharNotFound`].
+    /// The plans, in ascending order: what the IDs of the characteristics begin with.
+    fn plans(&self) -> Result<Vec<String>, ResultsError> {
+        let all: BTreeSet<String> = self.characteristics()?.iter().map(|id| plan_of(id).to_owned()).collect();
+        Ok(all.into_iter().collect())
+    }
+    /// The characteristic `id`, or [`ResultsError::CharNotFound`]. The ID may be the one within a plan,
+    /// if only one plan has it; the answer has the project-wide one.
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError>;
     /// The result `id` (see the module docs), or [`ResultsError::ResultNotFound`].
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError>;

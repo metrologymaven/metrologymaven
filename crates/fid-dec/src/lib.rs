@@ -65,6 +65,8 @@ pub enum DecError {
     ReasonRequired,
     /// The target has this rule already.
     RuleUnchanged,
+    /// The project has no such plan.
+    PlanNotFound,
     /// No binding in force has this ID.
     BindingNotFound,
     /// The binding is not a proposal.
@@ -94,6 +96,7 @@ impl DecError {
             DecError::ResultsExist { .. } => "results_exist_use_change_rule",
             DecError::ReasonRequired => "reason_required",
             DecError::RuleUnchanged => "rule_unchanged",
+            DecError::PlanNotFound => "plan_not_found",
             DecError::BindingNotFound => "binding_not_found",
             DecError::NotAProposal => "not_a_proposal",
             DecError::TooManyResults => "too_many_results",

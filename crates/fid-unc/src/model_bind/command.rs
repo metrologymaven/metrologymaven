@@ -1,11 +1,11 @@
 //! The two commands, their parameters and the one entry that runs a call.
 
 use super::event::check_map;
-use super::event::{mixes, name_of, output_for, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES};
+use super::event::{foreign, mixes, name_of, output_for, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES};
 use super::BindError;
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelSelector, ModelStore, StoredModel};
-use crate::results::{Characteristic, Quantity, Results, MAX_ID_BYTES};
+use crate::results::{local_id, Characteristic, Quantity, Results, MAX_ID_BYTES};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_kunc::dist::UnitCode;
@@ -129,8 +129,13 @@ fn author(ctx: &BindCtx<'_>) -> Result<AuthorKind, BindError> {
 
 fn commit(ctx: &mut BindCtx<'_>, event: &BindingEvent) -> Result<(), BindError> {
     // An event over the limit of the reader could never be read again.
-    if event.to_canonical_bytes()?.len() > MAX_EVENT_BYTES {
+    let bytes = event.to_canonical_bytes()?;
+    if bytes.len() > MAX_EVENT_BYTES {
         return Err(BindError::BadParams { detail: "the binding is too large for one event" });
+    }
+    // Nor could one with an ID that is too long once its plan is in front of it.
+    if BindingEvent::from_canonical_bytes(&bytes).as_ref() != Ok(event) {
+        return Err(BindError::BadParams { detail: "the binding cannot be read back: an ID is too long" });
     }
     let mut after = ctx.bindings.clone();
     after.restore(event, ctx.models, ctx.blobs)?;
@@ -177,7 +182,7 @@ fn check_units(
     model: &UncertaintyModel,
     map: &BTreeMap<String, Path>,
     own: &[Characteristic],
-    others: &BTreeMap<&str, Characteristic>,
+    others: &BTreeMap<String, Characteristic>,
 ) -> Result<(), BindError> {
     let differs = |c: &Characteristic, unit: UnitCode| c.quantity.is_some_and(|q| unit_of(q) != unit);
     for input in model.inputs() {
@@ -188,7 +193,7 @@ fn check_units(
         }
         let wrong = match map.get(&input.id) {
             Some(Path::Own) => own.iter().any(|c| differs(c, input.unit)),
-            Some(Path::Of(id)) => others.get(id.as_str()).is_some_and(|c| differs(c, input.unit)),
+            Some(Path::Of(id)) => others.get(id).is_some_and(|c| differs(c, input.unit)),
             Some(Path::Model) | None => false,
         };
         if wrong {
@@ -196,7 +201,7 @@ fn check_units(
         }
     }
     for c in own {
-        let at = output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), &c.id)?;
+        let at = output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), local_id(&c.id))?;
         let output = model.outputs().get(at).ok_or(BindError::Internal("output"))?;
         if differs(c, output.unit) {
             return Err(BindError::QuantityMismatch { node: output.id.clone() });
@@ -231,22 +236,28 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     if params.chars.is_empty() || params.chars.len() > MAX_CHARS {
         return Err(BindError::BadParams { detail: "chars must have 1 to 10000 entries" });
     }
-    let map = read_map(&params.map)?;
+    let mut map = read_map(&params.map)?;
     check_map(&model.inputs().iter().map(|i| i.id.clone()).collect(), &map)?;
-    // A set, so the event does not depend on the order of the call.
-    let chars: BTreeSet<&String> = params.chars.iter().collect();
-    if chars.len() != params.chars.len() {
+    // In the order of the project-wide IDs, so the event does not depend on that of the call.
+    let mut own = params.chars.iter().map(|id| ctx.results.characteristic(id)).collect::<Result<Vec<_>, _>>()?;
+    own.sort_by(|a, b| a.id.cmp(&b.id));
+    let chars: BTreeSet<&String> = own.iter().map(|c| &c.id).collect();
+    if chars.len() != own.len() {
         return Err(BindError::BadParams { detail: "a characteristic is named twice" });
+    }
+    let mut others = BTreeMap::new();
+    for path in map.values_mut() {
+        if let Path::Of(id) = path {
+            let of = ctx.results.characteristic(id)?;
+            id.clone_from(&of.id);
+            others.insert(of.id.clone(), of);
+        }
+    }
+    if foreign(&map, &chars) {
+        return Err(BindError::BadParams { detail: "an input would take its value from another plan" });
     }
     if mixes(&map, &chars) {
         return Err(BindError::BadParams { detail: "with several characteristics, value means that of each" });
-    }
-    let own = chars.iter().map(|id| ctx.results.characteristic(id)).collect::<Result<Vec<_>, _>>()?;
-    let mut others = BTreeMap::new();
-    for path in map.values() {
-        if let Path::Of(id) = path {
-            others.insert(id.as_str(), ctx.results.characteristic(id)?);
-        }
     }
     check_units(&model, &map, &own, &others)?;
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());

@@ -69,19 +69,31 @@ fn qif_items(data: &CValue, add: &mut dyn FnMut(&str, Option<&str>, &str)) -> Re
     Ok(())
 }
 
-/// The characteristics of the plans in the project: those of its imported QIF documents, whether or
-/// not anything has been measured, with the names of their QIF types.
-pub(crate) fn planned(tree: &Tree, view: &dyn StateView) -> Result<BTreeMap<String, BTreeSet<String>>, BusError> {
-    let mut ids = BTreeMap::<String, BTreeSet<String>>::new();
+/// A QIF document: the stage it is in, and ID and QIF type of each of its characteristics.
+pub(crate) type PlanDocument = (Uuid, Vec<(String, String)>);
+
+/// The characteristics of the imported QIF documents, whether or not anything has been measured: for
+/// each document the stage it is in, and ID and QIF type of each. Removed stages are left out.
+pub(crate) fn planned(
+    tree: &Tree,
+    view: &dyn StateView,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<PlanDocument>, BusError> {
+    let live: BTreeSet<Uuid> = tree.live_stages().into_iter().collect();
+    let mut out = Vec::new();
     for id in tree.tree_order() {
         let Some(e) = tree.element(id).filter(|e| e.type_id() == "qif.document") else { continue };
-        for digest in e.slots().values().filter_map(|slot| slot.digest) {
-            qif_items(payload(view, &digest)?, &mut |id, _, kind| {
-                ids.entry(id.to_owned()).or_default().insert(kind.to_owned());
-            })?;
+        for (stage, slot) in e.slots() {
+            let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
+            if stopped() {
+                return Err(failure("cancelled"));
+            }
+            let mut items = Vec::new();
+            qif_items(payload(view, &digest)?, &mut |id, _, kind| items.push((id.to_owned(), kind.to_owned())))?;
+            out.push((*stage, items));
         }
     }
-    Ok(ids)
+    Ok(out)
 }
 
 pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {

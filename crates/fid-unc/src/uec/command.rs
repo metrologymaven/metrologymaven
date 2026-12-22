@@ -51,7 +51,7 @@ pub struct DeclareParams {
     pub char: String,
     #[fid(rename = "U", description = "The expanded uncertainty, a decimal above zero.", min_length = 1, max_length = MAX_NUMBER_BYTES)]
     pub u: String,
-    #[fid(description = "The coverage factor of U, a decimal above zero. Without it, 2.", min_length = 1, max_length = MAX_NUMBER_BYTES)]
+    #[fid(description = "The coverage factor of U, a decimal above zero. Without it, 2, and the declaration says that nobody gave it.", min_length = 1, max_length = MAX_NUMBER_BYTES)]
     pub k: Option<String>,
     #[fid(description = "The unit of U, for example mm or um.", min_length = 1, max_length = 32)]
     pub unit: String,
@@ -146,6 +146,7 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     let authored = Authored {
         characteristic: characteristic.id,
         u: params.u,
+        k_assumed: params.k.is_none(),
         k: params.k.unwrap_or_else(|| DEFAULT_K.to_owned()),
         unit: params.unit,
         coverage_p: params.coverage_p,

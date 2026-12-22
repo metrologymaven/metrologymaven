@@ -106,9 +106,10 @@ pub fn resolve(rules: &Rules, result: &ResultFacts) -> Result<Resolution, DecErr
 
 /// The rule for a result of `characteristic`, transcribed from another program or evaluated here.
 pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: bool) -> Result<Resolution, DecError> {
-    for (binding, level) in
-        [(rules.of_characteristic(&characteristic.id), Level::CharBinding), (rules.plan_default(), Level::PlanDefault)]
-    {
+    for (binding, level) in [
+        (rules.of_characteristic(&characteristic.id), Level::CharBinding),
+        (rules.plan_default(&characteristic.id), Level::PlanDefault),
+    ] {
         if let Some(b) = binding {
             return Ok(Resolution { rule: Some((b.rule.clone(), level)), proposal: b.is_proposal() });
         }

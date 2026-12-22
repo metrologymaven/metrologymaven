@@ -19,7 +19,7 @@ use fid_num::kdec::Decimal;
 use fid_registry::FidSchema;
 use fid_types::Digest;
 use fid_unc::results::{shortest, Basis, ResultFacts, Si};
-use fid_unc::uec::Declarations;
+use fid_unc::uec::{Declarations, InForce};
 use std::collections::BTreeMap;
 
 const NUMBER: &str = "SI unit, as the shortest decimal that reads back as the same binary64.";
@@ -308,7 +308,7 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let (statement, coverage_p) = inputs.declarations.in_force(result)?;
+    let InForce { statement, coverage_p, k_assumed } = inputs.declarations.in_force(result)?;
     let guard = guard_uncertainty(&statement, coverage_p)?;
     let resolution = resolve(inputs.rules, result)?;
     let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
@@ -340,6 +340,9 @@ pub fn evaluate(
     };
     if matches!(guard, GuardU::Unknown) {
         flags.push(COVERAGE_UNKNOWN.to_owned());
+    }
+    if k_assumed {
+        flags.push("k_assumed".to_owned());
     }
     let view = DecisionView {
         result: result.id.clone(),

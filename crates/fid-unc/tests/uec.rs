@@ -212,10 +212,15 @@ fn decl_ac1_a_declaration_is_a_uec1_statement_with_its_author() {
     assert_eq!(declared.source, "gauge cert 123");
     assert_eq!(s.digest().as_str(), text(&r, "statement_digest"));
     assert_eq!(w.journal.events.len(), 1);
-    // Without k it is 2.
+    // Without k it is 2, and the declaration says that nobody gave it.
     let mut other = World::default();
     other.declare(r#"{"char":"C-001","U":"0.004","unit":"mm","source":"gauge cert 123"}"#).unwrap();
-    assert_eq!(other.declarations, w.declarations);
+    let assumed = other.declarations.get("C-001").unwrap();
+    assert_eq!(assumed.statement.expanded(), s.expanded());
+    assert!(assumed.k_assumed && !declared.k_assumed);
+    assert_ne!(assumed.statement.digest(), s.digest());
+    let event = String::from_utf8(other.journal.events[0].clone()).unwrap();
+    assert!(event.contains(r#""k_assumed":true"#), "{event}");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use super::{BindError, ADOPT_MODEL, BIND_MODEL, MAX_CHARS};
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelStore, RecordedEntry};
-use crate::results::MAX_ID_BYTES;
+use crate::results::{local_id, plan_of, MAX_ID_BYTES};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kunc::ModelRef;
 use fid_replay::ReplayOutcome;
@@ -257,7 +257,7 @@ impl ModelBindings {
                 {
                     return Err(BindError::BadEvent("characteristics and binding IDs must be distinct"));
                 }
-                if mixes(map, &characteristics) {
+                if mixes(map, &characteristics) || foreign(map, &characteristics) {
                     return Err(BindError::BadEvent("bad map"));
                 }
                 let shape = match self.shapes.get(&model.digest) {
@@ -272,7 +272,7 @@ impl ModelBindings {
                 };
                 check_map(&shape.inputs, map)?;
                 for characteristic in &characteristics {
-                    output_for(shape.outputs.iter().map(|o| o.as_deref()), characteristic)?;
+                    output_for(shape.outputs.iter().map(|o| o.as_deref()), local_id(characteristic))?;
                 }
                 self.shapes.insert(model.digest, shape);
                 let map = Arc::new(map.clone());
@@ -297,12 +297,19 @@ impl ModelBindings {
     }
 }
 
+/// Whether the map would evaluate a characteristic with the value of one in another plan.
+pub(super) fn foreign(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> bool {
+    let plans: BTreeSet<&str> = characteristics.iter().map(|c| plan_of(c)).collect();
+    map.values().any(|p| matches!(p, Path::Of(c) if plans.iter().any(|plan| *plan != plan_of(c))))
+}
+
 /// Whether the map would evaluate several characteristics with the value of one of them.
 pub(super) fn mixes(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> bool {
     characteristics.len() > 1 && map.values().any(|p| matches!(p, Path::Of(c) if characteristics.contains(c)))
 }
 
-/// Which output of a model is for `characteristic`: the one that names it, or the only one if that
+/// Which output of a model is for `characteristic` (its ID within the plan, which is all a model can
+/// know): the one that names it, or the only one if that
 /// names none.
 pub(super) fn output_for<'a>(
     outputs: impl Iterator<Item = Option<&'a str>>,

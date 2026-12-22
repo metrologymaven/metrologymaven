@@ -1,6 +1,6 @@
 //! The seven commands, their parameters and the one entry that runs a call.
 
-use crate::bind::{self, Author, MAX_REASON_CHARS};
+use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
 use crate::evaluate::{evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, PROVISIONAL};
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
@@ -90,11 +90,11 @@ impl DecCtx<'_> {
     }
 }
 
-const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has exactly one result.";
+const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has exactly one result. If several plans have the ID, it needs its plan: <plan>/<id>.";
 const RULE_DOC: &str =
     "The rule, dr:<id>@<version>, for example dr:simple-acceptance@1 or dr:guard-band(r=1)@1 (decide.list_rule@1).";
-const CHARS_DOC: &str = "The characteristics. Give either chars or plan_default.";
-const PLAN_DOC: &str = "true sets the default of every characteristic without a rule of its own.";
+const CHARS_DOC: &str = "The characteristics. If several plans have an ID, it needs its plan: <plan>/<id>. Give either chars or plan_default.";
+const PLAN_DOC: &str = "true sets the default of a plan, for each of its characteristics without a rule of its own.";
 
 /// Parameters of `decide.evaluate_rule@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
@@ -132,6 +132,8 @@ pub struct BindParams {
     pub chars: Option<Vec<String>>,
     #[fid(description = PLAN_DOC)]
     pub plan_default: Option<bool>,
+    #[fid(description = "With plan_default: which plan, as the IDs of its characteristics begin. Needed if the project has several.", min_length = 1, max_length = MAX_ID_BYTES)]
+    pub plan: Option<String>,
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
 }
@@ -143,6 +145,8 @@ pub struct ChangeParams {
     pub chars: Option<Vec<String>>,
     #[fid(description = PLAN_DOC)]
     pub plan_default: Option<bool>,
+    #[fid(description = "With plan_default: which plan, as the IDs of its characteristics begin. Needed if the project has several.", min_length = 1, max_length = MAX_ID_BYTES)]
+    pub plan: Option<String>,
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
     #[fid(description = "Why the rule changes. Needed; it is kept with every result the change concerns.", max_length = MAX_REASON_CHARS, untrusted = true)]
@@ -194,8 +198,10 @@ pub struct RuleList {
 pub struct BindingRow {
     #[fid(description = "The ID of the binding.")]
     pub binding: String,
-    #[fid(description = "The characteristic. Absent for the plan default.")]
+    #[fid(description = "The characteristic, with its plan. Absent for the default of a plan.")]
     pub characteristic: Option<String>,
+    #[fid(description = "The plan whose default it is.")]
+    pub plan: Option<String>,
 }
 
 /// Result of `decide.bind_rule@1` and `decide.change_rule@1`.
@@ -329,8 +335,12 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     let rows = bindings.iter().map(|(target, id)| BindingRow {
         binding: id.clone(),
         characteristic: match target {
-            Target::Plan => None,
+            Target::Plan(_) => None,
             Target::Characteristic(c) => Some(c.clone()),
+        },
+        plan: match target {
+            Target::Plan(p) => Some(p.clone()),
+            Target::Characteristic(_) => None,
         },
     });
     Ok(BindResult {
@@ -363,8 +373,9 @@ pub fn bind_rule(ctx: &mut DecCtx<'_>, params: BindParams) -> Result<BindResult,
     authorise(ctx.principal, &__fid_command_bind_rule().def)?;
     let author = ctx.author()?;
     let chars = params.chars.unwrap_or_default();
-    let plan = params.plan_default.unwrap_or(false);
-    let event = bind::bind(ctx.rules, ctx.book, ctx.results, &chars, plan, &params.rule, author, &mut *ctx.new_id)?;
+    let plan_default = params.plan_default.unwrap_or(false);
+    let named = Named { chars: &chars, plan_default, plan: params.plan.as_deref() };
+    let event = bind::bind(ctx.rules, ctx.book, ctx.results, named, &params.rule, author, &mut *ctx.new_id)?;
     ctx.commit(&event)?;
     bound(&event)
 }
@@ -391,10 +402,10 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     authorise(ctx.principal, &__fid_command_change_rule().def)?;
     let author = ctx.author()?;
     let chars = params.chars.unwrap_or_default();
-    let plan = params.plan_default.unwrap_or(false);
+    let plan_default = params.plan_default.unwrap_or(false);
+    let named = Named { chars: &chars, plan_default, plan: params.plan.as_deref() };
     let reason = params.reason.as_deref();
-    let event =
-        bind::change(ctx.rules, ctx.book, ctx.results, &chars, plan, &params.rule, reason, author, &mut *ctx.new_id)?;
+    let event = bind::change(ctx.rules, ctx.book, ctx.results, named, &params.rule, reason, author, &mut *ctx.new_id)?;
     ctx.commit(&event)?;
     bound(&event)
 }
@@ -536,10 +547,13 @@ fn texts(v: &[String]) -> CValue {
 }
 
 fn bound_value(r: &BindResult) -> CValue {
-    let rows = r
-        .bindings
-        .iter()
-        .map(|b| obj([("binding", Some(text(&b.binding))), ("characteristic", b.characteristic.as_deref().map(text))]));
+    let rows = r.bindings.iter().map(|b| {
+        obj([
+            ("binding", Some(text(&b.binding))),
+            ("characteristic", b.characteristic.as_deref().map(text)),
+            ("plan", b.plan.as_deref().map(text)),
+        ])
+    });
     obj([
         ("bindings", Some(CValue::Arr(rows.collect()))),
         ("marked_results", Some(texts(&r.marked_results))),
@@ -576,15 +590,21 @@ pub fn dispatch(ctx: &mut DecCtx<'_>, command: &str, params: &CValue) -> Result<
             Ok(obj([("rules", Some(CValue::Arr(rows.collect())))]))
         }
         BIND_RULE => {
-            let a = Args::of(params, &["chars", "plan_default", "rule"])?;
-            let params = BindParams { chars: a.chars()?, plan_default: a.flag("plan_default")?, rule: a.req("rule")? };
+            let a = Args::of(params, &["chars", "plan", "plan_default", "rule"])?;
+            let params = BindParams {
+                chars: a.chars()?,
+                plan_default: a.flag("plan_default")?,
+                plan: a.opt("plan")?,
+                rule: a.req("rule")?,
+            };
             bind_rule(ctx, params).map(|r| bound_value(&r))
         }
         CHANGE_RULE => {
-            let a = Args::of(params, &["chars", "plan_default", "reason", "rule"])?;
+            let a = Args::of(params, &["chars", "plan", "plan_default", "reason", "rule"])?;
             let params = ChangeParams {
                 chars: a.chars()?,
                 plan_default: a.flag("plan_default")?,
+                plan: a.opt("plan")?,
                 rule: a.req("rule")?,
                 reason: a.opt("reason")?,
             };

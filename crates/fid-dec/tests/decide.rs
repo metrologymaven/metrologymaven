@@ -462,6 +462,9 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
     assert_eq!(with(1, r#""author_kind":"script""#, r#""author_kind":"human""#), ReplayOutcome::Divergent);
     assert_eq!(with(0, r#""branch":"main""#, r#""branch":"agent/claude-client/1""#), ReplayOutcome::Divergent);
     assert_eq!(with(1, r#""reason":"customer request""#, r#""reason":" ""#), ReplayOutcome::Divergent);
+    // A mark on a result of another plan than its characteristic.
+    let other = r#""result":"11111111-1111-4111-8111-111111111111/F-1""#;
+    assert_eq!(with(1, r#""result":"F-1""#, other), ReplayOutcome::Divergent);
     let mark = |c: &str| format!(r#""characteristic":"{c}","old_rule":"{ISO}""#);
     assert_eq!(with(1, &mark("F-1"), &mark("X-1")), ReplayOutcome::Divergent);
     let mut w = World::default();

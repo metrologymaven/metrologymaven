@@ -186,6 +186,7 @@ fn inst_error(e: &InstError) -> BusError {
         InstError::FileUnreadable { .. } | InstError::Model(_) | InstError::DescriptorInvalid { .. } => artifact(e),
         InstError::Mpe(MpeError::MapNotFound) => unknown(e),
         InstError::Mpe(MpeError::MapNotReviewed) => not_now(e),
+        InstError::Mpe(MpeError::DerivationDiffers) => differs(e),
         InstError::Mpe(_) => artifact(e),
         InstError::VersionConflict { .. } | InstError::DigestMismatch { .. } => differs(e),
         InstError::ModelNotFound { .. } | InstError::DeviceNotFound { .. } => unknown(e),

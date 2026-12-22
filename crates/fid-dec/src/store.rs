@@ -9,6 +9,7 @@ use fid_kdec::rule::RuleRef;
 use fid_replay::ReplayOutcome;
 use fid_store::settings::is_agent_branch;
 use fid_unc::model_store::{AuthorKind, RecordedEntry};
+use fid_unc::results::plan_of;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most characteristics one call binds.
@@ -20,8 +21,8 @@ const MAX_EVENT_DEPTH: usize = 4;
 /// What a rule is bound to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
-    /// Every characteristic without a binding of its own.
-    Plan,
+    /// Every characteristic of this plan ([`fid_unc::results::plan_of`]) without a binding of its own.
+    Plan(String),
     /// One characteristic.
     Characteristic(String),
 }
@@ -183,9 +184,10 @@ impl DecEvent {
             DecEvent::Bind { bindings, rule, change, author_kind, by, branch } => {
                 let rows = bindings.iter().map(|(target, id)| {
                     let mut o = Fields::from([("binding".to_owned(), text(id))]);
-                    if let Target::Characteristic(c) = target {
-                        o.insert("characteristic".to_owned(), text(c));
-                    }
+                    match target {
+                        Target::Characteristic(c) => o.insert("characteristic".to_owned(), text(c)),
+                        Target::Plan(p) => o.insert("plan".to_owned(), text(p)),
+                    };
                     CValue::Obj(o)
                 });
                 let bindings = CValue::Arr(rows.collect());
@@ -240,7 +242,7 @@ impl DecEvent {
                 for row in list(o, "bindings")? {
                     let row = fields(row)?;
                     let target = match row.get("characteristic") {
-                        None => Target::Plan,
+                        None => Target::Plan(string(row, "plan")?),
                         Some(_) => Target::Characteristic(string(row, "characteristic")?),
                     };
                     bindings.push((target, string(row, "binding")?));
@@ -287,9 +289,9 @@ impl Rules {
         self.bindings.get(&Target::Characteristic(id.to_owned()))
     }
 
-    /// The default of the plan.
-    pub fn plan_default(&self) -> Option<&Binding> {
-        self.bindings.get(&Target::Plan)
+    /// The default of the plan of `characteristic`.
+    pub fn plan_default(&self, characteristic: &str) -> Option<&Binding> {
+        self.bindings.get(&Target::Plan(plan_of(characteristic).to_owned()))
     }
 
     /// The binding of a target.
@@ -318,8 +320,11 @@ impl Rules {
         if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return Err(DecError::BadEvent("a change without a usable reason"));
         }
-        let general = self.plan_default().map(|b| &b.rule).or(self.tenant.as_ref());
-        for (characteristic, _, old) in marks {
+        for (characteristic, result, old) in marks {
+            if plan_of(characteristic) != plan_of(result) {
+                return Err(DecError::BadEvent("a mark is on a result of another plan"));
+            }
+            let general = self.plan_default(characteristic).map(|b| &b.rule).or(self.tenant.as_ref());
             let chosen = self.of_characteristic(characteristic).map(|b| &b.rule).or(general);
             if chosen.is_some_and(|c| old.as_ref() != Some(c)) || old.as_ref() == Some(rule) {
                 return Err(DecError::BadEvent("the old rule of a mark is not the one that was in force"));
@@ -356,9 +361,11 @@ impl Rules {
                 }
                 if let Some(change) = change {
                     self.check_change(change, rule)?;
-                    let plan = targets.contains(&Target::Plan);
                     let named = |c: &String| targets.contains(&Target::Characteristic(c.clone()));
-                    if change.1.iter().any(|(c, _, _)| !named(c) && !(plan && self.of_characteristic(c).is_none())) {
+                    let plan = |c: &String| {
+                        targets.contains(&Target::Plan(plan_of(c).to_owned())) && self.of_characteristic(c).is_none()
+                    };
+                    if change.1.iter().any(|(c, _, _)| !named(c) && !plan(c)) {
                         return Err(DecError::BadEvent("a mark is on a characteristic the change does not reach"));
                     }
                 }
@@ -381,7 +388,7 @@ impl Rules {
                 if *previous != self.tenant {
                     return Err(DecError::BadEvent("the previous default is not the one in force"));
                 }
-                let bound = |c: &str| self.of_characteristic(c).is_some() || self.plan_default().is_some();
+                let bound = |c: &str| self.of_characteristic(c).is_some() || self.plan_default(c).is_some();
                 if change.iter().flat_map(|(_, marks)| marks).any(|(c, _, _)| bound(c)) {
                     return Err(DecError::BadEvent("the default does not decide a marked result"));
                 }
