@@ -67,7 +67,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - **REQ-RPT.MODEL.FMT-016** The text of a specification limit shall be equal to the limit, with more digits than the precision of REQ-009 where the limit needs them, or carry the marker `report.marker.rounded`.
 - **REQ-RPT.MODEL.FMT-017** When the binary number of a value that is not decided as `NONCONFORMS` is the one nearest to a limit, its `ValueText` shall have the side `within` and the digits of the limit.
 - **REQ-RPT.MODEL.FMT-018** When a record says that nothing was decided, its `OutcomeText` shall say why with the words that the shared table of `fid-types` has for the reason code of the record.
-- **REQ-RPT.MODEL.FMT-019** If the shared table has no words for the reason code, then the `OutcomeText` shall be the catalog text for "not decided" with the code in a label, and never the text of another reason or a decision.
+- **REQ-RPT.MODEL.FMT-019** If the shared table has no words for the reason code, then the `OutcomeText` shall say that nothing was decided for a reason that this version does not know, with the code in a label, and never the text of another reason or a decision.
 
 ## Acceptance criteria
 
@@ -85,7 +85,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - **AC-12** (FMT-015, D-045) Given a record from fixture `fixtures/gdt/interp/position_mmc_mixed/` and one from `flatness_signed/`, when each value and outcome is formatted, then the first carries `ProvisionalInterpretation` with the text `interpretation: provisional` and the second does not; a template that hides labels still renders it for the first.
 - **AC-13** (FMT-016) Given the upper limit 0.010015 m and two authored decimals, when formatted in mm, then the text is `10.015` without a marker; given 0.01 m and four decimals in inches, then it is `0.393701` with the marker `rounded`.
 - **AC-14** (FMT-017) Given each thousandth of a millimetre from 0 to 40 mm and each ten-thousandth of an inch from 0 to 4 in (every 37th in the default run) as the limit and as the value, when the value is formatted, then its text is that decimal, its side is `within`, and it has no marker.
-- **AC-15** (FMT-018 -019) Given a record with each reason code that a record can carry, a code that no table has, each with and without an evaluated uncertainty and with and without a rule, when a report is generated from it, then the report is made, its outcome is `NOT_DECIDABLE`, and its text has the words for that code or "not decided" with the code in a label.
+- **AC-15** (FMT-018 -019) Given a record with each reason code that a record can carry, a code that no table has, each with and without an evaluated uncertainty and with and without a rule, when a report is generated from it, then the report is made, its outcome is `NOT_DECIDABLE`, and its text has the words for that code, or says that this version does not know the reason and has the code in a label.
 
 ## Design
 

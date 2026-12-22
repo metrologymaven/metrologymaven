@@ -919,7 +919,7 @@ fn a_result_without_an_uncertainty_is_shown_and_not_decided() {
 
 /// A record that says why nothing was decided never stops the report, whatever its uncertainty and its rule are.
 /// The report shows the words for that very reason. A reason that it does not know is no other reason: it says
-/// "not decided", with the code beside it. Nothing of it is a decision.
+/// that it does not know it, with the code beside it. Nothing of it is a decision.
 #[test]
 fn every_reason_for_no_decision_is_shown_as_what_it_is() {
     use fid_gdt::chars::record::NotDecidableReason;
@@ -967,7 +967,8 @@ fn every_reason_for_no_decision_is_shown_as_what_it_is() {
                 match fid_types::reason_text(code) {
                     Some(words) => assert_eq!(st(decision, "text"), format!("not decidable ({words})"), "{case}"),
                     None => {
-                        assert_eq!(st(decision, "text"), "not decided", "{case}");
+                        let words = "not decidable (the reason is not known to this version of the program)";
+                        assert_eq!(st(decision, "text"), words, "{case}");
                         let start = code.split(' ').next().unwrap();
                         assert!(
                             labels.iter().any(|l| l.contains(&format!("reason code: {start}"))),

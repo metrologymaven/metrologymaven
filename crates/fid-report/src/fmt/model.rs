@@ -283,14 +283,16 @@ impl<'a> RecordDecision<'a> {
     pub(crate) fn labels(self) -> Vec<Label> {
         match self {
             RecordDecision::Rule(decision) => vec![Label::Outcome(decision.outcome())],
-            RecordDecision::Undecided { code, .. } if fid_types::reason_text(code).is_some() => {
-                vec![Label::Undecided(Some(code.to_owned()))]
-            }
-            // Nobody can know from a code without words what it means, so it is a detail.
             RecordDecision::Undecided { code: "", .. } => vec![Label::Undecided(None)],
             RecordDecision::Undecided { code, .. } => {
-                let code = Untrusted::text(code).map_or_else(|_| "not readable".to_owned(), |code| code.escaped());
-                vec![Label::Undecided(None), Label::ReasonCode(code)]
+                let mut labels = vec![Label::Undecided(Some(code.to_owned()))];
+                // The words for a code that this version does not know are that it does not know it. The code is
+                // a detail beside them, for whoever looks it up.
+                if fid_types::reason_text(code).is_none() {
+                    let code = Untrusted::text(code).map_or_else(|_| "not readable".to_owned(), |code| code.escaped());
+                    labels.push(Label::ReasonCode(code));
+                }
+                labels
             }
         }
     }
