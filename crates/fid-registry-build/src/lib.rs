@@ -147,13 +147,12 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// CORE.JRN.BR.DIFF (handlers in `fid-journal-cmd`). `fid-profile-cmd` declares
 /// `sign.set_profile@1` and `sign.show_profile@1` of TRUST.PROFILE.SELECT. `fid-mig` declares
 /// `migrate.list_sources@1` of MIG.SRC.REG and `migrate.generate_coverage@1` of MIG.COVER.GEN.
-/// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 37] = [
+pub const SOURCES: [Source; 36] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -199,7 +198,6 @@ pub const SOURCES: [Source; 37] = [
     Source { krate: "fid-report", defs: report_defs },
     Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
-    Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },

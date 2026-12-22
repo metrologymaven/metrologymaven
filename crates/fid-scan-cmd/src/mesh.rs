@@ -1,11 +1,15 @@
 //! Native mesh-operation adapters. Area thresholds use exact decimal
 //! strings in square metres, as the workspace has no canonical area unit.
 use super::*;
+use fid_geo_sel::{Domain, EntityId, IndexSetBuilder, Selection, SelectionBody};
+use fid_geo_types::digest_mesh;
+use fid_scan_mesh::cut::invert::{self, InvertNormals};
 use fid_scan_mesh::{
     edit::{Action, Params},
     holes::flat::{fill, Shape, Which},
     smooth, MeshOpError, MeshView,
 };
+use fid_scan_mesh::{InvertParams, Registered};
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -28,6 +32,11 @@ pub const SPECS: &[Spec] = &[
             ("shape?", "flat|curvature"),
             ("max_edge_length?", "number"),
         ],
+    },
+    Spec {
+        id: "mesh.invert_normals",
+        title: "Turn the triangles of a mesh or of a selection round",
+        fields: &[("mesh", "id"), ("selection?", "id")],
     },
     Spec {
         id: "mesh.smooth",
@@ -87,8 +96,8 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         "selection",
         handle,
         "scan.mesh.stale_selection",
-        // Noise is removed by component, the rest works on vertices.
-        if id == "mesh.remove_noise" { Rows::Faces } else { Rows::Points },
+        // Noise is removed by component and triangles are turned; the rest works on vertices.
+        if matches!(id, "mesh.remove_noise" | "mesh.invert_normals") { Rows::Faces } else { Rows::Points },
     )?;
     let inputs = a.inputs(handle)?;
     let selection = mask.map(|s| {
@@ -96,6 +105,31 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         bytes.extend(s.iter().copied().map(u8::from));
         Digest::from_bytes(digest_bytes(&bytes).0)
     });
+    if id == "mesh.invert_normals" {
+        let whole = view.mesh();
+        let params = match mask {
+            None => InvertParams::whole(),
+            Some(mask) => {
+                let mut set = IndexSetBuilder::new(Domain::Triangles, whole.triangle_count());
+                for (i, _) in mask.iter().enumerate().filter(|(_, m)| **m) {
+                    set.push(i as u64).map_err(|_| invalid())?;
+                }
+                let body = SelectionBody::IndexSet(set.finish());
+                InvertParams::from_selection(
+                    &Selection::new(EntityId::from_bytes(*handle.as_bytes()), digest_mesh(whole), body),
+                    whole,
+                )?
+            }
+        };
+        let plan = invert::plan(whole, &params)?;
+        let normals = if whole.vertex_attrs().normal.is_some() { plan.vertex_count() } else { 0 };
+        let report = obj([
+            ("inverted_triangles", CValue::Num(plan.triangle_count() as f64)),
+            ("negated_normals", CValue::Num(normals as f64)),
+        ]);
+        let output = Registered::new(InvertNormals)?.run(&[input], &params)?;
+        return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(output))], report });
+    }
     let (output, report) = if matches!(id, "mesh.fill_hole" | "mesh.fill_holes") {
         let shape = if a.string("shape") == Ok("curvature") {
             Shape::Curvature { max_edge_length: a.num("max_edge_length").ok() }
@@ -133,6 +167,12 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
                 mu: a.num("mu").unwrap_or(-0.53),
             },
             "mesh.remove_spikes" => Action::Spikes { threshold: a.num("threshold")? },
+            "mesh.remove_noise" if !a.has("min_triangles") && !a.has("min_area") => {
+                return Err(Error::with(
+                    "scan.mesh.invalid_parameter",
+                    "give min_triangles or min_area: smaller pieces are removed".into(),
+                ));
+            }
             "mesh.remove_noise" => Action::Noise {
                 min_triangles: a.int("min_triangles").ok(),
                 min_area: a.string("min_area").ok().map(|s| s.parse::<f64>().map_err(|_| invalid())).transpose()?,

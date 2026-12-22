@@ -17,6 +17,7 @@ use fid_geo_cmd::{
 };
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
+use fid_io_mesh::tmf;
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
@@ -245,6 +246,21 @@ fn digest(value: &V) -> Result<V, HandlerError> {
     Ok(text(Digest::from_bytes(digest_bytes(&encoded(value)?).0).as_str()))
 }
 
+/// The element type of a mesh that was read from a file.
+const IMPORTED_MESH: &str = "geo.mesh";
+
+/// Every parameter that can name an element another command brought into the project.
+fn named(params: &V) -> Vec<&V> {
+    let one = ["cloud", "element", "actual", "reference", "nominal", "mesh", "source", "moving", "fixed"];
+    let mut out: Vec<&V> = one.iter().filter_map(|key| member(params, key)).collect();
+    for key in ["scans", "clouds", "meshes"] {
+        if let Some(V::Arr(ids)) = member(params, key) {
+            out.extend(ids);
+        }
+    }
+    out
+}
+
 struct Projection<'a> {
     head: fid_canon::Digest,
     host: &'a Host,
@@ -294,27 +310,20 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "source", "moving", "fixed"]
-            .iter()
-            .filter_map(|key| member(params, key))
-            .collect();
-        for key in ["scans", "clouds", "meshes"] {
-            if let Some(V::Arr(ids)) = member(params, key) {
-                candidates.extend(ids);
-            }
-        }
         let mut bindings = BTreeMap::new();
-        for value in candidates {
+        for value in named(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
             let entity = EntityId::new(s)?;
-            if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
-                continue;
-            }
+            let kind = match view.entity(&entity).map(|e| e.kind) {
+                Some(POINT_SET_TYPE) => POINT_SET_TYPE,
+                Some(IMPORTED_MESH) => IMPORTED_MESH,
+                _ => continue,
+            };
             let stage = StageListing::read(&BusView(view), self.project.namespace)
                 .map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?
                 .active_stage;
-            let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
+            let (key, _) = valued::current_value(view, &handle, kind, &stage)?;
             bindings.insert(s.clone(), text(key.as_str()));
         }
         Ok(V::Obj(bindings))
@@ -325,8 +334,18 @@ impl Projection<'_> {
         for (handle, key) in bindings {
             let V::Str(key) = key else { return Err(mismatch()) };
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
-            let entity =
-                view.entity(&EntityId::new(key)?).filter(|e| e.kind == POINT_SET_VALUE_KIND).ok_or_else(mismatch)?;
+            let entity = view.entity(&EntityId::new(key)?).ok_or_else(mismatch)?;
+            if entity.kind == crate::interop::IMPORTED_VALUE {
+                let bytes = crate::interop::mesh_blob(entity.body).map_err(|_| mismatch())?;
+                let budget = fid_io_reg::Budget::new(fid_io_reg::Principal::Human, &Default::default());
+                let item = tmf::decode_item(&bytes, &mut budget.map_err(|_| mismatch())?).map_err(|_| mismatch())?;
+                let mesh = item.placed().map_err(|_| mismatch())?;
+                self.project.elements.insert(handle, Element::Mesh(Box::new(mesh)));
+                continue;
+            }
+            if entity.kind != POINT_SET_VALUE_KIND {
+                return Err(mismatch());
+            }
             let frame = FrameRef::from_bytes(*id(entity.body, "frame")?.as_bytes());
             let rows = points_of(entity.body).map_err(|_| mismatch())?;
             let cloud = PointCloud::from_points(frame, &rows).map_err(|_| mismatch())?;
@@ -339,17 +358,7 @@ impl Projection<'_> {
     // Share the approved geometry importer's immutable base. Materialize
     // only assets referred to by the call or the replayed operation.
     fn imported(&mut self, params: &V) -> Result<(), HandlerError> {
-        let mut candidates: Vec<&V> =
-            ["cloud", "element", "actual", "reference", "nominal", "mesh", "source", "moving", "fixed"]
-                .iter()
-                .filter_map(|key| member(params, key))
-                .collect();
-        for key in ["scans", "clouds", "meshes"] {
-            if let Some(V::Arr(ids)) = member(params, key) {
-                candidates.extend(ids);
-            }
-        }
-        for value in candidates {
+        for value in named(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let key = Uuid::parse(s).map_err(|_| invalid())?;
             if self.project.elements.contains_key(&key) {
