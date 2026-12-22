@@ -350,6 +350,13 @@ fn status() -> Spec {
                         "Recording that its process never stopped. It is over; stopping it closes its entry.",
                     ),
                 ),
+                (
+                    "stopping",
+                    field(
+                        "boolean",
+                        "Nothing is recorded any more, but segments wait to be stored. Stop it again after that.",
+                    ),
+                ),
                 ("mandated", field("boolean", "Whether the policy mandates recording.")),
                 ("sources", sources(0.)),
                 ("segment_count", count(0., 9e15, "Segments attached so far.")),

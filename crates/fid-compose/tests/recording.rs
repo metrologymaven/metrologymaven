@@ -318,7 +318,9 @@ fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     assert!(matches!(&stopped["segments"], V::Arr(kept) if kept.len() == 2), "{stopped:?}");
     let V::Str(why) = &stopped["unattached"] else { panic!("{stopped:?}") };
     assert_eq!(why.matches("says something else").count(), 2, "{why}");
-    assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
+    // Said once. A later recording is not blamed for it, and neither is an idle project.
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!((&status["active"], status.get("unattached")), (&V::Bool(false), None));
     drop(t);
     assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.attach_track_segment").count(), 2);
     std::fs::remove_dir_all(base).unwrap();
@@ -349,10 +351,53 @@ fn a_segment_that_cannot_be_stored_waits_and_is_attached_later() {
     send(&mut t, READ, obj(&[]));
     let status = result(send(&mut t, STATUS, obj(&[])));
     assert_eq!((&status["segment_count"], status.get("unattached")), (&V::Num(1.), None), "{status:?}");
+    assert_eq!((&status["active"], &status["stopping"]), (&V::Bool(false), &V::Bool(true)), "nothing is recorded now");
+    refused(send(&mut t, START, sources(&["view_track"])), "waits to be stopped again");
     let stopped = result(send(&mut t, STOP, obj(&[])));
     assert!(matches!(&stopped["segments"], V::Arr(kept) if kept.len() == 1), "{stopped:?}");
     assert_eq!((&stopped["recording_id"], stopped.get("unattached")), (&id, None));
     assert_eq!(track.told(), ["started", "stopping"], "told once, though stopped twice");
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Sends a segment that is too large to be read back, for a recording that it is not part of or is.
+struct Huge(SourceKind);
+impl SessionObserver for Huge {
+    fn source(&self) -> SourceKind {
+        self.0
+    }
+    fn started(&self, _: &RecordingSession) {}
+    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
+        let bytes = vec![b' '; fid_capture::track::sample::MAX_SEGMENT_BYTES + 1];
+        let digest = fid_types::Digest::from_bytes([0; 32]);
+        let segment = fid_capture::track::sample::TrackSegment { seq: 0, bytes, digest };
+        let (send, receive) = mpsc::channel();
+        send.send(Segment::Track { viewport: "main".into(), segment }).unwrap();
+        receive
+    }
+}
+#[test]
+fn a_segment_that_can_never_be_attached_does_not_hold_up_the_stop() {
+    let base = temp_dir("recording-huge");
+    let dir = new_project(&base);
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_observer(Arc::new(Huge(SourceKind::ViewTrack)))
+        .with_recording_observer(Arc::new(Huge(SourceKind::ViewportVideo)));
+    let roots = roots("work", "export", &base);
+    let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    for _ in 0..2 {
+        send(&mut t, START, sources(&["view_track"]));
+        let stopped = result(send(&mut t, STOP, obj(&[])));
+        let (V::Str(why), V::Str(id)) = (&stopped["unattached"], &stopped["recording_id"]) else { panic!() };
+        // One, of this recording: the viewport video was not asked for and is not asked to stop.
+        assert_eq!((why.matches("too large").count(), why.contains(id)), (1, true), "{why}");
+    }
+    assert!(!commands(&dir).contains(&"capture.attach_track_segment".to_owned()));
     drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }

@@ -30,14 +30,14 @@ Checked on 2026-12-22. An implementation with `rav1e` 0.8.1 exists in commit 66e
 | B. Two explicit exceptions with an expiry date in `deny.toml`, in their own PR: RUSTSEC-2024-0436 for `paste`, and NCSA for `libfuzzer-sys` | Honest and visible; the encoder is the established one; the code exists | Loosens two gates; the licence allowlist needs a second maintainer |
 | C1. Wait for a `rav1e` release with `pastey` | Removes the advisory without an exception | No date. The licence exception for `libfuzzer-sys` is still needed |
 | C2. `rav1r` 0.1.1 (BSD-2-Clause) | A fork of `rav1e` whose published dependencies name neither crate | First published in November 2026, two versions, about 560 downloads. Not built or measured here |
-| C3. `heifer-av1-enc` 1.9.0 (MIT OR Apache-2.0) | One dependency, its own decoder; names neither crate | First published in December 2026, twelve versions in two weeks. Not built or measured here |
+| C3. `heifer-av1-enc` 1.9.0 (MIT OR Apache-2.0) | One dependency, its own decoder; names neither crate | Described by its author as an encoder for AVIF images and image sequences, so its use for video is uncertain.  First published in December 2026, twelve versions in two weeks. Not built or measured here |
 | D. No encoder: frames are exported and FFmpeg encodes them, as `content/videos/PROCEDURE.md` already does for playback files | Nothing new to link | The published file is then not a journaled segment. The site gate would have to check it frame by frame instead of by digest |
 
 Not eligible: `zenrav1e` and `zenav1-svt` (AGPL-3.0 or commercial). SVT-AV1 and libaom are C libraries; their bindings need a C toolchain and `unsafe` code.
 
 ## Recommendation
 
-C2 if a trial shows that it builds within the gates, passes the tests of commit 66e560c50 (300 frames, decoded by `dav1d`, at least 35 dB) and its difference from `rav1e` can be reviewed. Otherwise B, limited to this one crate and dated. Not the replaced crates.
+B, limited to this one crate and dated, because `rav1e` is the established encoder and its upstream already works on the first of the two exceptions. C2 avoids both exceptions, but trades two known and harmless findings for trust in a six-week-old fork with few users; it is worth a trial only if somebody reviews its difference from `rav1e` and it passes the tests of commit 66e560c50 (300 frames, decoded by `dav1d`, at least 35 dB). Not the replaced crates.
 
 ## Decision
 
