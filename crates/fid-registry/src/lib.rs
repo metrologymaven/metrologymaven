@@ -7,6 +7,7 @@ pub mod compat;
 pub mod decl;
 pub mod def;
 pub mod guide;
+pub mod help;
 pub mod lifecycle;
 pub mod manifest;
 pub mod pred;
@@ -31,6 +32,7 @@ pub use fid_registry_macros::{fid_command, fid_commands, FidSchema};
 pub use guide::{
     check_guides, guides_from_value, guides_to_value, task_guide_schema, GuideError, GuideStep, TaskGuide,
 };
+pub use help::explain;
 pub use lifecycle::{
     check_migrators, check_transition, retained, Date, LifeError, Lifecycle, LifecycleDecl, MigratorRecord, State,
     DEPRECATION_MIN_MONTHS,
