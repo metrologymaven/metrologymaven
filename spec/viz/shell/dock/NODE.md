@@ -15,7 +15,7 @@ depends_on: [VIZ.SHELL.SPKGPUI, CORE, VIZ.RENDER]
 cli: [fid view save-layout, fid view apply-layout, fid view list-layouts]
 mcp: [view_save_layout, view_apply_layout, view_list_layouts]
 journal: [view.save_layout@*, view.apply_layout@*]
-updated: 2026-11-30
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.DOCK: Workspace frame, docking, status bar and role layouts
@@ -72,3 +72,5 @@ FRAME (windows and docking), HOST (panel host API), STATBAR, RAIL, LAYOUT (role 
 | VIZ.SHELL.DOCK.STATBAR | Status bar as provenance strip (leaf) | 003 | none |
 | VIZ.SHELL.DOCK.RAIL | Workflow rail driven by the dependency graph (leaf) | 004 | none |
 | VIZ.SHELL.DOCK.LAYOUT | Role layouts saved and applied as commands (leaf) | 002 005 | none |
+| VIZ.SHELL.DOCK.PAINT | Panel layout and painter for PanelUi nodes (leaf) | 006 | none |
+| VIZ.SHELL.DOCK.WINDOW | Desktop window, viewport compositor and application executable (leaf) | 001 006 | none |

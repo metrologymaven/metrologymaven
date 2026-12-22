@@ -12,7 +12,10 @@ use fid_view_state::draw::{Scene, Sprite};
 fn software() -> Option<FrameGraph> {
     match FrameGraph::create(&WgpuSource::new(), &[Backend::Software], None) {
         Ok(graph) => Some(graph),
-        Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => None,
+        Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of the point paths").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }
@@ -55,7 +58,7 @@ fn compact_grid_all_available_paths_match_independent_cpu_oracle() {
     assert_eq!(pos, before);
     for path in [Path::Sprites, Path::TwoPass32, Path::Compute64] {
         if !supported(&graph, path) {
-            eprintln!("{path:?} unsupported on test adapter");
+            eprintln!("NOT CHECKED: {path:?} unsupported on test adapter");
             continue;
         }
         let actual = draw(
@@ -216,7 +219,7 @@ fn intersecting_surfels_resolve_each_visible_pixel_on_every_path() {
     }
     for path in [Path::TwoPass32, Path::Compute64] {
         if !supported(&graph, path) {
-            eprintln!("{path:?} unsupported on test adapter");
+            eprintln!("NOT CHECKED: {path:?} unsupported on test adapter");
             continue;
         }
         let actual = draw(&mut graph, path, pass());

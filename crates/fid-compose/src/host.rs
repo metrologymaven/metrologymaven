@@ -38,7 +38,7 @@
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
-use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
+use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
     UpgradeGrant,
@@ -567,6 +567,29 @@ impl InProcessHost {
         HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project }
     }
 
+    /// Hands out the port itself, for a surface that calls in process and waits for each answer
+    /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
+    pub fn into_port(self) -> HostPort {
+        let (port, closed, project) = self.split();
+        let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
+        let port: Box<dyn BusPort + Send> = match port {
+            Some(port) => Box::new(port),
+            None => Box::new(closed),
+        };
+        HostPort { port, canceller, _project: project }
+    }
+
+    /// The namespace of the open project, under which its viewports are published
+    /// ([`crate::Displays::frame`]).
+    pub fn project_namespace(&self) -> Option<fid_project::Uuid> {
+        self.project.as_ref().map(ProjectGuard::namespace)
+    }
+
+    /// The frames that viewport commands publish for the surface of this process.
+    pub fn displays(&self) -> crate::Displays {
+        self.composition.free_parts().displays.clone()
+    }
+
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
@@ -703,6 +726,36 @@ impl BusPort for ClosedPort {
 
     fn call(&mut self, _call: &BusCall) -> ApiReply {
         ApiReply::Failed(self.error.clone())
+    }
+}
+
+/// The port of an [`InProcessHost`] and the project it holds. Dropping it closes the port first
+/// and then releases the project and its lock (REQ-013): fields drop in declaration order.
+pub struct HostPort {
+    port: Box<dyn BusPort + Send>,
+    canceller: CallCanceller,
+    _project: Option<ProjectGuard>,
+}
+
+impl HostPort {
+    /// What cancels a call of this port from another thread.
+    pub fn canceller(&self) -> CallCanceller {
+        self.canceller.clone()
+    }
+}
+
+impl BusPort for HostPort {
+    fn channel(&self) -> ChannelInfo {
+        self.port.channel()
+    }
+    fn principal_kind(&self) -> PrincipalKind {
+        self.port.principal_kind()
+    }
+    fn confirm_human(&mut self) -> Result<(), ApiError> {
+        self.port.confirm_human()
+    }
+    fn call(&mut self, call: &BusCall) -> ApiReply {
+        self.port.call(call)
     }
 }
 

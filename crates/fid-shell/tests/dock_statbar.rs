@@ -1327,3 +1327,33 @@ fn default_dock_host_preserves_ids_min_and_perf_budget_is_under_300us_per_frame(
         "StatusBar redraw + AxTree build took {elapsed_us:.1} us/frame (limit {limit_us:.1} us)"
     );
 }
+
+/// D-069: the brief bar leaves out what is not known or not needed, and the panel keeps it all.
+#[test]
+fn a_brief_bar_shows_units_slow_graphics_and_a_recording_and_the_panel_shows_everything() {
+    let text = load_l10n_ui_text("en");
+    let ctx = PanelScaleContext::default();
+    let keys = |bar: &StatusBar| -> Vec<String> {
+        let nodes = bar.render_chrome_nodes(ctx, Arc::clone(&text)).unwrap();
+        nodes.iter().map(|n| n.widget_id.rsplit('/').next().unwrap().to_string()).collect()
+    };
+    let mut bar = StatusBar::new();
+    bar.apply_manifest_digest(Some(make_digest(1)));
+    let all = keys(&bar);
+    assert_eq!(all.len(), 8, "{all:?}");
+    bar.set_brief(true);
+    assert_eq!(keys(&bar), [""; 0]);
+    bar.apply_display_units(Some(DisplayUnits::metric_default()));
+    bar.apply_recording(RecIndicator::active("r1", 3, false));
+    bar.acknowledge_recording_announcement();
+    let units = StatbarField::DisplayUnits.widget_key();
+    let recording = StatbarField::RecordingIndicator.widget_key();
+    assert_eq!(keys(&bar), [units, recording]);
+    let mut panel =
+        fid_shell::PanelUi::with_l10n(fid_shell::PanelId::parse("viz.details").unwrap(), ctx, Arc::clone(&text));
+    bar.render_ui(&mut panel);
+    assert_eq!(panel.finish().len(), 8);
+    // Without a project the bar still says so.
+    bar.set_project_open(false);
+    assert!(keys(&bar).contains(&"no_project".to_string()));
+}

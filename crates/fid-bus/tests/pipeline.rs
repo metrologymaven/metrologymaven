@@ -3093,6 +3093,53 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     assert_eq!(branch_hook.branches().unwrap(), live_before, "failed rebuild must leave live BranchHook untouched");
 }
 
+/// A channel whose user asks to stop when the commit stage begins.
+struct StopsAtCommit<'a> {
+    channel: &'a TestChannel,
+    source: Arc<fid_bus::CancelSource>,
+}
+
+impl Channel for StopsAtCommit<'_> {
+    fn kind(&self) -> ChannelKind {
+        self.channel.kind()
+    }
+    fn authenticated_identity(&self) -> Option<Identity> {
+        self.channel.authenticated_identity()
+    }
+    fn session(&self) -> &SessionKey {
+        self.channel.session()
+    }
+    fn cancel(&self) -> fid_bus::CancelToken {
+        self.source.token()
+    }
+}
+
+struct AtCommit(Arc<fid_bus::CancelSource>);
+
+impl StageProbe for AtCommit {
+    fn enter(&self, stage: Stage) -> Result<(), BusError> {
+        if stage == Stage::Commit {
+            self.0.cancel();
+        }
+        Ok(())
+    }
+}
+
+/// A request to stop that comes after the handler still stops a project write. (What was already
+/// sent is recorded all the same: `egress_send_cancelled_outcome_commits_as_done`.)
+#[test]
+fn a_cancel_after_the_handler_commits_nothing() {
+    let mut h = harness("late-cancel");
+    let source = Arc::new(fid_bus::CancelSource::new());
+    h.bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
+    let channel = StopsAtCommit { channel: &h.gui, source };
+    let view = View { head: h.head() };
+    let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+    assert_err(h.bus.execute(&call, &write("a", 1)), "cancelled", "requested");
+    assert_eq!(h.calls.load(Ordering::SeqCst), 1, "the handler ran");
+    assert_eq!(h.tail(), None);
+}
+
 struct CancellingTransport(Arc<AtomicUsize>);
 
 impl fid_bus::Transport for CancellingTransport {
@@ -3164,7 +3211,11 @@ fn egress_send_cancelled_outcome_commits_as_done() {
     });
 
     let mut sessions = SessionTable::new();
+    // A stop that comes after the send does not lose its record.
+    let source = Arc::new(fid_bus::CancelSource::new());
+    bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
     let gui = channel(&mut sessions, "gui", "alice");
+    let gui = StopsAtCommit { channel: &gui, source };
     let dlg = CountingDialog { prompts: Arc::new(AtomicUsize::new(0)), os_user: OsUser::new("alice").unwrap() };
     let approval =
         fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, dests.lookup("share").unwrap())

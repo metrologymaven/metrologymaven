@@ -106,6 +106,7 @@ const MSG_RESULTS_TITLE: &str = "panel.viz.results.title";
 const MSG_RESULTS_TABLE: &str = "panel.viz.results.characteristics";
 const MSG_RESULTS_SUMMARY: &str = "results.status.summary";
 const MSG_RESULTS_EMPTY: &str = "results.empty";
+const MSG_RESULTS_NONE: &str = "results.none";
 const MSG_RESULTS_FILTER_GROUP: &str = "results.filter.group";
 const MSG_RESULTS_FILTER_ALL: &str = "results.filter.all";
 const MSG_RESULTS_FILTER_CONFORMS: &str = "results.filter.conforms";
@@ -2219,6 +2220,13 @@ impl ResultsPanel {
         ui.heading("title", title_msg, None);
 
         let total = self.records.len();
+        // Filters and counts of nothing say nothing.
+        if total == 0 {
+            let none = parse_msg_id_const(MSG_RESULTS_NONE);
+            ui.text("empty", none, UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
+            return;
+        }
+
         let filtered = self.visible_indices.len();
         let summary_args = Args::new()
             .with_ui_number("visible", UiNumber::Count(i64::try_from(filtered).unwrap_or(i64::MAX)))

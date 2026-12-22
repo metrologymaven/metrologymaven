@@ -5628,8 +5628,10 @@ impl CommandForm {
                     let loc = ui.message(&msg_id, &Args::new().with_ui_number("count", UiNumber::Count(count_i64)));
                     ui.ax_live_status("status", loc, LiveRegion::Polite);
                 }
-            } else if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
-                ui.ax_live_status("status", msg_id, LiveRegion::Polite);
+            } else if self.can_submit() {
+                if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
+                    ui.ax_live_status("status", msg_id, LiveRegion::Polite);
+                }
             }
         });
 
