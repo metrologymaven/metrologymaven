@@ -376,13 +376,16 @@ fn limits_that_no_result_explains_are_asked_for() {
     assert_eq!(file.results()[1].1, "250.32 mm - - - NONCONFORMS");
 }
 
+/// Text of a file, `sizes_are`, `limits_are`, and what has to come out.
+type Case = (String, &'static str, Option<&'static str>, Result<&'static [&'static str], &'static str>);
+
 /// Limits by label, results with their labels, what the caller says, and what comes out: the limits of each
 /// result in the order of the labels, or a part of the refusal.
 #[test]
 fn kinds_of_tolerance_decide_for_themselves() {
     let of_size = "T(A)=TOL/DIAM,9.95,10.05\nTA(A)=TOL/DIAM,10.01,INTOL\n";
     let x = "T(B)=TOL/CORTOL,XAXIS,-0.1,0.1\nTA(B)=TOL/CORTOL,XAXIS,";
-    let cases: Vec<(String, &str, Option<&str>, Result<&[&str], &str>)> = vec![
+    let cases: Vec<Case> = vec![
         // A small part with wide limits is possible, and the caller can say so.
         (
             "T(A)=TOL/RAD,-0.4,0.4\nTA(A)=TOL/RAD,0.35,INTOL\n".into(),
