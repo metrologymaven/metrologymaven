@@ -159,36 +159,116 @@ fn the_settings_file_of_the_user_stays_free() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-/// What older versions left: an empty folder goes, one with something in it stays as it is and the person
-/// is told, once, on standard error only.
-#[test]
+/// What older versions left. Every case through the program itself, whose answer is never disturbed.
 #[cfg(target_os = "linux")]
-fn a_folder_in_place_of_the_settings_file() {
-    let home = std::env::temp_dir().join(format!("fid-leftover-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    let settings = home.join(".config/fiducial/settings.json");
-    let run = || {
+struct Home(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Home {
+    /// A home in which `settings.json` is a folder with the settings of the catalog in it.
+    fn new(name: &str) -> Home {
+        let home = Home(std::env::temp_dir().join(format!("fid-leftover-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&home.0);
+        std::fs::create_dir_all(home.at("settings.json/catalog-settings")).unwrap();
+        std::fs::write(home.at("settings.json/catalog-settings/mine"), "old").unwrap();
+        home
+    }
+
+    fn at(&self, rel: &str) -> std::path::PathBuf {
+        self.0.join(".config/fiducial").join(rel)
+    }
+
+    fn start(&self) -> std::process::Child {
         let mut fid = Command::new(env!("CARGO_BIN_EXE_fid"));
-        let out = fid.args(["registry", "list-commands", "--json"]).env_clear().env("HOME", &home).output().unwrap();
+        fid.args(["registry", "list-commands", "--json"]).env_clear().env("HOME", &self.0);
+        fid.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
+    /// What one start says on standard error.
+    fn run(&self) -> String {
+        Home::end(self.start())
+    }
+
+    fn end(fid: std::process::Child) -> String {
+        let out = fid.wait_with_output().unwrap();
         assert!(Envelope::decode(String::from_utf8(out.stdout).unwrap().trim_end().as_bytes()).is_ok());
         String::from_utf8(out.stderr).unwrap()
-    };
-    std::fs::create_dir_all(&settings).unwrap();
-    assert_eq!(run(), "");
-    assert!(!settings.exists());
+    }
 
-    std::fs::create_dir_all(settings.join("catalog-settings")).unwrap();
-    std::fs::write(settings.join("catalog-settings/project.db"), "mine").unwrap();
-    let said = run();
-    assert_eq!(said.matches("warning:").count(), 1, "{said}");
-    assert!(said.contains("cannot be read or saved") && said.contains("move them to"), "{said}");
-    assert_eq!(std::fs::read(settings.join("catalog-settings/project.db")).unwrap(), b"mine");
+    fn mine(&self, folder: &str) -> Option<String> {
+        std::fs::read_to_string(self.at(folder).join("mine")).ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn leftover_catalog_settings_move_to_their_place() {
+    let h = Home::new("only");
+    assert_eq!(h.run(), "");
+    assert!(!h.at("settings.json").exists());
+    assert_eq!(h.mine("catalog-settings").as_deref(), Some("old"));
+
+    // Two at the same moment, several times: the settings are there once, and nobody complains.
+    for n in 0..5 {
+        let h = Home::new(&format!("two-{n}"));
+        let both = [h.start(), h.start()];
+        assert_eq!(both.map(Home::end), ["", ""]);
+        assert!(!h.at("settings.json").exists());
+        assert_eq!(h.mine("catalog-settings").as_deref(), Some("old"));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_leftover_that_is_not_ours_alone_is_not_touched() {
+    let said = |h: &Home, what: &str| {
+        let said = h.run();
+        assert_eq!(said.matches("warning:").count(), 1, "{said}");
+        assert!(said.contains("cannot be read or saved") && said.contains(what), "{said}");
+        assert_eq!(h.mine("settings.json/catalog-settings").as_deref(), Some("old"));
+    };
+    let h = Home::new("both");
+    std::fs::create_dir(h.at("catalog-settings")).unwrap();
+    std::fs::write(h.at("catalog-settings/mine"), "new").unwrap();
+    said(&h, "are there twice");
+    assert_eq!(h.mine("catalog-settings").as_deref(), Some("new"));
+
+    let h = Home::new("more");
+    std::fs::write(h.at("settings.json/notes.txt"), "x").unwrap();
+    said(&h, "more in it");
+    assert!(h.at("settings.json/notes.txt").exists());
 
     // Somebody's own link is left alone.
-    std::fs::remove_dir_all(&settings).unwrap();
-    std::fs::create_dir(home.join("elsewhere")).unwrap();
-    std::os::unix::fs::symlink(home.join("elsewhere"), &settings).unwrap();
-    run();
-    assert!(settings.symlink_metadata().unwrap().is_symlink() && home.join("elsewhere").is_dir());
-    std::fs::remove_dir_all(&home).unwrap();
+    let h = Home::new("link");
+    std::fs::rename(h.at("settings.json"), h.at("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(h.at("elsewhere"), h.at("settings.json")).unwrap();
+    h.run();
+    assert!(h.at("settings.json").symlink_metadata().unwrap().is_symlink());
+    assert_eq!(h.mine("elsewhere/catalog-settings").as_deref(), Some("old"));
+}
+
+/// Without the right to write, `fid` still answers and says what is wrong. Root may always write.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_leftover_that_cannot_be_removed_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("fixed");
+    let set = |mode| std::fs::set_permissions(h.at(""), std::fs::Permissions::from_mode(mode)).unwrap();
+    set(0o555);
+    let free = std::fs::write(h.at("probe"), "").is_ok();
+    let said = h.run();
+    set(0o755);
+    if free {
+        eprintln!("skipped: this account may write everywhere");
+        return;
+    }
+    assert!(said.contains("check that you may write"), "{said}");
+    assert_eq!(h.mine("settings.json/catalog-settings").as_deref(), Some("old"));
 }

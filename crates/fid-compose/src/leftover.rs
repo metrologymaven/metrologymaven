@@ -6,28 +6,51 @@
 use fid_store::settings::user_config_dir;
 use std::path::Path;
 
-/// Removes the folder if it is empty. If something is in it, nothing is touched, and the text says what the
-/// person can do. `None` if there is nothing to say.
+const KEPT: &str = "catalog-settings";
+
+/// Frees the place of the settings file. If the folder holds nothing but the settings of the results catalog,
+/// they are moved beside it, where they belong, and the folder goes. If there are such settings beside it
+/// already, or something else is in the folder, nothing is touched, and the text says what the person has to do.
+/// `None` if there is nothing to say.
 pub fn free_settings_file(file: &Path) -> Option<String> {
+    let real = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     // Not through a link: that is somebody's own arrangement.
-    if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_dir()) {
+    if !real(file) {
         return None;
+    }
+    let (inside, beside) = (file.join(KEPT), file.with_file_name(KEPT));
+    let names: Vec<_> = match std::fs::read_dir(file) {
+        Ok(all) => all.filter_map(|e| e.ok()).map(|e| e.file_name()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let only_kept = names.len() == 1 && names[0] == KEPT && real(&inside);
+    let free_beside = std::fs::symlink_metadata(&beside).is_err();
+    if only_kept && free_beside {
+        // Never over something: a folder that is not empty is not replaced.
+        let _ = std::fs::rename(&inside, &beside);
     }
     // This succeeds for an empty folder only.
-    if std::fs::remove_dir(file).is_ok() {
+    let _ = std::fs::remove_dir(file);
+    // Another `fid` may have done it at the same moment.
+    if !real(file) {
         return None;
     }
-    let keep = if file.join("catalog-settings").is_dir() {
-        let beside = file.with_file_name("catalog-settings");
+    let why = if only_kept && !free_beside {
         format!(
-            " An older version kept the settings of the results catalog in it; move them to {beside:?} to keep them."
+            "The settings of the results catalog are there twice. Those in {beside:?} are used; \
+             delete the folder {file:?} if you do not need the older ones in it."
+        )
+    } else if only_kept || names.is_empty() {
+        format!(
+            "It could not be removed; check that you may write in {:?}, or delete it.",
+            beside.parent().unwrap_or(file)
         )
     } else {
-        String::new()
+        format!(
+            "There is more in it than fid has put there. Move what you need to another place, then delete {file:?}."
+        )
     };
-    Some(format!(
-        "{file:?} is a folder and not a file, so your settings cannot be read or saved.{keep} Then delete or rename the folder."
-    ))
+    Some(format!("{file:?} is a folder and not a file, so your settings cannot be read or saved. {why}"))
 }
 
 /// [`free_settings_file`] for the user of this process, with the text on standard error.
