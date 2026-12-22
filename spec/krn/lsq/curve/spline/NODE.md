@@ -66,6 +66,12 @@ Fits a planar or 3D B-spline curve through ordered measured points with an expli
 ## Open questions
 
 - `fid-geo-nurbs` must stay inside the KNP-1 lint and the kernel dependency allowlist (`KRN.NUM.LINT`) for this dependency to be legal; confirm with GEO.
+- **Built, not flagged (2026-12-22).** `fid-fit` module `ls_spline` with the command `fit.ls_spline@1`. AC-1 to AC-3 have tests (`tests/ls_spline.rs`, `fid-compose/tests/fit_more.rs`) against Newton solutions in 60-digit Decimal; of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`). The missing `lambda` is refused by the command with the name `spline.lambda`. The command takes `knot_rule` and `knot_count`, not the text `averaging:12`.
+- **`lambda` has no unit.** The bending is the integral of the squared second derivative by the parameter from 0 to 1, so both terms are square metres; the Design's `m^-2` would need the length along the curve as parameter.
+- **What the passes find.** The knots stay, so the best control points depend on how the parameter runs. The planted curves of the fixture run at nearly even speed; where one does not, the fit from the lengths along the points can end in another minimum with larger residuals, or need some 30 passes. `last_gain` says how much the last pass still changed. The first and the last point stay at the ends of the curve.
+- AC-2 holds for the fixture and for fits at rest. With few passes, or noise as large as the spacing of the points, a larger `lambda` can leave slightly more bending.
+- Order (REQ-004) is judged before the fit, by points that are a detour and lie near another part of the way, and after it. A swapped first or last point is found only after the fit.
+- **Budget missed.** On x86-64 100 000 points with 200 control points and 3 passes take 0.63 s, over 0.4 s, measured on a loaded machine; a million points take 4 s.
 
 ## Children
 
