@@ -1,0 +1,37 @@
+{
+ "description": "the body of sphere_drill.stp of IO.CAD.STEP.BREP, in metres",
+ "license": "CC-BY-4.0",
+ "tolerance_m": 1e-7,
+ "body_id": "0f000000000000005757575757575757",
+ "vertices": [
+  {"point": [0.006, -1.469576158977e-18, 0.019078784028339003]},
+  {"point": [0.006, -1.469576158977e-18, -0.01907878402833]}
+ ],
+ "edges": [
+  {"start": 0, "end": 0, "range": [1.5707963267948963, 7.853981633974483], "curve": {"type": "circle", "radius": 0.006, "origin": [0.0, 0.0, 0.019078784028339003], "axis": [0.0, 0.0, 1.0], "ref_dir": [0.0, -1.0, 0.0]}},
+  {"start": 1, "end": 0, "range": [5.0170816344002205, 7.549288979959087], "curve": {"type": "circle", "radius": 0.02, "origin": [0.0, 0.0, 0.0], "axis": [-2.449293598295e-16, -1.0, 0.0], "ref_dir": [1.0, -2.449293598295e-16, 0.0]}},
+  {"start": 1, "end": 1, "range": [1.5707963267948963, 7.853981633974483], "curve": {"type": "circle", "radius": 0.006, "origin": [0.0, 0.0, -0.01907878402833], "axis": [0.0, 0.0, 1.0], "ref_dir": [0.0, -1.0, 0.0]}},
+  {"start": 1, "end": 0, "range": [0.01092121597167, 0.049078784028339], "curve": {"type": "line", "origin": [0.006, -1.469576158977e-18, -0.03], "axis": [0.0, 1.0, 0.0], "ref_dir": [0.0, 0.0, 1.0]}}
+ ],
+ "coedges": [
+  {"edge": 0, "sense": "reversed", "pcurve": null},
+  {"edge": 1, "sense": "reversed", "pcurve": null},
+  {"edge": 2, "sense": "same", "pcurve": null},
+  {"edge": 1, "sense": "same", "pcurve": null},
+  {"edge": 3, "sense": "reversed", "pcurve": null},
+  {"edge": 2, "sense": "reversed", "pcurve": null},
+  {"edge": 3, "sense": "same", "pcurve": null},
+  {"edge": 0, "sense": "same", "pcurve": null}
+ ],
+ "loops": [
+  {"coedges": [0, 1, 2, 3], "outer": false},
+  {"coedges": [4, 5, 6, 7], "outer": false}
+ ],
+ "faces": [
+  {"sense": "same", "loops": [0], "surface": {"type": "sphere", "radius": 0.02, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "reversed", "loops": [1], "surface": {"type": "cylinder", "radius": 0.006, "origin": [0.0, 0.0, -0.03], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "shells": [
+  {"faces": [0, 1], "closed": true}
+ ]
+}
