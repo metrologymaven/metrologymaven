@@ -71,6 +71,7 @@ Analytic tilted planes, bowed axes and line-element strips (CC0); ORS-GDT suite 
 ## Open questions
 
 - The axis sample count along the extent is a chain parameter; if rows prefer evaluating the axis endpoints only, that is a parameter value, not a code change.
+- **Planned, not built:** the orientation of a hole or shaft from its mating axis, with a proven bound. The plan is in the open questions of `GDT.LOC.POS.RFS`.
 
 ## Children
 
