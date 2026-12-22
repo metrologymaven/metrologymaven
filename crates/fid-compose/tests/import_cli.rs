@@ -205,6 +205,14 @@ fn the_program_imports_every_format() {
     let of = |command: &str| origins.get(&format!("import.{command}@1")).copied().unwrap_or(0);
     let all = ["mesh_ply", "mesh_obj", "mesh_3mf", "cloud_las", "cloud_ascii", "file"].map(of);
     assert_eq!((all, of("mesh_stl"), of("cloud_e57"), of("cad_step")), ([1; 6], 3, 2, 3), "{origins:?}");
+    // Somebody who does not know the handles finds them, without a project too.
+    let (code, table, _) = m.say(&["import", "list-files"], None);
+    assert_eq!(code, 0, "{table}");
+    for part in ["KIND ", "mesh-stl ", "  root:src/part.stl\n", "cad-step ", "\nnext: fid import KIND --source FILE\n"]
+    {
+        assert!(table.contains(part), "{part}: {table}");
+    }
+    assert!(!table.contains(m.base.to_str().unwrap()), "{table}");
     // A file without a unit is not guessed at.
     fs::write(m.base.join("in/other.stl"), block_stl([1.0; 3], 0.0)).unwrap();
     let (code, refused) = m.run(&["import", "mesh-stl", "--source", "root:src/other.stl"], None);

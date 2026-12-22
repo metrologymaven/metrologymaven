@@ -211,7 +211,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 40] = [
     HandlerSource {
         krate: "fid-io-formats",
         project: crate::interop::formats::generic,
-        free: Some(|set, _| crate::interop::formats::listings(set)),
+        free: Some(|set, parts| crate::interop::formats::listings(set, &parts.roots)),
     },
     HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),

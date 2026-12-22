@@ -138,7 +138,7 @@ pub fn render_human(env: &Envelope) -> String {
     if let Some(r) = &env.request_id {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
-    if let Some(r) = &env.result {
+    if let Some(r) = env.result.as_ref().filter(|r| !file_lines(r, &mut s)) {
         report_lines(r, &mut s);
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", visible_json(&String::from_utf8_lossy(&b))));
@@ -197,6 +197,84 @@ fn report_lines(result: &CValue, out: &mut String) {
         if more > 0 {
             out.push_str(&format!("{line}: {more} more\n"));
         }
+    }
+}
+
+/// The table of `import.list_files@1`, in place of its JSON; false for any other result.
+fn file_lines(result: &CValue, out: &mut String) -> bool {
+    let CValue::Obj(answer) = result else { return false };
+    let rows = |key: &str| match answer.get(key) {
+        Some(CValue::Arr(items)) => Some(items),
+        _ => None,
+    };
+    let (Some(files), Some(folders), Some(notes), true) =
+        (rows("files"), rows("folders"), rows("notes"), answer.contains_key("kinds_from"))
+    else {
+        return false;
+    };
+    let field = |item: &CValue, key: &str| match item {
+        CValue::Obj(o) => match o.get(key) {
+            Some(CValue::Str(s)) => Some(untrusted(s)),
+            Some(CValue::Arr(all)) => {
+                let all = all.iter().filter_map(|v| if let CValue::Str(s) = v { Some(untrusted(s)) } else { None });
+                Some(all.collect::<Vec<_>>().join(" or "))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let word = |item: &CValue, key: &str| field(item, key).unwrap_or_default();
+    let mut table = Vec::new();
+    for item in folders {
+        let mut name = word(item, "folder");
+        if let Some(why) = field(item, "reason") {
+            name.push_str(&format!(" ({why})"));
+        }
+        table.push(["folder".into(), String::new(), String::new(), name]);
+    }
+    let mut readable = false;
+    for item in files {
+        let size = field(item, "size").and_then(|b| b.parse().ok()).map(size).unwrap_or_default();
+        let changed = word(item, "modified").replace('T', " ").replace('Z', " UTC");
+        let (kind, name) = match field(item, "handle") {
+            Some(handle) => {
+                readable = true;
+                let more = field(item, "other_kinds").map(|k| format!(" or {k}")).unwrap_or_default();
+                (word(item, "kind") + &more, handle)
+            }
+            None => {
+                let name = format!("{}/{} ({})", word(item, "folder"), word(item, "name"), word(item, "reason"));
+                ("not readable".into(), name)
+            }
+        };
+        table.push([kind, size, changed, name]);
+    }
+    if !table.is_empty() {
+        table.insert(0, ["KIND", "SIZE", "CHANGED", "FILE"].map(String::from));
+    }
+    let widths = [0, 1, 2].map(|k: usize| table.iter().map(|row| row[k].chars().count()).max().unwrap_or(0));
+    for [kind, size, changed, name] in &table {
+        let [a, b, c] = widths;
+        out.push_str(&format!("{kind:a$}  {size:>b$}  {changed:c$}  {name}\n"));
+    }
+    for note in notes {
+        if let CValue::Str(note) = note {
+            out.push_str(&format!("{}\n", sanitize(note)));
+        }
+    }
+    if readable {
+        // Words in capitals stand for what is in that column of the table.
+        out.push_str("next: fid import KIND --source FILE\n");
+    }
+    true
+}
+
+/// A size for a person, with one decimal from a thousand bytes on.
+fn size(bytes: u64) -> String {
+    let steps = [(1_000_000_000, "GB"), (1_000_000, "MB"), (1000, "kB")];
+    match steps.into_iter().find(|(one, _)| bytes >= *one) {
+        Some((one, unit)) => format!("{}.{} {unit}", bytes / one, bytes % one * 10 / one),
+        None => format!("{bytes} B"),
     }
 }
 

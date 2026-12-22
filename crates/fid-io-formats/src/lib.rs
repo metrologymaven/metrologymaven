@@ -4,6 +4,8 @@
 //! A format crate registers its own descriptors; [`registry`] only collects them, so a listing, the
 //! detection of `import.file@1` and the per-format commands see the same formats.
 
+pub mod files;
+
 use fid_canon::CValue;
 use fid_io_reg::detect::list::list_def;
 use fid_io_reg::env::import::{command::import_file_def, ImportCommand, ImportError, ImportFile, Reader, StageSink};
@@ -80,9 +82,9 @@ pub fn import_file() -> Result<ImportFile<'static>, ImportError> {
     Ok(all)
 }
 
-/// The registry definitions of `import.file@1` and the two listings.
+/// The registry definitions of `import.file@1`, the two listings of formats and that of files.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let reg = registry().map_err(|e| DefError::BadId(format!("{} {}", e.family, e.code)))?;
     let file = import_file_def(&reg).map_err(|e| DefError::BadId(format!("import.file {}", e.code())))?;
-    Ok(vec![file, list_def(Direction::Import)?, list_def(Direction::Export)?])
+    Ok(vec![file, list_def(Direction::Import)?, list_def(Direction::Export)?, files::list_files_def()?])
 }

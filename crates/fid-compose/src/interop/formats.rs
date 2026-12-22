@@ -14,17 +14,19 @@ use fid_io_reg::roots::Direction;
 use fid_scan_cmd::Element;
 
 pub(crate) fn generic(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    listings(set)?;
+    listings(set, &parts.free.roots)?;
     let defs = fid_io_formats::command_defs().map_err(failure)?;
     register(set, parts, defs.into_iter().filter(|d| d.id == "import.file").collect(), import)
 }
 
-/// The listings read what is built into the program, with a project or without.
-pub(crate) fn listings(set: &mut HandlerSet) -> Result<(), BusError> {
+/// The listings read what is built into the program and what is in an import folder, with a project or
+/// without.
+pub(crate) fn listings(set: &mut HandlerSet, roots: &Arc<Roots>) -> Result<(), BusError> {
     for direction in [Direction::Import, Direction::Export] {
         set.register(list::list_def(direction).map_err(failure)?, Box::new(Listing(direction)))?;
     }
-    Ok(())
+    let files = fid_io_formats::files::list_files_def().map_err(failure)?;
+    set.register(files, Box::new(super::files::ListFiles(Arc::clone(roots))))
 }
 
 pub(crate) fn meshes(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {

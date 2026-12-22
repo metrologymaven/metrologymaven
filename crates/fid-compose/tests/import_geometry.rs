@@ -436,8 +436,8 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
         let commands = list(&commands, "commands").iter().map(|c| text_at(c, &["id"]).unwrap());
         let mut of_commands: Vec<String> = commands
             .map(|c| c.split_once('.').unwrap().1.replace('_', "-"))
-            // A score of an exchange that was read elsewhere, and no format of a file.
-            .filter(|f| !["file", "list-formats", "score-fidelity"].contains(&f.as_str()))
+            // No formats: a listing of files, and a score of an exchange that was read elsewhere.
+            .filter(|f| !["file", "list-files", "list-formats", "score-fidelity"].contains(&f.as_str()))
             .collect();
         of_commands.sort();
         assert_eq!(listed, &of_commands, "{domain}");

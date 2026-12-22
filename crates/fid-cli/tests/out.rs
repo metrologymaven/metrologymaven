@@ -448,3 +448,52 @@ fn hidden_characters_and_quotes_of_a_file_are_shown() {
     let json = text.lines().find_map(|l| l.strip_prefix("result: ")).unwrap();
     assert_eq!(Some(fid_canon::parse(json.as_bytes()).unwrap()), env.result);
 }
+
+/// The files of an import folder are a table, with the form of an import at its end.
+#[test]
+fn files_to_import_are_a_table() {
+    let s = |t: &str| CValue::Str(t.into());
+    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let list = |v: &[&str]| CValue::Arr(v.iter().map(|t| s(t)).collect());
+    let answer = |files: Vec<CValue>, folders: Vec<CValue>, note: &str| {
+        let mut env = Envelope::bare("import.list_files@1", Outcome::Computed);
+        env.result = Some(obj(vec![
+            ("files", CValue::Arr(files)),
+            ("folders", CValue::Arr(folders)),
+            ("kinds_from", s("extension")),
+            ("notes", list(&[note])),
+            ("folder", s("root:in")),
+        ]));
+        render_human(&env)
+    };
+    let file = |name: &str, more: Vec<(&str, CValue)>| {
+        let changed = ("modified", s("2026-12-22T09:30:00Z"));
+        obj([vec![("name", s(name)), ("folder", s("root:in")), changed], more].concat())
+    };
+    let files = vec![
+        file("a.stl", vec![("size", s("1234567")), ("kind", s("mesh-stl")), ("handle", s("root:in/a.stl"))]),
+        file(
+            "b.csv",
+            vec![
+                ("size", s("12")),
+                ("kind", s("cloud-ascii")),
+                ("other_kinds", list(&["results-csv"])),
+                ("handle", s("root:in/b.csv")),
+            ],
+        ),
+        file("c\u{202e}.pdf", vec![("size", s("999")), ("kind", s("not_readable")), ("reason", s("no import"))]),
+    ];
+    let folder = obj(vec![("name", s("old")), ("folder", s("root:in/old"))]);
+    assert_eq!(
+        answer(files, vec![folder], "No file was opened."),
+        "import.list_files@1: computed\n\
+         KIND                          SIZE  CHANGED                  FILE\n\
+         folder                                                       root:in/old\n\
+         mesh-stl                    1.2 MB  2026-12-22 09:30:00 UTC  root:in/a.stl\n\
+         cloud-ascii or results-csv    12 B  2026-12-22 09:30:00 UTC  root:in/b.csv\n\
+         not readable                 999 B  2026-12-22 09:30:00 UTC  root:in/c\\u{202e}.pdf (no import)\n\
+         No file was opened.\n\
+         next: fid import KIND --source FILE\n"
+    );
+    assert_eq!(answer(vec![], vec![], "There are no files."), "import.list_files@1: computed\nThere are no files.\n");
+}
