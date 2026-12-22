@@ -47,7 +47,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 - **AC-3** (error path) Given `--metric point_to_line`, then the command fails with `invalid_metric` and journals nothing.
 - **AC-4** Given `--dry-run`, then no element and no journal event are created.
 - **AC-5** (replay) Exact replay of the AC-1 journal gives `IDENTICAL`.
-- **AC-6** Given an agent principal over MCP, then the alignment is created on the agent branch with provenance `proposed`.
+- **AC-6** Given an agent principal over MCP, then the alignment is created on the agent branch and `custody` names the agent.
 
 ## Design
 

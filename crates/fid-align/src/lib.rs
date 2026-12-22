@@ -60,7 +60,7 @@ pub mod words;
 pub mod workspace;
 
 pub use active::{AlignmentStamp, SET_ACTIVE};
-pub use adopt::{Adoption, Blocker, Custody, ADOPT_ALIGNMENT};
+pub use adopt::{Adoption, Blocker, Change, Custody, ADOPT_ALIGNMENT};
 pub use command::{
     command_defs, get_alignment, invoke_cli, invoke_cli_with, invoke_mcp, invoke_mcp_with, list_alignments,
     ActivityEntry, GetParams, ListParams, Surface, CLI_GET, CLI_LIST, GET_ALIGNMENT, LIST_ALIGNMENTS, MAX_PARAMS_BYTES,
@@ -84,7 +84,7 @@ pub use hier::{
     SetParentResult, TransformUpdated, CLI_SET_PARENT, MAX_EVENT_BYTES, MAX_HIERARCHY_DEPTH, MCP_SET_PARENT,
     SET_PARENT,
 };
-pub use marks::{LIST_FRAMES, NOT_ADOPTED, NOT_USABLE};
+pub use marks::{LIST_FRAMES, NOT_USABLE};
 pub use matrix::{
     invoke_set_matrix_cli, invoke_set_matrix_mcp, replay_set_matrix, set_matrix, set_matrix_command_def,
     ConversionRecord, SetMatrixCommit, SetMatrixError, SetMatrixEvent, SetMatrixForm, SetMatrixParams, TrsRotationSpec,

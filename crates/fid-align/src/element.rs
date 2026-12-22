@@ -595,11 +595,6 @@ impl Alignment {
         Ok(Alignment { status, failure, ..self.clone() })
     }
 
-    /// The same element with another provenance; content and digest unchanged.
-    pub(crate) fn with_provenance(&self, provenance: Provenance) -> Alignment {
-        Alignment { provenance, ..self.clone() }
-    }
-
     /// The same element with a new parent reference and status, recomputing its content digest.
     pub(crate) fn with_parent(
         &self,

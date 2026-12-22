@@ -33,22 +33,17 @@ pub(super) enum Open {
     Deleted,
     Outdated,
     Unfollowed,
-    Proposed,
 }
 
 impl Open {
-    const ALL: [Self; 4] = [Self::Deleted, Self::Outdated, Self::Unfollowed, Self::Proposed];
+    const ALL: [Self; 3] = [Self::Deleted, Self::Outdated, Self::Unfollowed];
 
     /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
     fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
         let Some(behind) = behind else {
             return if id == "identity" { vec![] } else { vec![Self::Unfollowed] };
         };
-        let found = [
-            (behind.deleted, Self::Deleted),
-            (!behind.current && !behind.deleted, Self::Outdated),
-            (behind.proposed, Self::Proposed),
-        ];
+        let found = [(behind.deleted, Self::Deleted), (!behind.current && !behind.deleted, Self::Outdated)];
         found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open).collect()
     }
 
@@ -77,14 +72,6 @@ impl Open {
             (Self::Unfollowed, false) => format!(
                 "This project does not follow what became of the alignments of scan comparisons {of}: they can have \
                  changed since."
-            ),
-            (Self::Proposed, true) => format!(
-                "The alignment of scan comparison {of} is only proposed: an agent or a script made or changed it, \
-                 and nobody has adopted it."
-            ),
-            (Self::Proposed, false) => format!(
-                "The alignments of scan comparisons {of} are only proposed: an agent or a script made or changed \
-                 them, and nobody has adopted them."
             ),
         }
     }
@@ -155,9 +142,11 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
         said.push_str(&format!(", by the saved method \"{name}\""));
     }
     said.push_str(&format!(" ({id})."));
-    if behind.proposed {
-        said.push_str(" Only proposed: an agent or a script made or changed it, and nobody has adopted it.");
-    }
+    let by = |(name, person): &(String, bool)| {
+        format!("by \"{}\"{}", name, if *person { "" } else { ", an agent or a script" })
+    };
+    said.extend(behind.made_by.as_ref().map(|who| format!(" Made {}.", by(who))));
+    said.extend(behind.changed_by.as_ref().map(|who| format!(" Last changed {}.", by(who))));
     for code in doubts {
         said.push(' ');
         said.push_str(&doubt(code));
@@ -278,11 +267,12 @@ mod tests {
         assert!(shown.ends_with("this report did not check how good it is."), "{shown}");
         assert!(alignment("identity", None, &[], &[]).starts_with("None. "));
 
-        let behind = |current, proposed| Behind {
+        let behind = |current, agent: bool| Behind {
             kind: "Best fit".to_owned(),
             recalled: Some("fixture 7".to_owned()),
             from: vec![],
-            proposed,
+            made_by: Some((if agent { "bot 1" } else { "qa-1" }.to_owned(), !agent)),
+            changed_by: agent.then(|| ("qa-1".to_owned(), true)),
             current,
             deleted: false,
         };
@@ -290,14 +280,15 @@ mod tests {
         assert_eq!(
             alignment(ID, Some(&behind(true, false)), &from, &[]),
             format!(
-                "Best fit, made from scan, a, b, 2 more, by the saved method \"fixture 7\" ({ID}). This report did \
-                 not check how good this alignment is."
+                "Best fit, made from scan, a, b, 2 more, by the saved method \"fixture 7\" ({ID}). Made by \"qa-1\". \
+                 This report did not check how good this alignment is."
             )
         );
         let codes = ["coarse_alignment", "poor_fit", "actual_not_an_input", "alignment_without_inputs", "new_doubt"];
         let shown = alignment(ID, Some(&behind(false, true)), &from[..1], &codes.map(str::to_owned));
         assert!(shown.starts_with("OUTDATED: "), "{shown}");
-        for said in ["Only proposed", "a rough one", "fit badly", "another scan", "numbers only", "know: new_doubt"] {
+        let who = "Made by \"bot 1\", an agent or a script. Last changed by \"qa-1\". ";
+        for said in [who, "a rough one", "fit badly", "another scan", "numbers only", "know: new_doubt"] {
             assert!(shown.contains(said), "{said}: {shown}");
         }
     }
@@ -309,19 +300,11 @@ mod tests {
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
         assert_eq!(of(&[(Open::Outdated, 2)]), [one]);
-        let all = of(&[
-            (Open::Proposed, 1),
-            (Open::Unfollowed, 2),
-            (Open::Outdated, 1),
-            (Open::Deleted, 3),
-            (Open::Proposed, 3),
-            (Open::Outdated, 3),
-        ]);
+        let all = of(&[(Open::Unfollowed, 2), (Open::Outdated, 1), (Open::Deleted, 3), (Open::Outdated, 3)]);
         let starts = [
             "The alignment of scan comparison 3 was deleted.",
             "Scan comparisons 1, 3 are outdated: their",
             "This project does not follow what became of the alignment of scan comparison 2: it can",
-            "The alignments of scan comparisons 1, 3 are only proposed: an agent",
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
@@ -329,21 +312,22 @@ mod tests {
 
     #[test]
     fn everything_that_is_open_about_an_alignment_is_found() {
-        let behind = |proposed, current, deleted| Behind {
+        // Who made it is no doubt about it.
+        let behind = |current, deleted| Behind {
             kind: "Best fit".to_owned(),
             recalled: None,
             from: vec![],
-            proposed,
+            made_by: Some(("bot 1".to_owned(), false)),
+            changed_by: None,
             current,
             deleted,
         };
         assert_eq!(Open::of("identity", None), []);
         assert_eq!(Open::of(ID, None), [Open::Unfollowed]);
-        assert_eq!(Open::of(ID, Some(&behind(false, true, false))), []);
-        assert_eq!(Open::of(ID, Some(&behind(true, true, false))), [Open::Proposed]);
-        assert_eq!(Open::of(ID, Some(&behind(true, false, false))), [Open::Outdated, Open::Proposed]);
-        assert_eq!(Open::of(ID, Some(&behind(true, false, true))), [Open::Deleted, Open::Proposed]);
-        let shown = alignment(ID, Some(&behind(false, false, true)), &[], &[]);
+        assert_eq!(Open::of(ID, Some(&behind(true, false))), []);
+        assert_eq!(Open::of(ID, Some(&behind(false, false))), [Open::Outdated]);
+        assert_eq!(Open::of(ID, Some(&behind(false, true))), [Open::Deleted]);
+        let shown = alignment(ID, Some(&behind(false, true)), &[], &[]);
         assert!(shown.starts_with("DELETED: ") && !shown.contains("OUTDATED"), "{shown}");
     }
 }

@@ -300,7 +300,7 @@ fn summary_schema() -> CValue {
                     "custody",
                     obj([
                         ("type", text("object")),
-                        ("description", text("Who stands behind it: state is human, proposed or adopted.")),
+                        ("description", text("Who made it, and if so who changed and who accepted it: principal and kind, human or agent.")),
                     ]),
                 ),
                 ("command", obj([("type", text("string"))])),

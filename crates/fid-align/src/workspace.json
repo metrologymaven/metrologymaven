@@ -102,11 +102,11 @@
         },
         "digest": {
           "type": "string",
-          "description": "The content of the frame, for an adoption."
+          "description": "The content of the frame. adopt-alignment takes it."
         },
         "custody": {
           "type": "object",
-          "description": "Who made the frame and who adopted it."
+          "description": "Who made the frame, and if so who accepted it: principal and kind, human or agent."
         },
         "poor_fit": {
           "type": "boolean"

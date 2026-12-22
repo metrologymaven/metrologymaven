@@ -1,9 +1,5 @@
 {
  "common": {
-  "lock_frame_adopted": {
-   "type": "boolean",
-   "description": "False when an agent or a script made the frame of the locks, or one it stands on, and no person had adopted it when this ran."
-  },
   "coarse": {
    "type": "boolean",
    "description": "The place is a rough start only."
@@ -1523,12 +1519,12 @@
   },
   {
    "id": "align.adopt_alignment",
-   "title": "Adopt a proposed alignment",
-   "description": "A person takes over an alignment or a named frame that an agent or a script made or changed. The digest is that of the content the person looked at, as list-alignments or list-frames shows it. A later change makes it a proposal again.",
+   "title": "Accept an alignment",
+   "description": "Records that whoever calls it accepts an alignment or a named frame as it is now, with name, kind and time. The digest is that of the content that was looked at, as list-alignments or list-frames shows it; after a change the acceptance is not shown any more. Nothing depends on it: an alignment can be used and released without.",
    "algorithms": [],
-   "side_effect": "W3",
-   "mcp_projection": "request_only",
-   "human_only": true,
+   "side_effect": "W2",
+   "mcp_projection": "exposed",
+   "human_only": false,
    "params": {
     "alignment": {
      "type": "string",
@@ -1537,12 +1533,12 @@
     "expected_digest": {
      "type": "string",
      "pattern": "^sha256:[0-9a-f]{64}$",
-     "description": "The content digest the adoption is for."
+     "description": "The content digest that was looked at."
     },
     "note": {
      "type": "string",
      "maxLength": 1024,
-     "description": "Why the person adopts it, in their own words: at most 1024 bytes, kept in the journal with the adoption."
+     "description": "Why, in own words: at most 1024 bytes, kept in the journal."
     }
    },
    "required": [

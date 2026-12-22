@@ -351,27 +351,6 @@ fn the_parent_is_found_by_its_definition() {
     assert_eq!(w.model.get(&key(3)).unwrap().parent().unwrap().id, key(6));
 }
 
-/// ALN.MODEL.ADOPT REQ-008: what the source of a definition stood on is not in the definition. Recalled below
-/// another parent, a person's method is sound, though its first run stands on a proposal.
-#[test]
-fn a_definition_does_not_bring_the_parent_of_its_source() {
-    let run = Run::new(0);
-    let mut w = Workspace::default();
-    let unit = r#"{"form":"matrix4","order":"row_major","length_unit":"mm","direction":"data_to_reference",
-        "matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}"#;
-    let agent = Actor { principal: "agent:b", kind: PrincipalKind::Agent, session: Some(1) };
-    w.run_solver(SET_MATRIX, Some(key(8)), &json(unit), &run.sources, agent).unwrap();
-    w.run_solver(SET_MATRIX, Some(key(9)), &json(unit), &run.sources, ACTOR).unwrap();
-    let [top, side, end] = NAMES.map(|n| run.key(n));
-    let p = format!(r#"{{"primary":"{top}","secondary":"{side}","tertiary":"{end}","parent":"{}"}}"#, key(8));
-    w.run_solver(RUN_321, Some(key(1)), &json(&p), &run.sources, ACTOR).unwrap();
-    save(&mut w, &run, 8, "base").unwrap();
-    save(&mut w, &run, 1, "block321").unwrap();
-    recall(&mut w, &run, 2, &format!(r#"{{"name":"block321","parent":"{}"}}"#, key(9))).unwrap();
-    let blocks = |n: u8| w.release_block(key(n)).unwrap().iter().map(|b| b.alignment).collect::<Vec<_>>();
-    assert_eq!((blocks(1), blocks(2)), (vec![key(8)], vec![]));
-}
-
 /// A recalled alignment is called after the saved method, or as the call says.
 #[test]
 fn a_recalled_alignment_is_called_after_the_method() {

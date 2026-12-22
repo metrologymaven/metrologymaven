@@ -312,7 +312,8 @@ fn a_displaced_scan_is_recovered_from_the_command_line() {
     assert_eq!(arr(&listed).len(), 2);
     let stored = ran(&base, &["align", "get-alignment", "--id", &id]);
     assert_eq!(text_at(&stored, &["parent", "id"]).as_ref(), Some(&rough_id));
-    assert_eq!(text_at(&stored, &["provenance", "state"]).as_deref(), Some("proposed"));
+    assert_eq!(text_at(&stored, &["provenance", "kind"]).as_deref(), Some("agent"));
+    assert_eq!(text_at(&stored, &["provenance", "state"]), None, "nothing waits for a person");
     let read = ran(&base, &["align", "get-residuals", "--alignment", &id, "--summary-only", "true"]);
     assert_eq!(num(at(&read, &["summary", "n_used"])), truth.len() as f64);
     assert!(num(at(&read, &["summary", "max_abs", "value"])) < 1e-9);
@@ -915,7 +916,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
         let made_frame = ran(&base, &argv);
         assert_eq!(at(&made_frame, &["status"]), &s("not_converged"));
-        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable"), s("frame_not_adopted")]));
+        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable")]));
         let taken = text_at(&made_frame, &["id"]).unwrap();
         // The figures of the run say themselves that they are not those of a finished fit.
         for read in ["get-residuals", "get-diagnostics"] {
@@ -954,7 +955,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let in_frames = [&snap, &below].map(|f| field(&ran(&base, &[&compare[..], &["--alignment", f]].concat())));
         for f in &in_frames {
             let warnings = arr(at(&bins(f), &["alignment", "warnings"])).to_vec();
-            assert!(warnings.contains(&s("frame_not_adopted")), "the frames are those of a script: {warnings:?}");
+            assert_eq!(warnings, [s("alignment_without_inputs")], "that a script made the frames is no doubt");
         }
         let states = || in_frames.each_ref().map(|f| text_at(&bins(f), &["alignment_state"]).unwrap());
         assert_eq!(states(), ["current", "current"]);
@@ -1004,9 +1005,10 @@ fn a_comparison_is_made_in_the_active_alignment() {
     }
 }
 
-/// ALN.MODEL.ADOPT as typed: what a script made waits for a person. A call from an agent changes nothing.
+/// ALN.MODEL.ADOPT as typed (D-072): what a script made counts, a script accepts it like a person, and the record says
+/// who it was.
 #[test]
-fn a_person_adopts_what_a_script_proposed() {
+fn a_script_accepts_and_the_record_says_so() {
     let base = temp_dir("align-adopt");
     let dir = new_project(&base);
     let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
@@ -1018,68 +1020,50 @@ fn a_person_adopts_what_a_script_proposed() {
         let row = &arr(&listed)[0];
         let read = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
         assert_eq!(at(row, &["custody"]), at(&read, &["custody"]));
+        assert!(!format!("{read:?}").contains("proposed"), "{read:?}");
         (at(row, &["custody"]).clone(), text_at(row, &["digest"]).unwrap())
     };
     let (before, digest) = custody();
-    assert_eq!(text_at(&before, &["state"]).as_deref(), Some("proposed"));
-    assert!(text_at(&before, &["session"]).is_some());
+    assert_eq!(text_at(&before, &["kind"]).as_deref(), Some("agent"));
+    assert!(text_at(&before, &["session"]).is_some() && text_at(&before, &["principal"]).is_some());
 
     let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
-    let headers = journal_headers(&dir).len();
-    let (exit, env) = typed(&base, &adopt);
-    assert_eq!(exit, ExitCode::PolicyRefused, "{env:?}");
-    assert_eq!(journal_headers(&dir).len(), headers);
-
-    // An agent has no identity to write with in this host yet, so that not even a request is filed.
-    close();
-    let mut agent = host(plain_host(), PortKind::Mcp, both(&base));
-    agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    let mut agent = tracker(agent.into_transport());
-    let asked =
-        send(&mut agent, "align.adopt_alignment@1", obj(&[("alignment", s(&id)), ("expected_digest", s(&digest))]));
-    assert_eq!((asked.outcome, asked.result), (Outcome::Failed, None));
-    drop(agent);
-    assert_eq!(custody(), (before, digest.clone()));
-
-    close();
     let stale =
         ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &format!("sha256:{}", "0".repeat(64))];
-    let (exit, shown) = typed_by_person(&base, &stale);
+    let headers = journal_headers(&dir).len();
+    let (exit, shown) = typed(&base, &stale);
     assert!(exit != ExitCode::Success && format!("{shown:?}").contains("digest_mismatch"), "{shown:?}");
+    assert_eq!(journal_headers(&dir).len(), headers);
+    ran(&base, &adopt);
+    let (after, same) = custody();
+    assert_eq!(same, digest);
+    assert_eq!(text_at(&after, &["adopted_by"]), text_at(&before, &["principal"]));
+    assert_eq!(text_at(&after, &["adopted_by_kind"]).as_deref(), Some("agent"), "it never says that it was a person");
+    assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
+    // It is a change of the project like others, so that it can be taken back.
+    ran(&base, &["journal", "undo"]);
+    assert_eq!(custody().0, before);
+    close();
     let (exit, shown) = typed_by_person(&base, &adopt);
     assert_eq!(exit, ExitCode::Success, "{shown:?}");
-    let (after, same) = custody();
-    assert_eq!((text_at(&after, &["state"]).as_deref(), same), (Some("adopted"), digest));
-    assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
-    // A named frame of a script waits for a person in the same way.
+    assert_eq!(text_at(&custody().0, &["adopted_by_kind"]).as_deref(), Some("human"));
+
+    // The same with a frame, and nothing that is made with it is marked.
     let made = ran(&base, &["align", "create-frame", "--name", "jig", "--mode", "nested"]);
     let frame = || at(&arr(at(&ran(&base, &["align", "list-frames"]), &["frames"]))[0], &[]).clone();
     let (jig, id) = (frame(), text_at(&made, &["id"]).unwrap());
-    assert_eq!(text_at(&jig, &["custody", "state"]).as_deref(), Some("proposed"));
-    assert_eq!(at(&jig, &["warnings"]), &V::Arr(vec![s("frame_not_adopted")]));
-    assert_eq!(at(&made, &["warnings"]), at(&jig, &["warnings"]));
+    assert_eq!(text_at(&jig, &["custody", "kind"]).as_deref(), Some("agent"));
+    assert_eq!((at(&jig, &["warnings"]), at(&made, &["warnings"])), (&V::Arr(vec![]), &V::Arr(vec![])));
     let pair = |p: [f64; 3]| {
         obj(&[("measured", V::Arr(p.map(V::Num).to_vec())), ("reference", V::Arr(p.map(V::Num).to_vec()))])
     };
     let pairs = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(pair).to_vec();
     let locks = V::Arr(vec![s("rz")]);
     let run = [("pairs", V::Arr(pairs)), ("dof_locks", locks), ("lock_frame", s("jig"))];
-    let tied = done(&base, "align.run_point_pairs@1", &run);
-    assert_eq!(at(&tied, &["lock_frame_adopted"]), &V::Bool(false));
-    close();
+    assert!(!format!("{:?}", done(&base, "align.run_point_pairs@1", &run)).contains("adopted"));
     let digest = text_at(&jig, &["digest"]).unwrap();
-    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
-    assert_eq!(typed_by_person(&base, &adopt).0, ExitCode::Success);
-    let jig = frame();
-    assert_eq!(text_at(&jig, &["custody", "state"]).as_deref(), Some("adopted"));
-    assert_eq!(at(&jig, &["warnings"]), &V::Arr(vec![]));
-    // It is a released record: undo stops there, so no redo can bring it back either.
-    close();
-    let (exit, shown) = typed_by_person(&base, &["journal", "undo"]);
-    assert!(exit != ExitCode::Success && format!("{shown:?}").contains("released_record"), "{shown:?}");
-    assert_eq!(custody().0, after);
-    // The first command of class W3 protects the main branch. A script can go on working there.
-    ran(&base, &[&argv[..], &more].concat());
+    ran(&base, &["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest]);
+    assert_eq!(text_at(&frame(), &["custody", "adopted_by_kind"]).as_deref(), Some("agent"));
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

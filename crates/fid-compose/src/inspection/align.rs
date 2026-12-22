@@ -86,8 +86,8 @@ struct Command {
 }
 
 /// The kind of the caller as an alignment stores it. The element knows people and agents only
-/// (REQ-ALN.MODEL.ELEM-001). A script is no person, so what it creates stays `proposed` until a person
-/// adopts it; the journal entry has the exact kind of the caller.
+/// (REQ-ALN.MODEL.ELEM-001). A script is no person, and the record must not say that one did what a script did; the
+/// journal entry has the exact kind of the caller.
 fn creator(ctx: &HandlerCtx) -> PrincipalKind {
     match ctx.principal().kind() {
         fid_types::PrincipalKind::Human => PrincipalKind::Human,
@@ -287,8 +287,9 @@ pub(crate) struct Behind {
     pub recalled: Option<String>,
     /// The elements that it was made from.
     pub from: Vec<Uuid>,
-    /// Something that an agent or a script made went into the result, and nobody has adopted that.
-    pub proposed: bool,
+    /// Who made it and who changed it last, by name: a person, or an agent or a script.
+    pub made_by: Option<(String, bool)>,
+    pub changed_by: Option<(String, bool)>,
     /// Nothing behind the result has changed since.
     pub current: bool,
     /// The alignment or frame itself is not in the project any more.
@@ -358,8 +359,7 @@ impl Poses {
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
             let poor = doubt.poor_fit.then_some(runs::POOR_FIT);
             let twice = ws.fits_another_way(id).then_some(fid_align::FITS_ANOTHER_WAY);
-            let alone = ws.frame_unadopted(id).then_some(fid_align::NOT_ADOPTED);
-            (pose, None, rough.into_iter().chain(poor).chain(twice).chain(alone).collect())
+            (pose, None, rough.into_iter().chain(poor).chain(twice).collect())
         } else {
             return Ok(None);
         };
@@ -410,12 +410,10 @@ impl Poses {
             };
             let recalled = ws.recalled_from(on).and_then(|from| text(from, "name")).map(str::to_owned);
             let from = ws.model.get(&on).map(|a| a.inputs().iter().map(|r| r.id).collect()).unwrap_or_default();
-            let proposed = match state {
-                Some(_) => ws.release_block(result).map_err(|e| refusal(&e))?.iter().any(|b| b.proposed),
-                None => false,
-            };
+            let named = |c: &fid_align::Change| (c.by.clone(), c.kind == PrincipalKind::Human);
+            let (made_by, changed_by) = (ws.made_by(on).as_ref().map(named), ws.changed_by(on).map(named));
             let current = !deleted && ws.place_state(result) == Some("current");
-            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted });
+            out.insert(result, Behind { kind, recalled, from, made_by, changed_by, current, deleted });
         }
         Ok(out)
     }

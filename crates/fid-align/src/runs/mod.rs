@@ -151,6 +151,15 @@ pub(crate) struct Solved {
     pub result: Fields,
 }
 
+/// What an event has besides the parameters.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Recorded<'a> {
+    /// The name of the alignment. An event of an earlier version has none.
+    pub name: Option<&'a str>,
+    pub lock_frame_adopted: Option<&'a V>,
+}
+const LOCK_FRAME_ADOPTED: &str = "lock_frame_adopted";
+
 fn solve(command: &str, call: &Call<'_>) -> R<Solved> {
     let mut solved = match command {
         crate::RUN_321 => closed::run_321(call),
@@ -360,7 +369,7 @@ impl Workspace {
     ) -> R<V> {
         let (asked, params) = crate::names::split(params)?;
         let name = self.new_name(asked.as_deref(), command, None)?;
-        self.run_named(command, key, &params, sources, actor, Some(&name))
+        self.run_named(command, key, &params, sources, actor, Recorded { name: Some(&name), ..Recorded::default() })
     }
 
     /// The same with `name` apart from the parameters. An event of an earlier version has none.
@@ -371,7 +380,7 @@ impl Workspace {
         params: &V,
         sources: &Sources,
         actor: Actor<'_>,
-        name: Option<&str>,
+        recorded: Recorded<'_>,
     ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
@@ -391,12 +400,9 @@ impl Workspace {
         if doubt.coarse {
             result.insert("coarse".into(), V::Bool(true));
         }
-        // A frame of an earlier version does not say who made it, and neither did the runs of that version. Its journal
-        // keeps the bytes it had.
-        let known = |k: Uuid| self.behind(k).iter().all(|f| self.frame(*f).is_none_or(|f| f.creator.is_some()));
-        if lock.is_some_and(|k| self.frame_unadopted(k) && known(k)) {
-            result.insert("lock_frame_adopted".into(), V::Bool(false));
-        }
+        // Runs before D-072 said when nobody had accepted the frame of the locks. That has no meaning any more, but
+        // their events keep the bytes they had.
+        result.extend(recorded.lock_frame_adopted.map(|v| (LOCK_FRAME_ADOPTED.to_string(), v.clone())));
         result.insert("algorithm".into(), text(solved.algorithm));
         result.insert("status".into(), text(solved.status.as_str()));
         result.insert("transform".into(), shown(&solved.local));
@@ -442,7 +448,7 @@ impl Workspace {
             ("result".into(), result.clone()),
             ("alignment".into(), alignment.to_value()),
         ]);
-        event.extend(name.map(|n| ("name".to_string(), text(n))));
+        event.extend(recorded.name.map(|n| ("name".to_string(), text(n))));
         event.extend(actor.members());
         let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(graph)?;
         let mut stage = self.clone();
@@ -537,11 +543,20 @@ impl Workspace {
             o.insert("run".into(), obj(run));
         }
         o.extend(self.marks(key));
+        // The element keeps a word of the time when a person had to take over what an agent made (D-072).
+        if let Some(V::Obj(from)) = o.get_mut("provenance") {
+            from.remove("state");
+        }
         let root = self.composed(Some(key))?;
         o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
         o.insert("custody".into(), self.shown_custody(key));
         o.insert("statement".into(), self.statement(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
+        // Whoever it was: the choice of an agent counts like that of a person.
+        if let Some(by) = self.active_by.as_ref().filter(|_| self.active == Some(key)) {
+            let by = obj([("principal", text(&by.by)), ("kind", text(by.kind.as_str()))]);
+            o.insert("active_set_by".into(), by);
+        }
         o.insert("name".into(), self.name_value(key));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
@@ -677,7 +692,13 @@ impl Workspace {
             field(&o, "params")?,
             sources,
             actor,
-            o.get("name").map(string).transpose()?,
+            Recorded {
+                name: o.get("name").map(string).transpose()?,
+                lock_frame_adopted: match field(&o, "result")? {
+                    V::Obj(r) => r.get(LOCK_FRAME_ADOPTED),
+                    _ => None,
+                },
+            },
         )?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
             return Err(EditError::new("replay_mismatch"));

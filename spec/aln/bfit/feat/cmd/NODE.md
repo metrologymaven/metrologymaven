@@ -48,7 +48,7 @@ The registry command `align.run_bestfit_features@1`: resolves measured and nomin
 - **AC-3** Given `--dry-run`, then the result contains the transform and no element or journal event is created.
 - **AC-4** Given the AC-1 alignment, when one measured circle is edited, then the alignment is marked `outdated` and recomputed to the new solver output.
 - **AC-5** (replay) Exact replay of the AC-1 journal gives `IDENTICAL`.
-- **AC-6** The MCP tool `align_run_bestfit_features` called by an agent principal commits to the agent branch with provenance `proposed`.
+- **AC-6** The MCP tool `align_run_bestfit_features` called by an agent principal commits to the agent branch, and `custody` names the agent.
 
 ## Design
 

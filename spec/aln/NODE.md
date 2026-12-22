@@ -60,7 +60,7 @@ Every way of bringing measured data into the part or reference frame, as first-c
 - **REQ-ALN-005** The system shall align to a datum reference frame built from datum features under the explicitly chosen ASME or ISO dialect.
 - **REQ-ALN-006** Alignments shall chain into a hierarchy, and every result shall record which alignment it was evaluated in.
 - **REQ-ALN-007** Each alignment shall report residuals, RMS, maximum deviation and an ill-conditioning warning, and these shall be available through CLI and MCP.
-- **REQ-ALN-008** If an agent proposes an alignment strategy, then it shall be provenance-tagged and require human adoption before dependent results are released (CONSTITUTION C5).
+- **REQ-ALN-008** If an agent proposes or makes an alignment, then the record shall name the agent, and nothing shall wait for a person because of that (D-072).
 
 ## Interfaces
 
@@ -80,7 +80,7 @@ The split is by **alignment method family**, with two shared subsystems that eve
 - DATUM constrains by feature type and datum precedence under a dialect;
 - XFM solves from given correspondences or a given matrix in closed form.
 
-This keeps each solver testable against its own fixture family, and keeps the C5 adoption rule and the result-stamping rule in one place (MODEL) instead of in every solver.
+This keeps each solver testable against its own fixture family, and keeps the record of who made an alignment and the result-stamping rule in one place (MODEL) instead of in every solver.
 
 Alternatives considered:
 - **Split by data type** (point-cloud alignment vs. feature alignment). Rejected: 3-2-1, RPS and datum methods work on both, and the residual model would be duplicated.

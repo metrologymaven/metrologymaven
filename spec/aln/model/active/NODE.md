@@ -36,7 +36,7 @@ Holds which alignment is active in a document and provides the stamp that every 
 
 **Out** (and which node owns it instead):
 - The alignment element (`ALN.MODEL.ELEM`); composition to root (`ALN.MODEL.HIER`)
-- Release blocking for unadopted or non-converged alignments (`ALN.MODEL.ADOPT`, status from solvers)
+- Release blocking for alignments that are not finished (`ALN.MODEL.ADOPT`, status from solvers)
 - The ResultRecord type itself (`CORE`, `GDT.CHAR`); this leaf supplies the stamp fields
 
 ## Requirements

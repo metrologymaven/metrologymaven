@@ -18,8 +18,6 @@ use fid_uuid::Uuid;
 pub const LIST_FRAMES: &str = "align.list_frames@1";
 /// The place comes from an alignment that is not `ok`.
 pub const NOT_USABLE: &str = "alignment_not_usable";
-/// An agent or a script made the frame, or nobody knows who did, and no person has adopted it.
-pub const NOT_ADOPTED: &str = "frame_not_adopted";
 
 /// The schema of the marks that a read of the project adds to an alignment's figures.
 pub(crate) fn schema() -> [(&'static str, V); 3] {
@@ -55,7 +53,6 @@ impl Workspace {
             (doubt.coarse, COARSE_WARNING),
             (doubt.poor_fit, POOR_FIT),
             (self.fits_another_way(key), crate::FITS_ANOTHER_WAY),
-            (self.frame_unadopted(key), NOT_ADOPTED),
         ];
         let mut out = self.marks(key);
         out.insert("digest".into(), self.frame_digest(key).map_or(V::Null, |d| text(d.as_str())));

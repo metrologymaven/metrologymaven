@@ -36,10 +36,6 @@ pub fn words(code: &str) -> Option<&'static str> {
             "the points or the surface of this element cannot be read here. Open the project in a program that has it, \
              or import the file again"
         }
-        "adopter_not_human" => {
-            "only a person can adopt an alignment. Ask somebody to look at it and to run \
-             `fid align adopt-alignment`"
-        }
 
         // Parents, groups and frames.
         "hierarchy_cycle" => {

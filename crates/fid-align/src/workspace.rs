@@ -203,6 +203,8 @@ pub struct Workspace {
     frames: BTreeMap<Uuid, NamedFrame>,
     groups: BTreeMap<Uuid, AlignmentGroup>,
     pub(crate) active: Option<Uuid>,
+    /// Who chose it.
+    pub(crate) active_by: Option<crate::adopt::Change>,
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
@@ -348,18 +350,14 @@ impl Workspace {
                 return Err(EditError::new("id_collision"));
             }
         }
-        let agent = actor.filter(|a| a.kind != crate::PrincipalKind::Human);
-        let takes_away = agent.is_some() && matches!(command, DELETE | crate::SET_PARENT);
-        let before = if takes_away { stage.standing_of_persons() } else { BTreeMap::new() };
         let result = match command {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p, actor)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
             DELETE => stage.delete(p, actor, outdated)?,
             crate::SET_PARENT => stage.set_parent(params, actor)?,
-            crate::active::SET_ACTIVE => stage.set_active(p)?,
+            crate::active::SET_ACTIVE => stage.set_active(p, actor)?,
             _ => return Err(invalid()),
         };
-        stage.narrowed_by(&before, actor)?;
         stage.record(command, entity, params, &result, actor)?;
         *self = stage;
         Ok(result)
@@ -505,7 +503,7 @@ impl Workspace {
             ("source_changed", V::Bool(false)),
         ]);
         let content = obj([("made", made.clone()), ("owner", owner.as_ref().map_or(V::Null, id_value))]);
-        self.frame_made(key, crate::runs::value_digest(&content)?, actor, behind);
+        self.frame_made(key, crate::runs::value_digest(&content)?, behind);
         Ok(made)
     }
 

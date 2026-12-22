@@ -6,7 +6,9 @@
 //! pointer.
 
 use crate::{
+    adopt::Change,
     element::{id_value, obj, transform_value},
+    rps_run::Actor,
     runs::{COARSE_WARNING, POOR_FIT},
     statement::FITS_ANOTHER_WAY,
     workspace::{graph, id, invalid, missing, string, EditError, Fields, Workspace, R},
@@ -67,7 +69,7 @@ impl Workspace {
         self.active
     }
 
-    pub(crate) fn set_active(&mut self, p: &Fields) -> R<V> {
+    pub(crate) fn set_active(&mut self, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let (Some(v), 1) = (p.get("alignment"), p.len()) else { return Err(invalid()) };
         let next = if string(v)? == "none" { None } else { Some(id(v)?) };
         if let Some(key) = next {
@@ -76,6 +78,7 @@ impl Workspace {
             }
         }
         let previous = std::mem::replace(&mut self.active, next);
+        self.active_by = actor.map(|a| Change { by: a.principal.into(), kind: a.kind });
         let shown = |id: Option<Uuid>| id.as_ref().map_or(V::Null, id_value);
         Ok(obj([("previous", shown(previous)), ("active", shown(next))]))
     }

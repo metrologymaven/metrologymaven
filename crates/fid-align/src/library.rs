@@ -9,13 +9,10 @@
 //! alignment, which the definition names.
 //!
 //! A recall journals what the direct command would journal and then one event that ties the new alignment
-//! to the definition. The numbers of a definition are those of whoever made the source alignment, and its name
-//! promises what whoever saved it meant. So a recall is a proposal unless a person stands behind both
-//! (ALN.MODEL.ADOPT REQ-008). [`Workspace::recalled_from`] and `align.get_alignment@1` read that link.
+//! to the definition. [`Workspace::recalled_from`] and `align.get_alignment@1` read that link.
 
 use crate::{
     element::{id_value, obj, parse_id},
-    lineage::Version,
     rps_run::{self, Actor, Sources, ITERATIVE, VECTOR},
     runs::{self, value_digest},
     workspace::{arr, field, graph, id, invalid, missing, optional, string, text, EditError, Fields, Workspace, R},
@@ -23,7 +20,7 @@ use crate::{
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_types::Digest;
 use fid_uuid::Uuid;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Registry command ID and journal name of the save.
 pub const SAVE_ALIGNMENT: &str = "align.save_alignment@1";
@@ -152,7 +149,6 @@ pub struct Recall {
     asked: V,
     algorithm: String,
     link: V,
-    made: BTreeSet<Version>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -325,10 +321,7 @@ impl Workspace {
         ]);
         event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
         self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
-        self.saved_by(&made, actor)?;
-        let before = self.standing_of_persons();
         self.definitions.insert(name.into(), made);
-        self.narrowed_by(&before, actor)?;
         Ok(result)
     }
 
@@ -344,35 +337,6 @@ impl Workspace {
             .find(|d| d.source == key && d.source_digest == digest)
             .map(|d| d.name.clone())
             .ok_or_else(|| EditError::with("parent_not_saved", text(&format!("save the parent alignment {key} first"))))
-    }
-
-    /// The saves that decide what a recall of `d` does: its own, and unless the caller names a parent, that of the
-    /// definition that names the parent.
-    fn chosen(&self, d: &AlignmentDefinition, parent: Option<Uuid>) -> R<BTreeSet<Version>> {
-        let named = d.parent.iter().filter(|_| parent.is_none()).map(|n| self.parent_named(n));
-        std::iter::once(self.saved(&d.name)).chain(named).collect()
-    }
-
-    /// The alignments of persons that stand for each definition: made, changed or adopted by one at some time.
-    pub(crate) fn standing_of_persons(&self) -> BTreeMap<String, BTreeSet<Uuid>> {
-        let mut out = self.standing();
-        for keys in out.values_mut() {
-            keys.retain(|k| self.is_a_persons(*k));
-        }
-        out
-    }
-
-    /// The alignments that stand for each definition.
-    pub(crate) fn standing(&self) -> BTreeMap<String, BTreeSet<Uuid>> {
-        let mut out = BTreeMap::<_, BTreeSet<_>>::new();
-        if !self.definitions.is_empty() {
-            for key in self.model.iter().map(crate::Alignment::id) {
-                if let Ok(name) = self.definition_of(key) {
-                    out.entry(name).or_default().insert(key);
-                }
-            }
-        }
-        out
     }
 
     /// The alignments that stand for the definition `name`.
@@ -446,7 +410,6 @@ impl Workspace {
             asked: params.clone(),
             algorithm: d.algorithm.clone(),
             link: d.link(),
-            made: self.chosen(d, optional(p.get(PARENT))?)?,
         })
     }
 
@@ -459,7 +422,8 @@ impl Workspace {
         let name = asked.get("new_name").map(string).transpose()?;
         let name = &stage.new_name(name, command, Some(string(field(asked, "name")?)?))?;
         let run = if runs::is_run(command) {
-            stage.run_named(command, key, params, sources, actor, Some(name))?
+            let named = runs::Recorded { name: Some(name), ..Default::default() };
+            stage.run_named(command, key, params, sources, actor, named)?
         } else {
             stage.run_rps_named(command, key, params, sources, actor, name)?
         };
@@ -481,7 +445,6 @@ impl Workspace {
         ]);
         stage.journal.push(to_canonical_bytes(&event).map_err(graph)?);
         stage.recalled.insert(key, plan.link.clone());
-        stage.takes_numbers(key, plan.made.clone())?;
         *self = stage;
         let V::Obj(mut result) = result else { return Err(invalid()) };
         result.insert("run".into(), run);
@@ -518,10 +481,9 @@ impl Workspace {
         if !ran || *result != expected || parse_id(&key.to_string()).is_none() {
             return Err(EditError::new("replay_mismatch"));
         }
-        let (link, made) = (d.link(), self.chosen(d, optional(p.get(PARENT))?)?);
+        let link = d.link();
         let mut stage = self.clone();
         stage.recalled.insert(key, link);
-        stage.takes_numbers(key, made)?;
         stage.journal.push(event.to_vec());
         *self = stage;
         Ok(expected)
