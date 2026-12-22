@@ -153,7 +153,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written: Vec<u8> = live.journal().iter().flat_map(|e| common::unnamed(e)).collect();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:492535a4a7fbb0df82225b34566577a5ef62225551fdf5c04339f5b31903e4f9"
+        "sha256:663835c3ca6f805a14d7e8828a06ba13a71255515c0b4863270d8b2bd1626655"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
@@ -212,7 +212,7 @@ fn a_project_of_an_earlier_version_opens() {
             }
         }
     }
-    assert_eq!(refused, 2);
+    assert_eq!(refused, 4, "two best-fits (D-092) and two 3-2-1 (the origin)");
     // Another scan: a fit of the earlier version is not solved by this one under the old name, and says why.
     let mut now = sources.clone();
     now.points.insert(key(1), cloud(&scan([5e-4, 0., 0.])));
@@ -224,6 +224,47 @@ fn a_project_of_an_earlier_version_opens() {
     let why: Vec<_> = entry.items.iter().filter(old).map(|i| (i.status, i.failure.as_deref())).collect();
     assert!(!why.is_empty(), "{entry:?}");
     assert!(why.iter().all(|w| *w == (AlignmentStatus::Failed, Some("algorithm_changed"))), "{why:?}");
+}
+
+/// A 3-2-1 of version 1.0.0 keeps the place that it had, and all that uses it says that its origin can be wrong. One of
+/// three points was right, and so is one of this version.
+#[test]
+fn an_old_321_says_that_its_origin_can_be_wrong() {
+    let recorded = include_str!("../../../fixtures/aln/model/recorded/runs-366946e56.jsonl");
+    let mut w = Workspace::default();
+    for line in recorded.lines() {
+        w.restore_run(line.as_bytes()).unwrap();
+    }
+    let of = |mode: &str| {
+        let line = recorded.lines().find(|l| l.contains("align.run_321@1") && l.contains(mode)).unwrap();
+        let V::Obj(o) = parse(line.as_bytes()).unwrap() else { panic!() };
+        let V::Str(id) = &o["entity"] else { panic!() };
+        Uuid::parse(id).unwrap()
+    };
+    let (elements, points) = (of("\"primary\":"), of("three_points"));
+    assert!(w.has_old_origin(elements) && !w.has_old_origin(points));
+    let all = w.model.iter().filter(|a| w.has_old_origin(a.id())).count();
+    assert_eq!(all, 1);
+    assert_eq!(w.stamp(elements).unwrap().warnings(), [fid_align::OLD_321_ORIGIN]);
+    let read = |w: &Workspace, id: Uuid| {
+        let p = parse(format!(r#"{{"id":"{id}"}}"#).as_bytes()).unwrap();
+        let V::Obj(o) = w.read(fid_align::GET_ALIGNMENT, &p).unwrap() else { panic!() };
+        o.get(fid_align::OLD_321_ORIGIN).cloned()
+    };
+    assert!(matches!(read(&w, elements), Some(V::Str(why)) if why.contains("1.0.0") && why.contains("run-321")));
+    assert_eq!(read(&w, points), None);
+    // What is placed by it, a frame, and that frame after the alignment is deleted.
+    let below = format!(
+        r#"{{"form":"matrix4","order":"row_major","length_unit":"m","direction":"data_to_reference",
+            "matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"parent":"{elements}"}}"#
+    );
+    w.run_solver(SET_MATRIX, Some(key(0x60)), &parse(below.as_bytes()).unwrap(), &Sources::default(), ACTOR).unwrap();
+    let frame = format!(r#"{{"name":"part","mode":"from_alignment","source":"{elements}"}}"#);
+    w.execute("align.create_frame@1", Some(key(0x61)), &parse(frame.as_bytes()).unwrap()).unwrap();
+    assert!(w.has_old_origin(key(0x60)) && w.frame_doubt(key(0x61)).old_origin);
+    let gone = format!(r#"{{"alignment":"{elements}","mode":"re_parent"}}"#);
+    w.execute("align.delete_alignment@1", None, &parse(gone.as_bytes()).unwrap()).unwrap();
+    assert!(w.has_old_origin(key(0x60)) && w.frame_doubt(key(0x61)).old_origin);
 }
 
 /// A changed input outdates what was solved with it and what hangs below; a recompute solves both again

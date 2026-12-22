@@ -268,6 +268,7 @@ impl Workspace {
             (Some((_, None)), _) | (None, true) => obj([("state", text("not_stated"))]),
             (None, false) => not_searched(),
         };
+        let old = self.has_old_origin(key).then_some((crate::OLD_321_ORIGIN, key));
         let said = behind.iter().flat_map(|(k, p)| p.warnings.iter().map(move |w| (w.as_str(), *k)));
         let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
         let warning = |(code, by): (&str, Uuid)| {
@@ -282,7 +283,7 @@ impl Workspace {
             ("other_poses", other_poses),
             // No method of this version states one, and the residuals of a fit are none.
             ("uncertainty", obj([("state", text("not_stated"))])),
-            ("warnings", V::Arr(another.into_iter().chain(said).map(warning).collect())),
+            ("warnings", V::Arr(another.into_iter().chain(old).chain(said).map(warning).collect())),
         ])
     }
 }

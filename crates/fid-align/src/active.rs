@@ -36,6 +36,8 @@ pub struct AlignmentStamp {
     pub poor_fit: bool,
     /// The part is known to fit in another way about as well: the result carries [`FITS_ANOTHER_WAY`].
     pub fits_another_way: bool,
+    /// The place comes from a 3-2-1 of version 1.0.0: the result carries [`crate::OLD_321_ORIGIN`].
+    pub old_origin: bool,
 }
 
 impl AlignmentStamp {
@@ -50,6 +52,9 @@ impl AlignmentStamp {
         }
         if self.fits_another_way {
             out.push(FITS_ANOTHER_WAY);
+        }
+        if self.old_origin {
+            out.push(crate::OLD_321_ORIGIN);
         }
         out
     }
@@ -106,6 +111,7 @@ impl Workspace {
             coarse: self.is_coarse(key),
             poor_fit: self.is_poor_fit(key),
             fits_another_way: self.fits_another_way(key),
+            old_origin: self.has_old_origin(key),
         })
     }
 }

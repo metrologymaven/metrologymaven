@@ -86,7 +86,7 @@
    "title": "Compute classic 3-2-1 or three-point alignment",
    "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round.",
    "algorithms": [
-    "align.rps.classic@1.0.0"
+    "align.rps.classic@1.1.0"
    ],
    "params": {
     "mode": {

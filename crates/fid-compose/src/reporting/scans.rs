@@ -104,6 +104,7 @@ fn doubt(code: &str) -> String {
             "The part fits in another way about as well, so good distances do not show that this one is right."
                 .to_owned()
         }
+        fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
         "alignment_without_inputs" => {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()

@@ -360,7 +360,8 @@ impl Poses {
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
             let poor = doubt.poor_fit.then_some(runs::POOR_FIT);
             let twice = ws.fits_another_way(id).then_some(fid_align::FITS_ANOTHER_WAY);
-            (pose, None, rough.into_iter().chain(poor).chain(twice).collect())
+            let old = doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN);
+            (pose, None, rough.into_iter().chain(poor).chain(twice).chain(old).collect())
         } else {
             return Ok(None);
         };

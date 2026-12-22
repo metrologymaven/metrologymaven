@@ -384,6 +384,34 @@ fn a_321_on_fitted_features_and_its_place_in_the_hierarchy() {
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
+/// ALN.RPS.CLASSIC AC-7 as typed: three faces of a block. The origin is their corner, wherever on the faces the points were
+/// taken.
+#[test]
+fn a_321_on_three_planes_has_its_origin_in_the_corner() {
+    let base = temp_dir("align-321-planes");
+    new_project(&base);
+    let moved = Pose::new([0.3, -1.0, 0.8], 0.7, [1.5, -0.25, 0.75]);
+    let corner = moved.apply([0.08, 0., 0.006]);
+    let face = |name: &str, at: &dyn Fn(f64, f64) -> P3| {
+        let grid = [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)].map(|(a, b)| moved.apply(at(a, b)));
+        let id = given(&base, &format!("{name} points"), &grid);
+        done(&base, "fit.ls_plane@1", &[("element", s(&id)), ("name", s(name))]);
+    };
+    face("top", &|a, b| [0.08 * a, 0.05 * b, 0.006]);
+    face("front", &|a, b| [0.08 * a, 0., 0.006 * b]);
+    // Probed at one side only: 5 to 35 mm of 80.
+    face("part of the front", &|a, b| [0.005 + 0.03 * a, 0., 0.006 * b]);
+    face("end", &|a, b| [0.08, 0.05 * a, 0.006 * b]);
+    for front in ["front", "part of the front"] {
+        let made = ran(&base, &["align", "run-321", "--primary", "top", "--secondary", front, "--tertiary", "end"]);
+        let at_corner = Pose::of(&made).apply(corner);
+        assert!(at_corner.iter().all(|x| x.abs() < 1e-12), "{front}: {at_corner:?}");
+        assert!(text_at(&made, &["algorithm"]).unwrap().ends_with("@1.1.0"));
+    }
+    refused(&base, "align.run_321@1", &features(["top", "front", "part of the front"]), "tertiary_fixes_nothing");
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
 fn features(names: [&str; 3]) -> Vec<(&str, V)> {
     ["primary", "secondary", "tertiary"].into_iter().zip(names.map(s)).collect()
 }

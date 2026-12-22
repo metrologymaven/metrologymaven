@@ -174,6 +174,8 @@ pub struct Doubt {
     pub status: Option<AlignmentStatus>,
     pub coarse: bool,
     pub poor_fit: bool,
+    /// See [`crate::OLD_321_ORIGIN`].
+    pub old_origin: bool,
 }
 impl Doubt {
     fn and(self, other: Doubt) -> Doubt {
@@ -181,6 +183,7 @@ impl Doubt {
             status: self.status.or(other.status),
             coarse: self.coarse || other.coarse,
             poor_fit: self.poor_fit || other.poor_fit,
+            old_origin: self.old_origin || other.old_origin,
         }
     }
 }
@@ -220,7 +223,7 @@ pub struct Workspace {
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
     /// The definition an alignment was recalled from, `{name, digest}`.
     pub(crate) recalled: BTreeMap<Uuid, V>,
-    /// Alignments that a rough one placed which is deleted since: `coarse` and `poor_fit` only.
+    /// Alignments that a rough one placed which is deleted since: `coarse`, `poor_fit` and `old_origin` only.
     pub(crate) rough: BTreeMap<Uuid, Doubt>,
     /// The parent a deletion moved an alignment to. Its place stayed, so that parent has no part in it.
     pub(crate) lifted: BTreeMap<Uuid, Option<Uuid>>,
@@ -266,7 +269,12 @@ impl Workspace {
     fn own_doubt(&self, key: Uuid) -> Doubt {
         let Some(a) = self.model.get(&key) else { return self.frame(key).map_or_else(Doubt::default, |f| f.doubt) };
         let status = Some(a.status()).filter(|s| *s != AlignmentStatus::Ok);
-        Doubt { status, coarse: self.is_coarse(key), poor_fit: self.is_poor_fit(key) }
+        Doubt {
+            status,
+            coarse: self.is_coarse(key),
+            poor_fit: self.is_poor_fit(key),
+            old_origin: self.has_old_origin(key),
+        }
     }
     /// The elements that the place of `key`, an alignment or a frame, was found from. A parent counts where
     /// it has a part in the place.
@@ -648,7 +656,12 @@ impl Workspace {
                 (*k, self.own_doubt(*k).and(Doubt { status: late, ..Doubt::default() }))
             })
             .collect();
-        let marks = |ws: &Self, k: Uuid| Doubt { status: None, coarse: ws.is_coarse(k), poor_fit: ws.is_poor_fit(k) };
+        let marks = |ws: &Self, k: Uuid| Doubt {
+            status: None,
+            coarse: ws.is_coarse(k),
+            poor_fit: ws.is_poor_fit(k),
+            old_origin: ws.has_old_origin(k),
+        };
         let rough: Vec<_> = self.model.iter().map(|a| (a.id(), marks(self, a.id()))).collect();
         let direct = self.edges.dependents(&key).map_err(graph)?;
         if mode == "reject" && !direct.is_empty() {

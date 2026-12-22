@@ -19,14 +19,23 @@ pub const LIST_FRAMES: &str = "align.list_frames@1";
 /// The place comes from an alignment that is not `ok`.
 pub const NOT_USABLE: &str = "alignment_not_usable";
 
+/// The place comes from a 3-2-1 of version 1.0.0, whose origin can be wrong.
+pub const OLD_321_ORIGIN: &str = "old_321_origin";
+/// What [`OLD_321_ORIGIN`] means, for a person.
+pub const OLD_321_ORIGIN_WORDS: &str =
+    "The origin comes from a 3-2-1 alignment of version 1.0.0 (align.rps.classic@1.0.0). It is right for a plane, a line \
+     and a point. With three planes, or with the axis of a cylinder, it depends on where the faces were probed and can be \
+     centimetres off. Run `fid align run-321` again with the same elements, and use the new alignment";
+
 /// The schema of the marks that a read of the project adds to an alignment's figures.
-pub(crate) fn schema() -> [(&'static str, V); 3] {
+pub(crate) fn schema() -> [(&'static str, V); 4] {
     let flag = |why: &str| obj([("type", text("boolean")), ("description", text(why))]);
     let status = "The status of the alignment. Unless it is ok, the figures are not those of a finished fit.";
     [
         ("status", obj([("type", text("string")), ("description", text(status))])),
         ("coarse", flag("The place is a rough start only.")),
         ("poor_fit", flag("The search left the scan far from its reference.")),
+        (OLD_321_ORIGIN, obj([("type", text("string")), ("description", text("Only there when it applies: the origin of a 3-2-1 of version 1.0.0 can be wrong, and what to do."))])),
     ]
 }
 
@@ -34,15 +43,21 @@ impl Workspace {
     /// `status`, `coarse` and `poor_fit` of an alignment or a frame.
     pub fn marks(&self, key: Uuid) -> Fields {
         let doubt = match self.model.get(&key) {
-            Some(a) => Doubt { status: Some(a.status()), coarse: self.is_coarse(key), poor_fit: self.is_poor_fit(key) },
+            Some(a) => Doubt {
+                status: Some(a.status()),
+                coarse: self.is_coarse(key),
+                poor_fit: self.is_poor_fit(key),
+                old_origin: self.has_old_origin(key),
+            },
             None => self.frame_doubt(key),
         };
-        [
+        let old = doubt.old_origin.then(|| (OLD_321_ORIGIN.to_string(), text(OLD_321_ORIGIN_WORDS)));
+        let marks = [
             ("status".to_string(), text(doubt.status.unwrap_or(AlignmentStatus::Ok).as_str())),
             ("coarse".into(), V::Bool(doubt.coarse)),
             ("poor_fit".into(), V::Bool(doubt.poor_fit)),
-        ]
-        .into()
+        ];
+        marks.into_iter().chain(old).collect()
     }
 
     /// The marks of the frame `key` and the warnings to show with its transform.
@@ -53,6 +68,7 @@ impl Workspace {
             (doubt.coarse, COARSE_WARNING),
             (doubt.poor_fit, POOR_FIT),
             (self.fits_another_way(key), crate::FITS_ANOTHER_WAY),
+            (doubt.old_origin, OLD_321_ORIGIN),
         ];
         let mut out = self.marks(key);
         out.insert("digest".into(), self.frame_digest(key).map_or(V::Null, |d| text(d.as_str())));
