@@ -6,7 +6,9 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
-use common::{block, Project};
+use common::{block, still, Project};
+use fid_desktop::view3d::View3d;
+use fid_store::OpenMode;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -259,7 +261,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     person.see("fitted", |s| part(s, step) != part(&before, step) && shows_body(s));
 
     // The comparison needs no entry any more, and has its colours and its key at once.
-    person.click(532, 20);
+    person.click(582, 20);
     person.see("comparison ready", has_bar);
     person.press(RETURN);
     let compared = person.see("colours and key", |s| shows_colours(s) && shows_key(s));
@@ -280,18 +282,10 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     person.hold(Some(CONTROL), u32::from('s'));
     person.see("saved", |s| s != whole.as_slice());
     person.close();
-    let start = Instant::now();
-    let ended = loop {
-        if let Some(status) = app.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(start.elapsed() < Duration::from_secs(60), "the window does not close");
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert!(ended.success(), "{ended}");
+    ends(&mut app);
 
     // Opened again, from the list of the recent projects.
-    let _app = open();
+    let mut app = open();
     person.take_window();
     person.see("start again", light);
     person.click(500, 330);
@@ -300,7 +294,64 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     let again = person.see("whole part again", |s| shows_colours(s) && shows_key(s));
     let differ = part(&whole, VIEW).iter().zip(part(&again, VIEW)).filter(|(a, b)| **a != *b).count();
     assert!(differ * 200 < VIEW[2] * VIEW[3], "{differ} places of the view are not what they were");
+    person.close();
+    ends(&mut app);
+    is_the_part(&folder, &again);
     eprintln!("the pictures are in {}", pictures.display());
+}
+
+/// The window has closed by itself, without a fault.
+fn ends(app: &mut Running) {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = app.0.try_wait().unwrap() {
+            return assert!(status.success(), "{status}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "the window does not close");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What the person has seen is true of the part. Its shape is known from the files: a bump of 0.2 mm on the top of
+/// the block, highest at (42, 26, 20). The project on the disk has it there, and the numbers in the key on the
+/// screen are those of the project.
+fn is_the_part(folder: &Project, screen: &[[u8; 3]]) {
+    let mut session = folder.try_open("root:work/Block 7", OpenMode::Read).unwrap();
+    // Two files, one fit and one comparison, and none of them twice.
+    let labels: Vec<String> = {
+        let tree = session.tree();
+        tree.rows().map(|r| tree.label(&r.entity_id).unwrap()).collect()
+    };
+    assert_eq!(labels, ["block.3mf", "scan.3mf", "Deviation from block.3mf", "Fitted to block.3mf"]);
+    let shown = still(&mut session, &mut View3d::cpu(), SIZE.map(u32::from));
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let number = |name: &str| -> f64 {
+        let line = ax.get_str(&format!("viz.viewport/key_{name}")).unwrap().name.clone();
+        line.split([' ', ':']).nth(1).unwrap().parse().unwrap_or_else(|_| panic!("{line}"))
+    };
+    // The bump pulls the fit up by a little less than its mean height over the top, 0.01 mm.
+    let (highest, lowest) = (number("highest"), number("lowest"));
+    assert!((0.185..=0.2).contains(&highest), "{highest}");
+    assert!((-0.015..=0.).contains(&lowest), "{lowest}");
+    // No point is without a value.
+    assert_eq!(ax.get_str("viz.viewport/key_no_data").unwrap().name, "No value: 0 points");
+    // The view turns to the highest place, which stands where the bump is on the target.
+    session.activate("viz.viewport/key_highest");
+    session.settle();
+    let place = session.camera().live.target_m.map(|m| m * 1e3);
+    let off = place.iter().zip([42., 26., 20.2]).map(|(a, b): (&f64, f64)| (a - b).powi(2)).sum::<f64>().sqrt();
+    assert!(off < 0.1, "{place:?}");
+
+    // The key on the screen is the key with these numbers.
+    let key = shown.frame.bounds["viz.viewport/key"];
+    let at = [key.x, key.y, key.w, key.h].map(|v| v as usize);
+    let width = usize::from(SIZE[0]);
+    let row = |y: usize| (at[0]..at[0] + at[2]).map(move |x| (y * width + x) * 4);
+    let drawn: Vec<[u8; 3]> =
+        (at[1]..at[1] + at[3]).flat_map(row).map(|i| [shown.rgba[i], shown.rgba[i + 1], shown.rgba[i + 2]]).collect();
+    let other =
+        part(screen, at).iter().zip(&drawn).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 4)).count();
+    assert_eq!(other, 0, "the key on the screen says something else than the project");
 }
 
 /// The middle of the button for the highest place: the first of the two boxes below the bands of the key.

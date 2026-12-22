@@ -306,7 +306,9 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
     assert_eq!(name(&ax, &field(fit, "reference")), "Target (CAD or master)");
     assert_eq!(session.focused_widget(), Some(field(fit, "measured").as_str()));
     for (key, times) in [(Key::Char(' '), 1), (Key::Down, 1), (Key::Enter, 1), (Key::Tab, 1), (Key::Char(' '), 1)] {
-        (0..times).for_each(|_| drop(session.key(key, Mods::default())));
+        for _ in 0..times {
+            session.key(key, Mods::default());
+        }
         see(&mut session, "colours-fit-steps");
     }
     session.key(Key::Enter, Mods::default());
@@ -465,4 +467,53 @@ fn an_undo_takes_the_colours_at_once() {
         !keys(&mut session)
             && session.scene().0.meshes.iter().flat_map(|m| &m.triangles).any(|t| t.colour != [0.35; 3])
     );
+}
+
+/// Points that are further from the target than was looked can be the worst of the part: the window says so, and
+/// calls nothing the highest that is only the highest of the others.
+#[test]
+fn points_that_are_not_judged_are_said() {
+    let project = Project::new("first-not-judged");
+    let files = project.0.join("files");
+    std::fs::create_dir(&files).unwrap();
+    block(&files.join("block.3mf"), None);
+    block(&files.join("scan.3mf"), Some(0.2));
+    let mut session = project.with_part(&files.to_string_lossy());
+    for file in ["block", "scan"] {
+        commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+    }
+    let ids: Vec<String> = session.tree().shown().map(str::to_string).collect();
+    let named = |label: &str| ids.iter().find(|id| session.tree().label(id).as_deref() == Some(label)).unwrap().clone();
+    let (block, scan) = (named("block.3mf"), named("scan.3mf"));
+    let fit = [("measured", s(&scan)), ("reference", s(&block)), ("metric", s("point_to_plane"))];
+    let fit = commit(&mut session, "align.run_bestfit@1", &fit);
+    let compare = |session: &mut Session, distance: f64| {
+        let of = [("actual", s(&scan)), ("nominal", s(&block)), ("alignment", s(&fit)), ("method", s("shortest"))];
+        let more = [("max_distance", V::Num(distance)), ("max_angle", V::Num(0.8))];
+        commit(session, "compare.surface_cad@1", &[&of[..], &more].concat())
+    };
+    let field = compare(&mut session, 0.000_1);
+    session.activate(&format!("viz.tree/{field}"));
+    for (size, scale) in [([1280, 800], 1.), ([1440, 900], 2.)] {
+        let shown = scaled(&mut session, &mut View3d::cpu(), size, scale);
+        keep(&format!("first-not-judged-{scale}"), &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let said = |id: &str| ax.get_str(id).map(|n| n.name.clone()).unwrap_or_default();
+        let line = said("viz.viewport/key_not_judged_0");
+        assert!(
+            shown.frame.bounds.contains_key("viz.viewport/key_not_judged_0"),
+            "it is not in the picture at {scale}"
+        );
+        let whole = if scale < 2. { ": no matching surface within 0.1000 mm" } else { "" };
+        assert!(line.ends_with(&format!(" points not judged{whole}")), "{line}");
+        assert!(line.split(' ').next().unwrap().parse::<u32>().unwrap() > 5, "{line}");
+        assert!(said("viz.details/not_judged").contains("larger search distance"));
+        if scale < 2. {
+            assert!(said("viz.viewport/key_highest").starts_with("Highest judged 0.0"));
+        }
+    }
+    compare(&mut session, 0.002);
+    let ax = see(&mut session, "judged");
+    assert!(ax.get_str("viz.viewport/key_not_judged_0").is_none());
+    assert!(ax.get_str("viz.viewport/key_highest").unwrap().name.starts_with("Highest 0.19"));
 }

@@ -237,7 +237,7 @@ pub(crate) fn help(
         help.given.extend(["method".to_string(), "max_angle".to_string()]);
         help.order = ["actual", target, "alignment", "max_distance"].map(String::from).into();
         help.hints.insert("alignment".into(), "Where the scan is put before the distances are taken".into());
-        help.hints.insert("max_distance".into(), "A point that is farther away from its target gets no colour".into());
+        help.hints.insert("max_distance".into(), "A point that is further away from its target is not judged".into());
     }
     if command.name() == "align.run_bestfit" {
         let ways = [("point_to_plane", "Distance to the surface"), ("point_to_point", "Distance to the nearest point")];

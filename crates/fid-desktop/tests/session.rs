@@ -577,6 +577,7 @@ fn every_coloured_scan_has_its_own_key() {
         let text = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
         let line = |id: &str| Some((text(id)?, text(&format!("{id}_bin_2"))?.split(':').next()?.to_string()));
         assert!(text("key_missing").is_none());
+        assert_eq!(text("key_sign").as_deref(), Some("Plus: outside the other scan. Minus: inside"));
         // Each key lies over the view, beside the others.
         let slot = shown.frame.viewports[0].rect;
         let boxes = ["key", "key_2"].map(|id| shown.frame.bounds.get(&format!("viz.viewport/{id}")).copied());
@@ -599,18 +600,20 @@ fn every_coloured_scan_has_its_own_key() {
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
     assert_eq!(keys(&mut session, "two-keys-hidden"), vec![left.clone()]);
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
-    // Undo takes back showing, hiding and the second map, one after the other.
-    for want in [vec![left.clone()], vec![left.clone(), right.clone()], vec![left.clone()]] {
+    // Undo takes back showing, hiding and the second map, one after the other. Without its map the second scan has
+    // the usual scale, to 2 mm here.
+    let usual = of("Right", "-1.5000 to -1.0000");
+    for want in [vec![left.clone()], vec![left.clone(), right.clone()], vec![usual.clone(), left.clone()]] {
         session.submit("journal.undo@1", obj(&[])).unwrap();
         assert_eq!(keys(&mut session, "two-keys-undone"), want);
     }
-    // The first scan is compared again, with another map: its key follows, and there is only one.
+    // The first scan is compared again, with another map: its key follows, and it has only one.
     let again = compare(&mut session, &first, 0.0015);
     map(&mut session, &again, "0.0002");
     let shown = keys(&mut session, "two-keys-again");
-    assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].1, "-0.2000 to 0.2000");
-    assert!(shown[0].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
+    assert_eq!((shown.len(), &shown[0]), (2, &usual));
+    assert_eq!(shown[1].1, "-0.2000 to 0.2000");
+    assert!(shown[1].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
 }
 
 /// A part within tolerance is almost as light as a light background; its outline shows it, in

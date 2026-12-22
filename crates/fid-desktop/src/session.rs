@@ -114,6 +114,9 @@ struct Key3d {
     unit: &'static str,
     rows: Vec<KeyRow>,
     no_data: u64,
+    /// Those that were not judged because nothing of the target was found near them, and how far was looked, as
+    /// text.
+    not_judged: Option<(u64, String)>,
     /// The field colours a surface, not points.
     surface: bool,
     /// Lines of the nominal shape are drawn on it.
@@ -278,6 +281,9 @@ struct ViewportText {
     searching: MessageId,
     /// A comparison that is out of date, and one in a doubtful alignment.
     doubt: [MessageId; 2],
+    /// What is said of points that found nothing of the target, and the names of the extremes beside them.
+    not_judged: [MessageId; 3],
+    judged: [MessageId; 2],
     /// The count outside the limits, the highest and the lowest deviation.
     worst: [MessageId; 3],
 }
@@ -1010,6 +1016,7 @@ impl Session {
                     unit: f.unit(),
                     rows,
                     no_data: f.no_data,
+                    not_judged: (f.no_match > 0).then(|| (f.no_match, f.text(f.search_m).unwrap_or_default())),
                     surface,
                     against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
@@ -1708,7 +1715,9 @@ impl Session {
             count += 1;
             area += key.w * key.h;
         }
-        count == lock(&self.chrome).keys.len() && area <= 0.3 * slot.rect.w * slot.rect.h
+        // Several keys may take a little more, before they lose what plus and minus mean.
+        let share = if count > 1 { 0.45 } else { 0.3 };
+        count == lock(&self.chrome).keys.len() && area <= share * slot.rect.w * slot.rect.h
     }
 
     /// The window shows what was painted last: from now on a person can mean what is new there.
@@ -1836,6 +1845,12 @@ impl Session {
                 let args =
                     Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
                 lines.push(("missing", say("desktop.details.missing_of", &args)));
+                if f.no_match > 0 {
+                    let args = Args::new().with_ui_number("count", count(f.no_match)).with_text("unit", f.unit());
+                    let args = args.with_text("limit", f.text(f.search_m).unwrap_or_default());
+                    let both = ["desktop.key.not_judged", "desktop.key.search_further"].map(|id| say(id, &args));
+                    lines.push(("not_judged", both.join(". ")));
+                }
                 // Also where the key is too small to say it.
                 let drawn = |l: &fid_view::draw::NominalLines| l.entity == f.element;
                 let surface = self.scene.meshes.iter().any(|m| m.entity == f.element);
@@ -1971,7 +1986,9 @@ impl Session {
                         samples.insert(format!("viz.viewport/{id}_outside"), (ground, Pattern::Crossed([dark, light])));
                     }
                     if let [Some(first), Some(second)] = NO_DATA_COLOURS.map(hex) {
-                        samples.insert(format!("viz.viewport/{id}_no_data"), (first, Pattern::NoData(second)));
+                        for line in ["no_data", "not_judged_0"] {
+                            samples.insert(format!("viz.viewport/{id}_{line}"), (first, Pattern::NoData(second)));
+                        }
                     }
                 }
             }
@@ -2901,6 +2918,12 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
         doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
+        not_judged: [
+            msg("desktop.key.not_judged")?,
+            msg("desktop.key.search_further")?,
+            msg("desktop.key.not_judged_short")?,
+        ],
+        judged: [msg("desktop.key.highest_judged")?, msg("desktop.key.lowest_judged")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
@@ -3055,8 +3078,21 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             }
             line(ui, &format!("{id}_bin_{i}"), label);
         }
+        // Points that found nothing can be the worst of the part, so they are never left out.
+        if let Some((count, limit)) = &key.not_judged {
+            let args = Args::new().with_ui_number("count", whole(*count)).with_text("limit", limit);
+            let said = if level < 3 { &text.not_judged[..2] } else { &text.not_judged[2..] };
+            for (i, message) in said.iter().enumerate() {
+                line(
+                    ui,
+                    &format!("{id}_not_judged_{i}"),
+                    ui.message(message, &args.clone().with_text("unit", key.unit)),
+                );
+            }
+        }
         // Shown at zero too, where there is room: it says that every point has a value.
-        if level == 0 || key.no_data > 0 {
+        let all_not_judged = key.not_judged.as_ref().is_some_and(|(count, _)| *count == key.no_data);
+        if !all_not_judged && (level == 0 || key.no_data > 0) {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
             line(ui, &format!("{id}_no_data"), label);
         }
@@ -3087,7 +3123,8 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         }
         // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
         let extremes = key.extremes.iter().filter(|_| level < 3);
-        for (((value, _), name), message) in extremes.zip(EXTREMES).zip(&text.worst[1..]) {
+        let named = if key.not_judged.is_some() { &text.judged[..] } else { &text.worst[1..] };
+        for (((value, _), name), message) in extremes.zip(EXTREMES).zip(named) {
             let label = ui.message(message, &Args::new().with_text("value", value));
             ui.button(&format!("{id}{name}"), label, None, "enabled");
         }
@@ -3142,6 +3179,7 @@ mod tests {
             unit: "mm",
             rows: Vec::new(),
             no_data: 0,
+            not_judged: None,
             surface: true,
             against_target: true,
             nominal: false,

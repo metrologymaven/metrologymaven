@@ -74,7 +74,12 @@ fn a_mapped_field_colours_the_measured_points_by_kernel_bins() {
         points.iter().map(|p| p.colour.map(f32::to_bits)).collect::<Vec<_>>()
     };
     let distinct = |c: &[[u32; 3]]| c.iter().collect::<std::collections::BTreeSet<_>>().len();
-    assert_eq!(distinct(&colours(&shown(&mut port))), 1);
+    // Nobody has given a map yet: the field shows itself on the usual scale, to 1 mm in nine colours.
+    let usual = shown(&mut port);
+    let edges = &usual.fields[0].spec.input().edges_m;
+    assert_eq!((edges.len(), edges[0].as_str(), edges[7].as_str()), (8, "-0.001", "0.001"));
+    let usual = colours(&usual);
+    assert!(distinct(&usual) > 1);
 
     let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
     call(&mut port, "view.set_colormap@1", &[("field", text(&field)), ("spec", spec)]);
@@ -99,9 +104,10 @@ fn a_mapped_field_colours_the_measured_points_by_kernel_bins() {
     assert_ne!(bin(0), bin(11));
     assert_eq!(bin(5), bin(6));
 
-    // Undo takes the map away, and the colours with it.
+    // Undo takes the map away, and the usual scale is back.
+    assert!(mapped != usual);
     call(&mut port, "journal.undo@1", &[]);
-    assert_eq!(distinct(&colours(&shown(&mut port))), 1);
+    assert!(colours(&shown(&mut port)) == usual);
     drop(port);
     std::fs::remove_dir_all(base).unwrap();
 }
