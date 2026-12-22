@@ -25,10 +25,29 @@ pub fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<(), Differ> {
     } else if ends(".msi") {
         installer(before, after)
     } else if ends(".dmg") || ends(".pkg") {
-        Err(Differ::Unknown("the format cannot be read on every system"))
+        Err(Differ::Unknown("the format cannot be read on every system".into()))
     } else {
         but_for_signature(before, after)
     }
+}
+
+/// The programs for Windows and macOS in a package: name in it, content.
+pub fn programs(name: &str, package: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Differ> {
+    let of_tree = |t: Tree| t.into_iter().map(|(path, node)| (path, node.data().to_vec())).collect();
+    let files: Vec<(String, Vec<u8>)> = if name.ends_with(".zip") {
+        of_tree(unzip(package)?)
+    } else if name.ends_with(".tar.gz") {
+        of_tree(untar(package)?)
+    } else if name.ends_with(".msi") {
+        let cabinet = || {
+            let mut streams = msi::streams(package).ok()?;
+            msi::cabinet(&streams.remove(&msi::stream_name("files.cab", false))?)
+        };
+        cabinet().ok_or_else(|| Differ::Unknown("not an .msi of `rel pkg-win`".into()))?
+    } else {
+        return Err(Differ::Unknown("the format cannot be read on every system".into()));
+    };
+    Ok(files.into_iter().filter(|(_, b)| super::is_program(b)).collect())
 }
 
 /// The same paths, kinds and rights; each file the same but for its signature, or a list of digests that
@@ -130,10 +149,10 @@ fn unzip(b: &[u8]) -> Result<Tree, Differ> {
         }
         Some((tree, archive::from_dos_time(stamp.1, stamp.0)?))
     };
-    let (tree, time) = look().ok_or(Differ::Unknown("not a .zip of `rel pkg-win`"))?;
+    let (tree, time) = look().ok_or_else(|| Differ::Unknown("not a .zip of `rel pkg-win`".into()))?;
     match archive::zip(&tree, time) {
         Ok(again) if again == b => Ok(tree),
-        _ => Err(Differ::Unknown("the .zip is not as `rel pkg-win` writes one")),
+        _ => Err(Differ::Unknown("the .zip is not as `rel pkg-win` writes one".into())),
     }
 }
 
@@ -168,18 +187,18 @@ fn untar(b: &[u8]) -> Result<Tree, Differ> {
         }
         Some((tree, time))
     };
-    let (tree, time) = look().ok_or(Differ::Unknown("not a .tar.gz of `rel pkg-mac`"))?;
+    let (tree, time) = look().ok_or_else(|| Differ::Unknown("not a .tar.gz of `rel pkg-mac`".into()))?;
     match archive::tar(&tree, "", time).and_then(|t| archive::gzip(&t, time)) {
         Ok(again) if again == b => Ok(tree),
-        _ => Err(Differ::Unknown("the .tar.gz is not as `rel pkg-mac` writes one")),
+        _ => Err(Differ::Unknown("the .tar.gz is not as `rel pkg-mac` writes one".into())),
     }
 }
 
 /// Two `.msi`: the same streams, but for the signature, the files, their sizes and hashes in the tables, and
 /// the code and times of the package.
 fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
-    const UNKNOWN: Differ = Differ::Unknown("not an .msi of `rel pkg-win`");
-    let parts = |b: &[u8]| msi::streams(b).ok_or(UNKNOWN);
+    let unknown = |why: &str| Differ::Unknown(format!("not an .msi of `rel pkg-win`: {why}"));
+    let parts = |b: &[u8]| msi::streams(b).map_err(|why| unknown(&why));
     let (mut b, mut a) = (parts(before)?, parts(after)?);
     for s in [&mut b, &mut a] {
         for name in ["\u{5}DigitalSignature", "\u{5}MsiDigitalSignatureEx"] {
@@ -192,30 +211,32 @@ fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     }
     let mut take = |name: Vec<u16>| match (b.remove(&name), a.remove(&name)) {
         (Some(b), Some(a)) => Ok((b, a)),
-        _ => Err(UNKNOWN),
+        _ => Err(unknown("it lacks a stream")),
     };
     let cabinet = take(msi::stream_name("files.cab", false))?;
     let table = take(msi::stream_name("File", true))?;
     let hashes = take(hash_name).ok();
     let summary = take("\u{5}SummaryInformation".encode_utf16().collect())?;
-    let pool = b.get(&msi::stream_name("_StringPool", true)).ok_or(UNKNOWN)?;
+    let pool = b.get(&msi::stream_name("_StringPool", true)).ok_or_else(|| unknown("it has no texts"))?;
     // Every other table and stream.
     if b != a {
         return Err(Differ::Content);
     }
     // References to more than 65535 texts are longer; our packages have a few hundred.
     if pool.get(3).is_none_or(|flags| flags & 0x80 != 0) {
-        return Err(UNKNOWN);
+        return Err(unknown("it has too many texts"));
     }
     summaries(&summary.0, &summary.1)?;
 
-    let files = |cab: &[u8]| msi::cabinet(cab).ok_or(UNKNOWN);
+    let files = |cab: &[u8]| msi::cabinet(cab).ok_or_else(|| unknown("its cabinet cannot be read"));
     let (old, new) = (files(&cabinet.0)?, files(&cabinet.1)?);
     if old.iter().map(|f| &f.0).ne(new.iter().map(|f| &f.0)) {
         return Err(Differ::Content);
     }
-    let (old_table, old_by_name) = file_table(&table.0, &old).ok_or(UNKNOWN)?;
-    let (new_table, new_by_name) = file_table(&table.1, &new).ok_or(UNKNOWN)?;
+    let (old_table, old_by_name) =
+        file_table(&table.0, &old).ok_or_else(|| unknown("the table File does not fit the cabinet"))?;
+    let (new_table, new_by_name) =
+        file_table(&table.1, &new).ok_or_else(|| unknown("the table File does not fit the cabinet"))?;
     if old_table != new_table {
         return Err(Differ::Content);
     }
@@ -310,7 +331,7 @@ fn summaries(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     match (blank(before), blank(after)) {
         (Some(b), Some(a)) if b == a => Ok(()),
         (Some(_), Some(_)) => Err(Differ::Content),
-        _ => Err(Differ::Unknown("the summary of the .msi cannot be read")),
+        _ => Err(Differ::Unknown("the summary of the .msi cannot be read".into())),
     }
 }
 
@@ -402,7 +423,7 @@ mod tests {
     fn a_changed_installer_does_no_harm() {
         let (before, after) = (installer_file("before"), installer_file("after"));
         let content = |b: &[u8]| {
-            let s = msi::streams(b)?;
+            let s = msi::streams(b).ok()?;
             msi::cabinet(s.get(&msi::stream_name("files.cab", false))?)
         };
         let approved = content(&after).unwrap();

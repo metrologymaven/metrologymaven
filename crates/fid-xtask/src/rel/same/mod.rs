@@ -30,19 +30,19 @@
 mod msi;
 mod package;
 
-pub use package::compare;
+pub use package::{compare, programs};
 use std::fmt;
 use std::process::ExitCode;
 
 pub const USAGE: &str = "usage: cargo xtask rel same <approved file> <signed file>";
 
 /// Why two files are not the same but for a signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Differ {
     /// More than a signature differs.
     Content,
     /// The file is not of a kind, or not in a form, that this module knows. Never taken for the same.
-    Unknown(&'static str),
+    Unknown(String),
 }
 
 impl fmt::Display for Differ {
@@ -56,6 +56,19 @@ impl fmt::Display for Differ {
 
 const MACHO_64: [u8; 4] = 0xfeed_facf_u32.to_le_bytes();
 const RPM: [u8; 4] = [0xed, 0xab, 0xee, 0xdb];
+
+/// Whether this is a program for Windows or macOS, of any kind, also one that this module cannot compare.
+fn is_program(b: &[u8]) -> bool {
+    // 64 and 32 bits in both byte orders, and several in one.
+    const MACHO: [[u8; 4]; 5] = [
+        MACHO_64,
+        [0xfe, 0xed, 0xfa, 0xcf],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xfe, 0xed, 0xfa, 0xce],
+        [0xca, 0xfe, 0xba, 0xbe],
+    ];
+    b.starts_with(b"MZ") || MACHO.iter().any(|m| b.starts_with(m))
+}
 
 /// Whether `after` is `before` with nothing but a signature added or replaced.
 pub fn but_for_signature(before: &[u8], after: &[u8]) -> Result<(), Differ> {
@@ -116,7 +129,7 @@ fn pe(b: &[u8]) -> Result<Vec<u8>, Differ> {
         put(&mut out, entry, &[0; 8])?;
         Some(out)
     };
-    look().ok_or(Differ::Unknown("not a 64-bit Windows program with its signature at the end"))
+    look().ok_or_else(|| Differ::Unknown("not a 64-bit Windows program with its signature at the end".into()))
 }
 
 /// A macOS program without its signature.
@@ -167,7 +180,7 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
         }
         Some(out)
     };
-    look().ok_or(Differ::Unknown("not a 64-bit macOS program with its signature at the end"))
+    look().ok_or_else(|| Differ::Unknown("not a 64-bit macOS program with its signature at the end".into()))
 }
 
 /// An `.rpm` without its signature header.
@@ -185,7 +198,7 @@ fn rpm(b: &[u8]) -> Result<Vec<u8>, Differ> {
         }
         Some([b.get(..LEAD)?, b.get(main..)?].concat())
     };
-    look().ok_or(Differ::Unknown("not an .rpm of format 3 or 4"))
+    look().ok_or_else(|| Differ::Unknown("not an .rpm of format 3 or 4".into()))
 }
 
 /// `rel same`: exit 0 when nothing but a signature differs, 1 when more does, 2 when a file cannot be read.

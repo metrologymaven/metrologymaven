@@ -79,7 +79,19 @@ impl Parts<'_> {
 
 /// The streams of a compound file by name, and the class of the file under the empty name. Folders in it are
 /// an error: a Windows Installer package has none. So is any byte outside the streams that is not zero.
-pub fn streams(b: &[u8]) -> Option<BTreeMap<Vec<u16>, Vec<u8>>> {
+pub fn streams(b: &[u8]) -> Result<BTreeMap<Vec<u16>, Vec<u8>>, String> {
+    let (out, seen) = read(b).ok_or("its streams cannot be read")?;
+    let mut hidden = b.iter().zip(&seen).enumerate().filter(|(_, (b, seen))| !**seen && **b != 0).map(|(i, _)| i);
+    match hidden.next() {
+        None => Ok(out),
+        Some(at) => Err(format!("{} bytes outside its streams are not zero, the first at {at}", hidden.count() + 1)),
+    }
+}
+
+type Read = (BTreeMap<Vec<u16>, Vec<u8>>, Vec<bool>);
+
+/// The streams, and which bytes of the file they and what describes them take.
+fn read(b: &[u8]) -> Option<Read> {
     if b.get(..8)? != [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
         return None;
     }
@@ -149,8 +161,7 @@ pub fn streams(b: &[u8]) -> Option<BTreeMap<Vec<u16>, Vec<u8>>> {
             return None;
         }
     }
-    let hidden = b.iter().zip(&parts.seen).any(|(b, seen)| !seen && *b != 0);
-    (!hidden).then_some(out)
+    Some((out, parts.seen))
 }
 
 /// MD5 (RFC 1321) as the four numbers of the table `MsiFileHash`. Not for security: Windows Installer

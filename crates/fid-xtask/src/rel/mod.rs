@@ -5,6 +5,7 @@ pub mod custody;
 pub mod gates;
 pub mod keys;
 pub mod notes;
+pub mod ossign;
 pub mod pkg;
 pub mod pkg_linux;
 pub mod pkg_mac;
@@ -21,7 +22,7 @@ pub mod version;
 /// Every `cargo xtask rel <subcommand>` the binary dispatches. `runbook-check` requires the
 /// `tool` of every `available` runbook step to name one of these; a test checks that each
 /// appears in the binary's usage text.
-pub const SUBCOMMANDS: [&str; 25] = [
+pub const SUBCOMMANDS: [&str; 27] = [
     "version-check",
     "version-compare",
     "sums",
@@ -43,6 +44,8 @@ pub const SUBCOMMANDS: [&str; 25] = [
     "sign",
     "sign-check",
     "same",
+    "os-check",
+    "os-readiness",
     "presign-digest",
     "custody-check",
     "approvers-check",
