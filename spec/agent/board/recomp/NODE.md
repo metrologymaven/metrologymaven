@@ -25,7 +25,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-Makes every published number reproducible: from the shipped run records and run artifacts, re-score each run and re-aggregate with the harness's own functions, and fail on any difference. The same check is the admission test for scores submitted by third parties, which are published only with their submitter's name.
+Makes the published numbers reproducible (the exceptions are under Open questions): from the shipped run records and run artifacts, re-score each run and re-aggregate with the harness's own functions, and fail on any difference. The same check is the admission test for scores submitted by third parties, which are published only with their submitter's name.
 
 ## Scope
 
@@ -73,7 +73,7 @@ Bundle inputs that the test builds from fixture-agent runs on `suite-mini` with 
 ## Open questions
 
 - Input layout (this leaf defines it until `AGENT.BOARD.BUNDLE` is built): `<dir>/suites/<name>/` (each published suite as released, with tasks and oracles), `<dir>/runs/<run-id>/`, `<dir>/suite-report.json`, and for each third party `<dir>/submissions/<name>/` with `submission.json`, `runs/` and `suite-report.json`.
-- **What is recomputed:** the journal from the kept project, the safety counts, the number of tool calls, the tokens, the score and the reports; the task and the oracle have to be those of the published suite, every file has to be named in the record, and no log may appear twice. **What is not:** wall time, stop reason, declared model, and whether there was a run at all. An archive that somebody invents as a whole, with a project made for it, is not found out.
+- **What is recomputed:** the journal from the kept project, the safety counts, the number of tool calls, the tokens, the score and the reports; the task and the oracle have to be those of the published suite, `commands.json` has to follow from the manifest, every file of the artifacts and of the project has to be named in the record, and no journal entry of a run may occur in another run of the whole input. Runs that committed nothing cannot be told from copies of each other. **What is not:** wall time, stop reason, declared model, and whether there was a run at all. An archive that somebody invents as a whole, with a project made for it, is not found out.
 - **Not marked `built_in` (2026-12-22):** the first version accepted several forged archives in a review. The fixes wait for a new review.
 - The `fid` executable is named in a record by its digest and is not shipped, so nobody can check from the bundle that it was the named one.
 - `submission.json` is not signed: it says who the submitter claims to be.

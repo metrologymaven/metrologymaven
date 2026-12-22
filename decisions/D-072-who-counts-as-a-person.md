@@ -83,7 +83,7 @@ The proposal: the check of the computer (Touch ID, Windows Hello or the account 
 
 **On Linux this does not help yet.** Until one of the ways below is built, a Linux user can do no GD&T with this program, except in a project in which the rules and the plan were confirmed on a Mac or a Windows computer (whether such a project then works on Linux without a further confirmation is not tried [unverified]). That should be written on the download page.
 
-There is a second way out, which needs no check at all: let anybody, also an agent, choose rules and requirements on a **branch of their own**, print "rules not confirmed by a person" on every result made with them, and ask the person only when the work goes into `main`. The person then confirms once and not three times, and GD&T can be computed everywhere, Linux included. **My recommendation is to take this way for the two GD&T steps**, and the check for the rest. The price: results exist that rest on rules no person has read. They must not go into a report without the mark, and no release may contain them.
+There is a second way out, which needs no check at all: let anybody, also an agent, choose rules and requirements on a **branch of their own**, print "rules not confirmed by a person" on every result made with them, and ask the person only when the work goes into `main`. The person then confirms once and not three times, and GD&T can be computed everywhere, Linux included. **My recommendation is to take this way for the two GD&T steps**, and the check for the rest. The price: results exist that rest on rules no person has read. They must not go into a report without the mark, and no release may contain them (section 5).
 
 ### 1. Which acts, what the person sees, and what an attacker gains
 
@@ -128,6 +128,36 @@ Recommendation for Linux: polkit for desktops, together with the system package;
 
 The common reason: the check convinces the running app and nobody else. Whatever others have to rely on later needs a proof that they can check, and that is a signature.
 
+### 5. The second way out for GD&T, in full
+
+**The rule.** A result carries the state of the rules and of the plan it was made with: the digest of each, and `confirmed` with the entry of the confirmation or `not_confirmed`. It is part of the result and is never worked out later from the settings of the day.
+
+**Where "rules not confirmed by a person" has to appear.** No row may be left out: a result that has lost its mark on the way looks confirmed.
+
+| Place | How it appears | Test |
+|---|---|---|
+| Result record | Fields `rules { digest, state }` and `plan { digest, state }`; without them the record is not valid | A record without the fields is refused; a changed state changes the digest |
+| Decision (pass or fail) | The outcome stands as computed, always together with the mark; never a bare "conforms" | Every function that prints an outcome gets one of each state |
+| Catalog of results | A column, a filter, and a count in every total | A total over mixed results says how many are not confirmed |
+| Reports: every format (PDF, HTML, spreadsheet, CSV, text) | On the first page, and in the row of each such result; in CSV and spreadsheet a column of its own | One report with one such result in each format; the test goes over the list of formats, so a new one without the mark fails |
+| Forms of customers and first-article forms | The form is not filled in; the refusal says why | Filling a form with such a result is refused |
+| Exchange formats (QIF, AQDEF, PiWeb) | In a field for remarks if the format has one, otherwise the export is refused | For each format: the mark is in the file, or there is no file |
+| Result package and its verification | In the package; `fid-verify` says it in its summary and gives no plain PASS | A package with such a result, checked by the program |
+| App | At the result, in tables, in the picture with the measured part, and in a picture that is saved | A test for each view that shows an outcome |
+| Command line and MCP answer | A field in the answer and a line in the text, not among the untrusted text | The answer of every command that returns results |
+| Statistics (capability, control charts) | Not used, unless the person asks for it; then the chart carries the mark | A series with one such result, both ways |
+| Copies on other branches, merges, templates, new projects from a copy | The state goes along with the result, a confirmation does not go along with rules that are copied to another project | Copy, merge, template: the state is the same or `not_confirmed`, never better |
+| Release and signature | Refused | Release and signature of such a result |
+
+**What happens at the promotion.** The person confirms the rules and the plan by their digests, together with the diff.
+
+- **The same rules as those the results were made with:** the results become `confirmed` by an entry that names the confirmation and lists the results. The results themselves are not changed, and nothing is computed again.
+- **Other rules:** no result made with the old ones is confirmed. In `main` each of them becomes `superseded` as soon as it has been computed again under the confirmed rules, and `stale` until then. Neither can go into a report, a statistic or a release. The new results are results of their own. The person sees before confirming how many results that concerns, and after the computation which outcomes have changed, passes that became fails first.
+- **The plan changes, the rules stay:** the same, only for the characteristics whose requirement changed. A characteristic that the confirmed plan no longer has keeps its result as `stale`; it does not disappear.
+- **Computing again is not possible**, for instance because the points are gone: the result stays `stale` for good.
+- **Rules that are confirmed later once more in another version** have the same effect as other rules. The old results stay readable with the rules they were made with.
+- A report or a package that was made before keeps the mark that it had. It is not reissued by itself.
+
 ### Technical part
 
 - **Confirmation token.** `Confirmed { act: <name@major>, project, branch, head, content_digest, shown_digest, platform, at }`, made by the presence provider in the app's process, single use, valid for 120 s. `content_digest` is that of the canonical parameters; `shown_digest` is that of the document from which the screen was drawn. The bus compares act, project, branch, head and `content_digest` under the commit lock.
@@ -135,7 +165,7 @@ The common reason: the check convinces the running app and nobody else. Whatever
 - **No other way in.** The token has no serialised form, is not a parameter, and neither the command line, MCP nor the control channel can carry it. An agent's request for such a command stays a request; a person who opens it goes through the same screen.
 - **What is shown.** Each act has a function that turns its parameters and the state into the document to show. Tests: every parameter that changes the effect occurs in the document; text from files or agents is marked as such; a list that is too long for one screen has to be scrolled to its end before the button works.
 - **Journal.** The entry gets `confirmation { platform, shown_digest }`. It says that this app says so. A verifier shows it as a statement, never as a proof.
-- **Second way out, for GD&T.** `gdt.adopt_rules` and `gdt.set_plan_spec` lose `human_only` on branches other than `main` and protected ones; a result carries `rules_confirmed: false` until a confirmed promotion covers it; reports print it, and packages and releases refuse such results. That changes D-031, which made adoption commands `human_only`.
+- **Second way out, for GD&T.** `gdt.adopt_rules` and `gdt.set_plan_spec` lose `human_only` on branches other than `main` and protected ones; section 5 says where the mark appears and what a promotion does with it. That changes D-031, which made adoption commands `human_only`.
 - **Tests before anything ships:** a confirmation used twice, for another project, after the head moved, for changed parameters, and after 120 s; an agent on every channel; a provider that says yes without asking.
 
 ### To decide
