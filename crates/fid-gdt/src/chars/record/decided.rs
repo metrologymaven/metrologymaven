@@ -10,7 +10,7 @@
 
 use super::list::short;
 use crate::chars::dprof::store::parse_principal;
-use crate::evidence::STATED_BY;
+use crate::evidence::{JUDGED_ON, STATED_BY};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -112,6 +112,14 @@ impl Decision {
         get(self.answer(), k).cloned().unwrap_or(CValue::Null)
     }
 
+    /// What the decision rests on and the program cannot check, a sentence each.
+    fn judged_on(&self) -> CValue {
+        match self.said(JUDGED_ON) {
+            CValue::Null => CValue::Arr(Vec::new()),
+            v => v,
+        }
+    }
+
     /// The number in `{"mm": x}` or the like, as a decimal text, and its unit.
     fn number(&self, k: &str) -> (CValue, CValue) {
         match self.said(k) {
@@ -141,6 +149,7 @@ impl Decision {
             ("by", text(self.by.as_str())),
             ("coverage_factor", self.number("coverage_factor").0),
             ("entry", text(self.entry.as_str())),
+            (JUDGED_ON, self.judged_on()),
             ("kernel_version", get(&self.body, "kernel_version").cloned().unwrap_or(CValue::Null)),
             ("lower", self.number("lower_limit").0),
             (STATED_BY, self.said(STATED_BY)),
@@ -197,7 +206,7 @@ pub fn decide_row(
     let mut new = vec![
         ("decided_before", CValue::Bool(before)),
         ("decisions", CValue::Arr(shown.collect())),
-        ("decisions_total", CValue::U64(all.len() as u64)),
+        ("decisions_total", CValue::Num(all.len() as f64)),
         ("rule_changed_after_measurement", CValue::Bool(changed)),
     ];
     let undecided = str_of(row, "reason") == Some("u_missing");
@@ -207,6 +216,8 @@ pub fn decide_row(
                 ("claimed", CValue::Bool(true)),
                 ("coverage_factor", d.number("coverage_factor").0),
                 ("decision", d.said("outcome")),
+                // With the numbers of the decision, such as the error of a point.
+                (JUDGED_ON, d.judged_on()),
                 ("reason", d.said("reason")),
                 ("rule", d.said("rule")),
                 ("uncertainty", d.number("expanded_uncertainty").0),
@@ -233,18 +244,19 @@ pub(super) fn none() -> [(&'static str, CValue); 4] {
     [
         ("decided_before", CValue::Bool(false)),
         ("decisions", CValue::Arr(Vec::new())),
-        ("decisions_total", CValue::U64(0)),
+        ("decisions_total", CValue::Num(0.0)),
         ("rule_changed_after_measurement", CValue::Bool(false)),
     ]
 }
 
 /// The members of a stored decision in a row, with what they mean and whether they can be null.
-pub(super) const SHOWN: [(&str, bool, &str); 21] = [
+pub(super) const SHOWN: [(&str, bool, &str); 22] = [
     ("algorithm", true, "The method that gave the value."),
     ("basis", false, "Where the uncertainty comes from, in the words of whoever stated it."),
     ("by", false, "Who asked for the decision: human, script or agent."),
     ("coverage_factor", true, "The coverage factor, a decimal text."),
     ("entry", false, "The journal entry of the decision."),
+    (JUDGED_ON, false, "What the decision rests on and the program cannot check, a sentence each."),
     ("kernel_version", true, "The version of the kernel that gave the value."),
     ("lower", true, "The lower limit that was used, a decimal text."),
     (STATED_BY, true, "Who stated that all points are from one setup: person, script or agent."),
@@ -279,6 +291,7 @@ mod tests {
             ("basis", text("certificate")),
             ("coverage_factor", CValue::Num(2.0)),
             ("expanded_uncertainty", mm(0.004)),
+            (JUDGED_ON, CValue::Arr(vec![text("Between the points is no dent.")])),
             ("outcome", text(outcome)),
             ("point_error", mm(0.002)),
             ("rule", text(rule)),
@@ -352,6 +365,26 @@ mod tests {
         ] {
             assert_eq!(read(&one, status, outdated), want("STALE", why, &["out_of_date"], false, false));
         }
+    }
+
+    /// The row and the decision in it say what the decision rests on. Without one, the row keeps what
+    /// the check said.
+    #[test]
+    fn a_decision_says_what_it_rests_on() {
+        let said = CValue::Arr(vec![text("Between the points is no dent.")]);
+        let check = CValue::Arr(vec![text("What the check said.")]);
+        let with = |all: &[Decision]| {
+            let CValue::Obj(mut o) = row("active", false) else { panic!() };
+            o.insert(JUDGED_ON.to_owned(), check.clone());
+            let mut row = CValue::Obj(o);
+            decide_row(&mut row, &digest(100), all, &BTreeMap::new());
+            let Some(CValue::Arr(shown)) = get(&row, "decisions") else { panic!("{row:?}") };
+            let shown: Vec<_> = shown.iter().map(|d| get(d, JUDGED_ON).cloned()).collect();
+            (get(&row, JUDGED_ON).cloned(), shown)
+        };
+        assert_eq!(with(&[]), (Some(check.clone()), vec![]));
+        let one = decision(1, Principal::Human, 100, SIMPLE, "CONFORMS");
+        assert_eq!(with(&[one]), (Some(said.clone()), vec![Some(said)]));
     }
 
     /// Many attempts do not hide the one in force, nor that there were others.

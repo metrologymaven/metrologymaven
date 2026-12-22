@@ -58,8 +58,10 @@ fn points_become_a_flatness_a_position_and_a_report() {
         [0.002, 0.018].iter().flat_map(|z| ring.map(|(x, y)| [0.01003 + x, 0.01004 + y, *z])).collect();
     let hole = points(&pc, "hole", &wall);
 
-    let make =
-        |body: &str| id(&pc, "char", &["gdt", "create-characteristic", "--plan", &plan, "--characteristic", body]);
+    let make = |body: &str| {
+        let made = pc.done(&["gdt", "create-characteristic", "--plan", &plan, "--characteristic", body]);
+        text(&made, &["characteristic", "id"])
+    };
     let flat = make(
         r#"{"definition":{"designator":"1"},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#,
     );

@@ -373,11 +373,11 @@ impl Call<'_> {
         let results = page.iter().map(|r| r.row.clone()).collect();
         let result = obj([
             ("complete", CValue::Bool(page.len() == total && left_out == 0)),
-            ("left_out", CValue::U64(left_out as u64)),
+            ("left_out", CValue::Num(left_out as f64)),
             ("next_page_token", next),
             ("notice", lines(&notice)),
             ("results", CValue::Arr(results)),
-            ("results_total", CValue::U64(total as u64)),
+            ("results_total", CValue::Num(total as f64)),
         ]);
         Ok((Vec::new(), result))
     }

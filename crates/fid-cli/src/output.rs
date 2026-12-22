@@ -173,7 +173,8 @@ const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`.
+/// `warning: <text>` for each of its `warnings`. A decision on a part has its outcome, its reason and
+/// each sentence about what is not proven, what it rests on and what else to know on a line of its own.
 fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -190,6 +191,28 @@ fn notices(result: &CValue, s: &mut String) {
             if let Some(t) = text(e.get(key)) {
                 s.push_str(&format!("{label}: {t}\n"));
             }
+        }
+    }
+    if let Some(CValue::Arr(rests)) = o.get("judged_on") {
+        let mut line = |label: &str, t: Option<String>| {
+            if let Some(t) = t {
+                s.push_str(&format!("{label}: {t}\n"));
+            }
+        };
+        line("outcome", text(o.get("outcome")));
+        line("reason", text(o.get("reason")));
+        let list = |k: &str| if let Some(CValue::Arr(a)) = o.get(k) { a.as_slice() } else { &[] };
+        for gap in list("not_proven") {
+            let CValue::Obj(gap) = gap else { continue };
+            line("not proven", text(gap.get("text")));
+            line("next", text(gap.get("next")));
+        }
+        line("advice", text(o.get("advice")));
+        for sentence in rests {
+            line("judged on", text(Some(sentence)));
+        }
+        for sentence in list("notice") {
+            line("note", text(Some(sentence)));
         }
     }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };

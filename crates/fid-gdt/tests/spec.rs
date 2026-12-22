@@ -325,7 +325,7 @@ fn replay_detects_divergence_and_unreadable_events() {
     let journal = vec![exp(&["ac1_event"]).into_bytes(), exp(&["ac2_event"]).into_bytes()];
     // Changing the plan default before replay makes the inherited copy differ.
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    start_st.set_plan_default(&start_dp, H, "plan-1", Some(iso)).unwrap();
+    start_st.set_plan_default(&start_dp, "plan-1", Some(iso)).unwrap();
     let out = replay(&start_st, &start_dp, &journal, &start_dp, &vocab());
     assert_eq!(out.outcome, ReplayOutcome::Divergent);
     assert_eq!(out.steps.len(), 1);

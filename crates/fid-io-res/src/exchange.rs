@@ -59,10 +59,11 @@ impl Input<'_> {
     pub(crate) fn link(&self, id: Option<&str>, name: Option<&str>) -> Result<String> {
         let known = |id: &&str| self.by_id.contains(*id) || self.ambiguous.contains(*id);
         // An ID may have a slash in it, so the whole comes first.
-        let within = |id: &str| -> Option<&str> {
-            id.strip_prefix(self.plan.as_deref()?)?.strip_prefix('/').filter(|s| !s.is_empty())
-        };
-        let id = id.map(|s| if known(&s) { s } else { within(s).unwrap_or(s) });
+        fn within<'s>(id: &'s str, plan: Option<&str>) -> Option<&'s str> {
+            id.strip_prefix(plan?)?.strip_prefix('/').filter(|s| !s.is_empty())
+        }
+        let plan = self.plan.as_deref();
+        let id = id.map(|s| if known(&s) { s } else { within(s, plan).unwrap_or(s) });
         let local = id.filter(known);
         let several = local.is_some_and(|id| self.ambiguous.contains(id));
         if let Some(id) = local.filter(|_| !several) {

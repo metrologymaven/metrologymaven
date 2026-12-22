@@ -351,8 +351,12 @@ fn a_rule_is_bound_to_a_planned_characteristic_before_it_is_measured() {
 #[test]
 fn imported_results_go_by_the_plan_of_their_run() {
     let p = Project::empty("exchange-plan");
+    // Each file has another value: the same file a second time is refused.
+    let files = std::cell::Cell::new(0);
     let import = |id: &str, create: bool| {
-        std::fs::write(p.0.join("in/results.csv"), format!("characteristic_id;actual;unit\n{id};3,50;mm\n")).unwrap();
+        files.set(files.get() + 1);
+        let file = format!("characteristic_id;actual;unit\n{id};3,{};mm\n", 50 + files.get());
+        std::fs::write(p.0.join("in/results.csv"), file).unwrap();
         let params = [
             ("source", s("root:in/results.csv")),
             ("map", s("root:in/map.json")),
@@ -370,7 +374,8 @@ fn imported_results_go_by_the_plan_of_their_run() {
         assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
         // It is the 7 of this plan now, with and without the plan before it.
         for id in ["7".to_owned(), format!("{plan}/7")] {
-            assert_eq!(import(&id, false).outcome, Outcome::Committed, "{id}");
+            let done = import(&id, false);
+            assert_eq!(done.outcome, Outcome::Committed, "{id} {done:?}");
         }
     }
     assert!(refused(import(&format!("{one}/7"), false)).1.contains("characteristic_not_found"));

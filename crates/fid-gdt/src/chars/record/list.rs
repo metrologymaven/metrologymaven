@@ -345,6 +345,13 @@ fn row_schema() -> CValue {
         ),
         ("type", text("array")),
     ]);
+    // Every member of a decision is a text, but for the sentences on what it rests on.
+    let member = |k: &str, null: bool, d: &str| match k {
+        evidence::JUDGED_ON => {
+            obj([("description", text(d)), ("items", obj([("type", text("string"))])), ("type", text("array"))])
+        }
+        _ => types(if null { &["string", "null"] } else { &["string"] }, d),
+    };
     let [judged_on, stated_by] = [evidence::JUDGED_ON, STATED_BY]
         .map(|k| evidence::schemas().into_iter().find(|(name, _)| *name == k).map_or(CValue::Null, |(_, v)| v));
     whole(
@@ -367,7 +374,7 @@ fn row_schema() -> CValue {
             ),
             ("decisions", obj([
                 ("description", text("Every recorded decision on this characteristic in this run, the one in force first and then the latest; no more than 20.")),
-                ("items", whole(decided::SHOWN.map(|(k, null, d)| (k, types(if null { &["string", "null"] } else { &["string"] }, d))).to_vec(), false)),
+                ("items", whole(decided::SHOWN.map(|(k, null, d)| (k, member(k, null, d))).to_vec(), false)),
                 ("type", text("array")),
             ])),
             ("decisions_total", count("How many decisions were recorded on this characteristic in this run.")),

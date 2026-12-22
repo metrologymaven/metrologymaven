@@ -1,7 +1,7 @@
 //! One check: the elements it names go into the store of its evaluator, and the evaluator runs.
 
 use super::elements::{flat, Element, Points, Shape};
-use super::state::State;
+use super::state::{who_is, State};
 use super::{failed, refuse, text, text_of};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
@@ -12,7 +12,7 @@ use fid_gdt::chars::model::charac::AnalysisMode;
 use fid_gdt::chars::model::enums::{AngleAnalysisMode, DistanceAnalysisMode};
 use fid_gdt::chars::model::{Characteristic, CharacteristicKind, QifKind};
 use fid_gdt::chars::record::{ResultRecord, ResultStore};
-use fid_gdt::conform::{self, Extent, Face, Orientation, Reference, Tube, Who};
+use fid_gdt::conform::{self, Extent, Face, Orientation, Reference, Tube};
 use fid_gdt::dim::{angle, linear, ptdev, radial, scalar};
 use fid_gdt::drf::build::BuildInputs;
 use fid_gdt::drf::datum::{DatumModel, FeatureType};

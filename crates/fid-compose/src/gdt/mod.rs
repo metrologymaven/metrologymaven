@@ -700,7 +700,7 @@ impl Call<'_> {
                 ("replaces", replaces),
                 ("supersedes", supersedes.clone()),
             ]);
-            result_id = Some(id).filter(|_| !self.dry_run);
+            result_id = (!self.dry_run).then_some(id);
             events.push(self.journaled(command, &done.event, context)?);
         }
         let (changes, notice) = state.history.of(&names_of(&state, &char), self.entries)?;
@@ -759,7 +759,12 @@ impl Call<'_> {
         let stage = Uuid::parse(stage).map_err(|e| failed("event", &e))?;
         let principal = text_of(recorded, "principal").and_then(parse_principal).ok_or_else(missing)?;
         let state = State::until(self.view, at)?;
-        let done = Check { view: self.view, state: &state, stage, principal, command: &command }.run(params)?;
+        let done =
+            Check { view: self.view, state: &state, stage, principal, command: &command }.run(params).map_err(|e| {
+                let m = "the stored check cannot be repeated, so its result cannot be read or decided on";
+                let next = "Run the check again, or measure the part again in a new run";
+                refuse("result_not_reproduced", &format!("{m}: {e}. {next}"))
+            })?;
         if one_layer(&parsed(&done.event)?).0 != one_layer(recorded).0 {
             let m = "the elements or the program changed since; the check no longer gives the recorded result";
             return Err(refuse("result_not_reproduced", m));

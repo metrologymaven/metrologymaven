@@ -561,10 +561,15 @@ mod tests {
         }
     }
 
+    fn with(proof: Option<conform::Proof>, mut evidence: Evidence) -> Evidence {
+        evidence.proof = proof;
+        evidence
+    }
+
     /// The outcome and its reason for a value in mm that holds between `low` and `high` mm.
     fn of(c: &str, (low, mm, high): (f64, f64, f64), bonus: Option<f64>, req: &DecideRequest<'_>) -> (String, CValue) {
         let proof = conform::numbers_only(c == FLAT, mm * 1e-3, (low * 1e-3, high * 1e-3));
-        let proof = Evidence { proof: Some(proof), ..Evidence::default() };
+        let proof = with(Some(proof), Evidence::default());
         let CValue::Obj(o) = decide(&char(c), mm * 1e-3, bonus, true, req, &proof).unwrap() else { panic!() };
         assert_eq!(o["claimed"], CValue::Bool(true));
         let CValue::Str(s) = &o["outcome"] else { panic!() };
@@ -644,8 +649,8 @@ mod tests {
         axis.leaves_open("least_squares_axis");
         let known = |mm: f64| Some(conform::numbers_only(false, mm * 1e-3, (mm * 1e-3, mm * 1e-3)));
         for mm in [25.4, 25.6] {
-            let open = Evidence { proof: known(mm), ..axis.clone() };
-            let whole = Evidence { proof: known(mm), ..Evidence::default() };
+            let open = with(known(mm), axis.clone());
+            let whole = with(known(mm), Evidence::default());
             let size = DecideRequest { uncertainty_of: Some("size"), ..asked(simple, 4.0) };
             let silent = DecideRequest { uncertainty_of: None, ..size };
             for (proof, req, reason) in [

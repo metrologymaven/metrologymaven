@@ -401,6 +401,23 @@ fn a_run_that_did_not_succeed_has_a_failure_code() {
     }
 }
 
+/// The outcome of a decision and each sentence about it are not lost in the one line of the result.
+#[test]
+fn a_decision_has_lines_of_its_own() {
+    let mut env = Envelope::computed("check.decide_result@1", CValue::Null);
+    let last = |env: &Envelope| {
+        let text = render_human(env);
+        text.split_once("\nresult: ").unwrap().1.split_once('\n').unwrap().1.to_owned()
+    };
+    let yes = r#"{"advice":null,"judged_on":["No dent.","Up to 2 waves,\nstated by a script."],"not_proven":[],"notice":["Changed."],"outcome":"CONFORMS","reason":null}"#;
+    env.result = Some(parse(yes.as_bytes()).unwrap());
+    let want = "outcome: CONFORMS\njudged on: No dent.\njudged on: Up to 2 waves,\u{fffd}stated by a script.\nnote: Changed.\n";
+    assert_eq!(last(&env), want);
+    let no = r#"{"judged_on":[],"not_proven":[{"code":"x","next":"Measure more.","text":"Too few points."}],"outcome":"NOT_DECIDABLE","reason":"x"}"#;
+    env.result = Some(parse(no.as_bytes()).unwrap());
+    assert_eq!(last(&env), "outcome: NOT_DECIDABLE\nreason: x\nnot proven: Too few points.\nnext: Measure more.\n");
+}
+
 /// What is wrong in a result that was committed all the same stands on lines of its own.
 #[test]
 fn warnings_and_a_failed_run_have_lines_of_their_own() {

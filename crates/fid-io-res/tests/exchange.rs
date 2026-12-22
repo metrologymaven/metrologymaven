@@ -9,6 +9,7 @@ use fid_io_res::{
     exchange::*,
     ilabel::*,
     piweb,
+    trans::model::SourceText,
 };
 use fid_project::Uuid;
 use std::collections::{BTreeMap, BTreeSet};

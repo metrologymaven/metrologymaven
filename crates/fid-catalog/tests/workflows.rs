@@ -370,7 +370,7 @@ fn the_same_id_in_two_plans_is_two_characteristics() {
         let mut q = CatalogQuery::default();
         (q.filters.characteristic, q.filters.part) = (Some(name.into()), part.map(Into::into));
         let mut found: Vec<_> =
-            execute(&catalog, &q)?.entries.into_iter().map(|e| e.record_id.raw().to_owned()).collect();
+            execute(&catalog, &q)?.entries.into_iter().map(|e| e.record_id.as_display().to_string()).collect();
         found.sort();
         Ok::<_, QueryError>(found)
     };

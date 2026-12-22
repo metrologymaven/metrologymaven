@@ -55,7 +55,7 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
                 };
                 add(text(r, "characteristic")?, name, None);
             } else {
-                qif_items(data, &mut |item, name, _| add(item, name, Some(id)))?;
+                qif_items(data, &mut |item, name, _| add(item, name, Some(*id)))?;
             }
         }
     }

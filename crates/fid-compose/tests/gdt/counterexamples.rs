@@ -97,6 +97,18 @@ impl Bench {
         measured(&result, value, "mm");
         let d = self.decide(&char, "mm");
         assert_eq!((id(&d, "outcome").as_str(), text_at(&d, &["reason"]).as_deref()), (outcome, code), "{d:?}");
+        if code.is_none() {
+            // Whoever reads the decision reads what it rests on too, and who stated it.
+            let CValue::Arr(rests) = member(&d, &["judged_on"]) else { panic!("{d:?}") };
+            let rests: Vec<String> =
+                rests.iter().map(|r| if let CValue::Str(r) = r { r.clone() } else { panic!("{r:?}") }).collect();
+            assert!(rests.iter().any(|r| r.contains("one setup") && r.contains("stated by a person")), "{rests:?}");
+            if let Some((_, waves)) = more.iter().find(|(k, _)| *k == "waves_per_turn") {
+                let CValue::Num(n) = waves else { panic!("{waves:?}") };
+                let said = format!("up to {n} waves per turn was stated by a person");
+                assert!(rests.iter().any(|r| r.contains(&said)), "{rests:?}");
+            }
+        }
     }
 
     #[track_caller]
@@ -635,7 +647,7 @@ fn a_program_states_what_the_points_do_not_show() {
         assert_eq!(id(v, "one_setup_stated_by"), "script");
         let on = format!("{:?}", member(v, &["judged_on"]));
         assert!(on.contains("was stated by a script, not by a person"), "{on}");
-        assert!(on.contains("a dent, a scratch or a wave between the points is not seen"), "{on}");
+        assert!(on.contains("Nothing is known about the surface between the 9 measured points"), "{on}");
     }
     let run = id(&ok(&mut t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
     let next = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad))];
