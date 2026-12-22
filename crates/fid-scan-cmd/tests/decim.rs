@@ -304,3 +304,34 @@ fn what_a_target_takes_away_is_reported() {
         }
     }
 }
+
+/// A flat plate cut fine: every collapse costs the same, and still no vertex may gather all the others.
+#[test]
+fn a_fine_flat_plate_is_thinned_soon() {
+    for put in [|q: [f64; 3]| q, turned] {
+        let n = 40u64;
+        let at = |i: u64| 0.016 * i as f64 / n as f64;
+        let points: Vec<[f64; 3]> =
+            (0..(n + 1) * (n + 1)).map(|k| put([at(k % (n + 1)), at(k / (n + 1)), 0.])).collect();
+        let triangles: Vec<[u64; 3]> = (0..n * n)
+            .flat_map(|k| {
+                let a = k / n * (n + 1) + k % n;
+                [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+            })
+            .collect();
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(Mesh::from_points(FRAME, &points, &triangles).unwrap()));
+        let fine = cli(&mut p, &format!("mesh refine --mesh {} --max-edge 0.3mm", id(1))).unwrap();
+        let start = std::time::Instant::now();
+        let (_, report) = cli(&mut p, &format!("mesh thin --mesh {} --max-deviation 0.01mm", fine.0[0])).unwrap();
+        println!(
+            "{} to {}: {:?}",
+            num(field(&report, "triangles_before")),
+            num(field(&report, "triangles_after")),
+            start.elapsed()
+        );
+        let distance = num(field(&report, "max_surface_distance"));
+        assert!(distance < 1e-5, "{distance}");
+        assert!(start.elapsed().as_secs() < 60);
+    }
+}

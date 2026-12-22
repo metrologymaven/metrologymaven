@@ -2,8 +2,10 @@
 //!
 //! # Thin
 //!
-//! Edges are collapsed one at a time in the order of their cost, equal costs by lower and then higher
-//! vertex number. The cost of an edge is the sum of the squared distances of the joined vertex from
+//! Edges are collapsed one at a time in the order of their cost, equal costs by the number of input
+//! vertices that the two ends stand for and then by lower and higher vertex number. On a flat face every
+//! collapse costs nothing but rounding, which counts as nothing; without the second rule one vertex would
+//! gather all others there, and every collapse would measure them all again. The cost of an edge is the sum of the squared distances of the joined vertex from
 //! the planes of all input triangles that the two ends stand for (the quadric of Garland and
 //! Heckbert with one unit weight per triangle [unverified citation detail]). The joined vertex goes
 //! where that sum is least, or to the better end when that point is not well defined or is more than
@@ -275,8 +277,11 @@ impl Ord for Cost {
     }
 }
 
-/// Cost, lower vertex, higher vertex, and the state of both when it was entered.
-type Entry = Reverse<(Cost, u32, u32, u32, u32)>;
+/// A cost that is only rounding, in square metres: one nanometre.
+const NOTHING: f64 = 1e-18;
+
+/// Cost, input vertices gathered, lower vertex, higher vertex, and the state of both when it was entered.
+type Entry = Reverse<(Cost, u32, u32, u32, u32, u32)>;
 
 struct Thinner<'t, 'm> {
     points: Vec<V>,
@@ -287,6 +292,8 @@ struct Thinner<'t, 'm> {
     fixed: Vec<bool>,
     free: Vec<bool>,
     state: Vec<u32>,
+    /// The number of input vertices that each vertex stands for.
+    gathered: Vec<u32>,
     taint: Vec<Option<u64>>,
     synthesized: Vec<bool>,
     heap: BinaryHeap<Entry>,
@@ -326,7 +333,9 @@ impl Thinner<'_, '_> {
             return;
         }
         if let Some((_, cost)) = self.place(a, b) {
-            self.heap.push(Reverse((Cost(cost), a as u32, b as u32, self.state[a], self.state[b])));
+            let cost = Cost(if cost < NOTHING { 0. } else { cost });
+            let gathered = self.gathered[a].saturating_add(self.gathered[b]);
+            self.heap.push(Reverse((cost, gathered, a as u32, b as u32, self.state[a], self.state[b])));
         }
     }
 
@@ -442,6 +451,7 @@ impl Thinner<'_, '_> {
         self.points[a] = to;
         self.quadrics[a] = self.quadrics[a].plus(&self.quadrics[b]);
         self.fixed[a] |= self.fixed[b];
+        self.gathered[a] = self.gathered[a].saturating_add(self.gathered[b]);
         self.state[a] += 1;
         self.state[b] += 1;
         for v in self.neighbours(a) {
@@ -512,6 +522,7 @@ pub fn thin(
     let mut work = Thinner {
         free: selection.map_or_else(|| vec![true; points.len()], |(s, _)| s.to_vec()),
         state: vec![0; points.len()],
+        gathered: vec![1; points.len()],
         points,
         quadrics,
         taint: vec![None; count],
@@ -537,7 +548,7 @@ pub fn thin(
             input.poll()?;
         }
         steps += 1;
-        let Some(Reverse((_, a, b, sa, sb))) = work.heap.pop() else { break };
+        let Some(Reverse((_, _, a, b, sa, sb))) = work.heap.pop() else { break };
         let (a, b) = (a as usize, b as usize);
         if work.state[a] == sa && work.state[b] == sb {
             work.collapse(a, b)?;
@@ -602,11 +613,12 @@ pub fn thin(
     }
     let followed = !input.view().shifts().is_empty();
     let mut inside = 0.;
+    let around = Target::new(&output, &bvh)?;
     for (i, t) in mesh.triangles().enumerate() {
-        if i.is_multiple_of(4096) {
+        if i.is_multiple_of(256) {
             input.poll()?;
         }
-        let mut p = [([0.; 3], 0, 0.); 3];
+        let mut p = [([0.; 3], 0, 0., [0.; 3]); 3];
         for (p, v) in p.iter_mut().zip(t) {
             *p = nearest(&output, mesh.vertex(v).ok_or(BAD)?)?;
         }
@@ -619,7 +631,7 @@ pub fn thin(
                 shape.lost.absorbed.push((i as u64, t, edge + amount));
             }
         };
-        surface_distance(&output, p, HALVINGS, &mut hit)?;
+        surface_distance(&around, p, HALVINGS + MORE, &mut hit)?;
     }
     let report = ThinReport {
         before: count as u64,
@@ -634,18 +646,104 @@ pub fn thin(
     Ok((Registered::new(ThinOp(&shape))?.run(&[input], &params)?, report))
 }
 
-/// Halvings of a triangle in [`surface_distance`].
+/// Halvings of a triangle in [`surface_distance`], and more of them for a piece near a boundary whose feet
+/// lie on triangles without a common edge.
 const HALVINGS: u32 = 4;
+const MORE: u32 = 4;
+/// A triangle lower than this has no normal, in metres.
+const THIN: f64 = 1e-10;
 /// A part of the bound that is only its own looseness and not worth another halving, in metres.
 const LOOSE: f64 = 1e-7;
 
-/// A place, the surface triangle nearest to it and its distance.
-type Near = (V, u64, f64);
+/// A place, the surface triangle nearest to it, its distance and its foot.
+type Near = (V, u64, f64, V);
+
+/// The surface that distances are taken from, with its boundary: the edges without exactly two triangles.
+struct Target<'t, 'm> {
+    surface: &'t MeshTarget<'m>,
+    bvh: &'t PrimitiveBvh,
+    boundary: BTreeMap<u64, Vec<[V; 2]>>,
+}
+
+impl<'t, 'm> Target<'t, 'm> {
+    fn new(surface: &'t MeshTarget<'m>, bvh: &'t PrimitiveBvh) -> Result<Target<'t, 'm>> {
+        let mesh = surface.mesh();
+        let mut boundary: BTreeMap<u64, Vec<[V; 2]>> = BTreeMap::new();
+        for (e, list) in edges(mesh).iter().filter(|(_, list)| list.len() != 2) {
+            let ends = [mesh.vertex(e[0]).ok_or(BAD)?, mesh.vertex(e[1]).ok_or(BAD)?];
+            for t in list {
+                boundary.entry(*t as u64).or_default().push(ends);
+            }
+        }
+        Ok(Target { surface, bvh, boundary })
+    }
+
+    /// Bounds how far a piece with these corners is from the surface where the surface is nearly flat.
+    /// `Ok(Err(ends))` where it is not, or where it ends.
+    ///
+    /// Let `r` hold the piece, seen from the foot of its first corner. If the surface does not end within
+    /// `2 r` of that foot, and all its triangles there face within 60 degrees of one direction, then the
+    /// sheet through the foot is a height over the whole disc of radius `r`, with a slope of at most
+    /// `tan f` for the largest angle `f`. Over the piece that height differs from the plane through its
+    /// values at the corners by at most `edge tan f`, and by twice as much again when the other feet lie on
+    /// another sheet. A corner is no more than its distance over `cos f` above it.
+    fn flat(&self, [a, b, c]: [Near; 3], edge: f64, most: f64) -> Result<std::result::Result<f64, bool>> {
+        let mesh = self.surface.mesh();
+        // `None` for a triangle so thin that its normal is only rounding.
+        let normal = |t: u64| -> Result<Option<V>> {
+            let [a, b, c] = mesh.triangle(t).ok_or(BAD)?.map(|v| mesh.vertex(v).unwrap_or_default());
+            let n = cross(sub(b, a), sub(c, a));
+            let len = norm(n)?;
+            let mut long = 0.;
+            for side in [sub(b, a), sub(c, b), sub(a, c)] {
+                let side = norm(side)?;
+                long = if side > long { side } else { long };
+            }
+            Ok((len > THIN * long).then(|| scale(n, 1. / len)))
+        };
+        let mut up = None;
+        for t in [a.1, b.1, c.1] {
+            up = if up.is_none() { normal(t)? } else { up };
+        }
+        let Some(up) = up else { return Ok(Err(false)) };
+        let reach = 2. * (edge + most);
+        let failed = |code| MeshOpError::Op { code };
+        // The square of the sine of the largest angle, which has more digits than the cosine.
+        let mut tilt = 0.;
+        let (mut ends, mut steep) = (false, false);
+        for t in self.bvh.sphere(a.3, reach).map_err(|e| failed(e.code()))? {
+            for [p, q] in self.boundary.get(&t).into_iter().flatten() {
+                let foot = closest_on_triangle(a.3, *p, *q, *q).map_err(|e| failed(e.code()))?;
+                if foot.dist2 <= reach * reach {
+                    ends = true;
+                }
+            }
+            // All of a thin triangle is as near to its neighbours as it is wide.
+            let Some(n) = normal(t)? else { continue };
+            steep |= dot(n, up) < 0.5;
+            let side = cross(n, up);
+            tilt = if dot(side, side) > tilt { dot(side, side) } else { tilt };
+        }
+        if ends || steep {
+            return Ok(Err(ends));
+        }
+        let cosine = fid_num::f::sqrt(1. - tilt).map_err(|_| MeshOpError::NonFinite)?;
+        let slope = fid_num::f::sqrt(tilt).map_err(|_| MeshOpError::NonFinite)? / cosine;
+        for other in [b.3, c.3] {
+            let d = sub(other, a.3);
+            let height = dot(d, up).abs();
+            if height > norm(d)? * slope + 1e-12 {
+                return Ok(Err(false));
+            }
+        }
+        Ok(Ok(most / cosine + 3. * edge * slope + THIN))
+    }
+}
 
 fn nearest(surface: &MeshTarget<'_>, q: V) -> Result<Near> {
     let query = MeshQuery { max_distance: None, subset: None };
     match surface.closest(q, &query).map_err(|e| MeshOpError::Op { code: e.code() })? {
-        MeshProjection::Hit(h) => Ok((q, h.tri, h.dist)),
+        MeshProjection::Hit(h) => Ok((q, h.tri, h.dist, h.foot)),
         MeshProjection::NoHit => Err(BAD),
     }
 }
@@ -687,7 +785,7 @@ fn bend(mesh: &fid_geo_types::Mesh, s: u64, t: u64, edge: f64) -> Result<f64> {
 /// that is nowhere further than `d` from the piece. If they lie on one surface triangle, it is part of the
 /// surface; if they lie on two, every place of it is on a segment between the two ([`bend`]).
 fn surface_distance(
-    surface: &MeshTarget<'_>,
+    target: &Target<'_, '_>,
     p: [Near; 3],
     halvings: u32,
     hit: &mut dyn FnMut(u64, f64, f64),
@@ -703,6 +801,7 @@ fn surface_distance(
     let mut on = vec![a.1, b.1, c.1];
     on.sort_unstable();
     on.dedup();
+    let surface = target.surface;
     let loose = match on.as_slice() {
         [_] => 0.,
         // The feet can be `2 d` further apart than the corners.
@@ -711,11 +810,21 @@ fn surface_distance(
     };
     // No place of the piece is further from a corner than its longest edge.
     let loose = if loose < edge { loose } else { edge };
-    if halvings > 0 && loose > LOOSE && loose > 0.5 * most {
+    let apart = on.len() > 1 && loose >= edge;
+    let mut last = MORE;
+    let loose = match if apart { target.flat(p, edge, most)? } else { Err(false) } {
+        Ok(whole) if whole < most + loose => whole - most,
+        Err(true) => {
+            last = 0;
+            loose
+        }
+        _ => loose,
+    };
+    if halvings > last && loose > LOOSE && loose > 0.5 * most {
         let mid = |x: Near, y: Near| nearest(surface, scale(add(x.0, y.0), 0.5));
         let (ab, bc, ca) = (mid(a, b)?, mid(b, c)?, mid(c, a)?);
         for piece in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            surface_distance(surface, piece, halvings - 1, hit)?;
+            surface_distance(target, piece, halvings - 1, hit)?;
         }
         return Ok(());
     }
