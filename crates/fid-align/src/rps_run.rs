@@ -2,7 +2,7 @@
 //! Source geometry is supplied by the project. Its ID and digest, the original
 //! recipe and all SI conversions are recorded, never a machine-local file path.
 use crate::{
-    element::{id_value, obj, parse_id, transform_value},
+    element::{id_value, obj, parse_id, transform_from, transform_value},
     store::{ensure_room, recorded_parent, store_new, usable_parent},
     workspace::{
         self as w, arr, field, id, invalid, length, lengths, optional, string, text, vector, EditError, Fields,
@@ -419,7 +419,23 @@ impl Workspace {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
             parent.transpose().map_err(|e| EditError::new(e.code()))?;
         }
-        self.run_recorded(cmd, key, v, sources, actor)
+        let mut result = self.run_recorded(cmd, key, v, sources, actor)?;
+        // Not in the event, which older projects have without it.
+        if let (V::Obj(p), V::Obj(o)) = (v, &mut result) {
+            // The numbers are texts in the written form only, which is what a transform is read from.
+            let written = to_canonical_bytes(field(o, "transform")?).map_err(w::graph)?;
+            let local = fid_canon::parse(&written).map_err(w::graph)?;
+            let local = transform_from(&local).map_err(|e| EditError::new(e.code()))?;
+            let root = match optional(p.get("parent"))? {
+                Some(k) => {
+                    let parent = crate::compose_to_root(&self.model, k).map_err(|e| EditError::new(e.code()))?;
+                    parent.compose(&local).map_err(w::graph)?
+                }
+                None => local,
+            };
+            o.insert("root_transform".into(), transform_value(&root));
+        }
+        Ok(result)
     }
     fn run_recorded(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };

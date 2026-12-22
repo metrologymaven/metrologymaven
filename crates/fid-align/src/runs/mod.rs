@@ -469,6 +469,12 @@ impl Workspace {
             return Ok(out);
         }
         let V::Obj(o) = &mut out else { return Ok(out) };
+        if matches!(command, crate::GET_RESIDUALS | crate::GET_DIAGNOSTICS) {
+            // Good figures of a fit that is not done, or of a scan that has changed, look like good figures.
+            let key = id(field(o, "alignment")?)?;
+            o.extend(self.marks(key));
+            return Ok(out);
+        }
         let key = match o.get("id") {
             Some(v) if command == crate::GET_ALIGNMENT => id(v)?,
             _ => return Ok(out),
@@ -477,7 +483,9 @@ impl Workspace {
             let run = [("command", text(command)), ("params", V::Obj(params.clone())), ("result", result.clone())];
             o.insert("run".into(), obj(run));
         }
-        o.insert("coarse".into(), V::Bool(self.is_coarse(key)));
+        o.extend(self.marks(key));
+        let root = self.composed(Some(key))?;
+        o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
         o.insert("custody".into(), self.shown_custody(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
@@ -495,6 +503,7 @@ impl Workspace {
             ("active".to_string(), V::Bool(self.active == Some(key))),
             ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
+            ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
             ("max_abs_m".into(), figure(&["max_abs_m"])),

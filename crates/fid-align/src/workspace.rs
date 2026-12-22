@@ -176,6 +176,10 @@ impl Workspace {
     pub fn frame(&self, key: Uuid) -> Option<&NamedFrame> {
         self.frames.get(&key)
     }
+    /// The named frames by ID.
+    pub fn frames(&self) -> impl Iterator<Item = (&Uuid, &NamedFrame)> {
+        self.frames.iter()
+    }
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
     }

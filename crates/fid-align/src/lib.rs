@@ -42,6 +42,7 @@ pub mod element;
 mod error;
 pub mod hier;
 pub mod library;
+pub mod marks;
 pub mod matrix;
 pub mod model;
 pub mod pairs;
@@ -79,6 +80,7 @@ pub use hier::{
     SetParentResult, TransformUpdated, CLI_SET_PARENT, MAX_EVENT_BYTES, MAX_HIERARCHY_DEPTH, MCP_SET_PARENT,
     SET_PARENT,
 };
+pub use marks::{LIST_FRAMES, NOT_USABLE};
 pub use matrix::{
     invoke_set_matrix_cli, invoke_set_matrix_mcp, replay_set_matrix, set_matrix, set_matrix_command_def,
     ConversionRecord, SetMatrixCommit, SetMatrixError, SetMatrixEvent, SetMatrixForm, SetMatrixParams, TrsRotationSpec,

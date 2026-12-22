@@ -16,8 +16,8 @@ covers: [SA.XFM.02]
 depends_on: [ALN.MODEL.HIER.CHAIN, ALN.MODEL.ELEM, GEO.FRAME.TREE, GEO.FRAME.XFORM]
 side_effect: W2
 determinism: D0
-cli: [fid align create-frame]
-mcp: [align_create_frame]
+cli: [fid align create-frame, fid align list-frames]
+mcp: [align_create_frame, align_list_frames]
 journal: [align.create_frame@1]
 updated: 2026-11-17
 ---
@@ -68,6 +68,8 @@ SpatialAnalyzer-style named frames on the alignment side: create a named frame n
 
 ## Open questions
 
+- **Build notes:** `align.list_frames@1` (R0, CLI `fid align list-frames`) shows for each named frame its place in the root frame, the source with `source_state` (`current`, `changed` or `deleted`), and `status`, `coarse` and `poor_fit` of what stands behind it. The result of `align.create_frame@1` has the same marks. They are not in the event, because that an input has changed is known at the head only.
+- Alignments of type 3-2-1, point pairs and picked pairs that a build of the branch `claude/mm-align` before commit 34fe2423 made below a parent have a wrong place. No such build was published, so nothing converts them.
 - Snapshot semantics follow the parent's open question; a live frame is modelled as a child alignment instead.
 
 ## Children

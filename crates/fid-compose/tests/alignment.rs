@@ -838,11 +838,36 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let cut = [&cut[..], &[("parent", s(&id)), ("max_iterations", V::Num(1.0))]].concat();
         let cut = text_at(&done(&base, "align.run_bestfit@1", &cut), &["alignment"]).unwrap();
         let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
-        let taken = text_at(&ran(&base, &argv), &["id"]).unwrap();
+        let made_frame = ran(&base, &argv);
+        assert_eq!(at(&made_frame, &["status"]), &s("not_converged"));
+        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable")]));
+        let taken = text_at(&made_frame, &["id"]).unwrap();
+        // The figures of the run say themselves that they are not those of a finished fit.
+        for read in ["get-residuals", "get-diagnostics"] {
+            let shown = ran(&base, &["align", read, "--alignment", &cut]);
+            assert_eq!((at(&shown, &["status"]), at(&shown, &["coarse"])), (&s("not_converged"), &V::Bool(false)));
+        }
+        let shown = ran(&base, &["align", "get-residuals", "--alignment", &quick]);
+        assert_eq!((at(&shown, &["status"]), at(&shown, &["coarse"])), (&s("ok"), &V::Bool(true)));
+        assert_eq!(at(&shown, &["poor_fit"]), &V::Bool(false));
+        let row = || {
+            let listed = ran(&base, &["align", "list-frames"]);
+            arr(at(&listed, &["frames"])).iter().find(|f| text_at(f, &["id"]).as_ref() == Some(&taken)).unwrap().clone()
+        };
+        assert_eq!(at(&row(), &["source_state"]), &s("current"));
         for _ in 0..2 {
             says(&[&compare[..], &["--alignment", &taken]].concat(), "alignment_not_usable");
             call(&base, "align.delete_alignment@1", &[("alignment", s(&cut))]);
         }
+        let row = row();
+        assert_eq!((at(&row, &["source_state"]), at(&row, &["source", "id"])), (&s("deleted"), &s(&cut)));
+        assert_eq!((at(&row, &["status"]), at(&row, &["name"])), (&s("not_converged"), &s("taken")));
+        // A scale changes every distance, so that nothing is compared in a scaled alignment.
+        let double = "2,0,0,0,0,2,0,0,0,0,2,0,0,0,0,1";
+        let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+        let more = ["--direction", "data_to_reference", "--matrix", double, "--scale"];
+        let scaled = text_at(&ran(&base, &[&argv[..], &more].concat()), &["alignment"]).unwrap();
+        says(&[&compare[..], &["--alignment", &scaled]].concat(), "alignment_not_rigid");
         done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
         says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,0.00001"], "field_not_found");
 

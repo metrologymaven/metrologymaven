@@ -130,6 +130,10 @@ impl Command {
         let mut ws = self.fold(view, ctx)?;
         let command = self.id.as_str();
         let refused = |e: EditError| refusal(&e);
+        if command == fid_align::LIST_FRAMES {
+            self.outdated(view, &mut ws)?;
+            return Ok((Vec::new(), ws.list_frames(params).map_err(refused)?));
+        }
         if matches!(command, fid_align::LIST_ALIGNMENTS | fid_align::GET_ALIGNMENT | GET_RESIDUALS | GET_DIAGNOSTICS) {
             self.outdated(view, &mut ws)?;
             if matches!(command, GET_RESIDUALS | GET_DIAGNOSTICS) {
@@ -181,7 +185,15 @@ impl Command {
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
-            ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?
+            let mut result = ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?;
+            if let (Some(id), V::Obj(o), "align.create_frame@1") = (id, &mut result, command) {
+                // The transform looks as good from an alignment that does not hold. The event cannot say it,
+                // because that an input changed is known at the head only.
+                let mut now = ws.clone();
+                self.outdated(view, &mut now)?;
+                o.extend(now.frame_marks(id));
+            }
+            result
         };
         let events = ws.journal()[start..]
             .iter()

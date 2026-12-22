@@ -233,10 +233,11 @@ fn a_changed_scan_recomputes_its_alignment_in_place() {
 fn the_definitions_are_sorted_and_state_the_stopping_criteria() {
     let defs = runs::command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    // Every definition is that of a solver command or of one of the five that have no solver of their own.
+    // Every definition is that of a solver command or of one of the six that have no solver of their own.
     use fid_align::library::{RECALL_ALIGNMENT, SAVE_ALIGNMENT};
     let others = [
         fid_align::ADOPT_ALIGNMENT,
+        fid_align::LIST_FRAMES,
         fid_align::COMPARE_ALIGNMENTS,
         fid_align::SET_ACTIVE,
         RECALL_ALIGNMENT,

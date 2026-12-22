@@ -1357,6 +1357,29 @@
  ],
  "plain": [
   {
+   "id": "align.list_frames",
+   "title": "List frames",
+   "description": "Lists the named frames by ID: the place in the root frame, the alignment each was taken from and whether that is current, changed or deleted since, and whether the place can be used.",
+   "algorithms": [],
+   "side_effect": "R0",
+   "idempotency": "natural",
+   "undo": "not_undoable",
+   "effects": [],
+   "params": {},
+   "required": [],
+   "result": {
+    "frames": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "gives": [
+    "frames"
+   ]
+  },
+  {
    "id": "align.adopt_alignment",
    "title": "Adopt a proposed alignment",
    "description": "A person takes over an alignment that an agent or a script made or changed. The digest is that of the content the person looked at, as list-alignments shows it. A later change makes the alignment a proposal again.",

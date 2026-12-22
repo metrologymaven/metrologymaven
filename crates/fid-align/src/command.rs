@@ -284,6 +284,7 @@ fn summary_schema() -> CValue {
                 ("status", status_schema("Alignment status.")),
                 ("active", obj([("type", text("boolean"))])),
                 ("coarse", obj([("type", text("boolean"))])),
+                ("poor_fit", obj([("type", text("boolean"))])),
                 (
                     "custody",
                     obj([
