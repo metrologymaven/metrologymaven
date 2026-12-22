@@ -60,7 +60,7 @@ The registry command that runs adaptive Monte Carlo on the model bound to a resu
 
 ## Design
 
-- **Registry command(s):** `unc.propagate_mcm@1` (R1; params `result_id`, `seed: u64`, `profile: String = "mcm-profile@1"` (p, n_dig, cap, gum_suite_profile), `threads: u32 = 0` (auto); returns `McmResult`).
+- **Registry command(s):** `unc.propagate_mcm@1` (R1; params `result`, `seed`, `profile: String = "mcm-profile@1"`, `max_trials`, `threads` (without it as many as the machine has, up to 8); returns `McmResult`).
 - **Data structures:** `McmResult` with canonical encoding.
 - **Algorithm:** resolve binding; validate; worker pool over block indices; ordered collector; ADAPT after each prefix block; INTVL on the final set; SAMP encode; CAS put.
 - **Errors:** `model_missing`, `trial_failures{first, count}`, `cancelled`, engine errors typed.
@@ -79,7 +79,17 @@ The registry command that runs adaptive Monte Carlo on the model bound to a resu
 ## Open questions
 
 - **What a mapped measured value does** is [D-089](../../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional).
-- **Prepared:** `fid_unc::inputs::inputs_for` gathers the measured value of each input for one result and refuses or marks by rules 1 and 3 to 7 of D-089, as `unc.propagate_lpu@1` uses it. The statement has members for the binding and the marks (`UNC.UEC.STMT`).
+- **Built (2026-12-22)** in `fid_unc::propagate` (`mcm`, `trials`), over `fid_unc::inputs` as `unc.propagate_lpu@1` is. Tested on models in memory (`crates/fid-unc/tests/propagate_mcm.rs`) and through the bus on a project with results from a file (`crates/fid-compose/tests/propagation.rs`). Choices:
+  - The parameters are `result`, `seed`, `profile`, `max_trials` (20 000 to 10 000 000, by default 1 000 000) and `threads`. `mcm-profile@1` has p = 0.95 and two digits. `seed` is a whole number up to 4294967295 and has no default, because the registry has no wider integer.
+  - The run is ended by the interval with as much probability on each side. The shortest one is given as well.
+  - Failed trials are counted after each block over all trials so far, and more than 1 in 1000 ends the run at once. A later block cannot save it, so the outcome does not depend on `max_trials`. With `reaches_below_zero` one failed trial ends it (D-089 rule 5).
+  - A sample set over the size of `mcm-samples@1` has no digest in the result. Nothing refers to a set that was kept, until a statement does (`UNC.PROP.SELECT`), so a cleaning of the store may remove it. It can be made again from the seed.
+- **Not flagged as built**, because these are open:
+  - The shipped program refuses with `kernel_manifest_unset` (D-108).
+  - AC-1 names a minimum-zone roundness of `ring.fidproj`. That project does not exist, and no fit is an operator that a model of a stored result can use. The same bytes for 1, 2, 3 and 8 threads are shown for a sum.
+  - AC-2 and AC-3 name fixtures with test operators, which no released kernel has. The tests use the operators of `fid-kunc`: a sum of two normal inputs, and the thermal operator with 1 % of its temperatures below 0 K.
+  - The command has cancellation and no progress: a handler has no way to report it yet.
+  - AC-H1 to AC-H3 have not been measured. They need operators for products and quotients in the kernel, and AC-H2 the harness of `UNC.ORS.UNC`.
 - The 0.1 % failure limit is from the parent and unreviewed [unverified].
 - **From `UNC.PROP.MCM.ADAPT` (#311):** the stop-rule checks on the three worked examples without a closed form are AC-H3 here. They need end-to-end models and published reference values, and ADAPT's own AC-H1 covers the two closed-form additive-model examples.
 
