@@ -56,7 +56,7 @@ Where bytes live, on the user's machine only. STO provides the per-project SQLit
 - **REQ-CORE.STO-005** If a blob read returns bytes whose SHA-256 differs from its address, then the storage layer shall return a typed integrity error and shall not return the bytes.
 - **REQ-CORE.STO-006** The blob store shall support objects of at least 50 GB by chunking, and a digest of the chunk manifest shall name the whole object [unverified that 50 GB covers the largest expected scans].
 - **REQ-CORE.STO-007** The core shall run, create, open, edit and save projects with no network interface available and no user account.
-- **REQ-CORE.STO-008** The telemetry setting shall default to off, and no telemetry shall be sent unless a human principal has set it on.
+- **REQ-CORE.STO-008** The telemetry setting shall default to off, and no telemetry shall be sent unless it has been set on by a recorded call.
 - **REQ-CORE.STO-009** Every settings change that affects document, record or configuration state shall be a registry command executed through the bus.
 - **REQ-CORE.STO-010** Each setting shall have a typed schema, a default and a scope (user, machine or project); if a stored value fails its schema, then the storage layer shall use the default and report a warning.
 - **REQ-CORE.STO-011** Deleting the cache store shall not change any document state; every cached item shall be re-derivable.
