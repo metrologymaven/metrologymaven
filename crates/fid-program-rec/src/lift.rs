@@ -240,7 +240,11 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
         for (name, arg) in args {
             let Arg::Literal(v) = arg else { continue };
             let handle = match v {
-                CValue::Str(h) if def.is_some_and(|d| reads_file(d, name)) && !kept.contains(h) => h,
+                CValue::Str(h)
+                    if def.is_some_and(|d| reads_file(d, name)) && !kept.contains(h) && !output::has_placeholder(h) =>
+                {
+                    h
+                }
                 _ => {
                     unlifted.push((step.step_id, name.clone()));
                     continue;

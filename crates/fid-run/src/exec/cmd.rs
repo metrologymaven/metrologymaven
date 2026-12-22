@@ -57,7 +57,9 @@ use fid_program::interp::{
 };
 use fid_program::output::resolve;
 use fid_program::refs::{asked_names, elsewhere, given_name, is_file, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
-use fid_program::stage::{is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY};
+use fid_program::stage::{
+    computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
+};
 use fid_program::{Program, Uuid7};
 use fid_registry::{CommandDef, CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
@@ -201,12 +203,20 @@ struct OwnStage {
     serial: Option<String>,
     /// The texts of the binding that the program does not share.
     given: BTreeSet<String>,
+    /// The steps' arguments that an expression computes: only these can hold what the caller gave.
+    computed: BTreeSet<(Uuid7, String)>,
 }
 
 impl OwnStage {
     /// The arguments with the run's stage for the recorded one, and the run and the serial in the
     /// files the command writes. `Err` holds the code and the message of a step no run sends.
-    fn args(&self, command: &str, def: Option<&CommandDef>, args: &CValue) -> Result<CValue, (&'static str, String)> {
+    fn args(
+        &self,
+        step: Uuid7,
+        command: &str,
+        def: Option<&CommandDef>,
+        args: &CValue,
+    ) -> Result<CValue, (&'static str, String)> {
         let CValue::Obj(args) = args else { return Ok(args.clone()) };
         let given = |name: &str| args.get(name).map_or(Given::Missing, Given::Value);
         if let Some(why) = unbound(command, &given) {
@@ -218,7 +228,8 @@ impl OwnStage {
             let elsewhere = elsewhere(command, name, v, self.recorded.as_ref()).filter(|_| !mine);
             let CValue::Str(s) = v else { continue };
             // A caller who names a stage means that one, and a run reads only what is shared.
-            if is_stage_arg(name) && *s != ACTIVE && self.given.contains(s) {
+            let computed = self.computed.contains(&(step, name.clone()));
+            if is_stage_arg(name) && *s != ACTIVE && computed && self.given.contains(s) {
                 return Err((FOREIGN_ELEMENT, format!("{s:?} is a stage the program does not share")));
             }
             if let Some(code) = elsewhere {
@@ -337,7 +348,7 @@ impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
         let def = self.manifest.commands.get(&key);
-        let sent = match self.stage.args(step.command.name(), def, &step.args) {
+        let sent = match self.stage.args(step.step.step_id, step.command.name(), def, &step.args) {
             Ok(sent) => sent,
             Err((code, what)) => return StepReply::Failed { code: code.to_owned(), detail: message(&what) },
         };
@@ -485,6 +496,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
         given,
+        computed: Program::parse(program).map(|p| computed_stages(&p)).unwrap_or_default(),
     };
     let mut run = match started {
         Ok(run) => run,

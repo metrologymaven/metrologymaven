@@ -3,7 +3,7 @@
 //!
 //! One row for each parameter, variant, variable, subroutine signature and `meta` key that was
 //! added, removed or changed, with both values, and one for each step that was added, removed or
-//! moved. Moved are the steps that a longest common order leaves out, and those that went into
+//! moved; a list whose names are in another order has one row (`order`), under no name. Moved are the steps that a longest common order leaves out, and those that went into
 //! another block, so taking one step elsewhere is one row and not one for every step after it.
 
 use crate::fmt::{Opaque, Program, Step, StepKind, Uuid7};
@@ -20,7 +20,7 @@ pub struct Change {
     pub what: &'static str,
     /// The name, or the step ID.
     pub name: String,
-    /// `added`, `removed`, `changed` or `moved`.
+    /// `added`, `removed`, `changed`, `moved` or `order`.
     pub change: &'static str,
     pub before: Option<CValue>,
     pub after: Option<CValue>,
@@ -43,11 +43,14 @@ impl Change {
 type Named = BTreeMap<String, CValue>;
 
 fn by_name(list: &[Opaque]) -> Named {
-    let name = |i: usize, o: &Opaque| match o.get("name") {
+    list.iter().enumerate().map(|(i, o)| (name_of(i, o), CValue::Obj(o.clone()))).collect()
+}
+
+fn name_of(i: usize, o: &Opaque) -> String {
+    match o.get("name") {
         Some(CValue::Str(n)) => n.clone(),
         _ => format!("#{i}"),
-    };
-    list.iter().enumerate().map(|(i, o)| (name(i, o), CValue::Obj(o.clone()))).collect()
+    }
 }
 
 /// The parts of the header by kind.
@@ -64,6 +67,17 @@ fn parts(p: &Program) -> [(&'static str, Named); 5] {
         ("subroutine", p.subroutines.iter().map(signature).collect()),
         ("variable", p.variables.iter().map(|v| (v.name.clone(), text(&v.ty))).collect()),
         ("variant", by_name(p.variants.as_deref().unwrap_or_default())),
+    ]
+}
+
+/// The names of each list of the header in its order. `meta` is an object and has none.
+fn orders(p: &Program) -> [(&'static str, Vec<String>); 4] {
+    let names = |list: &[Opaque]| list.iter().enumerate().map(|(i, o)| name_of(i, o)).collect();
+    [
+        ("parameter", names(&p.params)),
+        ("subroutine", p.subroutines.iter().map(|s| s.name.clone()).collect()),
+        ("variable", p.variables.iter().map(|v| v.name.clone()).collect()),
+        ("variant", names(p.variants.as_deref().unwrap_or_default())),
     ]
 }
 
@@ -138,6 +152,16 @@ pub fn changes(before: Option<&Program>, after: &Program) -> Vec<Change> {
         }
     }
     let Some(before) = before else { return out };
+    for ((what, was), (_, now)) in orders(before).into_iter().zip(orders(after)) {
+        let kept = |list: &[String], other: &[String]| -> Vec<String> {
+            let other: std::collections::BTreeSet<&String> = other.iter().collect();
+            list.iter().filter(|n| other.contains(n)).cloned().collect()
+        };
+        if kept(&was, &now) != kept(&now, &was) {
+            let list = |v: Vec<String>| Some(CValue::Arr(v.into_iter().map(CValue::Str).collect()));
+            out.push(Change { what, name: String::new(), change: "order", before: list(was), after: list(now) });
+        }
+    }
     let (was, now) = (placed(before), placed(after));
     let place: BTreeMap<Uuid7, (usize, &String)> = was.iter().enumerate().map(|(i, (s, b))| (*s, (i, b))).collect();
     let common: Vec<_> = now.iter().filter_map(|(s, b)| place.get(s).map(|(i, old)| (*s, b, *i, *old))).collect();

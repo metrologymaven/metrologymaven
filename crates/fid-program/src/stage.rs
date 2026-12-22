@@ -5,8 +5,9 @@
 //! stages, or collects over the whole project, would bring in what the recorded part left there. So
 //! a program may not hold it, or only in the form that keeps to the active stage ([`unbound`]).
 
-use crate::fmt::Opaque;
+use crate::fmt::{Arg, Opaque, Program, StepKind, Uuid7};
 use fid_canon::CValue;
+use std::collections::BTreeSet;
 
 /// See [`unbound`]: the code of `program.check@1` and of a run that would send such a command.
 pub const NOT_STAGE_BOUND: &str = "not_stage_bound";
@@ -128,6 +129,19 @@ impl RecordedStage {
 /// Whether argument `name` names a stage.
 pub fn is_stage_arg(name: &str) -> bool {
     ["stage", "stages"].contains(&name)
+}
+
+/// The stage arguments that an expression computes, by step. Only there can a run send a stage that
+/// its caller named.
+pub fn computed_stages(program: &Program) -> BTreeSet<(Uuid7, String)> {
+    let mut out = BTreeSet::new();
+    crate::check::each_step(program, &mut |s| {
+        if let StepKind::Invoke { args, .. } = &s.kind {
+            let computed = args.iter().filter(|(name, a)| is_stage_arg(name) && matches!(a, Arg::Expr(_)));
+            out.extend(computed.map(|(name, _)| (s.step_id, name.clone())));
+        }
+    });
+    out
 }
 
 #[cfg(test)]

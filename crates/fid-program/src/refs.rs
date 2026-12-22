@@ -18,7 +18,10 @@
 //!
 //! **Files.** A step may read what an earlier one writes ([`crate::interp::links::FileLink`]). It is
 //! the run's own file only while the earlier step has certainly run and still writes the recorded
-//! target; anywhere else that handle is the recorded part's file ([`STALE_FILE`]).
+//! target; anywhere else that handle is the recorded part's file ([`STALE_FILE`]). The two handles may
+//! differ in the root and in the folders, but not in the name of the file; that they lead to one
+//! place is for the run to see, which knows the roots. A handle in a call is refused
+//! ([`FILE_IN_CALL`]).
 //!
 //! A file handle (`path_like`) is no element and may hold any text.
 //!
@@ -42,6 +45,8 @@ pub const FOREIGN_ELEMENT: &str = "foreign_element";
 pub const ELEMENT_NOT_READY: &str = "element_not_ready";
 /// See the module docs.
 pub const STALE_FILE: &str = "stale_file";
+/// A file handle is written into a call of a subroutine ([`crate::output::call_files`]).
+pub const FILE_IN_CALL: &str = "file_in_call";
 /// More links and steps than the path analysis covers.
 pub const TOO_MANY_LINKS: &str = "too_many_links";
 
@@ -211,7 +216,14 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
             _ => false,
         })
     };
-    let same: BTreeSet<&String> = elements.files.iter().filter(|(_, l)| writes(l)).map(|(read, _)| read).collect();
+    let last = |handle: &str| handle.rsplit(['/', '\\']).next().map(str::to_owned);
+    let same: BTreeSet<&String> = elements
+        .files
+        .iter()
+        .filter(|(read, l)| last(read) == last(&l.target) && writes(l))
+        .map(|(read, _)| read)
+        .collect();
+    out.extend(crate::output::call_files(program).into_iter().map(|(s, name)| (Some(s), FILE_IN_CALL, vec![name])));
     for s in steps.iter().filter(|_| !elements.files.is_empty()) {
         let StepKind::Invoke { command, major, args, .. } = &s.kind else { continue };
         let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { continue };

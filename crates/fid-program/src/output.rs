@@ -5,11 +5,12 @@
 //! a run replaces them, in the file parameters of a command: a step can read what an earlier one
 //! wrote. A command that writes into a **folder** names the files itself.
 
-use crate::fmt::{Arg, Program, StepKind};
+use crate::fmt::{Arg, Program, StepKind, Uuid7};
 use crate::refs::is_file;
 use fid_bus::policy::fs::plain_segment;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
+use std::collections::BTreeSet;
 
 /// The placeholder of the run ID.
 pub const RUN: &str = "{run}";
@@ -87,6 +88,45 @@ pub fn read_literals(program: &Program, manifest: &Manifest) -> Vec<String> {
             Arg::Literal(CValue::Str(file)) => Some(file.clone()),
             _ => None,
         }));
+    });
+    out
+}
+
+/// Every file handle written into a call of a subroutine: the step and the parameter. Nobody sees
+/// from the call whether the subroutine reads or writes the file, so no program may have one: the
+/// file belongs in the step that uses it, or in a parameter of the program.
+pub fn call_files(program: &Program) -> Vec<(Uuid7, String)> {
+    let handles: BTreeSet<(&str, &str)> = program
+        .subroutines
+        .iter()
+        .flat_map(|sub| sub.params.iter().map(move |p| (sub.name.as_str(), p)))
+        .filter(|(_, p)| p.ty.split_whitespace().collect::<String>() == "element<data_handle>")
+        .map(|(sub, p)| (sub, p.name.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    crate::check::each_step(program, &mut |s| {
+        let StepKind::Call { subroutine, args, .. } = &s.kind else { return };
+        let literal = args.iter().filter(|(_, a)| matches!(a, Arg::Literal(v) if *v != CValue::Null));
+        let files = literal.filter(|(name, _)| handles.contains(&(subroutine.as_str(), name.as_str())));
+        out.extend(files.map(|(name, _)| (s.step_id, name.clone())));
+    });
+    out
+}
+
+/// Every word of the expressions and operator steps of `program`: a parameter that is not among them
+/// is read by no step.
+pub fn words(program: &Program) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    crate::check::each_step(program, &mut |s| {
+        let mut texts: BTreeSet<String> =
+            crate::edit::refactor::sources(&s.kind).into_iter().map(str::to_owned).collect();
+        if let StepKind::Operator { descriptor } = &s.kind {
+            crate::interp::links::texts(&CValue::Obj(descriptor.clone()), &mut texts);
+        }
+        for text in texts {
+            let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+            out.extend(words.filter(|w| !w.is_empty()).map(str::to_owned));
+        }
     });
     out
 }

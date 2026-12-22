@@ -253,10 +253,10 @@ impl Batch {
             ("program_digest".to_owned(), s(self.digest.as_str())),
             ("use_recorded_inputs".to_owned(), CValue::Bool(self.use_recorded_inputs)),
         ]);
-        match &b.variant {
-            Some(v) => o.insert("variant".to_owned(), s(v)),
-            None => o.insert("binding".to_owned(), binding_to_value(&b.binding)),
-        };
+        o.insert("binding".to_owned(), binding_to_value(&b.binding));
+        if let Some(v) = &b.variant {
+            o.insert("variant".to_owned(), s(v));
+        }
         if let Some(serial) = &b.serial {
             o.insert("serial".to_owned(), s(serial));
         }

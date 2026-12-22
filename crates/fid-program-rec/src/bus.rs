@@ -245,9 +245,11 @@ fn convert_error(e: &ConvError) -> BusError {
         ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
         ConvError::CommandMissing { .. } => BusError::NotFound(NotFoundReason::UnknownCommand, d),
         ConvError::BadShared(_) => BusError::Validation(ValidationReason::Schema, d),
-        ConvError::SeveralStages | ConvError::RangeEmpty | ConvError::BadEntry(_) | ConvError::Foreign(_) => {
-            BusError::Precondition(PreconditionReason::False, d)
-        }
+        ConvError::SeveralStages
+        | ConvError::RangeEmpty
+        | ConvError::BadEntry(_)
+        | ConvError::Foreign(_)
+        | ConvError::InFolder(_) => BusError::Precondition(PreconditionReason::False, d),
         ConvError::TooLarge => BusError::Validation(ValidationReason::EffectLimit, d),
     }
 }

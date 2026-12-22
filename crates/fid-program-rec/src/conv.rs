@@ -82,6 +82,9 @@ pub enum ConvError {
     BadEntry(Digest),
     /// `foreign_element`: these identities are not made by the program and not listed as shared.
     Foreign(BTreeSet<String>),
+    /// `foreign_element`: these files are in a folder that a step writes into, and no run can tell
+    /// whether that step made them.
+    InFolder(BTreeSet<String>),
     /// `several_stages`: the steps were recorded in more than one stage.
     SeveralStages,
     /// `bad_shared`: no step uses what is listed as shared.
@@ -97,7 +100,7 @@ impl ConvError {
             ConvError::RangeEmpty => "range_empty",
             ConvError::TooLarge => "range_too_large",
             ConvError::BadEntry(_) => "bad_entry",
-            ConvError::Foreign(_) => "foreign_element",
+            ConvError::Foreign(_) | ConvError::InFolder(_) => "foreign_element",
             ConvError::SeveralStages => "several_stages",
             ConvError::BadShared(_) => "bad_shared",
         }
@@ -114,6 +117,17 @@ impl fmt::Display for ConvError {
                 let shown: Vec<&str> = ids.iter().take(4).map(String::as_str).collect();
                 let more = if ids.len() > shown.len() { ", .." } else { "" };
                 write!(f, "{code}: the recording does not make {}{more}; list what every run shares", shown.join(", "))
+            }
+            ConvError::InFolder(files) => {
+                let shown: Vec<&str> = files.iter().take(4).map(String::as_str).collect();
+                let more = if files.len() > shown.len() { ", .." } else { "" };
+                write!(
+                    f,
+                    "{code}: a step writes into the folder of {}{more}, so a run cannot tell whose file it reads; \
+                     record it again with the files of the part in another folder (list a file as shared only if \
+                     it is the same for every part)",
+                    shown.join(", ")
+                )
             }
             ConvError::BadShared(id) => write!(f, "{code}: no step uses {id}"),
             ConvError::BadEntry(e) => write!(f, "{code}: {}", e.as_str()),
@@ -235,8 +249,9 @@ pub(crate) fn convert_if(
     project: &Project<'_>,
 ) -> Result<Converted, ConvError> {
     let manifest = project.manifest;
-    // What kept steps wrote: the place, the link, and whether it is a folder.
-    let mut wrote: Vec<(PathBuf, FileLink, bool)> = Vec::new();
+    // The files kept steps wrote, and the folders they wrote into, each with the last such step.
+    let (mut wrote, mut folders): (BTreeMap<PathBuf, (usize, FileLink)>, BTreeMap<PathBuf, usize>) = Default::default();
+    let mut in_folder = BTreeSet::new();
     let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
     let mut foreign = BTreeSet::new();
     // Where each identity was first seen: in the events of a kept command, or anywhere else.
@@ -307,14 +322,28 @@ pub(crate) fn convert_if(
                     let place = (project.place)(handle).unwrap_or_else(|| PathBuf::from(handle));
                     if def.fs_effect == FsEffect::WriteRoot {
                         let link = FileLink { step: id, param: k.clone(), target: handle.to_owned() };
-                        wrote.push((place, link, !writes_file(def, k)));
-                    } else if let Some((at, link, folder)) = wrote.iter().rfind(|w| place.starts_with(&w.0)) {
-                        // The files in a folder get other names in every run, so none can be followed.
-                        if *folder || *at != place {
-                            foreign.insert(handle.to_owned());
+                        if writes_file(def, k) {
+                            wrote.insert(place, (i, link));
                         } else {
+                            folders.insert(place, i);
+                        }
+                        continue;
+                    }
+                    let file = wrote.get(&place);
+                    let folder = place.parent().and_then(|p| folders.get(p));
+                    match file {
+                        // Under another name (a link) the run's file could not be found.
+                        Some((_, link)) if last(handle) != last(&link.target) => {
+                            foreign.insert(handle.to_owned());
+                        }
+                        Some((at, link)) if folder.is_none_or(|f| f <= at) => {
                             elements.files.insert(handle.to_owned(), link.clone());
                         }
+                        // The files in a folder get other names in every run, so none can be followed.
+                        _ if folder.is_some() => {
+                            in_folder.insert(handle.to_owned());
+                        }
+                        _ => {}
                     }
                 }
                 if args.iter().any(|(k, v)| is_stage_arg(k) && text_of(v).is_some_and(|v| stage.now.is(v))) {
@@ -346,11 +375,16 @@ pub(crate) fn convert_if(
     if main.is_empty() {
         return Err(ConvError::RangeEmpty);
     }
-    if main.len() > MAX_STEPS || elements.linked.len() > MAX_LINKS || elements.shared.len() > MAX_LINKS {
+    if main.len() > MAX_STEPS
+        || [&elements.linked.len(), &elements.shared.len(), &elements.files.len()].iter().any(|n| **n > MAX_LINKS)
+    {
         return Err(ConvError::TooLarge);
     }
     if !foreign.is_empty() {
         return Err(ConvError::Foreign(foreign));
+    }
+    if !in_folder.is_empty() {
+        return Err(ConvError::InFolder(in_folder));
     }
     if let Some(unused) = elements.shared.difference(&used).next() {
         return Err(ConvError::BadShared(unused.clone()));
@@ -369,6 +403,11 @@ pub(crate) fn convert_if(
         main,
     };
     Ok(Converted { program, steps, skipped })
+}
+
+/// The name of the file a handle or a path leads to.
+fn last(handle: &str) -> Option<&str> {
+    handle.rsplit(['/', '\\']).next()
 }
 
 impl Skipped {

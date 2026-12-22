@@ -1036,7 +1036,8 @@ fn a_released_program_runs_on_a_second_part() {
     let args = |branch: &str, command: &str| all.iter().find(|e| e.0 == branch && e.1 == command).unwrap().2.clone();
     let source = |b: &str| text(&args(b, "import.results_csv"), "source");
     assert_eq!((source("main"), source(&branch)), ("root:in/part1.csv".into(), "root:in/part2.csv".into()));
-    // The plane is fitted to the point set of this run, not to the recorded one.
+    // The plane is fitted to the point set this run made. Its coordinates are written into the step,
+    // so they are the same in every run; the check warns of that (`recorded_data`).
     let element = |b: &str| text(&args(b, "fit.ls_plane"), "element");
     assert_ne!(element("main"), element(&branch));
 
@@ -1234,7 +1235,8 @@ fn a_recording_is_restructured_and_still_runs() {
     let around = [("steps", o["new_ids"].clone()), ("wrapper", wrapper)];
     let looped = done(edit(&mut t, "wrap_steps", &id, &text(&out, "digest"), &around));
     let CValue::Obj(o) = &looped else { panic!() };
-    assert_eq!(o["diagnostics"], CValue::Arr(vec![]));
+    // Its points are written into the step, which the check says and nothing else.
+    assert_eq!(text_in(&looped, "diagnostics", "code"), ["recorded_data"]);
     let CValue::Arr(new) = &o["new_ids"] else { panic!() };
     let name = [("declaration_step", new[0].clone()), ("new", s("round")), ("old", s("i"))];
     let last = text(&done(edit(&mut t, "rename_variable", &id, &text(&looped, "digest"), &name)), "digest");
@@ -2026,4 +2028,343 @@ fn a_trial_runs_the_open_draft_and_says_so() {
         assert_eq!((text(&ran, "outcome"), &text(&ran, "program_digest")), ("succeeded".into(), digest));
         assert_eq!(field(&ran, "program_version"), Some(version));
     }
+}
+
+// ------------------------------------------------------------------ files of a recording (D-099, 13 and 14)
+
+const WRITTEN: &str = "0190d000-0000-7000-8000-0000000000aa";
+const MAPPED: &str = r#""meta":{"shared_elements":["root:in/map.json"],"title":"T"}"#;
+
+/// A project with a results file of part 1 (0.0123) and one of part 2 (0.0345).
+fn two_parts(name: &str) -> std::path::PathBuf {
+    let base = temp_dir(name);
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let map = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in/user_map.json");
+    std::fs::copy(map, base.join("in/map.json")).unwrap();
+    for (part, value) in [("part1", "0,0123"), ("part2", "0,0345")] {
+        let rows = format!("characteristic_id;actual;unit\nC01;{value};mm\n");
+        std::fs::write(base.join(format!("in/{part}.csv")), rows).unwrap();
+    }
+    base
+}
+
+fn written_step(n: u32) -> String {
+    format!("0190d000-0000-7000-8000-{n:012}")
+}
+
+/// An import of `source`, an argument in its stored form.
+fn importing(n: u32, source: &str) -> String {
+    let id = written_step(n);
+    let rest =
+        r#""create_missing":{"literal":true},"map":{"literal":"root:in/map.json"},"source_software":{"literal":"C"}"#;
+    format!(
+        r#"{{"args":{{{rest},"source":{source}}},"command":"import.results_csv","kind":"invoke","major":1,"step_id":"{id}"}}"#
+    )
+}
+
+fn exporting_to(n: u32, target: &str) -> String {
+    let id = written_step(n);
+    let args = format!(r#"{{"stages":{{"literal":"active"}},"target":{{"literal":"{target}"}}}}"#);
+    format!(r#"{{"args":{args},"command":"export.results_aqdef","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+}
+
+/// Imports a written program file, whose members after the ID are `doc`; the draft's digest.
+fn written(t: &mut Track, base: &Path, doc: &str) -> String {
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    text(&go(t, "program.import_draft@1", &[("source", s("root:in/prog.json"))]).1, "draft_digest")
+}
+
+fn findings(t: &mut Track) -> Vec<String> {
+    let checked = done(send(t, "program.check@1", obj(&[("program_id", s(WRITTEN))])));
+    text_in(&checked, "diagnostics", "code")
+}
+
+fn try_out(t: &mut Track, digest: &str, more: &[(&str, CValue)]) -> Envelope {
+    let own = [("program", s(WRITTEN)), ("program_digest", s(digest)), ("trial", CValue::Bool(true))];
+    send(t, "program.run@1", obj(&[&own[..], more].concat()))
+}
+
+/// The one value in the file `o-<run>.dfq` of a run that succeeded.
+fn measured(base: &Path, ran: Envelope) -> &'static str {
+    let ran = done(ran);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let file = std::fs::read(base.join(format!("o-{}.dfq", text(&ran, "run_id")))).unwrap();
+    let file = String::from_utf8_lossy(&file);
+    match (file.contains("0.0123"), file.contains("0.0345")) {
+        (true, false) => "part1",
+        (false, true) => "part2",
+        both => panic!("{both:?}: {file}"),
+    }
+}
+
+fn input(file: &str) -> (&'static str, CValue) {
+    ("inputs", obj(&[("input_1", s(&format!("root:in/{file}.csv")))]))
+}
+
+const OUT: &str = "root:work/o-{run}.dfq";
+const INPUT_1: &str = r#"{"expr":"input_1"}"#;
+
+fn file_param(name: &str, default: &str) -> String {
+    format!(r#"{{"default":"root:in/{default}.csv","name":"{name}","required":true,"type":"data_handle"}}"#)
+}
+
+/// Fourth review, F1: the recorded file reached the subroutine and nothing asked for this part's.
+#[test]
+fn a_file_written_into_a_call_is_refused() {
+    let base = two_parts("programs-call-file");
+    let mut t = open(&base, true);
+    let doc = |params: &str, arg: &str| {
+        let sub = format!(
+            r#"{{"body":[{}],"name":"sb","params":[{{"name":"f","type":"element<data_handle>"}}]}}"#,
+            importing(1, r#"{"expr":"f"}"#)
+        );
+        let call =
+            format!(r#"{{"args":{{"f":{arg}}},"kind":"call","step_id":"{}","subroutine":"sb"}}"#, written_step(2));
+        let main = format!("{call},{}", exporting_to(3, OUT));
+        format!(r#"{MAPPED},"params":[{params}],"variables":[],"subroutines":[{sub}],"main":[{main}]"#)
+    };
+    let digest = written(&mut t, &base, &doc("", r#"{"literal":"root:in/part1.csv"}"#));
+    assert_eq!(findings(&mut t), ["file_in_call"]);
+    for more in [&[][..], &[RECORDED]] {
+        let (_, why) = refused(try_out(&mut t, &digest, more));
+        assert!(why.starts_with("file_in_call") && why.contains("f of step"), "{why}");
+    }
+    drop(t);
+    // As a parameter of the program it is asked for, and followed into the subroutine.
+    let base = two_parts("programs-call-param");
+    let mut t = open(&base, true);
+    let digest = written(&mut t, &base, &doc(&file_param("input_1", "part1"), INPUT_1));
+    assert_eq!(findings(&mut t), Vec::<String>::new());
+    assert!(refused(try_out(&mut t, &digest, &[])).1.starts_with("recorded_input"));
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[input("part2")])), "part2");
+}
+
+/// F3: a link in the program is a claim. Another file name shows in the check, another folder when
+/// the run is prepared.
+#[test]
+fn a_link_between_other_files_does_not_hide_a_recorded_file() {
+    for (written_to, read, found) in
+        [("root:work/z-{run}.dfq", "part1.csv", &["stale_file"][..]), ("root:work/part1.csv", "part1.csv", &[])]
+    {
+        let base = two_parts("programs-forged-link");
+        let mut t = open(&base, true);
+        let link = format!(
+            r#""recorded_files":{{"root:in/{read}":{{"param":"target","step":"{}","target":"{written_to}"}}}}"#,
+            written_step(3)
+        );
+        let doc = |target: &str| {
+            let main = [
+                importing(2, INPUT_1),
+                exporting_to(3, target),
+                importing(1, &format!(r#"{{"literal":"root:in/{read}"}}"#)),
+                exporting_to(4, OUT),
+            ];
+            let meta = format!(r#""meta":{{{link},"shared_elements":["root:in/map.json"],"title":"T"}}"#);
+            let param = file_param("input_1", "part2");
+            format!(r#"{meta},"params":[{param}],"variables":[],"subroutines":[],"main":[{}]"#, main.join(","))
+        };
+        let digest = written(&mut t, &base, &doc(written_to));
+        assert!(found.iter().all(|f| findings(&mut t).contains(&(*f).to_owned())));
+        let (_, why) = refused(try_out(&mut t, &digest, &[input("part2")]));
+        assert!(why.starts_with("recorded_input") && why.contains("part1.csv"), "{why}");
+    }
+}
+
+/// F4: a variant says which part of the family it is, and the caller which file. In a batch too.
+#[test]
+fn a_variant_runs_on_the_file_of_a_part() {
+    let base = two_parts("programs-variant-file");
+    let mut t = open(&base, true);
+    let lab = r#"{"default":"a","name":"lab","required":true,"type":"string"}"#;
+    let own = r#"{"binding":{"input_1":"root:in/part2.csv","lab":"c"},"name":"W"}"#;
+    let doc = format!(
+        r#"{MAPPED},"params":[{},{lab}],"variants":[{{"binding":{{"lab":"b"}},"name":"V"}},{own}],"variables":[],"subroutines":[],"main":[{},{}]"#,
+        file_param("input_1", "part1"),
+        importing(1, INPUT_1),
+        exporting_to(3, OUT)
+    );
+    let digest = written(&mut t, &base, &doc);
+    let v = ("variant", s("V"));
+    assert!(refused(try_out(&mut t, &digest, std::slice::from_ref(&v))).1.starts_with("recorded_input"));
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[v.clone(), input("part2")])), "part2");
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[v.clone(), input("part2"), RECORDED])), "part2");
+    let bound = ("binding", obj(&[("input_1", s("root:in/part2.csv"))]));
+    let (_, why) = refused(try_out(&mut t, &digest, &[v.clone(), bound]));
+    assert!(why.contains("a variant or a binding"), "a binding is the whole binding: {why}");
+    // What the variant names itself stays.
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[("variant", s("W"))])), "part2");
+    let (_, why) = refused(try_out(&mut t, &digest, &[("variant", s("W")), input("part1")]));
+    assert!(why.contains("is not the file"), "{why}");
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let row = |v: &str, more: &[(&str, CValue)]| obj(&[&[("variant", s(v))][..], more].concat());
+    let rows = CValue::Arr(vec![row("V", &[input("part2")]), row("W", &[])]);
+    let ran = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))])));
+    assert_eq!(states(&ran), ["succeeded"; 2], "{ran:?}");
+    for (_, run, _) in batch_rows(&ran) {
+        let file = std::fs::read(base.join(format!("o-{}.dfq", run.unwrap()))).unwrap();
+        assert!(String::from_utf8_lossy(&file).contains("0.0345"));
+    }
+}
+
+/// F5: the later step reads through a link to the folder, and it is still the file of the run.
+#[cfg(unix)]
+#[test]
+fn a_file_is_followed_through_a_link_to_its_folder() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf");
+    let base = temp_dir("programs-linked-folder");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in/real")).unwrap();
+    std::os::unix::fs::symlink(base.join("in/real"), base.join("in/link")).unwrap();
+    for (from, to) in [("cube_mm", "part1"), ("cube_inch", "part2")] {
+        std::fs::copy(fixtures.join(format!("{from}.3mf")), base.join(format!("in/{to}.3mf"))).unwrap();
+    }
+    let mut t = open(&base, true);
+    let export = |mesh: &str, file: &str| [("meshes", s(mesh)), ("target", s(file))];
+    let (from, _) = go(&mut t, "import.mesh_3mf@1", &[("source", s("root:in/part1.3mf"))]);
+    let first = meshes(&mut t);
+    go(&mut t, "export.mesh_3mf@1", &export(&first[0], "root:work/in/real/tmp.3mf"));
+    go(&mut t, "import.mesh_3mf@1", &[("source", s("root:in/link/tmp.3mf"))]);
+    let second = meshes(&mut t).into_iter().find(|m| !first.contains(m)).unwrap();
+    let (to, _) = go(&mut t, "export.mesh_3mf@1", &export(&second, "root:work/final.3mf"));
+    let (id, digest) = program_of(&mut t, &from, &to, &[]);
+    let digest = lifted(&mut t, &id, &digest);
+    let ran = trial(&mut t, &id, &digest, &[("inputs", obj(&[("input_1", s("root:in/part2.3mf"))]))]);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let made = std::fs::read(base.join(format!("final-{}.3mf", text(&ran, "run_id")))).unwrap();
+    assert!(made != std::fs::read(base.join("final.3mf")).unwrap(), "the recorded part came out");
+}
+
+/// F2: a file beside a folder export may be the part's own, so nobody is told to share it. A file
+/// deeper down is none of the export's.
+#[test]
+fn a_file_in_a_folder_a_step_writes_into_is_refused_in_plain_words() {
+    let base = two_parts("programs-folder-beside");
+    let mapped = std::fs::read_to_string(base.join("in/map.json")).unwrap();
+    let part = r#""columns": [{"field":"part_id","header":"part","required":true},"#;
+    std::fs::write(base.join("in/map.json"), mapped.replace(r#""columns": ["#, part)).unwrap();
+    std::fs::create_dir_all(base.join("in/deep")).unwrap();
+    for (file, id) in [("part1", "C01"), ("second", "C02"), ("deep/third", "C03")] {
+        let rows = format!("characteristic_id;actual;unit;part\n{id};0,0123;mm;P1\n");
+        std::fs::write(base.join(format!("in/{file}.csv")), rows).unwrap();
+    }
+    let mut t = open(&base, true);
+    let import = |file: &str| {
+        let file = s(&format!("root:in/{file}.csv"));
+        let map = ("map", s("root:in/map.json"));
+        [("create_missing", CValue::Bool(true)), map, ("source", file), ("source_software", s("C"))]
+    };
+    let (from, _) = go(&mut t, "import.results_csv@1", &import("part1"));
+    go(&mut t, "export.results_piweb@1", &[("stages", s("active")), ("target_dir", s("root:work/in"))]);
+    let (deeper, _) = go(&mut t, "import.results_csv@1", &import("deep/third"));
+    let (beside, _) = go(&mut t, "import.results_csv@1", &import("second"));
+    let convert = |to: &str| {
+        let shared = CValue::Arr(vec![s("root:in/map.json")]);
+        obj(&[("from", s(&from)), ("shared", shared), ("to", s(to))])
+    };
+    let (_, why) = refused(send(&mut t, "program.from_journal@1", convert(&beside)));
+    assert!(why.starts_with("foreign_element: a step writes into the folder of root:in/second.csv"), "{why}");
+    done(send(&mut t, "program.from_journal@1", convert(&deeper)));
+}
+
+/// F7 and F9: a name with the serial is not lifted, a default nobody reads is not asked for, and a
+/// text that happens to be the stage's label is only a text.
+#[test]
+fn what_is_no_recorded_file_stops_no_run() {
+    let base = two_parts("programs-serial-input");
+    std::fs::copy(base.join("in/part2.csv"), base.join("in/SN2.csv")).unwrap();
+    let mut t = open(&base, true);
+    let source = r#"{"literal":"root:in/{serial}.csv"}"#;
+    let main = format!("{},{}", importing(1, source), exporting_to(3, OUT));
+    let doc = format!(r#"{MAPPED},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let digest = lifted(&mut t, WRITTEN, &digest);
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[("serial", s("SN2"))])), "part2");
+    assert!(refused(try_out(&mut t, &digest, &[])).1.starts_with("serial_missing"));
+    drop(t);
+
+    let base = two_parts("programs-unused-default");
+    let mut t = open(&base, true);
+    let lab = r#"{"default":"a","name":"lab","required":true,"type":"string"}"#;
+    let params = format!("{},{},{lab}", file_param("old", "part1"), file_param("input_1", "part1"));
+    let stage = format!(r#""recorded_stage":{{"id":"{}","label":"P1"}}"#, written_step(77));
+    let meta = format!(r#""meta":{{{stage},"shared_elements":["root:in/map.json"],"title":"T"}}"#);
+    let export = exporting_to(3, OUT).replace("\"active\"", "\"P1\"");
+    let main = format!("{},{export}", importing(1, INPUT_1));
+    let doc = format!(r#"{meta},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let binding = ("binding", obj(&[("input_1", s("root:in/part2.csv")), ("lab", s("P1"))]));
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[binding])), "part2");
+}
+
+/// F6: coordinates in a step are every run's. Nobody but a person knows whether they are nominal.
+#[test]
+fn coordinates_written_into_a_step_are_pointed_out() {
+    let base = temp_dir("programs-typed-points");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let points = [("name", s("P")), ("coordinates", s("0 0 0; 1 0 0; 0 1 0")), ("unit", s("mm"))];
+    let (from, _) = go(&mut t, "geo.create_point_set@1", &points);
+    let (id, _) = program_of(&mut t, &from, &from, &[]);
+    let checked = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))])));
+    assert_eq!(field(&checked, "passed"), Some(CValue::Bool(true)));
+    assert_eq!(text_in(&checked, "diagnostics", "code"), ["recorded_data"]);
+}
+
+/// F8: a script that only reorders the parameters changed the header, and the answer says how.
+#[test]
+fn a_new_order_of_the_parameters_is_shown() {
+    let base = temp_dir("programs-order");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let mut t = open(&base, true);
+    let param = |n: &str| format!(r#"{{"default":"x","name":"{n}","required":true,"type":"string"}}"#);
+    let doc = |a: &str, b: &str| {
+        let main = exporting_to(3, OUT);
+        let params = format!("{},{}", param(a), param(b));
+        format!(r#""meta":{{"title":"T"}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#)
+    };
+    let digest = written(&mut t, &base, &doc("a", "b"));
+    drop(t);
+    let mut t = open(&base, false);
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{}}}"#, doc("b", "a"));
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    go(&mut t, "program.import_draft@1", &[("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))]);
+    let shown = field(&show(&mut t, WRITTEN, "command"), "unadopted").unwrap();
+    assert_eq!(
+        (text_in(&shown, "changes", "change"), text_in(&shown, "changes", "what")),
+        (vec!["order".into()], vec!["parameter".into()])
+    );
+}
+
+/// F11: a step that reads or writes files names each in a `path_like` parameter, or no run can tell
+/// the recorded part's file from its own. Those here are known not to; a new one fails.
+#[test]
+fn every_file_parameter_is_declared() {
+    // None is lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that was
+    // imported, by its digest; the others are not wired.
+    const KNOWN: [&str; 5] = [
+        "migrate.fill_form.form",
+        "report.add_drawing_balloon.file",
+        "unc.create_model.file",
+        "unc.import_instrument_model.file",
+        "unc.validate_model.file",
+    ];
+    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
+    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
+    let mut found = Vec::new();
+    for d in manifest.commands.values().filter(|d| fid_program::check::run_may_issue(&d.id)) {
+        let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
+        for (name, p) in params {
+            let described = field(&p, "description").map(|d| format!("{d:?}")).unwrap_or_default();
+            let like = ["file", "form"].contains(&name.as_str()) || described.contains("root:");
+            let is_text = field(&p, "type") == Some(s("string"));
+            if like && is_text && field(&p, "path_like").is_none() && field(&p, "enum").is_none() {
+                found.push(format!("{}.{name}", d.id));
+            }
+        }
+    }
+    assert_eq!(found, KNOWN);
 }

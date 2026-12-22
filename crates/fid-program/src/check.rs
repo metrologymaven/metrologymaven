@@ -185,6 +185,13 @@ pub const COMMAND_NOT_ALLOWED: &str = "command_not_allowed";
 /// See [`UNKNOWN_COMMAND`]. A step writes the same file in every run, and no file is ever replaced,
 /// so a second run stops there ([`output`]).
 pub const FIXED_OUTPUT: &str = "fixed_output";
+/// A step has coordinates written into it. They are the same in every run: right for a nominal
+/// point, wrong for a point measured on the recorded part, and only a person knows which it is.
+pub const RECORDED_DATA: &str = "recorded_data";
+
+/// The parameters that take coordinates as they are, by command.
+const DATA: [(&str, &[&str]); 2] =
+    [("construct.build_point", &["x", "y", "z"]), ("geo.create_point_set", &["coordinates", "points"])];
 
 /// Whether a step of a run may issue the command `name`: never one of the domains `journal`,
 /// `program` and `script` (a run manages no branches, starts no other run and changes no program),
@@ -680,6 +687,12 @@ impl Checker<'_> {
                 let names = vec![name.clone()];
                 out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
             }
+        }
+        let data = DATA.iter().find(|(c, _)| *c == key.id).map_or(&[][..], |d| d.1);
+        let typed = args.iter().filter(|(name, a)| data.contains(&name.as_str()) && matches!(a, Arg::Literal(_)));
+        let typed: Vec<String> = typed.map(|(name, _)| name.clone()).collect();
+        if !typed.is_empty() {
+            out.push(diag(Some(step), None, None, Module::Check, RECORDED_DATA, Severity::Warning, typed));
         }
         if state == Some(State::Deprecated) {
             let mut names = vec![label];

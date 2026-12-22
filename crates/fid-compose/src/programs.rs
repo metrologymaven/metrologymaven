@@ -171,11 +171,19 @@ impl ProgramHost for Host {
     }
 
     fn place(&self, handle: &str) -> Option<PathBuf> {
-        let handle = fs::FileHandle::parse(handle).ok()?;
-        let root = self.roots.get(&handle.root)?.path();
-        let mut out = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-        out.extend(handle.rel.segments());
-        Some(out)
+        let full = match handle.strip_prefix("root:") {
+            Some(rest) => {
+                let (id, below) = rest.split_once('/').unwrap_or((rest, ""));
+                let mut full = self.roots.get(&fs::RootId::new(id)?)?.path().to_owned();
+                // The root itself is no file, but a folder to write into.
+                if !below.is_empty() {
+                    full.extend(fs::FileHandle::parse(handle).ok()?.rel.segments());
+                }
+                full
+            }
+            None => Some(PathBuf::from(handle)).filter(|p| p.is_absolute())?,
+        };
+        Some(real(&full))
     }
 
     fn wired(&self, command: &str) -> bool {
@@ -328,4 +336,14 @@ impl PredContext for CallRoots {
             _ => Err(PredError::MissingField { path: path.to_string() }),
         }
     }
+}
+
+/// `path` with every link in it followed, as far as it exists: a file yet to be written has a folder.
+fn real(path: &std::path::Path) -> PathBuf {
+    for known in path.ancestors() {
+        if let (Ok(found), Ok(rest)) = (std::fs::canonicalize(known), path.strip_prefix(known)) {
+            return if rest.as_os_str().is_empty() { found } else { found.join(rest) };
+        }
+    }
+    path.to_owned()
 }

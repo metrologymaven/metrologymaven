@@ -32,8 +32,10 @@ use fid_bus::policy::projection::params_commitment;
 use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
-use fid_program::output::{has_placeholder, is_serial, read_literals, resolve, wants_serial, written};
-use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Program, Uuid7};
+use fid_program::output::{
+    call_files, has_placeholder, is_serial, read_literals, resolve, wants_serial, words, written,
+};
+use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_program_rec::state::{EntryMeta, ProgramState};
@@ -56,7 +58,7 @@ const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
  "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any principal; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
-  "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant."},
+  "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. With a variant, only files that the variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
@@ -287,10 +289,21 @@ impl Known {
 
 /// The files of the recording that a run would read and nobody named: a parameter with its default
 /// and a literal in a step, but no shared file and none that an earlier step of the run writes.
-fn recorded_inputs(p: &Program, manifest: &Manifest, elements: &Elements, bound: &Binding) -> Vec<String> {
-    let own =
-        |file: &String| elements.shared.contains(file) || elements.files.contains_key(file) || has_placeholder(file);
+///
+/// `made` says whether a handle leads to the file that its link names; a default that no step uses is
+/// not read.
+fn recorded_inputs(
+    p: &Program,
+    manifest: &Manifest,
+    elements: &Elements,
+    bound: &Binding,
+    used: &BTreeSet<String>,
+    made: &dyn Fn(&str, &str) -> bool,
+) -> Vec<String> {
+    let followed = |file: &String| elements.files.get(file).is_some_and(|l| made(file, &l.target));
+    let own = |file: &String| elements.shared.contains(file) || followed(file) || has_placeholder(file);
     let unnamed = defaults(p).into_iter().filter(|(param, file)| !bound.contains_key(param) && !own(file));
+    let unnamed = unnamed.filter(|(param, _)| used.contains(param));
     let mut out: Vec<String> = unnamed.map(|(param, file)| format!("{param} ({file})")).collect();
     let mut literals: Vec<String> = read_literals(p, manifest).into_iter().filter(|f| !own(f)).collect();
     literals.sort_unstable();
@@ -323,22 +336,48 @@ pub fn plan(
         (None, None) => return Err(from_run(&RunError::ProgramNotFound)),
     };
     let elements = Elements::read(&parsed.meta).map_err(|e| schema(&e))?;
+    let calls: Vec<String> =
+        call_files(&parsed).into_iter().map(|(step, name)| format!("{name} of step {step}")).collect();
+    if !calls.is_empty() {
+        let what = calls.join(", ");
+        return Err(schema(&format!("file_in_call: make a parameter of the file written into the call: {what}")));
+    }
+    let manifest = project.manifest();
+    let defaults = defaults(&parsed);
+    let used = words(&parsed);
+    // A file named apart is bound, unless it is only a default that needs no name: this run may read
+    // it unnamed, or no step reads it.
+    let with_files = |mut binding: Binding| {
+        for (param, handle) in &request.inputs {
+            let unnamed = request.use_recorded_inputs || elements.shared.contains(handle) || !used.contains(param);
+            if !unnamed || defaults.get(param) != Some(handle) {
+                binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
+            }
+        }
+        binding
+    };
     let binding = match &request.variant {
-        Some(v) => BindingSource::Variant(v.clone()),
-        None => {
-            let defaults = defaults(&parsed);
-            // A file named apart is bound, unless it is only a default that this run may read unnamed.
-            let mut binding = request.binding.clone();
-            for (param, handle) in &request.inputs {
-                let unnamed = request.use_recorded_inputs || elements.shared.contains(handle);
-                if !unnamed || defaults.get(param) != Some(handle) {
-                    binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
+        None => BindingSource::Binding(with_files(request.binding.clone())),
+        // The files that the variant leaves open are the caller's: the variant is of the family, a
+        // file is of one part.
+        Some(name) => {
+            let family = Family::from_program(&parsed, manifest.catalogue()).ok();
+            match family.as_ref().and_then(|f| f.variant(name).ok().map(|b| (f, b))) {
+                // The preparation says what is wrong with it.
+                None => BindingSource::Variant(name.clone()),
+                Some((family, own)) => {
+                    let mut binding = own.clone();
+                    let files = family.params().iter().filter(|d| d.ty == ParamType::DataHandle);
+                    for d in files {
+                        if let Some(v) = request.binding.get(&d.name) {
+                            binding.entry(d.name.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                    BindingSource::Binding(with_files(binding))
                 }
             }
-            BindingSource::Binding(binding)
         }
     };
-    let manifest = project.manifest();
     let mut ids = Given(Some(run_id));
     let mut ctx = BindCtx {
         lifecycle: state.life(),
@@ -349,7 +388,10 @@ pub fn plan(
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
     let manifest = known.manifest(project)?;
     if !request.use_recorded_inputs {
-        let recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding());
+        let place =
+            |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));
+        let made = |read: &str, target: &str| place(read).is_some_and(|p| Some(p) == place(target));
+        let recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding(), &used, &made);
         if !recorded.is_empty() {
             let what = recorded.join(", ");
             let text = format!("recorded_input: name this run's file for {what}, or set use_recorded_inputs");
@@ -378,6 +420,7 @@ pub fn plan(
         files.insert(file);
     }
     known.files.borrow_mut().extend(files);
+    plan.record.variant.clone_from(&request.variant);
     plan.record.use_recorded_inputs = request.use_recorded_inputs;
     plan.record.serial.clone_from(&request.serial);
     if request.variant.is_some() && !request.binding.is_empty() && *plan.record.binding() != request.binding {
