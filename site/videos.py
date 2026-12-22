@@ -465,10 +465,10 @@ def table(title: str, p: dict, fps: int) -> str:
     def band(r: dict) -> str:
         if r["lower"] and r["upper"]:
             return f'{r["lower"]} to {r["upper"]}'
-        return f'above {r["lower"]}' if r["lower"] else f'below {r["upper"]}'
+        return f'above {r["lower"]}' if r["lower"] else f'up to {r["upper"]}'
 
     rows = "".join(f'<tr><td>{e(band(r))}</td><td class="n">{int(r["count"]):,}</td></tr>' for r in p["legend"]["rows"])
-    rows += f'<tr><td>no value</td><td class="n">{int(p["legend"]["no_data"]):,}</td></tr>'
+    rows += f'<tr><td>no data</td><td class="n">{int(p["legend"]["no_data"]):,}</td></tr>'
     begin, end = p.get("first_frame", 0) / fps, (p.get("first_frame", 0) + p["frame_count"]) / fps
     head = f"<h3>{e(title)}, {begin:g} to {end:g} s</h3>" if title else ""
     return f"""{head}<div class="tbl"><table><thead><tr><th>Deviation ({e(p["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>

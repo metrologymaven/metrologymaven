@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def run(*command, out=None):
-    print("$", *[Path(command[0]).name, *command[1:3]], "...", flush=True)
+    print("$", *[Path(command[0]).name, *command[1:4]], "...", flush=True)
     done = subprocess.run([str(c) for c in command], stdout=subprocess.PIPE, text=True)
     if out:
         Path(out).write_text(done.stdout, encoding="utf-8")
@@ -50,20 +50,20 @@ def main():
     for folder in [job, encoded]:
         folder.mkdir()
     python = [sys.executable, "-I"]
-    run(sys.executable, HERE / "make_part.py", part)
+    run(sys.executable, "-B", HERE / "make_part.py", part)
     run(a.bin / "examples/new_project", job / "project")
     project, log = "root:work/flange-recording/project", job / "commands.jsonl"
     size = [x for name in ["frames", "width", "height", "supersample"] for x in (f"--{name}", getattr(a, name))]
     shown = run(*python, HERE / "run.py", "--fid", fid, "--project", project, "--part", "root:part", "--log", log, *size)
     shown = json.loads(shown[shown.index("{\n"):])
-    run(sys.executable, HERE / "points.py", fid, project, shown["field"], out=job / "points.json")
+    run(sys.executable, "-B", HERE / "points.py", fid, project, shown["field"], out=job / "points.json")
     run(fid, "capture", "export-media", "--project", project, "--root", "exports", "--items", "all", "--json",
         out=job / "export.json")
     manifest = next(export.glob("*.animation.json"))
     # The independent check of the result comes before the slow encoding.
-    print(run(sys.executable, HERE / "check.py", manifest, log, job / "points.json"))
+    print(run(sys.executable, "-B", HERE / "check.py", manifest, log, job / "points.json"))
     run(a.encoder, "encode", "--manifest", manifest, "--frames", export, "--fps", a.fps, "--out", encoded)
-    print(run(sys.executable, HERE / "assemble.py", a.package, export, encoded, log, part, a.poster))
+    print(run(sys.executable, "-B", HERE / "assemble.py", a.package, export, encoded, log, part, a.poster))
     shutil.copyfile(job / "points.json", a.package / "source/points.json")
     print(run(outreach, "video-edl", "--package", a.package, "--frames", export, "--compare", a.encoder))
     print(f"{a.package}: compare captions, page text and README with the new pictures, then build the site drafts")

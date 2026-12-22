@@ -1,7 +1,9 @@
 """Video pages of the site (site/videos.py): the publication gate, the page rules and the package.
 
 Uses the packages under content/videos/ as they are, and a copy of one with a made-up review for the
-rules that need a published video. Nothing is written into the repository.
+rules that need a published video. A video is a segment that the journal attaches, or a file of
+tools/video-encode with its record. The committed one is of the second form; most tests turn their copy into
+the first, which needs no comparison. Nothing is written into the repository.
 """
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ sys.path.insert(0, str(ROOT / "site"))
 import videos  # noqa: E402
 
 SLUG = "flange-turntable"
+# Of the committed video.
+FRAMES, FPS = 180, 15
 
 
 def sha(path: Path) -> str:
@@ -55,6 +59,51 @@ class Videos(unittest.TestCase):
         self.programs = {name: os.environ.pop(name, None) for name in videos.CHECKERS}
         self.addCleanup(lambda: [os.environ.pop(n, None) if v is None else os.environ.update({n: v})
                                  for n, v in self.programs.items()])
+        self.committed = self.tmp / "committed"
+        shutil.copytree(self.root, self.committed)
+        self.segmented()
+
+    def journaled(self, entries: list[dict]) -> None:
+        """Writes the journal as somebody does who recomputes every commitment, hash and link."""
+        before = "sha256:" + "0" * 64
+        for i, x in enumerate(entries, 1):
+            h = x["header"]
+            h["seq"], h["prev"] = str(i), before
+            if "payload" in x:
+                for name in ["args", "events"]:
+                    opened = bytes.fromhex(x["payload"]["salts"][name]) + videos.canonical(x["payload"][name]).encode()
+                    h["command"][f"{name}_commit"] = videos.digest(opened)
+            h.pop("hash")
+            h["hash"] = before = videos.digest(videos.canonical(h).encode())
+        journal, manifest = self.root / "journal/entries.jsonl", self.root / "video.md"
+        journal.write_text("".join(videos.canonical(x) + "\n" for x in entries), encoding="utf-8")
+        manifest.write_text(re.sub(r"journal_sha256: .*", f"journal_sha256: {sha(journal)}",
+                                   manifest.read_text(encoding="utf-8")), encoding="utf-8")
+
+    def entries(self) -> list[dict]:
+        text = (self.root / "journal/entries.jsonl").read_text(encoding="utf-8")
+        return [videos.read_canonical(x) for x in text.splitlines()]
+
+    def segmented(self) -> None:
+        """The package as a build with an encoder makes it: the video is a segment that the journal attaches."""
+        for name in ["encoding.json", "reference.png"]:
+            (self.root / name).unlink()
+        media, folder = self.root / "media.webm", self.root / "segments"
+        folder.mkdir()
+        shutil.copyfile(media, folder / f"{sha(media)}.webm")
+        record = folder / f"{sha(media)}.segment.json"
+        times = [str(i * 10**9 // FPS) for i in range(FRAMES)]
+        record.write_text(json.dumps({"format": "capture-segment@1", "frame_count": FRAMES, "frame_mono_ns": times}),
+                          encoding="utf-8")
+        pair = {"segment": f"sha256:{sha(media)}", "manifest": f"sha256:{sha(record)}"}
+        entries = self.entries()
+        shown, attached = entries[-1], videos.read_canonical(videos.canonical(entries[-1]))
+        shown["payload"]["args"]["video_fps"] = videos.Number(FPS)
+        shown["payload"]["events"][0]["body"].update(recording_id="a", segments=[pair])
+        attached["header"]["command"]["id"] = "capture.attach_segment"
+        attached["payload"]["args"] = {**pair, "recording_id": "a"}
+        attached["payload"]["events"][0]["body"] = {**pair, "recording_id": "a"}
+        self.journaled([*entries, attached])
 
     def checker(self, status: int = 0, does=lambda: None, out: bytes | None = None, **report) -> None:
         """Stands in for `fid-outreach`, and keeps how it was called."""
@@ -178,19 +227,9 @@ class Videos(unittest.TestCase):
 
         def rehashed(edit) -> None:
             """As above by somebody who also recomputes every commitment, hash and link."""
-            entries = [videos.read_canonical(x) for x in journal.read_text(encoding="utf-8").splitlines()]
+            entries = self.entries()
             edit(entries)
-            before = "sha256:" + "0" * 64
-            for i, x in enumerate(entries, 1):
-                h = x["header"]
-                h["seq"], h["prev"] = str(i), before
-                if "payload" in x:
-                    for name in ["args", "events"]:
-                        opened = bytes.fromhex(x["payload"]["salts"][name]) + videos.canonical(x["payload"][name]).encode()
-                        h["command"][f"{name}_commit"] = videos.digest(opened)
-                h.pop("hash")
-                h["hash"] = before = videos.digest(videos.canonical(h).encode())
-            journal.write_text("".join(videos.canonical(x) + "\n" for x in entries), encoding="utf-8")
+            self.journaled(entries)
 
         def another_animation() -> None:
             track.write_bytes(kept[track].replace(b'"count":"59"', b'"count":"0"'))
@@ -226,13 +265,13 @@ class Videos(unittest.TestCase):
         self.assertNotIn("the recorded segment, and the camera", page)
         for part, key, value in [
                 ("encoder", "name", "ffmpeg"), ("encoder", "version", "0.8.2"), ("output", "sha256", "sha256:" + "0" * 64),
-                ("output", "bytes", 5), ("reference", "sha256", "sha256:" + "0" * 64), ("reference", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", 299),
+                ("output", "bytes", 5), ("reference", "sha256", "sha256:" + "0" * 64), ("reference", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", FRAMES - 1),
                 ("input", "frames_sha256", "sha256:" + "0" * 64), ("compared", "min_psnr_db", "39.99"),
                 ("compared", "min_psnr_db", "inf"), ("compared", "min_psnr_db", 45.1),
                 ("compared", "worst_blocks", {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "8.01"}),
                 ("compared", "worst_blocks", {"brightness_8x8": "6.00"}), ("compared", "worst_blocks", None),
                 ("compared", "limit_blocks", {}), ("compared", "decoder", "none"),
-                ("input", "fps", 15), ("input", "fps", True), ("input", "fps", 7.5), ("input", "fps", 1000)]:
+                ("input", "fps", 30), ("input", "fps", True), ("input", "fps", 7.5), ("input", "fps", 1000)]:
             wrong = json.loads(json.dumps(right))
             wrong[part][key] = value
             record.write_text(json.dumps(wrong), encoding="utf-8")
@@ -257,7 +296,7 @@ class Videos(unittest.TestCase):
         right = {
             "format": "video-encoding@3",
             "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
-            "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
+            "input": {"manifest": f"sha256:{sha(track)}", "frame_count": FRAMES, "fps": FPS,
                       "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
             "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
             "reference": {"sha256": f"sha256:{sha(small)}", "bytes": small.stat().st_size},
@@ -310,23 +349,30 @@ class Videos(unittest.TestCase):
             videos.load()
         self.assertIn("changed while", str(stop.exception))
 
-    def test_the_real_program_refuses_an_invented_film(self) -> None:
+    def test_the_real_program_takes_the_committed_film_and_refuses_an_invented_one(self) -> None:
         """With the programs of the build, where they are there: for the site they have to be."""
         if not all(self.programs.values()):
             self.assertNotEqual(os.environ.get("FID_REQUIRE_VIDEO_CHECK"), "1", "the site build has to name both")
             self.skipTest(f"{' and '.join(videos.CHECKERS)} are not set")
+        invented = self.root
+        self.root = videos.VIDEOS / "as-committed"
+        shutil.copytree(self.committed, self.root)
+        self.review()
+        os.environ.update(self.programs)
+        self.assertEqual([v["slug"] for v in videos.load()], ["as-committed"])
+        shutil.rmtree(self.root)
+        self.root = invented
         record, right = self.encoded()
         self.without_video()
-        # Small pictures of the right form, 192 by 108 cells twice for each of the 300 frames, all grey.
-        rows = zlib.compress((b"\0" + b"\x80" * 384 * 3) * 108 * 300)
-        chunks = [(b"IHDR", struct.pack(">IIBBBBB", 384, 108 * 300, 8, 2, 0, 0, 0)), (b"IDAT", rows), (b"IEND", b"")]
+        # Small pictures of the right form, 192 by 108 cells twice for every frame, all grey.
+        rows = zlib.compress((b"\0" + b"\x80" * 384 * 3) * 108 * FRAMES)
+        chunks = [(b"IHDR", struct.pack(">IIBBBBB", 384, 108 * FRAMES, 8, 2, 0, 0, 0)), (b"IDAT", rows), (b"IEND", b"")]
         small = b"\x89PNG\r\n\x1a\n" + b"".join(
             struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d)) for kind, d in chunks)
         (self.root / "reference.png").write_bytes(small)
         right["reference"] = {"sha256": videos.digest(small), "bytes": len(small)}
         record.write_text(json.dumps(right), encoding="utf-8")
         self.review()
-        os.environ.update(self.programs)
         with self.assertRaises(SystemExit) as stop:
             videos.load()
         self.assertIn("picture_mismatch", str(stop.exception))
@@ -339,21 +385,12 @@ class Videos(unittest.TestCase):
 
     def without_video(self) -> None:
         """The journal as a build without an encoder writes it: the same frames and no segment."""
-        journal = self.root / "journal/entries.jsonl"
-        entries = [videos.read_canonical(x) for x in journal.read_text(encoding="utf-8").splitlines()][:-1]
-        last = entries[-1]
-        del last["payload"]["args"]["video_fps"]
-        body = last["payload"]["events"][0]["body"]
+        entries = self.entries()[:-1]
+        payload = entries[-1]["payload"]
+        del payload["args"]["video_fps"]
+        body = payload["events"][0]["body"]
         del body["segments"], body["recording_id"]
-        h = last["header"]
-        for name in ["args", "events"]:
-            opened = bytes.fromhex(last["payload"]["salts"][name]) + videos.canonical(last["payload"][name]).encode()
-            h["command"][f"{name}_commit"] = videos.digest(opened)
-        h["hash"] = videos.digest(videos.canonical({k: v for k, v in h.items() if k != "hash"}).encode())
-        journal.write_text("".join(videos.canonical(x) + "\n" for x in entries), encoding="utf-8")
-        manifest = self.root / "video.md"
-        manifest.write_text(re.sub(r"journal_sha256: .*", f"journal_sha256: {sha(journal)}",
-                                   manifest.read_text(encoding="utf-8")), encoding="utf-8")
+        self.journaled(entries)
 
     def test_a_payload_is_left_out_only_when_it_is_too_large(self) -> None:
         journal = self.root / "journal/entries.jsonl"
@@ -409,15 +446,15 @@ class Videos(unittest.TestCase):
             track.write_text(json.dumps(shown), encoding="utf-8")
             return videos.about(track, record)
 
-        a = about([(0, 150), (150, 150)])
+        a = about([(0, 90), (90, 90)])
         titles = {"part_titles": "Before alignment | After alignment"}
         text = "".join(videos.table(t, p, a["fps"]) for t, p in videos.parts(titles, a))
-        order = [text.index(x) for x in ["Before alignment, 0 to 5 s", "26,319", "After alignment, 5 to 10 s", ">59<"]]
+        order = [text.index(x) for x in ["Before alignment, 0 to 6 s", "26,319", "After alignment, 6 to 12 s", ">59<"]]
         self.assertEqual(order, sorted(order))
         for wrong in ["", "Only one", "One | ", "One | Two | Three"]:
             with self.assertRaises(ValueError):
                 videos.parts({"part_titles": wrong}, a)
-        for split in [[(0, 150), (151, 149)], [(0, 150), (150, 149)], [(0, 300), (300, 0)]]:
+        for split in [[(0, 90), (91, 89)], [(0, 90), (90, 89)], [(0, 180), (180, 0)]]:
             with self.assertRaises(ValueError):
                 about(split)
 
@@ -439,10 +476,8 @@ class Videos(unittest.TestCase):
         return fresh.released(tag)
 
     def test_the_package_as_committed_has_only_gaps_that_a_person_closes(self) -> None:
-        for name in ["caption-review.toml", "replay.toml"]:
-            (self.root / name).unlink(missing_ok=True)
-        fields, _ = videos.front((self.root / "video.md").read_text(encoding="utf-8"))
-        self.assertEqual(videos.inconsistent(self.root, fields), [])
+        fields, _ = videos.front((self.committed / "video.md").read_text(encoding="utf-8"))
+        self.assertEqual(videos.inconsistent(self.committed, fields), [])
 
     def test_no_file_can_change_after_the_review(self) -> None:
         """Every file in turn, and with the review renewed for those that others describe."""

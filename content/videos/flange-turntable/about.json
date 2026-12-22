@@ -1,16 +1,28 @@
 {
  "adapter": "software / llvmpipe (LLVM 20.1.2, 256 bits)",
- "animation_sha256": "aba8c962ec611e398312a87b68b309fbb4f38204cd0941d3eca7f5045b2c5967",
- "colormap_digest": "sha256:495e5c90645005b7930d325d66998a458961c4d020f4e3d5cc1634cc4d1b52aa",
- "field_digest": "sha256:5e13b6e3f662c66e954c628486e456283d08bc8c1439d130c38aa42339c3a08e",
- "fps": 30,
- "frame_count": 300,
+ "animation_sha256": "7f0d9f315b83451a5142dc7a7f87fce91e1ad2e36c256c3e7494a680fb63eed3",
+ "colormap_digest": "sha256:0fe7e4db2d668ac56fb14990aa2568212359d3ced5725b73207c81c70884f950",
+ "field_digest": "sha256:0511a69f884a554e488a230f18f805e8d7e2b9bf180966d87a35c850eb920147",
+ "fps": 15,
+ "frame_count": 180,
  "height": 1080,
  "legend": {
-  "colormap": "sha256:495e5c90645005b7930d325d66998a458961c4d020f4e3d5cc1634cc4d1b52aa",
-  "field": "sha256:5e13b6e3f662c66e954c628486e456283d08bc8c1439d130c38aa42339c3a08e",
+  "colormap": "sha256:0fe7e4db2d668ac56fb14990aa2568212359d3ced5725b73207c81c70884f950",
+  "content": "sha256:abcb8dab989915ebcb8a8dcd2a09694c8fc9adad9d7fb51bf251dd897f6444e3",
+  "facts": {
+   "beyond_scale": "59",
+   "largest_m": 0.00018338490360586418,
+   "no_data": "0",
+   "outside_limits": null,
+   "total": "60274",
+   "triangles_show_worst_corner": true
+  },
+  "field": "sha256:0511a69f884a554e488a230f18f805e8d7e2b9bf180966d87a35c850eb920147",
   "no_data": "0",
-  "no_data_colour": "#6e747c",
+  "no_data_colours": [
+   "#000000",
+   "#606060"
+  ],
   "palette": "pal.step.cvd@1",
   "rows": [
    {

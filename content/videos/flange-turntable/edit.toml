@@ -2,6 +2,6 @@ version = 1
 
 [[op]]
 kind = "cut"
-segment = "sha256:e88ff4abc1604903326751fa8c27ec01692e68d13b9189f589a63f33ec6d8a44"
+segment = "sha256:adca737297c55f2f365eab617eec2c8daf94ab1ed388e1db7434c26e41b45176"
 start_s = 0
-end_s = 10
+end_s = 12
