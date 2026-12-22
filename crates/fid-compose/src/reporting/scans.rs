@@ -27,24 +27,84 @@ fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
     Ok(format!("{} mm", shown.value))
 }
 
+/// What keeps a comparison from being good as it is. The worst comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Open {
+    Deleted,
+    Outdated,
+    Unfollowed,
+    Proposed,
+}
+
+impl Open {
+    const ALL: [Self; 4] = [Self::Deleted, Self::Outdated, Self::Unfollowed, Self::Proposed];
+
+    /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
+    fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
+        let Some(behind) = behind else {
+            return if id == "identity" { vec![] } else { vec![Self::Unfollowed] };
+        };
+        let found = [
+            (behind.deleted, Self::Deleted),
+            (!behind.current && !behind.deleted, Self::Outdated),
+            (behind.proposed, Self::Proposed),
+        ];
+        found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open).collect()
+    }
+
+    /// The sentence about the comparisons `numbers`.
+    fn said(self, numbers: &[usize]) -> String {
+        let of = numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        match (self, numbers.len() == 1) {
+            (Self::Deleted, true) => {
+                format!("The alignment of scan comparison {of} was deleted. Do not use the deviations; compare again.")
+            }
+            (Self::Deleted, false) => format!(
+                "The alignments of scan comparisons {of} were deleted. Do not use the deviations; compare again."
+            ),
+            (Self::Outdated, true) => format!(
+                "Scan comparison {of} is outdated: its alignment, or what went into it, has changed since. Do not \
+                 use the deviations; compare again."
+            ),
+            (Self::Outdated, false) => format!(
+                "Scan comparisons {of} are outdated: their alignments, or what went into them, have changed since. \
+                 Do not use the deviations; compare again."
+            ),
+            (Self::Unfollowed, true) => format!(
+                "This project does not follow what became of the alignment of scan comparison {of}: it can have \
+                 changed since."
+            ),
+            (Self::Unfollowed, false) => format!(
+                "This project does not follow what became of the alignments of scan comparisons {of}: they can have \
+                 changed since."
+            ),
+            (Self::Proposed, true) => format!(
+                "The alignment of scan comparison {of} is only proposed: an agent or a script made or changed it, \
+                 and nobody has adopted it."
+            ),
+            (Self::Proposed, false) => format!(
+                "The alignments of scan comparisons {of} are only proposed: an agent or a script made or changed \
+                 them, and nobody has adopted them."
+            ),
+        }
+    }
+}
+
 /// The comparisons of a project.
 #[derive(Default)]
 pub(super) struct Comparisons {
     pub all: Vec<Facts>,
-    /// Which of them were made in an alignment that has changed since, counted from 1.
-    pub outdated: Vec<usize>,
+    /// What is open about them, each with the number of the comparison, counted from 1.
+    pub open: Vec<(Open, usize)>,
 }
 
 impl Comparisons {
-    /// What a person must know before looking at the numbers.
-    pub fn first(&self) -> Option<String> {
-        let numbers = self.outdated.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-        let what = match self.outdated.len() {
-            0 => return None,
-            1 => format!("Scan comparison {numbers} is outdated: its alignment, or what went into it, has"),
-            _ => format!("Scan comparisons {numbers} are outdated: their alignments, or what went into them, have"),
-        };
-        Some(format!("{what} changed since. Do not use the deviations; compare again."))
+    /// What a person must know before looking at the numbers, the worst first.
+    pub fn first(&self) -> Vec<String> {
+        let numbers =
+            |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
+        let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
+        found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers)).collect()
     }
 }
 
@@ -76,7 +136,9 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
         );
     };
     let mut said = String::new();
-    if !behind.current {
+    if behind.deleted {
+        said.push_str("DELETED: it is not in the project any more. ");
+    } else if !behind.current {
         said.push_str("OUTDATED: it, or what went into it, has changed since this comparison. ");
     }
     said.push_str(&behind.kind);
@@ -192,9 +254,8 @@ pub(super) fn read(
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
         let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
         out.all.push(facts(actual, field, elements, tree, &applied)?);
-        if applied.behind.is_some_and(|b| !b.current) {
-            out.outdated.push(out.all.len());
-        }
+        let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
+        out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }
     Ok(out)
 }
@@ -219,6 +280,7 @@ mod tests {
             from: vec![],
             proposed,
             current,
+            deleted: false,
         };
         let from = ["scan", "a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
@@ -237,13 +299,47 @@ mod tests {
     }
 
     #[test]
-    fn outdated_comparisons_are_counted() {
-        let of = |outdated: &[usize]| Comparisons { all: vec![vec![]; 3], outdated: outdated.to_vec() }.first();
-        assert_eq!(of(&[]), None);
+    fn what_is_open_is_said_the_worst_first() {
+        let of = |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec() }.first();
+        assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
-        assert_eq!(of(&[2]).as_deref(), Some(one));
-        let two = of(&[1, 3]).unwrap_or_default();
-        assert!(two.starts_with("Scan comparisons 1, 3 are outdated: their alignments, or what"), "{two}");
+        assert_eq!(of(&[(Open::Outdated, 2)]), [one]);
+        let all = of(&[
+            (Open::Proposed, 1),
+            (Open::Unfollowed, 2),
+            (Open::Outdated, 1),
+            (Open::Deleted, 3),
+            (Open::Proposed, 3),
+            (Open::Outdated, 3),
+        ]);
+        let starts = [
+            "The alignment of scan comparison 3 was deleted.",
+            "Scan comparisons 1, 3 are outdated: their",
+            "This project does not follow what became of the alignment of scan comparison 2: it can",
+            "The alignments of scan comparisons 1, 3 are only proposed: an agent",
+        ];
+        assert_eq!(all.len(), starts.len());
+        assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
+    }
+
+    #[test]
+    fn everything_that_is_open_about_an_alignment_is_found() {
+        let behind = |proposed, current, deleted| Behind {
+            kind: "Best fit".to_owned(),
+            recalled: None,
+            from: vec![],
+            proposed,
+            current,
+            deleted,
+        };
+        assert_eq!(Open::of("identity", None), []);
+        assert_eq!(Open::of(ID, None), [Open::Unfollowed]);
+        assert_eq!(Open::of(ID, Some(&behind(false, true, false))), []);
+        assert_eq!(Open::of(ID, Some(&behind(true, true, false))), [Open::Proposed]);
+        assert_eq!(Open::of(ID, Some(&behind(true, false, false))), [Open::Outdated, Open::Proposed]);
+        assert_eq!(Open::of(ID, Some(&behind(true, false, true))), [Open::Deleted, Open::Proposed]);
+        let shown = alignment(ID, Some(&behind(false, false, true)), &[], &[]);
+        assert!(shown.starts_with("DELETED: ") && !shown.contains("OUTDATED"), "{shown}");
     }
 }

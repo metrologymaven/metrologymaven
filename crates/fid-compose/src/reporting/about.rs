@@ -529,7 +529,7 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first: Vec<String> = comparisons.first().into_iter().collect();
+    let mut first = comparisons.first();
     first.extend(first_facts(&data.imported, &data.files));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");

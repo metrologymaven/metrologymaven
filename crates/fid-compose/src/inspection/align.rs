@@ -264,6 +264,8 @@ pub(crate) struct Behind {
     pub proposed: bool,
     /// Nothing behind the result has changed since.
     pub current: bool,
+    /// The alignment or frame itself is not in the project any more.
+    pub deleted: bool,
 }
 
 /// How a person says what `command` makes.
@@ -362,8 +364,12 @@ impl Poses {
         let made = entities(view.project_events());
         let mut out = BTreeMap::new();
         for (result, on) in view.project_events().iter().flat_map(|(_, e)| crate::scan::evaluated_in(e.body())) {
-            // What is deleted has no state any more.
-            let Some(state) = ws.states.get(&result) else { continue };
+            let deleted = ws.model.get(&on).is_none() && ws.frame(on).is_none();
+            // A result that was deleted together with its alignment has no state any more.
+            let state = ws.states.get(&result);
+            if state.is_none() && !deleted {
+                continue;
+            }
             let method = EntityId::new(&on.to_string()).ok().and_then(|id| made.get(&id));
             let kind = match (ws.frame(on), method.and_then(|data| text(data, "command"))) {
                 (Some(named), _) => format!("Frame \"{}\"", named.frame.name),
@@ -371,9 +377,12 @@ impl Poses {
             };
             let recalled = ws.recalled_from(on).and_then(|from| text(from, "name")).map(str::to_owned);
             let from = ws.model.get(&on).map(|a| a.inputs().iter().map(|r| r.id).collect()).unwrap_or_default();
-            let proposed = ws.release_block(result).map_err(|e| refusal(&e))?.iter().any(|b| b.proposed);
-            let current = state == fid_project::ElementState::Current;
-            out.insert(result, Behind { kind, recalled, from, proposed, current });
+            let proposed = match state {
+                Some(_) => ws.release_block(result).map_err(|e| refusal(&e))?.iter().any(|b| b.proposed),
+                None => false,
+            };
+            let current = !deleted && state.is_some_and(|state| state == fid_project::ElementState::Current);
+            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted });
         }
         Ok(out)
     }

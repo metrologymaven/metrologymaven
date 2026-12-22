@@ -737,6 +737,12 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
+    // Nothing has changed, but nobody has adopted what an agent aligned: that stands at the start too.
+    let proposed = "The alignment of scan comparison 1 is only proposed: an agent or a script made or changed it, and \
+                    nobody has adopted it.";
+    let at = now.find(proposed);
+    assert!(at.is_some() && at < now.find("Uncertainty was not evaluated"), "{now}");
+    assert!(at < now.find("Scan comparison 1 of 1"), "{now}");
 
     pc.done(&["align", "set-parent", "--alignment", &on, "--parent", "root"]);
     let later = shown("later");
@@ -746,6 +752,14 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     assert!(outdated < later.find("Uncertainty was not evaluated"), "{later}");
     let told = format!("Alignment OUTDATED: it, or what went into it, has changed since this comparison. {told}");
     assert!(later.contains(&told), "{later}");
+    assert!(outdated < later.find(proposed) && later.find(proposed) < table, "{later}");
+
+    pc.done(&["align", "delete-alignment", "--alignment", &on, "--mode", "re_parent"]);
+    let last = shown("last");
+    let deleted = last.find("The alignment of scan comparison 1 was deleted. Do not use the deviations");
+    assert!(deleted.is_some() && deleted < last.find("Scan comparison 1 of 1"), "{last}");
+    assert!(last.contains("Alignment DELETED: it is not in the project any more."), "{last}");
+    assert!(!last.contains("utdated") && !last.contains("OUTDATED"), "{last}");
 }
 
 /// Imported values are in no alignment of the project, also when it has a best fit.
