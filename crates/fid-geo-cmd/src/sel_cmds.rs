@@ -460,9 +460,12 @@ pub fn combine_selection(
             let SelectionBody::IndexSet(set_a) = stored_a.selection.body() else {
                 return Err(GeoCmdError::Selection("selection is not an index set".to_owned()));
             };
-            let count = domain_count(elem_a, set_a.domain())
-                .map_err(map_sel_err)?
-                .ok_or_else(|| GeoCmdError::DomainMismatch(format!("no count for {}", set_a.domain())))?;
+            let count = domain_count(elem_a, set_a.domain()).map_err(map_sel_err)?.ok_or_else(|| {
+                GeoCmdError::DomainMismatch(format!(
+                    "a selection of {} cannot be inverted; a query with `not` can say the same",
+                    set_a.domain()
+                ))
+            })?;
             let inv = invert_selection(&stored_a.selection, count).map_err(map_sel_err)?;
             let da = sel_content_digest(&stored_a.selection)?;
             (inv, vec![(target_a, stored_a.selection.target_digest().to_digest()), (params.a, da)])
@@ -1648,6 +1651,9 @@ fn map_sel_err(e: SelError) -> GeoCmdError {
         SelError::ElementMismatch { .. } => GeoCmdError::ElementMismatch(format!("{e:?}")),
         SelError::DomainMismatch { .. } | SelError::SetDomainMismatch { .. } => {
             GeoCmdError::DomainMismatch(format!("{e:?}"))
+        }
+        SelError::TopologyCountRequired { domain } => {
+            GeoCmdError::DomainMismatch(format!("this cannot be done with a selection of {domain}"))
         }
         SelError::BadCamera { reason } => GeoCmdError::BadCamera(reason.to_owned()),
         SelError::BadPolygon { reason } => GeoCmdError::BadPolygon(reason.to_owned()),

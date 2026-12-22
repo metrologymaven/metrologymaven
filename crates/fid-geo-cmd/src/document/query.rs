@@ -37,8 +37,6 @@ pub const COMMANDS: [&str; 2] = [QUERY_SELECTION, REEVALUATE_SELECTION];
 
 /// The members that the value of a queried selection has besides those of every other one.
 pub(super) const MEMBERS: [&str; 3] = ["made_from", "query", "query_digest"];
-/// Most selections that lead from one to the next through their queries.
-const MAX_CHAIN: usize = 16;
 
 /// The query of a selection, and what its answer was made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +97,8 @@ struct Names {
     /// Elements, and bodies by either of their IDs.
     elements: BTreeSet<Uuid>,
     selections: BTreeSet<Uuid>,
+    /// The elements that something is to be near to.
+    near: BTreeSet<Uuid>,
     groups: BTreeSet<Uuid>,
     layers: BTreeSet<Uuid>,
     /// Whether it asks about CAD topology, and whether it has a length in it.
@@ -129,7 +129,10 @@ fn names(query: &SelectionQuery) -> Names {
         Predicate::Near { of, .. } => {
             n.lengths = true;
             match of {
-                NearRef::Element(id) | NearRef::Face { body: id, .. } => n.elements.insert(from_sel_entity(*id)),
+                NearRef::Element(id) | NearRef::Face { body: id, .. } => {
+                    n.near.insert(from_sel_entity(*id));
+                    n.elements.insert(from_sel_entity(*id))
+                }
                 NearRef::Selection(id) => n.selections.insert(from_sel_entity(*id)),
             };
         }
@@ -178,14 +181,11 @@ struct Around<'a> {
     tree: &'a Overlay<'a>,
     bodies: &'a BTreeMap<Uuid, Body>,
     selections: &'a SelectionRegistry,
-    /// The ID that the body of the target has itself, and its element.
-    own: Option<(Uuid, Uuid)>,
 }
 
 impl ElementResolver for Around<'_> {
     fn element(&self, id: SelId) -> Option<ResolvedTarget<'_>> {
         let id = from_sel_entity(id);
-        let id = self.own.filter(|(own, _)| *own == id).map_or(id, |(_, element)| element);
         let Some(TreeEntry::Geometry(entry)) = ElementTree::get(self.tree, &id) else { return None };
         Some(ResolvedTarget { element: &entry.element, body: self.bodies.get(&id) })
     }
@@ -196,14 +196,14 @@ impl ElementResolver for Around<'_> {
 
 /// Loads what the query names, and gives the digest of what the answer is made from. A selection that
 /// is stale itself is refused.
-fn made_from(scene: &mut Scene<'_>, target: Uuid, n: &Names, chain: usize) -> Result<Digest, BusError> {
+fn made_from(scene: &mut Scene<'_>, target: Uuid, n: &Names) -> Result<Digest, BusError> {
     let mut parts = Fields::new();
     let mut elements = n.elements.clone();
     elements.insert(target);
     for id in &n.selections {
         let unknown = || said("unresolved_reference", format!("there is no selection {id}"));
         let stored = scene.state.selections.get(id).ok_or_else(unknown)?;
-        if !is_fresh(scene, id, chain.saturating_add(1))? {
+        if !is_fresh(scene, id)? {
             return Err(refusal(&GeoCmdError::StaleSelection(*id)));
         }
         elements.insert(from_sel_entity(stored.selection.target()));
@@ -263,23 +263,56 @@ pub(super) fn fold(state: &mut GeometryState, id: Uuid, value: &Fields) -> Resul
 /// Whether a selection still says what it said when it was made. It does not when its element, or
 /// anything that its query or its source selections were made from, is another one now. Every selection
 /// is looked at once in a call.
-pub(super) fn is_fresh(scene: &mut Scene<'_>, id: &Uuid, chain: usize) -> Result<bool, BusError> {
-    if let Some(known) = scene.fresh.get(id) {
-        return Ok(*known);
+pub(super) fn is_fresh(scene: &mut Scene<'_>, id: &Uuid) -> Result<bool, BusError> {
+    // Those it was made from come first. The way down can be long, so it is no recursion.
+    let mut open = vec![(*id, false)];
+    while let Some((id, ready)) = open.pop() {
+        if scene.fresh.contains_key(&id) {
+            continue;
+        }
+        if !ready {
+            open.push((id, true));
+            open.extend(made_of(scene.state, &id).into_iter().map(|source| (source, false)));
+            continue;
+        }
+        let fresh = match scene.state.selections.get(&id) {
+            None => false,
+            Some(stored) => match look_at(scene, stored) {
+                Err(BusError::Precondition(..) | BusError::Conflict(..) | BusError::NotFound(..)) => false,
+                found => found?,
+            },
+        };
+        scene.fresh.insert(id, fresh);
     }
-    if chain > MAX_CHAIN {
-        return Err(said("query_limit", format!("more than {MAX_CHAIN} selections depend on each other")));
-    }
-    let Some(stored) = scene.state.selections.get(id) else { return Ok(false) };
-    let fresh = match look_at(scene, stored, chain) {
-        Err(BusError::Precondition(..) | BusError::Conflict(..) | BusError::NotFound(..)) => false,
-        found => found?,
-    };
-    scene.fresh.insert(*id, fresh);
-    Ok(fresh)
+    Ok(scene.fresh.get(id).copied().unwrap_or(false))
 }
 
-fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection, chain: usize) -> Result<bool, BusError> {
+/// The selections that a selection was made from, or that its query names. The graph of the project has
+/// no cycles.
+fn made_of(state: &GeometryState, id: &Uuid) -> Vec<Uuid> {
+    let inputs = state.edges.inputs_of(id).into_iter().flatten();
+    inputs.filter(|id| state.selections.get(id).is_some()).copied().collect()
+}
+
+/// A selection among `named`, or among those they were made from, that depends on the element `old`.
+fn on_element(state: &GeometryState, named: &BTreeSet<Uuid>, old: Uuid) -> Option<Uuid> {
+    let mut seen = BTreeSet::new();
+    for first in named {
+        let mut open = vec![*first];
+        while let Some(id) = open.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if state.edges.inputs_of(&id).is_some_and(|inputs| inputs.contains(&old)) {
+                return Some(*first);
+            }
+            open.extend(made_of(state, &id));
+        }
+    }
+    None
+}
+
+fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection) -> Result<bool, BusError> {
     let state = scene.state;
     let target = from_sel_entity(stored.selection.target());
     scene.load(&target)?;
@@ -289,11 +322,11 @@ fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection, chain: usize) -> Res
     }
     if let Some(queried) = state.queries.get(&stored.id) {
         let query = queried.parsed()?;
-        return Ok(made_from(scene, target, &names(&query), chain)? == queried.made_from);
+        return Ok(made_from(scene, target, &names(&query))? == queried.made_from);
     }
     let inputs = state.edges.inputs_of(&stored.id).cloned().unwrap_or_default();
     for id in inputs.iter().filter(|id| state.selections.get(id).is_some()) {
-        if !is_fresh(scene, id, chain.saturating_add(1))? {
+        if !is_fresh(scene, id)? {
             return Ok(false);
         }
     }
@@ -304,7 +337,7 @@ fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection, chain: usize) -> Res
 
 /// [`is_fresh`] for the commands outside of this document.
 pub(crate) fn is_fresh_in(view: &dyn StateView, state: &GeometryState, id: &Uuid) -> Result<bool, BusError> {
-    is_fresh(&mut Scene::new(view, state, state.decode), id, 0)
+    is_fresh(&mut Scene::new(view, state, state.decode), id)
 }
 
 /// Asks between two predicates whether the caller still wants an answer.
@@ -326,12 +359,18 @@ fn answer(
     stop: &dyn Fn() -> bool,
 ) -> Result<(Selection, Digest, Names), BusError> {
     let n = names(query);
-    let made_from = made_from(scene, target, &n, 0)?;
+    let made_from = made_from(scene, target, &n)?;
     let entry = match ElementTree::get(&scene.tree, &target) {
         Some(TreeEntry::Geometry(entry)) => entry,
         Some(_) => return Err(refusal(&GeoCmdError::NotGeometry(target))),
         None => return Err(refusal(&GeoCmdError::NotFound(target))),
     };
+    let gone = |id: &&Uuid| ElementTree::get(&scene.tree, id).is_none();
+    if let Some(id) = n.near.iter().find(gone) {
+        let m =
+            format!("there is no element {id}; `near` takes the ID of an element of the project, not that of a body");
+        return Err(said("unresolved_reference", m));
+    }
     // Lengths in a query are metres of the part, the evaluators count in the units of the frame.
     if n.lengths && scene.tree.metres_per_unit(entry.facts.frame).map_err(|e| refusal(&e))? != 1.0 {
         let m = "a query with lengths needs an element in a frame without a scale";
@@ -348,12 +387,7 @@ fn answer(
             bodies.insert(id, body);
         }
     }
-    let around = Around {
-        tree: &scene.tree,
-        bodies: &bodies,
-        selections: &scene.state.selections,
-        own: bodies.get(&target).map(|b| (Uuid::from_bytes(*b.id()), target)),
-    };
+    let around = Around { tree: &scene.tree, bodies: &bodies, selections: &scene.state.selections };
     let near = Stoppable(NearEvaluatorImpl { resolver: &around }, stop);
     let mut ctx = EvalContext::new(&entry.element);
     ctx.near = Some(&near);
@@ -412,12 +446,11 @@ pub(super) fn run(scene: &mut Scene<'_>, command: &str, params: &CValue, stop: &
             },
             _ => None,
         };
-        let on_old = |id: &&Uuid| scene.state.selections.get(id).is_some_and(|s| s.selection.target() == old);
         if new != old {
-            if let Some(id) = names(&query).selections.iter().find(on_old) {
+            if let Some(id) = on_element(scene.state, &names(&query).selections, from_sel_entity(old)) {
                 let m = format!(
-                    "the query names the selection {id}, which is on the old element; make that one on the new element \
-                     and ask a query that names it"
+                    "the query names the selection {id}, which was made on the old element or from it; make that one \
+                     on the new element and ask a query that names it"
                 );
                 return Err(said("names_old_part", m));
             }

@@ -193,6 +193,13 @@ fn a_question_that_names_the_old_part_is_not_asked_of_the_next() {
     assert_eq!(count(&made), 3.0);
     let (_, message) = pc.no(&["geo", "reevaluate-selection", &at(&made, "selection"), "--target", &second]);
     assert!(message.contains("names_old_part") && message.contains(&at(&corner, "id")), "{message}");
+    // The same behind another selection: one on the second part, near the first.
+    let third = give(&pc, "third", &grid(0.2));
+    let datum = pc.run(&["geo", "query-selection", &third, "--query", &near("element", &first, "0.3")]);
+    let asked = near("selection", &at(&datum, "selection"), "0.3");
+    let made_by = pc.run(&["geo", "query-selection", &first, "--query", &asked]);
+    let (_, message) = pc.no(&["geo", "reevaluate-selection", &at(&made_by, "selection"), "--target", &second]);
+    assert!(message.contains("names_old_part"), "{message}");
     // What the program shows of a query can be asked again as it stands.
     let CValue::Obj(told) = pc.run(&["geo", "describe-selection", &at(&made, "selection")]) else { panic!() };
     let shown = String::from_utf8(fid_canon::to_canonical_bytes(&told["query"]).unwrap()).unwrap();
@@ -210,6 +217,37 @@ fn a_question_that_names_the_old_part_is_not_asked_of_the_next() {
     let state = format!("sha256:{}", "a".repeat(64));
     let gone = ["geo", "query-knn", nowhere, "--k", "1", "--points", "[0,0,0]", "--start", "5", "--state", &state];
     assert_eq!(pc.no(&gone).0, fid_surface::ErrorCode::NotFound);
+}
+
+/// Step by step for a long time, as somebody does who adds one place after the other.
+#[test]
+fn a_selection_can_be_made_in_many_steps() {
+    let base = temp_dir("query-steps");
+    new_project(&base);
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let mut ok = |command: &str, params: &[(&str, CValue)]| {
+        let e = send(&mut t, command, obj(params));
+        assert!(e.error.is_none(), "{command}: {:?}", e.error);
+        e.result.unwrap()
+    };
+    let rows: Vec<String> = (0..300).map(|i| format!("[{i},0,0]")).collect();
+    let points = [("name", s("line")), ("points", json(&format!("[{}]", rows.join(","))))];
+    let element = at(&ok("geo.create_point_set@1", &points), "element");
+    let mut one = |i: usize, last: Option<&str>| {
+        let hand = [("domain", s("points")), ("indices", json(&format!("[{i}]"))), ("target", s(&element))];
+        let new = at(&ok("geo.create_selection@1", &hand), "id");
+        let Some(last) = last else { return new };
+        at(&ok("geo.combine_selection@1", &[("a", s(last)), ("b", s(&new)), ("op", s("union"))]), "id")
+    };
+    let mut last = one(0, None);
+    for i in 1..200 {
+        last = one(i, Some(&last));
+    }
+    let told = send(&mut t, "geo.describe_selection@1", obj(&[("selection", s(&last))])).result.unwrap();
+    assert_eq!(count(&told), 200.0);
+    assert!(matches!(&told, CValue::Obj(o) if o["stale"] == CValue::Bool(false)));
 }
 
 /// Selections that lead to one another in many ways are each looked at once.
@@ -329,6 +367,9 @@ fn faces_of_a_cad_body() {
     ask("geo.assign_layer@1", &on_layer).unwrap();
     let of_layer = faces(format!(r#"{{"in_layer":{{"layer":"{layer}"}}}}"#));
     assert_eq!(count(&ask("geo.query_selection@1", &query(ELEMENTS[0], of_layer)).unwrap()), 1.0);
+    let grow = [("selection", s(&at(&made, "selection"))), ("rings", CValue::Num(1.0))];
+    let refused = ask("geo.grow_selection@1", &grow).unwrap_err();
+    assert!(refused.contains("cannot be done with a selection of faces"), "{refused}");
     let lost = format!(r#"{{"face_ids":{{"body":"{}","ids":["no such face"]}}}}"#, ELEMENTS[0]);
     assert!(ask("geo.query_selection@1", &query(ELEMENTS[0], faces(lost)))
         .unwrap_err()

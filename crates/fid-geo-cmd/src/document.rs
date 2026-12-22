@@ -445,7 +445,7 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
                 Err(BusError::Precondition(..)) => return Err(refusal(&GeoCmdError::StaleSelection(id))),
                 done => done?,
             }
-            if !reads && !query::is_fresh(scene, &id, 0)? {
+            if !reads && !query::is_fresh(scene, &id)? {
                 return Err(refusal(&GeoCmdError::StaleSelection(id)));
             }
         }
@@ -475,7 +475,7 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     let mut result =
         sel_cmds::dispatch(&mut known, &mut tx, &mut journal, &mut log, &nobody, &tool, o).map_err(|e| refusal(&e))?;
     if let (true, Some(id)) = (reads, given_id(o, "selection")) {
-        let stale = !query::is_fresh(scene, &id, 0)?;
+        let stale = !query::is_fresh(scene, &id)?;
         if let CValue::Obj(result) = &mut result {
             result.insert("stale".to_string(), CValue::Bool(stale));
             if let Some(queried) = scene.state.queries.get(&id) {
@@ -528,7 +528,7 @@ fn neighbours(
     let mut points = BTreeMap::new();
     if let Some(id) = given_id(o, "selection") {
         if let Some(stored) = scene.state.selections.get(&id) {
-            if !query::is_fresh(scene, &id, 0)? {
+            if !query::is_fresh(scene, &id)? {
                 return Err(refusal(&GeoCmdError::StaleSelection(id)));
             }
             points.insert(id, selected_points(scene, &id, &stored.selection)?);
