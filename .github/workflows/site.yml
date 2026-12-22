@@ -39,6 +39,9 @@ jobs:
           # matching prefix wins, so the checkout maps to /src and the rest of $HOME to /~).
           CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="--remap-path-prefix=$HOME=/~ --remap-path-prefix=$GITHUB_WORKSPACE=/src" \
             cargo build --locked --release --target wasm32-wasip1 -p fid-guide-wasm
+      - name: Fetch the release tags (a video names the release that its journal was replayed on)
+        # HEAD goes along because git reports an error when no tag matches and nothing else is asked for.
+        run: git fetch --depth=1 --no-tags origin HEAD '+refs/tags/v*:refs/tags/v*'
       - name: Build static site
         run: python site/build.py
       - name: Check the video gate and every published video package

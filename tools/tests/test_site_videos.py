@@ -104,11 +104,44 @@ class Videos(unittest.TestCase):
         for name in ["", "main", "v1.0.0; true", "--help", "v1.0"]:
             self.assertFalse(self.really_released(name))
 
-    def really_released(self, tag: str) -> bool:
+    def test_a_shallow_checkout_knows_a_release_only_after_its_tags_are_fetched(self) -> None:
+        """With the fetch that the site workflow runs, on a repository with a tag and on one without."""
+        def git(where: Path, *args: str) -> None:
+            who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+            run = subprocess.run(["git", *who, *args], cwd=where, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+        workflow = (ROOT / ".github/workflows/site.yml").read_text(encoding="utf-8")
+        fetch = re.search(r"run: git (fetch .*refs/tags.*)", workflow).group(1).replace("'", "").split()
+        for tagged in [True, False]:
+            origin, clone = self.tmp / f"origin-{tagged}", self.tmp / f"clone-{tagged}"
+            origin.mkdir()
+            git(origin, "init", "-q")
+            git(origin, "commit", "-q", "--allow-empty", "-m", "a")
+            if tagged:
+                git(origin, "tag", "v0.1.0")
+            git(origin, "commit", "-q", "--allow-empty", "-m", "b")
+            git(self.tmp, "clone", "-q", "--depth", "1", "--no-tags", origin.as_uri(), str(clone))
+            self.assertFalse(self.really_released("v0.1.0", clone))
+            git(clone, *fetch)
+            self.assertEqual(self.really_released("v0.1.0", clone), tagged)
+            self.assertFalse(self.really_released("v0.2.0", clone))
+
+    def test_an_author_is_required(self) -> None:
+        manifest = self.root / "video.md"
+        text = manifest.read_text(encoding="utf-8")
+        for line in ["", "author:\n"]:
+            manifest.write_text(re.sub(r"(?m)^author:.*\n", line, text), encoding="utf-8")
+            self.review()
+            self.assertEqual(videos.load(), [])
+            self.assertIn("no author", " ".join(self.gaps()))
+
+    def really_released(self, tag: str, repository: Path | None = None) -> bool:
         import importlib.util
         spec = importlib.util.spec_from_file_location("videos_as_built", ROOT / "site/videos.py")
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
+        fresh.REPOSITORY = repository or fresh.REPOSITORY
         return fresh.released(tag)
 
     def test_the_package_as_committed_has_only_gaps_that_a_person_closes(self) -> None:
