@@ -64,9 +64,11 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
             ["source"].as_slice()
         } else if name == "import.results_dmis" {
-            let names = crate::dmis::Sizes::NAMES.map(|n| Str(n.into()));
-            let one_of = [("type".into(), Str("string".into())), ("enum".into(), Arr(names.into()))];
-            props.insert("sizes_are".into(), Obj(BTreeMap::from(one_of)));
+            for (key, names) in [("sizes_are", crate::dmis::Sizes::NAMES), ("limits_are", crate::dmis::Limits::NAMES)] {
+                let names = names.map(|n| Str(n.into()));
+                let one_of = [("type".into(), Str("string".into())), ("enum".into(), Arr(names.into()))];
+                props.insert(key.into(), Obj(BTreeMap::from(one_of)));
+            }
             ["source"].as_slice()
         } else {
             ["source"].as_slice()
@@ -176,8 +178,13 @@ pub fn prepare<'a>(
                 .map_err(diagnostic)?
                 .map(|name| crate::dmis::Sizes::parse(name).ok_or(ImportError::BadParams("sizes_are")))
                 .transpose()?;
+            let limits = field(values, "limits_are")
+                .map_err(diagnostic)?
+                .map(|name| crate::dmis::Limits::parse(name).ok_or(ImportError::BadParams("limits_are")))
+                .transpose()?;
             generic.remove("sizes_are");
-            Table::Dmis { sizes }
+            generic.remove("limits_are");
+            Table::Dmis { said: crate::dmis::Said { sizes, limits } }
         }
         _ => return Err(diagnostic("command_not_found".into())),
     };

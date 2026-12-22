@@ -62,20 +62,21 @@ struct Place {
 /// The times of a file. Each one is given to its reading if that is certain, or named.
 #[derive(Default)]
 struct Times {
-    /// Characteristic, 0 for all of them, number, how many part numbers stand before it, and time.
-    numbered: Vec<(u32, u32, u32, String)>,
+    /// Characteristic, 0 for all of them, number, how many part numbers and how many values stand before it, and
+    /// time.
+    numbered: Vec<(u32, u32, [usize; 2], String)>,
     /// Characteristic, how many of its readings stood before, and time.
     following: Vec<(u32, u32, String)>,
     lost: Vec<(Lost, u32, String)>,
 }
 
 impl Times {
-    fn line(&mut self, line: &str, part: u32, repetitions: &BTreeMap<u32, u32>) {
+    fn line(&mut self, line: &str, before: [usize; 2], repetitions: &BTreeMap<u32, u32>) {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
         let index: Option<Vec<u32>> = key.split('/').skip(1).map(|i| i.parse().ok()).collect();
         let usable = value.len() <= MAX_TIME && !value.trim().is_empty() && !value.contains(['\r', '\0']);
         match index.as_deref().filter(|_| usable) {
-            Some([i, n]) => self.numbered.push((*i, *n, part, value.to_owned())),
+            Some([i, n]) => self.numbered.push((*i, *n, before, value.to_owned())),
             Some([i]) if *i > 0 => {
                 self.following.push((*i, repetitions.get(i).copied().unwrap_or(0), value.to_owned()));
             }
@@ -122,14 +123,22 @@ impl Times {
                 anew.insert(place.characteristic);
             }
         }
-        let elsewhere = |i: u32, n: u32, part: u32| {
+        // Behind all values the times of all parts can stand together. A time in the block of another part than its
+        // value may be that of a value that is not there.
+        let last = |i: u32| places.iter().rposition(|p| i == 0 || p.characteristic == i).unwrap_or(0);
+        let mut behind: BTreeMap<u32, bool> = BTreeMap::new();
+        for (i, _, [_, values], _) in &self.numbered {
+            *behind.entry(*i).or_insert(true) &= *values > last(*i);
+        }
+        let elsewhere = |i: u32, n: u32, part: usize| {
             let counts_anew = if i == 0 { !anew.is_empty() } else { anew.contains(&i) };
             let of = of_all.get(&n).map(Vec::as_slice).unwrap_or_default();
-            counts_anew && of.iter().any(|p| (i == 0 || p.characteristic == i) && p.part != part)
+            (counts_anew || behind.get(&i) != Some(&true))
+                && of.iter().any(|p| (i == 0 || p.characteristic == i) && p.part as usize != part)
         };
 
         let mut found: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
-        for (i, n, part, time) in std::mem::take(&mut self.numbered) {
+        for (i, n, [part, _], time) in std::mem::take(&mut self.numbered) {
             let (once, numbered) = if i == 0 {
                 (general(n), all_numbered)
             } else {
@@ -255,7 +264,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             if sound {
                 raw.push(SourceText::new(s));
             }
-            times.line(s, parts, &repetitions);
+            times.line(s, [parts as usize, places.len()], &repetitions);
             continue;
         }
         if !sound {

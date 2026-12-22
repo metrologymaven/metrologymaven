@@ -384,6 +384,10 @@ fn a_dfq_time_goes_only_where_its_place_is_certain() {
         ),
         // Numbers that go on over the parts are clear wherever the times stand.
         ("K0001/1/1 1\nK1001 Q\nK0001/1/2 2\nK0004/1/1 a\nK0004/1/2 b\n", "a b", ""),
+        // The second time of part P stands before part Q begins: P has lost its second value, and Q did not get it.
+        ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/2 b\nK1001 Q\nK0001/1/2 2\n", "a -", "stand with another part"),
+        ("K0004/0/1 a\nK0004/0/2 b\nK0001/1/1 1\nK1001 Q\nK0001/1/2 2\n", "a -", "stand with another part"),
+        ("K0001/1/1 1\nK1001 Q\nK0004/1/1 a\nK0001/1/2 2\nK0004/1/2 b\n", "- b", "stand with another part"),
         // The general time of part P is not that of part Q.
         ("K0001/1/1 1\nK0004/0/1 p\nK1001 Q\nK0001/2/1 2\n", "- -", "a number that several values have"),
         // An own time that is lost is not replaced by the general one.

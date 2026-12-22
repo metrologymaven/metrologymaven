@@ -3,11 +3,11 @@
 //!
 //! The number of a size, a distance, an angle between directions or a coordinate may be the measured value or
 //! its deviation from nominal: no source that the project may cite says which. The caller says it, and an
-//! answer that the limits and flags of the file contradict is refused.
+//! answer that the limits and flags of the file contradict is refused. What the limits are is in [`limits`].
 
 use crate::exchange::{self, Batch, Error, Input, Result, UnitPlace};
 use crate::trans::model::{Decimal, SourceRow, SourceStatus};
-use fid_io_dmis::gdef::{TolCategory, TolFlag};
+use fid_io_dmis::gdef::TolFlag;
 use fid_io_dmis::lex::{LexOptions, Relaxation};
 use fid_io_dmis::out::{is_angle, is_zone, read_dmis_output, DmisOutput, HeaderFact, TolRow, Unread};
 use fid_io_dmis::registry::Registry;
@@ -15,6 +15,9 @@ use fid_io_dmis::tree::{parse_with, ParseError, ParseOptions};
 use fid_io_reg::{Budget, Principal};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod limits;
+pub use limits::Limits;
 
 pub const COMMAND: &str = "import.results_dmis@1";
 /// Kinds of unread statements, unread results and header words that the answer names one by one.
@@ -106,25 +109,6 @@ fn limits(row: &TolRow) -> Option<[(Cow<'_, str>, f64); 2]> {
     (l <= u).then_some([(lower, l), (upper, u)])
 }
 
-/// The limits that this number can be compared with, if it is what the caller says. A tolerance gives limits
-/// around the nominal or, in some files, those of the size itself, and nothing in it says which. The limits of
-/// a press fit of a large part lie as far from 0 as those of a small size, so the number has to decide too.
-fn compared<'a>(row: &'a TolRow, value: &str, sizes: Sizes) -> Option<[(Cow<'a, str>, f64); 2]> {
-    let number: f64 = value.parse().ok()?;
-    let limits = limits(row)?;
-    let [(_, lower), (_, upper)] = &limits;
-    let middle = (lower + upper) / 2.0;
-    let near = (number - middle).abs() < middle.abs() / 2.0;
-    let is_theirs = match sizes {
-        // A size is near its own limits, and far from its allowed deviations.
-        Sizes::Actuals => *lower > 0.0 && near,
-        // Limits of a size are far from 0 compared with their distance, and a deviation is not near them. If
-        // the file says that the number is between them, it is no deviation of this kind either.
-        Sizes::Deviations => near || middle.abs() <= 10.0 * (upper - lower) || row.flag == Some(TolFlag::InTol),
-    };
-    is_theirs.then_some(limits)
-}
-
 /// The width that a zone may have. A material condition can enlarge it by a bonus that the file does not state.
 fn width(row: &TolRow) -> Option<Cow<'_, str>> {
     let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit)?;
@@ -156,36 +140,6 @@ fn rounding(value: &str) -> f64 {
     let places = digits.split_once('.').map_or(0, |(_, part)| part.len());
     let places = i32::try_from(places).unwrap_or(i32::MAX);
     0.5 * 10_f64.powi(exponent.parse::<i32>().unwrap_or(0).saturating_sub(places))
-}
-
-/// Whether the file itself speaks against this reading of a number, and why.
-fn contradicted(row: &TolRow, value: &str, sizes: Sizes) -> Option<String> {
-    let number: f64 = value.parse().ok()?;
-    if let (Some([(_, lower), (_, upper)]), Some(flag)) = (compared(row, value, sizes), row.flag) {
-        let slack = rounding(value) * (1.0 + 1e-6);
-        return match flag {
-            TolFlag::InTol if number < lower - slack || number > upper + slack => {
-                Some("it is not between them, and the file says INTOL".into())
-            }
-            TolFlag::OutTol if number > lower + slack && number < upper - slack => {
-                Some("it is between them, and the file says OUTOL".into())
-            }
-            _ => None,
-        };
-    }
-    // A diameter, radius or width is more than nothing, and more than its own tolerance. A distance can be
-    // that of two faces that are meant to be level, and can have a sign.
-    if sizes == Sizes::Actuals && row.kind.category == TolCategory::Size {
-        if number <= 0.0 {
-            return Some("a measured size is larger than 0".into());
-        }
-        if let Some([(_, lower), (_, upper)]) = limits(row) {
-            if lower < 0.0 && upper > 0.0 && number <= upper && row.flag == Some(TolFlag::InTol) {
-                return Some("a part of that size would be no larger than its own tolerance".into());
-            }
-        }
-    }
-    None
 }
 
 /// Says that the answer is needed, with a result of the file in both readings. One with limits says most.
@@ -275,7 +229,14 @@ fn unread(statements: &[Unread], warnings: &mut Vec<(&'static str, String)>) {
     }
 }
 
-pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<Batch> {
+/// What the caller says about the numbers of a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Said {
+    pub sizes: Option<Sizes>,
+    pub limits: Option<Limits>,
+}
+
+pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
         return Err("limit_exceeded".into());
     }
@@ -319,16 +280,13 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
     }
     let of_size: Vec<_> = read.iter().filter(|(row, _)| !is_zone(row.kind)).cloned().collect();
     let mut warnings = Vec::new();
+    let mut comparable = BTreeMap::new();
+    let sizes = said.sizes;
     match sizes {
         None if !of_size.is_empty() => return Err(unclear(&of_size)),
         None => {}
         Some(sizes) => {
-            for (row, value) in &of_size {
-                if let Some(why) = contradicted(row, value, sizes) {
-                    let text = format!("{} cannot be one of the {}: {why}", shown(row, value), sizes.as_str());
-                    return Err(refused("sizes_contradicted", row.line, text));
-                }
-            }
+            comparable = limits::comparable(&of_size, sizes, said.limits)?;
             let what = match sizes {
                 Sizes::Actuals => "measured values",
                 Sizes::Deviations => "deviations from nominal, so their nominal is 0",
@@ -346,13 +304,20 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
     repeated(&read, &mut warnings);
     let mut occurrences: BTreeMap<String, u32> = BTreeMap::new();
     let mut without_limits = 0_usize;
+    let mut other_kind = Vec::new();
     let mut rows = Vec::with_capacity(read.len());
     for (row, value) in read {
         let deviation = sizes == Some(Sizes::Deviations) && !is_zone(row.kind);
         let (lower, upper) = match sizes {
             _ if is_zone(row.kind) => (None, width(row)),
-            Some(sizes) => match compared(row, &value, sizes) {
-                Some([(lower, _), (upper, _)]) => (Some(lower), Some(upper)),
+            Some(_) => match limits(row) {
+                Some([(lower, _), (upper, _)]) if comparable.get(row.kind.word) == Some(&true) => {
+                    (Some(lower), Some(upper))
+                }
+                Some(_) => {
+                    other_kind.push(format!("{} in line {}", shown(row, &value), row.line));
+                    (None, None)
+                }
                 None => (None, None),
             },
             None => (None, None),
@@ -386,10 +351,24 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
     if rows.is_empty() {
         return Err(Error::malformed(1, "dmis: the file has no result that can be read"));
     }
-    if without_limits > 0 {
+    if let Some(example) = other_kind.first() {
+        let why = if sizes == Some(Sizes::Actuals) {
+            "allowed deviations, and the file has no nominal to add them to"
+        } else {
+            "limits of the size itself, and the file has no nominal to take from them"
+        };
         let text = format!(
-            "{without_limits} of {} results have no limits: the file does not state them so that they can be compared with \
-             the number",
+            "the tolerances of {} of {} results state {why}: the results have no limits, for example {example}",
+            other_kind.len(),
+            rows.len()
+        );
+        warnings.push(("limits_not_comparable", text));
+    }
+    let not_stated = without_limits.saturating_sub(other_kind.len());
+    if not_stated > 0 {
+        let text = format!(
+            "{not_stated} of {} results have no limits: the file has no tolerance with that label, kind and unit whose \
+             numbers are known to be limits",
             rows.len()
         );
         warnings.push(("limits_not_known", text));

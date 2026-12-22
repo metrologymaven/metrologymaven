@@ -21,7 +21,8 @@
     "import.results_dmis": {
       "params": {
         "source_software": "The program that the results come from. No statement of a DMIS file is known to name it. Files of real machines have not been tried yet; the answer names every statement that is not read.",
-        "sizes_are": "What the numbers of sizes, distances, angles and coordinates are: actuals are measured values, deviations are differences from nominal. Results of form and position need no answer; if it is needed, the refusal shows a line of the file in both readings."
+        "sizes_are": "What the numbers of sizes, distances, angles and coordinates are: actuals are measured values, deviations are differences from nominal. Results of form and position need no answer; if it is needed, the refusal shows a line of the file in both readings.",
+        "limits_are": "What the two numbers of a tolerance are: sizes are the limits of the size itself, deviations are the allowed differences from nominal. The results in tolerance show it; it is needed only if a refusal asks for it."
       },
       "example": {
         "source": "root:in/results.dmo",

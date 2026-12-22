@@ -216,7 +216,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
 pub enum Table<'a> {
     Csv { map: &'a ColumnMap, sheet: Option<&'a str>, skip: bool },
     Aqdef,
-    Dmis { sizes: Option<crate::dmis::Sizes> },
+    Dmis { said: crate::dmis::Said },
 }
 pub struct Reader<'a> {
     format: FormatId,
@@ -274,8 +274,10 @@ impl import::Reader for Reader<'_> {
                 o.insert("sheet".into(), CValue::Str(name.into()));
             }
         }
-        if let Table::Dmis { sizes: Some(sizes) } = self.table {
-            o.insert("sizes_are".into(), CValue::Str(sizes.as_str().into()));
+        if let Table::Dmis { said } = self.table {
+            let given =
+                [("sizes_are", said.sizes.map(|s| s.as_str())), ("limits_are", said.limits.map(|l| l.as_str()))];
+            o.extend(given.into_iter().filter_map(|(k, v)| Some((k.to_owned(), CValue::Str(v?.into())))));
         }
         Ok(CValue::Obj(o))
     }
@@ -301,7 +303,7 @@ impl import::Reader for Reader<'_> {
         let batch = match &self.table {
             Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, Some(map), *sheet, *skip, &self.input),
             Table::Aqdef => crate::aqdef::r#in::import(&bytes, &self.input),
-            Table::Dmis { sizes } => crate::dmis::import(&bytes, *sizes, &self.input),
+            Table::Dmis { said } => crate::dmis::import(&bytes, *said, &self.input),
         }
         .map_err(|e| {
             let at = e.at.parse::<u32>().ok().map(|line| {
@@ -317,7 +319,9 @@ impl import::Reader for Reader<'_> {
                 };
                 Position { byte: offset as u64, line: Some(line), col: None }
             });
-            let details = [e.at, e.column].into_iter().filter(|s| !s.is_empty());
+            // One detail holds 256 characters, so a longer text comes in lines.
+            let lines = e.column.lines().map(str::to_owned);
+            let details = [e.at].into_iter().chain(lines).filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;
         for (code, detail) in batch.warnings {

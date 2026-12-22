@@ -118,7 +118,14 @@ fn every_import_comes_back_byte_for_byte() {
         }
     }
     for name in ["twelve_results.dmo", "units_switch.dmo", "with_unknown.dmo"] {
-        check(name, dmis::import(&data(&format!("dmis/out/{name}")), Some(dmis::Sizes::Deviations), &input(None)));
+        check(
+            name,
+            dmis::import(
+                &data(&format!("dmis/out/{name}")),
+                dmis::Said { sizes: Some(dmis::Sizes::Deviations), limits: None },
+                &input(None),
+            ),
+        );
     }
     assert!(results > 30, "{results}");
 }

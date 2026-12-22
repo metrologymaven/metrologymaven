@@ -120,7 +120,8 @@ fn ac3_deviations_that_the_flags_contradict_are_refused() {
     assert!(why.contains("sizes_contradicted") && why.contains("not between them"), "{why}");
     let answer = actual.take(Some("actuals"));
     assert_eq!(actual.results(), [("D".to_owned(), "12.012 mm - - - CONFORMS".to_owned())]);
-    assert!(warnings(&answer, "limits_not_known")[0].starts_with("1 of 1"), "{answer:?}");
+    let why = &warnings(&answer, "limits_not_comparable")[0];
+    assert!(why.contains("of 1 of 1 results state allowed deviations") && why.contains("-0.05 to 0.05"), "{why}");
     let inside = File::new("dmis-inside", format!("{head}TA(D)=TOL/DIAM,0.04,OUTOL\n").as_bytes());
     assert!(inside.refused(Some("deviations")).contains("is between them"));
     let negative = File::new("dmis-negative", b"UNITS/MM,ANGDEC\nTA(D)=TOL/DIAM,-0.01,OUTOL\n");
@@ -189,16 +190,11 @@ fn numbers_limits_and_labels_as_files_have_them() {
     // Limits of the size itself are those of a measured size, and none of a deviation.
     let sizes = "T(D)=TOL/DIAM,9.95,10.05\nTA(D)=TOL/DIAM,10.01,INTOL\n";
     assert_eq!(one("dmis-sizes", sizes, "actuals").0, ["10.01 m 9.95 10.05 - CONFORMS"]);
-    let away = "T(D)=TOL/DIAM,9.95,10.05\nTA(D)=TOL/DIAM,0.07,OUTOL\n";
-    let (none, answer) = one("dmis-away", away, "deviations");
-    assert_eq!(none, ["0.07 m - - 0 NONCONFORMS"]);
-    assert_eq!(warnings(&answer, "limits_not_known").len(), 1);
-
     // The deviations of a large press fit are no limits of a size, although they are as far from 0.
     let press = "T(D)=TOL/DIAM,0.284,0.313\nTA(D)=TOL/DIAM,250.320,OUTOL\nTA(D)=TOL/DIAM,250.300,INTOL\n";
     let (none, answer) = one("dmis-press", press, "actuals");
     assert_eq!(none, ["250.300 m - - - CONFORMS", "250.320 m - - - NONCONFORMS"]);
-    assert!(warnings(&answer, "limits_not_known")[0].starts_with("2 of 2"), "{answer:?}");
+    assert!(warnings(&answer, "limits_not_comparable")[0].contains("2 of 2"), "{answer:?}");
     let wrong = File::new("dmis-press-wrong", format!("UNITS/MM,ANGDEC\n{press}").as_bytes());
     assert!(wrong.refused(Some("deviations")).contains("sizes_contradicted"));
     let press = "T(D)=TOL/DIAM,0.284,0.313\nTA(D)=TOL/DIAM,0.300,INTOL\nTA(D)=TOL/DIAM,0.32,OUTOL\n";
@@ -298,4 +294,84 @@ fn a_nominal_of_zero_can_be_left_out() {
     let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
     let row = at(&all, &["indices", "0"]);
     assert_eq!((at(row, &["status"]), number(row, &["n"])), (&s("OK"), 60.0), "{row:?}");
+}
+
+/// Results of a file with one kind of tolerance: what becomes of them, or why they are refused.
+fn judged(
+    name: &str,
+    limits: &str,
+    rows: &[&str],
+    sizes: &str,
+    limits_are: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let rows: String =
+        rows.iter().enumerate().map(|(i, r)| format!("TA(D)=TOL/{r}\n").replace("(D)", &format!("(D{i})"))).collect();
+    let word = rows.split(['/', ',']).nth(1).unwrap().to_owned();
+    let defined: String = (0..9).map(|i| format!("T(D{i})=TOL/{word},{limits}\n")).collect();
+    let file = File::new(name, format!("UNITS/MM,ANGDEC\n{defined}{rows}").as_bytes());
+    let said: Vec<_> = limits_are.map(|l| ("limits_are", s(l))).into_iter().collect();
+    let params = File::params(Some(sizes), &said);
+    let reply = file.0.call(IMPORT, &params);
+    match reply.error {
+        Some(e) => Err(e.message),
+        None => Ok(file.results().into_iter().map(|(_, r)| r).collect()),
+    }
+}
+
+/// How far a value lies from its limits says nothing about them. The results of a kind decide together.
+#[test]
+fn a_bad_part_keeps_its_limits() {
+    let sizes = "9.95,10.05";
+    let bad = judged("dmis-far", sizes, &["DIAM,16.0,OUTOL", "DIAM,10.01,INTOL"], "actuals", None).unwrap();
+    assert_eq!(bad, ["16.0 mm 9.95 10.05 - NONCONFORMS", "10.01 mm 9.95 10.05 - CONFORMS"]);
+    let all = judged("dmis-far-all", sizes, &["DIAM,16.0,OUTOL", "DIAM,3.0,OUTOL"], "actuals", None).unwrap();
+    assert!(all.iter().all(|r| r.contains("9.95 10.05")), "{all:?}");
+    let small = ["RAD,0.12,INTOL", "RAD,0.15,INTOL", "RAD,0.46,INTOL", "RAD,0.49,INTOL", "RAD,3,OUTOL"];
+    let small = judged("dmis-radius", "0.1,0.5", &small, "actuals", None).unwrap();
+    assert!(small.len() == 5 && small.iter().all(|r| r.contains("0.1 0.5")), "{small:?}");
+    let press = ["DIAM,0.300,INTOL", "DIAM,0.10,OUTOL", "DIAM,0.0,OUTOL"];
+    let press = judged("dmis-press-bad", "0.284,0.313", &press, "deviations", None).unwrap();
+    assert!(press.len() == 3 && press.iter().all(|r| r.contains("0.284 0.313 0")), "{press:?}");
+}
+
+#[test]
+fn results_that_fit_no_reading_are_refused() {
+    let sizes = "9.95,10.05";
+    for value in ["4.9", "0.01", "12"] {
+        let row = format!("DIAM,{value},INTOL");
+        let why = judged("dmis-no-fit", sizes, &["DIAM,10.0,INTOL", &row], "actuals", None).unwrap_err();
+        for part in ["sizes_contradicted", &row, "in line 12", "9.95 to 10.05", "not between them"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+    // Each fits a reading, and they are not the same.
+    let both = ["DIAM,10.0,INTOL", "DIAM,250.3,INTOL"];
+    let why = judged("dmis-two", sizes, &both, "actuals", None).unwrap_err();
+    assert!(why.contains("line 11") && why.contains("line 12") && why.contains("one meaning"), "{why}");
+    let why = judged("dmis-two-dev", "0.284,0.313", &["DIAM,250.3,INTOL"], "deviations", None).unwrap_err();
+    assert!(why.contains("sizes_contradicted"), "{why}");
+}
+
+#[test]
+fn limits_that_no_result_explains_are_asked_for() {
+    let far = ["DIAM,250.32,OUTOL"];
+    let why = judged("dmis-ask", "0.284,0.313", &far, "actuals", None).unwrap_err();
+    assert!(why.contains("limits_unclear") && why.contains("limits_are") && why.contains("0.284 to 0.313"), "{why}");
+    let of = |said: &str| judged("dmis-said", "0.284,0.313", &far, "actuals", Some(said)).unwrap();
+    assert_eq!(of("deviations"), ["250.32 mm - - - NONCONFORMS"]);
+    assert_eq!(of("sizes"), ["250.32 mm 0.284 0.313 - NONCONFORMS"]);
+    let near = ["DIAM,0.07,OUTOL"];
+    let of = |said| judged("dmis-near", "9.95,10.05", &near, "deviations", said);
+    assert!(of(None).unwrap_err().contains("limits_unclear"));
+    assert_eq!(of(Some("sizes")).unwrap(), ["0.07 mm - - 0 NONCONFORMS"]);
+    assert_eq!(of(Some("deviations")).unwrap(), ["0.07 mm 9.95 10.05 0 NONCONFORMS"]);
+    // What the caller says is checked too.
+    let why = judged("dmis-said-wrong", "9.95,10.05", &["DIAM,10,INTOL"], "actuals", Some("deviations")).unwrap_err();
+    assert!(why.contains("sizes_contradicted"), "{why}");
+    // Another kind of tolerance in the file shows it.
+    let text = "UNITS/MM,ANGDEC\nT(A)=TOL/RAD,0.1,0.12\nTA(A)=TOL/RAD,50.11,INTOL\nT(D)=TOL/DIAM,0.284,0.313\n\
+                TA(D)=TOL/DIAM,250.32,OUTOL\n";
+    let file = File::new("dmis-other-kind", text.as_bytes());
+    file.take(Some("actuals"));
+    assert_eq!(file.results()[1].1, "250.32 mm - - - NONCONFORMS");
 }
