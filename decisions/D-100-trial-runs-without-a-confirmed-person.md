@@ -31,8 +31,8 @@ A trial run of a draft needs a confirmed person today (REQ-AUTO.RUN-001, REQ-AUT
 ## Proposal
 
 1. **Rights.** Any principal that may run a released program may start a trial of a draft or registered one. Each step goes to the bus as that principal's own command and is judged there, as it would be alone. A step the principal may not issue ends the run; one that an agent may only request is filed as a request, and the run stops there. The trial raises no right.
-2. **Limits.** Before anything is journaled, the run is refused if the program can reach a step of class M1, S1, W3 or A0, a `human_only` command or an operator step. It reads and writes files under the approved roots only.
-3. **Separation.** It runs on `run/<run_id>`, and the run never adopts anything into `main`. Its record, its results and every export it writes say **trial, not released**. A format with no place for the mark is refused in such a run.
+2. **Limits.** Before anything is journaled, the run is refused if the program can reach a step of class M1, S1, W3, A0, X1 or D1, a `human_only` command, an operator step, a `stats.*_catalog` command, or a step with `release: true`. It reads and writes files under the approved roots only. An approved folder may be synchronised, so an export can leave the computer.
+3. **Separation.** It runs on `run/<run_id>`, and the run never adopts anything into `main`. Its record, its results and every export it writes say **trial, not released**. A format with no place for the mark is refused in such a run. The statistics catalogue and later exports from the branch carry the mark too. **None of this is so today:** the catalogue reads every branch, so trial results would appear in it unmarked, and a run that a person marks as a trial now has the mark in its record only. If the mark cannot be carried everywhere, this proposal should be refused.
 4. **Unchanged.** Register, release, adopt-steps, run-batch, operator playback and the deprecation override. A deprecated program gets no trial without a person.
 
 ## What speaks against it
@@ -45,6 +45,7 @@ What a program can do that its single steps cannot:
 | Hidden steps and conditions: a step runs only for some data | `program.show` lists every step and `program.check` the class of the program; rule 2 looks at every reachable step, not at the ones that ran | Nobody has to look before starting. A script can do the same today, less visibly |
 | Many exports | Approved roots; no file is ever replaced | Many new files in an approved folder |
 | Bad input: a hostile file reaches many commands at once | Each reader has its limits, as for a single command | The same exposure, faster |
+| A program written by an agent or a stranger runs with the caller's rights | Rule 1 and rule 2; the start names the authors of all unadopted steps and of the header | The caller must read it. A warning is easily passed over |
 | A trial report is taken for an inspection result | The mark in record, results and exports; the results stay on the run's branch | **The mark can be cut off or overlooked outside the product.** This is the strongest argument against |
 
 ## What the first user gains
@@ -54,5 +55,5 @@ Record an inspection once and run it on the next part's file, in the shipped `fi
 ## Consequences if accepted
 
 - REQ-AUTO.RUN-001 and REQ-AUTO.RUN.BIND-001 change, and so does `principal_rule`, which the run ledger also applies when it reads a journal.
-- To build first: the mark in every export format, and the limits per run.
+- To build first: the mark in every export format and in the catalogue, the limits per run, and the authors at the start.
 - An agent has no run branch of its own yet, so its trial is still refused when the run is set up.
