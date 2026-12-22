@@ -2,7 +2,7 @@
 //! `SCAN.MESHOP.HOLES.CLOSE`).
 use super::*;
 use fid_scan_mesh::{
-    defects::{detect_defects, DefectOptions, DefectReport},
+    defects::{detect_defects_asking, DefectOptions, DefectReport},
     holes::flat::Shape,
     repair::{
         close::{close, CloseError},
@@ -102,7 +102,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     let handle = a.id("mesh")?;
     let view = p.mesh(handle)?;
     if id == "mesh.check_defects" {
-        let report = detect_defects(view.mesh(), &options(a)?)?;
+        let report = detect_defects_asking(view.mesh(), &options(a)?, &|| p.cancel.is_cancelled())?;
         return Ok(Pending { inputs: vec![], outputs: vec![], report: defects(&report), effect: None });
     }
     let input = view.verified(&view.digest())?;

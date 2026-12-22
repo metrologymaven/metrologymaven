@@ -2,7 +2,7 @@
 //! deliver a mesh without boundary and non-manifold edges, or say what stands in the way and where.
 //! No measured triangle is removed for a fill.
 use super::{Origin, Repaired, TopoStats};
-use crate::defects::{detect_defects, half_edges, split_fans, DefectOptions};
+use crate::defects::{detect_defects_asking, half_edges, split_fans, DefectOptions};
 use crate::edit::{add, area, norm, positive, scale, sub, Result, Tri, BAD, V};
 use crate::holes::fair::fair_patch;
 use crate::holes::flat::{boundary, loops, triangulate_loop, Hole, Shape};
@@ -121,7 +121,9 @@ pub fn close(
     let options = DefectOptions { max_locations: usize::MAX, ..Default::default() };
     // The higher triangle of a pair is the new one if any is.
     input.poll()?;
-    let crossing = detect_defects(&mesh.mesh(frame)?, &options)?.self_intersections.locations;
+    let crossing = detect_defects_asking(&mesh.mesh(frame)?, &options, &|| input.view().is_cancelled())?
+        .self_intersections
+        .locations;
     if let Some(l) = crossing.iter().find(|l| l.ids[1] as usize >= measured) {
         return Err(blocked(Obstacle::SelfIntersectingFill, l.ids[1] as usize, l.point));
     }

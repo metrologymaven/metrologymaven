@@ -98,6 +98,26 @@ pub const SPECS: &[Spec] = &[
         ],
     },
 ];
+/// Queries that fail once the command is to stop.
+pub(super) struct Asking<'a>(pub &'a dyn Queries, pub &'a Cancel);
+impl Asking<'_> {
+    fn poll(&self) -> process::Result<()> {
+        if self.1.is_cancelled() {
+            return Err(process::Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+impl Queries for Asking<'_> {
+    fn knn(&self, q: [f64; 3], k: usize) -> process::Result<Vec<Neighbour>> {
+        self.poll()?;
+        self.0.knn(q, k)
+    }
+    fn radius(&self, q: [f64; 3], r: f64) -> process::Result<Vec<Neighbour>> {
+        self.poll()?;
+        self.0.radius(q, r)
+    }
+}
 impl From<process::Error> for Error {
     fn from(e: process::Error) -> Self {
         Self::new(e.code())
@@ -193,8 +213,8 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
         .collect::<Result<Vec<_>>>()?;
     let scans = clouds.iter().zip(&masks).map(|(c, valid)| ScanInput { cloud: &c.data, valid }).collect::<Vec<_>>();
     let channels = clouds.iter().map(|c| c.sparse.as_deref()).collect::<Vec<_>>();
-    let result =
-        global::register_partial(&scans, &channels, &opts).map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
+    let result = global::register_partial(&scans, &channels, &opts, &|| p.cancel.is_cancelled())
+        .map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
     let mut outputs = Vec::with_capacity(clouds.len());
     for (source, version) in clouds.iter().zip(result.versions) {
@@ -272,6 +292,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         index = PointIndex::build(c.buffer(), 1).map_err(|e| Error::new(e.code()))?;
         &index
     };
+    let q: &dyn Queries = &Asking(q, &p.cancel);
     let inputs = a.inputs(handle)?;
     if matches!(id, "cloud.estimate_normals" | "cloud.orient_normals") {
         let n = if id == "cloud.estimate_normals" {

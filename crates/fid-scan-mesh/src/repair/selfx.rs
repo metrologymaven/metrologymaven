@@ -11,7 +11,7 @@
 //! A round that would leave nothing, or a hole that cannot be triangulated, changes nothing, and the
 //! next one tries with a larger region. After [`MAX_ROUNDS`] rounds the remaining pairs are returned.
 use super::{Origin, Repaired};
-use crate::defects::{detect_defects, half_edges, split_fans, DefectOptions, Found};
+use crate::defects::{detect_defects_asking, half_edges, split_fans, DefectOptions, Found};
 use crate::edit::{edge, Result, Tri};
 use crate::holes::flat::{boundary, loops, triangulate_loop};
 use fid_geo_types::FrameRef;
@@ -34,19 +34,18 @@ pub struct SelfStats {
     pub remaining: Found,
 }
 
-/// Removes the self-intersections of `mesh` (module documentation); `poll` fails when it is to stop.
+/// Removes the self-intersections of `mesh` (module documentation); `cancelled` says when to stop.
 pub fn fix_self_intersections(
     mut mesh: Repaired,
     frame: FrameRef,
     rings: u64,
     degenerate_area: f64,
-    poll: &dyn Fn() -> Result<()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(Repaired, SelfStats)> {
     let options = DefectOptions { max_locations: usize::MAX, degenerate_area, ..Default::default() };
     let mut stats = SelfStats::default();
     for round in 0..=MAX_ROUNDS {
-        poll()?;
-        let found = detect_defects(&mesh.mesh(frame)?, &options)?.self_intersections;
+        let found = detect_defects_asking(&mesh.mesh(frame)?, &options, cancelled)?.self_intersections;
         if found.count == 0 || round == MAX_ROUNDS {
             stats.remaining = found;
             break;

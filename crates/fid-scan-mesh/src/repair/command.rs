@@ -2,7 +2,7 @@
 //! self-intersections, fix the topology again, detect.
 use super::selfx::{fix_self_intersections, SelfStats};
 use super::{Repaired, TopoStats};
-use crate::defects::{detect_defects, DefectOptions, DefectReport};
+use crate::defects::{detect_defects_asking, DefectOptions, DefectReport};
 use crate::edit::Result;
 use crate::{MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, VerifiedMeshView};
 use fid_types::Determinism;
@@ -62,7 +62,7 @@ impl MeshOp for Repair<'_> {
 pub fn repair(input: VerifiedMeshView<'_>, options: &RepairOptions) -> Result<(MeshOpOutput, RepairReport)> {
     let area = options.detect.degenerate_area;
     let frame = input.mesh().frame();
-    let before = detect_defects(input.mesh(), &options.detect)?;
+    let before = detect_defects_asking(input.mesh(), &options.detect, &|| input.view().is_cancelled())?;
     input.poll()?;
     let mut mesh = Repaired::new(&input)?;
     if options.fix_topology {
@@ -70,7 +70,7 @@ pub fn repair(input: VerifiedMeshView<'_>, options: &RepairOptions) -> Result<(M
     }
     let mut stats = SelfStats::default();
     if options.fix_self_intersections {
-        (mesh, stats) = fix_self_intersections(mesh, frame, options.rings, area, &|| input.poll())?;
+        (mesh, stats) = fix_self_intersections(mesh, frame, options.rings, area, &|| input.view().is_cancelled())?;
         if stats.remaining.count > 0 && !options.allow_partial {
             return Err(MeshOpError::Op { code: "scan.mesh.unresolved_intersections" });
         }
@@ -83,6 +83,6 @@ pub fn repair(input: VerifiedMeshView<'_>, options: &RepairOptions) -> Result<(M
     }
     let out = Registered::new(Repair(&mesh))?.run(&[input], options)?;
     input.poll()?;
-    let after = detect_defects(out.mesh(), &options.detect)?;
+    let after = detect_defects_asking(out.mesh(), &options.detect, &|| input.view().is_cancelled())?;
     Ok((out, RepairReport { before, after, topology: mesh.stats, self_intersections: stats }))
 }

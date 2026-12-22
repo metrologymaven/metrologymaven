@@ -20,6 +20,8 @@ pub enum Error {
     Disconnected(Vec<Vec<u32>>),
     Insufficient(usize),
     Numeric,
+    /// The caller asked to stop.
+    Cancelled,
     Registration(RegError),
 }
 impl Error {
@@ -29,6 +31,7 @@ impl Error {
             Self::Disconnected(_) => "scan.cloud.reg_disconnected",
             Self::Insufficient(_) => "insufficient_correspondences",
             Self::Numeric => "nan_in_iteration",
+            Self::Cancelled => "scan.cloud.cancelled",
             Self::Registration(e) => e.code(),
         }
     }
@@ -105,6 +108,7 @@ struct Problem<'a> {
     targets: Vec<OrientedCloudTarget>,
     graph: PairGraph,
     params: &'a Params,
+    cancelled: &'a dyn Fn() -> bool,
 }
 struct Iteration {
     objective: f64,
@@ -130,6 +134,9 @@ impl Problem<'_> {
                 let mut max = 0.;
                 let mut n = 0;
                 for pos in 0..sample.sample_len() {
+                    if pos.is_multiple_of(1024) && (self.cancelled)() {
+                        return Err(Error::Cancelled);
+                    }
                     let point = cloud.point(sample.index(pos).ok_or(Error::Invalid)?).ok_or(Error::Invalid)?;
                     let local = relative.apply_point(&point).map_err(numeric)?;
                     let target = &self.targets[j];
@@ -186,7 +193,7 @@ impl Problem<'_> {
 }
 
 pub fn register_global(scans: &[ScanInput<'_>], p: &Params) -> Result<Registered> {
-    solve(scans, scans, p)
+    solve(scans, scans, p, &|| false)
 }
 
 /// `c` with the partial channel `n` as dense normals. Invalid slots are filled only to satisfy the
@@ -207,6 +214,7 @@ pub fn register_partial(
     scans: &[ScanInput<'_>],
     partial: &[Option<&crate::process::normals::Normals>],
     p: &Params,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Registered> {
     if partial.len() != scans.len() {
         return Err(Error::Invalid);
@@ -232,10 +240,15 @@ pub fn register_partial(
         .zip(&scratch)
         .map(|(scan, data)| ScanInput { cloud: data.as_ref().unwrap_or(scan.cloud), valid: scan.valid })
         .collect::<Vec<_>>();
-    solve(&targets, scans, p)
+    solve(&targets, scans, p, cancelled)
 }
 
-fn solve(scans: &[ScanInput<'_>], origins: &[ScanInput<'_>], p: &Params) -> Result<Registered> {
+fn solve(
+    scans: &[ScanInput<'_>],
+    origins: &[ScanInput<'_>],
+    p: &Params,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Registered> {
     if scans.len() < 3
         || matches!(p.gauge,Gauge::Fixed(i) if i>=scans.len())
         || !p.max_corr_distance.is_finite()
@@ -256,7 +269,7 @@ fn solve(scans: &[ScanInput<'_>], origins: &[ScanInput<'_>], p: &Params) -> Resu
     }
     let targets =
         scans.iter().map(|s| OrientedCloudTarget::new(s.cloud, s.valid)).collect::<std::result::Result<_, _>>()?;
-    let problem = Problem { scans, targets, graph, params: p };
+    let problem = Problem { scans, targets, graph, params: p, cancelled };
     let mut poses = vec![Transform::Rigid(Rigid::IDENTITY); scans.len()];
     let mut best = poses.clone();
     let mut current = problem.evaluate(&poses, false)?;

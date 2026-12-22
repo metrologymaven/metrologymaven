@@ -297,7 +297,7 @@ fn view_digest(mesh: &Mesh, flags: Option<&Synthesized>) -> Result<Digest, MeshO
 
 /// Whether the caller wants the operation to stop.
 #[derive(Clone, Copy, Default)]
-struct Asked<'a>(Option<&'a (dyn Fn() -> bool + 'a)>);
+struct Asked<'a>(Option<&'a (dyn Fn() -> bool + Sync + 'a)>);
 impl fmt::Debug for Asked<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Asked({})", self.0.is_some())
@@ -360,8 +360,13 @@ impl<'a> MeshView<'a> {
 
     /// This view with a question that long operations on it ask now and then; once it answers true they
     /// fail with `scan.mesh.cancelled` and make nothing.
-    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + 'a)) -> MeshView<'a> {
+    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + Sync + 'a)) -> MeshView<'a> {
         MeshView { asked: Asked(Some(cancelled)), ..self }
+    }
+
+    /// Whether the operation is to stop.
+    pub fn is_cancelled(&self) -> bool {
+        self.asked.0.is_some_and(|cancelled| cancelled())
     }
 
     /// Fails when the operation is to stop.

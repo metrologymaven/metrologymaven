@@ -271,7 +271,12 @@ pub(super) fn surface_field(
     let normal =
         |i: u64| if let Some(n) = sparse { n.vectors.get(i as usize).copied().flatten() } else { attrs.normal_at(i) };
     let normal = |i: u64| normal(i).map(|n| if opposite { n.map(|v| 0. - v) } else { n });
+    // Asked for every point, so it is a good place to look whether to stop.
+    let stop = AtomicBool::new(false);
     let included = |i: u64| {
+        if i.is_multiple_of(1024) && p.cancel.is_cancelled() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         selected.is_none_or(|s| s.get(i as usize) == Some(&true))
             && measured.as_ref().is_none_or(|s| s.get(i as usize) == Some(&true))
     };
@@ -316,7 +321,7 @@ pub(super) fn surface_field(
                 target,
                 provenance,
                 &BatchConfig::default(),
-                &AtomicBool::new(false),
+                &stop,
             )
             .map_err(|e| Error::with(e.code(), e.to_string()))
         },

@@ -210,15 +210,31 @@ pub(crate) fn intersect(s: [V; 3], t: [V; 3]) -> bool {
 
 /// Every defect of `mesh` (module documentation).
 pub fn detect_defects(mesh: &Mesh, options: &DefectOptions) -> Result<DefectReport> {
+    detect_defects_asking(mesh, options, &|| false)
+}
+
+/// As [`detect_defects`]; fails with `scan.mesh.cancelled` soon after `cancelled` says so.
+pub fn detect_defects_asking(
+    mesh: &Mesh,
+    options: &DefectOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<DefectReport> {
     if !(options.degenerate_area.is_finite() && options.degenerate_area > 0.) {
         return Err(BAD);
     }
     let v = vertices(mesh)?;
     let triangles: Vec<Tri> = mesh.triangles().collect();
-    detect(mesh, &v, &triangles, options)
+    detect(mesh, &v, &triangles, options, cancelled)
 }
 
-fn detect(mesh: &Mesh, v: &[V], triangles: &[Tri], options: &DefectOptions) -> Result<DefectReport> {
+fn detect(
+    mesh: &Mesh,
+    v: &[V],
+    triangles: &[Tri],
+    options: &DefectOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<DefectReport> {
+    let stopped = MeshOpError::Op { code: "scan.mesh.cancelled" };
     let limit = options.max_locations;
     let mut out = DefectReport::default();
     let at = |i: u64| v.get(i as usize).copied().ok_or(BAD);
@@ -270,15 +286,23 @@ fn detect(mesh: &Mesh, v: &[V], triangles: &[Tri], options: &DefectOptions) -> R
             Ok(hits)
         };
         let config = BatchConfig { threads: options.threads, ..BatchConfig::default() };
-        let counts = map_indexed(triangles.len(), 0u64, &config, &AtomicBool::new(false), |i| {
+        let stop = AtomicBool::new(false);
+        let counts = map_indexed(triangles.len(), 0u64, &config, &stop, |i| {
+            if i.is_multiple_of(1024) && cancelled() {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+            }
             partners(i).map(|p| p.len() as u64)
         })
         .map_err(|e| match e {
             MapError::Item { error, .. } => error,
             MapError::InvalidThreads { .. } => BAD,
+            MapError::Cancelled => stopped.clone(),
             _ => MeshOpError::AllocationFailed,
         })?;
-        for (i, _) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
+        for (k, (i, _)) in counts.iter().enumerate().filter(|(_, n)| **n > 0).enumerate() {
+            if k.is_multiple_of(1024) && cancelled() {
+                return Err(stopped);
+            }
             for j in partners(i)? {
                 let point = scale(add(middle(triangles[i])?, middle(triangles[j])?), 0.5);
                 out.self_intersections.add(limit, vec![i as u64, j as u64], point);

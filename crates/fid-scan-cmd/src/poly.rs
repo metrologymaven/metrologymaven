@@ -71,6 +71,49 @@ impl<S: fid_geo_ooc::ChunkStore> TileSource for cloud::Index<'_, S> {
     }
 }
 
+/// Tiles that fail once the command is to stop.
+struct Asking<'a>(&'a dyn TileSource, &'a Cancel);
+impl TileSource for Asking<'_> {
+    fn frame(&self) -> fid_geo_types::FrameRef {
+        self.0.frame()
+    }
+    fn origin(&self) -> std::result::Result<[f64; 3], PolyError> {
+        self.0.origin()
+    }
+    fn visit(&self, bounds: Option<&Aabb>, emit: &mut Visitor<'_>) -> std::result::Result<(), PolyError> {
+        let mut seen = 0u64;
+        let poll = || if self.1.is_cancelled() { Err(PolyError::Cancelled) } else { Ok(()) };
+        poll()?;
+        self.0.visit(bounds, &mut |id, point, normal| {
+            seen += 1;
+            if seen.is_multiple_of(4096) {
+                poll()?;
+            }
+            emit(id, point, normal)
+        })
+    }
+}
+
+/// The points of a cloud with a normal each.
+struct Whole<'a>(&'a PointCloud);
+impl TileSource for Whole<'_> {
+    fn frame(&self) -> fid_geo_types::FrameRef {
+        self.0.frame()
+    }
+    fn origin(&self) -> std::result::Result<[f64; 3], PolyError> {
+        Ok(self.0.aabb().map_err(|_| PolyError::Inconsistent)?.min())
+    }
+    fn visit(&self, bounds: Option<&Aabb>, emit: &mut Visitor<'_>) -> std::result::Result<(), PolyError> {
+        for id in 0..self.0.len() {
+            let p = self.0.point(id).ok_or(PolyError::Inconsistent)?;
+            if bounds.is_none_or(|b| b.contains(p)) {
+                emit(id, p, self.0.attributes().normal_at(id))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Partial<'a>(&'a PointCloud, &'a Normals);
 impl TileSource for Partial<'_> {
     fn frame(&self) -> fid_geo_types::FrameRef {
@@ -109,7 +152,7 @@ pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
 pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
-    let made = reconstruct(cloud, a, q)?;
+    let made = reconstruct(p, cloud, a, q)?;
     finish(p, vec![handle], &[cloud], made)
 }
 
@@ -252,6 +295,7 @@ fn change(report: &CValue) -> Option<ShapeChange> {
 
 /// The checked mesh of one cloud, and its report. Also the last step of `mesh.polygonize_scans`.
 pub(super) fn reconstruct(
+    project: &Project,
     cloud: &Cloud,
     a: &Args,
     q: Option<(&dyn TileSource, &dyn Queries)>,
@@ -277,12 +321,16 @@ pub(super) fn reconstruct(
     prep.smoothing = a.flag("smoothing");
     prep.sharp_edges = !a.has("sharp_edges") || a.flag("sharp_edges");
     let params = ReconParams { prep, g };
+    let cancel = &project.cancel;
     let out = if let Some((tiles, _)) = q {
-        ooc::tiled_source_with::<Scratch>(tiles, &params, budget)?
+        ooc::tiled_source_with::<Scratch>(&Asking(tiles, cancel), &params, budget)?
     } else if let Some(channel) = &cloud.sparse {
-        ooc::tiled_source_with::<Scratch>(&Partial(c, channel), &params, budget)?
-    } else {
+        ooc::tiled_source_with::<Scratch>(&Asking(&Partial(c, channel), cancel), &params, budget)?
+    } else if ooc::memory_estimate(c.len()) <= budget.bytes {
+        // Small enough to be quick.
         ooc::dense_with::<Scratch>(c, &params, budget)?
+    } else {
+        ooc::tiled_source_with::<Scratch>(&Asking(&Whole(c), cancel), &params, budget)?
     };
     let index;
     let queries = if let Some((_, query)) = q {
@@ -296,6 +344,9 @@ pub(super) fn reconstruct(
     let mut max: f64 = 0.;
     let mut off = vec![0.; out.mesh.vertex_count() as usize];
     for i in 0..out.mesh.vertex_count() {
+        if i.is_multiple_of(64) && cancel.is_cancelled() {
+            return Err(PolyError::Cancelled.into());
+        }
         let point = out.mesh.vertex(i).ok_or_else(bad)?;
         let squared = if let Some(queries) = queries {
             queries.knn(point, 1)?.first().ok_or_else(bad)?.dist2

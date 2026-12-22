@@ -119,7 +119,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     if p.cancel.is_cancelled() {
         return Err(PolyError::Cancelled.into());
     }
-    let mut made = poly::reconstruct(&kept, a, None)?;
+    let mut made = poly::reconstruct(p, &kept, a, None)?;
     let CValue::Obj(report) = &mut made.report else { return Err(bad()) };
     // That digest is of the reduced cloud, which is no element; the journal names the inputs.
     report.remove("input_digest");
