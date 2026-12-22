@@ -1182,7 +1182,9 @@ fn request_param(o: &BTreeMap<String, CValue>, what: &str) -> Result<RequestId, 
 
 /// `request.list_requests@1` (REQ-007): the caller's own requests (same principal kind and
 /// identity), or every request for a `human` caller, by filing sequence, optionally only
-/// those in `state`. Parameters `{state?}`; result `{requests: [record]}`.
+/// those in `state`. Parameters `{state?}`; result `{requests: [record], not_shown?}`. `not_shown`
+/// counts what others asked, for a script alone: a person who did not confirm that they are one is a
+/// script here, and must not take their list for the whole one. An agent is told of no other request.
 pub fn list_requests(book: &RequestBook, caller: &Principal, params: &CValue) -> Result<CValue, BusError> {
     let o = fields(params, "parameters", &[], &["state"])?;
     let state = match o.get("state") {
@@ -1199,7 +1201,13 @@ pub fn list_requests(book: &RequestBook, caller: &Principal, params: &CValue) ->
         .filter(|r| state.is_none_or(|s| r.state == s))
         .map(RequestRecord::to_value)
         .collect();
-    Ok(obj([("requests", CValue::Arr(requests))]))
+    let mut result = BTreeMap::from([("requests".to_owned(), CValue::Arr(requests))]);
+    let hidden = |r: &&RequestRecord| !all && r.requester != me && state.is_none_or(|s| r.state == s);
+    let others = book.records().into_iter().filter(hidden).count();
+    if others > 0 && caller.kind() == PrincipalKind::Script {
+        result.insert("not_shown".to_owned(), CValue::Num(others as f64));
+    }
+    Ok(CValue::Obj(result))
 }
 
 /// The handler of `request.withdraw_request@1` (REQ-005): parameters `{request}`; only the
@@ -1415,7 +1423,23 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: object(&[], obj([("state", state_schema())])),
             result: object(
                 &["requests"],
-                obj([("requests", obj([("type", text("array")), ("items", record_schema())]))]),
+                obj([
+                    (
+                        "not_shown",
+                        obj([
+                            ("type", text("integer")),
+                            ("minimum", CValue::Num(1.0)),
+                            (
+                                "description",
+                                text(
+                                    "How many requests of others there are. Only a person whom this computer \
+                                     confirmed sees them.",
+                                ),
+                            ),
+                        ]),
+                    ),
+                    ("requests", obj([("type", text("array")), ("items", record_schema())])),
+                ]),
             ),
             side_effect: "R0",
             projection: "exposed",
