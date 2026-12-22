@@ -45,3 +45,9 @@ A name that somebody types is resolved before the call, so the entry has the ID,
 - Point 3 for replay: `journal.replay_exact@1` runs each entry on the state that it was made on, where its entities exist, so the check changes nothing there. A bus that repeats an entry on another state has to leave the check out.
 - Groups and stages have IDs and names too, but are not in the list of elements. Their parameters are not marked yet, since a name could not be found.
 - Alignments by name: `align.list_alignments@1` gives them no name. That comes first, by the owner of `align.*`.
+- The members of groups and layers (`add` and `remove` of `geo.assign_group@1` and `geo.assign_layer@1`) name a body and a face inside of an object, where neither the command line nor the bus looks yet.
+
+## What the first build taught
+
+- The bus only knows what its view of the project knows. The results of scan commands stand in the journal and in no tree, so the view has to give them too, or a mark refuses what the command takes.
+- In a program, an ID that an earlier step answered with is a text. A parameter with `entity` takes it, and an element of any kind.
