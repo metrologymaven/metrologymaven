@@ -21,7 +21,7 @@ mod display;
 mod points;
 pub use display::{DisplayFrame, Displays};
 
-struct Interactive {
+pub(crate) struct Interactive {
     tool: String,
     initial: Arc<Store>,
     displays: Displays,
@@ -31,7 +31,7 @@ struct Interactive {
     geometry: Arc<dyn GeometryHost>,
     scan: Option<Arc<crate::scan::Host>>,
 }
-fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
+pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
     let Some(CValue::Str(name)) = o.get("view") else { return Err(invalid("UnknownView")) };
     let view = store
@@ -46,7 +46,7 @@ fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError
     Ok((name.clone(), view))
 }
 
-fn scene(targets: &Targets) -> Result<(Scene, IdTable), BusError> {
+pub(crate) fn scene(targets: &Targets) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
     for (&entity, t) in targets {
@@ -95,6 +95,19 @@ fn scene(targets: &Targets) -> Result<(Scene, IdTable), BusError> {
     Ok((scene, table))
 }
 impl Interactive {
+    pub(crate) fn new(parts: &ProjectParts, tool: String) -> Self {
+        Interactive {
+            tool,
+            initial: parts.free.viewport.clone(),
+            namespace: parts.namespace,
+            displays: parts.free.displays.clone(),
+            revisions: parts.revisions.clone(),
+            branches: parts.branches.clone(),
+            geometry: parts.geometry.clone(),
+            scan: parts.scan.clone(),
+        }
+    }
+
     fn source(&self, store: &Store, id: &str, heads: &multi::Branches) -> Result<Option<Digest>, BusError> {
         if store.layout.is_none() || !store.viewports.contains_key(id) {
             return Ok(None);
@@ -112,7 +125,7 @@ impl Interactive {
             .ok_or_else(|| invalid("UnknownBranch"))
     }
 
-    fn targets(
+    pub(crate) fn targets(
         &self,
         active: &dyn StateView,
         ctx: &HandlerCtx,
@@ -232,19 +245,7 @@ impl Handler for Interactive {
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
-        set.register(
-            def,
-            Box::new(Interactive {
-                tool,
-                initial: parts.free.viewport.clone(),
-                namespace: parts.namespace,
-                displays: parts.free.displays.clone(),
-                revisions: parts.revisions.clone(),
-                branches: parts.branches.clone(),
-                geometry: parts.geometry.clone(),
-                scan: parts.scan.clone(),
-            }),
-        )?;
+        set.register(def, Box::new(Interactive::new(parts, tool)))?;
     }
     Ok(())
 }

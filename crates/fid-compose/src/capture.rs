@@ -1,0 +1,648 @@
+//! `VIZ.CAPTURE` on the open project's bus: scripted animations and the attachment of the video
+//! segments made from them.
+//!
+//! `capture.render_animation@1` shows either the project's geometry or one deviation field. For a
+//! field every colour comes from the committed field, the committed colour map and the kernel's
+//! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
+//! those digests by the manifest, never values of record (C2).
+use crate::{
+    scan::{Host, Snapshot},
+    sources::ProjectParts,
+    views::{self, interactive::Interactive},
+};
+use fid_bus::{
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
+    handler::{
+        Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
+        ValidParams,
+    },
+};
+use fid_bus_api::{ApiReply, BusCall};
+use fid_canon::CValue as V;
+use fid_capture::{
+    anim::{self, AnimError, Axis, Frame},
+    rec::policy::{Decision, MediaKind, Permission, Policy, Recording, RecordingPolicy},
+    shot::{self, Background, Format, ShotError},
+};
+use fid_capture_video::{
+    encode::{Av1Encoder, EncodeParams, Preset, TimedFrame},
+    pipe::{Finished, FrameMeta, SegmentWriter, Source, FORMAT as SEGMENT_FORMAT},
+};
+use fid_geo_cmd::scan_def::{obj, text};
+use fid_geo_frame::{Rigid, Transform};
+use fid_geo_ooc::ChunkStore;
+use fid_overlay::{
+    cmap::spec::{self, Catalogue, Mode, Resolution},
+    legend::{self, Legend, Pen},
+};
+use fid_project::{uuid_v7, Uuid};
+use fid_project_cmd::SharedSource;
+use fid_render::{
+    headless::{HeadlessError, Renderer},
+    scene::idtab::{IdTable, Identity},
+};
+use fid_scan_cmd::Element;
+use fid_scan_cmp::band::NO_DATA;
+use fid_types::{CommandId, Digest};
+use fid_view::{
+    draw::{cross, sub, unit, Mesh, MeshDisplayMode, Point, Rgb, Scene, Sprite, Triangle, Vertex},
+    named::Store,
+    nav::{fit_camera, BoundingSphere, StdView},
+    state::{default_view_state, LegendLayoutRef, Projection, ViewState},
+};
+use fid_view_defs::capture::{ATTACH_SEGMENT, RENDER_ANIMATION};
+use std::{collections::BTreeMap, sync::Arc};
+
+const DOMAIN: &str = "capture@1";
+const OPERATION: &str = "ProjectOperation";
+/// Identity of the legend in the scene. It names no project entity.
+const LEGEND_ID: Uuid = Uuid::from_u128(0x6c65_6765_6e64_5000_8000_0000_0000_0001);
+/// Largest stored segment or manifest that an attachment reads back.
+const MAX_MANIFEST: u64 = 8 << 20;
+
+/// The declared defaults of the four policy keys, for a host that reads no settings file.
+pub(crate) fn default_policy() -> RecordingPolicy {
+    RecordingPolicy::from_policy(Policy {
+        recording: Some(Recording::Allowed),
+        window_capture: Some(Permission::Allowed),
+        screenshots: Some(Permission::Allowed),
+        retention_days: Some(0),
+    })
+}
+
+fn bad(reason: &str) -> BusError {
+    BusError::Validation(ValidationReason::Schema, Detail::new(reason))
+}
+fn missing(reason: &str) -> BusError {
+    BusError::Precondition(PreconditionReason::False, Detail::new(reason))
+}
+fn storage(reason: &str) -> BusError {
+    BusError::Internal(InternalReason::Storage, Detail::new(reason))
+}
+impl From<Refusal> for HandlerError {
+    fn from(e: Refusal) -> Self {
+        e.0.into()
+    }
+}
+struct Refusal(BusError);
+impl From<AnimError> for Refusal {
+    fn from(e: AnimError) -> Self {
+        Self(bad(&e.to_string()))
+    }
+}
+impl From<ShotError> for Refusal {
+    fn from(e: ShotError) -> Self {
+        Self(match e {
+            ShotError::Render(HeadlessError::NoAdapter) => missing("NoAdapter"),
+            e => bad(&e.to_string()),
+        })
+    }
+}
+impl From<legend::Error> for Refusal {
+    fn from(e: legend::Error) -> Self {
+        Self(bad(&format!("legend: {e:?}")))
+    }
+}
+
+fn allowed(policy: &RecordingPolicy, kind: MediaKind) -> Result<(), BusError> {
+    match policy.check(kind) {
+        Decision::Allow => Ok(()),
+        refused => {
+            Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&format!("PolicyForbidden: {refused}"))))
+        }
+    }
+}
+
+struct Args<'a>(&'a BTreeMap<String, V>);
+impl<'a> Args<'a> {
+    fn of(v: &'a V) -> Result<Self, BusError> {
+        if let V::Obj(o) = v {
+            Ok(Self(o))
+        } else {
+            Err(bad("InvalidParams"))
+        }
+    }
+    fn text(&self, key: &str) -> Result<Option<&'a str>, BusError> {
+        match self.0.get(key) {
+            None => Ok(None),
+            Some(V::Str(s)) => Ok(Some(s)),
+            Some(_) => Err(bad("InvalidParams")),
+        }
+    }
+    fn flag(&self, key: &str) -> Result<bool, BusError> {
+        match self.0.get(key) {
+            None => Ok(false),
+            Some(V::Bool(b)) => Ok(*b),
+            Some(_) => Err(bad("InvalidParams")),
+        }
+    }
+    fn count(&self, key: &str) -> Result<Option<u32>, BusError> {
+        match self.0.get(key) {
+            None => Ok(None),
+            Some(V::Num(n)) if n.fract() == 0. && (0. ..=4_294_967_295.).contains(n) => Ok(Some(*n as u32)),
+            Some(_) => Err(bad("InvalidParams")),
+        }
+    }
+    fn need(&self, key: &str) -> Result<&'a str, BusError> {
+        self.text(key)?.ok_or_else(|| bad("InvalidParams"))
+    }
+    fn size(&self, key: &str) -> Result<u32, BusError> {
+        self.count(key)?.ok_or_else(|| bad("InvalidParams"))
+    }
+}
+
+/// What the frames show, and what the manifest says about it.
+struct Subject {
+    scene: Scene,
+    ids: IdTable,
+    colormap: Option<Digest>,
+    legend: Option<(Legend, Pen)>,
+    about: BTreeMap<String, V>,
+}
+
+/// Unit normals by the area of the triangles around each vertex.
+fn smooth(mesh: &mut Mesh) {
+    let mut sums = vec![[0.; 3]; mesh.vertices.len()];
+    for t in &mesh.triangles {
+        let Some([a, b, c]) = mesh.triangle(t) else { continue };
+        let n = cross(sub(b.position, a.position), sub(c.position, a.position));
+        for i in t.corners {
+            if let Some(s) = sums.get_mut(i as usize) {
+                *s = std::array::from_fn(|k| s[k] + n[k]);
+            }
+        }
+    }
+    for (v, n) in mesh.vertices.iter_mut().zip(sums) {
+        let n = unit(n);
+        // A vertex of no triangle is never drawn.
+        v.normal = if n == [0.; 3] { [0., 0., 1.] } else { n };
+    }
+}
+
+fn bounds(scene: &Scene) -> Option<BoundingSphere> {
+    let points = scene
+        .meshes
+        .iter()
+        .flat_map(|m| m.vertices.iter().map(|v| v.position))
+        .chain(scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position)));
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    BoundingSphere::from_aabb(lo, hi)
+}
+
+/// The actual geometry of a deviation field, placed by the alignment of the comparison and
+/// coloured by its committed colour map. A mesh triangle takes the middle one of the bands of its
+/// three measured vertices, and the colour of no value if any of them has none.
+fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx) -> Result<Subject, Refusal> {
+    let refuse = |s: &str| Refusal(missing(s));
+    let id = Uuid::parse(id).map_err(|_| Refusal(bad("unknown_field")))?;
+    let Some(Element::Field { actual, field }) = state.project.elements.get(&id) else {
+        return Err(refuse("unknown_field"));
+    };
+    let map = state.color_maps.get(&id).ok_or_else(|| refuse("unknown_color_map"))?;
+    let input = map.input();
+    if input.mode != Mode::Stepped {
+        return Err(refuse("a continuous colour map has no bands to show"));
+    }
+    let resolution = if input.edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
+    let catalogue = Catalogue::shipped(resolution).map_err(|_| refuse("unknown_palette"))?;
+    let bands = spec::to_band_set(map).map_err(|_| refuse("scan.cmp.bad_band_set"))?;
+    let binned = state
+        .project
+        .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
+        .map_err(|e| refuse(e.code()))?;
+    let legend = Legend::new(map, &catalogue, &binned, field.digest())?;
+    // The rows are highest band first.
+    let colours: Vec<Rgb> = legend.rows.iter().rev().map(|r| legend::linear(r.colour)).collect();
+    let none = legend::linear(legend.no_data_colour);
+    let colour = |bin: u16| if bin == NO_DATA { Some(none) } else { colours.get(usize::from(bin)).copied() };
+    let pose = Uuid::parse(&field.provenance().alignment_id)
+        .ok()
+        .and_then(|k| state.project.elements.get(&k))
+        .map_or(Rigid::IDENTITY, |e| if let Element::Alignment { pose, .. } = e { *pose } else { Rigid::IDENTITY });
+    let place = |p: Point| Transform::Rigid(pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
+
+    let mut ids = IdTable::new();
+    let rid = ids.register(Some(Identity::Entity(*actual))).map_err(|_| refuse("TooManyEntities"))?.get();
+    let mut scene = Scene::default();
+    let narrow = |n: u64| u32::try_from(n).map_err(|_| refuse("MeshTooLarge"));
+    if let Ok(view) = state.project.mesh(*actual) {
+        let source = view.mesh();
+        let vertices = (0..source.vertex_count())
+            .map(|i| Ok(Vertex::at(place(source.vertex(i).ok_or_else(|| refuse("InvalidGeometry"))?)?, [0., 0., 1.])))
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        if vertices.len() != binned.bins.len() {
+            return Err(refuse("geo.selection.stale"));
+        }
+        let mut triangles = Vec::with_capacity(source.triangle_count() as usize);
+        for (i, corners) in source.triangles().enumerate() {
+            let mut of = [NO_DATA; 3];
+            for (b, &c) in of.iter_mut().zip(&corners) {
+                *b = *binned.bins.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?;
+            }
+            of.sort_unstable();
+            // The marker of no value sorts last.
+            let bin = if of[2] == NO_DATA { NO_DATA } else { of[1] };
+            triangles.push(Triangle {
+                id: [rid, narrow(i as u64)?],
+                corners: [narrow(corners[0])?, narrow(corners[1])?, narrow(corners[2])?],
+                colour: colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?,
+            });
+        }
+        let mut mesh =
+            Mesh { entity: *actual, vertices, triangles, mode: MeshDisplayMode::Shaded, cap_id: None, exaggeration: 1 };
+        smooth(&mut mesh);
+        scene.meshes.push(mesh);
+    } else {
+        let cloud = state.project.cloud(*actual).map_err(|e| refuse(e.code))?;
+        let mut sprites = Vec::with_capacity(binned.bins.len());
+        for (i, &bin) in binned.bins.iter().enumerate() {
+            sprites.push(Sprite {
+                id: [rid, narrow(i as u64)?],
+                position: place(cloud.data.point(i as u64).ok_or_else(|| refuse("InvalidGeometry"))?)?,
+                colour: colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?,
+                size_px: 5,
+            });
+        }
+        scene.points.push((*actual, sprites));
+    }
+    let mut about = BTreeMap::from([
+        ("field".to_owned(), text(&id.to_string())),
+        ("field_digest".to_owned(), text(field.digest().as_str())),
+        ("colormap_digest".to_owned(), text(map.digest().as_str())),
+        ("band_set_digest".to_owned(), text(binned.band_set_digest.as_str())),
+    ]);
+    let legend = if with_legend {
+        about.insert("legend".into(), legend.to_value());
+        about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+        Some((legend, Pen::new()?))
+    } else {
+        None
+    };
+    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, about })
+}
+
+struct Animation {
+    viewer: Interactive,
+    initial: Arc<Store>,
+    scan: Option<Arc<Host>>,
+    ids: SharedSource,
+    policy: RecordingPolicy,
+}
+
+impl Animation {
+    fn subject(&self, args: &Args<'_>, state: &dyn StateView, ctx: &HandlerCtx) -> Result<Subject, HandlerError> {
+        let with_legend = args.flag("legend")?;
+        if let Some(field) = args.text("field")? {
+            let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
+            let snapshot = host.snapshot(state, ctx.cancel())?;
+            return Ok(field_subject(field, with_legend, &snapshot, ctx)?);
+        }
+        if with_legend {
+            return Err(bad("legend needs field").into());
+        }
+        let (mut scene, ids) = views::interactive::scene(&self.viewer.targets(state, ctx, None)?)?;
+        scene.meshes.iter_mut().for_each(smooth);
+        Ok(Subject { scene, ids, colormap: None, legend: None, about: BTreeMap::new() })
+    }
+
+    /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
+    /// picture that the legend leaves free.
+    fn view(&self, name: &str, store: &Store, subject: &Subject, size: [u32; 2]) -> Result<ViewState, BusError> {
+        let mut view = if let Some(which) = name.strip_prefix("fit:") {
+            let which = StdView::ALL.into_iter().find(|v| v.as_str() == which).ok_or_else(|| bad("UnknownView"))?;
+            let mut view = default_view_state(size[0], size[1]);
+            let (dir, up) = which.local_dir_and_up();
+            view.camera.eye_m = dir.map(|d| -d);
+            view.camera.target_m = [0.; 3];
+            view.camera.up = up;
+            let sphere = bounds(&subject.scene).ok_or_else(|| missing("nothing to show"))?;
+            let reserved =
+                if subject.legend.is_some() { legend::reserved_px(&view).min(f64::from(size[0]) / 2.) } else { 0. };
+            let mut free = view.viewport;
+            free.width_px = (f64::from(size[0]) - reserved) as u32;
+            let c = &mut view.camera;
+            *c = fit_camera(c, sphere, free);
+            // The picture is as high as the free part, so the scale is the same; only the centre
+            // moves right by half of what the legend takes.
+            let right = unit(cross(sub(c.target_m, c.eye_m), c.up));
+            let distance = fid_view::draw::dot(sub(c.target_m, c.eye_m), sub(c.target_m, c.eye_m)).sqrt();
+            let metres_per_px = match c.projection {
+                Projection::Perspective { fov_y_rad } => 2. * distance * (fov_y_rad / 2.).tan() / f64::from(size[1]),
+                Projection::Ortho { height_m } => height_m / f64::from(size[1]),
+            };
+            let shift = reserved / 2. * metres_per_px;
+            for k in 0..3 {
+                c.eye_m[k] -= right[k] * shift;
+                c.target_m[k] -= right[k] * shift;
+            }
+            view
+        } else {
+            views::interactive::view_state(store, &obj([("view", text(name))]))?.1
+        };
+        view.viewport.width_px = size[0];
+        view.viewport.height_px = size[1];
+        view.colormap = subject.colormap;
+        if let Some((legend, _)) = &subject.legend {
+            view.legend = Some(LegendLayoutRef(legend.digest().map_err(|_| bad("legend"))?));
+        }
+        Ok(view)
+    }
+
+    fn run(
+        &self,
+        state: &dyn StateView,
+        params: &V,
+        ctx: &HandlerCtx,
+        dry_run: bool,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        let args = Args::of(params)?;
+        allowed(&self.policy, MediaKind::Screenshot)?;
+        let fps = args.count("video_fps")?;
+        if fps.is_some() {
+            allowed(&self.policy, MediaKind::ViewportVideo)?;
+        }
+        let size = [args.size("width")?, args.size("height")?];
+        let format = Format {
+            width: size[0],
+            height: size[1],
+            background: Background::parse(args.text("background")?.unwrap_or("theme"))
+                .ok_or_else(|| bad("bad background"))?,
+            supersample: args.count("supersample")?.unwrap_or(1),
+        };
+        if !size.iter().all(|v| shot::SIDE_PX.contains(v)) {
+            return Err(bad("SizeExceedsAdapterLimit").into());
+        }
+        // Everything that can be refused is refused before the first pixel.
+        let turntable = args.flag("turntable")?;
+        let path = match args.0.get("views") {
+            None => None,
+            Some(V::Arr(list)) => Some(
+                list.iter()
+                    .map(|v| if let V::Str(s) = v { Ok(s.as_str()) } else { Err(bad("InvalidParams")) })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err(bad("InvalidParams").into()),
+        };
+        let each = args.count("frames_per_segment")?;
+        let given = |keys: &[&str]| keys.iter().any(|k| args.0.contains_key(*k));
+        let total = match (&path, turntable) {
+            (None, true) if !given(&["frames_per_segment"]) => u64::from(args.size("frames")?),
+            (Some(views), false) if !given(&["axis", "angle", "frames", "start_view"]) => {
+                (views.len() as u64).saturating_sub(1) * u64::from(each.ok_or_else(|| bad("InvalidParams"))?)
+            }
+            _ => return Err(bad("give either turntable or views").into()),
+        };
+        let count = anim::check_size(total, size[0], size[1]).map_err(Refusal::from)?;
+        let axis = Axis::parse(args.text("axis")?.unwrap_or("0,0,0:0,0,1")).map_err(Refusal::from)?;
+        let angle = anim::parse_angle(args.text("angle")?.unwrap_or("360")).map_err(Refusal::from)?;
+
+        let mut subject = self.subject(&args, state, ctx)?;
+        let store = views::snapshot(state, &self.initial)?;
+        let cameras = match &path {
+            None => {
+                let start = self.view(args.text("start_view")?.unwrap_or("main"), &store, &subject, size)?;
+                anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
+            }
+            Some(names) => {
+                let views =
+                    names.iter().map(|n| self.view(n, &store, &subject, size)).collect::<Result<Vec<_>, _>>()?;
+                anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
+            }
+        };
+        if dry_run {
+            // Nothing is rendered or stored, so there is no digest to report.
+            return Ok((vec![], Some(obj([("frame_count", V::Num(f64::from(count)))]))));
+        }
+        let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
+        let blobs = host.store().blobs();
+        let mut refs = Vec::new();
+        let mut put = |bytes: &[u8]| -> Result<Digest, BusError> {
+            let d = Digest::from_bytes(blobs.put_blob(bytes).map_err(|_| storage("StorageFull"))?);
+            refs.push(d);
+            Ok(d)
+        };
+        let recording = {
+            let (ms, bits) = self
+                .ids
+                .lock()
+                .map_err(|_| storage("id source"))?
+                .draw_v7()
+                .map_err(|e| storage(&format!("recording id: {e}")))?;
+            uuid_v7(ms, &bits).map_err(|e| storage(&format!("recording id: {e}")))?
+        };
+        let mut video = fps.map(|fps| {
+            let params =
+                EncodeParams { width: size[0], height: size[1], preset: Preset::Quality, fps_hint: fps, threads: 0 };
+            (fps, SegmentWriter::new(Av1Encoder::new(), params, recording.to_string(), Source::Animation))
+        });
+        let epoch = crate::host_time().mono_ns;
+        let mut segments: Vec<V> = Vec::new();
+        let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
+        let mut frames = Vec::with_capacity(cameras.len());
+        let mut base: Option<shot::Still> = None;
+        for (i, view) in cameras.into_iter().enumerate() {
+            if ctx.cancel().is_cancelled() {
+                return Err(HandlerError::Cancelled);
+            }
+            let fixed = subject.scene.meshes.len();
+            if let Some((legend, pen)) = &subject.legend {
+                let mesh = legend::draw(legend, pen, &view, LEGEND_ID, &mut subject.ids).map_err(Refusal::from)?;
+                subject.scene.meshes.push(mesh);
+            }
+            let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
+            subject.scene.meshes.truncate(fixed);
+            let image = put(&shot::png(&still).map_err(Refusal::from)?)?;
+            frames.push(Frame { image, render: still.render.image_sha256, view });
+            if let Some((fps, writer)) = &mut video {
+                let mono_ns = epoch + i as u64 * 1_000_000_000 / u64::from(*fps);
+                let frame = TimedFrame { rgba: still.rgba.as_slice().into(), width: size[0], height: size[1], mono_ns };
+                let done = writer.push(&frame, FrameMeta::default()).map_err(|e| bad(&format!("video: {e:?}")))?;
+                if let Some(s) = done {
+                    segments.push(keep(s, &mut put)?);
+                }
+            }
+            base.get_or_insert(still);
+        }
+        if let Some((_, writer)) = &mut video {
+            if let Some(s) = writer.finish().map_err(|e| bad(&format!("video: {e:?}")))? {
+                segments.push(keep(s, &mut put)?);
+            }
+        }
+        let first = base.ok_or_else(|| bad("NoFrames"))?.render;
+        let mut about = subject.about;
+        let mut request = args.0.clone();
+        // How the frames are played back is not part of the sequence.
+        request.remove("video_fps");
+        about.extend([
+            ("request".to_owned(), V::Obj(request)),
+            ("width".to_owned(), V::Num(size[0].into())),
+            ("height".to_owned(), V::Num(size[1].into())),
+            ("supersample".to_owned(), V::Num(format.supersample.into())),
+            // Of the geometry: the legend is placed anew in every frame.
+            ("scene_digest".to_owned(), text(subject.scene.digest().as_str())),
+            ("kernel_manifest".to_owned(), text(&format!("sha256:{}", hex(&crate::NO_KERNEL_MANIFEST.0)))),
+            ("adapter".to_owned(), text(&first.adapter)),
+            ("tier".to_owned(), text(&format!("{:?}", first.tier))),
+        ]);
+        let bytes = anim::manifest(about, &frames).ok_or_else(|| storage("manifest"))?;
+        let manifest = put(&bytes)?;
+        let mut result = BTreeMap::from([
+            ("manifest_digest".to_owned(), text(manifest.as_str())),
+            ("frame_count".to_owned(), V::Num(f64::from(count))),
+        ]);
+        if !segments.is_empty() {
+            result.insert("recording_id".into(), text(&recording.to_string()));
+            result.insert("segments".into(), V::Arr(segments));
+        }
+        let mut body = BTreeMap::from([
+            ("domain".to_owned(), text(DOMAIN)),
+            ("command".to_owned(), text(RENDER_ANIMATION)),
+            ("blob_refs".to_owned(), references(&refs, blobs)?),
+        ]);
+        body.extend(result.clone());
+        Ok((vec![Event::new(EventType::new(OPERATION)?, V::Obj(body))], Some(V::Obj(result))))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The entry names every stored object, in groups when there are too many for one entry.
+fn references(all: &[Digest], blobs: &dyn ChunkStore) -> Result<V, BusError> {
+    let mut all = all.to_vec();
+    all.sort_unstable();
+    all.dedup();
+    let mut out = Vec::new();
+    if all.len() <= fid_journal::append::MAX_BLOBS / 2 {
+        out = all;
+    } else {
+        for group in all.chunks(fid_store::cas::MAX_REFERENCES) {
+            let bytes = fid_store::cas::reference_group(group).map_err(|_| storage("reference group"))?;
+            out.push(Digest::from_bytes(blobs.put_blob(&bytes).map_err(|_| storage("StorageFull"))?));
+        }
+    }
+    Ok(V::Arr(out.iter().map(|d| text(d.as_str())).collect()))
+}
+
+fn keep(s: Finished, put: &mut dyn FnMut(&[u8]) -> Result<Digest, BusError>) -> Result<V, BusError> {
+    if (put(&s.webm)?, put(&s.manifest)?) != (s.segment_digest, s.manifest_digest) {
+        return Err(storage("segment digest"));
+    }
+    Ok(obj([
+        ("seq", V::Num(s.seq.into())),
+        ("segment", text(s.segment_digest.as_str())),
+        ("manifest", text(s.manifest_digest.as_str())),
+    ]))
+}
+
+impl Handler for Animation {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        Animation::run(self, view, p.value(), ctx, false).map(|(events, _)| events)
+    }
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        p: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        Animation::run(self, view, p.value(), ctx, false)
+    }
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        p: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let (events, result) = Animation::run(self, view, p.value(), ctx, caps.dry_run())?;
+        Ok(HandlerOutcome::with_result(events, result))
+    }
+}
+
+/// `capture.attach_segment@1`: the segment and its manifest are in the store and belong together.
+struct Attach(Option<Arc<Host>>);
+impl Handler for Attach {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, p, ctx).map(|(events, _)| events)
+    }
+    fn run_with_result(
+        &self,
+        _: &dyn StateView,
+        p: &ValidParams,
+        _: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        let args = Args::of(p.value())?;
+        let digest = |key: &str| Digest::parse(args.need(key)?).map_err(|_| bad("bad digest"));
+        let (segment, manifest) = (digest("segment")?, digest("manifest")?);
+        let host = self.0.as_ref().ok_or_else(|| missing("scan project not open"))?;
+        let blobs = host.store().blobs();
+        let unknown = |_| missing("UnknownMedia");
+        // The read checks the bytes against the digest.
+        blobs.read_object(&segment, fid_capture_video::encode::MAX_SEGMENT_BYTES).map_err(unknown)?;
+        let raw = blobs.read_object(&manifest, MAX_MANIFEST).map_err(unknown)?;
+        let said = fid_canon::parse_with_limits(&raw, raw.len(), 8).map_err(|_| bad("bad segment manifest"))?;
+        let said = Args::of(&said)?;
+        if said.need("format")? != SEGMENT_FORMAT
+            || said.need("segment_sha256")? != segment.as_str()
+            || said.need("recording_id")? != args.need("recording_id")?
+            || said.need("source")? != args.need("source")?
+            || said.size("seq")? != args.size("seq")?
+        {
+            return Err(bad("the segment manifest says something else").into());
+        }
+        let mut body = args.0.clone();
+        body.insert("domain".into(), text(DOMAIN));
+        body.insert("command".into(), text(ATTACH_SEGMENT));
+        body.insert("blob_refs".into(), V::Arr(vec![text(segment.as_str()), text(manifest.as_str())]));
+        let result = obj([("segment", text(segment.as_str()))]);
+        Ok((vec![Event::new(EventType::new(OPERATION)?, V::Obj(body))], Some(result)))
+    }
+}
+
+pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    for def in fid_view_defs::capture::command_defs().map_err(|_| bad("capture declarations"))? {
+        let id = format!("{}@{}", def.id, def.major);
+        let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
+            Box::new(Attach(parts.scan.clone()))
+        } else {
+            Box::new(Animation {
+                viewer: Interactive::new(parts, id),
+                initial: Arc::clone(&parts.free.viewport),
+                scan: parts.scan.clone(),
+                ids: Arc::clone(&parts.ids),
+                policy: parts.free.capture_policy.clone(),
+            })
+        };
+        set.register(def, handler)?;
+    }
+    Ok(())
+}
+
+/// The attachments that follow a committed animation: one internal call per segment, in order,
+/// on the port that rendered it, so each is an entry of the same principal.
+pub(crate) fn attachments(call: &BusCall, reply: &ApiReply) -> Vec<BusCall> {
+    let ApiReply::Committed { result: Some(V::Obj(result)), .. } = reply else { return vec![] };
+    if call.dry_run || call.command.as_str() != RENDER_ANIMATION {
+        return vec![];
+    }
+    let (Some(recording), Some(V::Arr(segments))) = (result.get("recording_id"), result.get("segments")) else {
+        return vec![];
+    };
+    let Ok(command) = CommandId::parse(ATTACH_SEGMENT) else { return vec![] };
+    segments
+        .iter()
+        .filter_map(|s| {
+            let V::Obj(mut params) = s.clone() else { return None };
+            params.insert("recording_id".into(), recording.clone());
+            params.insert("source".into(), text(Source::Animation.as_str()));
+            Some(BusCall { command: command.clone(), params: V::Obj(params), dry_run: false })
+        })
+        .collect()
+}

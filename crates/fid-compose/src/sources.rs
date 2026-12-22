@@ -95,6 +95,8 @@ pub struct FreeParts {
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
+    /// The org recording policy the capture commands ask first.
+    pub capture_policy: fid_capture::rec::policy::RecordingPolicy,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -188,7 +190,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 37] = [
+pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -197,6 +199,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-agent", none),
     src("fid-align", crate::inspection::align),
     src("fid-bus", none),
+    src("fid-capture", crate::capture::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),

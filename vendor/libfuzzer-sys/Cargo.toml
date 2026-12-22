@@ -1,0 +1,9 @@
+# D-073: an empty crate in place of `libfuzzer-sys` (NCSA, not on the licence allowlist), which
+# `rav1e` names only for `cfg(fuzzing)`. No build of this workspace compiles it.
+[package]
+name = "libfuzzer-sys"
+description = "Empty: keeps rav1e's fuzzing-only dependency out of the workspace (decision D-073)"
+version = "0.4.13"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false

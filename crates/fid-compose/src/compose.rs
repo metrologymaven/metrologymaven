@@ -275,6 +275,7 @@ impl Composition {
             viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
+            capture_policy: crate::capture::default_policy(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
@@ -367,6 +368,12 @@ impl Composition {
     /// Use the same approved filesystem snapshot as the host that opened the project.
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
+        self
+    }
+
+    /// The org recording policy of this machine. Without this call the declared defaults hold.
+    pub fn with_capture_policy(mut self, policy: fid_capture::rec::policy::RecordingPolicy) -> Self {
+        self.free.capture_policy = policy;
         self
     }
 

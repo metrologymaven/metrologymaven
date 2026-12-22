@@ -44,6 +44,7 @@ use fid_bus::principal::{
     UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_capture::rec::policy::RecordingPolicy;
 use fid_journal::JournalError;
 use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
@@ -253,6 +254,19 @@ pub fn roots_from_settings() -> Roots {
         .map_or_else(|_| Roots::default(), |(r, _)| r)
 }
 
+/// The recording policy of the machine's settings; everything is refused when they cannot be read.
+fn capture_policy_from_settings() -> RecordingPolicy {
+    let env = |k: &str| std::env::var_os(k);
+    let os = std::env::consts::OS;
+    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
+        return RecordingPolicy::default();
+    };
+    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
+        return RecordingPolicy::default();
+    };
+    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &machine }).0
+}
+
 // ------------------------------------------------------------------ handles
 
 /// The channel of the principal that resolves `root:` handles: a fresh `cli` session of the
@@ -335,7 +349,9 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        let composition = Composition::workspace()
+            .map_err(|e| HostError::bus(&e))?
+            .with_capture_policy(capture_policy_from_settings());
         let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
@@ -624,7 +640,14 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        self.port.call(call)
+        let reply = self.port.call(call);
+        for next in crate::capture::attachments(call, &reply) {
+            // The frames are committed; a segment that cannot be attached is reported, not hidden.
+            if let ApiReply::Failed(error) = self.port.call(&next) {
+                return ApiReply::Failed(error);
+            }
+        }
+        reply
     }
 }
 

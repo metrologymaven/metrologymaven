@@ -33,8 +33,13 @@ fn software() -> Option<Renderer> {
         Err(e) => panic!("{e:?}"),
     }
 }
-const OPTIONS: Options =
-    Options { force_software: true, quality: Quality::REPORT, read_ids: true, absolute_f32_control: false };
+const OPTIONS: Options = Options {
+    force_software: true,
+    quality: Quality::REPORT,
+    read_ids: true,
+    absolute_f32_control: false,
+    background: [0., 0., 0., 1.],
+};
 #[test]
 fn headless_manifest_triangle_ids_and_exaggeration() {
     let (mut scene, view) = fixture("golden-cube").unwrap();

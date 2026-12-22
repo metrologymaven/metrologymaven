@@ -138,6 +138,10 @@ impl Snapshot {
 }
 
 impl Host {
+    pub(crate) fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
     /// Last resident presentation at this exact working head. Never supply a
     /// stale overlay to a restored revision or a different branch.
     pub fn display(&self, view: &dyn StateView) -> Option<Arc<fid_scan_preview::display::Resident>> {

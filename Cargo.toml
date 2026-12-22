@@ -3,6 +3,15 @@ resolver = "2"
 # vendor/fid-clarabel/crate: the vendored conic solver (KRN.SOLV.CONIC.PATCH), audited by
 # `cargo xtask conic-audit` (KRN.SOLV.CONIC.VEND).
 members = ["crates/*", "vendor/fid-clarabel/crate"]
+exclude = ["vendor/paste", "vendor/libfuzzer-sys"]
+
+# D-073: `rav1e` asks for the unmaintained `paste` (RUSTSEC-2024-0436). This gives it the macros of
+# the maintained fork `pastey` instead; no code of `paste` is built. It also names `libfuzzer-sys`
+# (NCSA, not on the licence allowlist) for its own fuzzing builds, which nothing here makes: an
+# empty crate stands in for it.
+[patch.crates-io]
+paste = { path = "vendor/paste" }
+libfuzzer-sys = { path = "vendor/libfuzzer-sys" }
 
 [workspace.package]
 version = "0.0.1"
@@ -31,4 +40,14 @@ chunks_exact_to_as_chunks = "allow"
 # fid-rdl-gen's 256-bit software arithmetic is about 15 times slower unoptimised; its STRESS tests
 # build 800-point cases (UNC.RDL.GEN.STRESS). Overflow checks and debug assertions stay on.
 [profile.dev.package.fid-rdl-gen]
+opt-level = 2
+
+# The AV1 encoder is about 40 times slower unoptimised (VIZ.CAPTURE.VIDEO.ENCODE).
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.v_frame]
+opt-level = 3
+[profile.dev.package.av-scenechange]
+opt-level = 3
+[profile.dev.package.fid-capture-video]
 opt-level = 2

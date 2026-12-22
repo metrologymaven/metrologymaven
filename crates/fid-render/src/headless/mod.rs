@@ -72,10 +72,18 @@ pub struct Options {
     pub read_ids: bool,
     /// For precision sensitivity tests only.
     pub absolute_f32_control: bool,
+    /// Linear RGBA where nothing is drawn.
+    pub background: [f64; 4],
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { force_software: false, quality: Quality::REPORT, read_ids: true, absolute_f32_control: false }
+        Self {
+            force_software: false,
+            quality: Quality::REPORT,
+            read_ids: true,
+            absolute_f32_control: false,
+            background: [0., 0., 0., 1.],
+        }
     }
 }
 
@@ -145,7 +153,8 @@ impl Renderer {
             outputs: FRAME_TARGETS.to_vec(),
             run: Box::new(pass::Surface { draw, quality, tier: self.tier, visibility: visibility.clone() }),
         })?;
-        let submitted = self.graph.render(targets, wgpu::Color::BLACK);
+        let [r, g, b, a] = opts.background;
+        let submitted = self.graph.render(targets, wgpu::Color { r, g, b, a });
         // The packed vertex arrays belong to this frame only. Keep no CPU
         // duplicate when the next frame repacks a large scene.
         self.graph.reset_passes();

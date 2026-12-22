@@ -469,8 +469,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
 dependencies = [
  "find-msvc-tools",
- "jobserver",
- "libc",
  "shlex",
 ]
 
@@ -1325,11 +1323,26 @@ name = "fid-capture"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-num",
  "fid-registry",
  "fid-registry-build",
+ "fid-render",
+ "fid-render-oracle",
  "fid-shell",
  "fid-store",
+ "fid-types",
  "fid-view-defs",
+ "fid-view-state",
+ "png",
+]
+
+[[package]]
+name = "fid-capture-video"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "rav1e",
 ]
 
 [[package]]
@@ -1401,6 +1414,8 @@ dependencies = [
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
+ "fid-capture",
+ "fid-capture-video",
  "fid-catalog",
  "fid-cli",
  "fid-construct",
@@ -1437,12 +1452,14 @@ dependencies = [
  "fid-report",
  "fid-report-forms",
  "fid-scan-cmd",
+ "fid-scan-cmp",
  "fid-scan-preview",
  "fid-store",
  "fid-surface",
  "fid-types",
  "fid-unc",
  "fid-view",
+ "fid-view-defs",
  "rustix",
  "serde_json",
 ]
@@ -2367,6 +2384,7 @@ dependencies = [
  "fid-render",
  "fid-render-oracle",
  "fid-replay",
+ "fid-report-pdf",
  "fid-scan-cmp",
  "fid-types",
  "fid-uuid",
@@ -4364,16 +4382,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jobserver"
-version = "0.1.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-dependencies = [
- "getrandom 0.4.3",
- "libc",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4411,12 +4419,6 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libfuzzer-sys"
 version = "0.4.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
-dependencies = [
- "arbitrary",
- "cc",
-]
 
 [[package]]
 name = "libloading"
@@ -4922,8 +4924,9 @@ dependencies = [
 [[package]]
 name = "paste"
 version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+dependencies = [
+ "pastey",
+]
 
 [[package]]
 name = "pastey"
