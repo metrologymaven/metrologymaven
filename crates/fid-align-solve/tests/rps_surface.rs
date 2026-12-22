@@ -1077,3 +1077,64 @@ fn a_sliding_surface_is_not_done_early() {
         }
     }
 }
+
+/// Every lock slides by its own part `q`, and a deviation `off` stays.
+struct Rates<'a> {
+    points: &'a [VectorPoint],
+    q: Vec<f64>,
+    off: Vec<f64>,
+}
+impl DeviationProvider for Rates<'_> {
+    fn counterpart(&self, i: usize, pose: &Rigid) -> Result<Counterpart, fid_align_solve::ProviderError> {
+        let (p, to) = (&self.points[i], Transform::Rigid(*pose));
+        let y = to.apply_point(&p.nominal).unwrap();
+        let e: f64 = (0..3).map(|k| (y[k] - p.nominal[k]) * p.vector[k]).sum();
+        let y: V3 = std::array::from_fn(|k| y[k] - (self.q[i] * e - self.off[i]) * p.vector[k]);
+        Ok(Counterpart::At(to.inverse().unwrap().apply_point(&y).unwrap()))
+    }
+}
+
+/// D-091: with more than six locks some slide and others do not. The fast ones hide the slow ones: such runs were
+/// `converged` with up to 2.2e-6 m left and 8.5e-7 m stated.
+#[test]
+fn locks_with_their_own_rates_are_not_done_early() {
+    let mut state = 11u64;
+    let mut side = || {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+        ((state >> 33) as f64 / f64::from(1u32 << 30)) - 1.0
+    };
+    let mut converged = 0;
+    for case in 0..240usize {
+        let n = 7 + case % 4;
+        let points: Vec<VectorPoint> = (0..n)
+            .map(|i| {
+                let axis = [2, 2, 2, 1, 1, 0, 2, 1, 0, 2][i];
+                let v: V3 = std::array::from_fn(|k| if k == axis { 1.0 } else { 0.05 * side() });
+                let size = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let nominal = [0.3 * side(), 0.2 * side(), 0.15 * side()];
+                let (name, vector) = (format!("p{i}"), v.map(|x| x / size));
+                VectorPoint { name, nominal, vector, locked: true, source: SourceRef::Surface(1) }
+            })
+            .collect();
+        let slow = 1 + case / 4 % n;
+        let q = (0..n).map(|i| if i < slow { [0.9, 0.97, 0.99][case % 3] } else { 0.0 }).collect();
+        let off = (0..n).map(|_| 2e-5 * side()).collect();
+        let provider = Rates { points: &points, q, off };
+        let (s, c) = (2e-5 * side()).sin_cos();
+        let start = [2e-5 * side(), 2e-5 * side(), 2e-5 * side()];
+        let start = Rigid::new([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], start).unwrap();
+        let run = |threshold: f64, from: &Rigid| {
+            solve_vector_points(&points, &provider, &VectorParams::new(threshold, 3000).unwrap(), from).unwrap()
+        };
+        let out = run(1e-6, &start);
+        let Some(pose) = out.final_pose() else { continue };
+        converged += 1;
+        // The answer: from there on until next to nothing is left.
+        let end = run(1e-10, &pose.pose());
+        assert_eq!(end.status(), VectorStatus::Converged);
+        let pairs = out.points().iter().zip(end.points());
+        let left = pairs.map(|(a, b)| (a.deviation_m.unwrap() - b.deviation_m.unwrap()).abs()).fold(0.0, f64::max);
+        assert!(left <= out.rest().unwrap() && out.rest().unwrap() <= 1e-6, "{case}: {left:e} of {:?}", out.rest());
+    }
+    assert!(converged >= 230, "{converged}");
+}

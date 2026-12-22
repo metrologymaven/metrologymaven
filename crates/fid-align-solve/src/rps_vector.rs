@@ -1331,6 +1331,47 @@ fn next_change(
     Ok(Some(most).filter(|m| m.is_finite()))
 }
 
+/// By how much the rate at which the changes shrink may rise from solve to solve, as a part of what is left to 1: for
+/// one up to 1/2, as `ALN.BFIT.STOP` REQ-007 has it, and for a slower one.
+const RISE: [f64; 2] = [0.5, 0.05];
+
+/// What the next solve would change with the counterparts held, without taking it: now and one solve before.
+///
+/// When all counterparts slide by the part q, a solve gets 1 - q of the way and all that follow get the whole, which is
+/// that change. When they slide by different parts it can be more. But a slow part shows in this number long before it
+/// shows in the changes themselves, so the rate at which it shrinks is that of the slowest part.
+/// While that rate still rises another slow part is on its way, and there is no estimate.
+#[derive(Default)]
+struct Ahead {
+    now: Option<f64>,
+    before: Option<f64>,
+    /// The rate one solve before.
+    rate: Option<f64>,
+    floor: f64,
+}
+
+impl Ahead {
+    fn q(&self) -> Option<f64> {
+        Some(self.now? / self.before?).filter(|q| q.is_finite())
+    }
+
+    fn push(&mut self, change: Option<f64>, floor: f64) {
+        self.rate = self.q().filter(|_| change.is_some());
+        (self.before, self.now, self.floor) = (self.now.filter(|_| change.is_some()), change, floor);
+    }
+
+    /// The estimate of what is left after a solve that made the largest change `last`.
+    fn last(&self, last: Option<f64>) -> Option<f64> {
+        let now = self.now?;
+        if now <= self.floor {
+            return Some(REST_SAFETY * now);
+        }
+        let q = self.q()?;
+        let rises = self.rate.is_some_and(|r| q - r > RISE[usize::from(q > 0.5)] * (1.0 - q));
+        (q < 1.0 && !rises).then(|| REST_SAFETY * far(now, last.unwrap_or(0.0) * q / (1.0 - q)))
+    }
+}
+
 /// The locked points that found or lost their counterpart from `a` to `b`. If there are none, those that changed by
 /// `threshold` or more: a point that comes and goes moves all others.
 fn restless(points: &[VectorPoint], a: &State, b: &State, threshold: f64) -> Vec<u64> {
@@ -1371,6 +1412,7 @@ pub fn solve_vector_points(
         |st: &State| st.y.iter().flatten().chain(points.iter().map(|p| &p.nominal)).flatten().copied().fold(1.0, far);
     let mut track = Track::with_floor(STEP_ROUNDING * reach(&cur));
     let (mut rest, mut unsettled) = (None, Vec::new());
+    let mut ahead = Ahead::default();
     for k in 1..=u64::from(params.max_iterations()) {
         let (lin, inner) = inner_solve(&cs, &cur, points, k)?;
         let (dt, dr) = increments(&cur.lin.pose(), &lin.pose(), k)?;
@@ -1404,6 +1446,9 @@ pub fn solve_vector_points(
             // Other points hold the part now, so that the changes before say nothing.
             _ => track.restart(),
         }
+        if cur.mode() != VectorMode::Exact {
+            ahead.push(next_change(&cs, &cur, points, k)?.filter(|_| !changed), STEP_ROUNDING * reach(&cur));
+        }
         rest = if cur.mode() == VectorMode::Exact {
             // Six locks can be met, so what is left of them is left.
             Some(cur.active.iter().filter_map(|&i| cur.dev.get(i).copied().flatten()).map(f64::abs).fold(0.0, far))
@@ -1415,9 +1460,7 @@ pub fn solve_vector_points(
                 status = VectorStatus::Converged;
                 break;
             }
-            // The next solve without taking it. It is made for counterparts that stay. When they slide by the part q,
-            // it gets 1 - q of the way, and all solves together get the whole. So its change is what is left.
-            rest = next_change(&cs, &cur, points, k)?.zip(rest).map(|(c, r)| far(r, REST_SAFETY * c));
+            rest = rest.zip(ahead.last(max_change)).map(|(a, b)| far(a, b));
             if rest.is_some_and(|r| r <= threshold) {
                 status = VectorStatus::Converged;
                 break;
