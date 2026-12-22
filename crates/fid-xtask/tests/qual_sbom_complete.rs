@@ -175,3 +175,40 @@ fn ac7_generated_sboms_are_complete() {
     let r = check(&t.0, "joint-out");
     assert_eq!((r.0, r.1.as_str()), (0, ""), "{:?}", r.2);
 }
+
+/// Policy rule 4 and what would leave nothing to check: a component from elsewhere without its
+/// location, an empty plan, and a native component for an artefact that does not exist.
+#[test]
+fn a_check_of_nothing_does_not_pass() {
+    let from = repo("fixtures/qual/sbom/complete/ok");
+    let t = Temp::new("nothing");
+    for dir in ["cargo-metadata", "sbom", "."] {
+        std::fs::create_dir_all(t.0.join(dir)).unwrap();
+        for e in std::fs::read_dir(from.join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_file() {
+                std::fs::copy(&p, t.0.join(dir).join(p.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let change = |name: &str, old: &str, new: &str| {
+        let original = std::fs::read_to_string(t.0.join(name)).unwrap();
+        assert!(original.contains(old), "{name}");
+        std::fs::write(t.0.join(name), original.replace(old, new)).unwrap();
+        let r = check(&t.0, "nothing-out");
+        std::fs::write(t.0.join(name), original).unwrap();
+        r
+    };
+    let sbom = "sbom/checker-1.4.0-linux.tar.gz.spdx.json";
+    let r = change(sbom, "https://crates.io/api/v1/crates/numbers/2.3.4/download", "NOASSERTION");
+    let line = "SBOM-FIELD checker-1.4.0-linux.tar.gz: numbers@2.3.4: downloadLocation\n";
+    assert_eq!((r.0, r.1.as_str()), (1, line));
+    let r = change("native-components.toml", "[\"app\"]", "[\"aap\"]");
+    assert!(r.0 == 2 && r.1.contains("no artefact or package \"aap\"") && r.2.is_none(), "{r:?}");
+
+    std::fs::remove_dir_all(t.0.join("sbom")).unwrap();
+    std::fs::create_dir(t.0.join("sbom")).unwrap();
+    std::fs::write(t.0.join("package-plan.json"), r#"{"artefacts":[],"version":"1.4.0"}"#).unwrap();
+    let r = check(&t.0, "nothing-out");
+    assert!(r.0 == 2 && r.1.contains("nothing to check"), "{r:?}");
+}

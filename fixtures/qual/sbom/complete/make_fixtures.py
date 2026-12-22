@@ -81,7 +81,7 @@ def spdx(artefact, drop=(), no_purl=(), note=""):
     for name in crates:
         version, registry = CRATES[name][:2]
         purl = f"pkg:cargo/{name}@{version}" + ("" if registry else "?repository_url=https://example.org/ws")
-        packages.append(package(f"SPDXRef-{name}", name, version, "MIT", None if name in no_purl else purl, sha(name) if registry else None))
+        packages.append(package(f"SPDXRef-{name}", name, version, "MIT", None if name in no_purl else purl, sha(name) if registry else None, f"https://crates.io/api/v1/crates/{name}/{version}/download" if registry else "NOASSERTION"))
     if font:
         packages.append(package("SPDXRef-Font", FONT["name"], FONT["version"], FONT["license"], "pkg:generic/Fixture%20Sans@1.0", FONT["sha256"], FONT["source"]))
     packages = [p for p in packages if p["name"] not in drop]

@@ -215,6 +215,8 @@ struct Expected {
     version: String,
     purl: String,
     checksum: Option<String>,
+    /// The project's own crates come from no other place and may say so.
+    own: bool,
 }
 
 fn expected(
@@ -233,12 +235,14 @@ fn expected(
             .and_then(|s| checksums.get(&(p.name.clone(), p.version.clone(), s.clone())).cloned()),
         name: p.name.clone(),
         version: p.version.clone(),
+        own: p.source.is_none(),
     });
     let natives = natives.iter().filter(|n| assigned(n, artefact)).map(|n| Expected {
         purl: purl("generic", &n.name, &n.version),
         checksum: Some(n.sha256.clone()),
         name: n.name.clone(),
         version: n.version.clone(),
+        own: false,
     });
     Ok(crates.chain(natives).collect())
 }
@@ -256,8 +260,14 @@ fn compare(sbom: &Sbom, expected: &[Expected]) -> BTreeSet<Failure> {
                 lacks(field);
             }
         }
-        if string(p, "licenseDeclared").is_none_or(|l| ["NOASSERTION", "NONE"].contains(&l)) {
+        let says_nothing = |key| string(p, key).is_some_and(|v| ["NOASSERTION", "NONE"].contains(&v));
+        if string(p, "licenseDeclared").is_none() || says_nothing("licenseDeclared") {
             lacks("licenseDeclared");
+        }
+        let own =
+            |e: &&Expected| e.own && string(p, "name") == Some(&e.name) && string(p, "versionInfo") == Some(&e.version);
+        if says_nothing("downloadLocation") && !expected.iter().any(|e| own(&e)) {
+            lacks("downloadLocation");
         }
         if purl.is_none() {
             lacks("purl");
@@ -300,6 +310,17 @@ pub fn check(dir: &Path, policy: &Path) -> Result<Report, String> {
     let checksums = lock_checksums(&utf8("Cargo.lock")?).map_err(|e| e.to_string())?;
     let natives = parse_native(&utf8("native-components.toml")?);
     let natives = natives.map_err(|e| e.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
+
+    if plan.artefacts.is_empty() {
+        return Err("package-plan.json lists no artefact, so there is nothing to check".into());
+    }
+    // A name that fits nothing would leave the component out of every list.
+    for n in &natives {
+        let known = |x: &&String| plan.artefacts.iter().any(|a| **x == a.file_name || a.package.as_ref() == Some(*x));
+        if let Some(x) = n.artefacts.iter().find(|x| !known(x)) {
+            return Err(format!("native-components.toml: {}: the plan has no artefact or package {x:?}", n.name));
+        }
+    }
 
     let folder = dir.join("sbom");
     let io = |e: std::io::Error| format!("{}: {e}", folder.display());
