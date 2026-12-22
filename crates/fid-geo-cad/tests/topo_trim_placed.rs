@@ -1,0 +1,207 @@
+//! GEO.CAD.TOPO.TRIM on derived pcurves at many placements. Turning a solid must not change
+//! which points its faces hold, although every rotation gives the derived pcurves other
+//! rounding errors. The answers come from the solid's closed-form signed distance: a point of a
+//! face's surface belongs to the face exactly when that distance is zero.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "common/solids.rs"]
+mod solids;
+
+use std::collections::BTreeSet;
+
+use fid_geo_cad::{
+    classify_uv, derive_pcurves, Body, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimCurve, TrimError, TrimIndex,
+    Undecidable, DEFAULT_TOL_M,
+};
+use fid_geo_nurbs::{AnalyticSurface, Surface};
+use solids::{turns, Rng, Shape, IDENTITY, SKEW};
+
+const TOL_M: f64 = 1e-7;
+
+fn point(s: &SurfaceDef, uv: [f64; 2]) -> [f64; 3] {
+    match s.as_analytic() {
+        Some(a) => a.eval(uv[0], uv[1], 0).unwrap().p,
+        None => s.as_nurbs().unwrap().eval(uv[0], uv[1], 0).unwrap().p,
+    }
+}
+
+/// Moves every derived vertex up to `noise` metres along each parameter line of its surface.
+fn shake(body: &Body, pc: &mut Pcurves, noise: f64, rng: &mut Rng) {
+    for lp in body.loops() {
+        let s = body.face(lp.face()).unwrap().surface();
+        for &c in lp.coedges() {
+            let Ok(TrimCurve::Derived { uv, .. }) = &mut pc.curves[c.index()] else { panic!("not derived") };
+            for q in uv {
+                let speed = match s.as_analytic() {
+                    Some(AnalyticSurface::Plane(_)) => [1.0, 1.0],
+                    Some(AnalyticSurface::Cylinder(c)) => [c.radius(), 1.0],
+                    Some(AnalyticSurface::Cone(c)) => [(c.radius() + q[1] * c.half_angle().tan()).abs(), 1.5],
+                    Some(AnalyticSurface::Sphere(c)) => [c.radius() * q[1].cos(), c.radius()],
+                    _ => panic!("surface"),
+                };
+                for d in 0..2 {
+                    // Next to a pole u means nothing: PCURVE takes it from the neighbour.
+                    if speed[d] > 100.0 * noise {
+                        q[d] += rng.within(-noise, noise) / speed[d];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Classifies seeded points of every face of `shape` at every placement; returns (classified,
+/// wrong, refused faces) and the first wrong one.
+fn sweep(shape: Shape, per_face: usize, places: usize, noise_m: f64) -> (usize, usize, usize, String) {
+    let (mut done, mut wrong, mut refused, mut first) = (0, 0, 0, String::new());
+    let mut rng = Rng::new("trim-placed");
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(places)) {
+        let body = shape.body(at).unwrap().body;
+        let mut pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        if noise_m > 0.0 {
+            shake(&body, &mut pc, noise_m, &mut rng);
+        }
+        let faces: BTreeSet<FaceIx> = body.loops().iter().map(|l| l.face()).collect();
+        for f in faces {
+            let i = f.index();
+            let ix = TrimIndex::build(&body, &pc, f).unwrap();
+            if let Some(u) = ix.undecidable() {
+                refused += 1;
+                first = format!("{at:?} face {i}: {u:?}");
+                continue;
+            }
+            let s = body.faces()[i].surface();
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for g in ix.segments() {
+                for d in 0..2 {
+                    lo[d] = lo[d].min(g.bbox[0][d]);
+                    hi[d] = hi[d].max(g.bbox[1][d]);
+                }
+            }
+            for _ in 0..per_face {
+                let mut uv = [0.0; 2];
+                for d in 0..2 {
+                    let w = 0.4 * (hi[d] - lo[d]);
+                    uv[d] = rng.within(lo[d] - w, hi[d] + w);
+                }
+                // Beyond the apex the chart shows the other nappe, which no solid here has.
+                if let Some(AnalyticSurface::Cone(c)) = s.as_analytic() {
+                    if c.radius() + uv[1] * c.half_angle().tan() < 0.0 {
+                        continue;
+                    }
+                }
+                let got = match classify_uv(&ix, uv[0], uv[1], TOL_M) {
+                    Err(TrimError::OutsideDomain { .. }) => continue,
+                    r => r.unwrap(),
+                };
+                let far = shape.sdf(at.local(point(s, uv).map(|x| x * 1000.0))).abs();
+                let want = if far < 1e-9 { TrimClass::Inside } else { TrimClass::Outside };
+                done += 1;
+                if got != TrimClass::OnBoundary && got != want {
+                    wrong += 1;
+                    if first.is_empty() {
+                        first = format!("{at:?} face {i} uv {uv:?}: {got:?}, {far:e} mm from the solid");
+                    }
+                }
+            }
+        }
+    }
+    (done, wrong, refused, first)
+}
+
+fn check(shape: Shape, per_face: usize) {
+    let (done, wrong, refused, first) = sweep(shape, per_face, 100, 0.0);
+    assert!(done > 1000, "{done}");
+    assert_eq!((wrong, refused), (0, 0), "{shape:?}, {done} points; {first}");
+}
+
+#[test]
+fn drilled_plate() {
+    check(Shape::Plate(60.0, 40.0, 8.0, 22.0, 17.0, 6.0), 20);
+}
+
+#[test]
+fn filleted_block() {
+    check(Shape::Fillet4(50.0, 30.0, 12.0, 4.0, false), 20);
+}
+
+#[test]
+fn block_rounded_on_all_edges() {
+    check(Shape::Round(20.0, 14.0, 9.0, 3.0), 10);
+}
+
+#[test]
+fn turned_solids() {
+    check(Shape::Cylinder(12.5, 30.0), 40);
+    check(Shape::Cone(15.0, 6.0, 20.0), 40);
+    check(Shape::Sphere(17.0), 40);
+}
+
+#[test]
+fn cone_with_its_apex() {
+    check(Shape::Cone(9.0, 0.0, 14.0), 40);
+}
+
+/// Noise as large as PCURVE's whole tolerance, some 10^7 times what rounding gives, does not
+/// change the class of a point outside the band: the far end does not hang on one vertex.
+#[test]
+fn noise_of_the_curve_tolerance_flips_nothing() {
+    for shape in [
+        Shape::Plate(60.0, 40.0, 8.0, 22.0, 17.0, 6.0),
+        Shape::Fillet4(50.0, 30.0, 12.0, 4.0, false),
+        Shape::Round(20.0, 14.0, 9.0, 3.0),
+        Shape::Cylinder(12.5, 30.0),
+        Shape::Cone(15.0, 6.0, 20.0),
+        Shape::Cone(9.0, 0.0, 14.0),
+    ] {
+        let (done, wrong, refused, first) = sweep(shape, 10, 20, DEFAULT_TOL_M);
+        assert!(done > 100, "{done}");
+        assert_eq!((wrong, refused), (0, 0), "{shape:?}, {done} points; {first}");
+    }
+}
+
+/// A rounded face 1 nm high is thinner than its curves are accurate: refused, not guessed.
+#[test]
+fn a_face_thinner_than_its_curves_is_refused() {
+    let body = Shape::Fillet4(50.0, 30.0, 1e-6, 4.0, false).body(SKEW).unwrap().body;
+    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+    let mut rounds = 0;
+    for f in body.loops().iter().map(|l| l.face()) {
+        if matches!(body.face(f).unwrap().surface().as_analytic(), Some(AnalyticSurface::Cylinder(_))) {
+            let ix = TrimIndex::build(&body, &pc, f).unwrap();
+            assert_eq!(ix.undecidable(), Some(Undecidable::FarEnd));
+            rounds += 1;
+        }
+    }
+    assert_eq!(rounds, 4);
+}
+
+/// PCURVE unwraps both uses of a pointed cone's seam to the same side and reports that the loop
+/// winds. TRIM's chart must not repeat that: its polygon closes and holds `2 pi` times the
+/// slant range, so the validator can check the face's orientation.
+#[test]
+fn a_pointed_cone_closes_in_the_chart() {
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+        let body = Shape::Cone(9.0, 0.0, 14.0).body(at).unwrap().body;
+        let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        assert_eq!(pc.windings.len(), 1, "PCURVE's chart winds");
+        let f = body
+            .loops()
+            .iter()
+            .map(|l| l.face())
+            .find(|&f| matches!(body.face(f).unwrap().surface().as_analytic(), Some(AnalyticSurface::Cone(_))));
+        let ix = TrimIndex::build(&body, &pc, f.unwrap()).unwrap();
+        let mut area = 0.0;
+        let mut end = ix.segments().last().unwrap().b;
+        for g in ix.segments() {
+            assert!((0..2).all(|d| (g.a[d] - end[d]).abs() < 1e-14), "{at:?}: {end:?} to {:?}", g.a);
+            area += 0.5 * (g.a[0] * g.b[1] - g.a[1] * g.b[0]);
+            end = g.b;
+        }
+        assert!((area - std::f64::consts::TAU * 0.014).abs() < 1e-12, "{at:?}: {area}");
+    }
+    let body = Shape::Cone(9.0, 0.0, 14.0).body(IDENTITY).unwrap().body;
+    let v = fid_geo_cad::validate(&body, 1e-9, None).unwrap();
+    assert!(v.unchecked.is_empty(), "{v:?}");
+}

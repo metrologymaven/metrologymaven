@@ -20,13 +20,12 @@
 //! 3. **Boundary polygons.** Loops in face order, coedges in loop order, each coedge's samples
 //!    in its own direction ([`CoedgeUv`](super::edge::CoedgeUv)): a mesh point is a shared
 //!    vertex index plus its uv. A coedge without uv is [`FaceFailReason::Uv`]; a loop that winds a period
-//!    (`FaceChart::loop_periods` not zero, a band without a seam edge) is
-//!    [`FaceFailReason::WindingLoop`]. Chart copies follow GEO.CAD.TOPO.TRIM: in a periodic
+//!    in TRIM's lifted chart (a band without a seam edge) is [`FaceFailReason::WindingLoop`]. Chart copies follow GEO.CAD.TOPO.TRIM: in a periodic
 //!    direction `P` each coedge after the first is shifted by `-round((s - e) / P) P` (`s` its
 //!    first uv, `e` the previous coedge's last uv), and on a face with one periodic direction
-//!    the second use of an edge whose two uses coincide on a period line (a sphere's meridian
-//!    seam) is lifted one period to the material side, `+P` when the first use runs `-n`
-//!    (`p = u`) or `+n` (`p = v`), mirrored on a reversed face. Consecutive points with the
+//!    TRIM's seam lifts are added (the second use of an edge whose two uses coincide on a period
+//!    line, a sphere's meridian or a cone's side line up to its apex, goes one period to the
+//!    material side). Consecutive points with the
 //!    same vertex index whose uv agree within [`JOIN_REL`] relative per coordinate are one
 //!    point, the first one's uv kept (coedge joints, loop closure: a closed edge's two ends
 //!    differ by rounding); any other pair of points with the same uv is
@@ -106,7 +105,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use super::edge::{EdgeTess, UvError};
 use super::predicates::{incircle, orient};
@@ -129,8 +128,6 @@ pub const SEED_CLEARANCE: f64 = 0.5;
 pub const CURVATURE_GRID: usize = 9;
 /// Relative margin of the orientation check: `2^-40`.
 pub const ORIENT_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
-/// A seam vertex lies on a period line when within this fraction of the period: `2^-40`.
-const PERIOD_LINE_REL: f64 = 1.0 / 1_099_511_627_776.0;
 /// Consecutive points of one vertex index closer than this (relative, per uv coordinate) are
 /// one point: `2^-32`.
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
@@ -1069,8 +1066,6 @@ struct BPt {
 }
 
 struct Part {
-    cx: CoedgeIx,
-    edge: usize,
     pts: Vec<(u64, [f64; 2])>,
 }
 
@@ -1078,26 +1073,6 @@ struct Part {
 /// between a closed edge's two ends, or between two pcurves at a joint).
 fn same(a: &BPt, ix: u64, uv: [f64; 2]) -> bool {
     a.ix == ix && (0..2).all(|i| abs(a.uv[i] - uv[i]) <= JOIN_REL * larger(1.0, larger(abs(a.uv[i]), abs(uv[i]))))
-}
-
-/// Lower end of each parameter domain (0 for the analytic angles).
-fn lower(s: Surf<'_>) -> [f64; 2] {
-    match s {
-        Surf::A(_) => [0.0, 0.0],
-        Surf::N(n) => {
-            let ((u0, _), (v0, _)) = n.domain();
-            [u0, v0]
-        }
-    }
-}
-
-fn on_period_line(pts: &[(u64, [f64; 2])], p: usize, period: f64, lo: f64) -> bool {
-    pts.iter().all(|(_, q)| {
-        let r = (q[p] - lo) / period;
-        let k = (r + 0.5).floor();
-        let d = (q[p] - lo) - k * period;
-        k.is_finite() && abs(d) <= PERIOD_LINE_REL * period
-    })
 }
 
 /// The loops of the face as polygons (see the module docs, rule 3), with for every segment
@@ -1111,18 +1086,18 @@ fn polygons(
     edges: &EdgeTess,
     face: FaceIx,
     s: Surf<'_>,
-    reversed: bool,
+    trim: &TrimIndex,
     notes: &mut Vec<FaceNote>,
 ) -> Result<Vec<Poly>, Fail> {
     let f = body.face(face).ok_or(Fail::UnknownFace)?;
     let per = s.periods();
     let periodic: Vec<usize> = (0..2).filter(|&i| per[i].is_some()).collect();
     let mut loops: Vec<(LoopIx, Vec<Part>)> = Vec::with_capacity(f.loops().len());
-    for &lx in f.loops() {
+    for (j, &lx) in f.loops().iter().enumerate() {
         let lp = body.r#loop(lx).ok_or(Fail::Mismatch)?;
         let mut parts: Vec<Part> = Vec::with_capacity(lp.coedges().len());
         let mut prev_end: Option<[f64; 2]> = None;
-        for &cx in lp.coedges() {
+        for (k, &cx) in lp.coedges().iter().enumerate() {
             let cu = edges.coedges.get(cx.index()).ok_or(Fail::Mismatch)?;
             if cu.coedge != cx {
                 return Err(Fail::Mismatch);
@@ -1131,7 +1106,6 @@ fn polygons(
             if uv.len() != cu.vertex_ix.len() || uv.len() < 2 {
                 return Err(Fail::Mismatch);
             }
-            let edge = body.coedge(cx).ok_or(Fail::Mismatch)?.edge().index();
             let mut shift = [0.0f64; 2];
             if let (Some(e), Some(st)) = (prev_end, uv.first()) {
                 for &i in &periodic {
@@ -1156,49 +1130,18 @@ fn polygons(
                 pts.push((ix, w));
             }
             prev_end = pts.last().map(|x| x.1);
-            parts.push(Part { cx, edge, pts });
-        }
-        loops.push((lx, parts));
-    }
-    // Seam lift (one periodic direction): the second use of an edge whose uses coincide on a
-    // period line goes one period to the material side (GEO.CAD.TOPO.TRIM's rule).
-    if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
-        let p = *p;
-        let n = 1 - p;
-        let lo = lower(s)[p];
-        let mut uses: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        for (j, (_, parts)) in loops.iter().enumerate() {
-            for (k, part) in parts.iter().enumerate() {
-                uses.entry(part.edge).or_default().push((j, k));
-            }
-        }
-        for list in uses.values() {
-            let [(ja, ka), (jb, kb)] = list.as_slice() else { continue };
-            let (Some(pa), Some(pb)) =
-                (loops.get(*ja).and_then(|l| l.1.get(*ka)), loops.get(*jb).and_then(|l| l.1.get(*kb)))
-            else {
-                continue;
-            };
-            let (Some(a0), Some(a1), Some(b1)) = (pa.pts.first(), pa.pts.last(), pb.pts.last()) else { continue };
-            let apart = round_k((a0.1[p] - b1.1[p]) / period)
-                .ok_or(Fail::Trim(TrimError::Undecidable(Undecidable::ChartExtent)))?
-                != 0;
-            if apart || !on_period_line(&pa.pts, p, period, lo) {
-                continue;
-            }
-            let dn = a1.1[n] - a0.1[n];
-            if dn == 0.0 {
-                // GEO.CAD.TOPO.TRIM refuses the same seam, so the face never gets here.
-                return Err(Fail::Trim(TrimError::Undecidable(Undecidable::SeamCoincident { coedge: pb.cx })));
-            }
-            let towards_plus = if p == 0 { dn < 0.0 } else { dn > 0.0 };
-            let lift = if towards_plus != reversed { period } else { 0.0 - period };
-            if let Some(part) = loops.get_mut(*jb).and_then(|l| l.1.get_mut(*kb)) {
-                for q in part.pts.iter_mut() {
-                    q.1[p] += lift;
+            // The seam lifts of GEO.CAD.TOPO.TRIM (one periodic direction).
+            if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
+                let lift = trim.lift(j, k);
+                if lift != 0 {
+                    for q in pts.iter_mut() {
+                        q.1[*p] += lift as f64 * period;
+                    }
                 }
             }
+            parts.push(Part { pts });
         }
+        loops.push((lx, parts));
     }
     // Flatten into polygons.
     let mut out = Vec::with_capacity(loops.len());
@@ -1288,17 +1231,14 @@ fn run(
         return Err(Fail::Trim(TrimError::Undecidable(u)));
     }
     let s = Surf::of(f.surface()).ok_or(Fail::SurfaceEval)?;
-    let chart = pcurves.charts.get(face.index()).ok_or(Fail::Mismatch)?;
     for (j, &lx) in f.loops().iter().enumerate() {
-        match chart.loop_periods.get(j) {
-            Some(Some([0, 0])) => {}
-            Some(Some(_)) => return Err(Fail::WindingLoop { r#loop: lx }),
-            _ => return Err(Fail::Trim(TrimError::Undecidable(Undecidable::IncompleteLoop { r#loop: lx }))),
+        if !trim.closes(j) {
+            return Err(Fail::WindingLoop { r#loop: lx });
         }
     }
     let reversed = f.sense() == Sense::Reversed;
     let mut notes: Vec<FaceNote> = Vec::new();
-    let polys = polygons(body, edges, face, s, reversed, &mut notes)?;
+    let polys = polygons(body, edges, face, s, &trim, &mut notes)?;
 
     // Boundary list, duplicates refused.
     let mut bpts: Vec<BPt> = Vec::new();
