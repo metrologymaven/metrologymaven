@@ -389,9 +389,21 @@ impl fmt::Display for ConstructError {
             ConstructError::Fit { primitive, code } => {
                 write!(f, "construct: the fit of a {} gave no result ({code})", primitive.slug())
             }
-            ConstructError::DuplicateMember { index } => write!(f, "duplicate member {index}"),
-            ConstructError::InvalidInput { face_id } => write!(f, "invalid face {face_id:?}"),
-            ConstructError::Formula(e) => f.write_str(e.code()),
+            ConstructError::DuplicateMember { index } => {
+                write!(f, "construct: member {index} is in the set twice: name each element once")
+            }
+            ConstructError::InvalidInput { face_id } => {
+                f.write_str("construct: the CAD face ")?;
+                for b in face_id {
+                    write!(f, "{b:02x}")?;
+                }
+                f.write_str(
+                    " cannot be used: its area or the numbers of its shape are not valid, or it is listed twice; import the CAD file again, or leave this face out",
+                )
+            }
+            ConstructError::Formula(e) => {
+                write!(f, "construct: the formula cannot be evaluated: {} ({})", e.says(), e.code())
+            }
             ConstructError::TooMany { limit } => {
                 write!(f, "construct: the result would have more than {limit} points")
             }

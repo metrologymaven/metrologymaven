@@ -857,3 +857,38 @@ fn a_stored_feature_gives_its_digest_again() {
     }
     assert!(line([0.0; 3]).is_err() && line([f64::NAN, 0.0, 1.0]).is_err());
 }
+
+/// What a person reads has no text of the program's own types: no source prints a refusal with `{:?}`, and the two that
+/// did read as sentences.
+#[test]
+fn refusals_are_sentences() {
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    // The sources are read where they are, which a wasm32 run without the folder cannot.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 10);
+        for p in files {
+            let text = std::fs::read_to_string(&p).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            assert!(!code.contains(":?}") && !code.contains(":#?}"), "{}", p.display());
+        }
+    }
+    use fid_construct::contract::ConstructError as E;
+    let mut id = [0u8; 16];
+    id[15] = 0xaf;
+    let face = E::InvalidInput { face_id: id }.to_string();
+    assert!(face.contains("000000000000000000000000000000af") && face.contains("leave this face out"), "{face}");
+    let formula = E::Formula(fid_construct::formula::Error::DomainError).to_string();
+    assert!(formula.contains("division by zero") && formula.contains("domain_error"), "{formula}");
+}
