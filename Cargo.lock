@@ -1338,6 +1338,7 @@ dependencies = [
  "fid-view-defs",
  "fid-view-state",
  "png",
+ "serde_json",
 ]
 
 [[package]]

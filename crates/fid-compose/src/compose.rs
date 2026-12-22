@@ -276,6 +276,7 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
             capture_policy: crate::capture::default_policy(),
+            live: Default::default(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
@@ -377,6 +378,16 @@ impl Composition {
         self
     }
 
+    /// Something that takes part in recordings, for a host that shows a viewport.
+    pub fn with_recording_observer(mut self, observer: Arc<dyn fid_capture::rec::session::SessionObserver>) -> Self {
+        self.free.live.observe(observer);
+        self
+    }
+
+    pub(crate) fn recording(&self) -> (&crate::capture::session::Live, &fid_capture::rec::policy::RecordingPolicy) {
+        (&self.free.live, &self.free.capture_policy)
+    }
+
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
         self.free.catalog_path = Some(path);
     }
@@ -450,8 +461,7 @@ impl Composition {
         activity: PathBuf,
     ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
-        // Recording is never switched on by this composition, so the Activity Log writes
-        // nothing and its folder is never created.
+        // Written only while a recording is active (`capture.start_recording@1`).
         let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
         let router = match &branches {
             Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
@@ -462,7 +472,7 @@ impl Composition {
             handlers,
             router: Arc::new(router),
             journal,
-            streams: Streams::new(activity),
+            streams: Streams::with_flag(activity, Arc::clone(&self.free.live.flag)),
             env: Arc::new(SystemEnv),
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
@@ -517,6 +527,7 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
+        let operations = Arc::clone(&held.operations);
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -569,6 +580,7 @@ impl Composition {
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
+        self.free.live.opened(&operations);
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook {

@@ -48,8 +48,13 @@ fn cube() -> Mesh {
 fn session(base: &Path, policy: Option<Policy>) -> Track {
     tracker(open(base, PortKind::Cli, policy).into_transport())
 }
-/// The project with the cube, and `main` as `fixtures/viz/golden-cube/view.json` has it.
 fn open(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
+    let mut h = unopened(base, port, policy);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    h
+}
+/// A host whose project gets the cube when it is opened, with `main` as `fixtures/viz/golden-cube/view.json` has it.
+fn unopened(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
     let id = Uuid::from_u128(1);
     let mut viewports = fid_view::named::Store::default();
     let main = include_bytes!("../../../fixtures/viz/golden-cube/view.json");
@@ -65,9 +70,15 @@ fn open(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
     if let Some(p) = policy {
         composition = composition.with_capture_policy(RecordingPolicy::from_policy(p));
     }
-    let mut h = InProcessHost::with_host(plain_host(), port, roots("work", "export", base), composition).unwrap();
-    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    h
+    let root = |id: &str, path: &Path| {
+        obj(&[("id", text(id)), ("kind", text("export")), ("path", text(path.to_str().unwrap()))])
+    };
+    let mut roots = vec![root("work", base)];
+    if base.join("out").is_dir() {
+        roots.push(root("exports", &base.join("out")));
+    }
+    let roots = fid_bus::policy::fs::Roots::from_value(&V::Arr(roots)).unwrap();
+    InProcessHost::with_host(plain_host(), port, roots, composition).unwrap()
 }
 fn turntable(frames: f64, more: &[(&str, V)]) -> V {
     let mut all = vec![
@@ -301,6 +312,82 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     assert_eq!(states(verify(result["recording_id"].clone())), ["okok", "tamperedok"]);
     assert_eq!(verify(text(&Uuid::from_u128(5).to_string())).outcome, Outcome::Failed);
     assert_eq!(journal_headers(&dir).len(), 3, "a check is not journaled");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+struct NoFiles;
+impl fid_cli::args::HandleReader for NoFiles {
+    fn open(&mut self, _: &str) -> Result<Box<dyn std::io::Read + '_>, String> {
+        Err("no files here".to_string())
+    }
+}
+/// Runs a `fid` command line in a host of its own.
+fn line(h: InProcessHost, command: &str) -> Envelope {
+    use fid_cli::{args::Args, dispatch::Dispatch, gate::PreSend, target};
+    let argv: Vec<String> = command.split(' ').map(str::to_owned).collect();
+    let tree = fid_compose::workspace_tree().unwrap();
+    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let timeout = std::time::Duration::from_secs(120);
+    let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout };
+    let connector = Box::new(fid_compose::HostConnector::new(h).unwrap());
+    let (clock, keys) = (fid_surface::jobs::InstantClock::new(), fid_surface::jobs::SystemKeySource::new());
+    let (mut out, mut err) = (vec![], vec![]);
+    target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
+    let out = out.strip_suffix(b"\n").unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&err)));
+    Envelope::decode(out).unwrap()
+}
+
+/// The command lines of the nodes, word for word: SHOT AC-1, ANIM AC-1 and AC-5, EXPORT AC-1 with
+/// two screenshots and a frame sequence, EXPORT AC-2, VERIFY AC-1, and EXPORT AC-4 from an agent.
+#[test]
+fn the_command_lines_of_the_nodes_work() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-lines");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("out")).unwrap();
+    let run = |command: &str, outcome: Outcome| {
+        let e = line(unopened(&base, PortKind::Cli, None), &format!("{command} --project root:work/p --json"));
+        assert_eq!(e.outcome, outcome, "{command}: {e:?}");
+        e
+    };
+    let shot = "capture take-screenshot --view main --width 800 --height 600 --background solid:#ffffff";
+    let image = text_at(&run(shot, Outcome::Committed).result.unwrap(), &["image_digest"]).unwrap();
+    assert_eq!(&object(&dir, &image)[1..4], b"PNG");
+    run("capture take-screenshot --view fit:front --width 64 --height 48", Outcome::Committed);
+    let turn = "capture render-animation --turntable --axis 0,0,0:0,0,1 --angle 360 --width 320 --height 240";
+    let e = run(&format!("{turn} --frames 36"), Outcome::Committed);
+    let V::Arr(frames) = &manifest(&dir, &e)["frames"] else { panic!() };
+    assert_eq!(frames.len(), 36);
+    assert!(frames.iter().all(|f| text_at(f, &["image"]).is_some()));
+    let e = run(&format!("{turn} --frames 5000"), Outcome::Failed);
+    assert!(format!("{e:?}").contains("AnimationTooLarge"));
+    let small = "capture render-animation --turntable --width 64 --height 48 --frames 2 --video-fps 1";
+    let recording = text_at(&run(small, Outcome::Committed).result.unwrap(), &["recording_id"]).unwrap();
+    let checked = run(&format!("capture verify-media --recording {recording}"), Outcome::Computed).result.unwrap();
+    assert_eq!(text_at(&checked, &["chain"]).as_deref(), Some("ok"));
+
+    let before = journal_headers(&dir).len();
+    let e = run("capture export-media --root exports --items all", Outcome::Committed);
+    let V::Obj(result) = e.result.unwrap() else { panic!() };
+    let V::Arr(files) = &result["files"] else { panic!() };
+    // Two pictures and two sequences with their manifests, a video segment with its own, the journal.
+    assert_eq!(files.len(), 4 + 37 + 3 + 2 + 1);
+    for f in files {
+        let bytes = std::fs::read(base.join("out").join(text_at(f, &["name"]).unwrap())).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        assert_eq!(text_at(f, &["digest"]).as_deref(), Some(digest.as_str()));
+    }
+    assert_eq!(journal_headers(&dir).len(), before + 1);
+    let e = run("capture export-media --root exports --items all", Outcome::Failed);
+    assert!(format!("{e:?}").contains("already exists"), "{e:?}");
+    let mut agent = tracker(open(&base, PortKind::Mcp, None).into_transport());
+    let raw = obj(&[("root", text("/tmp/out")), ("items", text("all"))]);
+    let e = send(&mut agent, "capture.export_media@1", raw);
+    assert!(e.outcome == Outcome::Failed && format!("{e:?}").contains("validation"), "{e:?}");
+    drop(agent);
+    assert_eq!(journal_headers(&dir).len(), before + 1);
     std::fs::remove_dir_all(base).unwrap();
 }
 

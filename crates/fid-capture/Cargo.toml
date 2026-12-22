@@ -31,6 +31,8 @@ png = "0.18"
 
 [dev-dependencies]
 fid-render-oracle = { path = "../fid-render-oracle" }
+# Reads the published view-track schema and the segments as any other program would.
+serde_json = "1"
 # `Surface` for the settings-command callers in the AC-2 and AC-3 tests. Test-only.
 fid-registry = { path = "../fid-registry" }
 # AC-2: the capture keys checked together with every workspace setting against the merged

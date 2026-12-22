@@ -657,7 +657,8 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        let reply = self.port.call(call);
+        let (live, policy) = self.composition.recording();
+        let reply = crate::capture::session::call(&mut self.port, live, policy, call);
         for next in crate::capture::attachments(call, &reply) {
             // The frames are committed; a segment that cannot be attached is reported, not hidden.
             if let ApiReply::Failed(error) = self.port.call(&next) {

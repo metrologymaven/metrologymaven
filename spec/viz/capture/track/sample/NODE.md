@@ -18,6 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: [capture.attach_track_segment@1]
+built_in: [fid-capture, fid-compose]
 updated: 2026-11-17
 ---
 

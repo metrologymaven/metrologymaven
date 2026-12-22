@@ -7,6 +7,10 @@ pub const RENDER_ANIMATION: &str = "capture.render_animation@1";
 pub const TAKE_SCREENSHOT: &str = "capture.take_screenshot@1";
 pub const EXPORT_MEDIA: &str = "capture.export_media@1";
 pub const ATTACH_SEGMENT: &str = "capture.attach_segment@1";
+pub const ATTACH_TRACK: &str = "capture.attach_track_segment@1";
+pub const START_RECORDING: &str = "capture.start_recording@1";
+pub const STOP_RECORDING: &str = "capture.stop_recording@1";
+pub const GET_RECORDING_STATUS: &str = "capture.get_recording_status@1";
 pub const VERIFY_MEDIA: &str = "capture.verify_media@1";
 
 fn s(t: &str) -> V {
@@ -41,6 +45,8 @@ enum Effect {
     W1,
     /// Changes the project.
     W2,
+    /// Changes the project, and only a person decides it. An agent files a request.
+    Person,
 }
 struct Spec {
     id: &'static str,
@@ -53,14 +59,18 @@ struct Spec {
     result: V,
 }
 fn def(d: Spec) -> Result<CommandDef, DefError> {
-    let projection = if d.surfaces.contains(&"mcp") { "exposed" } else { "never" };
+    let projection = match d.effect {
+        _ if !d.surfaces.contains(&"mcp") => "never",
+        Effect::Person => "request_only",
+        _ => "exposed",
+    };
     CommandDef::from_value(obj([
         ("id", s(d.id)),
         ("major", V::Num(1.)),
         ("title", s(d.title)),
         ("description", s(d.about)),
         ("determinism", s(d.determinism)),
-        ("side_effect", s(["R0", "W1", "W2"][d.effect as usize])),
+        ("side_effect", s(["R0", "W1", "W2", "W2"][d.effect as usize])),
         ("idempotency", s("none")),
         ("undo", s(if d.effect == Effect::W2 { "head_move" } else { "not_undoable" })),
         ("effects", list(if d.effect == Effect::R0 { &[] } else { &["ProjectOperation"] })),
@@ -68,7 +78,7 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("preconditions", list(&[])),
         ("exposure", list(d.surfaces)),
         ("mcp_projection", s(projection)),
-        ("human_only", V::Bool(false)),
+        ("human_only", V::Bool(d.effect == Effect::Person)),
         ("cli_bare", V::Bool(false)),
         ("network", s("none")),
         ("web", s("available")),
@@ -220,6 +230,112 @@ fn attach() -> Spec {
         result: record(&["segment"], [("segment", field("string", "SHA-256 of the attached segment."))]),
     }
 }
+fn attach_track() -> Spec {
+    Spec {
+        id: "capture.attach_track_segment",
+        title: "Attach a view-track segment",
+        about: "Internal: written by a recording for every stored segment of its view track. Never invoked by a \
+                surface.",
+        determinism: "D0",
+        surfaces: &[],
+        effect: Effect::W2,
+        params: record(
+            &["recording_id", "viewport", "seq", "segment"],
+            [
+                ("recording_id", field("string", "Recording the segment belongs to.")),
+                ("viewport", field("string", "Viewport that was sampled.")),
+                ("seq", count(0., 4_294_967_295., "Position in the track of this viewport.")),
+                ("segment", field("string", "SHA-256 of the fid-viewtrack@1 file.")),
+            ],
+        ),
+        result: record(&["segment"], [("segment", field("string", "SHA-256 of the attached segment."))]),
+    }
+}
+fn sources(min: f64) -> V {
+    obj([
+        ("type", s("array")),
+        ("items", obj([("type", s("string")), ("enum", list(&["view_track", "viewport_video", "window_video"]))])),
+        ("minItems", V::Num(min)),
+        ("maxItems", V::Num(3.)),
+        ("description", s("What is recorded.")),
+    ])
+}
+fn start() -> Spec {
+    let id = || field("string", "Recording ID.");
+    Spec {
+        id: "capture.start_recording",
+        title: "Start a recording",
+        about:
+            "Starts recording the named sources into the project. Only a person starts one; an agent's call becomes \
+                a request. Nothing leaves this computer.",
+        determinism: "D0",
+        surfaces: &["cli", "mcp"],
+        effect: Effect::Person,
+        params: record(
+            &["sources"],
+            [("sources", sources(1.)), ("viewport", field("string", "Viewport to record. Default: all."))],
+        ),
+        result: record(
+            &["recording_id", "sources", "started_mono_ns"],
+            [
+                ("recording_id", id()),
+                ("sources", sources(1.)),
+                ("viewport", field("string", "Viewport that is recorded.")),
+                ("started_mono_ns", field("string", "Monotonic start time of the journal's clock, in nanoseconds.")),
+                (
+                    "retain_until",
+                    field("string", "UTC time until which the recording is kept, if the policy sets one."),
+                ),
+            ],
+        ),
+    }
+}
+fn stop() -> Spec {
+    Spec {
+        id: "capture.stop_recording",
+        title: "Stop the recording",
+        about:
+            "Stops the active recording and lists every segment attached to it. Only a person stops one, and nobody \
+                while the policy mandates recording.",
+        determinism: "D0",
+        surfaces: &["cli", "mcp"],
+        effect: Effect::Person,
+        params: record(&[], []),
+        result: record(
+            &["recording_id", "segments", "stopped_mono_ns"],
+            [
+                ("recording_id", field("string", "Recording ID.")),
+                (
+                    "segments",
+                    obj([("type", s("array")), ("items", field("string", "SHA-256 of an attached segment."))]),
+                ),
+                ("stopped_mono_ns", field("string", "Monotonic stop time of the journal's clock, in nanoseconds.")),
+            ],
+        ),
+    }
+}
+fn status() -> Spec {
+    Spec {
+        id: "capture.get_recording_status",
+        title: "Get the recording status",
+        about: "Says whether a recording is active, what it records, since when, and whether the policy mandates it.",
+        determinism: "D0",
+        surfaces: &["cli", "mcp"],
+        effect: Effect::R0,
+        params: record(&[], []),
+        result: record(
+            &["active", "sources", "segment_count", "mandated"],
+            [
+                ("active", field("boolean", "Whether a recording is active.")),
+                ("mandated", field("boolean", "Whether the policy mandates recording.")),
+                ("sources", sources(0.)),
+                ("segment_count", count(0., 9e15, "Segments attached so far.")),
+                ("recording_id", field("string", "Recording ID.")),
+                ("started_mono_ns", field("string", "Monotonic start time of the journal's clock, in nanoseconds.")),
+            ],
+        ),
+    }
+}
 fn verify() -> Spec {
     let state = |about: &str| {
         obj([("type", s("string")), ("enum", list(&["ok", "tampered", "missing"])), ("description", s(about))])
@@ -312,5 +428,8 @@ fn export() -> Spec {
     }
 }
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    [animation(), attach(), export(), screenshot(), verify()].into_iter().map(def).collect()
+    [animation(), attach(), export(), screenshot(), verify(), attach_track(), start(), stop(), status()]
+        .into_iter()
+        .map(def)
+        .collect()
 }

@@ -17,6 +17,7 @@ determinism: D1
 cli: [fid capture render-animation]
 mcp: [capture_render_animation]
 journal: [capture.render_animation@1]
+built_in: [fid-capture, fid-compose]
 updated: 2026-11-16
 ---
 

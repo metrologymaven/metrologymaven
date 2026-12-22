@@ -97,6 +97,8 @@ pub struct FreeParts {
     pub commands: Arc<Commands>,
     /// The org recording policy the capture commands ask first.
     pub capture_policy: fid_capture::rec::policy::RecordingPolicy,
+    /// The recording of the open project.
+    pub live: crate::capture::session::Live,
 }
 
 /// Registers a crate's handlers for an open project.

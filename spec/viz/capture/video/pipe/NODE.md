@@ -18,6 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: [capture.attach_segment@1]
+built_in: [fid-capture-video, fid-compose]
 updated: 2026-11-17
 ---
 

@@ -6,6 +6,7 @@
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
 mod export;
+pub(crate) mod session;
 mod still;
 use crate::{
     scan::{Host, Snapshot},
@@ -25,6 +26,7 @@ use fid_capture::{
     anim::{self, AnimError, Axis, Frame},
     rec::policy::{Decision, MediaKind, Permission, Policy, Recording, RecordingPolicy},
     shot::{self, Background, Format, ShotError},
+    track::sample,
     verify::{verify_recording, VerifyError},
 };
 use fid_capture_video::{
@@ -53,7 +55,10 @@ use fid_view::{
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, Projection, ViewState},
 };
-use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT, VERIFY_MEDIA};
+use fid_view_defs::capture::{
+    ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
+    STOP_RECORDING, TAKE_SCREENSHOT, VERIFY_MEDIA,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -645,6 +650,39 @@ impl Handler for Attach {
     }
 }
 
+/// `capture.attach_track_segment@1`: the stored file is the view-track segment that the call names.
+struct AttachTrack(Option<Arc<Host>>);
+impl Handler for AttachTrack {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, p, ctx).map(|(events, _)| events)
+    }
+    fn run_with_result(
+        &self,
+        _: &dyn StateView,
+        p: &ValidParams,
+        _: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        let args = Args::of(p.value())?;
+        let segment = Digest::parse(args.need("segment")?).map_err(|_| bad("bad digest"))?;
+        let host = self.0.as_ref().ok_or_else(|| missing("no project store"))?;
+        let max = sample::MAX_SEGMENT_BYTES as u64;
+        let raw = host.store().blobs().read_object(&segment, max).map_err(|_| missing("UnknownMedia"))?;
+        let track = sample::read(&raw).map_err(|_| bad("bad view track"))?;
+        if track.recording != args.need("recording_id")?
+            || track.viewport != args.need("viewport")?
+            || track.seq != args.size("seq")?
+        {
+            return Err(bad("the view track says something else").into());
+        }
+        let mut body = args.0.clone();
+        body.insert("domain".into(), text(DOMAIN));
+        body.insert("command".into(), text(ATTACH_TRACK));
+        body.insert("blob_refs".into(), V::Arr(vec![text(segment.as_str())]));
+        let result = obj([("segment", text(segment.as_str()))]);
+        Ok((vec![Event::new(EventType::new(OPERATION)?, V::Obj(body))], Some(result)))
+    }
+}
+
 /// `capture.verify_media@1`: reads the journal and the store, changes nothing.
 struct Verify(Option<Arc<Host>>);
 impl Handler for Verify {
@@ -676,6 +714,10 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
             Box::new(still::Screenshot(Shared::new(parts, id)))
         } else if id == EXPORT_MEDIA {
             Box::new(export::Export::new(parts))
+        } else if id == ATTACH_TRACK {
+            Box::new(AttachTrack(parts.scan.clone()))
+        } else if matches!(id.as_str(), START_RECORDING | STOP_RECORDING | GET_RECORDING_STATUS) {
+            Box::new(session::Session::new(parts, id))
         } else if id == VERIFY_MEDIA {
             Box::new(Verify(parts.scan.clone()))
         } else {

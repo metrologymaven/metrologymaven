@@ -7,6 +7,7 @@
 //! - [`anim`]: turntable and view-path cameras and the frame-sequence manifest
 //!   (`VIZ.CAPTURE.ANIM`).
 //! - [`export`]: file names of exported media (`VIZ.CAPTURE.EXPORT`).
+//! - [`track`]: the sampled view states of a recording (`VIZ.CAPTURE.TRACK.SAMPLE`).
 //! - [`verify`]: stored media against the digests in the journal (`VIZ.CAPTURE.VIDEO.VERIFY`).
 //!
 //! Nothing in this crate sends anything off the machine (CONSTITUTION §3.1).
@@ -17,4 +18,5 @@ pub mod anim;
 pub mod export;
 pub mod rec;
 pub mod shot;
+pub mod track;
 pub mod verify;

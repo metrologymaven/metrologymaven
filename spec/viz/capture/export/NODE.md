@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid capture export-media]
 mcp: [capture_export_media]
 journal: [capture.export_media@1]
+built_in: [fid-capture, fid-compose]
 updated: 2026-11-16
 ---
 

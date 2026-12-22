@@ -18,6 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
+built_in: [fid-capture-video]
 updated: 2026-11-17
 ---
 
