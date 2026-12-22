@@ -1209,6 +1209,7 @@ where
         (Some(staged), d)
     };
 
+    let emitted_events = !out.events.is_empty();
     let scratch_commit = ScratchCommit {
         seq,
         source_entry_hash: entry_hash,
@@ -1229,20 +1230,36 @@ where
     }
     *commits_written = commits_written.saturating_add(1);
 
-    // Step 8: Check events commitment for non-migrated bit-identical or output-less steps,
-    // then assemble StepComparison (REQ-005).
-    let enforce_events_commit = migrators_used.is_empty()
-        && ((class.requires_bit_identity() && same_kernel && same_platform)
-            || (recorded_outputs.is_empty() && out.outputs.is_empty()));
-    let events_commit_mismatch = if enforce_events_commit && recorded_events_commit != replayed_events_commit {
-        let rec_ev = recorded_events_commit.map(|d| d.to_string()).unwrap_or_else(|| "<missing>".to_string());
-        let rep_ev = replayed_events_commit.map(|d| d.to_string()).unwrap_or_else(|| "<missing>".to_string());
-        Some((rec_ev, rep_ev))
-    } else {
-        None
-    };
+    // Step 8: compare the events commitment of a non-migrated step, then assemble StepComparison
+    // (REQ-005). Changed events are divergent whenever nothing else explains them: every output
+    // is unchanged, or the step must be bit-identical. Only when an output itself differs and
+    // tolerances may apply is the difference left to the classifier, because the events carry
+    // the same slightly different value; such a step is at best EQUIVALENT, never IDENTICAL.
+    let uncommitted_events = recorded_events_commit.is_none() && emitted_events;
+    let events_differ = recorded_events_commit != replayed_events_commit || uncommitted_events;
+    let outputs_unchanged = recorded_outputs.iter().map(|o| o.digest).eq(out.outputs.iter().map(|o| o.digest));
+    let must_be_bit_identical = class.requires_bit_identity() && same_kernel && same_platform;
+    let events_commit_mismatch =
+        if migrators_used.is_empty() && events_differ && (outputs_unchanged || must_be_bit_identical) {
+            let rec_ev = recorded_events_commit.map(|d| d.to_string()).unwrap_or_else(|| "<missing>".to_string());
+            let rep_ev = match replayed_events_commit {
+                Some(d) => d.to_string(),
+                None if uncommitted_events => "<uncommitted>".to_string(),
+                None => "<missing>".to_string(),
+            };
+            Some((rec_ev, rep_ev))
+        } else {
+            None
+        };
+    // A migrated step runs another major, so its events are not comparable with the recording.
+    // Without outputs or decisions there is nothing left to compare.
+    let nothing_compared = !migrators_used.is_empty()
+        && recorded_outputs.is_empty()
+        && out.outputs.is_empty()
+        && entry.recorded_decisions.is_empty()
+        && out.decisions.is_empty();
 
-    let comparison = assemble_comparison(ComparisonInputs {
+    let mut comparison = assemble_comparison(ComparisonInputs {
         class,
         same_kernel,
         same_platform_class: same_platform,
@@ -1253,6 +1270,9 @@ where
         limits: merged_limits,
         events_commit_mismatch,
     });
+    if nothing_compared {
+        comparison.missing = Some("comparable outputs of a migrated step".to_string());
+    }
 
     Ok(StepRecord {
         seq,

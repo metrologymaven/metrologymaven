@@ -875,7 +875,10 @@ fn ac5_cancel_after_step_20_returns_exactly_20_steps_marked_cancelled() {
     assert!(!obs.poisoned(), "cancellation between steps must not poison ObservationSource");
 
     let empty_tol: BTreeMap<String, Tolerance> = BTreeMap::new();
-    assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), ReplayOutcome::NotReplayable);
+    for step in run.classify_all(&empty_tol, Some(&obs)).unwrap() {
+        assert_eq!(step.outcome, ReplayOutcome::Identical);
+    }
 
     // Also test cancellation via ReplayCursor directly.
     let obs2 = ObservationSource::new(&rec_span, &blobs);
@@ -1430,9 +1433,9 @@ fn hostile_inputs_span_validation_migrator_validation_nan_and_shape_mismatches()
         &mut sink,
         &NeverCancel,
         ReplayConfig::new(fx.kernel_manifest, true),
-    )
-    .unwrap();
-    assert_eq!(run.steps.len(), 3);
+    );
+    // The journal ends at 3, so the span is refused instead of replaying what happens to exist.
+    assert!(matches!(run, Err(RunError::SpanInvalid(_))), "got {run:?}");
 
     // 6. Out-of-order, duplicate, wrong-branch, tampered header hash, broken prev chain -> RunError::SpanInvalid!
     struct RawSource(Vec<ReplayEntry>);
@@ -3560,4 +3563,184 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
         matches!(res_tail, Err(RunError::SpanInvalid(_))),
         "tampered trailing entry hash must fail closed, got {res_tail:?}"
     );
+}
+
+// ---- Independent review of the replay loop: a replay that did not compare everything it was
+// ---- asked to compare never reports IDENTICAL.
+
+/// Replays one `demo.ev@1` entry recorded with event value "recorded_val" and the given outputs
+/// through a handler that emits `replayed_event` and `replayed_outputs`.
+fn replay_one_event_step(
+    class: Determinism,
+    recorded_kernel: fid_canon::Digest,
+    replay_kernel: Digest,
+    replayed_event: &'static str,
+    recorded_outputs: Vec<RecordedOutput>,
+    replayed_outputs: Vec<RecordedOutput>,
+    tolerances: &BTreeMap<String, Tolerance>,
+) -> ReplayOutcome {
+    let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
+    let mut catalog = ReplayCatalog::new();
+    catalog.register_command(CommandId::parse("demo.ev@1").unwrap(), State::Active).unwrap();
+    let entry = build_synthetic_command_entry(
+        1,
+        GENESIS_PREV,
+        "main",
+        "demo.ev",
+        1,
+        SideEffect::W2,
+        class,
+        recorded_kernel,
+        CValue::Obj(BTreeMap::new()),
+        vec![make_event("k", "recorded_val")],
+        recorded_outputs,
+        vec![],
+    );
+    let recorded = span_to_recorded_span(std::slice::from_ref(&entry)).unwrap();
+    let obs = ObservationSource::new(&recorded, &blobs);
+    let mut bus = ReplayDispatchTable::new();
+    bus.register_fn(CommandId::parse("demo.ev@1").unwrap(), State::Active, move |_| {
+        Ok(DispatchOutput {
+            events: vec![make_event("k", replayed_event)],
+            outputs: replayed_outputs.clone(),
+            decisions: vec![],
+            limits: vec![],
+        })
+    })
+    .unwrap();
+    let run = replay_span(
+        Span::new("main", 1, 1).unwrap(),
+        &MemSpanSource::new(vec![entry]),
+        &obs,
+        &catalog,
+        &bus,
+        requester(),
+        DemoKvState::default(),
+        &mut ScratchSink::new(),
+        &NeverCancel,
+        ReplayConfig::new(replay_kernel, true),
+    )
+    .unwrap();
+    run.aggregate_outcome(tolerances, Some(&obs)).unwrap()
+}
+
+#[test]
+fn changed_events_are_never_identical_for_any_class_or_kernel() {
+    let kernel = fid_canon::Digest([0x66; 32]);
+    let same = Digest::from_bytes(kernel.0);
+    let other = Digest::from_bytes([0x67; 32]);
+    let none = fid_journal::NO_KERNEL_MANIFEST;
+    let none_t = Digest::from_bytes(none.0);
+    let out = || vec![RecordedOutput::new("length", Some(5.0), Digest::from_bytes([0x77; 32]))];
+    let tol = BTreeMap::from([("length".to_string(), Tolerance { abs: 1e-6, rel: 0.0 })]);
+    for class in [Determinism::D0, Determinism::D1, Determinism::D2, Determinism::D3] {
+        for (recorded, replay) in [(kernel, same), (kernel, other), (none, none_t)] {
+            let run = |event| replay_one_event_step(class, recorded, replay, event, out(), out(), &tol);
+            assert_eq!(run("CORRUPTED"), ReplayOutcome::Divergent, "{class:?} {replay}");
+            // Control: the same events still replay as IDENTICAL.
+            assert_eq!(run("recorded_val"), ReplayOutcome::Identical, "{class:?} {replay}");
+        }
+    }
+}
+
+#[test]
+fn events_that_follow_a_tolerated_output_difference_stay_equivalent() {
+    let kernel = fid_canon::Digest([0x66; 32]);
+    let other = Digest::from_bytes([0x67; 32]);
+    let rec = vec![RecordedOutput::new("length", Some(5.0), Digest::from_bytes([0x77; 32]))];
+    let rep = vec![RecordedOutput::new("length", Some(5.0 + 1e-9), Digest::from_bytes([0x78; 32]))];
+    let tol = BTreeMap::from([("length".to_string(), Tolerance { abs: 1e-6, rel: 0.0 })]);
+    let run = |replay_kernel| {
+        replay_one_event_step(Determinism::D0, kernel, replay_kernel, "5.000000001", rec.clone(), rep.clone(), &tol)
+    };
+    assert_eq!(run(other), ReplayOutcome::Equivalent);
+    assert_eq!(run(Digest::from_bytes(kernel.0)), ReplayOutcome::Divergent);
+}
+
+#[test]
+fn a_span_the_source_does_not_fully_hold_is_refused() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let entries = |from: u64, to: u64| -> Vec<ReplayEntry> {
+        fx.entries.iter().filter(|e| (from..=to).contains(&e.header.seq)).cloned().collect()
+    };
+    let read = |held: Vec<ReplayEntry>, from, to| {
+        MemSpanSource::new(held).entries(&Span::new(&fx.branch, from, to).unwrap()).map(|v| v.len())
+    };
+    // Tail missing, everything missing, start missing, and a span past the journal head.
+    for (held, from, to) in [
+        (entries(1, 40), 1, 50),
+        (Vec::new(), 1, 50),
+        (entries(11, 50), 1, 50),
+        (entries(1, 50), 1, u64::MAX),
+        (entries(1, 50), 0, 0),
+    ] {
+        let res = read(held, from, to);
+        assert!(matches!(res, Err(RunError::SpanInvalid(_))), "{from}..={to}: {res:?}");
+    }
+    assert_eq!(read(entries(1, 50), 1, 50).unwrap(), 50);
+    assert_eq!(read(entries(1, 50), 0, 50).unwrap(), 50);
+    assert_eq!(read(entries(11, 40), 11, 40).unwrap(), 30);
+}
+
+#[test]
+fn a_migrated_step_with_nothing_to_compare_is_not_replayable() {
+    let kernel = fid_canon::Digest([0x66; 32]);
+    let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
+    let entry = build_synthetic_command_entry(
+        1,
+        GENESIS_PREV,
+        "main",
+        "demo.cmd",
+        1,
+        SideEffect::W2,
+        Determinism::D0,
+        kernel,
+        CValue::Obj(BTreeMap::new()),
+        vec![make_event("k", "recorded_val")],
+        vec![],
+        vec![],
+    );
+    let mut catalog = ReplayCatalog::new();
+    catalog.register_command(CommandId::parse("demo.cmd@1").unwrap(), State::Removed).unwrap();
+    catalog.register_command(CommandId::parse("demo.cmd@2").unwrap(), State::Active).unwrap();
+    catalog
+        .register_migrator(
+            ReplayMigrator::new(
+                MigratorId::parse("demo.migrate_cmd_1_2@1.0.0").unwrap(),
+                CommandName::parse("demo.cmd").unwrap(),
+                1,
+                2,
+                |a: &CValue| Ok(a.clone()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut bus = ReplayDispatchTable::new();
+    bus.register_fn(CommandId::parse("demo.cmd@2").unwrap(), State::Active, |_| {
+        Ok(DispatchOutput {
+            events: vec![make_event("k", "anything")],
+            outputs: vec![],
+            decisions: vec![],
+            limits: vec![],
+        })
+    })
+    .unwrap();
+    let recorded = span_to_recorded_span(std::slice::from_ref(&entry)).unwrap();
+    let obs = ObservationSource::new(&recorded, &blobs);
+    let run = replay_span(
+        Span::new("main", 1, 1).unwrap(),
+        &MemSpanSource::new(vec![entry]),
+        &obs,
+        &catalog,
+        &bus,
+        requester(),
+        DemoKvState::default(),
+        &mut ScratchSink::new(),
+        &NeverCancel,
+        ReplayConfig::new(Digest::from_bytes(kernel.0), true),
+    )
+    .unwrap();
+    assert_eq!(run.steps[0].migrators.len(), 1);
+    let empty_tol: BTreeMap<String, Tolerance> = BTreeMap::new();
+    assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), ReplayOutcome::NotReplayable);
 }
