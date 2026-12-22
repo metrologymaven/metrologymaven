@@ -7,15 +7,21 @@ use common::*;
 use fid_compose::app::{control_handler, AppSessions};
 use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
-use fid_ctrl::{Config, MemoryLog, Server};
+use fid_ctrl::{Config, ExecHost, MemoryLog, Server};
 use fid_mcp::modes::select::AppClosedAction;
 use fid_store::settings::{FileStore, Scope, Sources};
 use fid_store::OpenMode;
+use fid_surface::jobs::{BusEvent, BusRequest, KeySource, Purpose, SystemKeySource};
+use fid_surface::Outcome;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+fn s(text: &str) -> fid_canon::CValue {
+    fid_canon::CValue::Str(text.to_string())
+}
 
 fn fid(args: &[&str], app: Option<&Path>) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fid"));
@@ -84,6 +90,64 @@ fn ac1_the_program_acts_in_the_running_app() {
         // The app's own session host could confirm a person; no connection becomes one.
         assert_eq!(text_at(header, &["principal", "kind"]).unwrap(), "agent");
     }
+}
+
+/// AUTO.CTRL.EXEC-004 and -005 on the real bus, which runs a command inside the send: every call is
+/// accepted at once, before the one ahead of it has ended, and one that waits can be cancelled.
+#[test]
+fn calls_over_a_real_bus_are_accepted_at_once_and_a_waiting_one_is_cancelled() {
+    let base = temp_dir("bridge-wait");
+    let dir = new_project(&base);
+    let (bus, guard) = Composition::workspace()
+        .unwrap()
+        .compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap())
+        .unwrap()
+        .into_parts();
+    let sessions = AppSessions::new(confirming_host(), bus);
+    let mut session = sessions.open().unwrap();
+    let mut keys = SystemKeySource::new();
+    let mut request = |purpose, command: &str, params| BusRequest {
+        purpose,
+        key: keys.next_key(),
+        attempt: 0,
+        command: fid_types::CommandId::parse(command).unwrap(),
+        params,
+        dry_run: false,
+    };
+    const CALLS: usize = 30;
+    let mut last = None;
+    for i in 0..CALLS {
+        let call = request(Purpose::Submit, "project.create_group@1", obj(&[("name", s(&format!("g{i}")))]));
+        session.send(&call).unwrap();
+        last = Some(call.key);
+    }
+    let (mut accepted, mut ended) = (Vec::new(), Vec::new());
+    let mut take = |event| match event {
+        BusEvent::Accepted { key, job } => accepted.push((key, job)),
+        BusEvent::Finished { key, envelope, .. } => ended.push((key, envelope.outcome)),
+        other => panic!("{other:?}"),
+    };
+    while let Some(event) = session.recv() {
+        take(event);
+    }
+    let job = accepted.iter().find(|(key, _)| Some(*key) == last).unwrap().1;
+    session.send(&request(Purpose::Cancel, "job.cancel_job@1", obj(&[("job", s(&job.to_string()))]))).unwrap();
+    let start = Instant::now();
+    while ended.len() < CALLS {
+        assert!(start.elapsed() < Duration::from_secs(60), "{} ended", ended.len());
+        match session.recv() {
+            Some(BusEvent::Finished { key, envelope, .. }) => ended.push((key, envelope.outcome)),
+            Some(other) => panic!("{other:?}"),
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    assert_eq!(accepted.len(), CALLS);
+    for (key, outcome) in ended {
+        let want = if Some(key) == last { Outcome::Cancelled } else { Outcome::Committed };
+        assert_eq!(outcome, want);
+    }
+    drop((session, sessions, guard));
+    assert_eq!(journal_headers(&dir).len(), CALLS - 1);
 }
 
 /// BRIDGE AC-2, SELECT AC-3: with no app, and with both flags, nothing is served.

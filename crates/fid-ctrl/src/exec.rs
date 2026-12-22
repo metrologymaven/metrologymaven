@@ -23,7 +23,9 @@
 //! cannot be turned into the real thing.
 //!
 //! Each connection has one worker thread, which owns the session and the [`Tracker`] that classifies
-//! how its calls end. When the connection ends its session does too.
+//! how its calls end. When the connection ends its session does too: no request that still waits is
+//! begun, and the connection counts as open until the call that is inside the bus has ended, so
+//! nothing of a client runs after `Server::stop` has returned.
 
 use crate::client::{CANCEL_OP, DRY_RUN_OP, EXECUTE_OP};
 use crate::msg::{coded_error_event, ReplyBody, Request};
@@ -39,9 +41,10 @@ use fid_types::{CommandId, PrincipalKind, SideEffect};
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Lists the commands.
@@ -67,7 +70,8 @@ pub struct DisabledReason {
     pub detail: String,
 }
 
-/// One session of the app's bus.
+/// One session of the app's bus. Its `send` must come back at once, also for a command that takes
+/// long: while it runs, the connection reports nothing and cancels nothing.
 pub trait ExecSession: BusTransport + Send {
     /// What the bus takes this session for.
     fn principal_kind(&self) -> PrincipalKind;
@@ -120,11 +124,13 @@ impl Handler for ExecHandler {
         }
         let (tx, rx) = sync_channel(QUEUE);
         let projection = Arc::clone(&self.projection);
-        thread::Builder::new()
+        let closed = Arc::new(AtomicBool::new(false));
+        let theirs = Arc::clone(&closed);
+        let worker = thread::Builder::new()
             .name("fid-ctrl-exec".into())
-            .spawn(move || Worker::new(session, projection).run(&rx))
+            .spawn(move || Worker::new(session, projection).run(&rx, &theirs))
             .ok()?;
-        Some(Box::new(Queued(tx)))
+        Some(Box::new(Queued { requests: Some(tx), closed, worker: Some(worker) }))
     }
 
     fn manifest_digest(&self) -> Option<String> {
@@ -132,13 +138,29 @@ impl Handler for ExecHandler {
     }
 }
 
-/// Hands the requests of a connection to its worker. Dropping it ends the worker.
-struct Queued(SyncSender<(Request, Replies)>);
+/// Hands the requests of a connection to its worker. Dropping it ends the worker and waits for it.
+struct Queued {
+    requests: Option<SyncSender<(Request, Replies)>>,
+    closed: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // Wakes a worker that waits for a request.
+        self.requests = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 impl Connection for Queued {
     fn request(&mut self, req: Request, replies: Replies) {
         // A refusal the client may count on: nothing of the request ran.
-        let refused = match self.0.try_send((req, replies)) {
+        let Some(requests) = &self.requests else { return };
+        let refused = match requests.try_send((req, replies)) {
             Ok(()) => return,
             Err(TrySendError::Full((_, replies)) | TrySendError::Disconnected((_, replies))) => replies,
         };
@@ -223,7 +245,7 @@ impl Worker {
         Worker { tracker, projection, calls: BTreeMap::new(), kept: VecDeque::new(), ids: SystemKeySource::new() }
     }
 
-    fn run(mut self, requests: &Receiver<(Request, Replies)>) {
+    fn run(mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool) {
         loop {
             let running = self.calls.values().any(|c| c.id.is_some());
             let next = if running {
@@ -231,6 +253,9 @@ impl Worker {
             } else {
                 requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
+            if closed.load(Ordering::SeqCst) {
+                return;
+            }
             match next {
                 Ok((req, replies)) => self.request(&req, replies),
                 Err(RecvTimeoutError::Timeout) => {}

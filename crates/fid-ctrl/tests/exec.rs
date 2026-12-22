@@ -55,6 +55,12 @@ impl BusTransport for FakeSession {
                 self.events.push_back(BusEvent::Progress { job, fraction: 0.5, stage: "half".into() });
                 return Ok(());
             }
+            // Not a session that keeps to the contract: it holds the send as long as the command runs.
+            "align.run_bestfit@2" => {
+                std::thread::sleep(Duration::from_millis(400));
+                self.journal.lock().unwrap().push(id.clone());
+                Envelope::bare(&id, Outcome::Computed)
+            }
             _ if r.dry_run => Envelope { result: Some(CValue::Null), ..Envelope::bare(&id, Outcome::DryRun) },
             "egress.send@1" => {
                 Envelope { request_id: Some("request-1".into()), ..Envelope::bare(&id, Outcome::RequestFiled) }
@@ -320,6 +326,38 @@ fn ac6_the_job_of_another_session_is_out_of_reach() {
     assert_eq!(code(&answer), ErrorCode::PolicyRefused);
     theirs.pump(&mut ());
     assert!(matches!(theirs.state(id), Some(State::Accepted { .. })), "it still runs");
+}
+
+/// When the client goes or the server stops, no call that still waits is begun, and nothing of the
+/// session runs any more once the server has stopped.
+#[test]
+fn a_session_that_ends_begins_nothing_more() {
+    for stopped in [false, true] {
+        let app = app(if stopped { "stopped" } else { "gone" });
+        let mut t = app.track();
+        for _ in 0..20 {
+            t.submit(cmd("align.run_bestfit@2"), obj(&[]), T).unwrap();
+        }
+        let start = Instant::now();
+        while app.sent().is_empty() {
+            assert!(start.elapsed() < T);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !stopped {
+            drop(t);
+            while app.server.active_connections() > 0 {
+                assert!(start.elapsed() < T);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let App { server, sent, journal, .. } = app;
+        server.stop().unwrap();
+        let (begun, ended) = (sent.lock().unwrap().len(), journal.lock().unwrap().len());
+        assert_eq!(begun, ended, "what had begun has ended");
+        assert!(begun < 20, "{begun}");
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(sent.lock().unwrap().len(), begun);
+    }
 }
 
 /// AC-7 and AC-8: a dry run commits nothing, and no request that carries its key ever does.
