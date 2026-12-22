@@ -359,6 +359,11 @@ fn commands_on_the_project_tree_replay_from_their_entries() {
     lab.run("journal.create_branch@1", &[("name", s("trial")), ("from", s(&head))]);
     lab.run("view.save_view@1", &[("viewport", s("main")), ("name", s("V"))]);
     lab.run("view.set_viewports@1", &[("layout", s("quad"))]);
+    let main = || ("viewport", s("main"));
+    lab.run("view.set_visibility@1", &[main(), ("op", s("isolate")), ("entities", list(&[&floor]))]);
+    lab.run("view.set_transparency@1", &[main(), ("entities", list(&[&floor])), ("opacity", s("0.4"))]);
+    let plane = [("shape", s("plane")), ("point", s("0,0,0")), ("normal", s("0,0,1"))];
+    lab.run("view.set_clip@1", &[&[main(), ("op", s("add"))], &plane[..]].concat());
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -546,6 +551,13 @@ fn commands_on_reports_replay_from_their_entries() {
     let plain = fid_report::style::defaults::built_in().unwrap().encode().unwrap();
     let plain = fid_canon::parse(plain.as_bytes()).unwrap();
     lab.run("report.apply_style@1", &[("report", report.clone()), ("style", plain)]);
+    // Each writes a file into a folder that the parameters name apart from it.
+    let file = |name: &str| [("resolved", report.clone()), ("root", s("root:work")), ("name", s(name))];
+    lab.run("report.export_pdf@1", &file("a.pdf"));
+    lab.run("report.export_html@1", &file("a.html"));
+    let tables = [("resolved", report.clone()), ("root", s("root:work")), ("base", s("a"))];
+    lab.run("report.export_csv@1", &tables);
+    lab.run("report.export_spreadsheet@1", &file("a.xlsx"));
     lab.run("report.remove_block@1", &[("report", report.clone()), ("block", block)]);
     lab.run("report.remove_page@1", &[("report", report), ("page", page)]);
     assert_eq!(check(&lab), BTreeMap::new());
@@ -1141,11 +1153,52 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("geo.assign_layer@1", NO_CAD),
     ("compare.surface_cad@1", NO_CAD),
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
+    ("agent.attach_brief@1", NOBODY_LOOKED),
+    ("journal.promote_branch@1", MOVES_BRANCHES),
+    ("journal.promote_protected_branch@1", MOVES_BRANCHES),
+    ("journal.request_promote_branch@1", MOVES_BRANCHES),
+    ("program.adopt_steps@1", PROGRAMS),
+    ("program.answer_step@1", PROGRAMS),
+    ("program.deprecate@1", PROGRAMS),
+    ("program.edit_delete_steps@1", PROGRAMS),
+    ("program.edit_extract_subroutine@1", PROGRAMS),
+    ("program.edit_insert_steps@1", PROGRAMS),
+    ("program.edit_move_steps@1", PROGRAMS),
+    ("program.edit_rename_variable@1", PROGRAMS),
+    ("program.edit_update_step@1", PROGRAMS),
+    ("program.edit_wrap_steps@1", PROGRAMS),
+    ("program.from_journal@1", PROGRAMS),
+    ("program.import_draft@1", PROGRAMS),
+    ("program.lift_parameters@1", PROGRAMS),
+    ("program.lift_value@1", PROGRAMS),
+    ("program.open_draft@1", PROGRAMS),
+    ("program.record_pause@1", PROGRAMS),
+    ("program.record_resume@1", PROGRAMS),
+    ("program.record_start@1", PROGRAMS),
+    ("program.record_stop@1", PROGRAMS),
+    ("program.register@1", PROGRAMS),
+    ("program.release@1", PROGRAMS),
+    ("program.resume_batch@1", PROGRAMS),
+    ("program.run@1", PROGRAMS),
+    ("program.run_batch@1", PROGRAMS),
+    ("program.unregister@1", PROGRAMS),
+    ("project.finalise_run@1", PROGRAMS),
+    ("project.record_batch_run@1", PROGRAMS),
+    ("script.adopt_version@1", PROGRAMS),
+    ("script.deprecate@1", PROGRAMS),
+    ("script.open_draft@1", PROGRAMS),
+    ("script.register@1", PROGRAMS),
+    ("script.release@1", PROGRAMS),
+    ("script.unregister@1", PROGRAMS),
     ("view.reject_proposal@1", "there is no proposal: `fid` binds no client name, so an agent cannot commit"),
 ];
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
+const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
+const PROGRAMS: &str =
+    "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
+const MOVES_BRANCHES: &str = "it changes branches and not the project, and nobody has checked what it reads";
 const NO_MODEL: &str = "it needs a stored model, which needs a released kernel; `fid` has none yet";
 const NO_ALIGNMENTS: &str =
     "no test here makes the groups or points that it needs, so nobody has shown that it replays";

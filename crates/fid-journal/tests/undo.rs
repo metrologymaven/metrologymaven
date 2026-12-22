@@ -3,8 +3,8 @@
 
 use fid_canon::{parse, CValue, Digest as CanonDigest};
 use fid_journal::undo::{
-    command_defs, head_path, undo_store_upto, UndoEntry, UndoEntryKind, UndoError, UndoTree, HEAD_MOVED, MAX_STEPS,
-    MAX_TREE_NODES, REDO, SHOW_UNDO_TREE, UNDO,
+    command_defs, head_path, undo_store_upto, HeadMovedEvent, UndoEntry, UndoEntryKind, UndoError, UndoTree,
+    HEAD_MOVED, MAX_STEPS, MAX_TREE_NODES, REDO, SHOW_UNDO_TREE, UNDO,
 };
 use fid_journal::{
     AiAssistance, AppendRequest, Clock, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Journal,
@@ -574,4 +574,110 @@ fn command_defs_match_spec_contract() {
     assert_eq!(defs[1].side_effect, SideEffect::W2);
     assert_eq!(defs[2].id, SHOW_UNDO_TREE);
     assert_eq!(defs[2].side_effect, SideEffect::R0);
+}
+
+/// AC-6 (REQ-009): what only wrote a file is passed over and not counted, in both directions.
+#[test]
+fn ac6_exports_are_passed_over() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let entry = |n: u8, command: &str, class| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: "main".into(),
+        logical_parent: (n > 1).then(|| hash(n - 1)),
+        kind: UndoEntryKind::Command { command: command.into(), major: 1, class, undoable: true },
+    };
+    let (work, file) = (SideEffect::W2, SideEffect::W1);
+    let entries = [
+        entry(1, "t.write", work),
+        entry(2, "t.import", work),
+        entry(3, "t.export", file),
+        entry(4, "t.export", file),
+        entry(5, "t.write", work),
+        entry(6, "t.export", file),
+    ];
+    let mut tree = UndoTree::fold(&entries).unwrap().pass_over(|command| command == "t.export@1");
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(4));
+    assert_eq!(tree.plan_undo("main", 2).unwrap().to, hash(1));
+    // Only a command that the caller names is passed over.
+    assert_eq!(UndoTree::fold(&entries).unwrap().plan_undo("main", 2).unwrap().to, hash(4));
+
+    let moved = UndoEntry {
+        seq: 7,
+        hash: hash(7),
+        branch: "main".into(),
+        logical_parent: Some(hash(1)),
+        kind: UndoEntryKind::HeadMove { from: hash(6), to: hash(1) },
+    };
+    tree.apply(&moved).unwrap();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap().to, hash(2));
+    assert_eq!(tree.plan_redo("main", None, 2).unwrap().to, hash(5));
+    assert_eq!(tree.plan_redo("main", None, 3).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+}
+
+/// AC-7 (REQ-010): an export after an undo does not take away the redo, and it stays where the move starts.
+#[test]
+fn ac7_redo_begins_before_the_exports_at_the_head() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let entry = |n: u8, parent: u8, command: &str, class, undoable| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: "main".into(),
+        logical_parent: Some(hash(parent)),
+        kind: UndoEntryKind::Command { command: command.into(), major: 1, class, undoable },
+    };
+    let write = |n, parent| entry(n, parent, "t.write", SideEffect::W2, true);
+    let export = |n, parent| entry(n, parent, "t.export", SideEffect::W1, true);
+    let undo = |n: u8, from: u8, to: u8| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: "main".into(),
+        logical_parent: Some(hash(to)),
+        kind: UndoEntryKind::HeadMove { from: hash(from), to: hash(to) },
+    };
+    let first = UndoEntry { logical_parent: None, ..write(1, 1) };
+    let tree = |more: &[UndoEntry]| {
+        let entries = [&[first.clone(), write(2, 1), write(3, 2), undo(4, 3, 1)], more].concat();
+        UndoTree::fold(&entries).unwrap().pass_over(|command| command == "t.export@1")
+    };
+    let nothing = |plan: Result<HeadMovedEvent, UndoError>| {
+        assert_eq!(plan.unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+    };
+
+    // Two exports after the undo of 3 and 2.
+    let after = tree(&[export(5, 1), export(6, 5)]);
+    let event = |to| HeadMovedEvent { branch: "main".into(), from: hash(6), to };
+    assert_eq!(after.plan_redo("main", None, 1).unwrap(), event(hash(2)));
+    assert_eq!(after.plan_redo("main", None, 2).unwrap(), event(hash(3)));
+    assert_eq!(after.plan_redo("main", Some(hash(2)), 1).unwrap(), event(hash(2)));
+    assert_eq!(after.plan_redo("main", Some(hash(2)), 2).unwrap(), event(hash(3)));
+    nothing(after.plan_redo("main", None, 3));
+    // Neither one of the exports themselves nor a state further on.
+    for other in [5, 6, 3] {
+        nothing(after.plan_redo("main", Some(hash(other)), 1));
+    }
+    // The journal takes the move.
+    let mut moved = after;
+    moved.apply(&undo(7, 6, 2)).unwrap();
+    assert_eq!(moved.head("main"), Some(hash(2)));
+    assert_eq!(moved.plan_redo("main", None, 1).unwrap().to, hash(3));
+
+    // What was done after the export comes first, unless the caller names the other one.
+    let branched = tree(&[export(5, 1), write(6, 5), undo(7, 6, 5)]);
+    assert_eq!(branched.plan_redo("main", None, 1).unwrap().to, hash(6));
+    assert_eq!(branched.plan_redo("main", Some(hash(2)), 1).unwrap().to, hash(2));
+
+    // Exports only: any other command at the head has nothing after it, undoable or not.
+    for (command, class, undoable) in [
+        ("t.write", SideEffect::W2, true),
+        ("t.write", SideEffect::W2, false),
+        ("t.export", SideEffect::W1, false),
+        ("t.file", SideEffect::W1, true),
+    ] {
+        nothing(tree(&[entry(5, 1, command, class, undoable)]).plan_redo("main", None, 1));
+        nothing(tree(&[entry(5, 1, command, class, undoable), export(6, 5)]).plan_redo("main", Some(hash(2)), 1));
+    }
+    // An export with nothing behind it is no state to go to.
+    let last = tree(&[export(5, 1), undo(6, 5, 1)]);
+    assert_eq!(last.plan_redo("main", None, 1).unwrap().to, hash(2));
 }

@@ -107,6 +107,15 @@ impl ShellBus {
         envelope_for(&command, &reply)
     }
 
+    /// Takes the reply of a submitted command that the port could only give later, as
+    /// [`ShellBus::submit`] takes one that comes at once.
+    pub fn answered(&mut self, command: &CommandId, reply: &ApiReply) -> Envelope {
+        if let ApiReply::Committed { entry, .. } = reply {
+            self.last_committed_head = Some(*entry);
+        }
+        envelope_for(command, reply)
+    }
+
     /// Submits a dry-run registry command (`dry_run: true`).
     pub fn submit_dry_run(&mut self, command: CommandId, params: CValue) -> Envelope {
         let call = BusCall { command: command.clone(), params, dry_run: true };
@@ -210,6 +219,7 @@ mod tests {
 
     fn make_projection(cmd: &CommandId, side_effect: SideEffect) -> Projection {
         Projection {
+            guides: Vec::new(),
             manifest_digest: Digest::from_bytes([0x11; 32]),
             commands: vec![SurfaceProjection {
                 command_id: cmd.clone(),

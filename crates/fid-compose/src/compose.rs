@@ -27,6 +27,7 @@
 //! project is deterministic in content.
 
 use crate::lifecycle::{LifeParts, Open};
+use crate::pins::Pins;
 use crate::reads::Commands;
 use crate::session::{Opening, UpgradeAppend};
 use crate::sources::{
@@ -39,10 +40,11 @@ use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
     RecordJournal, SessionStart, StagedFold, Watch,
 };
+use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
 use fid_bus::principal::{Channel, UpgradeClock, UpgradeContext};
-use fid_bus::route::{BranchHook, BranchState, SessionRouter};
+use fid_bus::route::{branch_session_id, BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
@@ -51,6 +53,7 @@ use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
+use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
@@ -67,9 +70,11 @@ use fid_project::{
     VISIBILITY_SET,
 };
 use fid_project_cmd::tree::TreeState;
+use fid_project_cmd::SharedSource;
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext, Undo};
-use fid_store::{OpenMode, ProjectLocation, Store};
+use fid_registry::{Catalogue, CommandDef, FsEffect, PredContext, Undo};
+use fid_run::bus::RUN_STAGE_OPENED;
+use fid_store::{OpenMode, ProjectLocation, Store, StoreWarning};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -91,6 +96,10 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
+    "BatchResumed",
+    "BatchRunRecorded",
+    "BatchStarted",
+    "OperatorAnswered",
     "ProjectOperation",
     "decide.adopt_rule@1",
     "decide.bind_rule@1",
@@ -101,6 +110,11 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.add_page@1",
     "report.apply_template@1",
     "report.create_report@1",
+    // An export keeps the filled-in report, which later exports name by its digest.
+    "report.export_csv@1",
+    "report.export_html@1",
+    "report.export_pdf@1",
+    "report.export_spreadsheet@1",
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
@@ -116,17 +130,48 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "NamedViewDeleted",
     "NamedViewRestored",
     "ViewportLayoutSet",
+    "ViewportStateSet",
+    "program.adopt_steps@1",
+    "program.deprecate@1",
+    "program.edit_delete_steps@1",
+    "program.edit_extract_subroutine@1",
+    "program.edit_insert_steps@1",
+    "program.edit_move_steps@1",
+    "program.edit_rename_variable@1",
+    "program.edit_update_step@1",
+    "program.edit_wrap_steps@1",
+    "program.from_journal@1",
+    "program.import_draft@1",
+    "program.lift_parameters@1",
+    "program.lift_value@1",
+    "program.open_draft@1",
+    "program.record_pause@1",
+    "program.record_resume@1",
+    "program.record_start@1",
+    "program.record_stop@1",
+    "program.register@1",
+    "program.release@1",
+    "program.unregister@1",
+    "RunFinished",
+    "RunStarted",
+    "script.adopt_version@1",
+    "script.deprecate@1",
+    "script.open_draft@1",
+    "script.register@1",
+    "script.release@1",
+    "script.unregister@1",
 ];
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
-const TREE_EVENTS: [&str; 10] = [
+const TREE_EVENTS: [&str; 11] = [
     ACTIVE_STAGE_SET,
     ELEMENTS_MOVED,
     FEATURE_FITTED,
     GROUP_CREATED,
     POINT_SET_CREATED,
     RENAMED,
+    RUN_STAGE_OPENED,
     STAGES_REORDERED,
     STAGE_ADDED,
     STAGE_REMOVED,
@@ -270,6 +315,11 @@ impl fmt::Debug for Composition {
 }
 
 impl Composition {
+    /// What the user has to know, of every project that this process opens.
+    pub(crate) fn warnings(&self) -> &crate::lifecycle::Warnings {
+        &self.free.life.warnings
+    }
+
     /// The shipped composition: the manifest in force over `fid_registry_build::SOURCES` and
     /// its merged quantity catalogue, [`HANDLER_SOURCES`] and [`crate::UNWIRED`].
     pub fn workspace() -> Result<Composition, BusError> {
@@ -302,8 +352,13 @@ impl Composition {
             commands: Arc::new(Commands::new(manifest)),
             life: LifeParts::default(),
         };
-        let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
-            .map_err(|e| invariant(&format!("command table: {e}")))?;
+        let table = CommandTable::build(
+            manifest_digest,
+            defs.clone(),
+            catalogue,
+            &fid_program_rec::life::command::context_types(),
+        )
+        .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs: BTreeMap<String, CommandDef> =
             defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
@@ -353,6 +408,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            project: namespace,
             revisions: None,
             scan: None,
             tree: None,
@@ -363,6 +419,7 @@ impl Composition {
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            seen: None,
             undo: Arc::new(NoProjectJournal),
             replay: None,
             free: self.free.clone(),
@@ -422,6 +479,7 @@ impl Composition {
 
     /// Where the user's recent projects are kept.
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
+        self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
         self.free.life.recent = Some(path);
     }
 
@@ -512,20 +570,16 @@ impl Composition {
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
+        router: Arc<SessionRouter>,
         activity: ActivityLog,
     ) -> Result<Bus, BusError> {
-        let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
         // Recording is never switched on by this composition, so the Activity Log writes
         // nothing and its folder is never created.
         let activity = Arc::new(activity);
-        let router = match &branches {
-            Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
-            None => SessionRouter::new(branch),
-        };
         let mut bus = Bus::new(BusParts {
             table: Arc::clone(&self.table),
             handlers,
-            router: Arc::new(router),
+            router,
             journal,
             streams: Streams::new(activity),
             env: Arc::new(SystemEnv),
@@ -544,7 +598,8 @@ impl Composition {
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         // Never a folder of its own: one in the shared temporary folder can be made first by another user.
         let activity = ActivityLog::nowhere(self.manifests);
-        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
+        let router = router_for(WORKING_BRANCH, None)?;
+        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, router, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
 
@@ -553,52 +608,46 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
-        let Composed { handlers, state, record, table, upgrades, hold, opening } = self.compose(project, None)?;
-        let root = hold.root().to_path_buf();
-        let namespace = state.past.as_ref().map(|p| p.namespace).ok_or_else(|| invariant("no project"))?;
-        let activity =
-            ActivityLog::new(root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
-        let mut bus = self.bus(handlers, record, table, activity)?;
-        bus.register_hook(Arc::new(StateHook {
-            state: Arc::clone(&state),
-            displays: self.free.displays.clone(),
-            initial: Arc::clone(&self.free.viewport),
-            namespace,
-        }));
-        bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
-        let context = [("namespace".to_string(), namespace.to_string()), (POLICY.to_string(), policy_rules())];
-        bus.set_replay_context(context.into());
-        if let Some(opening) = &opening {
-            bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
-        }
-        let parts: Arc<dyn CallParts> = state;
-        let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(hold), opening } })
+        let Composed { open, held, at, hold } = self.open_with(project, None)?;
+        let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, None)?;
+        // Set once, here: the cell is new.
+        let _ = open.working.set(state);
+        let (namespace, opening) = (open.namespace, open.opening.clone());
+        let guard =
+            ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(hold), opening, namespace };
+        Ok(ComposedProject { bus, guard })
     }
 
-    /// The handlers of `project` and what a bus of it is made of; with `again` those of a replay on a
-    /// scratch project.
-    fn compose(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
+    /// Reads `project`; with `again` it is the scratch project of a replay.
+    fn open_with(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let (namespace, identified) = match &again {
-            Some(a) => (a.namespace, a.identified),
-            None => (namespace_of(&scan, folded.identified)?, folded.identified),
+        let (namespace, project_id, identified) = match &again {
+            Some(a) => (a.namespace, a.project, a.identified),
+            None => {
+                let (namespace, id) = identity_of(&scan, folded.identified)?;
+                (namespace, id, folded.identified)
+            }
         };
         let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
-        let undoable = self
+        let undoable: BTreeSet<String> = self
             .defs
             .iter()
             .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
             .map(|(id, _)| id.clone())
             .collect();
+        // What only writes a file to an export folder changes nothing in the project.
+        let exports = self.defs.iter().filter(|(_, def)| replay::only_exports(def)).map(|(id, _)| id.clone()).collect();
+        let writable = matches!(project.inner, Inner::Writable { .. });
         let history = Arc::new(History {
             store: Arc::clone(&scan),
             seen: Mutex::new(None),
+            folds: Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone(), writable)),
             undoable,
+            exports,
             tree: again.as_ref().map(|a| Arc::clone(&a.tree)),
         });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
@@ -608,8 +657,6 @@ impl Composition {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
         };
-        // A replay sets the state itself.
-        let reads_only = matches!(project.inner, Inner::ReadOnly { .. }) && again.is_none();
         let mut base = GeometryState::new(namespace);
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
@@ -639,64 +686,148 @@ impl Composition {
             }),
             ..self.free.life.clone()
         };
-        let (record, upgrades, hold): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
-            match (project.inner, &opening) {
-                (Inner::Writable { journal, .. }, Some(start)) => {
-                    let ctx = UpgradeContext {
-                        stream: RECORD_STREAM.to_string(),
-                        branch: WORKING_BRANCH.to_string(),
-                        manifests: self.manifests,
-                    };
-                    let upgrades =
-                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(start))), ctx);
-                    let record: Arc<dyn RecordJournal> = journal.clone();
-                    (record, Some(upgrades), ProjectHold::Writable(journal))
-                }
-                (Inner::Writable { .. }, None) => return Err(invariant("a project open for writing has no session")),
-                (Inner::ReadOnly { store }, _) => {
-                    let record: Arc<dyn RecordJournal> = Arc::new(ReadOnlyJournal(Arc::clone(&store)));
-                    (record, None, ProjectHold::ReadOnly(store))
-                }
+        let (record, journal, hold): (Arc<dyn RecordJournal>, _, ProjectHold) = match project.inner {
+            Inner::Writable { journal, .. } => {
+                (journal.clone(), Some((JournalId::fresh()?, Arc::clone(&journal))), ProjectHold::Writable(journal))
+            }
+            Inner::ReadOnly { store } => {
+                (Arc::new(ReadOnlyJournal(Arc::clone(&store))), None, ProjectHold::ReadOnly(store))
+            }
+        };
+        let open = Arc::new(OpenProject {
+            store: scan,
+            record,
+            journal,
+            opening,
+            table,
+            history,
+            namespace,
+            project: project_id,
+            identified,
+            base,
+            scan: Arc::new(scan_host),
+            root,
+            life,
+            ids: crate::observe::source(),
+            working: OnceLock::new(),
+            replays: again.is_some(),
+        });
+        Ok(Composed { open, held, at, hold })
+    }
+
+    /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. A
+    /// run's branch has `pins`, the files it recorded, and no entry yet: until then its head is `at`, the
+    /// state it was created at. Every
+    /// bus of one project shares its journal, its branch table and its upgrade journal's identity,
+    /// so a port keeps its grant between them (REQ-CORE.BUS.PORT-015).
+    fn branch_bus(
+        &self,
+        open: &Arc<OpenProject>,
+        branch: &str,
+        held: Held,
+        at: Digest,
+        pins: Option<&Arc<Pins>>,
+    ) -> Result<(Arc<LocalBus>, Arc<ProjectState>), BusError> {
+        let upgrades = open.journal.as_ref().zip(open.opening.as_ref()).map(|((id, _), opening)| {
+            let ctx = UpgradeContext {
+                stream: RECORD_STREAM.to_string(),
+                branch: branch.to_string(),
+                manifests: self.manifests,
             };
-        let replays = again.is_some();
-        let past = Past { store: scan, namespace, identified, base };
+            UpgradeJournal::new(id.clone(), Box::new(UpgradeAppend(Arc::clone(opening))), ctx)
+        });
+        let router = router_for(branch, open.table.as_ref())?;
+        let (handlers, state) = self.branch_parts(open, branch, held, at, pins, Arc::clone(&router))?;
+        let activity =
+            ActivityLog::new(open.root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
+        let mut bus = self.bus(handlers, Arc::clone(&open.record), open.table.clone(), router, activity)?;
+        bus.register_hook(Arc::new(StateHook {
+            state: Arc::clone(&state),
+            displays: self.free.displays.clone(),
+            initial: Arc::clone(&self.free.viewport),
+            namespace: open.namespace,
+        }));
+        bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        let context = [("namespace".to_string(), open.namespace.to_string()), (POLICY.to_string(), policy_rules())];
+        bus.set_replay_context(context.into());
+        if let Some(opening) = &open.opening {
+            bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
+        }
+        let parts: Arc<dyn CallParts> = state.clone();
+        Ok((Arc::new(LocalBus::new(bus, parts, upgrades)), state))
+    }
+
+    /// The handlers of `branch` and the state that they read ([`Composition::branch_bus`]).
+    fn branch_parts(
+        &self,
+        open: &Arc<OpenProject>,
+        branch: &str,
+        held: Held,
+        at: Digest,
+        pins: Option<&Arc<Pins>>,
+        router: Arc<SessionRouter>,
+    ) -> Result<(HandlerSet, Arc<ProjectState>), BusError> {
+        let past = Past {
+            store: Arc::clone(&open.store),
+            namespace: open.namespace,
+            project: open.project,
+            identified: open.identified,
+            base: Arc::clone(&open.base),
+        };
         let state = Arc::new(ProjectState {
-            cell: Mutex::new(Cell { held, pending: 0, at }),
-            journal: Arc::clone(&record),
-            branch: WORKING_BRANCH.to_string(),
+            cell: Mutex::new(Cell { held, pending: 0, at, agents: BTreeMap::new() }),
+            sessions: Some(Sessions { router, branch: branch.to_string(), table: open.table.clone() }),
+            journal: Arc::clone(&open.record),
+            branch: branch.to_string(),
+            unborn: if pins.is_some() { at } else { GENESIS_PREV },
             past: Some(past.clone()),
-            reads_only,
+            // A replay sets the state itself.
+            reads_only: open.journal.is_none() && !open.replays,
         });
         let mut parts = ProjectParts {
-            namespace,
+            namespace: open.namespace,
+            project: open.project,
             revisions: Some(state.clone()),
-            scan: Some(Arc::new(scan_host)),
+            scan: Some(Arc::clone(&open.scan)),
             geometry: state.clone(),
             tree: Some({
                 let source = Arc::clone(&state);
                 Arc::new(move |view| {
                     let mut cell = source.cell.lock().map_err(|_| poisoned())?;
-                    if cell.pending > 0 || source.current(&mut cell)? != view.head() {
+                    let Some(held) = source.held_at(&mut cell, view.head())? else {
                         return Err(BusError::Conflict(
                             ConflictReason::HeadMoved,
                             Detail::new("the element tree has changed"),
                         ));
-                    }
-                    Ok(Arc::clone(&cell.held.tree))
+                    };
+                    Ok(Arc::clone(&held.tree))
                 })
             }),
-            ids: crate::observe::source(),
-            branch: WORKING_BRANCH.to_string(),
-            branches: Arc::clone(&history) as Arc<dyn BranchSource>,
-            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
-            history: Arc::clone(&history) as Arc<dyn HistorySource>,
-            entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
-            undo: Arc::clone(&history) as Arc<dyn UndoSource>,
+            ids: Arc::clone(&open.ids),
+            branch: branch.to_string(),
+            branches: Arc::clone(&open.history) as Arc<dyn BranchSource>,
+            diffs: Arc::clone(&open.history) as Arc<dyn DiffSource>,
+            history: Arc::clone(&open.history) as Arc<dyn HistorySource>,
+            entries: Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>,
+            seen: Some(Arc::clone(&open.history.folds)),
+            undo: Arc::clone(&open.history) as Arc<dyn UndoSource>,
             replay: None,
-            free: FreeParts { project_root: Some(Arc::new(root)), life, ..self.free.clone() },
+            free: FreeParts {
+                project_root: Some(Arc::new(open.root.clone())),
+                life: open.life.clone(),
+                roots: match pins.map(Arc::clone) {
+                    Some(pins) => {
+                        let told = Arc::clone(&pins);
+                        let guard = ReadGuard::new(move |handle, file| pins.pass(handle, file));
+                        Arc::new(self.free.roots.guarded(guard.telling(move |handle, why| told.lost(handle, why))))
+                    }
+                    None => Arc::clone(&self.free.roots),
+                },
+                ..self.free.clone()
+            },
         };
         // A replay has no replay inside.
-        if !replays {
+        if !open.replays {
             parts.replay = Some(Arc::new(replay::Replayer {
                 composition: self.clone(),
                 past,
@@ -705,9 +836,135 @@ impl Composition {
                 unread: None,
             }));
         }
-        let handlers = self.project_handlers(&parts)?;
-        Ok(Composed { handlers, state, record, table, upgrades, hold, opening })
+        Ok((self.project_handlers(&parts)?, state))
     }
+
+    /// The bus of `branch`, which another branch's head was forked to and which has no entry of
+    /// its own yet: the branch of a program run (`crate::runs`).
+    pub(crate) fn forked_bus(
+        &self,
+        open: &Arc<OpenProject>,
+        branch: &str,
+        pins: &Arc<Pins>,
+    ) -> Result<ForkedBus, BusError> {
+        let table = open.history.branches()?;
+        let from = table.head(branch).ok_or_else(|| invariant(&format!("{branch} has no fork point")))?;
+        if open.record.branch_head(branch)?.is_some() {
+            return Err(invariant(&format!("{branch} has entries already")));
+        }
+        // A run starts from the state that the working branch has in memory. The branch
+        // itself was made after the state it starts from. Only a fork from an earlier one is read back.
+        let held = match open.working.get().map(|w| w.at_rest()).transpose()?.flatten() {
+            Some((held, head)) if open.history.folds.only_branched(from, fid_types::Digest::from_bytes(head.0)) => held,
+            _ => {
+                let path = match open.history.folds.path_to(from) {
+                    Some(path) => path,
+                    None => undo_tree(&open.store)?.entry_path(from).map_err(|e| undo_bus_error(&e))?,
+                };
+                fold(&open.store, payloads_of(&open.store, &path)?)?.held(open.namespace, Arc::clone(&open.base))?
+            }
+        };
+        let from = Digest(from.to_bytes());
+        let (bus, state) = self.branch_bus(open, branch, held, from, Some(pins))?;
+        Ok(ForkedBus { bus, state })
+    }
+}
+
+/// The bus of a run's branch and the state behind it.
+pub(crate) struct ForkedBus {
+    pub(crate) bus: Arc<LocalBus>,
+    state: Arc<ProjectState>,
+}
+
+impl ForkedBus {
+    /// The state at the branch's head.
+    pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        self.state.view()
+    }
+}
+
+/// What every bus of one open project is made from.
+pub(crate) struct OpenProject {
+    store: Arc<Store>,
+    pub(crate) record: Arc<dyn RecordJournal>,
+    /// The journal of a writable project and the identity its upgrade records go under.
+    journal: Option<(JournalId, Arc<Journal>)>,
+    /// The journal session of a project open for writing (D-077).
+    opening: Option<Arc<Opening>>,
+    table: Option<Arc<BranchHook>>,
+    history: Arc<History>,
+    namespace: Uuid,
+    /// The ID that names the project to people ([`ProjectParts::project`]).
+    project: Uuid,
+    identified: bool,
+    base: Arc<GeometryState>,
+    scan: Arc<crate::scan::Host>,
+    root: PathBuf,
+    /// What the project commands know of this open project.
+    life: LifeParts,
+    ids: SharedSource,
+    /// The state of the working branch.
+    working: OnceLock<Arc<ProjectState>>,
+    /// This is the scratch project of a replay.
+    replays: bool,
+}
+
+impl OpenProject {
+    /// Where a run keeps the copies of the files it reads.
+    pub(crate) fn scratch(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+
+    /// Whether the project is open for writing.
+    pub(crate) fn is_writable(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// The state at the head of the working branch.
+    pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))?.view()
+    }
+
+    /// What the program commands of `branch` read of the project.
+    pub(crate) fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
+    pub(crate) fn entry_events(&self, branch: &str, entry: &fid_canon::Digest) -> Result<Vec<Event>, BusError> {
+        let gone = |what: &str| invariant(&format!("the events of entry {entry}: {what}"));
+        let (_, journal) = self.journal.as_ref().ok_or_else(|| gone("the project is read-only"))?;
+        let found = journal.read_entry_events_on_branch(branch, entry).map_err(|e| gone(&e.to_string()))?;
+        let event = |v: CValue| match v {
+            CValue::Obj(mut o) => match (o.remove("type"), o.remove("body")) {
+                (Some(CValue::Str(t)), Some(body)) => Ok(Event::new(fid_bus::handler::EventType::new(&t)?, body)),
+                _ => Err(gone("one has no type or body")),
+            },
+            _ => Err(gone("one is no object")),
+        };
+        found.ok_or_else(|| gone("not in the journal"))?.into_iter().map(event).collect()
+    }
+
+    pub(crate) fn programs(&self, free: &FreeParts, branch: &str) -> crate::programs::Host {
+        let history = || Arc::clone(&self.history);
+        crate::programs::Host::over(
+            (history(), history(), history()),
+            Some(Arc::clone(&self.history.folds)),
+            free,
+            Arc::clone(&self.ids),
+            self.namespace,
+            branch,
+        )
+    }
+}
+
+/// The router of one bus: every session has `branch` open, and `table` says which
+/// branches there are and where a person let an agent write.
+fn router_for(branch: &str, table: Option<&Arc<BranchHook>>) -> Result<Arc<SessionRouter>, BusError> {
+    let branch = BranchName::parse(branch).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
+    Ok(Arc::new(match table {
+        Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
+        None => SessionRouter::new(branch),
+    }))
 }
 
 /// The value of a replay record's context that names the rules of who may run which class.
@@ -720,15 +977,13 @@ fn policy_rules() -> String {
     fid_canon::digest(&fid_bus::policy::class::policy_matrix_value()).map_or_else(|_| String::new(), |d| d.to_string())
 }
 
-/// What the bus of a project is made of.
+/// A project that was read, before it has a bus.
 struct Composed {
-    handlers: HandlerSet,
-    state: Arc<ProjectState>,
-    record: Arc<dyn RecordJournal>,
-    table: Option<Arc<BranchHook>>,
-    upgrades: Option<UpgradeJournal>,
+    open: Arc<OpenProject>,
+    /// The state of the working branch, and its head.
+    held: Held,
+    at: Digest,
     hold: ProjectHold,
-    opening: Option<Arc<Opening>>,
 }
 
 // ------------------------------------------------------------------ opened projects
@@ -746,6 +1001,7 @@ enum Inner {
 /// rules before it opens one.
 pub struct OpenedProject {
     inner: Inner,
+    lock_warnings: Vec<StoreWarning>,
 }
 
 impl fmt::Debug for OpenedProject {
@@ -769,7 +1025,7 @@ impl OpenedProject {
         match mode {
             OpenMode::Read => {
                 let store = Store::open(path, OpenMode::Read).map_err(store_error)?;
-                Ok(OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) } })
+                Ok(OpenedProject::read_only(store))
             }
             OpenMode::Write => {
                 let (location, lock) =
@@ -789,16 +1045,30 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
+        let lock_warnings = lock.warnings().to_vec();
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
+        // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
+        // writes to any more is put right here. It is a cache: whoever needs a head reads the journal.
+        let _ = journal.heads();
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
-        Ok(OpenedProject { inner: Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) } })
+        let inner = Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) };
+        Ok(OpenedProject { inner, lock_warnings })
     }
 
     /// The read-only form of an already opened store.
     pub(crate) fn read_only(store: Store) -> OpenedProject {
-        OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) } }
+        OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) }, lock_warnings: Vec::new() }
+    }
+
+    /// The UUID in the `format` file, and what was found when the write lock was taken.
+    pub(crate) fn lock_warnings(&self) -> (&str, &[StoreWarning]) {
+        let store = match &self.inner {
+            Inner::Writable { scan, .. } => scan,
+            Inner::ReadOnly { store } => store,
+        };
+        (store.location().uuid(), &self.lock_warnings)
     }
 
     /// Whether the project was opened with the write lock.
@@ -834,9 +1104,11 @@ impl ProjectHold {
 /// project, its write lock, once no port is attached to the bus any more (REQ-013).
 pub struct ProjectGuard {
     bus: Option<Arc<LocalBus>>,
+    open: Option<Arc<OpenProject>>,
     hold: Option<ProjectHold>,
     /// The journal session of a project open for writing, until its checkpoint is taken.
     opening: Option<Arc<Opening>>,
+    namespace: Uuid,
 }
 
 impl fmt::Debug for ProjectGuard {
@@ -857,6 +1129,27 @@ impl ProjectGuard {
     pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
         self.bus.clone()
     }
+    pub(crate) fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
+    pub(crate) fn open(&self) -> Option<Arc<OpenProject>> {
+        self.open.clone()
+    }
+
+    /// The branches the journal knows: the ones created, and the ones with an entry.
+    pub(crate) fn branch_names(&self) -> Result<Vec<String>, BusError> {
+        let store = match &self.hold {
+            Some(ProjectHold::Writable(journal)) => {
+                Store::open(journal.location().root(), OpenMode::Read).map(Arc::new).map_err(storage)?
+            }
+            Some(ProjectHold::ReadOnly(store)) => Arc::clone(store),
+            None => return Ok(Vec::new()),
+        };
+        let table = replay_branches_store(&store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+        Ok(table.list().iter().map(|b| b.name.as_str().to_string()).collect())
+    }
+
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {
         matches!(self.hold, Some(ProjectHold::Writable(_)))
@@ -871,7 +1164,8 @@ impl ProjectGuard {
         self.checkpoint()
     }
 
-    fn checkpoint(&mut self) -> Result<Option<fid_journal::Checkpoint>, crate::HostError> {
+    /// Stores the `close` checkpoint, once.
+    pub(crate) fn checkpoint(&mut self) -> Result<Option<fid_journal::Checkpoint>, crate::HostError> {
         match self.opening.take() {
             Some(opening) => opening.close().map_err(|e| crate::HostError::from_journal(&e)),
             None => Ok(None),
@@ -884,8 +1178,9 @@ impl Drop for ProjectGuard {
         // Nobody hears of a failure here. The journal then ends without a checkpoint for its
         // last entry, as after a crash, which is what a reader of it finds (D-077).
         let _ = self.checkpoint();
-        // The bus first (it holds the journal), then the project.
+        // The bus and its parts first (they hold the journal), then the project.
         self.bus = None;
+        self.open = None;
         self.hold = None;
     }
 }
@@ -912,22 +1207,28 @@ impl ComposedProject {
 
 // ------------------------------------------------------------------ reading a project
 
-/// The project namespace: the namespace of its identity record when the working branch holds a
-/// `ProjectIdentified` event (a record that does not verify is refused), else the layout UUID
-/// of `CORE.STO.LAYOUT`.
-fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
+/// The namespace and the ID of a project: those of its identity record when the working branch
+/// holds a `ProjectIdentified` event (a record that does not verify is refused), else the layout
+/// UUID of `CORE.STO.LAYOUT` for both.
+fn identity_of(store: &Store, identified: bool) -> Result<(Uuid, Uuid), BusError> {
     if identified {
-        return Ok(fid_project_cmd::lifecycle::read_store_identity(store)?.namespace());
+        let identity = fid_project_cmd::lifecycle::read_store_identity(store)?;
+        return Ok((identity.namespace(), identity.project()));
     }
-    Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))
+    let layout = Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))?;
+    Ok((layout, layout))
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
-/// a moved head they are all commands of the branch. Nothing is verified here: a damaged journal
+/// a moved head or a promotion they are all commands of the branch. Nothing is verified here: a damaged journal
 /// still opens for reading, so that `journal.verify_chain@1` can name the damage.
 fn head_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>, BusError> {
     let moved = store.read(|conn| {
-        let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
+        // An entry of a promotion follows the entries of another branch.
+        let mut st = conn.prepare(
+            "SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND (kind = 'head_move' OR (kind = 'command' \
+             AND instr(header, CAST('\"id\":\"journal.promote_' AS BLOB)) > 0))",
+        )?;
         st.exists([RECORD_STREAM, branch])
     });
     if !moved.map_err(storage)? {
@@ -1107,6 +1408,11 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.geometry.push(event);
             } else if in_tree(kind) {
                 without_metadata(&event)?;
+                if kind == RUN_STAGE_OPENED {
+                    let first = crate::run_stage::stage_events(event.body());
+                    let first = first.map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
+                    tree.extend(first.map(|(kind, body)| TreeEvent::new(kind, body)));
+                }
                 tree.push(TreeEvent::new(kind, event.body().clone()));
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
@@ -1138,14 +1444,21 @@ fn origin_of(store: &Store, entry: &Digest) -> Result<EventOrigin, BusError> {
     Ok(EventOrigin { principal: header.principal.kind, branch: header.branch })
 }
 
+/// Every element type of a project, with the events that make and change them.
+fn element_types() -> Result<ElementTypeRegistry, fid_project::TreeError> {
+    let mut types = ElementTypeRegistry::new();
+    crate::interop::register_types(&mut types)?;
+    crate::run_stage::register_types(&mut types)?;
+    given::register_types(&mut types)?;
+    fid_fit_cmd::register_types(&mut types)?;
+    fid_construct_cmd::register_types(&mut types)?;
+    Ok(types)
+}
+
 /// The element tree after `commits`, each applied whole or not at all.
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
     let bad = |e| invariant(&format!("element tree: {e}"));
-    let mut types = ElementTypeRegistry::new();
-    crate::interop::register_types(&mut types).map_err(bad)?;
-    given::register_types(&mut types).map_err(bad)?;
-    fid_fit_cmd::register_types(&mut types).map_err(bad)?;
-    fid_construct_cmd::register_types(&mut types).map_err(bad)?;
+    let types = element_types().map_err(bad)?;
     let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
@@ -1174,10 +1487,14 @@ struct History {
     store: Arc<Store>,
     /// The newest entry that was there before the replay, and the table.
     seen: Mutex<Option<(Option<String>, Branches)>>,
+    /// The same journal, read on from where it was read last.
+    folds: Arc<crate::seen::Seen>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
     /// The undo tree of a replay, which grows with its scratch project instead of being read each time.
     tree: Option<Arc<Mutex<UndoTree>>>,
+    /// The commands that an undo passes over without counting them.
+    exports: BTreeSet<String>,
 }
 
 impl History {
@@ -1238,6 +1555,9 @@ impl fid_inbox::EntrySource for NoProjectJournal {
 impl BranchSource for History {
     fn branches(&self) -> Result<Branches, BusError> {
         self.observed(|newest| {
+            if let Some(table) = self.folds.branches() {
+                return Ok(table);
+            }
             let mut seen = self.seen.lock().map_err(|_| poisoned())?;
             if let Some((at, table)) = seen.as_ref() {
                 if *at == newest {
@@ -1263,15 +1583,20 @@ impl BranchSource for History {
 
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
-        if let Some(tree) = &self.tree {
-            return tree.lock().map(|t| t.clone()).map_err(|_| UndoError::Storage("a lock is poisoned".to_string()));
-        }
-        undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
+        let read =
+            || undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")));
+        let tree = match &self.tree {
+            Some(tree) => {
+                tree.lock().map(|t| t.clone()).map_err(|_| UndoError::Storage("a lock is poisoned".to_string()))?
+            }
+            None => self.folds.tree().map_or_else(read, Ok)?,
+        };
+        Ok(tree.pass_over(|command| self.exports.contains(command)))
     }
 
-    /// Every session works on this branch.
-    fn default_branch(&self, _: &HandlerCtx) -> Result<String, String> {
-        Ok(WORKING_BRANCH.to_string())
+    /// An agent undoes what it did on its own branch; every other session works on this branch.
+    fn default_branch(&self, ctx: &HandlerCtx) -> Result<String, String> {
+        Ok(ctx.commit_branch().or(ctx.review_branch()).unwrap_or(WORKING_BRANCH).to_string())
     }
 }
 
@@ -1337,6 +1662,11 @@ impl Held {
                 Arc::make_mut(&mut self.geometry).apply(e)?;
             } else if in_tree(kind) {
                 without_metadata(e)?;
+                if kind == RUN_STAGE_OPENED {
+                    for (kind, body) in crate::run_stage::stage_events(e.body()).map_err(|e| invariant(e.code()))? {
+                        tree.push(Event::new(fid_bus::handler::EventType::new(kind)?, body));
+                    }
+                }
                 tree.push(e.clone());
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
@@ -1416,6 +1746,32 @@ struct Cell {
     pending: usize,
     /// The head of the branch when a session that only reads last read the state.
     at: Digest,
+    /// The state of each agent branch that a session of this bus works on.
+    agents: BTreeMap<String, Held>,
+}
+
+/// Where the calls of a session commit: what the view of a call has to agree with.
+struct Sessions {
+    router: Arc<SessionRouter>,
+    /// The branch of the bus.
+    branch: String,
+    table: Option<Arc<BranchHook>>,
+}
+
+impl Sessions {
+    /// The agent branch that the session of `channel` works on, once it has committed to one. None
+    /// for a session that works on the working branch: every other, and an agent that a person let
+    /// write there (REQ-CORE.BUS.ROUTE-002).
+    fn agent_branch(&self, channel: &dyn Channel) -> Result<Option<String>, BusError> {
+        let Some(branch) = self.router.agent_branch_of(channel.session())? else { return Ok(None) };
+        if let Some(table) = &self.table {
+            let id = branch_session_id(channel.session())?;
+            if table.branches()?.coediting(&self.branch).is_some_and(|allowed| allowed.contains(&id)) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(branch.as_str().to_string()))
+    }
 }
 
 /// The state behind every call of one project bus.
@@ -1423,11 +1779,14 @@ struct ProjectState {
     cell: Mutex<Cell>,
     journal: Arc<dyn RecordJournal>,
     branch: String,
+    /// The head of the branch while it has no entry of its own.
+    unborn: Digest,
     /// Where the state at the head, or an earlier one, is read back from.
     past: Option<Past>,
     /// Set when the project is open for reading: other processes write it then, and no commit hook
     /// tells of it. The lock keeps them out of a project that is open for writing.
     reads_only: bool,
+    sessions: Option<Sessions>,
 }
 
 /// The entries of an open project and what never changes while it is open.
@@ -1436,6 +1795,8 @@ struct Past {
     base: Arc<GeometryState>,
     store: Arc<Store>,
     namespace: Uuid,
+    /// The ID that names the project to people.
+    project: Uuid,
     identified: bool,
 }
 
@@ -1455,6 +1816,36 @@ impl Past {
     /// The project after the commands of `path`, from the first one on.
     fn along(&self, path: &[fid_types::Digest]) -> Result<Held, BusError> {
         fold(&self.store, payloads_of(&self.store, path)?)?.held(self.namespace, Arc::clone(&self.base))
+    }
+
+    /// The project at the entry `head`, whichever branch that is on.
+    fn at(&self, head: &Digest) -> Result<Held, BusError> {
+        let path = if *head == GENESIS_PREV {
+            Vec::new()
+        } else {
+            let head = fid_types::Digest::from_bytes(head.0);
+            undo_tree(&self.store)?.entry_path(head).map_err(|e| undo_bus_error(&e))?
+        };
+        let folded = fold(&self.store, payloads_of(&self.store, &path)?)?;
+        if folded.identified != self.identified {
+            return Err(invariant("a branch of the project differs from the working branch in having an identity"));
+        }
+        folded.held(self.namespace, Arc::clone(&self.base))
+    }
+
+    /// The project after `event` on the working branch, if that is a promotion: what its source is at
+    /// the head that was approved.
+    fn promoted(&self, event: &Event) -> Result<Option<Held>, BusError> {
+        let kind = event.type_id().as_str();
+        if ![BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED].contains(&kind) {
+            return Ok(None);
+        }
+        match PromoEvent::from_parts(kind, event.body()).map_err(|e| invariant(&e.detail()))? {
+            PromoEvent::Promoted(p) if p.mode == Mode::FastForward => {
+                self.at(&Digest(p.binding.source_head.to_bytes())).map(Some)
+            }
+            _ => Err(invariant("only a fast-forward promotion can be applied to the project state")),
+        }
     }
 
     /// The project after the move `from` one state `to` another on `branch`, read again from the
@@ -1481,7 +1872,7 @@ impl ProjectState {
     /// The head of the branch, with the state in `cell` that belongs to it.
     fn current(&self, cell: &mut Cell) -> Result<Digest, BusError> {
         for _ in 0..4 {
-            let head = self.journal.branch_head(&self.branch)?.unwrap_or(GENESIS_PREV);
+            let head = self.journal.branch_head(&self.branch)?.unwrap_or(self.unborn);
             let Some(past) = self.past.as_ref().filter(|_| self.reads_only && head != cell.at) else { return Ok(head) };
             (cell.held, cell.at) = (past.now(&self.branch)?, head);
         }
@@ -1491,13 +1882,56 @@ impl ProjectState {
         ))
     }
 
-    /// The only state here is that of the working branch: nothing could judge a commit that
-    /// changes another one.
-    fn on_branch(&self, branch: &str) -> Result<(), BusError> {
-        if branch == self.branch {
-            return Ok(());
+    /// The state that belongs to `head`, if that is the head of the working branch or of an agent
+    /// branch held here, and no commit is being folded.
+    fn held_at<'c>(&self, cell: &'c mut Cell, head: Digest) -> Result<Option<&'c Held>, BusError> {
+        if cell.pending > 0 {
+            return Ok(None);
         }
-        Err(invariant(&format!("the project state of {branch} is not held, only that of {}", self.branch)))
+        if self.current(cell)? == head {
+            return Ok(Some(&cell.held));
+        }
+        for (branch, held) in &cell.agents {
+            if self.journal.branch_head(branch)? == Some(head) {
+                return Ok(Some(held));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `before` after a commit of `events` on `branch`.
+    fn after(&self, before: &Held, branch: &str, events: &[Event]) -> Result<Held, BusError> {
+        if let ([event], Some(past)) = (events, &self.past) {
+            if let Some(held) = past.promoted(event)? {
+                if branch != self.branch {
+                    return Err(invariant(&format!("a promotion into {branch}, not into {}", self.branch)));
+                }
+                return Ok(held);
+            }
+        }
+        let mut after = before.clone();
+        after.apply(events)?;
+        Ok(after)
+    }
+
+    /// The state that a commit on `branch` changes. For an agent branch that is its own state or,
+    /// before its first entry, that of the working branch, which it is forked from
+    /// (REQ-CORE.BUS.ROUTE-001). Nothing could judge a commit that changes any other branch.
+    fn base_of(&self, cell: &Cell, branch: &str) -> Result<Held, BusError> {
+        if branch == self.branch {
+            return Ok(cell.held.clone());
+        }
+        if let Some(held) = cell.agents.get(branch) {
+            return Ok(held.clone());
+        }
+        let agent = BranchName::parse(branch).is_ok_and(|b| b.owner() == fid_journal::branch::Owner::Agent);
+        match self.past.as_ref().filter(|_| agent) {
+            Some(past) => match self.journal.branch_head(branch)? {
+                Some(head) => past.at(&head),
+                None => Ok(cell.held.clone()),
+            },
+            None => Err(invariant(&format!("the project state of {branch} is not held, only that of {}", self.branch))),
+        }
     }
 }
 
@@ -1508,6 +1942,7 @@ fn state_events() -> Watch {
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
         .chain(crate::interop::IMPORTS)
+        .chain([BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED])
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
@@ -1519,10 +1954,8 @@ impl OutputSource for ProjectState {
         if !state_events().matches(events) && !events.iter().any(|e| e.type_id().as_str() == "ProjectOperation") {
             return Ok(Vec::new());
         }
-        self.on_branch(branch)?;
-        let before = self.cell.lock().map_err(|_| poisoned())?.held.clone();
-        let mut after = before.clone();
-        after.apply(events)?;
+        let before = self.base_of(&*self.cell.lock().map_err(|_| poisoned())?, branch)?;
+        let after = self.after(&before, branch, events)?;
         outputs_between(&before, &after, events)
     }
 }
@@ -1577,10 +2010,10 @@ impl crate::sources::RevisionSource for ProjectState {
 impl GeometryHost for ProjectState {
     fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
-        if cell.pending > 0 || self.current(&mut cell)? != view.head() {
-            return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new("geometry snapshot has changed")));
+        match self.held_at(&mut cell, view.head())? {
+            Some(held) => Ok(Arc::clone(&held.geometry)),
+            None => Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new("geometry snapshot has changed"))),
         }
-        Ok(Arc::clone(&cell.held.geometry))
     }
 }
 
@@ -1588,24 +2021,72 @@ impl GeometryHost for ProjectState {
 type CallInputs = (Box<dyn StateView>, Box<dyn PredContext>);
 
 impl CallParts for ProjectState {
-    fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
-        self.view_of_head()
+    fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        let branch = self.sessions.as_ref().map(|s| s.agent_branch(channel)).transpose()?.flatten();
+        let view = match branch {
+            Some(branch) => self.agent_view(branch)?,
+            None => self.view()?,
+        };
+        Ok((view, Box::new(crate::programs::CallRoots)))
+    }
+
+    /// An agent branch belongs to one session, so its state is not needed any more; it can be made
+    /// again from the journal. What fails here only keeps memory.
+    fn end_session(&self, channel: &dyn Channel) {
+        let Some(sessions) = &self.sessions else { return };
+        let branch = sessions.router.agent_branch_of(channel.session()).ok().flatten();
+        if let (Some(branch), Ok(mut cell)) = (branch, self.cell.lock()) {
+            cell.agents.remove(branch.as_str());
+        }
+        let _ = sessions.router.close_session(channel.session());
     }
 }
 
 impl ProjectState {
-    /// The inputs of a call: the state at the head of the branch.
+    /// The inputs of a call on the working branch.
     fn view_of_head(&self) -> Result<CallInputs, BusError> {
-        let mut cell = self.cell.lock().map_err(|_| poisoned())?;
+        Ok((self.view()?, Box::new(crate::programs::CallRoots)))
+    }
+
+    /// The state, unless a commit is being folded into it.
+    fn settled(&self) -> Result<std::sync::MutexGuard<'_, Cell>, BusError> {
+        let cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
             return Err(BusError::Conflict(
                 ConflictReason::HeadMoved,
                 Detail::new("a commit is being folded into the project state; retry"),
             ));
         }
+        Ok(cell)
+    }
+
+    /// The state with the head it belongs to; `None` while a commit is being folded.
+    fn at_rest(&self) -> Result<Option<(Held, Digest)>, BusError> {
+        let mut cell = self.cell.lock().map_err(|_| poisoned())?;
+        if cell.pending > 0 {
+            return Ok(None);
+        }
         let head = self.current(&mut cell)?;
-        let view = ProjectView::new(cell.held.clone(), head);
-        Ok((Box::new(view), Box::new(NoRoots)))
+        Ok(Some((cell.held.clone(), head)))
+    }
+
+    /// The state at the head of the branch.
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        let mut cell = self.settled()?;
+        let head = self.current(&mut cell)?;
+        Ok(Box::new(ProjectView::new(cell.held.clone(), head)))
+    }
+
+    /// An agent sees the project with what it has done itself, on its own `branch`.
+    fn agent_view(&self, branch: String) -> Result<Box<dyn StateView>, BusError> {
+        let mut cell = self.settled()?;
+        let head = self
+            .journal
+            .branch_head(&branch)?
+            .ok_or_else(|| invariant(&format!("the agent branch {branch} has no entry")))?;
+        let held = self.base_of(&cell, &branch)?;
+        cell.agents.insert(branch, held.clone());
+        Ok(Box::new(ProjectView::new(held, head)))
     }
 }
 
@@ -1683,7 +2164,7 @@ impl CommitHook for StateHook {
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
         let mut cell = self.state.cell.lock().map_err(|_| poisoned())?;
         cell.pending = cell.pending.checked_add(1).ok_or_else(|| invariant("too many pending commits"))?;
-        Ok(Box::new(StagedState { hook: self, held: cell.held.clone(), surviving: None }))
+        Ok(Box::new(StagedState { hook: self, held: cell.held.clone(), agents: BTreeMap::new(), surviving: None }))
     }
 }
 
@@ -1691,23 +2172,39 @@ impl CommitHook for StateHook {
 struct StagedState<'a> {
     hook: &'a StateHook,
     held: Held,
+    /// The states of the agent branches that the commit has entries on.
+    agents: BTreeMap<String, Held>,
     surviving: Option<BTreeSet<String>>,
 }
 
 impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         let header = record.header();
-        self.hook.state.on_branch(&header.branch)?;
+        let state = &self.hook.state;
+        let working = header.branch == state.branch;
+        let mut held = match self.agents.remove(&header.branch) {
+            Some(held) => held,
+            None if working => self.held.clone(),
+            None => state.base_of(&*state.cell.lock().map_err(|_| poisoned())?, &header.branch)?,
+        };
         if let HeaderBody::HeadMove(moved) = &header.body {
-            let past = self.hook.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
-            self.held = past.after(&header.branch, &moved.from, &moved.to)?;
+            let past = state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
+            held = past.after(&header.branch, &moved.from, &moved.to)?;
         } else {
-            self.held.apply(events)?;
+            held = state.after(&held, &header.branch, events)?;
             let origin = EventOrigin { principal: header.principal.kind, branch: header.branch.clone() };
-            self.held.note_operations(record.hash(), &origin, events)?;
-            if !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored")) {
-                return Ok(());
-            }
+            held.note_operations(record.hash(), &origin, events)?;
+        }
+        if !working {
+            // What an agent proposes closes no viewport of the working branch.
+            self.agents.insert(header.branch.clone(), held);
+            return Ok(());
+        }
+        self.held = held;
+        let layout =
+            |e: &Event| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored" | BRANCH_PROMOTED);
+        if !matches!(&header.body, HeaderBody::HeadMove(_)) && !events.iter().any(layout) {
+            return Ok(());
         }
         // Keep only viewports that survive every layout in this commit.
         // Closing and opening a pane with the same ID creates a new surface.
@@ -1727,6 +2224,7 @@ impl StagedFold for StagedState<'_> {
             self.hook.displays.retain_open(self.hook.namespace, open)?;
         }
         cell.held = self.held.clone();
+        cell.agents.extend(self.agents.iter().map(|(branch, held)| (branch.clone(), held.clone())));
         Ok(())
     }
 }
@@ -1807,7 +2305,7 @@ impl RecordJournal for ReadOnlyJournal {
 }
 
 /// The Record Journal of the no-project bus: empty, and every append is refused with
-/// `precondition/false` and detail [`NO_PROJECT_OPEN`] (REQ-006).
+/// `precondition/no_project` and detail [`NO_PROJECT_OPEN`] (REQ-006).
 struct NoProjectJournal;
 
 impl RecordJournal for NoProjectJournal {
@@ -1821,7 +2319,7 @@ impl RecordJournal for NoProjectJournal {
 
     fn append(&self, _req: AppendRequest) -> Result<EntryHash, AppendFailure> {
         Err(AppendFailure {
-            error: BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN)),
+            error: BusError::Precondition(PreconditionReason::NoProject, Detail::new(NO_PROJECT_OPEN)),
             outcome: AppendOutcome::NotAppended,
         })
     }
@@ -1894,6 +2392,33 @@ impl CallParts for NoProjectParts {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_program_event_is_a_project_operation() {
+        for kind in fid_program_rec::state::program_events() {
+            assert!(PROJECT_OPERATIONS.contains(&kind), "{kind}");
+        }
+        assert!(fid_run::bus::RUN_EVENTS.iter().all(|kind| PROJECT_OPERATIONS.contains(kind)));
+    }
+
+    /// D-099, 4: whoever adds an element type says whether a run may take over its value. Until then it
+    /// may not.
+    #[test]
+    fn every_element_type_is_shareable_or_a_result() {
+        const RESULTS: [&str; 6] = [
+            "qif.document",
+            "qif.entity",
+            "relation.angle",
+            "relation.length",
+            "results.transcribed_result",
+            "results.transcription_record",
+        ];
+        let types = element_types().unwrap();
+        let all: Vec<&str> = types.types().map(|t| t.type_id()).collect();
+        let mut listed: Vec<&str> = crate::run_stage::SHAREABLE.iter().chain(&RESULTS).copied().collect();
+        listed.sort_unstable();
+        assert_eq!(all, listed);
+    }
+
     fn state() -> ProjectState {
         let tree = replay_tree(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001), &[]).unwrap();
         ProjectState {
@@ -1908,11 +2433,14 @@ mod tests {
                 },
                 pending: 0,
                 at: GENESIS_PREV,
+                agents: BTreeMap::new(),
             }),
             journal: Arc::new(NoProjectJournal),
             branch: WORKING_BRANCH.to_string(),
+            unborn: GENESIS_PREV,
             past: None,
             reads_only: false,
+            sessions: None,
         }
     }
 

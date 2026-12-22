@@ -35,11 +35,10 @@ use fid_project::lifecycle::{
 use fid_project::{ContainerKind, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_store::cas::{BlobStore, CasError, PutOpts};
-use fid_store::layout::Published;
+use fid_store::layout::{is_nameless, Published};
 use fid_store::schema::SchemaError;
-use fid_store::{CopyTarget, OpenMode, Store, StoreError, TxnError, Value};
+use fid_store::{OpenMode, Store, StoreError, StoreWarning, TxnError, Value};
 use fid_types::{Determinism, Digest as StoreDigest, SideEffect};
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -119,6 +118,15 @@ fn label_prop(desc: &str) -> CValue {
     ])
 }
 
+/// Which project a result is about, for a person: its folder and its name. The ID is `project`.
+fn folder_prop() -> CValue {
+    obj([("description", text("Handle of the project folder.")), ("type", text("string"))])
+}
+
+fn name_prop() -> CValue {
+    obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])
+}
+
 fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
@@ -189,12 +197,14 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
+                ("label", name_prop()),
                 ("namespace", id_prop("Project namespace UUID.")),
                 ("project", id_prop("New UUIDv7 project ID.")),
             ]),
         ),
-        ("required", strs(&["head", "namespace", "project"])),
+        ("required", strs(&["handle", "head", "label", "namespace", "project"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -225,12 +235,14 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
             "properties",
             obj([
                 ("branches", obj([("items", obj([("type", text("string"))])), ("type", text("array"))])),
+                ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
+                ("label", name_prop()),
                 ("project", id_prop("Project UUIDv7 ID.")),
                 ("read_only", obj([("type", text("boolean"))])),
             ]),
         ),
-        ("required", strs(&["branches", "head", "project", "read_only"])),
+        ("required", strs(&["branches", "handle", "head", "label", "project", "read_only"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -293,6 +305,8 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("handle", folder_prop()),
+                ("label", name_prop()),
                 ("namespace", id_prop("Preserved namespace UUID.")),
                 ("project", id_prop("New UUIDv7 project ID of the copy.")),
                 ("source_head", obj([("type", text("string"))])),
@@ -300,7 +314,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
                 ("whole_paths", whole_paths_prop()),
             ]),
         ),
-        ("required", strs(&["namespace", "project", "source_head", "source_project"])),
+        ("required", strs(&["handle", "label", "namespace", "project", "source_head", "source_project"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -329,8 +343,8 @@ pub fn list_projects_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
-                ("handle", obj([("type", text("string"))])),
-                ("label", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                ("handle", folder_prop()),
+                ("label", name_prop()),
                 ("last_opened", obj([("type", text("string"))])),
                 ("project", id_prop("Project UUIDv7 ID.")),
             ]),
@@ -502,12 +516,71 @@ fn identity_bus_error(e: &IdentityError) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, d(e))
 }
 
+/// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
+/// recovery"), or `None` if `e` is not one: the lock file names a process on another computer, or cannot be
+/// read. On the computer that left it, the next command that writes takes it over.
+///
+/// "A person": the text can reach an agent, which must not do this.
+pub fn lock_advice(e: &StoreError) -> Option<String> {
+    const BY_HAND: &str = "a person makes sure that no computer has the project open, copies the project folder to a \
+                           safe place, and deletes the file `lock` in it";
+    match e {
+        StoreError::LockedElsewhere(i) if is_nameless(&i.host) => Some(format!(
+            "Process {} opened the project for writing at {}, on a computer without a name of its own (`{}`), which \
+             can be this one or a different one. If no computer has the project open, the lock is left over: \
+             {BY_HAND}. Give the computer a name of its own, and fid clears later locks of a crashed program there without help",
+            i.pid,
+            format_utc_rfc3339(i.started),
+            i.host
+        )),
+        StoreError::LockedElsewhere(i) => Some(format!(
+            "Process {} on the computer {} opened the project for writing at {}. Whether it still has the project \
+             open cannot be seen from this computer. Close the project there. If the program ended there without \
+             closing it, run `fid project close-project` for the project on that computer. If that computer no \
+             longer exists, or is this one under an older name, the lock is left over: {BY_HAND}",
+            i.pid,
+            i.host,
+            format_utc_rfc3339(i.started)
+        )),
+        StoreError::LockFileInvalid => Some(format!(
+            "The file `lock` in the project folder cannot be read, so it does not say which computer has the project \
+             open. If none has, the lock is left over: {BY_HAND}"
+        )),
+        _ => None,
+    }
+}
+
+/// What a person has to know about the write lock that was taken.
+pub fn lock_warning(w: &StoreWarning) -> String {
+    match w {
+        StoreWarning::StaleLockTaken(i) => format!(
+            "process {} on {}, which opened this project for writing at {}, seems to have ended without closing it; \
+             its lock was taken over. If a different computer has the same name, make sure that it does not have the \
+             project open",
+            i.pid,
+            i.host,
+            format_utc_rfc3339(i.started)
+        ),
+        StoreWarning::UnknownDrive(name) => {
+            format!("the program does not know this kind of drive ({name}); do not open the project from two computers")
+        }
+        StoreWarning::ForeignFolder(name) => format!(
+            "the folder {name}, beside the project, is named like a copy that was not finished, but something in it \
+             is not from fid. It was left as it is. If nobody needs it, delete it"
+        ),
+    }
+}
+
 fn store_error_to_bus(e: StoreError) -> BusError {
     match e {
         StoreError::Locked(_) => BusError::Precondition(PreconditionReason::ProjectLocked, d(e)),
+        StoreError::LockedElsewhere(_) | StoreError::LockFileInvalid => {
+            let advice = lock_advice(&e).map(|a| format!(". {a}")).unwrap_or_default();
+            BusError::Precondition(PreconditionReason::ProjectLocked, d(format!("the project is locked{advice}")))
+        }
         StoreError::NotEmpty => BusError::Policy(PolicyReason::WouldOverwrite, d(e)),
         StoreError::FolderSwapped | StoreError::SymlinkRefused => BusError::Policy(PolicyReason::OutsideRoot, d(e)),
-        StoreError::ReadOnlyUnavailable => BusError::Precondition(PreconditionReason::False, d(e)),
+        StoreError::ReadOnlyUnavailable(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         StoreError::NotAProject(_) => BusError::NotFound(NotFoundReason::UnknownEntity, d(e)),
         StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
             BusError::NotFound(NotFoundReason::UnknownEntity, d(e))
@@ -517,7 +590,9 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         {
             BusError::Precondition(PreconditionReason::False, d(format!("the folder cannot be written: {e}")))
         }
-        StoreError::NetworkFsUnsupported => BusError::Precondition(PreconditionReason::False, d(e)),
+        StoreError::NetworkFsUnsupported | StoreError::RenameUnsupported => {
+            BusError::Precondition(PreconditionReason::False, d(e))
+        }
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -765,7 +840,9 @@ pub struct CreateResult {
 impl CreateResult {
     pub fn to_value(&self) -> CValue {
         obj([
+            ("handle", text(&self.handle)),
             ("head", text(&self.head.to_string())),
+            ("label", text(&self.label)),
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
         ])
@@ -779,6 +856,8 @@ pub struct OpenResult {
     pub namespace: Uuid,
     pub branches: Vec<String>,
     pub head: CanonDigest,
+    pub label: String,
+    pub handle: String,
     pub read_only: bool,
 }
 
@@ -786,7 +865,9 @@ impl OpenResult {
     pub fn to_value(&self) -> CValue {
         obj([
             ("branches", CValue::Arr(self.branches.iter().map(|b| text(b)).collect())),
+            ("handle", text(&self.handle)),
             ("head", text(&self.head.to_string())),
+            ("label", text(&self.label)),
             ("project", text(&self.project.to_string())),
             ("read_only", CValue::Bool(self.read_only)),
         ])
@@ -817,11 +898,17 @@ pub struct SaveAsResult {
     pub target_handle: String,
     /// What was found of old entries with whole paths, if somebody looked ([`WholePaths::of`]).
     pub whole_paths: Option<WholePaths>,
+    /// The label of the copy.
+    pub label: String,
+    /// The folder of the copy, for what the user has to know about its place. Not in the answer.
+    pub published: Option<Published>,
 }
 
 impl SaveAsResult {
     pub fn to_value(&self) -> CValue {
         let mut out = obj([
+            ("handle", text(&self.target_handle)),
+            ("label", text(&self.label)),
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
             ("source_head", text(&self.source_head.to_string())),
@@ -1263,7 +1350,8 @@ pub fn create_project(
 }
 
 /// The work of `project.create_project@1`. The project appears at its target with both its first
-/// entries or not at all ([`Store::create_into`]), and this fails only if it did not appear.
+/// entries or not at all ([`Store::create_into`]). If this fails, it did not appear, or the error
+/// says that it could not be taken back.
 pub fn make_project(
     principal: &Principal,
     roots: &Roots,
@@ -1432,7 +1520,15 @@ pub fn open_project(
     let (branches, head) = read_branches_and_head(&store)?;
     recent.record(source_handle, identity.project(), &label, format_utc_rfc3339(clock.now().as_secs()));
 
-    let res = OpenResult { project: identity.project(), namespace: identity.namespace(), branches, head, read_only };
+    let res = OpenResult {
+        project: identity.project(),
+        namespace: identity.namespace(),
+        branches,
+        head,
+        label: label.clone(),
+        handle: source_handle.to_owned(),
+        read_only,
+    };
     let session = ProjectSession {
         store,
         identity,
@@ -1636,7 +1732,6 @@ pub fn save_open_project_as(
     let manifests = session.manifests;
     let bus_err: Mutex<Option<BusError>> = Mutex::new(None);
     let appended: Mutex<Option<CanonDigest>> = Mutex::new(None);
-    let renamed = Cell::new(false);
 
     let copy_res = session.store.copy_into(
         &copy_target,
@@ -1740,7 +1835,6 @@ pub fn save_open_project_as(
                 }
                 return Err(TxnError::Store(StoreError::Io(std::io::Error::other("rename_failed"))));
             }
-            renamed.set(true);
 
             // Step 5: append source ProjectSavedAs decided against H0.
             let append_source = || -> Result<(), BusError> {
@@ -1817,16 +1911,20 @@ pub fn save_open_project_as(
         },
     );
 
+    let published = copy_res.as_ref().ok().cloned();
     let entry = appended.into_inner().ok().flatten();
     let refused = bus_err.into_inner().ok().flatten();
     let entry = match (entry, refused, copy_res) {
         // With its entry in the source the save-as is done, whatever came after it.
         (Some(entry), _, _) => entry,
-        // The source refused its entry and the store could not take the copy back: say both.
-        (None, Some(e), Err(te))
-            if renamed.get() && copy_target.parent_path().join(copy_target.target_name()).exists() =>
-        {
-            return Err(BusError::Internal(InternalReason::Storage, d(format!("{e}; {te}"))));
+        // It failed with the copy in place, and the store could not take it back: say both.
+        (None, refused, Err(te @ TxnError::Store(StoreError::CopyRemains(_)))) => {
+            let cause = refused.map(|e| format!("{}; ", e.detail().as_untrusted_str())).unwrap_or_default();
+            let m = format!(
+                "{cause}{te}. {target_handle} is a complete copy that this project does not list; delete the \
+                 folder before you save under that name again"
+            );
+            return Err(BusError::Internal(InternalReason::Storage, d(m)));
         }
         (None, Some(e), _) => return Err(e),
         (None, None, Err(te)) => return Err(txn_error_to_bus(te)),
@@ -1845,5 +1943,7 @@ pub fn save_open_project_as(
         entry,
         target_handle: target_handle.to_owned(),
         whole_paths: None,
+        label: copy_label,
+        published,
     })
 }

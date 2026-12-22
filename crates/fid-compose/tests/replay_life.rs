@@ -535,6 +535,8 @@ fn append_as(dir: &Path, header: &CValue, newer: bool, seq: usize, prev: &str) -
             ("header", fid_store::Value::Blob(bytes)),
         ],
     );
+    // As every append does.
+    txn.upsert("heads", &[("branch", text("main"))], &[("entry_hash", text(&hash))]);
     txn.commit().unwrap();
     hash
 }

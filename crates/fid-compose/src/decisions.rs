@@ -33,8 +33,10 @@ use fid_project::{uuid_v7, Container, ObservationSource as _, Uuid};
 use fid_registry::{Catalogue, CommandDef};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
+use fid_unc::inputs::InputsError;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
 use fid_unc::model_store::ModelStore;
+use fid_unc::propagate::{self, PropagateCtx, PropagateError};
 use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
@@ -42,7 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use crate::sources::ProjectParts;
-use crate::uncertainty::{branch, differs, failed, invalid, not_now, policy, stored_models, unknown, Documents};
+use crate::uncertainty::{
+    branch, differs, failed, invalid, not_now, policy, store_error, stored_models, unknown, Documents,
+};
 use crate::TreeSnapshot;
 
 const TRANSCRIBED: &str = "results.transcribed_result";
@@ -72,9 +76,12 @@ fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
 /// One stored transcription, not read further before a call asks for it.
 struct Row<'a> {
     plan: Uuid,
+    stage: Uuid,
     id: &'a str,
     characteristic: &'a str,
     body: &'a CValue,
+    /// Digest of the body.
+    digest: Digest,
     /// Whether it is a result of the active stage.
     active: bool,
 }
@@ -117,10 +124,15 @@ fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid
         let plan = match tree.stage(&stage) {
             Some(record) if stage != default => {
                 let id = EntityId::new(&record.run().to_string()).map_err(|_| failed("bad run ID"))?;
-                let run = view.entity(&id).ok_or_else(|| failed("a stage has no run"))?;
-                match Container::from_value(run.body).map_err(failed)? {
-                    Container::Run(run) => run.plan,
-                    _ => return Err(failed("a stage has no run")),
+                match view.entity(&id) {
+                    Some(run) => match Container::from_value(run.body).map_err(failed)? {
+                        Container::Run(run) => run.plan,
+                        _ => return Err(failed("a stage has no run")),
+                    },
+                    // The stage of a program run in a project without containers names that run
+                    // (decision D-099): nobody has said for which plan it measures.
+                    None if record.label().as_untrusted_str() == format!("run/{}", record.run()) => default,
+                    None => return Err(failed("a stage has no run")),
                 }
             }
             _ => default,
@@ -160,7 +172,7 @@ impl<'a> Transcribed<'a> {
                 let at = out.rows.len();
                 out.by_characteristic.entry(characteristic).or_default().entry(plan).or_default().push(at);
                 out.by_id.entry(id).or_default().entry(plan).or_default().push(at);
-                out.rows.push(Row { plan, id, characteristic, body, active: *stage == active });
+                out.rows.push(Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active });
             }
         }
         Ok(out)
@@ -280,6 +292,18 @@ impl<'a> Transcribed<'a> {
         }
     }
 
+    /// The label a file gives the part. In the implicit stage nobody has said for which part a file is, so
+    /// there the file counts as well.
+    fn part(&self, row: &Row<'_>) -> String {
+        let label = text(row.body, &["part"]).unwrap_or_default();
+        if row.plan != self.tree.default_stage_id() {
+            return label.to_owned();
+        }
+        // A result without a file is alone.
+        let file = text(row.body, &["record", "digest"]).unwrap_or(row.digest.as_str());
+        format!("{file}/{label}")
+    }
+
     fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
         let statement = self.statement(row)?;
         let limits = self
@@ -287,11 +311,15 @@ impl<'a> Transcribed<'a> {
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
         Ok(ResultFacts {
             id: wide(&row.plan, row.id),
+            digest: row.digest,
+            part: self.part(row),
+            measurement: row.stage.to_string(),
             characteristic: self.characteristic(&wide(&row.plan, row.characteristic))?,
             value: self.number(row, &["value", "text"]).and_then(|v| v.ok_or(ResultsError::NotANumber)),
             quantity: self.quantity(row),
             limits,
             statement,
+            uncertainty_reported: text(row.body, &["as_reported", "uncertainty"]).is_some_and(|u| !u.trim().is_empty()),
             missing: Uec0Reason::UMissing,
             basis: Basis::Transcribed { status: text(row.body, &["as_reported", "status"]).map(str::to_owned) },
         })
@@ -434,6 +462,17 @@ impl Results for Transcribed<'_> {
             (Some(row), None) => self.facts(row),
             (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
             (None, _) if named.is_some() => Err(ResultsError::ResultAmbiguous),
+            (None, _) => Err(ResultsError::ResultNotFound),
+        }
+    }
+
+    fn result_beside(&self, characteristic: &str, other: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        let place = self.find_characteristic(characteristic)?.ok_or(ResultsError::ResultNotFound)?;
+        let rows = self.rows_at(&self.by_characteristic, place);
+        let mut same = rows.iter().filter(|r| r.stage.to_string() == other.measurement);
+        match (same.next(), same.next()) {
+            (Some(row), None) => self.facts(row),
+            (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
             (None, _) => Err(ResultsError::ResultNotFound),
         }
     }
@@ -675,6 +714,7 @@ fn bind_error(e: &BindError) -> BusError {
         | BindError::InputUnmapped { .. }
         | BindError::InputUnknown { .. }
         | BindError::ValueUsedTwice { .. }
+        | BindError::OneSidedMapped { .. }
         | BindError::QuantityMismatch { .. }
         | BindError::OutputUnclear { .. } => invalid(e),
         BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
@@ -719,6 +759,48 @@ fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CV
     model_bind::dispatch(&mut ctx, call.id, params).map_err(|e| bind_error(&e))
 }
 
+fn propagate_error(e: &PropagateError) -> BusError {
+    match e {
+        PropagateError::Project(p) => project_error(p),
+        PropagateError::Store(s) => store_error(s),
+        PropagateError::Output(b) => bind_error(b),
+        PropagateError::Inputs(InputsError::Uncertainty(u)) => uec_error(u),
+        PropagateError::Inputs(InputsError::Result { error, .. }) => match project_error(error) {
+            // The result of the call is there; one that the model needs is not.
+            BusError::NotFound(..) | BusError::Validation(..) => not_now(e),
+            other => other,
+        },
+        PropagateError::PolicyRefused { reason } => policy(reason, e),
+        PropagateError::BadParams { .. } => invalid(e),
+        PropagateError::ModelMissing { .. }
+        | PropagateError::Inputs(_)
+        | PropagateError::UnitDiffers { .. }
+        | PropagateError::Estimates(_)
+        | PropagateError::Engine(_)
+        | PropagateError::TrialFailures { .. } => not_now(e),
+        // The adapter answers a cancelled call with the refusal of the bus.
+        PropagateError::Cancelled | PropagateError::Internal(_) => failed(e),
+    }
+}
+
+/// `unc.propagate_lpu@1` and `unc.propagate_mcm@1`.
+fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CValue, BusError> {
+    let blobs = Documents::default();
+    let models = stored_models(call.view, &blobs)?;
+    let mut ctx = PropagateCtx {
+        principal: call.ctx.principal(),
+        results: call.results,
+        declarations: &declarations(call.view)?,
+        models: &models,
+        blobs: &blobs,
+        bindings: &bindings(call, &models, &blobs)?,
+        kernel: call.inputs.running_kernel(),
+        release_manifest: call.inputs.manifest_source(),
+        cancelled: &|| call.ctx.cancel().is_cancelled(),
+    };
+    propagate::dispatch(&mut ctx, call.id, params).map_err(|e| propagate_error(&e))
+}
+
 fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
     // The ID is in the event, so a replay does not draw it again.
     let mut new_id = new_id;
@@ -726,7 +808,7 @@ fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<C
     let models = stored_models(call.view, &blobs)?;
     let bindings = bindings(call, &models, &blobs)?;
     let mut ctx = DecCtx {
-        model_answered: &|characteristic, model| bindings.answers_for(&models, characteristic, model),
+        model_answered: &|characteristic, model, binding| bindings.answers_for(&models, characteristic, model, binding),
         principal: call.ctx.principal(),
         branch: call.branch,
         results: call.results,
@@ -754,9 +836,10 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec` and the two of `fid_unc::model_bind`.
+/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the two of `fid_unc::propagate`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, model_bind::command_defs(), binding)?;
+    wire(set, parts, propagate::command_defs(), propagation)?;
     wire(set, parts, fid_unc::uec::command_defs(), uncertainty)
 }
 

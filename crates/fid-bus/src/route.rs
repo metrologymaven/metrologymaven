@@ -509,6 +509,13 @@ impl SessionRouter {
         Ok(self.agent_branch_state()?.committed.get(&session_id(session)).cloned())
     }
 
+    /// For a replay (D-107): the calls of `session` go to the agent branch `branch`, as if the session had
+    /// committed there before. If the branch does not exist yet, the next commit creates it.
+    pub(crate) fn assume_agent_branch(&self, session: &SessionKey, branch: BranchName) -> Result<(), BusError> {
+        self.agent_branch_state()?.committed.insert(session_id(session), branch);
+        Ok(())
+    }
+
     /// Forgets the open branch, any committed agent branch, and any bound agent client name
     /// for `session` (call when the session ends). Active in-flight tentative reservations keep
     /// their branch name reserved until the in-flight call finishes so another session cannot

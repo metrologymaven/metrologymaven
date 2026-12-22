@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid view set-visibility]
 mcp: [view_set_visibility]
 journal: [view.set_visibility@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.VISIB.CMD: Set-visibility command with isolate, show-only and layers
@@ -65,7 +65,7 @@ The single command through which every visibility change happens, from the eleme
 
 ## Open questions
 
-- None.
+- **Not flagged as built.** The code is in `fid-view`, `fid-view-defs` and `fid-compose`. The replay criterion was tested by running the calls again, not by an exact-mode replay, so `built_in` waits for that.
 
 ## Children
 

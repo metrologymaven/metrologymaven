@@ -477,8 +477,7 @@ impl Handler for RelateHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = fid_project_cmd::lock_source(&self.source);
         let made = run_relate(view, params.value(), self.namespace, &mut *source)?;
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))

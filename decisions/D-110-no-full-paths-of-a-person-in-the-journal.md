@@ -44,6 +44,7 @@ A setting can be a path as well, such as `stats.catalog_path`. Settings are in f
 ## What it does not cover
 
 - A file name can hold a name too. It is kept: without it nobody can tell which file was imported.
+- **The results catalog of a person.** `stats.register_catalog@1` keeps the whole path of the project that it registers, in the arguments and the event of its entry. The entry is in the journal of that person's catalog settings, which is no project and is passed on with none; the catalog has to open the project again. So its parameter has no `path_like` mark. Whoever copies that folder of settings copies the paths.
 - What is inside a file. The project keeps the whole source file (D-076), and CAD and result files often hold user names and paths of their own.
 - Free text that a person types: notes, labels, reasons.
 - The ID and the name of an approved root, which the administrator chose.

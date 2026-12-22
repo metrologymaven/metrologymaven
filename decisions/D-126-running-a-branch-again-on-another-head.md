@@ -57,7 +57,6 @@ Somebody approves the work of a branch, but its target has moved on. The command
 
 ## Consequences
 
-- `RecordedRun` refuses entries of an agent so far (D-107: "once `fid-compose` has agent branches"). They are the main use here, so that comes first.
 - The `Rebaser` interface of `CORE.JRN.BR.PROMO` returns a list of steps or a text. It has to return the whole result, or its lists do not reach the person.
 - Between two promotions the branch does not see what else happens on the target. The common ancestor stays the old one, so each trial looks at the whole branch again; only the new commands run.
 - A branch with a step that cannot be replayed cannot be promoted onto a head that has moved.

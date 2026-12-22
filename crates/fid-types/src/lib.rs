@@ -7,6 +7,8 @@
 //! - [`CommandName`] and [`CommandId`]: registry command IDs `name@major` (CONSTITUTION §3);
 //! - [`text`]: the code points untrusted display text may not hold (one table for the bus and
 //!   the importers);
+//! - [`reason_text`]: the plain words for the reason codes of a result (one table for reports, the
+//!   app and the command line);
 //! - [`Untrusted`]: taint wrapper for external/client data crossing the C6 trust boundary.
 //!
 //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
@@ -17,6 +19,7 @@ mod command;
 mod digest;
 mod error;
 mod kept;
+mod reason;
 pub mod text;
 mod untrusted;
 
@@ -25,4 +28,5 @@ pub use command::{CommandId, CommandName};
 pub use digest::Digest;
 pub use error::TypesError;
 pub use kept::{kept_path, FILE_LABEL};
+pub use reason::{reason_text, REASONS, UNKNOWN_REASON};
 pub use untrusted::Untrusted;

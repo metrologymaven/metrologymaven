@@ -453,7 +453,7 @@ fn an_entry_of_another_branch_is_named() {
     }
     let report = replay(&mut t, &[("branch", s("other"))]);
     assert_eq!(outcomes(&report)[0].1, "NOT_REPLAYABLE");
-    assert!(at(&list(&report, "entries")[0], &["reason"]).contains("main only"), "{report:?}");
+    assert!(at(&list(&report, "entries")[0], &["reason"]).contains("main and those of agents only"), "{report:?}");
 }
 
 /// More chunks than one entry can name: the entry names groups of them, and the replay has to bring

@@ -179,7 +179,7 @@ fn number(s: &str) -> Cell {
 
 /// Each label once, in the order it comes.
 fn add_notes(notes: &mut Vec<String>, labels: &[LabelText]) {
-    for label in labels.iter().filter(|l| !matches!(l.label, Label::Outcome(_))) {
+    for label in labels.iter().filter(|l| !matches!(l.label, Label::Outcome(_) | Label::Undecided(_))) {
         if !notes.contains(&label.text) {
             notes.push(label.text.clone());
         }

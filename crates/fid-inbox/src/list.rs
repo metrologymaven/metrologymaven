@@ -4,6 +4,7 @@ use crate::{
     field, journal_error, obj, text, UntrustedText,
 };
 use fid_bus::error::{BusError, Detail, ValidationReason};
+use fid_bus::handler::StateView;
 use fid_canon::CValue;
 use fid_journal::{
     branch::{BranchName, Branches, Owner},
@@ -21,6 +22,11 @@ pub trait EntrySource: Send + Sync {
     /// Read an immutable ResultRecord by its content address, respecting the fetch bound.
     fn read_object(&self, _digest: &Digest, _max_len: usize) -> crate::ObjectRead {
         crate::ObjectRead::Missing
+    }
+    /// The project as it is at `head`, `None` where the host has none. The journal names an entity by the digest
+    /// of its body, which no store holds.
+    fn state(&self, _head: Digest) -> Result<Option<Box<dyn StateView>>, BusError> {
+        Ok(None)
     }
     /// Optional read-only index of agent.show_brief responses pinned to a head.
     fn show_brief(&self, _head: Digest) -> Result<Option<CValue>, BusError> {

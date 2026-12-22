@@ -169,11 +169,21 @@ impl fmt::Debug for SupersedeHandler {
 }
 
 impl Handler for SupersedeHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run_supersede(self.source.as_ref(), params.value(), ctx)?.0)
+        let (events, result) = run_supersede(self.source.as_ref(), params.value(), ctx)?;
+        Ok((events, Some(result)))
     }
 }
 

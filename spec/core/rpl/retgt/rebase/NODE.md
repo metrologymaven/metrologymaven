@@ -83,7 +83,7 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 ## Open questions
 
 - Which steps BR accepts is BR's policy; this leaf only reports. D-126 (6) says what has to come first.
-- Built so far: the engine (`fid_replay::rebase`), AC-1 to AC-6 and AC-8 to AC-11. Not reachable from any program yet. Open: `RecordedRun` for entries of agents, which it refuses so far, and with a draft; the `Rebaser` interface, whose present form cannot carry the lists of the result; the scratch state of the composed program and AC-7, which need the commit stage for promotions.
+- Built so far: the engine (`fid_replay::rebase`), AC-1 to AC-6 and AC-8 to AC-11. Not reachable from any program yet. Open: `RecordedRun` with a draft; the `Rebaser` interface, whose present form cannot carry the lists of the result; the scratch state of the composed program and AC-7, which need the commit stage for promotions.
 
 ## Children
 

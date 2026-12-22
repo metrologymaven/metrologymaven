@@ -9,11 +9,13 @@
 //! | malformed call or failed stdin read | `{"error":"malformed_call"}` | 2 |
 //! | call larger than `MAX_CALL_BYTES` | `{"error":"oversized_call"}` | 2 |
 //!
-//! `main` exits 3 if stdout cannot be written. Nothing is written to stderr.
+//! [`serve`] exits 3 if stdout cannot be written. Nothing is written to stderr.
 
-use fid_kci::{evaluate, AlgorithmTable, Digest};
+use std::io::{Read, Write};
 
-use crate::call::parse_call;
+use fid_kci::{evaluate, AlgorithmTable};
+
+use crate::call::{parse_call, MAX_CALL_BYTES};
 
 /// Exit code: the kernel returned a result.
 pub const EXIT_OK: u8 = 0;
@@ -45,31 +47,17 @@ fn kernel_error(code: &str, reason: Option<&str>) -> Vec<u8> {
 }
 
 /// The algorithms of this build: the stand-in test algorithms (only with the
-/// `test-algorithms` feature).
+/// `test-algorithms` feature). They are no kernel and have no manifest core digest.
 #[cfg(feature = "test-algorithms")]
-fn algorithm_table() -> Option<AlgorithmTable> {
+pub fn reference_table() -> Option<AlgorithmTable> {
     crate::stand_in::table()
 }
 
-/// The algorithms of this build: those of the kernel assembly (spec node `KRN.MAN.ASM`).
+/// The algorithms of this build: those of the kernel assembly (spec node `KRN.MAN.ASM`), with the
+/// manifest core digest of a release build for the self-report query.
 #[cfg(not(feature = "test-algorithms"))]
-fn algorithm_table() -> Option<AlgorithmTable> {
-    fid_kernel::table().ok()
-}
-
-/// Attaches the generated manifest core digest `embedded` (if any) to `table`. A constant that
-/// is not a well-formed digest gives no table (`table_unavailable`), never a wrong answer.
-pub fn with_embedded_digest(table: AlgorithmTable, embedded: Option<&str>) -> Option<AlgorithmTable> {
-    match embedded {
-        None => Some(table),
-        Some(text) => Digest::parse(text).ok().map(|d| table.with_manifest_core_digest(d)),
-    }
-}
-
-/// The table this build evaluates with, carrying the compiled-in manifest core digest
-/// ([`crate::manifest_core_digest::MANIFEST_CORE_DIGEST`]) for the self-report query.
 pub fn reference_table() -> Option<AlgorithmTable> {
-    with_embedded_digest(algorithm_table()?, crate::manifest_core_digest::MANIFEST_CORE_DIGEST)
+    fid_kernel::table().ok()
 }
 
 /// Stdout bytes and exit code for one call read from stdin.
@@ -90,4 +78,19 @@ pub fn respond(table: Option<&AlgorithmTable>, input: &[u8]) -> (u8, Vec<u8>) {
 /// Stdout bytes and exit code when stdin could not be read.
 pub fn read_failed() -> (u8, Vec<u8>) {
     (EXIT_BAD_INPUT, error("malformed_call"))
+}
+
+/// Answers the one call in `input` on `output`; the exit code.
+pub fn serve(input: impl Read, mut output: impl Write) -> u8 {
+    let mut bytes = Vec::new();
+    // One byte past the limit is read so an oversized call is seen as oversized.
+    let limit = MAX_CALL_BYTES as u64 + 1;
+    let (code, out) = match input.take(limit).read_to_end(&mut bytes) {
+        Ok(_) => respond(reference_table().as_ref(), &bytes),
+        Err(_) => read_failed(),
+    };
+    match output.write_all(&out).and_then(|()| output.flush()) {
+        Ok(()) => code,
+        Err(_) => EXIT_IO,
+    }
 }

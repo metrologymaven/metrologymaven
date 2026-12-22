@@ -268,8 +268,9 @@ fn a_project_open_for_reading_is_not_written() {
     let before = all_headers(&base.join("p"));
     let mut free = session(&base, PortKind::Mcp, "import", None);
     // A project that was last open for reading has an index beside an empty log, and opens
-    // (CORE.STO.LAYOUT, "Read-only open").
+    // (CORE.STO.LAYOUT REQ-011).
     let mut open = || send(&mut free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
+    assert_eq!(std::fs::metadata(base.join("p/project.db-wal")).unwrap().len(), 0);
     let beside = contents(&base.join("p"));
     let opened = open();
     assert_eq!(opened.outcome, Outcome::Computed, "{opened:?}");

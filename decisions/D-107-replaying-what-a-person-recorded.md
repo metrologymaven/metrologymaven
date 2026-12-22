@@ -55,7 +55,7 @@ The list of presence providers and its test stay as they are. `RecordedRun` impl
 - The stages of a commit are those of `Bus`: `RecordedRun` has one inside, over a journal that keeps the finished entry and appends nothing. So the two cannot drift apart.
 - `CORE.BUS.PRIN` REQ-006 gets an exception: a replay does not run as `system`, but with the kind that the entry names.
 - The rule that put the kind of a person back into the event of a new container is not needed any more.
-- Changes of agents can be replayed in the same way, once `fid-compose` has agent branches.
+- Changes of an agent are replayed in the same way, on the agent branch that the entry names, whose state they then see. What an agent wrote on another branch with the permission of a person (`agent_coedited`) is `NOT_REPLAYABLE`: the permission named its session, and a replay has another.
 - An export by a person stays unchecked. It writes nothing into the project, so no later entry depends on it.
 
 ## Acceptance

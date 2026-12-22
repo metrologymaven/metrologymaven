@@ -3275,7 +3275,7 @@
     }
    ],
    "expect": {
-    "error": "orientation_constraint_unsupported",
+    "error": "flagged_fit",
     "label": "L"
    },
    "name": "a_l_lying",

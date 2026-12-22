@@ -51,11 +51,11 @@
 #![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 
 use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, UpgradeRefusedReason};
-use crate::handler::{CancelToken, Event, StateView};
+use crate::handler::{CancelSource, CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId, SessionId,
-    SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal,
+    PrincipalId, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -179,6 +179,9 @@ pub trait CallParts: Send + Sync {
     /// roots of one call on `channel`.
     #[allow(clippy::type_complexity)]
     fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError>;
+
+    /// The session of `channel` is over: what was kept for it alone may go.
+    fn end_session(&self, _channel: &dyn Channel) {}
 }
 
 /// One composed [`Bus`] as ports use it: the bus, its per-call parts and, for a bus over a
@@ -282,12 +285,32 @@ impl SessionHost {
         let channel = LocalChannel {
             kind,
             os_user: self.os_user.clone(),
+            client: None,
             key,
             grant: None,
             review_branch: None,
             cancel: CancelToken::never(),
+            canceller: CallCanceller::default(),
         };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
+    }
+
+    /// Opens an `mcp` port, as [`SessionHost::open`] does, whose session is the agent configured
+    /// as `client` (CORE.BUS.ROUTE REQ-001: its commits go to `agent/<client>/<n>`). The trusted
+    /// host names the agent, from its own configuration and never from what a client says of
+    /// itself. A name that reduces to nothing is `validation/bad_branch_name` and opens no port.
+    pub fn open_agent(
+        self: &Arc<Self>,
+        label: SessionId,
+        client: ClientId,
+        bus: Arc<LocalBus>,
+    ) -> Result<LocalPort, ApiError> {
+        crate::route::reduce_client_name(client.as_str()).map_err(|e| self.api_error(&e, ApiStage::Session))?;
+        let mut port = self.open(PortKind::Mcp, label, bus)?;
+        if let Some(channel) = &mut port.channel {
+            channel.client = Some(client);
+        }
+        Ok(port)
     }
 
     /// The number of sessions of this host that hold a live upgrade grant.
@@ -324,16 +347,35 @@ impl fmt::Debug for SessionHost {
 
 // ------------------------------------------------------------------ the port
 
+/// Asks to stop the call that a port runs, from another thread. The handler of the call decides
+/// where it can stop; a call that has begun to commit is not stopped. It holds nothing of the
+/// port and does nothing while no call runs.
+#[derive(Debug, Clone, Default)]
+pub struct CallCanceller(Arc<Mutex<Option<CancelSource>>>);
+
+impl CallCanceller {
+    /// Asks the running call to stop. Returns whether there was one that was not asked before.
+    pub fn cancel(&self) -> bool {
+        self.slot().as_ref().is_some_and(CancelSource::request_cancel)
+    }
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<CancelSource>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A port's authenticated channel: its kind, the host's OS user, the bus-issued key and the
 /// grant, if any. Private to this crate (REQ-004).
 struct LocalChannel {
     kind: PortKind,
     os_user: OsUser,
+    /// The agent name the host configured, only on a port of [`SessionHost::open_agent`].
+    client: Option<ClientId>,
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
     /// Of the call that runs, and of no other.
     cancel: CancelToken,
+    canceller: CallCanceller,
 }
 
 impl Channel for LocalChannel {
@@ -348,6 +390,7 @@ impl Channel for LocalChannel {
     fn authenticated_identity(&self) -> Option<Identity> {
         let mut identity = Identity::new(PrincipalId::from(&self.os_user));
         identity.os_user = Some(self.os_user.clone());
+        identity.client_id = self.client.clone();
         Some(identity)
     }
 
@@ -412,6 +455,11 @@ fn reply(result: CommandResult, host: &SessionHost) -> ApiReply {
 }
 
 impl LocalPort {
+    /// What cancels the calls of this port.
+    pub fn canceller(&self) -> CallCanceller {
+        self.channel.as_ref().map(|c| c.canceller.clone()).unwrap_or_default()
+    }
+
     fn chan(&self) -> Result<&LocalChannel, BusError> {
         self.channel.as_ref().ok_or_else(|| invariant("the port is closed"))
     }
@@ -448,6 +496,13 @@ impl LocalPort {
         }
         self.bus = bus;
         Ok(())
+    }
+
+    /// The principal the bus derives for the port's channel now, as every call on it has. For a host
+    /// that issues a series of calls for one caller and has to name who that is.
+    pub fn principal(&self) -> Result<Principal, ApiError> {
+        let derived = self.chan().and_then(|channel| self.host.read()?.derive_principal(channel));
+        derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by
@@ -524,8 +579,8 @@ impl LocalPort {
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
-        let result = self.bus.bus.execute_staged(&call, &inv).map_err(|(stage, e)| (api_stage(stage), e))?;
-        Ok(reply(result, &self.host))
+        let result = self.bus.bus.execute_staged(&call, &inv);
+        Ok(reply(result.map_err(|(stage, e)| (api_stage(stage), e))?, &self.host))
     }
 }
 
@@ -560,9 +615,15 @@ impl BusPort for LocalPort {
                 channel.cancel = token;
             }
         };
-        set(self, CancelToken::of(cancel));
+        // Either the caller stops the call, or whoever holds the canceller of the port.
+        let canceller = self.canceller();
+        let asked = CancelSource::new();
+        let either = CancelToken::either(asked.token(), CancelToken::of(cancel));
+        *canceller.slot() = Some(asked);
+        set(self, either);
         let ran = self.run(call);
         set(self, CancelToken::never());
+        *canceller.slot() = None;
         match ran {
             Ok(reply) => reply,
             Err((stage, e)) => ApiReply::Failed(self.host.api_error(&e, stage)),
@@ -573,7 +634,9 @@ impl BusPort for LocalPort {
 impl Drop for LocalPort {
     fn drop(&mut self) {
         self.pending = None;
-        if let Some(LocalChannel { key, .. }) = self.channel.take() {
+        if let Some(channel) = self.channel.take() {
+            self.bus.parts.end_session(&channel);
+            let LocalChannel { key, .. } = channel;
             let mut table = self.host.sessions.lock().unwrap_or_else(PoisonError::into_inner);
             if let Ok(table) = own(&mut table) {
                 table.end_session(key);

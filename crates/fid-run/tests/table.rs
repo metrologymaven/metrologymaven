@@ -4,7 +4,9 @@ mod common;
 use common::*;
 use fid_io_res::csv::map::{DecimalMark, Delimiter, Dialect, LineEnding};
 use fid_program::{BoundValue, Family};
-use fid_run::{bindings_from_table, prepare_run, results_table, BindCtx, BindingSource, ResultRow, RunFlags, Table};
+use fid_run::{
+    bindings_from_table, prepare_run, results_table, take_serials, BindCtx, BindingSource, ResultRow, RunFlags, Table,
+};
 use std::collections::BTreeMap;
 fn dialect() -> Dialect {
     Dialect::new(Delimiter::Comma, DecimalMark::Point, true, LineEnding::Lf).unwrap()
@@ -81,4 +83,26 @@ fn golden_results_are_in_batch_order() {
         .map(|r| d.encode_record(&r.iter().map(String::as_str).collect::<Vec<_>>()).unwrap())
         .collect();
     assert_eq!(csv, include_str!("../../../fixtures/tables/bracket-results.csv").replace("\r\n", "\n"));
+}
+
+/// Decision D-082, point 5: the column `{serial}` is no parameter, and its errors name their cells.
+#[test]
+fn the_serial_column_is_taken_out() {
+    let table = |header: &[&str], rows: &[&[&str]]| {
+        let own = |v: &[&str]| v.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        Table { header: own(header), rows: rows.iter().map(|r| own(r)).collect() }
+    };
+    let mut t = table(&["a", "{serial}", "serial"], &[&["1", "SN-1", "x"], &["2", "", "y"], &["3"]]);
+    assert_eq!(take_serials(&mut t).unwrap(), [Some("SN-1".into()), None, None]);
+    assert_eq!(t, table(&["a", "serial"], &[&["1", "x"], &["2", "y"], &["3"]]));
+    let mut t = table(&["a"], &[&["1"], &["2"]]);
+    assert_eq!(take_serials(&mut t).unwrap(), [None, None]);
+    let errors = |mut t: Table| -> Vec<(usize, String, &str)> {
+        take_serials(&mut t).unwrap_err().into_iter().map(|e| (e.row, e.column, e.code)).collect()
+    };
+    let bad = table(&["{serial}", "a"], &[&["SN 1", "1"], &["SN-2", "1", "2"], &["CON", "1"]]);
+    let want = [(1, "{serial}", "bad_serial"), (2, "3", "unknown_column"), (3, "{serial}", "bad_serial")];
+    assert_eq!(errors(bad), want.map(|(row, column, code)| (row, column.to_owned(), code)));
+    let twice = table(&["{serial}", "{serial}"], &[&["1", "2"]]);
+    assert_eq!(errors(twice), [(0, "{serial}".to_owned(), "duplicate_column")]);
 }

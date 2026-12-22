@@ -467,6 +467,11 @@ impl LifeStore {
         LifeStore::default()
     }
 
+    /// Every artifact with a record, in ID order.
+    pub fn artifacts(&self) -> impl Iterator<Item = &ArtifactId> {
+        self.lineages.keys()
+    }
+
     fn version_ref(&self, id: &ArtifactId, version: u32) -> Option<&Version> {
         let i = usize::try_from(version.checked_sub(1)?).ok()?;
         self.lineages.get(id)?.versions.get(i)

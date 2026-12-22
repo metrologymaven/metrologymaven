@@ -66,6 +66,7 @@ pub(super) const MAX_REREAD: u64 = 1_000_000;
 /// What the bus of a replay has in place of that of an open project ([`Composition::compose`]).
 pub(super) struct Again {
     pub(super) namespace: Uuid,
+    pub(super) project: Uuid,
     pub(super) identified: bool,
     pub(super) tree: Arc<Mutex<UndoTree>>,
 }
@@ -192,6 +193,8 @@ impl Scratch {
 struct Then {
     store: Arc<Store>,
     state: Arc<ProjectState>,
+    /// The agent branch that the command works on, once it has an entry.
+    agent: Mutex<Option<String>>,
 }
 
 impl RecordedState for Then {
@@ -204,7 +207,11 @@ impl RecordedState for Then {
     }
 
     fn inputs(&self) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
-        self.state.view_of_head()
+        let agent = self.agent.lock().map_err(|_| poisoned())?.clone();
+        match agent {
+            Some(branch) => Ok((self.state.agent_view(branch)?, Box::new(crate::programs::CallRoots))),
+            None => self.state.view_of_head(),
+        }
     }
 }
 
@@ -270,6 +277,11 @@ struct Replay<'a> {
     tree: Arc<Mutex<UndoTree>>,
 }
 
+/// The command writes a file and changes nothing in the project.
+pub(super) fn only_exports(def: &CommandDef) -> bool {
+    def.side_effect == fid_types::SideEffect::W1 && def.fs_effect == FsEffect::WriteRoot
+}
+
 const CANCELLED: &str = "the replay was cancelled";
 
 fn cannot(why: impl fmt::Display) -> BusStepError {
@@ -326,10 +338,19 @@ impl<'a> Replay<'a> {
         let scratch = Scratch::new(parent)?;
         let tree = Arc::new(Mutex::new(UndoTree::new()));
         let table = Arc::new(BranchHook::new(Branches::default()));
-        let again = Again { namespace: past.namespace, identified: past.identified, tree: Arc::clone(&tree) };
-        let project = OpenedProject { inner: Inner::ReadOnly { store: Arc::clone(&scratch.store) } };
-        let Composed { handlers, state, .. } = composition.compose(project, Some(again))?;
-        let then = Arc::new(Then { store: Arc::clone(&scratch.store), state: Arc::clone(&state) });
+        let again = Again {
+            namespace: past.namespace,
+            project: past.project,
+            identified: past.identified,
+            tree: Arc::clone(&tree),
+        };
+        let project =
+            OpenedProject { inner: Inner::ReadOnly { store: Arc::clone(&scratch.store) }, lock_warnings: Vec::new() };
+        let Composed { open, held, at, .. } = composition.open_with(project, Some(again))?;
+        let router = router_for(WORKING_BRANCH, None)?;
+        let (handlers, state) = composition.branch_parts(&open, WORKING_BRANCH, held, at, None, router)?;
+        let then =
+            Arc::new(Then { store: Arc::clone(&scratch.store), state: Arc::clone(&state), agent: Mutex::default() });
         let activity = scratch.roots.join("activity");
         let run = RecordedRun::new(RecordedRunParts {
             table: Arc::clone(&composition.table),
@@ -475,9 +496,16 @@ impl<'a> Replay<'a> {
     ) -> Result<T, BusStepError> {
         let head = self.then.branch_head(WORKING_BRANCH).map_err(cannot)?.unwrap_or(GENESIS_PREV);
         let held = self.state_at(steps, head)?;
+        // An agent works on its own branch, which begins as the working branch is then.
+        let branch = &entry.header().branch;
+        let own = if branch == WORKING_BRANCH { None } else { self.then.branch_head(branch).map_err(cannot)? };
+        let own = own.map(|head| self.state_at(steps, head)).transpose()?;
         {
             let mut cell = self.then.state.cell.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?;
             (cell.held, cell.at, cell.pending) = (held, head, 0);
+            cell.agents = own.into_iter().map(|held| (branch.clone(), held)).collect();
+            let agent = if cell.agents.is_empty() { None } else { Some(branch.clone()) };
+            *self.then.agent.lock().map_err(|_| cannot("a lock of the replay is poisoned"))? = agent;
         }
         if steps.branched {
             // It is read from the start of the journal, which work on many branches asks for again and again.
@@ -543,9 +571,17 @@ impl<'a> Replay<'a> {
     ) -> Result<BTreeMap<String, PathBuf>, BusStepError> {
         let CValue::Obj(params) = params else { return Ok(BTreeMap::new()) };
         let mut out = BTreeMap::new();
-        for key in ["target", "target_dir"] {
-            let Some(CValue::Str(target)) = params.get(key) else { continue };
-            if def.fs_effect != fid_registry::FsEffect::WriteRoot {
+        if def.fs_effect != FsEffect::WriteRoot {
+            return Ok(out);
+        }
+        for key in fid_bus::policy::fs::path_like_params(def) {
+            let Some(CValue::Str(target)) = params.get(&key) else { continue };
+            // A root alone: another parameter names the file in it.
+            let alone = target.strip_prefix("root:").map(|t| t.strip_prefix("//").unwrap_or(t));
+            if let Some(id) = alone.and_then(fid_io_reg::RootId::new) {
+                let root = steps.scratch.roots.join(id.as_str());
+                std::fs::create_dir_all(&root).map_err(|e| cannot(format!("a scratch folder: {e}")))?;
+                out.insert(id.as_str().to_string(), root);
                 continue;
             }
             let handle = target.replacen("root://", "root:", 1).replacen("root:", "root://", 1);
@@ -581,7 +617,7 @@ impl<'a> Replay<'a> {
                 files.insert(served.digest.to_bytes(), Arc::from(served.bytes));
             }
         }
-        self.on_main()?;
+        self.replays_branch()?;
         if ctx.call.command != ctx.call.recorded_command {
             return Err(cannot("the command was changed since, and no change of old arguments is known here"));
         }
@@ -645,12 +681,14 @@ impl<'a> Replay<'a> {
         Ok(DispatchOutput { events: made.events, outputs, decisions: made.decisions, ..DispatchOutput::default() })
     }
 
-    /// The bus of this composition commits to the working branch, so it cannot make an entry of another.
-    fn on_main(&self) -> Result<(), BusStepError> {
-        if self.branch == WORKING_BRANCH {
+    /// A bus of this composition commits to the working branch, and for an agent to its own. A run of a
+    /// program has a bus of its own, which a replay does not make.
+    fn replays_branch(&self) -> Result<(), BusStepError> {
+        let agent = BranchName::parse(&self.branch).is_ok_and(|b| b.owner() == fid_journal::branch::Owner::Agent);
+        if agent || self.branch == WORKING_BRANCH {
             return Ok(());
         }
-        Err(cannot(format!("this program replays the branch {WORKING_BRANCH} only")))
+        Err(cannot(format!("this program replays the branch {WORKING_BRANCH} and those of agents only")))
     }
 
     // ------------------------------------------------------------------ undo and redo
@@ -679,9 +717,12 @@ impl<'a> Replay<'a> {
 
     fn plan_move(&self, steps: &mut Steps, entry: &ReplayEntry, name: &mut String) -> Result<(), BusStepError> {
         let HeaderBody::HeadMove(moved) = &entry.header.body else { return Err(cannot("not a head move")) };
-        self.on_main()?;
+        self.replays_branch()?;
         let payload = entry.payload.as_ref().ok_or_else(|| cannot("the payload is not in the project"))?;
         let tree = self.tree.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?.clone();
+        // Undo and redo go over what only wrote a file, without counting it.
+        let tree = tree.pass_over(|command| self.composition.defs.get(command).is_some_and(only_exports));
+        let counts = |d: &fid_types::Digest| !tree.node(d).is_some_and(|n| n.passed_over);
         let state = |d: &Digest| fid_types::Digest::from_bytes(d.0);
         let (from, to) = (state(&moved.from), state(&moved.to));
         let path = |d| tree.path(d).map_err(|e| cannot(e.detail()));
@@ -690,13 +731,19 @@ impl<'a> Replay<'a> {
         // An undo goes back along the way to where it starts; a redo is the other way round.
         let distance = if let Some(at) = back.iter().position(|d| *d == to) {
             *name = "journal.undo@1".to_string();
-            back.len() - 1 - at
-        } else if let Some(at) = forth.iter().position(|d| *d == from) {
+            back.iter().skip(at + 1).filter(|d| counts(d)).count()
+        } else if let Some(at) = back
+            .iter()
+            .rposition(|d| forth.contains(d))
+            .filter(|at| !back.iter().skip(at + 1).any(counts))
+            .and_then(|at| forth.iter().position(|d| back.get(at) == Some(d)))
+        {
             *name = "journal.redo@1".to_string();
             if let Some(child) = forth.get(at + 1) {
                 params.push(("child", text(child.as_str())));
             }
-            forth.len() - 1 - at
+            // The first one is named, and so it counts whatever it is.
+            1 + forth.iter().skip(at + 2).filter(|d| counts(d)).count()
         } else {
             return Err(differs("head_move", "the head moved to a state that no undo or redo leads to"));
         };
@@ -1483,17 +1530,19 @@ impl Replayer {
         // Only whether the project has an identity counts here: the state is folded as it is replayed.
         let read = || {
             let identified = fold(&store, head_payloads(&store, WORKING_BRANCH)?)?.identified;
-            Ok::<_, BusError>((identified, namespace_of(&store, identified)?))
+            Ok::<_, BusError>((identified, identity_of(&store, identified)?))
         };
         // The report still says what is damaged.
-        let (identified, namespace, unread) = match read() {
-            Ok((identified, namespace)) => (identified, namespace, None),
-            Err(e) => (false, Uuid::from_u128(0), Some(format!("the project cannot be read: {e}"))),
+        let (identified, (namespace, project), unread) = match read() {
+            Ok((identified, ids)) => (identified, ids, None),
+            Err(e) => {
+                (false, (Uuid::from_u128(0), Uuid::from_u128(0)), Some(format!("the project cannot be read: {e}")))
+            }
         };
         let base = Arc::new(GeometryState::new(namespace));
         Replayer {
             composition,
-            past: Past { base, store, namespace, identified },
+            past: Past { base, store, namespace, project, identified },
             scratch: None,
             max_reread: MAX_REREAD,
             unread,

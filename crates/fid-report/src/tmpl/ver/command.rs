@@ -15,6 +15,7 @@ use crate::doc::{
     summary_value, KindRegistry, Report, ReportError, ReportId, StoredReport, TemplateRef, Text, Untrusted,
 };
 use crate::tmpl::format::{parse_template, serialise, Template, TemplateError, TemplateId, MAX_TEMPLATE_BYTES};
+use crate::tmpl::starter::{resolve_starter_name, starter_name_for_id};
 use fid_canon::{parse_with_limits, CValue};
 use fid_io_reg::{Principal, RootSet};
 use fid_project::{uuid_v7, ObservationSource, Uuid};
@@ -86,6 +87,19 @@ fn template_param(o: &BTreeMap<String, CValue>) -> Result<TemplateId, VerError> 
     TemplateId::new(u).ok_or(VerError::NotFound { id: u, version: None })
 }
 
+/// `template` and `builtin` of a command that reads a template. A name such as `tmpl:char-table` can only be
+/// a built-in template.
+fn named_template_param(o: &BTreeMap<String, CValue>) -> Result<(TemplateId, bool), VerError> {
+    let builtin = builtin_param(o)?;
+    match o.get("template") {
+        Some(CValue::Str(name)) if name.starts_with("tmpl:") => {
+            let id = resolve_starter_name(name).ok_or(ReportError::BadParams("no built-in template has this name"))?;
+            Ok((id, true))
+        }
+        _ => Ok((template_param(o)?, builtin)),
+    }
+}
+
 fn version_param(o: &BTreeMap<String, CValue>) -> Result<Option<u32>, VerError> {
     match o.get("version") {
         None | Some(CValue::Null) => Ok(None),
@@ -127,19 +141,16 @@ impl ApplyTemplate {
             Some(_) => return Err(ReportError::BadParams("title is not a string").into()),
             None => return Err(ReportError::BadParams("missing title").into()),
         };
-        Ok(ApplyTemplate {
-            template: template_param(o)?,
-            version: version_param(o)?,
-            builtin: builtin_param(o)?,
-            title,
-        })
+        let (template, builtin) = named_template_param(o)?;
+        Ok(ApplyTemplate { template, version: version_param(o)?, builtin, title })
     }
 }
 
 impl ShowTemplate {
     pub fn from_value(v: &CValue) -> Result<ShowTemplate, VerError> {
         let o = param_obj(v, &["template", "version", "builtin"])?;
-        Ok(ShowTemplate { template: template_param(o)?, version: version_param(o)?, builtin: builtin_param(o)? })
+        let (template, builtin) = named_template_param(o)?;
+        Ok(ShowTemplate { template, version: version_param(o)?, builtin })
     }
 }
 
@@ -376,7 +387,8 @@ pub fn shown_value(r: &TemplateRef, doc: CValue) -> CValue {
     obj([("document", doc), ("template", r.to_value())])
 }
 
-/// `{"templates": [{"builtin", "digest", "id", "locked", "version"}]}`.
+/// `{"templates": [{"builtin", "digest", "id", "locked", "name"?, "version"}]}`. A built-in template that can
+/// be named in a command has a `name`.
 pub fn list_value(rows: &[TemplateInfo]) -> CValue {
     let items = rows
         .iter()
@@ -386,6 +398,10 @@ pub fn list_value(rows: &[TemplateInfo]) -> CValue {
                 _ => BTreeMap::new(),
             };
             o.insert("locked".to_string(), CValue::Bool(i.locked));
+            let name = TemplateId::new(i.template.id).filter(|_| i.builtin).and_then(starter_name_for_id);
+            if let Some(name) = name {
+                o.insert("name".to_string(), CValue::Str(name.to_string()));
+            }
             CValue::Obj(o)
         })
         .collect();

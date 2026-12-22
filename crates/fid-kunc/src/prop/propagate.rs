@@ -2,7 +2,7 @@
 //! of uncertainty. Spec node `UNC.PROP.LPU.COMB`.
 //!
 //! [`propagate_lpu`] is the engine of `UNC.PROP.LPU`. It sets every input to the expectation of its
-//! distribution and evaluates each operator of the model exactly once through the kernel call
+//! distribution, or [`propagate_lpu_at`] to the estimate given for it ([`super::estimates`]), and evaluates each operator of the model exactly once through the kernel call
 //! interface, with the code that evaluates a Monte Carlo trial (`UNC.PROP.MCM.BLOCK`): the same
 //! checks of where model, manifest and kernel come from, and the same packing of the values.
 //! The values then go to [`combine`], which cannot evaluate anything
@@ -12,6 +12,7 @@ use std::fmt;
 
 use fid_kci::{AlgorithmTable, KernelManifest};
 
+use super::estimates::{expectations, Estimates};
 use super::lpu::comb::{combine, CombError, LpuProfile, LpuResult};
 use super::lpu::tan::TangentTable;
 use super::mcm::block::{BlockModel, TrialError};
@@ -29,6 +30,8 @@ pub enum LpuError {
     OperatorFailed { code: &'static str, detail: Option<&'static str> },
     /// The combination failed, codes of [`CombError`].
     Comb(CombError),
+    /// `cancelled`: the caller ended the assessment of the nonlinearity.
+    Cancelled,
 }
 
 impl LpuError {
@@ -38,6 +41,7 @@ impl LpuError {
             LpuError::Kernel(e) => e.code(),
             LpuError::OperatorFailed { .. } => "operator_failed",
             LpuError::Comb(e) => e.code(),
+            LpuError::Cancelled => "cancelled",
         }
     }
 }
@@ -57,6 +61,7 @@ impl fmt::Display for LpuError {
             LpuError::OperatorFailed { code, detail: Some(d) } => write!(f, "{}: {code}: {d}", self.code()),
             LpuError::OperatorFailed { code, detail: None } => write!(f, "{}: {code}", self.code()),
             LpuError::Comb(e) => write!(f, "{e}"),
+            LpuError::Cancelled => f.write_str(self.code()),
         }
     }
 }
@@ -81,17 +86,70 @@ pub fn propagate_lpu(
     dof: &[(String, f64)],
     profile: &LpuProfile,
 ) -> Result<LpuResult, LpuError> {
-    profile.check()?;
-    let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
+    at(model, engine, None, dof, profile)
+}
+
+/// [`propagate_lpu`] with every input at its estimate. The uncertainties are those of the stored
+/// distributions, and the result names the stored model and, if an input is mapped, the
+/// estimates. Estimates for another model are refused with the code `values`.
+pub fn propagate_lpu_at(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    estimates: &Estimates,
+    dof: &[(String, f64)],
+    profile: &LpuProfile,
+) -> Result<LpuResult, LpuError> {
+    at(model, engine, Some(estimates), dof, profile)
+}
+
+/// The value of every output at the estimates, in ID order. For a Monte Carlo run this is what
+/// is reported, and not the mean of the trials (`UNC.PROP.SELECT`). No derivatives are needed.
+pub fn values_at(
+    model: &ValidModel,
+    manifest: &KernelManifest,
+    kernel: &AlgorithmTable,
+    estimates: &Estimates,
+) -> Result<Vec<f64>, LpuError> {
+    let bound = BlockModel::prepare(model, manifest, kernel).map_err(LpuError::Kernel)?;
+    if estimates.model_digest() != model.model().digest() {
+        return Err(CombError::Values.into());
+    }
+    let values = operated(&bound, estimates.values())?;
+    let at = |slot: &usize| values.get(*slot).copied().ok_or(CombError::Values);
+    Ok(bound.output_slots().iter().map(at).collect::<Result<_, _>>()?)
+}
+
+/// The value of every slot with these values of the inputs.
+fn operated(bound: &BlockModel<'_>, inputs: &[f64]) -> Result<Vec<f64>, LpuError> {
     let mut values = Vec::new();
     values.try_reserve_exact(bound.slots()).map_err(|_| CombError::Allocation)?;
-    for x in model.model().inputs() {
-        values.push(x.distribution.expectation().map_err(CombError::from)?);
-    }
+    values.extend_from_slice(inputs);
     values.resize(bound.slots(), 0.0);
     bound.operate(&mut values, 0).map_err(|e| match e {
         TrialError::Fail(code, detail) => LpuError::OperatorFailed { code, detail },
         TrialError::Abort(e) => LpuError::Kernel(e),
     })?;
-    Ok(combine(model, &values, engine.tangents, dof, profile)?)
+    Ok(values)
+}
+
+fn at(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    estimates: Option<&Estimates>,
+    dof: &[(String, f64)],
+    profile: &LpuProfile,
+) -> Result<LpuResult, LpuError> {
+    profile.check()?;
+    let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
+    let values = match estimates {
+        None => operated(&bound, &expectations(model.model()).map_err(CombError::from)?)?,
+        Some(e) if e.model_digest() == model.model().digest() => operated(&bound, e.values())?,
+        Some(_) => return Err(CombError::Values.into()),
+    };
+    let mut result = combine(model, &values, engine.tangents, dof, profile)?;
+    if let Some(e) = estimates.filter(|e| e.is_mapped()) {
+        // Also if every measured value happens to be the expectation.
+        result.estimates = Some(e.values().to_vec());
+    }
+    Ok(result)
 }

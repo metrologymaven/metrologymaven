@@ -26,7 +26,7 @@ updated: 2026-11-17
 
 ## Purpose
 
-The read side of the element tree that every surface and the element explorer use: list elements with filters by type, state, group and stage, with paging, and describe one element in full. Both are R0 and meet a 100,000-element budget.
+The read side of the element tree that every surface and the element explorer use: list elements with filters by type, state, group and stage, with paging, and describe one element in full. Both are R0. The target is 100,000 elements in the time of REQ-003.
 
 ## Scope
 
@@ -44,7 +44,7 @@ The read side of the element tree that every surface and the element explorer us
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/prj/tree/query/p1000` (1,000 elements, 4 types, mixed states, 10 groups), when `fid project list-elements --type test.plane --state outdated --json` runs, then exactly the matching elements are returned in tree order, and the result validates against `element-list.schema.json`.
-- **AC-2** Given benchmark `bench_list_100k`, then paging through all 100,000 elements takes under 500 ms [unverified until measured].
+- **AC-2** Given benchmark `bench_list_100k`, then paging through all 100,000 elements in 20 pages returns each element once and looks at 100,019 elements in total: each once, and one more per page that has a next page. The test prints the time and does not judge it, because a time measured under load says nothing about the program. The target of REQ-003 is under 500 ms in a release build on reference hardware [unverified until measured].
 - **AC-3** Given `fid project describe-element <e7> --json`, then all fields are present and user text carries the untrusted marker.
 - **AC-4** (error path) Given an unknown ID, then `not_found`; given a bad page token, then `validation`.
 - **AC-5** Given no recording session, when both commands run, then the Record Journal and Activity Log are unchanged.
@@ -71,7 +71,7 @@ The read side of the element tree that every surface and the element explorer us
 
 ## Open questions
 
-- None.
+- **REQ-003 has no evidence, although the leaf is `built_in`:** not measured on reference hardware. AC-2 shows that the work grows with the number of elements and not faster. It does not show the time. The measurement belongs on the list for the first release.
 
 ## Children
 

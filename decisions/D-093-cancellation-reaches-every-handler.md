@@ -67,7 +67,8 @@ Commands that run as jobs keep the token of the scheduler (`CORE.JOB`). A port r
 
 ## Still open
 
-- **No surface cancels yet.** `AUTO.SURF.INPROC`, `fid mcp`, the control server and the command line have to pass the flag, and `job.cancel_job@1` has to use `ahead`. Until then a user can stop nothing with this.
+- **The app window** stops its calls with `LocalPort::canceller`, which asks whatever call the port runs at that moment. It sets the token of that one call, next to the flag of its caller (`CancelToken::either`), and has the weakness that 2 names: a request that comes a moment too early is lost, so the window repeats it. A program run passes the flag of its caller to its steps, but not to the entries that say how the run ended.
+- **No other surface cancels yet.** `AUTO.SURF.INPROC`, `fid mcp`, the control server and the command line have to pass the flag, and `job.cancel_job@1` has to use `ahead`. Until then a user can stop nothing with this.
 - **Commands that look too rarely.** Alignment looks between the entries that it reads, but not inside its solver. The commands of `fid-catalog`, `fid-report` and `fid-report-forms` look only before they start.
 - **A recompute** (`CORE.DEP.RECOMP`) stops between elements: its channel gives no token to the command of an element.
 

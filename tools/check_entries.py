@@ -2,7 +2,8 @@
 """Validate journal entry headers against schema/entry.schema.json
 (CORE.JRN.ENTRY REQ-011, AC-1): every header in fixtures/core/jrn/entry/vectors.json
 must pass, every case in fixtures/core/jrn/entry/invalid_headers.json must fail; the same for
-the `vectors` and `invalid_headers` of fixtures/core/jrn/entry/replay_record.json (AC-12, AC-13).
+the `vectors` and `invalid_headers` of replay_record.json (AC-12, AC-13), profile_digest.json (AC-14) and
+promoted.json (AC-16) beside them.
 
 Needs: pip install jsonschema
 Usage: python tools/check_entries.py
@@ -23,14 +24,18 @@ def main() -> int:
     Draft202012Validator.check_schema(schema)
     v = Draft202012Validator(schema)
     bad = 0
-    replay = json.loads((FIX / "replay_record.json").read_text(encoding="utf-8"))
-    vectors = json.loads((FIX / "vectors.json").read_text(encoding="utf-8")) + replay["vectors"]
+    vectors = json.loads((FIX / "vectors.json").read_text(encoding="utf-8"))
+    invalid = json.loads((FIX / "invalid_headers.json").read_text(encoding="utf-8"))
+    for name in ("replay_record", "profile_digest", "promoted"):
+        fixture = json.loads((FIX / f"{name}.json").read_text(encoding="utf-8"))
+        vectors += fixture["vectors"]
+        invalid += fixture["invalid_headers"]
     for vec in vectors:
         errs = list(v.iter_errors(vec["header"]))
         if errs:
             bad += 1
             print(f"FAIL {vec['name']}: should validate: {errs[0].message}")
-    for case in json.loads((FIX / "invalid_headers.json").read_text(encoding="utf-8")) + replay["invalid_headers"]:
+    for case in invalid:
         if v.is_valid(case["header"]):
             bad += 1
             print(f"FAIL {case['name']}: should NOT validate")

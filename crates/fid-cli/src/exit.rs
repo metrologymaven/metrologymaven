@@ -76,12 +76,12 @@ impl ExitCode {
     /// One-line meaning, used by `--help` and the generated reference page.
     pub fn meaning(self) -> &'static str {
         match self {
-            ExitCode::Success => "The command committed, computed or completed a dry run (outcome `committed`, `computed` or `dry_run`).",
+            ExitCode::Success => "The command committed, computed or completed a dry run (outcome `committed`, `computed` or `dry_run`); a program run or batch also succeeded.",
             ExitCode::Internal => "Internal error: outcome `failed` with `internal_error`, an envelope that could not be encoded or written, or an outcome the CLI cannot end on (`accepted` or unknown).",
             ExitCode::Usage => "Usage error: the invocation was malformed (`usage_error`, `dry_run_unsupported`). Nothing ran.",
             ExitCode::PolicyRefused => "Refused by side-effect policy (`policy_refused`, `raw_path_refused`), including M1, S1 and A0 commands refused at the CLI. Nothing ran.",
-            ExitCode::Failed => "The command failed with any other error code.",
-            ExitCode::Cancelled => "The command was cancelled (outcome `cancelled`, or `failed` with `cancelled`).",
+            ExitCode::Failed => "The command failed with any other error code, or a program run or an entry of a batch did not succeed.",
+            ExitCode::Cancelled => "The command, or the program run it started, was cancelled (outcome `cancelled`, or `failed` with `cancelled`).",
             ExitCode::NotRun => "Timeout with outcome `not_run`: the command did not start.",
             ExitCode::NoReply => "Timeout with outcome `no_reply`: the command may or may not have run; check the journal.",
             ExitCode::RequestFiled => "A request was filed for a human (outcome `request_filed`); the command has not run yet.",
@@ -96,7 +96,8 @@ impl ExitCode {
             Outcome::Computed if REPLAYS.contains(&env.command_id.as_str()) => {
                 ExitCode::from_replay(env.result.as_ref())
             }
-            Outcome::Committed | Outcome::Computed | Outcome::DryRun => ExitCode::Success,
+            Outcome::Committed => ran(env),
+            Outcome::Computed | Outcome::DryRun => ExitCode::Success,
             Outcome::RequestFiled => ExitCode::RequestFiled,
             Outcome::Cancelled => ExitCode::Cancelled,
             Outcome::NotRun => ExitCode::NotRun,
@@ -136,6 +137,32 @@ impl ExitCode {
         } else {
             ExitCode::ReplayIncomplete
         }
+    }
+}
+
+/// The code of a committed call. A program run commits whatever its outcome is (decision D-081), so
+/// the run's or the batch's own outcome decides: only `succeeded` everywhere is a success.
+fn ran(env: &Envelope) -> ExitCode {
+    let field = |v: &CValue, k: &str| match v {
+        CValue::Obj(o) => o.get(k).cloned(),
+        _ => None,
+    };
+    let result = env.result.as_ref();
+    let states: Vec<Option<CValue>> = match env.command_id.as_str() {
+        "program.run@1" => vec![result.and_then(|r| field(r, "outcome"))],
+        "program.run_batch@1" | "program.resume_batch@1" => match result.and_then(|r| field(r, "runs")) {
+            Some(CValue::Arr(runs)) => runs.iter().map(|r| field(r, "state")).collect(),
+            _ => vec![None],
+        },
+        _ => return ExitCode::Success,
+    };
+    let is = |s: &Option<CValue>, name: &str| matches!(s, Some(CValue::Str(t)) if t == name);
+    if states.iter().all(|s| is(s, "succeeded")) {
+        ExitCode::Success
+    } else if states.iter().any(|s| is(s, "cancelled")) && !states.iter().any(|s| is(s, "failed")) {
+        ExitCode::Cancelled
+    } else {
+        ExitCode::Failed
     }
 }
 

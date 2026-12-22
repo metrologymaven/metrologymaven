@@ -5,19 +5,14 @@ use crate::{
     list::ProposalSummary,
     obj, validation, EntrySource,
 };
-use fid_agent::impact::{ImpactProject, ObjectRead, ObjectSource};
+use fid_agent::handlers::{name_entities, Objects};
+use fid_agent::impact::ImpactProject;
 use fid_bus::error::BusError;
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_journal::{branch::Branches, verify::StoredEntry, Field, HeaderBody};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
-struct Objects<'a>(&'a dyn EntrySource);
-impl ObjectSource for Objects<'_> {
-    fn read_object(&self, digest: &Digest, max_len: usize) -> ObjectRead {
-        self.0.read_object(digest, max_len)
-    }
-}
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProposalDetail {
     pub summary: V,
@@ -58,8 +53,10 @@ pub fn show(
     let mut commands = Vec::new();
     let mut classes = BTreeMap::new();
     let mut brief = None;
+    let mut named = BTreeMap::new();
     entries.visit(&mut |entry| {
         let h = &entry.header();
+        name_entities(&entry, &mut named);
         let bytes = to_canonical_bytes(&h.to_value()).map_err(|_| journal_error())?;
         rows.push(StoredEntry {
             seq: i64::try_from(h.seq).map_err(|_| journal_error())?,
@@ -97,10 +94,13 @@ pub fn show(
         ]));
         Ok(())
     })?;
+    let read = |digest: &Digest, max_len: usize| entries.read_object(digest, max_len);
+    let state = |head: Digest| entries.state(head);
+    let objects = Objects::new(&read, &state, [p.head, p.target_head], named);
     let project = ImpactProject {
         stream: rows.first().ok_or_else(journal_error)?.stream.as_str(),
         rows: &rows,
-        objects: &Objects(entries),
+        objects: &objects,
         branches: &heads,
         commands: &classes,
     };

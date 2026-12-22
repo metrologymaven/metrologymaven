@@ -232,8 +232,9 @@ pub struct MccCylinder {
     /// The certificate of the selected start, `local_optimum_only` set when flagged; `None` when no
     /// start was certified (rule 12).
     pub certificate: Option<Certificate>,
-    /// How far the radius can be above the smallest one, metres: the tolerance of the cross-check that
-    /// passed, or the certificate's bound.
+    /// How far the radius can be from the smallest one, metres: the tolerance of the cross-check that
+    /// passed, or the certificate's bound, and `max_violation`, by which a point stands out of the radius of
+    /// the contacts.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree (`mstart`'s agreement).
@@ -456,7 +457,7 @@ fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
     m.cross_check = Some(CrossCheck { outcome: s.outcome, caps: s.caps, full_tests: s.full, depth: s.depth, better });
     m.cross_check_passed = passed;
     if passed {
-        m.gap = map.inverse_length(tol)?;
+        m.gap = map.inverse_length(tol)? + m.max_violation;
     } else {
         m.local_optimum_only = true;
         if let Some(cert) = m.certificate.as_mut().filter(|c| !c.flags().local_optimum_only) {
@@ -588,7 +589,7 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
         residuals: res,
         contacts,
         max_violation: f::total_max(0.0, worst.1)?,
-        gap: map.inverse_length(certificate.value_bound())?,
+        gap: map.inverse_length(certificate.value_bound())? + f::total_max(0.0, worst.1)?,
         certificate: Some(certificate),
         optimality: if dir { Optimality::StrictLocal } else { Optimality::Global },
         agreement: out.agreement,

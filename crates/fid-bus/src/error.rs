@@ -154,7 +154,8 @@ reason_enum!(
     /// Reasons for `precondition` (CORE.BUS.PIPE.VALID and domain preconditions).
     /// `invalid_transition` (added in catalogue v3): a commit's event asks for an element
     /// state change the element tree does not allow, so the commit is aborted
-    /// (CORE.PRJ.TREE.MODEL REQ-003).
+    /// (CORE.PRJ.TREE.MODEL REQ-003). `no_project` (added in catalogue v4): the command needs
+    /// a project and none is open, so nothing was decided about the command itself.
     PreconditionReason {
         False => "false",
         StepBoundExceeded => "step_bound_exceeded",
@@ -167,6 +168,7 @@ reason_enum!(
         ReleasedRecord => "released_record",
         StageActive => "stage_active",
         InvalidTransition => "invalid_transition",
+        NoProject => "no_project",
     }
 );
 

@@ -41,7 +41,7 @@ impl RecordedCall {
         let before = u64::try_from(seq).ok().and_then(|s| s.checked_sub(1)).ok_or_else(|| bad("its sequence"))?;
         let prev = prev.as_deref().and_then(crate::parse_digest).ok_or_else(|| bad("the entry before it"))?;
         let mut found = None;
-        let read = Journal::visit_verified_range(store, &stream, Some((before, prev)), seq, |e| {
+        let read = Journal::visit_verified_range(store, &stream, (before > 0).then_some((before, prev)), seq, |e| {
             found = Some(e);
             Ok::<(), std::convert::Infallible>(())
         })?;

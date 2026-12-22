@@ -141,7 +141,7 @@ pub(super) fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerC
             None
         };
         let ids = {
-            let mut source = host.ids.lock().map_err(|_| failure("id source poisoned"))?;
+            let mut source = fid_project_cmd::lock_source(&host.ids);
             let mut ids = fid_project::IdService::new(host.namespace, &mut *source, tree);
             let mut next = || ids.new_v7().map_err(|_| failure("id unavailable"));
             Observations { template: next()?, page: next()?, block: next()? }

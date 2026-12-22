@@ -1,9 +1,11 @@
 //! Resolve each viewport at its bound journal head. R1 picking uses a fresh
 //! ID table and frame so neither undo nor an earlier view can leave stale IDs.
 use super::*;
+use crate::inspection::align::Poses;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
+use fid_overlay::cmap::shade::{Shade, NEIGHBOUR_COLOUR};
 use fid_pick::{Frame, Target, Targets};
 use fid_render::{
     headless::{render_offscreen, Options},
@@ -11,15 +13,30 @@ use fid_render::{
 };
 use fid_scan_cmd::Element;
 use fid_view::{
-    draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex},
-    interaction, multi,
+    clip,
+    draw::{Mesh, MeshDisplayMode, Paint, Scene, Sprite, Triangle, Vertex},
+    edit, interaction, multi,
     state::ViewState,
+    transp,
+    visib::{
+        self,
+        model::{EntityQuery, ExplorerFilter, FilterAction},
+    },
 };
-use std::{collections::BTreeMap, sync::Mutex, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+    time::Instant,
+};
 
+mod colour;
 mod display;
+mod document;
+mod extreme;
 mod points;
+pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
+pub use extreme::Extreme;
 
 struct Interactive {
     tool: String,
@@ -30,6 +47,7 @@ struct Interactive {
     branches: Arc<dyn BranchSource>,
     geometry: Arc<dyn GeometryHost>,
     scan: Option<Arc<crate::scan::Host>>,
+    poses: Arc<Poses>,
 }
 fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -46,39 +64,78 @@ fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError
     Ok((name.clone(), view))
 }
 
-fn scene(targets: &Targets) -> Result<(Scene, IdTable), BusError> {
+fn samples(element: &GeometryElement) -> u64 {
+    match element {
+        GeometryElement::Mesh(m) => m.vertex_count(),
+        GeometryElement::PointCloud(c) => c.len(),
+        GeometryElement::PointSet(c) => c.len(),
+        GeometryElement::CadBody(_) => 0,
+    }
+}
+
+/// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
+const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+
+fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
+    // A map that the view hides colours nothing.
+    let mapped_view = targets.keys().any(|id| colours.contains_key(id));
     for (&entity, t) in targets {
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
-        let colour = [0.3, 0.65, 0.9];
+        let colour = if mapped_view { colour::rgb(NEIGHBOUR_COLOUR) } else { BODY };
+        // A field measured on other samples than these is not drawn on them.
+        let samples = samples(&t.geometry);
+        let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
+        let tint = |i: u64| mapped.and_then(|c| c.get(usize::try_from(i).ok()?)).copied();
         let point = |i: u64, position: Option<[f64; 3]>| -> Result<Sprite, BusError> {
             Ok(Sprite {
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
-                colour,
+                colour: tint(i).map_or(colour, colour::point),
+                // All of one size: a larger mark for no data would cover worse ones.
                 size_px: 5,
             })
         };
         match &t.geometry {
             GeometryElement::Mesh(m) => {
-                let vertices = (0..m.vertex_count())
-                    .map(|i| m.vertex(i).map(|p| Vertex::at(p, [0., 0., 1.])).ok_or_else(|| invalid("InvalidGeometry")))
-                    .collect::<Result<_, _>>()?;
+                let points = (0..m.vertex_count())
+                    .map(|i| m.vertex(i).ok_or_else(|| invalid("InvalidGeometry")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let narrow = |n: u64| u32::try_from(n).map_err(|_| invalid("MeshTooLarge"));
+                let corners = m
+                    .triangles()
+                    .map(|[a, b, c]| Ok([narrow(a)?, narrow(b)?, narrow(c)?]))
+                    .collect::<Result<Vec<_>, BusError>>()?;
+                // One display vertex per vertex and normal, so that creases stay sharp.
+                let mut index = std::collections::HashMap::new();
+                let mut vertices = vec![];
                 let mut triangles = vec![];
-                for (i, c) in m.triangles().enumerate() {
-                    let narrow = |n: u64| u32::try_from(n).map_err(|_| invalid("MeshTooLarge"));
+                for (i, (c, normals)) in corners.iter().zip(colour::corner_normals(&points, &corners)).enumerate() {
+                    let mut shown = [0; 3];
+                    for ((slot, &at), normal) in shown.iter_mut().zip(c).zip(normals) {
+                        let position = points.get(at as usize).copied().ok_or_else(|| invalid("InvalidGeometry"))?;
+                        let next = narrow(vertices.len() as u64)?;
+                        *slot = *index.entry((at, normal.map(f64::to_bits))).or_insert_with(|| {
+                            vertices.push(Vertex::at(position, normal));
+                            next
+                        });
+                    }
+                    // A triangle has one colour: that of its worst corner.
+                    let worst = Shade::worst(c.iter().filter_map(|&at| tint(u64::from(at))));
                     triangles.push(Triangle {
-                        corners: [narrow(c[0])?, narrow(c[1])?, narrow(c[2])?],
+                        corners: shown,
                         id: [rid, narrow(i as u64)?],
-                        colour,
+                        colour: worst.map_or(colour, |s| colour::rgb(s.colour)),
+                        paint: worst.map_or(Paint::Lit, colour::paint),
                     });
                 }
                 scene.meshes.push(Mesh {
                     entity,
                     vertices,
                     triangles,
-                    mode: MeshDisplayMode::Shaded,
+                    // Unlit colours show no shape: the creases and the outline do.
+                    mode: if mapped.is_some() { MeshDisplayMode::ShadedEdges } else { MeshDisplayMode::Shaded },
                     exaggeration: 1,
                     cap_id: None,
                 });
@@ -112,12 +169,14 @@ impl Interactive {
             .ok_or_else(|| invalid("UnknownBranch"))
     }
 
-    fn targets(
+    /// The drawable elements of a revision, their colours and the entities of its document.
+    fn read(
         &self,
         active: &dyn StateView,
         ctx: &HandlerCtx,
         source: Option<Digest>,
-    ) -> Result<Targets, HandlerError> {
+        views: &[&ViewState],
+    ) -> Result<(BTreeMap<Uuid, GeometryElement>, colour::Mapped, document::Document), HandlerError> {
         let revision = source
             .map(|head| self.revisions.as_ref().ok_or_else(|| invalid("UnknownRevision"))?.revision(head))
             .transpose()?;
@@ -133,8 +192,14 @@ impl Interactive {
                 }
             }
         }
+        let mut colours = colour::Mapped::default();
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
+            colours = colour::of(&snapshot, ctx)?;
+            colours.made = colour::made(&snapshot.project);
+            colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
+                self.poses.states(state, ctx)
+            })?;
             for (id, e) in snapshot.project.elements {
                 let element = match e {
                     Element::Cloud(c) => GeometryElement::PointCloud(std::sync::Arc::unwrap_or_clone(c.data)),
@@ -146,14 +211,91 @@ impl Interactive {
             }
         }
         points::read(state, self.namespace, ctx, &mut elements)?;
+        let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
+        Ok((elements, colours, document))
+    }
+
+    /// What `view` shows of a revision, and the entities it hides.
+    fn targets(
+        &self,
+        active: &dyn StateView,
+        ctx: &HandlerCtx,
+        source: Option<Digest>,
+        view: &ViewState,
+    ) -> Result<(Targets, colour::Mapped, BTreeMap<Uuid, String>), HandlerError> {
+        let (elements, colours, document) = self.read(active, ctx, source, &[view])?;
+        let hidden = document.hidden(view);
         let mut targets = Targets::new();
-        for (id, element) in elements {
+        for (id, element) in elements.into_iter().filter(|(id, _)| !hidden.contains_key(id)) {
             if ctx.cancel().is_cancelled() {
                 return Err(HandlerError::Cancelled);
             }
             targets.insert(id, Target::new(element, false).map_err(|_| invalid("InvalidGeometry"))?);
         }
-        Ok(targets)
+        Ok((targets, colours, hidden))
+    }
+
+    /// The scene of a revision as `view` shows it, and what the frame says about it.
+    fn draw(
+        &self,
+        active: &dyn StateView,
+        ctx: &HandlerCtx,
+        source: Option<Digest>,
+        view: &ViewState,
+    ) -> Result<(Scene, display::Extras), HandlerError> {
+        let (targets, mapped, hidden) = self.targets(active, ctx, source, view)?;
+        let (working, table) = scene(&targets, &mapped.colours)?;
+        // A field that is not drawn on its element has no key either.
+        let count = |id: &Uuid| mapped.colours.get(id).map(|c| c.len() as u64);
+        let drawn =
+            |f: &MappedField| targets.get(&f.element).is_none_or(|t| Some(samples(&t.geometry)) == count(&f.element));
+        let mut fields: Vec<_> = mapped.fields.iter().filter(|f| drawn(f)).cloned().collect();
+        for field in &mut fields {
+            if let Some(target) = targets.get(&field.element) {
+                extreme::place(field, &target.geometry);
+            }
+        }
+        let made = mapped.made.clone().into();
+        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
+    }
+}
+impl Interactive {
+    /// Runs a command that changes one view, and gives the members of its result.
+    fn edit(
+        &self,
+        state: &dyn StateView,
+        c: &HandlerCtx,
+        (store, viewport, heads): (&Store, &str, &multi::Branches),
+        next: &mut ViewState,
+        params: &CValue,
+    ) -> Result<BTreeMap<String, CValue>, HandlerError> {
+        let fault = |e: &dyn std::fmt::Display| invalid(&e.to_string());
+        let number = |n: u32| CValue::Num(f64::from(n));
+        if self.tool == "view_set_clip" {
+            let id = clip::set_clip(next, params).map_err(|e| fault(&e))?;
+            return Ok(id.map(|id| ("clip_id".to_string(), number(id))).into_iter().collect());
+        }
+        // What the call adds may ask for more of the document than the view does so far: a view
+        // with its query, applied to no document, says what to read. A fault shows again below.
+        let mut asked = next.clone();
+        if self.tool == "view_set_visibility" {
+            let _ = visib::cmd::set_visibility(&mut asked, &[], params);
+        } else if let CValue::Obj(args) = params {
+            let query = args.get("query").and_then(|v| if let CValue::Str(t) = v { Some(t) } else { None });
+            if let Some(Ok(query)) = query.map(|t| EntityQuery::parse(t)) {
+                asked.filters = vec![ExplorerFilter { id: 1, query, action: FilterAction::Hide }];
+            }
+        }
+        let source = self.source(store, viewport, heads)?;
+        let (_, _, document) = self.read(state, c, source, &[&*next, &asked])?;
+        if self.tool == "view_set_transparency" {
+            transp::set_transparency(next, &document.facts(), params).map_err(|e| fault(&e))?;
+            return Ok(BTreeMap::new());
+        }
+        let done = visib::cmd::set_visibility(next, &document.facts(), params).map_err(|e| fault(&e))?;
+        let mut out: BTreeMap<_, _> = done.id.map(|id| ("id".to_string(), number(id))).into_iter().collect();
+        out.insert("visible_count".into(), CValue::Num(document.visible_count(next) as f64));
+        Ok(out)
     }
 }
 impl Handler for Interactive {
@@ -179,15 +321,33 @@ impl Handler for Interactive {
                 let event = interaction::layout_event(&store)?;
                 Ok((vec![event], Some(result)))
             }
+            "view_set_visibility" | "view_set_transparency" | "view_set_clip" => {
+                let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
+                let Some(CValue::Str(viewport)) = args.get("viewport") else {
+                    return Err(invalid("UnknownViewport").into());
+                };
+                let view = store.viewports.get(viewport).ok_or_else(|| invalid("UnknownViewport"))?;
+                let mut next = view.clone();
+                let mut result = self.edit(state, c, (&store, viewport, &heads), &mut next, p.value())?;
+                store.viewports.insert(viewport.clone(), next);
+                let (event, digest) = edit::state_event(&store, viewport)?;
+                result.insert("view_state_digest".into(), CValue::Str(digest.as_str().into()));
+                Ok((vec![event], Some(CValue::Obj(result))))
+            }
             "view_highlight" => {
                 let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
                 let Some(CValue::Str(viewport)) = args.get("viewport") else {
                     return Err(invalid("UnknownViewport").into());
                 };
                 let source = self.source(&store, viewport, &heads)?;
-                let (working, table) = scene(&self.targets(state, c, source)?)?;
+                let view = store.viewports.get(viewport).cloned().ok_or_else(|| invalid("UnknownViewport"))?;
+                let drawn = (source.unwrap_or_else(|| Digest::from_bytes(state.head().0)), view.clone());
+                let (working, extras) = match self.displays.drawn(self.namespace, viewport, &drawn) {
+                    Some(same) => same,
+                    None => self.draw(state, c, source, &view)?,
+                };
                 let mut session = interaction::Session { store, heads, working, ..Default::default() };
-                let mut names = std::collections::BTreeSet::new();
+                let mut names = BTreeSet::new();
                 if let Some(CValue::Arr(rows)) = args.get("ghosts") {
                     for row in rows {
                         let CValue::Obj(o) = row else { return Err(invalid("InvalidParams").into()) };
@@ -204,10 +364,11 @@ impl Handler for Interactive {
                 }
                 for name in names {
                     let head = session.heads.get(name).copied().ok_or_else(|| invalid("UnknownBranch"))?;
-                    let (branch, _) = scene(&self.targets(state, c, Some(head))?)?;
+                    let (targets, colours, _) = self.targets(state, c, Some(head), &view)?;
+                    let (branch, _) = scene(&targets, &colours.colours)?;
                     session.branches.insert(name.to_owned(), branch);
                 }
-                let result = self.displays.publish(self.namespace, viewport, session, table, p.value(), c)?;
+                let result = self.displays.publish((self.namespace, viewport), drawn, session, extras, p.value(), c)?;
                 // It is on the screen, so a late cancellation does not say otherwise.
                 c.acted_outside();
                 Ok((vec![], Some(result)))
@@ -215,9 +376,10 @@ impl Handler for Interactive {
             _ => {
                 let (id, view) = view_state(&store, p.value())?;
                 let source = self.source(&store, &id, &heads)?;
-                let mut session = fid_pick::Session { targets: self.targets(state, c, source)?, ..Default::default() };
+                let (targets, colours, _) = self.targets(state, c, source, &view)?;
+                let mut session = fid_pick::Session { targets, ..Default::default() };
                 if self.tool == "view_pick_point" {
-                    let (scene, table) = scene(&session.targets)?;
+                    let (scene, table) = scene(&session.targets, &colours.colours)?;
                     let size = [view.viewport.width_px, view.viewport.height_px];
                     let frame = render_offscreen(&scene, &view, size, Options::default())
                         .map_err(|_| invalid("RenderUnavailable"))?;
@@ -232,6 +394,7 @@ impl Handler for Interactive {
     }
 }
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
         set.register(
@@ -245,13 +408,15 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
                 branches: parts.branches.clone(),
                 geometry: parts.geometry.clone(),
                 scan: parts.scan.clone(),
+                poses: Arc::clone(&poses),
             }),
         )?;
     }
     Ok(())
 }
 pub(super) fn views(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    install(set, parts, interaction::command_defs().map_err(|_| invalid("ViewportSchema"))?)
+    install(set, parts, interaction::command_defs().map_err(|_| invalid("ViewportSchema"))?)?;
+    install(set, parts, edit::command_defs().map_err(|_| invalid("ViewportSchema"))?)
 }
 pub(crate) fn picks(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     install(set, parts, fid_pick::command_defs().map_err(|_| invalid("PickSchema"))?)

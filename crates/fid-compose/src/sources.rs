@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, UndoSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, PromoteWiring, UndoSource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -24,7 +24,8 @@ use std::sync::Arc;
 use crate::reads::{self, Commands};
 
 /// The detail of every no-project stub (REQ-005).
-pub const NO_PROJECT_OPEN: &str = "no project open";
+pub const NO_PROJECT_OPEN: &str =
+    "no project open; a person names one with `--project root:<root id>/<project>` when `fid` is started, or opens it in the app if the session goes through the app";
 
 /// The detail of the stub of an unwired major (REQ-003).
 pub fn not_wired_detail(id: &str) -> String {
@@ -56,6 +57,9 @@ pub struct ProjectParts {
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
+    /// The ID that names the project to people and in reports: the identity record's, or the layout
+    /// UUID. A copy made by save-as has another one, but the same namespace.
+    pub project: Uuid,
     /// The observation source of new IDs (the system clock and the OS CSPRNG).
     pub ids: SharedSource,
     /// The working branch calls commit to.
@@ -68,6 +72,8 @@ pub struct ProjectParts {
     pub history: Arc<dyn HistorySource>,
     /// Full verified entries for the proposal history.
     pub entries: Arc<dyn fid_inbox::EntrySource>,
+    /// What the open project has read of its journal; none without a project.
+    pub seen: Option<Arc<crate::seen::Seen>>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What replays that journal. None on the bus that a replay runs its commands on.
@@ -143,10 +149,6 @@ fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
-}
-
 /// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
@@ -166,10 +168,13 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
 
 /// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
 /// whose handlers are in `fid-journal-cmd`.
-/// Promotion and superseding lack their sources.
+/// Promotion has no rebaser and no check of a human assertion yet, so a promotion that is no
+/// fast-forward and one into a protected branch are refused with `capability_missing`. Superseding
+/// lacks its source.
 fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_journal_cmd::register(set, &parts.branches)?;
     fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
+    fid_journal_cmd::register_promote(set, &parts.branches, &parts.diffs, &PromoteWiring::default())?;
     fid_journal_cmd::register_history(set, &parts.history)?;
     fid_journal_cmd::register_undo(set, &parts.undo)?;
     fid_journal_cmd::register_replay(set, parts.replay.as_ref())
@@ -197,13 +202,13 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 42] = [
+pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
         free: Some(|set, parts| crate::quality::accept(set, parts, false)),
     },
-    src("fid-agent", none),
+    src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
     src("fid-bus", none),
     src("fid-catalog", crate::inspection::catalog),
@@ -215,7 +220,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
-    src("fid-inbox", inbox),
+    src("fid-inbox", crate::proposals::inbox),
     src("fid-io-cad-export", crate::quality_io::cad),
     HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),
@@ -226,16 +231,17 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
-    src("fid-program", none),
-    src("fid-program-rec", none),
+    src("fid-program", crate::programs::check),
+    src("fid-program-rec", crate::programs::records),
     HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     HandlerSource { krate: "fid-rdl", project: crate::refdata::project, free: Some(crate::refdata::register) },
-    reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
+    reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands, &parts.roots)),
     src("fid-report", crate::inspection::report),
     src("fid-report-forms", crate::inspection::forms),
-    src("fid-report-out", none),
+    src("fid-report-out", crate::reporting::exports),
+    src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
@@ -249,9 +255,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
 /// (REQ-003). Removing an entry is part of the change that wires its handler.
 pub const UNWIRED: &[(&str, &str)] = &[
-    ("agent.attach_brief@1", "no handler in fid-agent"),
-    ("agent.compute_impact@1", "no handler in fid-agent"),
-    ("agent.show_brief@1", "no project brief and impact adapter yet"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
     ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
@@ -273,22 +276,11 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),
     ("job.wait_job@1", "no handler in fid-jobs"),
-    ("journal.promote_branch@1", "no promotion adapter yet"),
-    ("journal.promote_protected_branch@1", "no promotion adapter yet"),
-    ("journal.request_promote_branch@1", "no promotion adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("program.adopt_steps@1", "no handler in fid-program-rec"),
-    ("program.check@1", "no handler in fid-program"),
-    ("program.deprecate@1", "no handler in fid-program-rec"),
-    ("program.open_draft@1", "no handler in fid-program-rec"),
-    ("program.register@1", "no handler in fid-program-rec"),
-    ("program.release@1", "no handler in fid-program-rec"),
-    ("program.unregister@1", "no handler in fid-program-rec"),
     ("project.set_recompute_mode@1", "no handler in fid-dep"),
     ("project.show_dependencies@1", "no handler in fid-dep"),
-    ("registry.diff_manifests@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
@@ -298,8 +290,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
-    ("report.export_csv@1", "no project report resolver and export journal adapter yet"),
-    ("report.export_spreadsheet@1", "no project report resolver and export journal adapter yet"),
     ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
     ("report.group_block_layout@1", "no project report layout adapter yet"),
     ("report.list_balloon@1", "no handler in fid-report"),
@@ -324,12 +314,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("request.list_requests@1", "no handler in fid-bus"),
     ("request.reject_request@1", "no request source adapter yet"),
     ("request.withdraw_request@1", "no request source adapter yet"),
-    ("script.adopt_version@1", "no handler in fid-program-rec"),
-    ("script.deprecate@1", "no handler in fid-program-rec"),
-    ("script.open_draft@1", "no handler in fid-program-rec"),
-    ("script.register@1", "no handler in fid-program-rec"),
-    ("script.release@1", "no handler in fid-program-rec"),
-    ("script.unregister@1", "no handler in fid-program-rec"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),
@@ -377,7 +361,7 @@ pub(crate) struct NoProject;
 
 impl Handler for NoProject {
     fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        Err(HandlerError::Refused(BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN))))
+        Err(HandlerError::Refused(BusError::Precondition(PreconditionReason::NoProject, Detail::new(NO_PROJECT_OPEN))))
     }
 }
 

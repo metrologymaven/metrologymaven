@@ -105,7 +105,12 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
             domains.insert(domain.clone(), kept);
         }
     }
-    CliTree { schema: tree.schema.clone(), manifest_digest: tree.manifest_digest, domains }
+    CliTree {
+        schema: tree.schema.clone(),
+        manifest_digest: tree.manifest_digest,
+        domains,
+        not_available: tree.not_available.clone(),
+    }
 }
 
 /// REQ-011: resolves `args` as against a tree without the majors absent for `kind`.
@@ -356,6 +361,11 @@ pub trait TargetTransport: BusTransport {
     /// The principal kind the session holds, as the bus derived it from the channel (`script`
     /// unless a `--confirm-human` upgrade succeeded). Never taken from argv or parameters.
     fn principal_kind(&self) -> PrincipalKind;
+    /// What the user has to know about the target and no answer says, each once: for example that the
+    /// lock of a program that crashed was taken over. It is shown as a warning.
+    fn take_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Called while the tracker waits and no event is pending.
     fn idle(&mut self) {
         std::thread::sleep(Duration::from_millis(1));

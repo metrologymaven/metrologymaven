@@ -61,6 +61,8 @@ const STUDY: &str =
 const LIFECYCLE: &str =
     "the list of recent projects, which is no part of a project; the IDs of a new project, which its entry has";
 const NOT_AUDITED: &str = "files that commands name which are not on the audited list; their entries name that gap";
+const RUNS: &str =
+    "the files of a program run, whose digests its entry has; what a step reads of them is observed in its own entry";
 const DOCTOR: &str = "looks at the computer for `doctor.*`, which needs no project and commits nothing";
 const SUITES: &str =
     "`load_dir`, by which `ors-ci` and the tests read suites; the handler in this file does not call it";
@@ -80,9 +82,13 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),
     ("fid-compose/src/host.rs", SURFACE),
+    ("fid-compose/src/leftover.rs", SURFACE),
     ("fid-compose/src/lifecycle.rs", LIFECYCLE),
+    ("fid-compose/src/mcp.rs", SURFACE),
     ("fid-compose/src/observe.rs", OBSERVED),
     ("fid-compose/src/presence.rs", NOT_CALLED),
+    ("fid-compose/src/pins.rs", RUNS),
+    ("fid-compose/src/programs.rs", NOT_AUDITED),
     ("fid-compose/src/quality.rs", STUDY),
     ("fid-compose/src/refdata.rs", NOT_AUDITED),
     ("fid-compose/src/session.rs", OBSERVED),
@@ -107,6 +113,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-io-res/src/csv/out/write.rs", WRITES),
     ("fid-jobs/src/", LIMIT),
     ("fid-journal/src/", PROJECT),
+    ("fid-kernel-wasm/src/", NOT_CALLED),
+    ("fid-mcp/src/", SURFACE),
     ("fid-mig/src/cover/", NOT_CALLED),
     ("fid-mig/src/templ/", ROOTS),
     ("fid-pkg/src/", READS),

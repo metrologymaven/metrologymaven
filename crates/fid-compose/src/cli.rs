@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 
 use fid_bus_api::{ApiError, PortKind};
+use fid_canon::CValue;
 use fid_cli::dispatch::{Channel, ChannelKind, TargetKind, TargetTransport};
 use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
 use fid_cli::tree::{emit, parse_tree, CliTree};
@@ -24,7 +25,25 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
     let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| failed("manifest", &e))?;
     let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
     let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
-    parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))
+    let mut tree = parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))?;
+    for (id, _) in crate::unwired_list() {
+        tree.not_available.insert(CommandId::parse(&id).map_err(|e| failed("command tree", &e))?);
+    }
+    Ok(tree)
+}
+
+/// The parameter schema of a command in the manifest in force.
+pub fn workspace_params(command: &CommandId) -> Option<CValue> {
+    let catalogue = fid_registry_build::workspace_catalogue().ok()?;
+    let manifest = fid_registry_build::build_workspace(&catalogue).ok()?;
+    let CValue::Obj(mut o) = fid_canon::parse(&manifest.bytes).ok()? else { return None };
+    let Some(CValue::Arr(commands)) = o.remove("commands") else { return None };
+    commands.into_iter().find_map(|c| {
+        let CValue::Obj(mut c) = c else { return None };
+        let same = c.get("id") == Some(&CValue::Str(command.name().to_string()))
+            && c.get("major") == Some(&CValue::Num(f64::from(command.major())));
+        same.then(|| c.remove("params_schema")).flatten()
+    })
 }
 
 /// The session of one `fid` process, before a target is chosen.
@@ -89,16 +108,29 @@ impl Connector for HostConnector {
         Ok(Box::new(Session { transport, kind: TargetKind::None }))
     }
 
+    fn app(&self) -> Option<fid_ctrl::client::Target> {
+        crate::mcp::app_target()
+    }
+
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
         Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
     }
 }
 
+/// When the holder took the lock, in UTC to the second.
+pub(crate) fn since(h: &fid_store::layout::LockInfo) -> String {
+    fid_journal::stream::format_utc(std::time::Duration::from_secs(h.started)).replace(".000000000Z", "Z")
+}
+
+fn holder_of(h: fid_store::layout::LockInfo) -> Holder {
+    Holder { pid: h.pid, since: since(&h), host: h.host }
+}
+
 fn open_error(e: HostError) -> OpenError {
     match e {
         HostError::Bus(e) => OpenError::Bus(e),
-        HostError::Store { code, holder, .. } if code == "locked" => {
-            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }) }
+        HostError::Store { code, holder, advice, .. } if code == "locked" || advice.is_some() => {
+            OpenError::Locked { holder: holder.map(holder_of), advice }
         }
         HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
         HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },
@@ -147,5 +179,9 @@ impl TargetTransport for Session {
 
     fn principal_kind(&self) -> PrincipalKind {
         surface_kind(self.transport.principal_kind())
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.transport.take_warnings()
     }
 }

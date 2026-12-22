@@ -1,6 +1,6 @@
 //! Runs a recorded command again, for a replay (decision D-107, `CORE.RPL.EXEC.REPORT` REQ-013).
 //!
-//! A replay has nobody to ask, and an entry may say that a person made it. [`RecordedRun`] runs its
+//! A replay has nobody to ask, and an entry may say that a person or an agent made it. [`RecordedRun`] runs its
 //! command with the kind of principal that the entry names. It checks a calculation: not who made the
 //! entry, and not that a person confirmed anything.
 //!
@@ -35,12 +35,14 @@ use crate::pipeline::{
 };
 use crate::policy::class::authorise_class;
 use crate::policy::projection::RequestId;
-use crate::principal::{Channel, ChannelKind, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable};
+use crate::principal::{
+    Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable,
+};
 use crate::route::{BranchState, SessionRouter};
 use crate::validate::CommandTable;
 use fid_canon::{CValue, Digest};
 use fid_journal::append::{AppendRequest, EntryHash};
-use fid_journal::branch::BranchName;
+use fid_journal::branch::{BranchName, Owner};
 use fid_journal::stream::Streams;
 use fid_journal::{
     build, DraftBody, EntryDraft, EntryTime, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord, VerifiedEntry,
@@ -120,6 +122,7 @@ pub struct RecordedRun {
     env: Arc<Env>,
     sessions: SessionTable,
     key: SessionKey,
+    router: Arc<SessionRouter>,
 }
 
 impl fmt::Debug for RecordedRun {
@@ -217,10 +220,11 @@ impl RecordedRun {
         let RecordedRunParts { table, handlers, state, outputs, branches, streams, stream, branch, manifests } = parts;
         let capture = Arc::new(Capture { state: Arc::clone(&state), taken: Mutex::default() });
         let env = Arc::new(Env::default());
+        let router = Arc::new(SessionRouter::with_branches(branch, Arc::clone(&branches)));
         let mut bus = Bus::new(BusParts {
             table: Arc::clone(&table),
             handlers,
-            router: Arc::new(SessionRouter::with_branches(branch, Arc::clone(&branches))),
+            router: Arc::<SessionRouter>::clone(&router),
             journal: Arc::clone(&capture) as Arc<dyn RecordJournal>,
             streams,
             env: Arc::clone(&env) as Arc<dyn BusEnv>,
@@ -235,7 +239,7 @@ impl RecordedRun {
         let mut sessions = SessionTable::new();
         let label = SessionId::new("replay").map_err(|e| invariant(&format!("session label: {e:?}")))?;
         let key = sessions.open_session(label)?;
-        Ok(RecordedRun { bus, table, state, capture, env, sessions, key })
+        Ok(RecordedRun { bus, table, state, capture, env, sessions, key, router })
     }
 
     /// Runs the command of `entry`. `cancel` is the token of the replay.
@@ -281,18 +285,20 @@ impl RecordedRun {
         differs(draft, entry)
     }
 
-    fn channel<'a>(&'a self, user: OsUser, kind: ChannelKind, cancel: &'a CancelToken) -> Recorded<'a> {
+    fn channel<'a>(&'a self, caller: Caller, cancel: &'a CancelToken) -> Recorded<'a> {
+        let Caller { user, kind, agent } = caller;
         let mut subject = Identity::new(PrincipalId::from(&user));
         subject.os_user = Some(user);
+        subject.client_id = agent.map(|(client, _)| client);
         Recorded { kind, identity: subject, key: &self.key, cancel }
     }
 
     /// Whether the kind of principal that `entry` names may run `command`, by the registry and the matrix of
     /// rights. Runs nothing.
     pub fn may(&self, entry: &VerifiedEntry, command: &CommandId) -> Result<(), NotRun> {
-        let (user, kind) = caller(entry)?;
+        let caller = caller(entry)?;
         let never = CancelToken::never();
-        let principal = self.sessions.derive_principal(&self.channel(user, kind, &never)).map_err(NotRun::Failed)?;
+        let principal = self.sessions.derive_principal(&self.channel(caller, &never)).map_err(NotRun::Failed)?;
         let resolved = self.table.resolve_id(command, &principal).map_err(NotRun::Failed)?;
         authorise_class(&principal, resolved.def()).map_err(|e| NotRun::NotAllowed(e.to_string()))
     }
@@ -304,9 +310,12 @@ impl RecordedRun {
         params: CValue,
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
-        let (user, kind) = caller(entry)?;
-        let person = kind == ChannelKind::Gui;
-        let channel = self.channel(user, kind, cancel);
+        let caller = caller(entry)?;
+        let person = caller.kind == ChannelKind::Gui;
+        if let Some((_, branch)) = &caller.agent {
+            self.router.assume_agent_branch(&self.key, branch.clone()).map_err(NotRun::Failed)?;
+        }
+        let channel = self.channel(caller, cancel);
         let principal = self.sessions.derive_principal(&channel).map_err(NotRun::Failed)?;
         let resolved = self.table.resolve_id(&command, &principal).map_err(NotRun::Failed)?;
         let def = resolved.def();
@@ -340,15 +349,35 @@ impl RecordedRun {
     }
 }
 
-/// Who recorded `entry`, and the kind of channel that stands for them.
-fn caller(entry: &VerifiedEntry) -> Result<(OsUser, ChannelKind), NotRun> {
+/// Who recorded an entry, and the kind of channel that stands for them.
+struct Caller {
+    user: OsUser,
+    kind: ChannelKind,
+    /// The name of an agent, as its branch has it, and that branch.
+    agent: Option<(ClientId, BranchName)>,
+}
+
+fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
     let Some(CValue::Str(identity)) = entry.payload().values.get(&Field::Identity) else {
         return Err(NotRun::Never("who recorded the entry is not in the project".to_string()));
     };
     let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
     match entry.header().principal.kind {
-        PrincipalKind::Human => Ok((user, ChannelKind::Gui)),
-        PrincipalKind::Script => Ok((user, ChannelKind::Cli)),
+        PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None }),
+        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None }),
+        PrincipalKind::Agent => {
+            let branch = &entry.header().branch;
+            let bad = |why: &str| NotRun::Never(format!("an agent on the branch {branch}: {why}"));
+            // Such a session had a permission of a person that names it, and this one is another.
+            let parsed = BranchName::parse(branch).ok().filter(|b| b.owner() == Owner::Agent);
+            let parsed = parsed.ok_or_else(|| match entry.header().agent_coedited {
+                true => bad("what a person let it write there is not replayed"),
+                false => NotRun::Never(format!("an agent principal cannot have made an entry on the branch {branch}")),
+            })?;
+            let client = branch.split('/').nth(1).unwrap_or_default();
+            let client = ClientId::new(client).map_err(|e| bad(&format!("{e:?}")))?;
+            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)) })
+        }
         other => Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
     }
 }

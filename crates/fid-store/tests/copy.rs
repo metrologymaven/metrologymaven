@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{set_copy_fault, set_copy_hook, CopyStep, COPY_PREFIX, DB_FILE};
-use fid_store::{CopyTarget, FolderId, OpenMode, Store, StoreError, TxnError, Value, VerifiedFolder};
+use fid_store::{CopyTarget, FolderId, OpenMode, Store, StoreError, StoreWarning, TxnError, Value, VerifiedFolder};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
@@ -487,7 +487,12 @@ fn a_failure_at_any_step_leaves_nothing() {
             let e = run().unwrap_err();
             set_copy_fault(None);
             assert_eq!(code(&e), "io", "{step:?}");
-            assert_eq!(log.borrow().last(), Some(step), "a step ran after the one that failed");
+            let mut ran = log.borrow().clone();
+            // After the rename the folder is taken back, which is the only step that may follow.
+            if matches!(step, Renamed | IdentityChecked) {
+                assert_eq!(ran.pop(), Some(TakingBack));
+            }
+            assert_eq!(ran.last(), Some(step), "a step ran after the one that failed");
             assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{step:?}");
             let made = run().unwrap().open().unwrap();
             assert_eq!(entries(&made).len(), if creates { 1 } else { before.len() }, "{step:?}");
@@ -588,6 +593,10 @@ fn req011_read_only_open_writes_nothing() {
         assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
         std::fs::remove_file(file).unwrap();
     }
+    // A log without content holds no change.
+    std::fs::write(root.join(format!("{DB_FILE}-wal")), b"").unwrap();
+    assert_eq!(entries(&Store::open_at(&ro, OpenMode::Read).unwrap()).len(), 3);
+    std::fs::remove_file(root.join(format!("{DB_FILE}-wal"))).unwrap();
     // An index without its log: the log was lost. A link or a folder is no log either.
     let beside = |suffix: &str| root.join(format!("{DB_FILE}{suffix}"));
     std::fs::write(beside("-shm"), b"x").unwrap();
@@ -612,6 +621,51 @@ fn req011_read_only_open_writes_nothing() {
     let before = snapshot(&root);
     assert_eq!(entries(&Store::open_at(&ro, OpenMode::Read).unwrap()).len(), 3);
     assert_eq!(snapshot(&root), before);
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let there = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &there);
+        } else {
+            std::fs::copy(entry.path(), there).unwrap();
+        }
+    }
+}
+
+/// REQ-011: what ordinary use leaves in the folder does not stop a read-only open. After a crash the
+/// last commits are in the log, which only a write open merges: the refusal says so, and after that
+/// open the project can be read with nothing lost.
+#[test]
+fn req011_read_only_open_after_use_and_after_a_crash() {
+    let t = TempDir::new("rouse");
+    let root = t.0.join("src");
+    drop(source(&t.0, 3, 4, 0));
+    let reads = |root: &Path| {
+        let ro = Folder { path: root.to_path_buf(), id: FolderId::of_path(root).unwrap(), read_only: true };
+        Store::open_at(&ro, OpenMode::Read).map(|s| entries(&s).len())
+    };
+    // A reader of a project that can be written cannot remove its empty log.
+    drop(Store::open(&root, OpenMode::Read).unwrap());
+    let log = std::fs::metadata(root.join(format!("{DB_FILE}-wal"))).map(|m| m.len());
+    assert_eq!(log.ok(), Some(0), "the case of this test: SQLite left an empty log");
+    assert_eq!(reads(&root).unwrap(), 3);
+
+    // The files as they are when a writer dies after its commit.
+    let writer = Store::open(&root, OpenMode::Write).unwrap();
+    commit_entry(&writer, 4, &[b"last".to_vec()]);
+    let died = t.0.join("died");
+    copy_folder(&root, &died);
+    drop(writer);
+    assert_ne!(std::fs::metadata(died.join(format!("{DB_FILE}-wal"))).unwrap().len(), 0);
+    let e = reads(&died).unwrap_err();
+    assert_eq!(code(&e), "read_only_unavailable");
+    assert!(e.to_string().contains("not closed cleanly") && e.to_string().contains("close-project"), "{e}");
+    drop(Store::open(&died, OpenMode::Write).unwrap());
+    assert_eq!(reads(&died).unwrap(), 4);
 }
 
 /// REQ-011: a read-only open probes the project's `lock` without writing; a writer holding it
@@ -726,4 +780,91 @@ fn rollback_after_publish_failure_checks_the_target_identity() {
     assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"mine");
     assert!(out.join("moved").join("format").exists(), "the moved copy is not touched either");
     assert!(temps(&out).is_empty());
+}
+
+/// Somebody's file deep in a folder that looks like a leftover copy keeps the folder, and the user is told.
+#[test]
+fn a_file_below_the_blobs_keeps_the_folder() {
+    let t = TempDir::new("below");
+    let store = source(&t.0, 1, 1, 0);
+    let out = t.0.join("out");
+    let shard = "blobs/sha256/ab/cd";
+    let blob = "ab".repeat(32);
+    let cases = [
+        ("blobs/mine/thesis.odt".to_owned(), false),
+        ("blobs/thesis.odt".to_owned(), false),
+        (format!("{shard}/thesis.odt"), false),
+        (format!("{shard}/{blob}/x"), false),
+        (format!("blobs/sha256/{blob}"), false),
+        (format!("blobs/tmp/{}/x", "0".repeat(32)), false),
+        ("kernels/ab/cd/thesis.odt".to_owned(), false),
+        ("tmp/thesis.odt".to_owned(), false),
+        (format!("{shard}/{blob}"), true),
+        (format!("blobs/tmp/{}", "0".repeat(32)), true),
+        (format!("kernels/ab/{blob}"), true),
+    ];
+    let (mut kept, mut gone) = (Vec::new(), Vec::new());
+    for (n, (file, ours)) in cases.iter().enumerate() {
+        for dead in ["", "dead-"] {
+            let name = format!("{COPY_PREFIX}{dead}{n:032x}");
+            let file = out.join(&name).join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            if *ours {
+                gone.push(file)
+            } else {
+                kept.push((name, file))
+            }
+        }
+    }
+    let target = Target::new(&out, "a");
+    let made = store.copy_into(&target, |_| Ok(()), plain_publish).unwrap();
+    kept.sort();
+    let told: Vec<_> = kept.iter().map(|(name, _)| StoreWarning::ForeignFolder(name.clone())).collect();
+    assert_eq!(made.warnings(), told);
+    assert!(kept.iter().all(|(_, file)| file.exists()) && !gone.iter().any(|file| file.exists()));
+}
+
+/// Cleanup goes by what is in a folder and not only by its name: a folder with anything that the
+/// store does not write, or whose lock a process holds, stays as it is.
+#[test]
+fn cleanup_leaves_the_folders_of_others() {
+    let t = TempDir::new("others");
+    let store = source(&t.0, 1, 1, 0);
+    let out = t.0.join("out");
+    let name = |dead: &str, n: u32| out.join(format!("{COPY_PREFIX}{dead}{n:032x}"));
+    let folder = |path: &Path, file: &str| {
+        std::fs::create_dir_all(path.join("blobs")).unwrap();
+        std::fs::write(path.join(file), b"x").unwrap();
+    };
+    let mut kept = Vec::new();
+    for (i, dead) in ["", "dead-"].into_iter().enumerate() {
+        let i = i as u32 * 10;
+        // A file the store does not know, a folder where it has a file, and a file where it has a folder.
+        folder(&name(dead, i), "thesis.odt");
+        std::fs::create_dir_all(name(dead, i + 1).join(DB_FILE)).unwrap();
+        std::fs::create_dir_all(name(dead, i + 2)).unwrap();
+        std::fs::write(name(dead, i + 2).join("blobs"), b"x").unwrap();
+        kept.extend([name(dead, i), name(dead, i + 1), name(dead, i + 2)]);
+        folder(&name(dead, i + 3), DB_FILE);
+        std::fs::create_dir_all(name(dead, i + 4)).unwrap();
+    }
+    let held = name("dead-", 99);
+    folder(&held, "lock");
+    let lock = std::fs::File::open(held.join("lock")).unwrap();
+    lock.lock().unwrap();
+    kept.push(held.clone());
+    let before: Vec<_> = kept.iter().map(|k| std::fs::read_dir(k).unwrap().count()).collect();
+
+    store.copy_to(&Target::new(&out, "a"), |_| Ok(()), plain_publish).unwrap();
+    kept.sort();
+    let mut left = temps(&out);
+    left.sort();
+    let expected: Vec<_> = kept.iter().map(|k| k.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(left.iter().map(|l| l.to_string()).collect::<Vec<_>>(), expected);
+    assert_eq!(kept.len(), before.len());
+    assert!(!kept.iter().any(|k| k != &held && k.join("lock").exists()), "a lock file was put into one");
+    drop(lock);
+    store.copy_to(&Target::new(&out, "b"), |_| Ok(()), plain_publish).unwrap();
+    assert!(!held.exists(), "once released it is cleaned up");
 }

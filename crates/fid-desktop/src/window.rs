@@ -1,0 +1,461 @@
+//! The OS window and its event loop (REQ-VIZ.SHELL.DOCK.WINDOW-002, -004 .. -006, -008).
+use crate::input::{Key, Mods};
+use crate::paint::{Fonts, Frame};
+use crate::pointer::{Button, Pointer, Redraw};
+use crate::present::{CpuPresenter, GpuPresenter};
+use crate::session::{pixels, Session};
+use crate::still;
+use crate::view3d::View3d;
+use crate::DesktopError;
+use accesskit_winit::{Adapter, Event as AxEvent, WindowEvent as AxWindowEvent};
+use fid_render::frame::graph::WgpuSource;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::{CursorIcon, Window, WindowId};
+
+/// How the window starts.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Size in logical pixels.
+    pub size: [u32; 2],
+    /// The user's scale on top of that of the display.
+    pub scale: f32,
+    /// Draw the 3D view on the CPU.
+    pub cpu: bool,
+}
+
+/// What other parts tell the event loop.
+#[derive(Debug)]
+enum Wake {
+    Ax(AxEvent),
+    /// A command or a view has answered.
+    Answered,
+}
+impl From<AxEvent> for Wake {
+    fn from(e: AxEvent) -> Self {
+        Self::Ax(e)
+    }
+}
+
+/// The time between two looks at a command that runs.
+const LOOK: Duration = Duration::from_millis(200);
+/// The time between two looks at a project that nothing runs in.
+const IDLE: Duration = Duration::from_secs(2);
+/// The time between two frames of a moving camera.
+const TICK: Duration = Duration::from_millis(16);
+
+/// Frames in a row that may fail before the application gives up.
+const MAX_FAULTS: u32 = 5;
+
+enum Output {
+    Gpu(Box<GpuPresenter>),
+    Cpu(Box<CpuPresenter>),
+    /// Between two outputs.
+    None,
+}
+
+struct Shown {
+    window: Arc<Window>,
+    output: Output,
+    adapter: Adapter,
+}
+
+struct App {
+    session: Session,
+    options: Options,
+    source: WgpuSource,
+    view: View3d,
+    fonts: Fonts,
+    shown: Option<Shown>,
+    frame: Option<Frame>,
+    /// Counts the paintings, so that the panels are sent to the GPU once each.
+    painted: u64,
+    /// The panels must be painted again.
+    dirty: bool,
+    mods: Mods,
+    pointer: Pointer,
+    ticked: Instant,
+    started: Instant,
+    proxy: EventLoopProxy<Wake>,
+    failed: Option<DesktopError>,
+    /// Frames in a row that could not be shown.
+    faults: u32,
+}
+
+/// Opens the window and runs until it is closed.
+pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
+    let fault = |e: &dyn std::fmt::Display| DesktopError::Window(e.to_string());
+    let events = EventLoop::<Wake>::with_user_event().build().map_err(|e| fault(&e))?;
+    let source = WgpuSource::new();
+    let view = if options.cpu { View3d::cpu() } else { View3d::new(&source) };
+    let now = Instant::now();
+    let mut session = session;
+    let proxy = events.create_proxy();
+    // The window may be gone when the last reply comes.
+    session.run_in_background(move || drop(proxy.send_event(Wake::Answered)));
+    let mut app = App {
+        session,
+        options,
+        source,
+        view,
+        fonts: Fonts::bundled()?,
+        shown: None,
+        frame: None,
+        painted: 0,
+        dirty: true,
+        mods: Mods::default(),
+        pointer: Pointer::default(),
+        ticked: now,
+        started: now,
+        proxy: events.create_proxy(),
+        failed: None,
+        faults: 0,
+    };
+    events.run_app(&mut app).map_err(|e| fault(&e))?;
+    app.failed.map_or(Ok(()), Err)
+}
+
+impl App {
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, DesktopError> {
+        let [w, h] = self.options.size;
+        let look = Window::default_attributes()
+            .with_title("Metrology Maven")
+            .with_visible(false)
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_min_inner_size(LogicalSize::new(480, 320));
+        let window = events.create_window(look).map_err(|e| DesktopError::Window(e.to_string()))?;
+        // The adapter must exist before the window is first shown.
+        let adapter = Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
+        let window = Arc::new(window);
+        let output = match GpuPresenter::new(&self.source, &self.view, Arc::clone(&window))? {
+            Some(gpu) => Output::Gpu(Box::new(gpu)),
+            None => {
+                self.view = View3d::cpu();
+                Output::Cpu(Box::new(CpuPresenter::new(Arc::clone(&window))?))
+            }
+        };
+        window.set_visible(true);
+        Ok(Shown { window, output, adapter })
+    }
+
+    fn scale(&self) -> f32 {
+        self.shown.as_ref().map_or(1., |s| s.window.scale_factor() as f32) * self.options.scale
+    }
+
+    fn redraw(&mut self) -> Result<(), DesktopError> {
+        let Some(shown) = &self.shown else { return Ok(()) };
+        let size = shown.window.inner_size();
+        let size = [size.width, size.height];
+        if size.contains(&0) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        self.session.step(now.duration_since(self.ticked).as_secs_f64() * 1e3);
+        self.ticked = now;
+        let millis = u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
+        self.dirty |= self.session.set_renderer(&self.view, millis);
+        let (scale, passes) = (self.scale(), self.view.metrics().passes);
+        let Some(shown) = &mut self.shown else { return Ok(()) };
+        match &mut shown.output {
+            Output::Gpu(gpu) => {
+                let frame = match self.frame.take() {
+                    Some(f) if !self.dirty && [f.canvas.width(), f.canvas.height()] == size => f,
+                    _ => {
+                        self.painted += 1;
+                        self.session.paint(&mut self.fonts, size, scale)?
+                    }
+                };
+                gpu.resize(&self.view, size);
+                let clear = self.session.backdrop()?;
+                let slot = frame.viewports.first().map(|v| v.rect);
+                if let Some(rect) = slot {
+                    let state = self.session.view_state(pixels(rect));
+                    match self.view.texture(self.session.scene(), &state, pixels(rect), clear) {
+                        Ok(_) => self.dirty |= self.session.view_failed(None),
+                        Err(DesktopError::Scene(why)) => self.dirty |= self.session.view_failed(Some(why)),
+                        // The device failed, not the scene: go on without it.
+                        Err(e) => return self.leave_gpu(&e),
+                    }
+                }
+                if let Some(graph) = self.view.graph() {
+                    let targets = self.view.targets().zip(slot);
+                    let over = slot.map(|s| self.session.over_view(s, scale)).unwrap_or_default();
+                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
+                        return self.leave_gpu(&e);
+                    }
+                }
+                self.frame = Some(frame);
+            }
+            Output::Cpu(cpu) => {
+                let still = still::compose(&mut self.session, &mut self.view, &mut self.fonts, size, scale)?;
+                cpu.show(&still)?;
+                self.frame = Some(still.frame);
+            }
+            Output::None => {}
+        }
+        if std::mem::take(&mut self.dirty) {
+            if let Some(frame) = &self.frame {
+                // Without it the window can still be used, so a fault is shown and not fatal.
+                match self.session.ax_tree(frame) {
+                    Ok(tree) => shown.adapter.update_if_active(|| crate::a11y::tree_update(&tree)),
+                    Err(e) => self.session.report(e.code(), &e.to_string()),
+                }
+            }
+        }
+        // The counts of a new 3D pass reach the status bar with the next frame.
+        if self.view.metrics().passes != passes || self.session.camera().anim.is_some() {
+            shown.window.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// Ends the application. The thread of the project can need a moment to end the step it is in,
+    /// and a window that no longer answers must not stand there meanwhile.
+    fn leave(&self, events: &ActiveEventLoop) {
+        if let Some(shown) = &self.shown {
+            shown.window.set_visible(false);
+        }
+        events.exit();
+    }
+
+    /// Goes on with the CPU after a fault of the graphics device or of its surface. What was typed
+    /// and selected stays. Without a CPU surface nothing can be shown, and the window ends.
+    fn leave_gpu(&mut self, why: &DesktopError) -> Result<(), DesktopError> {
+        self.session.report(why.code(), &why.to_string());
+        self.view = View3d::cpu();
+        if let Some(shown) = &mut self.shown {
+            // The surface of the GPU must be gone before the window gets another one.
+            shown.output = Output::None;
+            // Without a surface no later frame can be shown either, so this fault is the last.
+            self.faults = MAX_FAULTS;
+            shown.output = Output::Cpu(Box::new(CpuPresenter::new(Arc::clone(&shown.window))?));
+            self.faults = 0;
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// The panels changed: paint them again.
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.ask();
+    }
+    /// Only the 3D view changed.
+    fn ask(&mut self) {
+        if self.session.camera().anim.is_none() {
+            self.ticked = Instant::now();
+        }
+        if let Some(shown) = &self.shown {
+            shown.window.request_redraw();
+        }
+    }
+
+    /// Draws again what an input changed.
+    fn follow(&mut self, what: Redraw) {
+        match what {
+            Redraw::Nothing => {}
+            Redraw::View => self.ask(),
+            Redraw::All => self.touch(),
+        }
+    }
+
+    fn moved(&mut self, to: [f64; 2]) {
+        let Some(frame) = &self.frame else { return };
+        let what = self.pointer.moved(to, self.mods, &mut self.session, frame);
+        if let Some(shown) = &self.shown {
+            let icon = if self.pointer.over_widget(frame) { CursorIcon::Pointer } else { CursorIcon::Default };
+            shown.window.set_cursor(icon);
+        }
+        self.follow(what);
+    }
+
+    fn button(&mut self, button: MouseButton, state: ElementState) -> Result<(), DesktopError> {
+        let Some(frame) = &self.frame else { return Ok(()) };
+        let button = if button == MouseButton::Left { Button::Left } else { Button::Other };
+        if state == ElementState::Pressed {
+            self.pointer.pressed(button, &self.session, frame);
+            return Ok(());
+        }
+        let what = self.pointer.released(button, self.mods, &mut self.session, &mut self.view, frame)?;
+        self.follow(what);
+        Ok(())
+    }
+
+    fn wheel(&mut self, delta: MouseScrollDelta) {
+        let scale = self.scale();
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(x, y) => [x, y],
+            MouseScrollDelta::PixelDelta(p) => [p.x, p.y].map(|v| v as f32 / (24. * scale)),
+        };
+        let Some(frame) = &self.frame else { return };
+        let what = self.pointer.wheel(lines, self.mods, scale, &mut self.session, frame);
+        self.follow(what);
+    }
+
+    fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<(), DesktopError> {
+        match event {
+            WindowEvent::CloseRequested => {
+                // A command that still runs is asked to stop. Until it has, the window stays and says
+                // so; closing it once more leaves without waiting for the message.
+                if self.session.is_closing() || self.session.begin_close() {
+                    self.leave(events);
+                } else {
+                    self.touch();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                // One frame that cannot be painted or shown is no reason to lose what was typed.
+                let done = self.redraw();
+                self.faults = if done.is_ok() { 0 } else { self.faults + 1 };
+                if let Err(e) = done {
+                    if self.faults >= MAX_FAULTS {
+                        return Err(e);
+                    }
+                    self.session.report(e.code(), &e.to_string());
+                    self.touch();
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),
+            WindowEvent::CursorMoved { position, .. } => self.moved([position.x, position.y]),
+            WindowEvent::CursorLeft { .. } => {
+                if self.session.set_hover(None) {
+                    self.touch();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                // A fault of one action is shown and the application goes on.
+                if let Err(e) = self.button(button, state) {
+                    self.session.report(e.code(), &e.to_string());
+                    self.touch();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
+            WindowEvent::ModifiersChanged(m) => self.mods = modifiers(&m),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let mut changed = false;
+                for key in keys(&event.logical_key) {
+                    changed |= self.session.key(key, self.mods);
+                }
+                if changed {
+                    self.touch();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check(&mut self, events: &ActiveEventLoop, done: Result<(), DesktopError>) {
+        if let Err(e) = done {
+            self.failed = Some(e);
+            events.exit();
+        }
+    }
+}
+
+fn modifiers(m: &Modifiers) -> Mods {
+    let s = m.state();
+    let command = if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() };
+    Mods { shift: s.shift_key(), command }
+}
+
+fn keys(key: &WinitKey) -> Vec<Key> {
+    let named = match key {
+        WinitKey::Character(text) => return text.chars().map(Key::Char).collect(),
+        WinitKey::Named(named) => named,
+        _ => return Vec::new(),
+    };
+    let key = match named {
+        NamedKey::Space => Key::Char(' '),
+        NamedKey::Enter => Key::Enter,
+        NamedKey::Escape => Key::Escape,
+        NamedKey::Backspace => Key::Backspace,
+        NamedKey::Tab => Key::Tab,
+        NamedKey::ArrowUp => Key::Up,
+        NamedKey::ArrowDown => Key::Down,
+        NamedKey::ArrowLeft => Key::Left,
+        NamedKey::ArrowRight => Key::Right,
+        NamedKey::Home => Key::Home,
+        NamedKey::End => Key::End,
+        NamedKey::PageUp => Key::PageUp,
+        NamedKey::PageDown => Key::PageDown,
+        NamedKey::F2 => Key::F2,
+        _ => return Vec::new(),
+    };
+    vec![key]
+}
+
+impl ApplicationHandler<Wake> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        events.set_control_flow(ControlFlow::Wait);
+        if self.shown.is_some() {
+            return;
+        }
+        let opened = self.open(events).map(|shown| self.shown = Some(shown));
+        self.check(events, opened);
+        self.touch();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(shown) = &mut self.shown {
+            shown.adapter.process_event(&shown.window, &event);
+        }
+        let done = self.event(events, event);
+        self.check(events, done);
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Wake) {
+        let event = match event {
+            Wake::Ax(event) => event,
+            Wake::Answered => {
+                if self.session.poll() {
+                    self.touch();
+                }
+                if self.session.is_closing() && self.session.begin_close() {
+                    self.leave(events);
+                }
+                return;
+            }
+        };
+        match event.window_event {
+            AxWindowEvent::InitialTreeRequested => {}
+            AxWindowEvent::ActionRequested(request) => {
+                let widget = self.frame.as_ref().and_then(|frame| {
+                    let tree = self.session.ax_tree(frame).ok()?;
+                    let id = fid_shell::AxNodeId::new(request.target_node.0).ok()?;
+                    tree.get_by_accesskit_id(id).map(|n| n.id.as_str().to_string())
+                });
+                if let Some(widget) = widget {
+                    let value = match &request.data {
+                        Some(accesskit::ActionData::Value(text)) => Some(text.as_ref()),
+                        _ => None,
+                    };
+                    self.session.accessible_action(&widget, request.action, value);
+                }
+            }
+            AxWindowEvent::AccessibilityDeactivated => return,
+        }
+        self.touch();
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let moving = self.session.camera().anim.is_some();
+        self.session.look_for_changes();
+        let waiting = self.session.is_waiting();
+        if waiting && self.session.show_running() {
+            self.touch();
+        }
+        // Now and then the window looks for changes that others make.
+        let next = match (moving, waiting) {
+            (true, _) => TICK,
+            (_, true) => LOOK,
+            _ => IDLE,
+        };
+        events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
+    }
+}

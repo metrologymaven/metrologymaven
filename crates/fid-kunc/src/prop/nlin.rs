@@ -86,6 +86,7 @@ use std::collections::BTreeMap;
 use fid_kci::kci::json::to_canonical;
 use fid_num::{red, NumError};
 
+use super::estimates::{expectations, placed};
 use super::lpu::comb::{hex, object, text, CombError, LpuResult};
 use super::mcm::block::BlockModel;
 use super::propagate::{Engine, LpuError};
@@ -241,6 +242,9 @@ struct Prober<'k> {
     f0: Vec<f64>,
     /// Scratch, one per value slot.
     v: Vec<f64>,
+    /// Whether the caller wants no more probes.
+    stop: &'k dyn Fn() -> bool,
+    stopped: bool,
 }
 
 /// A probe at which the model has no finite value.
@@ -249,6 +253,10 @@ struct Failed;
 impl Prober<'_> {
     /// The model with every input `i` that `to` gives moved to that value.
     fn probe(&mut self, to: impl Iterator<Item = (usize, f64)>) -> Result<Probe, Failed> {
+        self.stopped = self.stopped || (self.stop)();
+        if self.stopped {
+            return Err(Failed);
+        }
         self.v[..self.x.len()].copy_from_slice(&self.x);
         let mut steps = Vec::new();
         for (i, value) in to {
@@ -273,10 +281,12 @@ struct Sampler<'m> {
     groups: Vec<(Vec<usize>, MvNormal)>,
     /// The inputs that are in no group.
     alone: Vec<usize>,
+    /// The expectations of the distributions. The estimates can be others.
+    means: Vec<f64>,
 }
 
 impl<'m> Sampler<'m> {
-    fn new(model: &'m UncertaintyModel, x: &[f64], u: &[f64]) -> Result<Sampler<'m>, CombError> {
+    fn new(model: &'m UncertaintyModel, means: &[f64], u: &[f64]) -> Result<Sampler<'m>, CombError> {
         let inputs = model.inputs();
         let mut alone: Vec<usize> = (0..inputs.len()).collect();
         let mut groups = Vec::new();
@@ -287,11 +297,11 @@ impl<'m> Sampler<'m> {
                 members.iter().map(|&i| Quantity::new(values[i], inputs[i].unit)).collect()
             };
             let matrix = Correlation::new(members.len(), group.matrix.iter().flatten().copied().collect())?;
-            let normal = MvNormal::new(&of(x), &of(u), matrix)?;
+            let normal = MvNormal::new(&of(means), &of(u), matrix)?;
             alone.retain(|i| !members.contains(i));
             groups.push((members, normal));
         }
-        Ok(Sampler { model, groups, alone })
+        Ok(Sampler { model, groups, alone, means: means.to_vec() })
     }
 
     /// Draw `t` of every input, and the opposite one, by ordinal.
@@ -305,21 +315,31 @@ impl<'m> Sampler<'m> {
             let stream = members.first().copied().unwrap_or(0) as u64;
             let drawn = normal.sample(DRAW_SEED, stream, t..t + 1).map_err(|_| Failed)?;
             for (&i, value) in members.iter().zip(drawn) {
+                let value = at_estimate(value, self.means[i], x[i]);
                 set(i, value, x[i] - (value - x[i]));
             }
         }
         for &i in &self.alone {
-            let [value, opposite] = draw_one(&self.model.inputs()[i].distribution, i as u64, x[i], t)?;
+            let [value, opposite] = draw_one(&self.model.inputs()[i].distribution, self.means[i], i as u64, x[i], t)?;
             set(i, value, opposite);
         }
         Ok(values)
     }
 }
 
-/// Draw `t` from a distribution with expectation `x`, and the opposite one: the mirror image, or
+/// A draw at the estimate `x`. Where that is the expectation, the draw stays as it is.
+fn at_estimate(value: f64, mean: f64, x: f64) -> f64 {
+    if x == mean {
+        value
+    } else {
+        placed(value, mean, x)
+    }
+}
+
+/// Draw `t` from a distribution with the expectation `mean`, at the estimate `x`, and the opposite one: the mirror image, or
 /// for the one kind of distribution that can lean a draw of its own.
-fn draw_one(from: &Distribution, stream: u64, x: f64, t: u64) -> Result<[f64; 2], Failed> {
-    let at = |t: u64| from.sample_at(DRAW_SEED, stream, t).map_err(|_| Failed);
+fn draw_one(from: &Distribution, mean: f64, stream: u64, x: f64, t: u64) -> Result<[f64; 2], Failed> {
+    let at = |t: u64| from.sample_at(DRAW_SEED, stream, t).map(|drawn| at_estimate(drawn, mean, x)).map_err(|_| Failed);
     let value = at(t)?;
     let leans = matches!(from.params(), Params::Tri { a, b, c } if c - a != b - c);
     Ok([value, if leans { at(t + DRAWS)? } else { x - (value - x) }])
@@ -532,22 +552,36 @@ pub fn assess_nonlinearity(
     engine: &Engine<'_>,
     lpu: &LpuResult,
 ) -> Result<Vec<NlinOutcome>, LpuError> {
+    assess_nonlinearity_until(model, engine, lpu, &|| false)
+}
+
+/// [`assess_nonlinearity`], which ends with `cancelled` once `stop` says so. It is asked before each
+/// evaluation of the model; there are two for each input, and up to about 3000 for each output.
+pub fn assess_nonlinearity_until(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    lpu: &LpuResult,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<NlinOutcome>, LpuError> {
     let m = model.model();
     let n = m.inputs().len();
     let fits = lpu.model_digest == m.digest()
         && lpu.outputs.len() == m.outputs().len()
-        && lpu.outputs.iter().zip(m.outputs()).all(|(r, o)| r.id == o.id && r.sensitivities.len() == n);
+        && lpu.outputs.iter().zip(m.outputs()).all(|(r, o)| r.id == o.id && r.sensitivities.len() == n)
+        && lpu.estimates.as_ref().is_none_or(|x| x.len() == n && x.iter().all(|x| x.is_finite()));
     if !fits {
         return Err(CombError::Values.into());
     }
     let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
-    let (mut x, mut u) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    // At the point where `lpu` was evaluated.
+    let means = expectations(m).map_err(CombError::from)?;
+    let x = lpu.estimates.clone().unwrap_or_else(|| means.clone());
+    let mut u = Vec::with_capacity(n);
     for input in m.inputs() {
-        x.push(input.distribution.expectation().map_err(CombError::from)?);
         u.push(input.distribution.std_uncertainty().map_err(CombError::from)?);
     }
     let v = vec![0.0; bound.slots()];
-    let mut p = Prober { f0: vec![0.0; m.outputs().len()], bound, x, u, v };
+    let mut p = Prober { f0: vec![0.0; m.outputs().len()], bound, x, u, v, stop, stopped: false };
     let mut probes = match p.probe(std::iter::empty()) {
         Ok(at_estimates) => {
             p.f0 = at_estimates.change;
@@ -555,7 +589,7 @@ pub fn assess_nonlinearity(
         }
         Err(Failed) => Err(NlinReason::ProbeFailed { input: None }),
     };
-    let whole = Whole { correlations: Correlations::new(m), sampler: Sampler::new(m, &p.x, &p.u)? };
+    let whole = Whole { correlations: Correlations::new(m), sampler: Sampler::new(m, &means, &p.u)? };
     let mut outcomes = Vec::with_capacity(lpu.outputs.len());
     for (o, first) in lpu.outputs.iter().enumerate() {
         let w: Vec<f64> = first.sensitivities.iter().zip(&p.u).map(|(c, u)| c * u).collect();
@@ -593,6 +627,10 @@ pub fn assess_nonlinearity(
             }
             (Err(reason), _) => out.reason = Some(reason),
             _ => out.reason = Some(NlinReason::NotFinite),
+        }
+        // What was found without the probes that are missing says nothing.
+        if p.stopped {
+            return Err(LpuError::Cancelled);
         }
         outcomes.push(out);
     }
@@ -695,7 +733,7 @@ mod tests {
             let Ok(d) = d else { panic!("a distribution") };
             let Ok(x) = d.expectation() else { panic!("an expectation") };
             for t in 0..DRAWS {
-                let (here, there) = (draw_one(&d, 7, x, t), draw_one(&d, 7, x, t + DRAWS));
+                let (here, there) = (draw_one(&d, x, 7, x, t), draw_one(&d, x, 7, x, t + DRAWS));
                 let (Ok([a, b]), Ok([c, _])) = (here, there) else { panic!("draws") };
                 assert!((0.0..=3.0).contains(&b) && a != b);
                 assert_eq!(b == c, leans);

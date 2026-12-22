@@ -23,7 +23,7 @@ pub const EXPORT_CSV: &str = "report.export_csv@1";
 /// Most tables of one export. Each keeps a handle of the folder open until its file is in place.
 pub const MAX_TABLES: usize = 200;
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("csv", "1.0.0");
+const RENDERER: (&str, &str) = ("csv", "1.1.0");
 
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]

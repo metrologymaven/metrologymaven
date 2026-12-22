@@ -10,7 +10,8 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`crate::policy::fs::check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
+//! 3. **authorise**: [`crate::policy::fs::check_raw_paths`] and
+//!    [`crate::policy::fs::check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -118,6 +119,7 @@ mod head_move;
 mod hooks;
 mod jobs;
 mod outputs;
+mod promote;
 mod rebuild;
 mod session;
 
@@ -140,7 +142,7 @@ use crate::handler::{
 };
 use crate::observe::{CallRecord, EGRESS_RESPONSE, KEPT_ARGUMENTS, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::{check_paths, has_raw_path, no_full_paths};
+use crate::policy::fs::{check_handles, check_paths, has_raw_path, no_full_paths};
 use crate::policy::projection::{
     authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
@@ -1479,6 +1481,9 @@ impl BusHandle {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
         }
+        if let Some(source_head) = promote::source_of(events, branch)? {
+            draft.logical_parent = Some(source_head);
+        }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
         }
@@ -1964,6 +1969,7 @@ impl Bus {
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
         check_paths(&derived, def, &inv.params, self.recorded)?;
+        check_handles(def, &inv.params)?;
         if inv.idempotency_key.is_some() && (shortened || has_raw_path(def, &inv.params)) {
             // The project keeps the name of the file only, so another file of that name would pass for a
             // retry (D-110).
@@ -2110,7 +2116,8 @@ impl Bus {
                     self.handle.router.review_branch(call.channel)?
                 } else {
                     None
-                });
+                })
+                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -2171,11 +2178,13 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         ctx.stops_call().check("cancel requested before the handler")?;
-        let ctx = ctx.with_review_branch(if principal.kind() == PrincipalKind::Agent {
-            self.handle.router.review_branch(call.channel)?
-        } else {
-            None
-        });
+        let ctx = ctx
+            .with_review_branch(if principal.kind() == PrincipalKind::Agent {
+                self.handle.router.review_branch(call.channel)?
+            } else {
+                None
+            })
+            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;

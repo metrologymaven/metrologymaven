@@ -15,10 +15,15 @@
 //!   records and exact replay.
 
 pub mod camera;
+pub mod clip;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod edit;
 pub mod hilite;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod interaction;
 pub mod multi;
 pub mod named;
 pub mod nav;
+pub mod transp;
+pub mod visib;
 pub use fid_view_state::{draw, state};
