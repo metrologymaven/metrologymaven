@@ -29,7 +29,9 @@
 //! artifact itself) and must never derive it from the manifest file, which would compare the
 //! file with itself. Then every operator's algorithm must be in the kernel's table with a
 //! spec card whose `input_arity` accepts the operator's input-port count
-//! (`unsupported_model{operator_not_in_kernel}`, `unsupported_model{operator_arity}`).
+//! (`unsupported_model{operator_not_in_kernel}`, `unsupported_model{operator_arity}`), and the ports of an
+//! operator of this crate have to be those it reads, by name, order and unit
+//! (`unsupported_model{operator_ports}`, [`crate::contrib::operators::ports_fit`]).
 //!
 //! # Inputs and sampling address (pinned)
 //!
@@ -438,6 +440,10 @@ impl<'k> BlockModel<'k> {
             let card = kernel.cards().get(&algorithm).ok_or(unsupported("operator_not_in_kernel"))?;
             if !card.input_arity.accepts(op.ports_in.len()) {
                 return Err(unsupported("operator_arity"));
+            }
+            // Values reach an operator without a name or a unit, so the ports are looked at here.
+            if !crate::contrib::operators::ports_fit(op) {
+                return Err(unsupported("operator_ports"));
             }
             let params = to_canonical(&op.params).map_err(|_| McmError::Internal { detail: "operator_params" })?;
             let mut ports_in = Vec::with_capacity(op.ports_in.len());

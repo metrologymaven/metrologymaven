@@ -37,11 +37,13 @@
 //! [`inst::weight`]) and `UNC.MODEL.CONTRIB.STYLUS` (the effective stylus tip radius
 //! uncertainty from a probe qualification, `unc.contrib.stylus_radius@1.0.0`, see
 //! [`contrib::stylus`]) and `UNC.MODEL.CONTRIB.THERM` (the thermal expansion deviation of a
-//! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]).
+//! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted
+//! sum of a budget, `unc.op.linear@1.0.0`, see [`contrib::linear`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.
 
+pub mod cards;
 pub mod contrib;
 pub mod dist;
 pub mod inst;
