@@ -160,12 +160,14 @@ impl SettingsFiles {
                 _ => {}
             }
         }
-        let shown = format!("results are shown in {} and {}", units.length.symbol(), units.angle.symbol());
+        let shown =
+            format!("lengths are shown in `{}` and angles in `{}`", units.length.symbol(), units.angle.symbol());
         let said = warnings.iter().filter_map(|w| match (&w.key, w.scope, w.reason) {
             // The registry here knows these two only, so the key of another setting is no news.
             (Some(key), scope, why) if why != WarningReason::UnknownKey => {
                 Some(format!("the setting {key} of the {scope} is not used ({}); {shown}", why.code()))
             }
+            // Why the machine file is not used is said elsewhere.
             (None, Scope::User, WarningReason::Unreadable) => {
                 Some(format!("the settings file of the user cannot be read; {shown}"))
             }

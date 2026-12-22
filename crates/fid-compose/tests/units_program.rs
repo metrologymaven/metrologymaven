@@ -94,6 +94,7 @@ fn a_unit_that_is_none_is_said() {
     let (points, ..) = work(&pc);
     let bad = ["settings", "set-value", "--key", "units.length", "--scope", "user", "--value", "\"ft\""];
     assert_eq!(pc.refused(None, &bad).0, ErrorCode::ValidationError);
+    assert!(!pc.base.join("home/.config/fiducial/catalog-settings").exists(), "nothing is journaled");
     let project = ["settings", "set-value", "--key", "units.length", "--scope", "project", "--value", "\"in\""];
     assert!(pc.no(&project).1.contains("scope_not_allowed"));
 
@@ -111,14 +112,20 @@ fn a_unit_that_is_none_is_said() {
     }
 }
 
+/// The administrator gives the computer a default, or locks the unit.
 #[test]
-fn an_administrator_can_lock_the_unit() {
+fn an_administrator_can_give_and_lock_the_unit() {
     let pc = Computer::with_project("units-locked");
     let (points, ..) = work(&pc);
-    set(&pc, "units.length", "mm");
     let file = pc.base.join("etc/fiducial/settings.json");
     let text = std::fs::read_to_string(&file).unwrap();
     let text = text.replace("fid-settings/1", "fid-settings/2");
+    let default = text.replace(r#""values":{"#, r#""values":{"units.length":"in","#);
+    pc.administer("settings.json", &default);
+    let (shown, said) = pc.said_on_project(&["project", "show-value", "--id", &points]);
+    assert!(shown.contains(" in") && said.is_empty(), "{shown} {said}");
+    set(&pc, "units.length", "mm");
+    assert!(pc.read(&["project", "show-value", "--id", &points]).contains(" mm"));
     let locked = format!(r#"{},"locked":{{"units.length":"in"}}}}"#, text.strip_suffix('}').unwrap());
     pc.administer("settings.json", &locked);
     let shown = pc.read(&["project", "show-value", "--id", &points]);

@@ -6,9 +6,11 @@
 //!
 //! 1. the result schema of the command, where a number has `x-quantity` and `x-unit`;
 //! 2. an object `{"unit": "m", "value": ...}`;
-//! 3. a member whose name ends with `_m`, `_m2` or `_rad`, which is how this program names SI numbers.
+//! 3. an object of the decisions, with `"unit": "si:m"` or `"si:rad"` and exact decimals beside it
+//!    ([`EXACT`]);
+//! 4. a member whose name ends with `_m`, `_m2` or `_rad`, which is how this program names SI numbers.
 //!
-//! A number about which none of the three says anything stays as it is: a guess could turn a count
+//! A number about which none of the four says anything stays as it is: a guess could turn a count
 //! into a length. A text that somebody wrote, such as `12.70 mm`, is never touched. A
 //! `metres_per_unit` in an object says that its lengths are counted in the units of a frame.
 //!
@@ -19,6 +21,7 @@ use std::collections::BTreeMap;
 
 use fid_canon::CValue;
 use fid_num::fmt::{self, FormatSpec, FormatterId, Precision, Unit};
+use fid_num::kdec::Decimal;
 
 /// How many of a unit of length are a metre.
 fn per_metre(unit: Unit) -> Option<f64> {
@@ -50,6 +53,11 @@ const DIGITS: Precision = Precision::SigDigits(15);
 const SMALL: f64 = 1e-9;
 /// A result is at most as deep as the JSON reader takes; the schemas are the program's own.
 const MAX_DEPTH: usize = 128;
+
+/// The members of an object with an SI unit code that have this unit. Others, such as `k` and `p`, are
+/// pure numbers.
+const EXACT: [&str; 9] =
+    ["value", "lower_limit", "upper_limit", "nominal", "U", "u_used", "u_std", "lower_deviation", "upper_deviation"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quantity {
@@ -223,6 +231,9 @@ impl<'s> Walk<'s> {
         };
         // Without a scale that can be read, no length in here is known in metres, and it stays bare.
         let metres = if scale.is_finite() && scale > 0.0 { metres * scale } else { f64::NAN };
+        if let Some(decided) = self.decided(o, schemas, metres, depth) {
+            return decided;
+        }
         if let Some(pair) = self.pair(o, metres, depth) {
             return pair;
         }
@@ -250,6 +261,59 @@ impl<'s> Walk<'s> {
             out.insert(name.to_string(), shown);
         }
         CValue::Obj(out)
+    }
+
+    /// An object with the SI unit code of the decisions: its numbers with their unit, and without the code.
+    ///
+    /// They are exact decimals, and what a person compares is the value with its limits. So the shown
+    /// numbers have to stand in the same order as the exact ones, and none may become equal to another by
+    /// rounding: a value that is just over a limit must not look as if it were on it. If neither 15 nor 17
+    /// digits show that, the exact ones stay, in SI.
+    fn decided(
+        &self,
+        o: &BTreeMap<String, CValue>,
+        schemas: &[&'s CValue],
+        metres: f64,
+        depth: usize,
+    ) -> Option<CValue> {
+        let (q, si) = match str_of(o.get("unit"))? {
+            "si:m" => (Quantity::Length, "m"),
+            "si:rad" => (Quantity::Angle, "rad"),
+            _ => return None,
+        };
+        let exact = |key: &'static str| {
+            let v = o.get(key)?;
+            let text = str_of(Some(v)).map(str::to_string).or_else(|| number(v).map(|x| format!("{x:e}")));
+            let bits = number(v).map(|x| format!("{x:e}"));
+            let text = bits.or(text)?;
+            Some((key, text.parse::<Decimal>().ok()?, text))
+        };
+        let all: Vec<(&'static str, Decimal, String)> = EXACT.iter().filter_map(|k| exact(k)).collect();
+        if all.is_empty() {
+            return None;
+        }
+        let rounded = |digits: u8| -> Option<Vec<String>> {
+            let one = |(_, _, text): &(&str, Decimal, String)| {
+                self.digits_to(text.parse().ok()?, q, metres, Precision::SigDigits(digits))
+            };
+            let shown: Vec<String> = all.iter().map(one).collect::<Option<_>>()?;
+            let again: Vec<Decimal> = shown.iter().map(|s| s.parse().ok()).collect::<Option<_>>()?;
+            let same = |i: usize, j: usize| all[i].1.cmp(&all[j].1) == again[i].cmp(&again[j]);
+            (0..all.len()).all(|i| (0..i).all(|j| same(i, j))).then_some(shown)
+        };
+        let (shown, unit) = match rounded(15).or_else(|| rounded(17)) {
+            Some(shown) => (shown, self.symbol(q)),
+            None => (all.iter().map(|(_, _, text)| text.clone()).collect(), si.to_string()),
+        };
+        let named: BTreeMap<&str, String> =
+            all.iter().zip(shown).map(|((key, _, _), s)| (*key, format!("{s} {unit}"))).collect();
+        let mut out = BTreeMap::new();
+        for (key, v) in o.iter().filter(|(k, _)| *k != "unit") {
+            let shown = named.get(key.as_str()).map(|s| CValue::Str(s.clone()));
+            let next = self.of_member(schemas, key, v);
+            out.insert(key.clone(), shown.unwrap_or_else(|| self.value(v, &next, None, metres, depth + 1)));
+        }
+        Some(CValue::Obj(out))
     }
 
     /// `{"unit": "m", "value": ...}` as one text; with other members, which must hold no number, as
@@ -302,6 +366,10 @@ impl<'s> Walk<'s> {
 
     /// The digits of `x` in the unit of `q`. `None` for a number that has none.
     fn digits(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
+        self.digits_to(x, q, metres, DIGITS)
+    }
+
+    fn digits_to(&self, x: f64, q: Quantity, metres: f64, precision: Precision) -> Option<String> {
         let length = self.units.length;
         let (formatter, unit, x) = match q {
             Quantity::Length | Quantity::Area if metres.is_nan() => return None,
@@ -311,7 +379,7 @@ impl<'s> Walk<'s> {
             Quantity::Area => (FormatterId::LENGTH_V1, length, x * metres * metres * per_metre(length)?),
             Quantity::Angle => (FormatterId::ANGLE_V1, self.units.angle, x),
         };
-        let spec = FormatSpec { formatter, unit, precision: DIGITS, limits: None };
+        let spec = FormatSpec { formatter, unit, precision, limits: None };
         let text = fmt::format(x, &spec).ok()?.value;
         let plain =
             |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s }.to_string();

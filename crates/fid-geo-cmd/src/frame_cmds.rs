@@ -354,6 +354,8 @@ pub struct ResolveTransformResult {
     pub scale: f64,
     /// What one unit of the coordinates in `to`, and so of the last column, is on the part.
     pub to_metres_per_unit: f64,
+    /// The last column in metres on the part.
+    pub translation: [f64; 3],
 }
 
 impl ResolveTransformResult {
@@ -370,6 +372,8 @@ impl ResolveTransformResult {
             ("scale", text(&format!("{}", self.scale))),
             ("to", text(&frame_uuid(self.to).to_string())),
             ("to_metres_per_unit", text(&format!("{}", self.to_metres_per_unit))),
+            // Negative zero is no other place than zero.
+            ("translation", CValue::Arr(self.translation.iter().map(|v| CValue::Num(v + 0.0)).collect())),
         ])
     }
 }
@@ -691,7 +695,20 @@ pub fn resolve_transform(
             }
         }
         let to_metres_per_unit = metres_per_unit(frames, to_id)?;
-        Ok(ResolveTransformResult { from: from_id, to: to_id, matrix, matrix_hex, scale, to_metres_per_unit })
+        let [x, y, z, _] = matrix.map(|row| row[3] * to_metres_per_unit);
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return Err(GeoCmdError::BadQuantity("non_finite".to_owned()));
+        }
+        let translation = [x, y, z];
+        Ok(ResolveTransformResult {
+            from: from_id,
+            to: to_id,
+            matrix,
+            matrix_hex,
+            scale,
+            to_metres_per_unit,
+            translation,
+        })
     };
     let out = run();
     log.push(ActivityEntry {
@@ -1121,7 +1138,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let resolve_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to", "to_metres_per_unit"])),
+        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to", "to_metres_per_unit", "translation"])),
         (
             "properties",
             obj([
@@ -1135,6 +1152,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     obj([
                         ("type", text("string")),
                         ("description", text("Metres of the part for one unit of the last column of the matrix.")),
+                    ]),
+                ),
+                (
+                    "translation",
+                    obj([
+                        ("type", text("array")),
+                        (
+                            "items",
+                            obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))]),
+                        ),
+                        ("description", text("The last column of the matrix as lengths on the part. The matrix itself has plain numbers.")),
                     ]),
                 ),
             ]),

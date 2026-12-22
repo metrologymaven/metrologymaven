@@ -193,3 +193,54 @@ fn an_area_is_counted_in_squares() {
     assert_eq!(shown(r#"{"by":"y","v":0.001}"#, Some(&choice)), r#"{"by":"y","v":"1 mm"}"#);
     assert_eq!(shown(r#"{"by":"z","v":0.001}"#, Some(&choice)), r#"{"by":"z","v":"1000 mm^2"}"#);
 }
+
+/// A decision: exact decimals with the SI code of their unit.
+#[test]
+fn a_decision_has_the_units_of_the_user() {
+    let decided = |value: &str| {
+        let text = format!(
+            r#"{{"U":"4e-6","coverage_p":"0.95","k":"2","lower_limit":"999e-5","outcome":"X","unit":"si:m","upper_limit":"1001e-5","value":"{value}"}}"#
+        );
+        parse(text.as_bytes()).unwrap()
+    };
+    let read = |value: &str, length| {
+        let shown = readable(&decided(value), None, Units { length, angle: Unit::Deg });
+        let CValue::Obj(o) = shown else { panic!() };
+        // Every number names its unit, and the code is gone.
+        assert!(!o.contains_key("unit"));
+        assert_eq!((&o["k"], &o["coverage_p"]), (&CValue::Str("2".into()), &CValue::Str("0.95".into())));
+        ["value", "lower_limit", "upper_limit", "U"]
+            .map(|k| if let CValue::Str(s) = &o[k] { s.clone() } else { panic!() })
+    };
+    assert_eq!(read("0.010004", Unit::Mm), ["10.004 mm", "9.99 mm", "10.01 mm", "0.004 mm"]);
+    let inch = read("0.010004", Unit::In);
+    assert_eq!(
+        inch,
+        ["0.393858267716535 in", "0.393307086614173 in", "0.394094488188976 in", "0.000157480314960630 in"]
+            .map(|s| s.replace("630 in", "63 in"))
+    );
+    // On the limit it is on the limit.
+    let [value, _, upper, _] = read("0.01001", Unit::In);
+    assert_eq!(value, upper);
+    // Just over it, by less than 15 digits show: 17 digits, or the exact numbers in SI.
+    for (value, length) in [
+        ("0.010010000000000002", Unit::In),
+        ("0.010010000000000002", Unit::Mm),
+        ("0.01001000000000000000001", Unit::In),
+    ] {
+        let [shown, _, upper, _] = read(value, length);
+        assert_ne!(shown, upper, "{value}");
+        let number = |s: &str| s.split(' ').next().unwrap().parse::<fid_num::kdec::Decimal>().unwrap();
+        assert!(number(&shown) > number(&upper), "{shown} {upper}");
+        assert_eq!(shown.split(' ').nth(1), upper.split(' ').nth(1));
+    }
+    let si = read("0.01001000000000000000001", Unit::In);
+    assert_eq!(si, ["0.01001000000000000000001 m", "999e-5 m", "1001e-5 m", "4e-6 m"]);
+    // A dimensionless result, and one without a number, stay as they are.
+    for same in [r#"{"unit":"si:1","value":"0.5"}"#, r#"{"outcome":"NOT_DECIDABLE","unit":"si:m"}"#] {
+        assert_eq!(shown(same, None), same);
+    }
+    // Bits, and an angle.
+    assert_eq!(shown(r#"{"U":"0x3f50624dd2f1a9fc","unit":"si:m"}"#, None), r#"{"U":"1 mm"}"#);
+    assert_eq!(shown(r#"{"unit":"si:rad","value":"0"}"#, None), r#"{"value":"0 deg"}"#);
+}
