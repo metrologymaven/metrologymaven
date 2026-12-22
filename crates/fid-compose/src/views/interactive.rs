@@ -220,11 +220,13 @@ impl Interactive {
             }
         }
         colours.fits = self.poses.fits(state, ctx)?;
-        if !(colours.fits.is_empty() || colours.fields.is_empty()) {
+        if !colours.fits.is_empty() {
             let places = origin::places(state);
             let at = |id: &Uuid| places.get(id).copied().unwrap_or_default();
             colours.fits.iter_mut().for_each(|f| f.at = at(&f.id));
             colours.fields.iter_mut().for_each(|f| f.at = at(&f.field));
+            // By the history and not by the clock of the computer, which the IDs carry.
+            colours.fits.sort_by_key(|f| f.at);
         }
         colours.files = origin::files(state, self.namespace)?;
         points::read(state, self.namespace, ctx, &mut elements)?;

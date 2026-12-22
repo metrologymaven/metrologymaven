@@ -27,7 +27,7 @@ pub const FORM: &str = "viz.palette.form";
 const PALETTE_ROWS: usize = 12;
 const NAMELESS_FIT: &str = "Check: this fit does not say which parts it was made for.";
 const OTHER_FIT: &str = "Check: this fit was made for other parts than these.";
-const KIN_FIT: &str = "This fit was made for the scan that this one was made from.";
+const KIN_FIT: &str = "This fit was made for another part of the same scan.";
 const SAME: &str = "Check: the scan and its target are the same element here.";
 
 /// What a dialog asks the session to do.

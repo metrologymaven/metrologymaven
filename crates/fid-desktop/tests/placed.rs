@@ -209,6 +209,12 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
     assert!((lowest(&session, &first) - before).abs() < 1e-9);
     compare(&mut session, COMPARE, &first, &block, &own);
     is_at(&session, &first, before - 0.3);
+    // The target onto the scan: it moves nothing, and that is said.
+    fit(&mut session, &block, &first);
+    let ax = see(&mut session, "placed-held-turned");
+    assert!(has(&ax, "The picture does not follow it") && !has(&ax, "was moved onto"));
+    is_at(&session, &first, before - 0.3);
+    session.submit("journal.undo@1", obj(&[])).unwrap();
     assert!(!has(&see(&mut session, "placed-held-again"), "Made before the last fit"));
 }
 

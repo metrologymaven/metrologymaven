@@ -60,19 +60,18 @@ enum Body {
 struct Onto(BTreeMap<Body, Option<(Body, Transform)>>);
 
 impl Onto {
-    /// Puts a body somewhere, unless it has a place already or would stand on itself in the end.
-    fn put(&mut self, body: Body, place: Option<(Body, Transform)>) {
-        if self.0.contains_key(&body) {
-            return;
-        }
+    /// Puts a body somewhere, unless it has a place already. Returns whether it would stand on itself in the end;
+    /// then it is not put there.
+    fn put(&mut self, body: Body, place: Option<(Body, Transform)>) -> bool {
         let mut at = place.map(|(target, _)| target);
         while let Some(target) = at {
             if target == body {
-                return;
+                return true;
             }
             at = self.0.get(&target).copied().flatten().map(|(next, _)| next);
         }
-        self.0.insert(body, place);
+        self.0.entry(body).or_insert(place);
+        false
     }
 
     /// Where each stands in the end, in the frame of the one that all others stand on.
@@ -100,12 +99,15 @@ pub(crate) struct Moves {
     of: BTreeMap<Body, Transform>,
     from: BTreeMap<Uuid, Uuid>,
     coloured: BTreeSet<Uuid>,
+    /// The alignments that the picture cannot show, because the two stand on each other the other way round
+    /// already or come from one scan.
+    circles: BTreeSet<Uuid>,
 }
 
 impl Moves {
     pub fn of(frame: &DisplayFrame) -> Self {
         let coloured = frame.fields.iter().map(|f| f.element).collect();
-        let mut out = Self { of: BTreeMap::new(), from: beginnings(&frame.made), coloured };
+        let mut out = Self { of: BTreeMap::new(), from: beginnings(&frame.made), coloured, circles: BTreeSet::new() };
         let mut onto = Onto::default();
         // Colours belong to the place in which they were computed. Of two parts that were put onto each other the
         // newer comparison or alignment says which stands still.
@@ -113,17 +115,22 @@ impl Moves {
         for field in frame.fields.iter() {
             let against = frame.made.iter().rfind(|m| m.element == field.field).and_then(|m| m.from.get(1));
             let place = against.zip(field.placed).map(|(target, pose)| (out.body(target), pose));
-            places.push(((true, field.at), Body::Coloured(field.element), place));
-            places.push(((false, field.at), Body::From(out.start(&field.element)), place));
+            places.push(((true, field.at), Body::Coloured(field.element), place, None));
+            places.push(((false, field.at), Body::From(out.start(&field.element)), place, None));
         }
         for fit in frame.fits.iter().filter(|f| is_usable(f)) {
             if let (Some(measured), Some(target), Some(pose)) = (&fit.measured, &fit.reference, fit.pose) {
-                places.push(((false, fit.at), Body::From(out.start(measured)), Some((out.body(target), pose))));
+                let place = Some((out.body(target), pose));
+                places.push(((false, fit.at), Body::From(out.start(measured)), place, Some(fit.id)));
             }
         }
         // The newest first, and of what is as new the last.
-        places.sort_by_key(|(order, _, _)| *order);
-        places.into_iter().rev().for_each(|(_, body, place)| onto.put(body, place));
+        places.sort_by_key(|(order, ..)| *order);
+        for (_, body, place, fit) in places.into_iter().rev() {
+            if onto.put(body, place) {
+                out.circles.extend(fit);
+            }
+        }
         out.of = onto.places();
         out
     }
@@ -220,7 +227,6 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         }
         (false, ..) if fit.status == "ambiguous" => "desktop.fit.ambiguous",
         (false, ..) => "desktop.fit.not_usable",
-        _ if is_held(frame, fit) => "desktop.fit.held",
         (_, true, _) => "desktop.fit.coarse",
         (_, _, true) => "desktop.fit.poor",
         _ => "desktop.fit.done",
@@ -230,7 +236,23 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         .with_text("target", target.unwrap_or_default())
         .with_text("usual", mm(fit.rms_m).unwrap_or_else(|| "?".into()))
         .with_text("most", mm(fit.max_abs_m).unwrap_or_else(|| "?".into()));
-    say(text, id, &args)
+    let part = |id: &str| say(text, id, &args);
+    if !is_usable(fit) || id == "desktop.fit.no_parts" {
+        return part(id);
+    }
+    // What is said of the fit itself stays, also where the picture does not follow it.
+    let next = match (fit.coarse, fit.poor_fit) {
+        (true, _) => "desktop.fit.next_fit",
+        (_, true) => "desktop.fit.next_check",
+        _ => "desktop.fit.next_compare",
+    };
+    if is_held(frame, fit) {
+        [part("desktop.fit.saved"), part("desktop.fit.older_picture"), part(next)].join(". ")
+    } else if Moves::of(frame).circles.contains(&fit.id) {
+        [part("desktop.fit.saved"), part("desktop.fit.not_in_picture")].join(". ")
+    } else {
+        part(id)
+    }
 }
 
 #[cfg(test)]

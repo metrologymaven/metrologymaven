@@ -1933,7 +1933,8 @@ impl Session {
             sign.extend(f.unsigned_edge.then_some("desktop.key.unsigned_target"));
             let sign = sign.iter().map(|id| say(id, &Args::new())).collect::<Vec<_>>();
             lines.push(("sign", sign.join(". ")));
-            for (name, e) in ["highest", "lowest"].into_iter().zip(&f.extremes) {
+            let names = if f.no_match > 0 { ["highest_judged", "lowest_judged"] } else { ["highest", "lowest"] };
+            for (name, e) in names.into_iter().zip(&f.extremes) {
                 lines.extend(f.text(e.value).ok().map(|value| (name, value)));
             }
         }
