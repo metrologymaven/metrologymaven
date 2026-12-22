@@ -72,7 +72,7 @@ The user-facing `mesh.polygonize_scans@1`: check that the scans are registered a
 - A merged cloud keeps the marker only if `cloud.merge_clouds@1` (SCAN.CLOUD.MGMT) propagates it when all inputs share one group ID; that is a change for MGMT's owner.
 - As built: the command exists in `fid-scan-cmd` (`scans.rs`, tests `tests/scans.rs`) but the leaf is not flagged built: AC-1 passes on a synthetic curved part (3 000 of 3 000 normals through the strip hit once in a one-off run, 100 in the test), but on `two_sheets_overlap` itself about 4 % of the normals hit nothing, never a second sheet in the 100 tested. One scan of that fixture meshed alone leaves 9 %: the surface reconstruction leaves holes where noisy normals tilt neighbouring tangent planes (SCAN.POLY.SURF).
 - As built: the scans of a merged cloud are taken in merge order, so AC-2 gives the same mesh as the separate scans.
-- As built: `cloud.register_global@1` needs three scans and SCAN.CLOUD.REG.PAIR gives the fixed scan no marker, so by REQ-002 two scans alone can never be meshed. Either the pair command also marks the fixed scan or this command accepts the fixed scan of the marker.
+- Two scans are registered with `cloud.register_pair@1`, which marks both (corrected 2026-12-22 in SCAN.CLOUD.REG.PAIR REQ-003).
 
 ## Children
 
