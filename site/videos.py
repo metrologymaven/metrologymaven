@@ -1,11 +1,22 @@
 """Video pages (OUTR.CONTENT.VIDEO, OUTR.SITE), built from the packages under content/videos/.
 
-A package is published only when everything a person has to do is recorded in it: a caption review by
-somebody on the roster who is not the author, with the digests of the reviewed files, and a verified
-release. Until then the normal build leaves the video out completely, so that deploying the site can
-never publish an unreviewed one. `SITE_DRAFTS=1 python site/build.py` shows such a video with a
-draft notice, for the review itself. This mirrors `fid-outreach video-package`, which stays the check
-of record.
+A package is published only when its files belong together and everything a person has to do is
+recorded in it: a review by somebody on the roster who is not the author, bound to the digest of the
+whole package, and a replay of the journal on a release that exists as a tag of this repository. The
+normal build leaves any other video out completely, so that deploying the site cannot publish it.
+`SITE_DRAFTS=1 python site/build.py` shows such a video with a draft notice, for the review itself, in
+a folder of its own that is never deployed. `fid-outreach video-package` checks the package as well.
+
+`python site/videos.py SLUG` prints the digests that the reviewer records in caption-review.toml:
+
+    reviewer = "their name on the roster"
+    date = "YYYY-MM-DD"
+    captions_sha256 = "..."
+    transcript_sha256 = "..."
+    package_sha256 = "..."
+
+and what is still missing. replay.toml records the replay: release, journal_sha256 and
+outcome = "IDENTICAL".
 
 Everything is served from this site: no script, no third-party request, no autoplay.
 """
@@ -16,6 +27,8 @@ import html
 import json
 import os
 import re
+import subprocess
+import sys
 import tomllib
 import zipfile
 from pathlib import Path
@@ -43,9 +56,95 @@ def front(text: str) -> tuple[dict, str]:
     return fields, body
 
 
+def package_sha(root: Path) -> str:
+    """Digest of all files with their names, except the two records that are written afterwards. The
+    release line of the manifest is left out for the same reason."""
+    out = hashlib.sha256()
+    for f in members(root):
+        name = f.relative_to(root).as_posix()
+        if name in ("caption-review.toml", "replay.toml"):
+            continue
+        data = f.read_bytes()
+        if name == "video.md":
+            data = re.sub(rb"(?m)^verified_release:.*\n", b"", data, count=1)
+        out.update(f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode())
+    return out.hexdigest()
+
+
+def members(root: Path) -> list[Path]:
+    return sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+
+
+def inconsistent(root: Path, fields: dict) -> list[str]:
+    """Where the files of the package contradict each other or the journal."""
+    out = []
+
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            out.append(what)
+
+    journal = root / fields["journal"]
+    need(sha(journal) == fields["journal_sha256"], "The journal is not the one the manifest names.")
+    entries = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    before = "sha256:" + "0" * 64
+    for i, x in enumerate(entries, 1):
+        need(int(x["header"]["seq"]) == i and x["header"]["prev"] == before, "The journal has a gap.")
+        before = x["header"]["hash"]
+
+    def events(command: str) -> list[dict]:
+        return [ev["body"] for x in entries if x["header"].get("command", {}).get("id") == command
+                for ev in x["payload"]["events"]]
+
+    edit = tomllib.loads((root / "edit.toml").read_text(encoding="utf-8"))["op"]
+    need(len(edit) == 1 and edit[0]["kind"] == "cut", "The edit list is more than one cut.")
+    segment = edit[0]["segment"].removeprefix("sha256:")
+    record = root / "segments" / f"{segment}.segment.json"
+    need(sha(root / "media.webm") == segment, "The video is not the recorded segment.")
+    need(sha(root / "segments" / f"{segment}.webm") == segment, "The stored segment is damaged.")
+    named = [(b["segment"], b["manifest"]) for b in events("capture.attach_segment")]
+    need((f"sha256:{segment}", f"sha256:{sha(record)}") in named, "The journal does not attach this segment.")
+
+    track = root / "viewtrack" / "animation.json"
+    shown = json.loads(track.read_text(encoding="utf-8"))
+    need(f"sha256:{sha(track)}" in [b["manifest_digest"] for b in events("capture.render_animation")],
+         "The journal does not name this frame manifest.")
+    need(f"sha256:{sha(root / 'poster.png')}" in {f["image"] for f in shown["frames"]},
+         "The poster is not a frame of the video.")
+    need(json.loads((root / "about.json").read_text(encoding="utf-8")) == about(track, record),
+         "about.json does not say what the frame manifest says.")
+    return out
+
+
+def about(track: Path, record: Path) -> dict:
+    """What the page shows, taken from the frame manifest and the segment manifest."""
+    shown = json.loads(track.read_text(encoding="utf-8"))
+    times = [int(t) for t in json.loads(record.read_text(encoding="utf-8"))["frame_mono_ns"]]
+    if len(times) != shown["frame_count"] or len(times) < 2:
+        raise ValueError("the segment does not hold every frame")
+    fps = round((len(times) - 1) * 1e9 / (times[-1] - times[0]))
+    keys = ["width", "height", "frame_count", "legend", "field_digest", "colormap_digest", "adapter"]
+    return {"fps": fps, "animation_sha256": sha(track), **{k: shown[k] for k in keys}}
+
+
+def released(tag: str) -> bool:
+    """Whether the release exists here. Without git or its tags the answer is no."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
+        return False
+    try:
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT,
+                              capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def missing(root: Path, fields: dict) -> list[str]:
     """What still keeps the package from being published, in words for the draft notice."""
-    out = []
+    try:
+        out = inconsistent(root, fields)
+        for name in ["captions.vtt", "transcript.txt"]:
+            sha(root / name)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as x:
+        return [f"A file of the package is missing or cannot be read ({type(x).__name__})."]
     review = root / "caption-review.toml"
     roster = set(ROSTER.read_text(encoding="utf-8").split()) if ROSTER.exists() else set()
     if not review.exists():
@@ -57,10 +156,17 @@ def missing(root: Path, fields: dict) -> list[str]:
         if (r.get("captions_sha256"), r.get("transcript_sha256")) != (
                 sha(root / "captions.vtt"), sha(root / "transcript.txt")):
             out.append("The captions or the transcript changed after their review.")
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", fields.get("verified_release", "")):
+        elif r.get("package_sha256") != package_sha(root):
+            out.append("A file of the package changed after the review, or the review does not name them.")
+    release = fields.get("verified_release", "")
+    if not released(release):
         out.append("There is no release yet on which the recorded journal could be verified.")
-    if sha(root / fields["journal"]) != fields["journal_sha256"]:
-        out.append("The journal is not the one the manifest names.")
+    else:
+        replay = root / "replay.toml"
+        r = tomllib.loads(replay.read_text(encoding="utf-8")) if replay.exists() else {}
+        if (r.get("release"), r.get("journal_sha256"), r.get("outcome")) != (
+                release, fields["journal_sha256"], "IDENTICAL"):
+            out.append("No replay of this journal on that release is recorded.")
     return out
 
 
@@ -76,6 +182,8 @@ def load() -> list[dict]:
         if gaps and not DRAFTS:
             print(f"video {root.name}: not published: {' '.join(gaps)}")
             continue
+        if not fields.get("disclosure"):
+            raise SystemExit(f"{f}: disclosure is missing: say what is made up and what is measured")
         media = root / "media.webm"
         if media.stat().st_size > MAX_MEDIA:
             raise SystemExit(f"{media}: over {MAX_MEDIA:,} bytes")
@@ -147,12 +255,13 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <h1>{e(f["title"])}</h1>
 <p class="lead" id="v-{v["slug"]}">{e(f["summary"])}</p>
 {draft_notice(v)}
-<figure>{player(v)}<figcaption class="muted">{a["frame_count"] / a["fps"]:.0f} seconds, no sound. Synthetic part and scan with known errors.</figcaption></figure></section>
+<figure>{player(v)}<figcaption class="muted">{a["frame_count"] / a["fps"]:.0f} seconds, no sound. {e(f["disclosure"])}</figcaption></figure>
+<p class="muted">Nothing plays? The video is in the AV1 format, which some browsers cannot show, older versions of Safari among them. The <a href="{base}/poster.png">still picture</a>, the <a href="#transcript">transcript</a> and the table below say the same.</p></section>
 <section class="sheet"><h2>What you see</h2>{paragraphs(v["body"])}</section>
 <section class="sheet"><h2>Points in each band</h2>
 <div class="tbl"><table><thead><tr><th>Deviation ({e(a["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="muted">From the frame manifest of this video. Result <span class="mono digest">{e(a["field_digest"])}</span>.</p></section>
-<section class="sheet"><h2>Transcript</h2>{transcript}</section>
+<section class="sheet" id="transcript"><h2>Transcript</h2>{transcript}</section>
 <section class="sheet"><h2>Files</h2><ul>{files}<li><a href="{base}/package.zip" download>Everything, as a ZIP</a> (@@PACKAGE_SIZE@@)</li></ul>
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
@@ -179,7 +288,7 @@ def pages(videos: list[dict], page, fcf, d) -> list[tuple[str, str]]:
 def package(root: Path, out: Path) -> None:
     """The whole package, in name order with fixed times, so the same files give the same ZIP."""
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for f in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        for f in members(root):
             info = zipfile.ZipInfo(f"{root.name}/{f.relative_to(root).as_posix()}", (1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
@@ -198,3 +307,16 @@ def stage(videos: list[dict], dist: Path) -> dict[str, str]:
         package(v["root"], out / "package.zip")
         sizes[f"/videos/{v['slug']}/"] = size(out / "package.zip")
     return sizes
+
+
+def main(slug: str) -> None:
+    root = VIDEOS / slug
+    fields, _ = front((root / "video.md").read_text(encoding="utf-8"))
+    print(f'captions_sha256 = "{sha(root / "captions.vtt")}"\ntranscript_sha256 = "{sha(root / "transcript.txt")}"\n'
+          f'package_sha256 = "{package_sha(root)}"')
+    for gap in missing(root, fields):
+        print(f"missing: {gap}")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -37,6 +37,10 @@ class Videos(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.saved = videos.VIDEOS, videos.ROSTER, videos.DRAFTS
+        released = videos.released
+        self.addCleanup(lambda: setattr(videos, "released", released))
+        # No release exists yet. These tests pretend that exactly one does.
+        videos.released = lambda tag: tag == "v0.1.0"
         self.addCleanup(lambda: (setattr(videos, "VIDEOS", self.saved[0]), setattr(videos, "ROSTER", self.saved[1]),
                                  setattr(videos, "DRAFTS", self.saved[2])))
         shutil.copytree(videos.VIDEOS, self.tmp / "videos")
@@ -47,12 +51,16 @@ class Videos(unittest.TestCase):
         videos.ROSTER.write_text("reviewer-a\nclaude-code\n", encoding="utf-8")
         (self.root / "caption-review.toml").write_text(
             f'reviewer = "{reviewer}"\ndate = "2026-12-22"\ncaptions_sha256 = "{sha(self.root / "captions.vtt")}"\n'
-            f'transcript_sha256 = "{sha(self.root / "transcript.txt")}"\n', encoding="utf-8")
+            f'transcript_sha256 = "{sha(self.root / "transcript.txt")}"\n'
+            f'package_sha256 = "{videos.package_sha(self.root)}"\n', encoding="utf-8")
         manifest = self.root / "video.md"
         text = re.sub(r"^verified_release:.*\n", "", manifest.read_text(encoding="utf-8"), flags=re.M)
         if release:
             text = text.replace("kind: video\n", f"kind: video\nverified_release: {release}\n")
         manifest.write_text(text, encoding="utf-8")
+        journal = sha(self.root / "journal/entries.jsonl")
+        (self.root / "replay.toml").write_text(
+            f'release = "{release}"\njournal_sha256 = "{journal}"\noutcome = "IDENTICAL"\n', encoding="utf-8")
 
     def gaps(self) -> list[str]:
         videos.DRAFTS = True
@@ -77,6 +85,82 @@ class Videos(unittest.TestCase):
         self.assertEqual(videos.load(), [], "changed after the review")
         self.assertIn("changed after", self.gaps()[0])
 
+    def test_a_release_must_exist_and_have_replayed_this_journal(self) -> None:
+        self.review(release="v9.9.9")
+        self.assertEqual(videos.load(), [], "a well-formed name is not a release")
+        self.review()
+        self.assertEqual(len(videos.load()), 1)
+        record = self.root / "replay.toml"
+        text = record.read_text(encoding="utf-8")
+        for other in [text.replace("IDENTICAL", "DIVERGENT"), text.replace("v0.1.0", "v0.2.0"),
+                      re.sub(r'journal_sha256 = "..', 'journal_sha256 = "zz', text), ""]:
+            record.write_text(other, encoding="utf-8")
+            self.assertIn("No replay", " ".join(self.gaps()))
+        record.unlink()
+        self.assertEqual(videos.load(), [])
+
+    def test_the_release_is_a_tag_of_the_repository(self) -> None:
+        self.assertFalse(self.really_released("v9.9.9"))
+        for name in ["", "main", "v1.0.0; true", "--help", "v1.0"]:
+            self.assertFalse(self.really_released(name))
+
+    def really_released(self, tag: str) -> bool:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("videos_as_built", ROOT / "site/videos.py")
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        return fresh.released(tag)
+
+    def test_the_package_as_committed_has_only_gaps_that_a_person_closes(self) -> None:
+        for name in ["caption-review.toml", "replay.toml"]:
+            (self.root / name).unlink(missing_ok=True)
+        fields, _ = videos.front((self.root / "video.md").read_text(encoding="utf-8"))
+        self.assertEqual(videos.inconsistent(self.root, fields), [])
+
+    def test_no_file_can_change_after_the_review(self) -> None:
+        """Every file in turn, and with the review renewed for those that others describe."""
+        self.review()
+        for f in videos.members(self.root):
+            name = f.relative_to(self.root).as_posix()
+            if name in ("caption-review.toml", "replay.toml"):
+                continue
+            kept = f.read_bytes()
+            for damage in [lambda: f.write_bytes(kept + b"\n"), f.unlink]:
+                damage()
+                self.assertEqual(videos.load(), [], name)
+                f.write_bytes(kept)
+        extra = self.root / "source/extra.txt"
+        extra.write_text("x", encoding="utf-8")
+        self.assertEqual(videos.load(), [], "a file that nobody reviewed")
+        extra.unlink()
+        self.assertEqual(len(videos.load()), 1)
+
+        def renewed(f: Path, change, word: str) -> None:
+            kept = f.read_bytes()
+            f.write_bytes(change(kept))
+            self.review()
+            self.assertEqual(videos.load(), [], "a review does not make wrong files right")
+            self.assertIn(word, " ".join(self.gaps()))
+            f.write_bytes(kept)
+
+        renewed(self.root / "media.webm", lambda _: b"junk", "not the recorded segment")
+        renewed(self.root / "about.json", lambda b: b.replace(b'"count": "59"', b'"count": "58"'), "about.json")
+        renewed(self.root / "poster.png", lambda b: b + b"x", "poster")
+        renewed(self.root / "viewtrack/animation.json", lambda b: b.replace(b'"59"', b'"58"'), "frame manifest")
+        shutil.rmtree(self.root / "segments")
+        self.review()
+        self.assertEqual(videos.load(), [])
+
+    def test_drafts_are_built_outside_the_folder_that_is_deployed(self) -> None:
+        import os
+        code = "import sys; sys.path.insert(0, 'site'); import build; print(build.DIST.name)"
+        for value, folder in [("1", "dist-draft"), ("", "dist")]:
+            run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "SITE_DRAFTS": value},
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.stdout.strip(), folder, run.stderr)
+        deployed = tomllib.loads((ROOT / "site/wrangler.toml").read_text(encoding="utf-8"))["assets"]["directory"]
+        self.assertEqual(deployed, "dist")
+
     def test_home_slot_and_pages_exist_only_for_shown_videos(self) -> None:
         fcf = lambda *a: ""  # noqa: E731
         self.assertEqual(videos.slot([], fcf), "")
@@ -96,7 +180,7 @@ class Videos(unittest.TestCase):
         for text in [videos.slot(shown, fcf), *dict(videos.pages(shown, plain_page, fcf, {})).values()]:
             self.assertNotIn("Draft", text)
             for url in re.findall(r'(?:src|poster|href)="([^"]+)"', text):
-                self.assertTrue(url.startswith("/videos/"), url)
+                self.assertTrue(url.startswith(("/videos/", "#transcript")), url)
             self.assertNotRegex(text, r"autoplay|<script|style=|https?://")
         page = dict(videos.pages(shown, plain_page, fcf, {}))[f"/videos/{SLUG}/"]
         for part in [" controls ", " muted ", 'poster="', 'kind="captions" default', "Transcript", "Synthetic part",
@@ -134,7 +218,7 @@ class Videos(unittest.TestCase):
 import worker from "./worker.mjs";
 const bytes = Uint8Array.from({ length: 100 }, (_, i) => i);
 const ask = async (type, headers = {}, method = "GET") => {
-  const env = { ASSETS: { fetch: async () => new Response(method === "HEAD" ? null : bytes, { headers: { "content-type": type } }) } };
+  const env = { ASSETS: { fetch: async () => new Response(method === "HEAD" ? null : bytes, { headers: { "content-type": type, etag: '"a"' } }) } };
   const r = await worker.fetch(new Request("http://x/v", { headers, method }), env);
   const b = new Uint8Array(await r.arrayBuffer());
   return [r.status, r.headers.get("content-range"), b.length, b.length ? b[0] : -1, r.headers.has("content-security-policy")].join(" ");
@@ -144,7 +228,8 @@ for (const line of [
   await ask(v), await ask(v, { range: "bytes=0-1" }), await ask(v, { range: "bytes=90-" }),
   await ask(v, { range: "bytes=-5" }), await ask(v, { range: "bytes=95-900" }), await ask(v, { range: "bytes=100-" }),
   await ask(v, { range: "bytes=9-3" }), await ask(v, { range: "bytes=0-1,5-6" }),
-  await ask(v, { range: "bytes=0-1", "if-range": "x" }), await ask("text/html", { range: "bytes=0-1" }),
+  await ask(v, { range: "bytes=0-1", "if-range": '"b"' }), await ask(v, { range: "bytes=0-1", "if-range": '"a"' }),
+  await ask(v, { range: "bytes=0-1", "if-range": 'W/"a"' }), await ask("text/html", { range: "bytes=0-1" }),
 ]) console.log(line);
 """
         (worker.parent / "ask.mjs").write_text(script, encoding="utf-8")
@@ -153,7 +238,8 @@ for (const line of [
         self.assertEqual(run.stdout.splitlines(), [
             "200  100 0 true", "206 bytes 0-1/100 2 0 true", "206 bytes 90-99/100 10 90 true",
             "206 bytes 95-99/100 5 95 true", "206 bytes 95-99/100 5 95 true", "416 bytes */100 0 -1 true",
-            "200  100 0 true", "200  100 0 true", "200  100 0 true", "200  100 0 true"])
+            "200  100 0 true", "200  100 0 true", "200  100 0 true", "206 bytes 0-1/100 2 0 true",
+            "200  100 0 true", "200  100 0 true"])
 
     def tmp_worker(self) -> str:
         tmp = tempfile.TemporaryDirectory()

@@ -16,8 +16,10 @@ async function slice(request, res) {
   headers.set("Accept-Ranges", "bytes");
   const asked = /^bytes=(\d*)-(\d*)$/.exec((request.headers.get("range") || "").trim());
   const reversed = asked && asked[1] && asked[2] && Number(asked[2]) < Number(asked[1]);
-  // If-Range is a condition this code does not evaluate, so the whole file is the safe answer.
-  if (!asked || (!asked[1] && !asked[2]) || reversed || request.headers.has("if-range")) {
+  // If-Range asks for the part only if the file is still the same one, named by a strong ETag.
+  const same = request.headers.get("if-range");
+  const changed = same !== null && (same.startsWith("W/") || same !== res.headers.get("etag"));
+  if (!asked || (!asked[1] && !asked[2]) || reversed || changed) {
     return new Response(res.body, { status: 200, headers });
   }
   const body = await res.arrayBuffer();

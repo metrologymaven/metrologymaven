@@ -42,7 +42,8 @@ import scope  # noqa: E402
 sys.path.insert(0, str(SITE))
 import videos  # noqa: E402
 
-DIST = SITE / "dist"
+# Drafts are never written to the folder that wrangler.toml deploys.
+DIST = SITE / ("dist-draft" if videos.DRAFTS else "dist")
 ORIGIN = "https://metrologymaven.io"
 REPO = "https://github.com/metrologymaven/metrologymaven"
 CONTACT = "hello@metrologymaven.io"

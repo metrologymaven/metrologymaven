@@ -4,6 +4,7 @@
 # binary), and deploys only if the Field Guide tests pass with the WASM required, so a local binary
 # that leaks a path or differs from the verified presets is never published.
 $ErrorActionPreference = "Stop"
+if ($env:SITE_DRAFTS) { throw "SITE_DRAFTS is set: drafts are never deployed. Clear it and run again." }
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $root
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
