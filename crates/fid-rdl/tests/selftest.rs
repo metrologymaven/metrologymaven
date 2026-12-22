@@ -207,6 +207,66 @@ fn ac4_an_aim_the_kernel_lacks_is_counted_on_its_own() {
     assert_eq!(case(&r, CYLINDER_1).verdict, Verdict::Error("too_few_points".into()));
 }
 
+/// REQ-007: a case that a fit is specified to refuse is neither passed nor failed if it is refused for
+/// that reason, and fails with an answer or another reason. No other refusal is excused.
+#[test]
+fn a_stated_refusal_is_counted_on_its_own() {
+    const STATED: &str = "rdl:G/fit.sphere.ls/seed7-cov10/0002";
+    let files = edited(|t| *t = t.replace("fit.sphere.ls/seed7/0002", "fit.sphere.ls/seed7-cov10/0002"));
+    struct Refuses(ByReference, &'static str, bool);
+    impl SelfTestKernel for Refuses {
+        fn manifest_digest(&self) -> Option<Digest> {
+            None
+        }
+        fn artifact_digest(&self) -> Option<Digest> {
+            None
+        }
+        fn evaluate(&self, aim: &str, points: &[[f64; 3]]) -> Result<Answer, String> {
+            let stated = mini().read(&input_of("rdl:G/fit.sphere.ls/seed7/0002"), 1 << 24).unwrap();
+            if self.2 || fid_rdl::parse_points(&stated).unwrap() == points {
+                return Ok(Answer::Refused(self.1.into()));
+            }
+            self.0.evaluate(aim, points)
+        }
+    }
+    let ran = |code, all| run(&Refuses(right(), code, all), BUILTIN_RELEASE, &files, None).unwrap();
+    let counts = |r: &RunRecord| (r.passed_cases(), r.failed_cases(), r.refused_as_stated_cases());
+
+    let r = ran("algorithm_failed: insufficient_coverage", false);
+    assert_eq!((counts(&r), r.outcome(), r.passed()), ((11, 0, 1), "passed_except_stated_refusals", false));
+    assert!(matches!(case(&r, STATED).verdict, Verdict::RefusedAsStated(_)));
+    // Another reason, and a reason that only contains the stated one.
+    for code in ["algorithm_failed: not_converged", "algorithm_failed", "insufficient_coverage_x"] {
+        let r = ran(code, false);
+        assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"), "{code}");
+    }
+    // The reason that is right for one case excuses no other.
+    let r = ran("algorithm_failed: insufficient_coverage", true);
+    assert_eq!((counts(&r), r.outcome()), ((0, 11, 1), "failed"));
+    // An answer, even the right one.
+    let r = run(&right(), BUILTIN_RELEASE, &files, None).unwrap();
+    assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"));
+    assert_eq!(case(&r, STATED).verdict, Verdict::Error("answered_a_stated_refusal".into()));
+
+    assert_eq!(stated_refusal("rdl:G/fit.circle3.ls/seed1-cov5/0001"), Some("insufficient_coverage"));
+    for other in [
+        "rdl:G/fit.cylinder.ls/seed1-cov5/0001",
+        "rdl:G/fit.circle3.ls/seed1-cov50/0001",
+        "rdl:G/fit.circle3.ls/seed1-cov15/0001",
+        "rdl:G/fit.circle3.ls/seed1/0001",
+        "rdl:X/fit.circle3.ls/seed1-cov5/0001",
+        "no id",
+    ] {
+        assert_eq!(stated_refusal(other), None, "{other}");
+    }
+}
+
+fn input_of(id: &str) -> String {
+    let files = mini();
+    let all = records(&files);
+    fid_rdl::input_path(&all.iter().find(|r| r.id() == id).unwrap().inputs()[0].digest)
+}
+
 /// AC-6 without the bus: the same run gives the same record.
 #[test]
 fn ac6_a_run_replays_byte_for_byte() {

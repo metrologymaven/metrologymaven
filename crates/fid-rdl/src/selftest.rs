@@ -11,6 +11,12 @@
 //! exactly, so rounding never lets a case pass. The run passes only if every case does. A case whose
 //! aim the kernel does not have is `not_applicable`: it is counted on its own and is not a pass.
 //!
+//! **Stated refusals** `rdl-refusals@1` ([`STATED_REFUSALS`]) are cases that a fit is specified to
+//! refuse, each with the reason. If the fit refuses such a case with that reason, the case is
+//! `refused_as_stated`: neither passed nor failed, and counted on its own. With another reason, or
+//! with an answer, it fails, and so does every refusal that is not stated. A run with stated refusals
+//! has the outcome `passed_except_stated_refusals` and not `passed`.
+//!
 //! **The deviations** ([`deviations`]) are those of the geometry and not of its description:
 //!
 //! | Output | Deviation | Limit |
@@ -33,7 +39,7 @@
 //! has none, and its record says so (`null`): it shows what was computed, not by which release.
 
 use crate::points::{parse_points, MAX_POINTS_BYTES};
-use crate::record::{RdlDataset, RefOutput, Unit, MAX_RECORD_BYTES};
+use crate::record::{parse_id, RdlDataset, RefOutput, Tier, Unit, MAX_RECORD_BYTES};
 use crate::release::{check_input, input_path, parse_selection, record_path, RdlRelease, RELEASE_FILE};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_num::f::{atan2, sqrt, tan};
@@ -49,7 +55,27 @@ pub const RUN_SELFTEST: &str = "rdl.run_selftest@1";
 /// The limits of [`Limit`].
 pub const MPE_TABLE: &str = "rdl-mpe@1";
 /// `schema` of a run record.
-pub const RECORD_SCHEMA: &str = "rdl-selftest-run/v1";
+pub const RECORD_SCHEMA: &str = "rdl-selftest-run/v2";
+/// Version of [`STATED_REFUSALS`].
+pub const REFUSALS_TABLE: &str = "rdl-refusals@1";
+/// The cases that a fit is specified to refuse: the aim, the angle in the ID of the case (`-cov<n>`)
+/// and the reason. The fits of circle and sphere refuse points on less than 20 degrees with their
+/// default parameters, because such a result would be unreliable (`KRN.MAN.VAL.TRUTH`). The cylinder
+/// fit has no such rule.
+pub const STATED_REFUSALS: [(&str, u32, &str); 4] = [
+    ("fit.circle3.ls", 5, "insufficient_coverage"),
+    ("fit.circle3.ls", 10, "insufficient_coverage"),
+    ("fit.sphere.ls", 5, "insufficient_coverage"),
+    ("fit.sphere.ls", 10, "insufficient_coverage"),
+];
+
+/// The reason that is stated for the refusal of the generated case `id`.
+pub fn stated_refusal(id: &str) -> Option<&'static str> {
+    let (_, aim) = parse_id(id).filter(|(tier, _)| *tier == Tier::G)?;
+    let case = id.rsplit('/').nth(1)?;
+    let stated = |(of, angle, _): &&(&str, u32, &str)| *of == aim && case.ends_with(&format!("-cov{angle}"));
+    STATED_REFUSALS.iter().find(stated).map(|(_, _, reason)| *reason)
+}
 /// Most cases of one run.
 pub const MAX_CASES: usize = 10_000;
 
@@ -347,6 +373,8 @@ pub enum Verdict {
     Failed,
     /// The kernel has no algorithm for the aim, or this test no comparison.
     NotApplicable,
+    /// The kernel refused it for the reason that is stated for it. Neither a pass nor a failure.
+    RefusedAsStated(String),
     /// There is no result to compare. This fails the run.
     Error(String),
 }
@@ -407,7 +435,26 @@ impl RunRecord {
         self.count(|v| *v == Verdict::NotApplicable)
     }
 
-    /// Whether every case passed.
+    /// The cases that the kernel refused as stated.
+    pub fn refused_as_stated_cases(&self) -> u64 {
+        self.count(|v| matches!(v, Verdict::RefusedAsStated(_)))
+    }
+
+    /// The outcome of the run: `failed` with any case that failed, else `incomplete` with any that the
+    /// kernel has no algorithm for, else `passed_except_stated_refusals`, or `passed` if every case did.
+    pub fn outcome(&self) -> &'static str {
+        if self.failed_cases() > 0 {
+            "failed"
+        } else if self.not_applicable_cases() > 0 {
+            "incomplete"
+        } else if self.refused_as_stated_cases() > 0 {
+            "passed_except_stated_refusals"
+        } else {
+            "passed"
+        }
+    }
+
+    /// Whether every case passed. A stated refusal is no pass.
     pub fn passed(&self) -> bool {
         self.cases.iter().all(|c| c.verdict == Verdict::Passed)
     }
@@ -430,6 +477,7 @@ impl RunRecord {
                 Verdict::Passed => ("passed", None),
                 Verdict::Failed => ("failed", None),
                 Verdict::NotApplicable => ("not_applicable", None),
+                Verdict::RefusedAsStated(e) => ("refused_as_stated", Some(e)),
                 Verdict::Error(e) => ("error", Some(e)),
             };
             let mut o = BTreeMap::from([
@@ -447,7 +495,9 @@ impl RunRecord {
             ("cases", CValue::Arr(cases.collect())),
             ("kernel_manifest_digest", digest(&self.kernel_manifest_digest)),
             ("mpe_table", text(MPE_TABLE)),
+            ("outcome", text(self.outcome())),
             ("passed", CValue::Bool(self.passed())),
+            ("refusals_table", text(REFUSALS_TABLE)),
             ("release", text(&self.release)),
             ("schema", text(RECORD_SCHEMA)),
             ("set_digest", text(self.set_digest.as_str())),
@@ -458,6 +508,7 @@ impl RunRecord {
                     ("failed", num(self.failed_cases())),
                     ("not_applicable", num(self.not_applicable_cases())),
                     ("passed", num(self.passed_cases())),
+                    ("refused_as_stated", num(self.refused_as_stated_cases())),
                 ]),
             ),
         ])
@@ -511,10 +562,16 @@ fn run_case(
         .map(|[x, y, z]| Some([metres(*x, input.unit)?, metres(*y, input.unit)?, metres(*z, input.unit)?]))
         .collect();
     let Some(si) = si else { return without(error("input_unit")) };
+    let stated = stated_refusal(&id);
     let output = match kernel.evaluate(record.aim(), &si) {
         Ok(Answer::NotProvided) => return without(Verdict::NotApplicable),
+        // The reason is the last part of the code of the kernel.
+        Ok(Answer::Refused(code)) if stated.is_some_and(|s| code.rsplit(": ").next() == Some(s)) => {
+            return without(Verdict::RefusedAsStated(code))
+        }
         Ok(Answer::Refused(code)) => return without(Verdict::Error(code)),
         Err(e) => return without(Verdict::Error(e)),
+        Ok(Answer::Output(_)) if stated.is_some() => return without(error("answered_a_stated_refusal")),
         Ok(Answer::Output(output)) => output,
     };
     let Some(reference) = reference_of(&record.reference().outputs) else { return without(error("reference")) };
@@ -659,7 +716,7 @@ pub struct SelfTestResult(pub RunRecord);
 impl FidSchema for SelfTestResult {
     fn schema() -> CValue {
         obj([
-            ("description", text("The run record, rdl-selftest-run/v1: the kernel, the release, the limits and per case |d| + U_d of each output with its limit and verdict.")),
+            ("description", text("The run record, rdl-selftest-run/v2: the kernel, the release, the limits and per case |d| + U_d of each output with its limit and verdict. outcome is passed, passed_except_stated_refusals, incomplete or failed.")),
             ("type", text("object")),
         ])
     }
@@ -669,7 +726,7 @@ impl FidSchema for SelfTestResult {
     id = "rdl.run_selftest",
     major = 1,
     title = "Run self-test",
-    description = "Checks the fits of this program against reference data: every case of a release is computed again and compared with its reference. A case passes if the deviation plus the uncertainty of the reference is within a tenth of the usual test limits. The journal keeps the record with the digests of the kernel and of the data.",
+    description = "Checks the fits of this program against reference data: every case of a release is computed again and compared with its reference. A case passes if the deviation plus the uncertainty of the reference is within a tenth of the usual test limits. A case that a fit is specified to refuse is counted on its own, neither as passed nor as failed. The journal keeps the record with the digests of the kernel and of the data.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D1,

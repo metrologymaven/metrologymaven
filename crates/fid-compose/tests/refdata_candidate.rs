@@ -82,10 +82,10 @@ fn the_kernel_of_this_program_against_it() {
     let [CValue::Obj(event)] = events.as_slice() else { panic!() };
     let CValue::Obj(record) = &event["body"] else { panic!() };
     let CValue::Obj(summary) = &record["summary"] else { panic!() };
-    let counts = ["passed", "failed", "not_applicable"].map(|k| summary[k].clone());
+    let counts = ["passed", "failed", "not_applicable", "refused_as_stated"].map(|k| summary[k].clone());
     let CValue::Arr(cases) = &record["cases"] else { panic!("{:?}", record.keys()) };
     // Four are refused, as the fits are specified to do with a circle or sphere seen under a small
-    // angle (`KRN.MAN.VAL.TRUTH` AC-2). They count as failed, and the record says why.
+    // angle (`KRN.MAN.VAL.TRUTH` AC-2). They are neither passed nor failed, and the record says why.
     let refused: Vec<_> = cases
         .iter()
         .filter(|c| text_at(c, &["verdict"]).as_deref() != Some("passed"))
@@ -96,7 +96,9 @@ fn the_kernel_of_this_program_against_it() {
         (id, "algorithm_failed: insufficient_coverage".to_owned())
     };
     assert_eq!(refused, [id("circle3", 10), id("circle3", 5), id("sphere", 10), id("sphere", 5)]);
-    assert_eq!(counts, [60.0, 4.0, 0.0].map(CValue::Num));
+    assert_eq!(counts, [60.0, 0.0, 0.0, 4.0].map(CValue::Num));
+    assert_eq!(record["outcome"], CValue::Str("passed_except_stated_refusals".into()));
+    assert_eq!(record["passed"], CValue::Bool(false));
     let mut most = [0.0_f64; 2];
     for case in cases {
         let CValue::Obj(case) = case else { panic!() };
