@@ -107,7 +107,8 @@ impl ExecHandler {
         ExecHandler { host, projection: Arc::new(projection), wait: MAX_WAIT }
     }
 
-    /// How long the tracker waits before the worker asks it to wait on. No call ends by it.
+    /// How long the tracker waits before the worker, which looks every few milliseconds, asks it to wait on. No
+    /// call ends by it unless it is so short that the worker cannot keep up.
     pub fn with_wait(self, wait: Duration) -> ExecHandler {
         ExecHandler { wait, ..self }
     }

@@ -131,6 +131,16 @@ fn app_of(name: &str, manifest: &[u8], kind: PrincipalKind) -> App {
 }
 
 fn app_with(name: &str, manifest: &[u8], kind: PrincipalKind, change: impl FnOnce(&mut Config)) -> App {
+    app_waiting(name, manifest, kind, change, |handler| handler)
+}
+
+fn app_waiting(
+    name: &str,
+    manifest: &[u8],
+    kind: PrincipalKind,
+    change: impl FnOnce(&mut Config),
+    wait: impl FnOnce(ExecHandler) -> ExecHandler,
+) -> App {
     let root = std::env::temp_dir().join(format!("fid-ctrl-exec-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (sent, journal) = (Sent::default(), Arc::default());
@@ -138,7 +148,7 @@ fn app_with(name: &str, manifest: &[u8], kind: PrincipalKind, change: impl FnOnc
     let projection = project(manifest).unwrap();
     let digest = projection.manifest_digest.as_str().to_string();
     let token_path = root.join("profile").join("ctrl.token");
-    let handler = Arc::new(ExecHandler::new(Arc::new(host), projection).with_wait(WAIT));
+    let handler = Arc::new(wait(ExecHandler::new(Arc::new(host), projection)));
     let mut config = Config::new("127.0.0.1", &root.join("run"), &token_path);
     change(&mut config);
     let server = Server::start(config, handler, Arc::new(MemoryLog::default())).unwrap();
@@ -334,7 +344,8 @@ fn a_job_does_not_outlive_its_connection() {
 #[test]
 fn a_long_job_keeps_its_owner() {
     for asked in [true, false] {
-        let app = app(if asked { "long-asked" } else { "long-left" });
+        let name = if asked { "long-asked" } else { "long-left" };
+        let app = app_waiting(name, manifest().as_bytes(), PrincipalKind::Agent, |_| (), |h| h.with_wait(WAIT));
         let mut t = app.track();
         let id = t.submit(cmd("sim.run_program@1"), obj(&[]), T).unwrap();
         until(&mut t, id, |s| matches!(s, State::Accepted { .. }));
