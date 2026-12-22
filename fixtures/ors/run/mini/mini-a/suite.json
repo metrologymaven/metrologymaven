@@ -1,0 +1,1 @@
+{"cases":["ors:mini-a/length.001","ors:mini-a/length.002","ors:mini-a/pose.001"],"changelog":[{"cases":[],"reason":"Synthetic cases for the runner.","version":"1.0.0"}],"dmt_digest":"sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2","licence":"CC-BY-4.0","name":"ors-mini-a","schema":"ors-suite/v1","version":"1.0.0"}

@@ -43,6 +43,18 @@ const FIT_SEED: u64 = 0;
 /// Largest answer of a fit.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
+/// The digest of the release manifest of the running kernel, or `None` for a program that has none.
+fn digest_of(kernel: &dyn RunningKernel, source: &dyn ReleaseManifestSource) -> Result<Option<Digest>, BusError> {
+    match source.release_manifest() {
+        Err(_) => Ok(None),
+        Ok(_) => Ok(Some(bind_release_manifest(source, kernel).map_err(|e| not_now(&e))?.manifest_digest())),
+    }
+}
+
+pub(crate) fn manifest_digest(inputs: &Inputs) -> Result<Option<Digest>, BusError> {
+    digest_of(inputs.running_kernel(), inputs.manifest_source())
+}
+
 struct Running<'a> {
     kernel: &'a dyn RunningKernel,
     manifest: Option<Digest>,
@@ -57,11 +69,7 @@ impl<'a> Running<'a> {
         source: &dyn ReleaseManifestSource,
         ctx: &'a HandlerCtx,
     ) -> Result<Running<'a>, BusError> {
-        let manifest = match source.release_manifest() {
-            Err(_) => None,
-            Ok(_) => Some(bind_release_manifest(source, kernel).map_err(|e| not_now(&e))?.manifest_digest()),
-        };
-        Ok(Running { kernel, manifest, ctx })
+        Ok(Running { kernel, manifest: digest_of(kernel, source)?, ctx })
     }
 }
 

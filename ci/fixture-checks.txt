@@ -285,6 +285,8 @@ python fixtures/num/la/make_qr_fixtures.py --check
 python fixtures/num/la/make_svd_fixtures.py --check
 python fixtures/num/make_red_fixtures.py --check
 python fixtures/operator/make_fixtures.py --check
+python fixtures/ors/aln/make_mutants.py --check
+python fixtures/ors/run/make_fixtures.py --check
 python fixtures/ors/trace/make_fixtures.py --check
 python fixtures/ors/unc/make_fixtures.py --check
 python fixtures/out/make_disc_fixtures.py --check

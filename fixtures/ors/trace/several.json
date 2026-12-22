@@ -1806,6 +1806,283 @@
    "findings": [
     [
      "case_invalid",
+     "acceptance_tolerance"
+    ]
+   ],
+   "name": "an_outcome_with_a_tolerance",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": {
+       "outcome": "CONFORMS"
+      },
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected"
+    ]
+   ],
+   "name": "an_outcome_in_lower_case",
+   "suite": {
+    "cases": [
+     {
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": {
+       "outcome": "conforms"
+      },
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected"
+    ]
+   ],
+   "name": "an_outcome_and_a_number",
+   "suite": {
+    "cases": [
+     {
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": {
+       "outcome": "CONFORMS",
+       "unit": "m"
+      },
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
      "tags"
     ]
    ],

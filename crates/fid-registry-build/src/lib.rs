@@ -193,7 +193,14 @@ pub const SOURCES: [Source; 39] = [
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
-    Source { krate: "fid-ors", defs: fid_ors::command_defs },
+    Source {
+        krate: "fid-ors",
+        defs: || {
+            let mut defs = fid_ors::command_defs()?;
+            defs.extend(fid_ors::run::declarations().into_iter().map(|d| d.def));
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
     Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
