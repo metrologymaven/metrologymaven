@@ -110,7 +110,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod borrowed;
+mod recorded_call;
 pub use borrowed::JournalRef;
+pub use recorded_call::RecordedCall;
 
 /// The hash of an appended entry.
 pub type EntryHash = Digest;
