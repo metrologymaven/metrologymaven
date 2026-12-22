@@ -106,7 +106,14 @@ fn contradicts(face: &Face, index: &TrimIndex) -> Option<bool> {
         };
     }
     closed &= ends.is_some_and(|(_, first, last)| meets(first, last));
-    if closed && area.is_finite() && area.abs() > NO_AREA * terms {
+    // On a sphere or a torus a bound can also go round what is not the face: a ball with a window.
+    let surface = face.surface();
+    let endless = match (surface.as_analytic(), surface.as_nurbs()) {
+        (Some(a), _) => !matches!(a, AnalyticSurface::Sphere(_) | AnalyticSurface::Torus(_)),
+        (_, Some(n)) => !n.periodic_u() && !n.periodic_v(),
+        _ => false,
+    };
+    if endless && closed && area.is_finite() && area.abs() > NO_AREA * terms {
         return Some((area > 0.0) != (face.sense() == Sense::Same));
     }
     // A bound that goes round the surface: what lies beyond the last one is no part of the face.
