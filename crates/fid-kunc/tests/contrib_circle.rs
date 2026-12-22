@@ -49,7 +49,13 @@ fn the_reference_values() {
         let directions: Vec<[f64; 2]> = numbers(block, "directions").chunks(2).map(|c| [c[0], c[1]]).collect();
         let d = numbers(block, "d");
         for (output, key) in [(Diameter, "diameter"), (Roundness, "roundness")] {
-            let p = CircleParams::new(directions.clone(), METHODS[k], output).unwrap();
+            let p = CircleParams::new(directions.clone(), METHODS[k], output);
+            if output == Roundness && k > 1 {
+                assert!(block.contains("\"roundness\": null"));
+                assert_eq!(p, Err(CircleError::Params("no_roundness")));
+                continue;
+            }
+            let p = p.unwrap();
             let (got, want) = (value(&p, &d).unwrap(), numbers(block, key)[0]);
             assert!((got - want).abs() <= 1e-12 * largest(&d), "{name} {k} {key}: {got:e} {want:e}");
             // The parameters survive the way through a model.
@@ -99,7 +105,10 @@ fn the_derivatives_of_the_least_squares_diameter() {
     // Every other output has none.
     for method in METHODS {
         for output in [Diameter, Roundness] {
-            let p = CircleParams::new(even(4), method, output).unwrap();
+            let Ok(p) = CircleParams::new(even(4), method, output) else {
+                assert!(output == Roundness && matches!(method, Circumscribed | Inscribed));
+                continue;
+            };
             let inputs = vec![ScalarView { value: 1e-6, unit: UnitCode::Metre }; 4];
             let got = tangent.jacobian(&p.canonical_bytes().unwrap(), &inputs);
             match (method, output) {
@@ -116,8 +125,10 @@ fn the_same_deviation_everywhere_changes_the_size_only() {
     let uneven = at(&[3.0, 10.0, 100.0, 170.0, 171.0, 280.0]);
     for directions in [even(8), uneven] {
         for method in METHODS {
-            let [diameter, roundness] =
-                [Diameter, Roundness].map(|o| CircleParams::new(directions.clone(), method, o).unwrap());
+            let diameter = CircleParams::new(directions.clone(), method, Diameter).unwrap();
+            // Where there is none, the least-squares one is looked at again.
+            let of = if matches!(method, Circumscribed | Inscribed) { LeastSquares } else { method };
+            let roundness = CircleParams::new(directions.clone(), of, Roundness).unwrap();
             let same = vec![3e-6; directions.len()];
             assert!((value(&diameter, &same).unwrap() - 6e-6).abs() < 1e-18, "{method:?}");
             assert!(value(&roundness, &same).unwrap().abs() < 1e-18, "{method:?}");
@@ -139,7 +150,7 @@ fn every_circle_is_what_its_name_says() {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut seen = 0;
+    let (mut seen, mut zones) = (0, 0);
     for round in 0..3000 {
         let n = 4 + (random() * 61.0) as usize;
         let mut angles: Vec<f64> = (0..n).map(|_| random() * 360.0).collect();
@@ -166,14 +177,63 @@ fn every_circle_is_what_its_name_says() {
             let left = || directions.iter().zip(&d).map(|([x, y], d)| 2.0 * (d - a * x - b * y));
             assert!(left().fold(f64::MIN, f64::max) >= mc - slack && left().fold(f64::MAX, f64::min) <= mi + slack);
         }
-        let round_of = |method| of(method, Roundness, &d).unwrap();
-        assert!(METHODS.iter().all(|m| round_of(MinimumZone) <= round_of(*m) + slack), "{round}");
         let turned: Vec<f64> = d.iter().map(|d| -d).collect();
         assert!((of(Circumscribed, Diameter, &turned).unwrap() + mi).abs() <= slack);
-        assert!((of(MinimumZone, Roundness, &turned).unwrap() - round_of(MinimumZone)).abs() <= slack);
+        let ls = of(LeastSquares, Roundness, &d).unwrap();
+        match of(MinimumZone, Roundness, &d) {
+            Ok(mz) => {
+                assert!(mz <= ls + slack && (of(MinimumZone, Roundness, &turned).unwrap() - mz).abs() <= slack);
+                zones += 1;
+            }
+            Err(e) => assert_eq!(e, CircleError::Params("too_close")),
+        }
         seen += 1;
     }
-    assert!(seen > 2000, "{seen}");
+    assert!(seen > 2000 && zones > 300, "{seen} {zones}");
+}
+
+/// AC-6: the order of the points changes nothing, also where two opposite points or four in a cross carry the circle.
+/// With deviations of 0, 1 and 2 um on evenly spread points that is most of the time.
+#[test]
+fn the_order_of_the_points_does_not_matter() {
+    let mut state = 99u64;
+    let mut below = |n: usize| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) % n as u64) as usize
+    };
+    for round in 0..600 {
+        let n = 4 + round % 9;
+        let mut points: Vec<([f64; 2], f64)> = even(n).into_iter().map(|p| (p, below(3) as f64 * 1e-6)).collect();
+        let mut first = Vec::new();
+        for turn in 0..4 {
+            let (directions, d): (Vec<[f64; 2]>, Vec<f64>) = points.iter().copied().unzip();
+            let cases = [
+                (LeastSquares, Diameter),
+                (LeastSquares, Roundness),
+                (MinimumZone, Diameter),
+                (MinimumZone, Roundness),
+                (Circumscribed, Diameter),
+                (Inscribed, Diameter),
+            ];
+            let of =
+                |(method, output)| value(&CircleParams::new(directions.clone(), method, output).unwrap(), &d).unwrap();
+            let got = cases.map(of);
+            if turn == 0 {
+                first = got.to_vec();
+            }
+            assert!(got.iter().zip(&first).all(|(a, b)| (a - b).abs() <= 2e-18), "{round}: {got:?} {first:?}");
+            (1..n).for_each(|i| points.swap(i, below(i + 1)));
+        }
+    }
+    for method in [Circumscribed, Inscribed] {
+        assert_eq!(CircleParams::new(even(4), method, Roundness), Err(CircleError::Params("no_roundness")));
+    }
+    // Neighbours half a degree apart, and a second reading at the same place.
+    let of = |more: f64| CircleParams::new([even(4), at(&[more])].concat(), MinimumZone, Diameter).map(|_| ());
+    assert_eq!(
+        (of(0.5), of(90.0), of(0.6)),
+        (Err(CircleError::Params("too_close")), Err(CircleError::Params("too_close")), Ok(()))
+    );
 }
 
 /// AC-4.
@@ -191,14 +251,17 @@ fn what_is_no_circle_is_refused() {
         }
         let gap = matches!(method, Circumscribed | Inscribed);
         assert_eq!(new(&short, method), if gap { refused("gap") } else { Ok(()) });
+        // A minimum zone needs its points apart in any case.
+        let open = if method == MinimumZone { "too_close" } else { "undetermined" };
         // Exactly half a circle is a gap too: the circle could move out that way without end or with a tie.
         assert_eq!(new(&at(&[0.0, 45.0, 90.0, 180.0]), method), if gap { refused("gap") } else { Ok(()) });
-        assert_eq!(new(&at(&[20.0, 20.0, 200.0, 200.0]), method), refused(if gap { "gap" } else { "undetermined" }));
-        assert_eq!(new(&[[1.0, 0.0]; 6], method), refused("undetermined"));
+        assert_eq!(new(&at(&[20.0, 20.0, 200.0, 200.0]), method), refused(if gap { "gap" } else { open }));
+        assert_eq!(new(&[[1.0, 0.0]; 6], method), refused(open));
         // Neighbours a rounding apart, in either order, are no gap.
         let c = 0.5f64.sqrt();
         let twice = |a: f64, b: f64| [even(4), vec![[a, b], [b, a], [a, a], [b, b]]].concat();
-        assert_eq!((new(&twice(c, c.next_up()), method), new(&twice(c.next_up(), c), method)), (Ok(()), Ok(())));
+        let want = if method == MinimumZone { refused("too_close") } else { Ok(()) };
+        assert_eq!((new(&twice(c, c.next_up()), method), new(&twice(c.next_up(), c), method)), (want, want));
         let p = CircleParams::new(even(5), method, Diameter).unwrap();
         assert_eq!(
             (value(&p, &[1.0; 4]), value(&p, &[1.0; 6])),

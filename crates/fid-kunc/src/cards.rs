@@ -144,7 +144,7 @@ references = [
 determinism = "D0"
 input_arity = "3..=64"
 failure_modes = [
-  "Parameters that are not an object of exactly the keys directions, method and output, an unknown method or output, fewer than 3 or more than 64 directions (4 for mz), a direction that is no unit vector to 1e-9, a gap of half a circle or more with mc or mi, and directions that do not determine the circle return invalid_params with the reason.",
+  "Parameters that are not an object of exactly the keys directions, method and output, an unknown method or output, fewer than 3 or more than 64 directions (4 for mz), a direction that is no unit vector to 1e-9, the roundness with mc or mi, which the first order does not decide, neighbours less than 0.01 rad apart with mz, a gap of half a circle or more with mc or mi, and directions that do not determine the circle return invalid_params with the reason.",
   "Another number of values than of directions returns input_count, a value that is not a finite number not_finite, a search of more than 1000 steps no_convergence, an overflow numeric.",
   "A derivative of anything but the least-squares diameter returns no_derivative.",
 ]

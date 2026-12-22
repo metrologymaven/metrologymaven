@@ -287,6 +287,22 @@ fn what_does_not_follow_from_the_points_is_refused() {
     let rejected = p.fit("fit.reject_outliers@1", &points, &policy);
     assert!(number(&rejected, &["rejection", "excluded_count"]) > 0.0, "{rejected:?}");
     assert!(ask(&of(rejected), Some(1e-6)).contains("points_left_out"));
+    // Four holes on a pitch circle.
+    let holes: Vec<String> = [0.0, 90.0, 180.0, 270.0]
+        .map(|a: f64| {
+            let (y, x) = a.to_radians().sin_cos();
+            let hole = even(4).into_iter().map(|b| b.to_radians().sin_cos());
+            p.circle(&hole.map(|(v, u)| [0.03 * x + 0.002 * u, 0.03 * y + 0.002 * v, 0.0]).collect::<Vec<_>>())
+        })
+        .to_vec();
+    let centres = [
+        ("inputs", CValue::Arr(holes.iter().map(|h| s(h)).collect())),
+        ("primitive", s("circle3")),
+        ("name", s("pitch")),
+    ];
+    let pitch = of(p.done(false, "construct.fit_centres@1", &centres));
+    let why = ask(&pitch, Some(1e-6));
+    assert!(why.contains("not_least_squares") && why.contains("construct"), "{why}");
     let named = |name: &str| p.refused(&[("element", s(&circle)), ("name", s(name)), ("u_point", n(1e-6))]);
     assert!(named("Bore 1").contains("name"));
 }
@@ -306,6 +322,29 @@ fn points_that_scatter_more_are_named() {
     // Three points have no scatter.
     let three = p.derive(&p.circle(&tilted(&even(3), |_| 0.0)), 1e-6, &[]);
     assert!(text_at(&three, &["scatter"]).is_none() && texts(&three, "doubts").is_empty());
+}
+
+/// AC-7 and AC-8.
+#[test]
+fn a_straight_line_that_does_not_hold_is_refused() {
+    let p = Project::new("circle-linear");
+    let arc = p.circle(&tilted(&[0.0, 7.75, 15.5, 23.25, 31.0], |_| 0.0));
+    let ask = |circle: &str, u: f64| [("element", s(circle)), ("name", s("m")), ("u_point", n(u))];
+    assert!(p.refused(&ask(&arc, 1e-4)).contains("not_linear"));
+    near(number(&p.derive(&arc, 1e-6, &[]), &["u_diameter"]), 5.78e-5, 1e-2);
+    // A unit that was forgotten: 1 mm typed as 1 m.
+    let whole = p.circle(&tilted(&even(8), |_| 0.0));
+    assert!(p.refused(&ask(&whole, 1.0)).contains("not_linear"));
+
+    let normal = [1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0];
+    let mut wavy = tilted(&even(8), |_| 0.0);
+    for (i, point) in wavy.iter_mut().enumerate() {
+        (0..3).for_each(|k| point[k] += normal[k] * if i % 2 == 0 { 1e-3 } else { -1e-3 });
+    }
+    let made = p.derive(&p.circle(&wavy), 1e-6, &[]);
+    near(number(&made, &["out_of_plane"]), 1e-3 * 1.6f64.sqrt(), 1e-6);
+    let doubts = texts(&made, "doubts");
+    assert!(doubts.len() == 1 && doubts[0].contains("out of the plane"), "{doubts:?}");
 }
 
 /// The definition says what the handler gives.

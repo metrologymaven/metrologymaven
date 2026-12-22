@@ -77,7 +77,9 @@ def case(name, method, angles, d):
     left = [v - a * x - b * y for (x, y), v in zip(exact, dev)]
     near = lambda q: bits(q.numerator / q.denominator + 0.0)  # noqa: E731
     return {"name": name, "method": method, "directions": [bits(v) for p in u for v in p], "d": [bits(v) for v in d],
-            "diameter": near(2 * r), "roundness": near(max(left) - min(left))}
+            "diameter": near(2 * r),
+            # The first order leaves the centre of these open if two opposite points carry the circle.
+            "roundness": near(max(left) - min(left)) if method in ("ls", "mz") else None}
 
 
 def cases():

@@ -27,8 +27,16 @@
 //! # Parameters (pinned; first failure wins)
 //!
 //! Method and output; 3 to [`MAX_POINTS`] directions, at least 4 with `mz` (`point_count`); each a unit vector to 1e-9
-//! (`direction`); with `mc` and `mi` no gap between neighbours of half a circle or more (`gap`), or the circle would
+//! (`direction`); no roundness with `mc` and `mi` (`no_roundness`); with `mz` neighbours at least [`MIN_APART`] apart
+//! (`too_close`); with `mc` and `mi` no gap between neighbours of half a circle or more (`gap`), or the circle would
 //! have no limit; and directions that determine three unknowns (`undetermined`), so not all at two places.
+//!
+//! # What the first order cannot decide
+//!
+//! If two opposite points carry the circle of `mc` or `mi`, the centre can move across them, `b` say, without a change
+//! of the first order. The diameter stays the same. The roundness does not, and `b^2 / (2 R)` decides it, which is not
+//! here. With points that are nearly opposite it depends on the size as well. Two points at nearly the same place can
+//! decide a minimum zone alone and leave its diameter open in the same way. So these are refused.
 //!
 //! Determinism: D0. KNP-1: no FMA, no `f64::min`/`max`.
 
@@ -52,6 +60,8 @@ pub const MAX_POINTS: usize = 64;
 pub const OUTPUT_PORT: &str = "y";
 /// Most steps of the search for a minimum.
 pub const MAX_STEPS: usize = 1000;
+/// How far apart neighbours have to be for a minimum zone, in radians, or nearly so: 2 sin(x / 2).
+pub const MIN_APART: f64 = 0.01;
 /// How far the length of a direction may be from 1.
 const UNIT: f64 = 1e-9;
 /// A pivot smaller than this part of the largest one leaves an unknown open.
@@ -181,9 +191,20 @@ impl CircleParams {
         }
         check_directions(&directions)?;
         let p = CircleParams { directions, method, output };
-        if matches!(method, FitMethod::Circumscribed | FitMethod::Inscribed) {
-            let sorted = p.sorted();
-            let next = sorted.iter().skip(1).chain(sorted.first());
+        let sorted = p.sorted();
+        let next = sorted.iter().skip(1).chain(sorted.first());
+        if method == FitMethod::MinimumZone {
+            let apart = |a: usize, b: usize| {
+                let ([ax, ay], [bx, by]) = (p.at(a), p.at(b));
+                (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+            };
+            if sorted.iter().zip(next).any(|(a, b)| apart(*a, *b) < MIN_APART * MIN_APART) {
+                return bad("too_close");
+            }
+        } else if method != FitMethod::LeastSquares {
+            if output == Output::Roundness {
+                return bad("no_roundness");
+            }
             // A little less than 4 is a neighbour at the same place, turned back by the rounding.
             let gap = |key: f64| (2.0 - UNIT..4.0 - UNIT).contains(&key);
             if sorted.iter().zip(next).any(|(a, b)| gap(p.key(*a, *b))) {
@@ -490,6 +511,8 @@ pub struct Arrangement {
     pub largest_gap: f64,
     /// The root of the sum of the squared radial residuals over `n - 3`. Three points have none.
     pub scatter: Option<f64>,
+    /// The same of the distances from the plane.
+    pub out_of_plane: Option<f64>,
 }
 
 /// The arrangement of `points` around the circle with the centre `centre` in `plane` and the radius `radius`.
@@ -506,6 +529,9 @@ pub fn arrangement(
         (px - ox) * x + (py - oy) * y + (pz - oz) * z
     };
     let (mut directions, mut angles, mut residuals) = (Vec::new(), Vec::new(), Vec::new());
+    let ([ux, uy, uz], [vx, vy, vz]) = (plane.u, plane.v);
+    let normal = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    let mut heights = Vec::new();
     for p in points {
         let (x, y) = (along(p, &plane.u) - centre[0], along(p, &plane.v) - centre[1]);
         let length = f::hypot(x, y).map_err(bad)?;
@@ -515,6 +541,7 @@ pub fn arrangement(
         directions.push([x / length, y / length]);
         angles.push(f::atan2(y, x).map_err(bad)?);
         residuals.push(length - radius);
+        heights.push(along(p, &normal));
     }
     let factor = ls_diameter_spread(&directions)?;
     angles.sort_by(f64::total_cmp);
@@ -525,14 +552,21 @@ pub fn arrangement(
             largest_gap = b - a;
         }
     }
-    let scatter = match points.len() {
-        0..=3 => None,
+    let spread = |of: &[f64]| match points.len() {
+        0..=3 => Ok(None),
         n => {
-            let sum = red::sum_sq(&residuals).map_err(bad)?;
-            Some(f::sqrt(sum / (n - 3) as f64).map_err(bad)?)
+            let sum = red::sum_sq(of).map_err(bad)?;
+            f::sqrt(sum / (n - 3) as f64).map(Some).map_err(bad)
         }
     };
-    Ok(Arrangement { factor, largest_gap, scatter })
+    Ok(Arrangement { factor, largest_gap, scatter: spread(&residuals)?, out_of_plane: spread(&heights)? })
+}
+
+/// Whether a least-squares diameter follows points with the standard uncertainty `u_point` in a straight line. Not if
+/// `u_diameter` is more than 0.05 of the diameter: on an arc the diameter goes with one over the height of the arc.
+/// And not if `u_point^2 / radius`, about the shift of the mean that is left out, is more than 0.1 `u_diameter`.
+pub fn follows_straight(u_point: f64, u_diameter: f64, radius: f64) -> bool {
+    u_diameter <= 0.1 * radius && u_point * u_point <= 0.1 * u_diameter * radius
 }
 
 /// The standard uncertainty of a sum of two independent parts.

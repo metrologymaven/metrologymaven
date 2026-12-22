@@ -63,6 +63,7 @@ fn result_schema() -> CValue {
             ("map", list("What to give unc.bind_model@1 as map: the diameter is the measured value.")),
             ("model", described("string", "The text of the model, for unc.create_model@1.")),
             ("model_digest", digest("SHA-256 of the model.")),
+            ("out_of_plane", saying(length(), "How far the points lie from the plane of the circle, as a standard deviation. Missing with three points.")),
             ("points", described("integer", "How many points the circle was fitted to.")),
             ("reference", described("string", "What to give unc.bind_model@1 as model, once it is stored.")),
             ("scatter", saying(length(), "How far the points scatter about the circle, as a standard deviation. Missing with three points.")),

@@ -7,6 +7,7 @@ kind: task
 status: leaf
 phase: P1a
 size: M
+built_in: [fid-kunc]
 owners: []
 claimed_by:
 satisfies: [REQ-UNC.MODEL.CONTRIB-002]

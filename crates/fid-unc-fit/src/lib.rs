@@ -16,12 +16,12 @@ use std::collections::BTreeMap;
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{EntityId, Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_fit::contract::{Constraint, FitParams, FittedFeature, Method, Primitive};
+use fid_fit::contract::{AlgorithmId, Constraint, FitParams, FittedFeature, Method, Primitive};
 use fid_fit::ls_lin::projection_frame;
 use fid_fit_cmd::{element_type, num, obj, shape, text};
 use fid_geo_cmd::given::points_of;
 use fid_geo_cmd::valued;
-use fid_kunc::contrib::circle::{arrangement, scatters_more, Arrangement, CircleError, Plane};
+use fid_kunc::contrib::circle::{arrangement, follows_straight, scatters_more, Arrangement, CircleError, Plane};
 use fid_kunc::contrib::linear::{self, LinearParams, Term};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{
@@ -124,19 +124,19 @@ impl Circle {
             return Err(BusError::Validation(ValidationReason::BadReference, Detail::new(&m)));
         };
         let (digest, value) = valued::current_value(view, element, &kind, &stage)?;
-        shape::check(value).map_err(tree)?;
-
         let algorithm = match member(value, &["algorithm"]) {
             Some(CValue::Str(a)) => a.as_str(),
             _ => "",
         };
-        // `fit.<feature>.<method>@<version>`.
-        if algorithm.split('@').next().and_then(|a| a.rsplit('.').next()) != Some("ls") {
+        // A constructed circle has the algorithm of its construction.
+        let made = AlgorithmId::parse(algorithm).map_err(|_| internal("the algorithm of the circle"))?;
+        if (made.module.as_str(), made.method.as_str()) != ("fit", "ls") {
             return Err(unmet(&format!(
                 "not_least_squares: the circle comes from {algorithm}; only the diameter of a least-squares circle follows \
                  from its points in a straight line"
             )));
         }
+        shape::check(value).map_err(tree)?;
         if member(value, &["params", "constraints", "radius"]).is_some() {
             return Err(unmet(
                 "fixed_radius: the circle was fitted with a given radius, so its points do not decide it",
@@ -219,8 +219,10 @@ impl Answer {
             ("reference", text(&format!("{}#{}", self.model.id(), self.model.digest()))),
             ("u_diameter", num(self.u_diameter)),
         ]);
-        if let (CValue::Obj(o), Some(s)) = (&mut out, self.arrangement.scatter) {
-            o.insert("scatter".to_owned(), num(s));
+        if let CValue::Obj(o) = &mut out {
+            for (key, s) in [("out_of_plane", self.arrangement.out_of_plane), ("scatter", self.arrangement.scatter)] {
+                o.extend(s.map(|s| (key.to_owned(), num(s))));
+            }
         }
         Ok(out)
     }
@@ -307,7 +309,25 @@ pub fn derive_circle_model(
     let common = 2.0 * asked.u_common.unwrap_or(0.0);
     let u_diameter = fid_kunc::contrib::circle::together(u_points, common).map_err(circle_error)?;
 
+    if !follows_straight(asked.u_point, u_points, circle.radius) {
+        return Err(unmet(&format!(
+            "not_linear: with u_point {:.2e} m the diameter would have a standard uncertainty of about {u_points:.2e} m at \
+             a radius of {:.2e} m, and it no longer follows the points in a straight line; measure a larger part of the \
+             circle, or check the unit of u_point",
+            asked.u_point, circle.radius
+        )));
+    }
+
     let mut doubts = Vec::new();
+    if let Some(s) = a.out_of_plane {
+        if scatters_more(s, asked.u_point, points).map_err(circle_error)? {
+            doubts.push(format!(
+                "The points lie {s:.2e} m out of the plane of the circle, more than independent errors of {:.2e} m \
+                 explain. They may not belong to one circle, and the model does not see it.",
+                asked.u_point
+            ));
+        }
+    }
     if let Some(s) = a.scatter {
         if scatters_more(s, asked.u_point, points).map_err(circle_error)? {
             doubts.push(format!(

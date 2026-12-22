@@ -793,7 +793,7 @@
     "0000000000000000"
    ],
    "diameter": "3eb0c6f7a0b5ed8d",
-   "roundness": "3eb0c6f7a0b5ed8c"
+   "roundness": null
   },
   {
    "name": "seeded 0",
@@ -830,7 +830,7 @@
     "bec4447b5f38ee87"
    ],
    "diameter": "3eca194aa02bc3b0",
-   "roundness": "3ed01f135060ad7f"
+   "roundness": null
   },
   {
    "name": "seeded 1",
@@ -852,7 +852,7 @@
     "be9c45a9abb1193d"
    ],
    "diameter": "3e89310016aa5b00",
-   "roundness": "3eb962a310491f0d"
+   "roundness": null
   },
   {
    "name": "seeded 2",
@@ -874,7 +874,7 @@
     "be838ef6d0c9b8a0"
    ],
    "diameter": "bea703c94f105bad",
-   "roundness": "3ea1a8a9348c4c85"
+   "roundness": null
   },
   {
    "name": "seeded 3",
@@ -905,7 +905,7 @@
     "3eb1ad7f45d10987"
    ],
    "diameter": "3ec5fddcb2d54d41",
-   "roundness": "3ec7e551dfc7e4d1"
+   "roundness": null
   },
   {
    "name": "seeded 4",
@@ -939,7 +939,7 @@
     "be8fe7638b325b10"
    ],
    "diameter": "3ebc48dd55a071de",
-   "roundness": "3ec325b63c1f4eed"
+   "roundness": null
   },
   {
    "name": "seeded 5",
@@ -976,7 +976,7 @@
     "3e9fec858be52b71"
    ],
    "diameter": "3ec9cadc63c48ecb",
-   "roundness": "3ec91d35121a0392"
+   "roundness": null
   },
   {
    "name": "seeded 6",
@@ -1004,7 +1004,7 @@
     "be81210fac970f63"
    ],
    "diameter": "3e8028d61ca45319",
-   "roundness": "3eb8f7f7a8bcc42e"
+   "roundness": null
   },
   {
    "name": "seeded 7",
@@ -1026,7 +1026,7 @@
     "3ec0b60f492091ce"
    ],
    "diameter": "3ec8e7cabace5022",
-   "roundness": "3ed51528f086ad40"
+   "roundness": null
   },
   {
    "name": "seeded 8",
@@ -1048,7 +1048,7 @@
     "3ebfc6bd4ed99258"
    ],
    "diameter": "3ec60925009b7b4e",
-   "roundness": "3ec06ced6018559e"
+   "roundness": null
   },
   {
    "name": "seeded 9",
@@ -1079,7 +1079,7 @@
     "bec43278b052ca20"
    ],
    "diameter": "3eb11160b411cb9c",
-   "roundness": "3ec72e595d7b331a"
+   "roundness": null
   },
   {
    "name": "seeded 10",
@@ -1110,7 +1110,7 @@
     "3e61bec6deab103e"
    ],
    "diameter": "3ea711848691b643",
-   "roundness": "3ece3daf08d58b2b"
+   "roundness": null
   },
   {
    "name": "seeded 11",
@@ -1138,7 +1138,7 @@
     "be9ece14280c37fc"
    ],
    "diameter": "3ec9097fc5e1db5c",
-   "roundness": "3ecb1f51d3ff1532"
+   "roundness": null
   },
   {
    "name": "one point out of four",
@@ -1160,7 +1160,7 @@
     "0000000000000000"
    ],
    "diameter": "3b62819f7200581b",
-   "roundness": "3eb0c6f7a0b5ed8c"
+   "roundness": null
   },
   {
    "name": "seeded 0",
@@ -1191,7 +1191,7 @@
     "bea019d02c6a4189"
    ],
    "diameter": "bec18667935169de",
-   "roundness": "3ed0da8930d137a6"
+   "roundness": null
   },
   {
    "name": "seeded 1",
@@ -1228,7 +1228,7 @@
     "3ea9b2b8891ddbe4"
    ],
    "diameter": "bec033e05f54fe56",
-   "roundness": "3ec6288cbb0de97f"
+   "roundness": null
   },
   {
    "name": "seeded 2",
@@ -1259,7 +1259,7 @@
     "be46b9020ff64183"
    ],
    "diameter": "bec7c83b9f2b0e76",
-   "roundness": "3ec394368dce31e1"
+   "roundness": null
   },
   {
    "name": "seeded 3",
@@ -1290,7 +1290,7 @@
     "be73dbdee3bb2210"
    ],
    "diameter": "be9a64ef1bb6a72f",
-   "roundness": "3ebd8e70a774758a"
+   "roundness": null
   },
   {
    "name": "seeded 4",
@@ -1312,7 +1312,7 @@
     "3eb9066bbf1359f7"
    ],
    "diameter": "3e92dabbb02e9298",
-   "roundness": "3e69e6cc861e3dff"
+   "roundness": null
   },
   {
    "name": "seeded 5",
@@ -1346,7 +1346,7 @@
     "3e94d03594af2ed4"
    ],
    "diameter": "bec4e5883409dc08",
-   "roundness": "3ec27f3b2cd87a15"
+   "roundness": null
   },
   {
    "name": "seeded 6",
@@ -1377,7 +1377,7 @@
     "beb91a29dbca5ed3"
    ],
    "diameter": "beb738397c5652f1",
-   "roundness": "3ed2da53fb6d388f"
+   "roundness": null
   },
   {
    "name": "seeded 7",
@@ -1411,7 +1411,7 @@
     "3e91a180e6b6818a"
    ],
    "diameter": "be97846e444a15e8",
-   "roundness": "3eb1d4938c4aa6ec"
+   "roundness": null
   },
   {
    "name": "seeded 8",
@@ -1436,7 +1436,7 @@
     "3ebba8d7ee6cacf5"
    ],
    "diameter": "becb8f7cd2dfa31e",
-   "roundness": "3ed3afadc34b8225"
+   "roundness": null
   },
   {
    "name": "seeded 9",
@@ -1464,7 +1464,7 @@
     "3ec266573ba84362"
    ],
    "diameter": "bec27cef25c46e25",
-   "roundness": "3ec6038b1aea0d71"
+   "roundness": null
   },
   {
    "name": "seeded 10",
@@ -1501,7 +1501,7 @@
     "beb728c60633548f"
    ],
    "diameter": "bec3fe965d40d71c",
-   "roundness": "3ec5465bbbc65fbb"
+   "roundness": null
   },
   {
    "name": "seeded 11",
@@ -1532,7 +1532,7 @@
     "be8f7b87b098c5c5"
    ],
    "diameter": "bebd8a4f6d0ed6c1",
-   "roundness": "3ebe0382cce3fc72"
+   "roundness": null
   },
   {
    "name": "quarter",

@@ -190,8 +190,10 @@ fn no_line(e: &PropagateError) -> Option<&'static str> {
         PropagateError::Engine(LpuError::Comb(
             c @ (CombError::Tangent { .. } | CombError::Num(_) | CombError::TooLarge),
         )) => Some(match c {
-            // What the operator itself says, such as no_derivative.
-            CombError::Tangent { error: TanError::Provider { error, .. }, .. } => error.code,
+            // The operator says that it has none. Its other errors are faults and no reason of this kind.
+            CombError::Tangent { error: TanError::Provider { error, .. }, .. } if error.code == "no_derivative" => {
+                error.code
+            }
             c => c.code(),
         }),
         _ => None,
