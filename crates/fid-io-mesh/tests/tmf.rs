@@ -63,6 +63,50 @@ fn packages() {
         }
     }
 }
+/// Fields of 64 bits are read in a small file too: before the parts, in the directory and at the end.
+#[test]
+fn zip64() {
+    let cube = load("cube_mm").unwrap();
+    let same = |model: Model| assert_eq!(model.items[0].geometry.mesh, cube.items[0].geometry.mesh);
+    same(load("zip64").unwrap());
+
+    // The end of the same file written the other way: a record of 64 bits, a pointer to it, and the old
+    // record with all ones in the fields that moved.
+    let file = fs::read(dir().join("zip64.3mf")).unwrap();
+    let (body, end) = file.split_at(file.len() - 22);
+    let field = |at: usize| u32::from_le_bytes(end[at..at + 4].try_into().unwrap()) as u64;
+    let (count, size, start) = (u16::from_le_bytes([end[10], end[11]]) as u64, field(12), field(16));
+    let wide = |count: u64, start: u64| {
+        let mut out = body.to_vec();
+        let at = out.len() as u64;
+        out.extend(b"PK\x06\x06");
+        out.extend(44u64.to_le_bytes());
+        out.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for value in [count, count, size, start] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(b"PK\x06\x07\0\0\0\0");
+        out.extend(at.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([0xff; 12]);
+        out.extend([0, 0]);
+        out
+    };
+    let open = |bytes: &[u8]| read(bytes, None, false, &mut budget());
+    same(open(&wide(count, start)).unwrap());
+    for broken in [wide(count + 1, start), wide(count, start + 1), wide(u64::MAX, start), wide(count, u64::MAX)] {
+        assert!(open(&broken).is_err());
+    }
+    // Cut or changed anywhere, it is an answer and not a crash.
+    let good = wide(count, start);
+    for at in 0..good.len() {
+        let mut bytes = good.clone();
+        bytes[at] ^= 0xff;
+        let _ = open(&bytes);
+        let _ = open(&good[..at]);
+    }
+}
 #[test]
 fn registered() {
     let mut reg = Registry::new();

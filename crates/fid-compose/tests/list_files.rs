@@ -269,3 +269,52 @@ fn an_agent_may_list() {
     assert_eq!(answer.outcome, Outcome::Computed, "{answer:?}");
     assert_eq!(names(&answer.result.unwrap(), "files"), ["a.stl"]);
 }
+
+/// Beyond the first thousand, a part of the name finds a file. What is left out is counted.
+#[test]
+fn a_part_of_the_name_finds_a_file() {
+    let place = Place::new("list-part");
+    for i in 0..1005 {
+        place.put(&format!("in/day {}/Scan {i}.stl", i % 3), "");
+    }
+    place.put("in/.trash/Scan 7.stl", "");
+    place.put("in/.DS_Store", "");
+    let part = |text: &str| place.list(&[("recursive", V::Bool(true)), ("name", s(text))]);
+    let answer = part("sCAN 1004.");
+    assert_eq!(names(&answer, "files"), ["Scan 1004.stl"]);
+    assert!(notes(&answer).contains("2 hidden files or folders are left out."), "{}", notes(&answer));
+    let V::Obj(fields) = &answer else { panic!() };
+    assert_eq!(fields["complete"], V::Bool(true));
+    assert_eq!(names(&part("day"), "folders"), ["day 0", "day 1", "day 2"]);
+    assert!(notes(&part("bolt")).contains("No file here has this text in its name."));
+}
+
+/// A tree with more folders than the program may have files open is listed to its end, and only a folder
+/// that is closed for this user is called so.
+#[test]
+fn a_wide_tree_needs_few_open_files() {
+    const FOLDERS: usize = 700;
+    if std::env::var_os("FID_FEW_FILES").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let test = "a_wide_tree_needs_few_open_files";
+        let run = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 256 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(me)
+            .arg(test)
+            .env("FID_FEW_FILES", "1")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert!(String::from_utf8_lossy(&run.stdout).contains("1 passed"), "the test ran");
+        return;
+    }
+    let place = Place::new("list-wide");
+    for i in 0..FOLDERS {
+        place.put(&format!("in/{i}/a.stl"), "");
+    }
+    let answer = place.list(&[("recursive", V::Bool(true))]);
+    let total = |key| text_at(&answer, &[key]).unwrap();
+    assert_eq!((total("files_total"), total("folders_total")), (FOLDERS.to_string(), FOLDERS.to_string()));
+    let closed = items(&answer, "folders").iter().filter(|f| text_at(f, &["reason"]).is_some()).count();
+    assert_eq!(closed, 0);
+}

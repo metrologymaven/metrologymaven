@@ -73,10 +73,25 @@ impl RootSet {
         };
         let open = |path: &PathBuf| if path.as_os_str().is_empty() { root.try_clone() } else { root.open_dir(path) };
         let mut found = Folder { entries: Vec::new(), complete: true };
-        let mut pending = vec![(open(&start).map_err(failed)?, handle.rel.components().to_vec(), start, 0)];
+        // A folder is opened when its turn comes, so that a tree of any width needs few open files.
+        let mut pending = vec![(None, handle.rel.components().to_vec(), start, 0)];
         let mut seen = 0usize;
-        while let Some((dir, names, path, depth)) = pending.pop() {
-            for entry in dir.entries().map_err(failed)? {
+        while let Some((place, names, path, depth)) = pending.pop() {
+            let below = match (open(&path).and_then(|dir| dir.entries()), place) {
+                (Ok(entries), _) => entries,
+                (Err(e), None) => return Err(failed(e)),
+                (Err(e), Some(place)) => {
+                    match found.entries.get_mut(place) {
+                        Some(Entry { kind, .. }) if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) => {
+                            *kind = EntryKind::ClosedFolder;
+                        }
+                        // Gone in the meantime, or the system cannot open it now.
+                        _ => found.complete = false,
+                    }
+                    continue;
+                }
+            };
+            for entry in below {
                 let Ok(entry) = entry else {
                     found.complete = false;
                     continue;
@@ -104,13 +119,11 @@ impl RootSet {
                 } else {
                     plain(&meta)
                 };
-                let mut kind = kind;
                 if kind == EntryKind::Folder && recursive {
-                    let below = path.join(&name);
-                    match open(&below) {
-                        Ok(dir) if depth < MAX_DEPTH => pending.push((dir, here.clone(), below, depth + 1)),
-                        Ok(_) => found.complete = false,
-                        Err(_) => kind = EntryKind::ClosedFolder,
+                    if depth < MAX_DEPTH {
+                        pending.push((Some(found.entries.len()), here.clone(), path.join(&name), depth + 1));
+                    } else {
+                        found.complete = false;
                     }
                 }
                 found.entries.push(Entry { path: here, kind });
