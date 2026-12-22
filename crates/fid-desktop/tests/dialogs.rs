@@ -146,3 +146,34 @@ fn why_opens_from_a_row_of_the_results() {
     assert!(session.activate("viz.why/actions/replay"));
     assert_eq!(session.problems().len(), 1);
 }
+
+/// VIZ.SHELL.DOCK.RAIL on a real project: AC-3 (undo) and AC-4 (a step opens a form, runs nothing).
+#[test]
+fn the_workflow_bar_follows_the_project_and_opens_forms() {
+    use fid_shell::StepState::{self, Done, Todo};
+    let project = Project::new("rail");
+    let mut session = project.open(OpenMode::Write);
+    let states = |session: &Session| session.rail().statuses().iter().map(|s| s.state).collect::<Vec<StepState>>();
+    assert_eq!(states(&session), [Todo, Todo, Todo]);
+    // The first entry of a project cannot be undone.
+    commit(&mut session, "project.create_part@1", &[("label", s("P"))]);
+    points(&mut session, "Scan", sheet(4, |_, _| 0.));
+    assert_eq!(states(&session), [Done, Todo, Todo]);
+    let undo = session.submit("journal.undo@1", obj(&[])).unwrap();
+    assert_eq!(undo.outcome, fid_surface::Outcome::Committed, "{undo:?}");
+    assert_eq!(states(&session), [Todo, Todo, Todo]);
+    session.submit("journal.redo@1", obj(&[])).unwrap();
+    let entries = project.entries();
+    let shown = see(&mut session, "rail");
+    let step =
+        |h: &&fid_desktop::paint::Hit| matches!(&h.target, Target::Widget { id, .. } if id == "viz.rail/surface/start");
+    let hit = shown.frame.hits.iter().find(step).unwrap().clone();
+    session.press(&hit, SelectMode::Replace).unwrap();
+    assert_eq!(session.dialog(), Some(FORM));
+    assert_eq!(session.form().unwrap().command().as_str(), "mesh.polygonize_cloud@1");
+    assert_eq!(project.entries(), entries);
+    session.key(Key::Escape, Mods::default());
+
+    compared(&mut session);
+    assert_eq!(states(&session), [Done, Done, Todo], "a comparison without a colour map is not known");
+}

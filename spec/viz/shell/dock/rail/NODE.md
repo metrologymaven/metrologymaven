@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-shell]
 satisfies: [REQ-VIZ.SHELL.DOCK-004]
 covers: []
 depends_on: [VIZ.SHELL.DOCK.HOST, CORE.PRJ.TREE, CORE.DEP.PROP, GEO.SEL.QUERY]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.DOCK.RAIL: Workflow rail driven by the dependency graph

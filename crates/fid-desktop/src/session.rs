@@ -13,9 +13,10 @@ use fid_render::scene::idtab::Slot;
 use fid_shell::{
     AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, EntityRef, FixActivation,
     FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi, ProblemSeverity,
-    ProblemsPanel, ResultOutcome, ResultRow, ResultsPanel, ScriptFontTable, SelectMode, ShellBus, SplitAxis, StatusBar,
-    ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiStyleToken, UiText, WhyPanel, WidgetId, WindowRect,
-    EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
+    ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, ScriptFontTable, SelectMode, ShellBus, SplitAxis,
+    StatusBar, ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiStyleToken, UiText, WhyPanel, WidgetId,
+    WindowRect, WorkflowRail, EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID, RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID,
+    WHY_PANEL_ID,
 };
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
@@ -102,6 +103,7 @@ pub struct Session {
     /// The dialog over the window, which takes every key and press while it is open.
     dialog: Option<PanelId>,
     why: Arc<Mutex<WhyPanel>>,
+    rail: Arc<Mutex<WorkflowRail>>,
     read_only: bool,
     /// Elements whose saved visibility flag is off, which no viewport shows.
     saved_off: BTreeSet<String>,
@@ -172,8 +174,13 @@ impl Session {
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
+        let steps = RailSpec::from_json_bytes(include_bytes!("../rail-scan.json")).map_err(|e| fault("steps", &e))?;
+        let rail = Arc::new(Mutex::new(WorkflowRail::new(steps)));
+        dock.register(WorkflowRail::panel_decl(Arc::clone(&rail))?)?;
         dock.set_status_bar(Arc::clone(&status));
         dock.apply_dock_snapshot(Some(default_layout()?), Vec::new())?;
+        // The bar across the window is no part of the dock layout.
+        dock.float_panel(&panel(RAIL_PANEL_ID)?, 0, WindowRect { x: 0, y: 0, width: 640, height: 48 })?;
 
         let theme = ThemeRuntime::load_or_fallback(None, ThemeSetting::Light, ThemeId::Light);
         let camera = default_view_state(1280, 720).camera;
@@ -202,6 +209,7 @@ impl Session {
             dialogs,
             dialog: None,
             why,
+            rail,
             read_only: false,
             saved_off: BTreeSet::new(),
             unfitted: true,
@@ -231,6 +239,7 @@ impl Session {
                 self.publish();
                 self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
                 let rows = self.with_view(rows);
+                self.follow_steps(&rows);
                 if let Err(e) = lock(&self.tree).set_rows(rows) {
                     self.report(e.code(), &e.to_string());
                 }
@@ -279,6 +288,22 @@ impl Session {
             row.visible &= !hidden.contains_key(&row.entity_id);
         }
         rows
+    }
+
+    /// Shows how far the job is. A comparison is known by its colour map, because no command lists
+    /// the fields of a project.
+    fn follow_steps(&self, rows: &[TreeRowModel]) {
+        let field = |id: Uuid| TreeRowModel {
+            entity_id: id.to_string(),
+            parent: None,
+            kind: "scan.field".into(),
+            name: String::new(),
+            status: ResultOutcome::NotEvaluated,
+            visible: true,
+        };
+        let mut rows = rows.to_vec();
+        rows.extend(self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| field(f.field)));
+        lock(&self.rail).update(&rows);
     }
 
     /// Asks the bus to publish the viewport with the selection highlighted, and takes the frame.
@@ -546,9 +571,15 @@ impl Session {
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
         let focus = self.focus.as_ref().map(WidgetId::as_str);
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
+        let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let layers = Layers { dock: self.dock.primary_tree(), panels: &panels, top: &[], status: &status, dialog };
-        paint_window(fonts, look, size, layers)
+        let layers = Layers { dock: self.dock.primary_tree(), panels: &panels, top: &top, status: &status, dialog };
+        let mut frame = paint_window(fonts, look, size, layers)?;
+        // The title of the bar takes its whole width.
+        if let Some(bar) = frame.bounds.get("viz.rail/title").copied() {
+            frame.bounds.insert(RAIL_PANEL_ID.into(), bar);
+        }
+        Ok(frame)
     }
 
     /// The accessibility tree of the painted window.
@@ -650,6 +681,11 @@ impl Session {
             if let Some(command) = command {
                 let done = self.dialogs.run(&command, &mut self.bus);
                 self.dialog_step(done);
+            }
+        } else if let Some(step) = id.strip_prefix("viz.rail/").and_then(|p| p.split('/').next()) {
+            let start = lock(&self.rail).start_of(step).cloned();
+            if let Some(start) = start {
+                self.open_form(&start, &BTreeMap::new());
             }
         } else if id.starts_with(PROBLEMS_PANEL_ID) || id.starts_with(WHY_PANEL_ID) {
             self.press_action(id, command);
@@ -982,6 +1018,9 @@ impl Session {
     }
     pub fn results(&self) -> MutexGuard<'_, ResultsPanel> {
         lock(&self.results)
+    }
+    pub fn rail(&self) -> MutexGuard<'_, WorkflowRail> {
+        lock(&self.rail)
     }
     pub fn problems(&self) -> MutexGuard<'_, ProblemsPanel> {
         lock(&self.problems)

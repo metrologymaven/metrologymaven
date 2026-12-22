@@ -372,6 +372,11 @@ impl EntityQuery {
         parts.join(" and ")
     }
 
+    /// The same query without its condition on the status.
+    pub fn for_any_status(&self) -> Self {
+        Self { statuses: BTreeSet::new(), ..self.clone() }
+    }
+
     /// Whether an answer needs the tags, or the bounds, of the entities.
     pub fn needs(&self) -> (bool, bool) {
         (!self.tags.is_empty(), self.within.is_some())
