@@ -50,7 +50,10 @@ def wire(tool):
 
 def called(command, outcome, **more):
     envelope = {"command_id": command, "envelope_version": 1, "outcome": outcome, **more}
-    return {"content": [{"type": "text", "text": canon(envelope).decode()}], "isError": False,
+    filed = ("Nothing has changed: a person has to decide on this request first. If it is approved, everything is "
+             "checked again. This version cannot approve requests yet, so tell the person what you asked for.\n")
+    said = (filed if outcome == "request_filed" else "") + canon(envelope).decode()
+    return {"content": [{"type": "text", "text": said}], "isError": False,
             "structuredContent": envelope}
 
 

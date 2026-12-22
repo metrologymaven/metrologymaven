@@ -74,6 +74,7 @@ use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, FsEffect, PredContext, Undo};
 use fid_run::bus::RUN_STAGE_OPENED;
 use fid_store::{OpenMode, ProjectLocation, Store, StoreWarning};
+use fid_types::{CommandId, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -746,6 +747,10 @@ impl Composition {
             namespace: open.namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        // An agent that asks for one of these files a request, and a person should not find some that cannot work.
+        for (id, _) in self.defs.iter().filter(|(_, def)| def.side_effect == SideEffect::W3) {
+            bus.check_before_filing(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?)?;
+        }
         let parts: Arc<dyn CallParts> = state.clone();
         Ok((Arc::new(LocalBus::new(bus, parts, upgrades)), state))
     }

@@ -229,6 +229,51 @@ fn freeze_as(base: &Path, person: bool, name: &str) -> Envelope {
     ask(&mut as_who(base, PortKind::Cli, person, true), FREEZE, &params)
 }
 
+/// An agent that asks for a release files a request, but not for one that cannot be: the command looks first.
+#[test]
+fn an_agent_asks_only_for_what_can_be_frozen() {
+    let base = freezing("ask");
+    let roots = Roots::from_value(&CValue::Arr(
+        [("work", "export", base.clone()), ("in", "import", base.join("in"))]
+            .map(|(id, kind, dir)| {
+                let s = |t: &str| CValue::Str(t.into());
+                obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+            })
+            .into(),
+    ));
+    let whole = fid_compose::Composition::workspace().unwrap();
+    let mut h = fid_compose::InProcessHost::with_agent(plain_host(), "claude", roots.unwrap(), whole).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let (good, made_up) = (reviewed(), format!("sha256:{}", "ab".repeat(32)));
+    let mut freeze = |from: &str, digest: &str| {
+        let params = [
+            ("name", FIXTURE),
+            ("from", from),
+            ("source_digest", digest),
+            ("result_digest", digest),
+            ("select", "root:in/sel.txt"),
+        ];
+        ask(&mut t, FREEZE, &params)
+    };
+    let before = journal_headers(&base.join("p")).len();
+    for (from, digest) in [("root:in/reviewed", made_up.as_str()), ("root:in/nothing", good.as_str())] {
+        let refused = freeze(from, digest);
+        assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
+    }
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let filed = freeze("root:in/reviewed", &good);
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    assert!(freezes(&base).is_empty());
+    // The same for a script and a program that nobody registered.
+    for (command, key) in [("script.release@1", "script"), ("program.release@1", "program")] {
+        let id = if key == "script" { "none" } else { "01900000-0000-7000-8000-000000000001" };
+        let refused = ask(&mut t, command, &[(key, id), ("expected_digest", &made_up)]);
+        let code = refused.error.as_ref().map(|e| e.code.clone());
+        assert_eq!((refused.outcome.clone(), code), (Outcome::Failed, Some(ErrorCode::NotFound)), "{refused:?}");
+    }
+}
+
 /// The entries of `rdl.freeze_release@1`.
 fn freezes(base: &Path) -> Vec<CValue> {
     let is = |h: &CValue| text_at(h, &["command", "id"]).as_deref() == Some("rdl.freeze_release");

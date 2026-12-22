@@ -786,6 +786,39 @@ fn ac3_request_only_files_one_request() {
     assert_eq!(folds[0].header.ai_assistance, AiAssistance::Executed);
 }
 
+/// Only for a command that the program names, a dry run of the handler decides whether a request could be approved at
+/// all. What cannot is refused with the reason of the handler, and nothing is written.
+#[test]
+fn a_request_that_cannot_work_is_not_filed() {
+    let request =
+        |target: &str| Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#)));
+    let h = harness("cannot");
+    // Not named: filed without a look, as before.
+    let filed = h.run("mcp", &request("refuse")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (0, 1));
+
+    let mut h = harness("cannot-named");
+    h.bus.check_before_filing(cid("test.request@1")).unwrap();
+    let before = (h.tail(), h.head());
+    let mut dry = request("refuse");
+    dry.dry_run = true;
+    for refused in [request("refuse"), dry] {
+        assert_err(h.run("mcp", &refused), "precondition", "false");
+    }
+    assert_eq!((h.tail(), h.head()), before);
+    // One that can work is filed, and its handler has changed nothing.
+    let filed = h.run("mcp", &request("a")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!(h.tail().unwrap().0, 1);
+    let hidden = h.bus.check_before_filing(cid("test.nothing@1"));
+    assert_err(
+        hidden.map(|()| CommandResult::WouldFile { command: cid("test.nothing@1") }),
+        "internal",
+        "invariant_violated",
+    );
+}
+
 /// REQ-003 with CORE.BUS.POL.PROJ: a person approves the filed request; the commit carries the
 /// `RequestApproved` event and the request book (an origin-bound commit hook) folds it; a
 /// second approval is refused, so an approval cannot be replayed.

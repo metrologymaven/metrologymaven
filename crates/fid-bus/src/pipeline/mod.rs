@@ -647,6 +647,8 @@ pub(crate) struct BusHandle {
 pub struct Bus {
     pub(crate) handle: BusHandle,
     long_running: BTreeSet<CommandId>,
+    /// See [`Bus::check_before_filing`].
+    checked_before_filing: BTreeSet<CommandId>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
 }
@@ -1626,7 +1628,13 @@ impl Bus {
                 poisoned: AtomicBool::new(false),
             }),
         };
-        Bus { handle, long_running: BTreeSet::new(), scheduler: None, snapshot_provider: None }
+        Bus {
+            handle,
+            long_running: BTreeSet::new(),
+            checked_before_filing: BTreeSet::new(),
+            scheduler: None,
+            snapshot_provider: None,
+        }
     }
 
     /// Registers a commit hook; hooks run in registration order. Call [`Bus::rebuild_hooks`]
@@ -1687,6 +1695,17 @@ impl Bus {
     /// [`StateView::snapshot`] are not present.
     pub fn set_snapshot_provider(&mut self, provider: Arc<dyn StateSnapshotProvider>) {
         self.snapshot_provider = Some(provider);
+    }
+
+    /// Has a request for `command` refused that nobody could approve. For that its handler makes a dry run, for the
+    /// one who asks, before the request is filed. For no other command a handler runs then. One that needs the network
+    /// or a machine is refused with `internal/invariant_violated`: it has no dry run without them. So is one that this bus does not have.
+    pub fn check_before_filing(&mut self, command: CommandId) -> Result<(), BusError> {
+        if self.handle.table.def_by_id(&command).is_none_or(|def| permits_network(def.side_effect)) {
+            return Err(invariant(&format!("{} has no dry run that stays on this computer", command.as_str())));
+        }
+        self.checked_before_filing.insert(command);
+        Ok(())
     }
 
     /// Marks `command` as long-running (`REQ-004`, `AC-4`): live calls passing Stage 5 are
@@ -1801,7 +1820,9 @@ impl Bus {
                 self.handle.env.as_ref(),
             )?;
             match decision {
-                EgressDecision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
+                EgressDecision::File(filing) => {
+                    return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
+                }
                 EgressDecision::Send(cleared) => {
                     let idem_kind = match cleared.request_approval() {
                         Some(a) => {
@@ -1831,7 +1852,9 @@ impl Bus {
                 authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
-                Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
+                Decision::File(filing) => {
+                    return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
+                }
                 Decision::RunApproved(a) => {
                     let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
                     (
@@ -2245,6 +2268,54 @@ impl Bus {
         })))
     }
 
+    /// Refuses a request that nobody could approve: for something that does not exist, with parameters the command
+    /// does not take, while a precondition does not hold, or in conflict with what there is, such as another digest.
+    /// The parameters of a request never change. The command makes its dry run for this, for the one who asks. No other
+    /// error of it is a reason: that the one who asks may not do it is why there is a request. The approval checks
+    /// everything again.
+    fn can_be_approved(
+        &self,
+        call: &Call<'_>,
+        inv: &Invocation,
+        principal: &Principal,
+        (resolved, validated): (&crate::Resolved, &Validated),
+        branch: &str,
+    ) -> Result<(), BusError> {
+        let def = resolved.def();
+        if !self.checked_before_filing.contains(&inv.command) {
+            return Ok(());
+        }
+        resolved.check_preconditions(validated.params(), call.roots)?;
+        let review = match principal.kind() {
+            PrincipalKind::Agent => self.handle.router.review_branch(call.channel)?,
+            _ => None,
+        };
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, self.handle.env.seed(), call.channel.cancel())?
+            .with_review_branch(review)
+            .with_commit_branch(Some(branch))
+            .for_request();
+        let ran = run_stage_with_permits(
+            &self.handle.handlers,
+            inv.command.as_str(),
+            def,
+            call.view,
+            validated.params(),
+            &ctx,
+            true,
+            None,
+            &Cell::new(false),
+        );
+        match ran {
+            Err(
+                e @ (BusError::NotFound(..)
+                | BusError::Validation(..)
+                | BusError::Precondition(..)
+                | BusError::Conflict(..)),
+            ) => Err(e),
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+
     /// REQ-003: a pending request instead of the command. A dry run stops after the route
     /// stage, so it reports the same route refusal or conflict a real filing would.
     fn file(
@@ -2253,7 +2324,7 @@ impl Bus {
         inv: &Invocation,
         principal: &Principal,
         filing: &Filing,
-        validated: &Validated,
+        (resolved, validated): (&crate::Resolved, &Validated),
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
         self.enter(at, Stage::Route)?;
@@ -2284,6 +2355,7 @@ impl Bus {
             }
         };
         self.handle.refuse_if_poisoned()?;
+        self.can_be_approved(call, inv, principal, (resolved, validated), target.branch.as_str())?;
         if inv.dry_run {
             return Ok(CommandResult::WouldFile { command: filing.command().clone() });
         }
