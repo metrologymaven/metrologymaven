@@ -208,12 +208,13 @@ impl CommandTable {
     ) -> Result<CommandTable, TableError> {
         let mut commands = BTreeMap::new();
         let mut names = BTreeSet::new();
+        let mut patterns = schema::Patterns::default();
         for def in defs {
             let name = format!("{}@{}", def.id, def.major);
             let lifecycle = Lifecycle::from_map(&def.lifecycle)
                 .map_err(|e| TableError::Lifecycle { command: name.clone(), message: e.to_string() })?;
-            let schema = Compiled::compile(&def.params_schema);
-            let result_schema = Compiled::compile(&def.result_schema);
+            let schema = Compiled::compile_with(&def.params_schema, &mut patterns);
+            let result_schema = Compiled::compile_with(&def.result_schema, &mut patterns);
             let preds = compile_command(&def, context).map_err(|e| e.to_string());
             let param_types = ParamSchema::from_json_schema(&def.params_schema);
             let key = (def.id.clone(), def.major);

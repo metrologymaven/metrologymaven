@@ -410,13 +410,30 @@ fn ref_target(s: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-struct Builder {
+/// Patterns that are compiled already, by their source. The definitions repeat a few patterns, such as
+/// that of an ID, some hundred times, and compiling them is most of the work of building the table.
+#[derive(Debug, Default)]
+pub(crate) struct Patterns(BTreeMap<String, Pattern>);
+
+impl Patterns {
+    fn get(&mut self, source: &str) -> Result<Pattern, String> {
+        if let Some(known) = self.0.get(source) {
+            return Ok(known.clone());
+        }
+        let new = Pattern::compile(source)?;
+        self.0.insert(source.to_string(), new.clone());
+        Ok(new)
+    }
+}
+
+struct Builder<'p> {
+    patterns: &'p mut Patterns,
     nodes: Vec<Node>,
     positions: BTreeMap<Vec<String>, NodeId>,
     refs: Vec<(NodeId, Vec<String>, Vec<String>)>,
 }
 
-impl Builder {
+impl Builder<'_> {
     fn err(path: &[String], message: &str) -> CompileError {
         CompileError { pointer: show(path), message: message.to_string() }
     }
@@ -606,7 +623,7 @@ impl Builder {
             "minProperties" => o.min_properties = Some(cnt(v)?),
             "pattern" => {
                 let CValue::Str(s) = v else { return Err(bad("pattern must be a string")) };
-                o.pattern = Some(Pattern::compile(s).map_err(|e| bad(&e))?);
+                o.pattern = Some(self.patterns.get(s).map_err(|e| bad(&e))?);
             }
             "format" => {
                 let f = match v {
@@ -650,7 +667,7 @@ impl Builder {
             "patternProperties" => {
                 let CValue::Obj(m) = v else { return Err(bad("patternProperties must be an object")) };
                 for (re, s) in m {
-                    let p = Pattern::compile(re).map_err(|e| bad(&e))?;
+                    let p = self.patterns.get(re).map_err(|e| bad(&e))?;
                     let n = self.child(s, &mut base, &[k, re.as_str()], depth)?;
                     o.pattern_properties.push((p, n));
                 }
@@ -757,7 +774,12 @@ fn quantity_rule(nodes: &[Node], positions: &BTreeMap<Vec<String>, NodeId>) -> R
 impl Compiled {
     /// Compiles a schema (see the module docs for what is refused).
     pub fn compile(schema: &CValue) -> Result<Compiled, CompileError> {
-        let mut b = Builder { nodes: Vec::new(), positions: BTreeMap::new(), refs: Vec::new() };
+        Compiled::compile_with(schema, &mut Patterns::default())
+    }
+
+    /// [`Compiled::compile`], with the patterns that other schemas of the same table have compiled.
+    pub(crate) fn compile_with(schema: &CValue, patterns: &mut Patterns) -> Result<Compiled, CompileError> {
+        let mut b = Builder { patterns, nodes: Vec::new(), positions: BTreeMap::new(), refs: Vec::new() };
         let root = b.build(schema, &mut Vec::new(), 1)?;
         for (id, target, at) in std::mem::take(&mut b.refs) {
             let Some(t) = b.positions.get(&target).copied() else {
