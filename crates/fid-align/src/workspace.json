@@ -438,11 +438,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",
@@ -590,11 +598,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",

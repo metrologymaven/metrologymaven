@@ -137,3 +137,26 @@ fn json_stays_si_and_the_readable_text_does_not() {
     env.result = Some(json("{\"name\":\"a\u{202e}b\u{2028}c\"}"));
     assert!(print(&env, false, true).contains("a\u{fffd}b\u{fffd}c"));
 }
+
+/// The numbers of an alignment that people look at most, with the schema of the program.
+#[test]
+fn the_deviations_of_an_alignment_are_lengths() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let CValue::Obj(top) = parse(&manifest.bytes).unwrap() else { panic!() };
+    let CValue::Arr(commands) = &top["commands"] else { panic!() };
+    let mut seen = 0;
+    for command in commands {
+        let CValue::Obj(c) = command else { panic!() };
+        let CValue::Str(id) = &c["id"] else { panic!() };
+        if !["align.run_321_iterative", "align.run_rps_vector"].contains(&id.as_str()) {
+            continue;
+        }
+        let result = r#"{"deviations":[0.000012,null],"rms":{"primary":"0x3f50624dd2f1a9fc"}}"#;
+        let out = readable(&json(result), Some(&c["result_schema"]), Units::default());
+        let out = String::from_utf8(to_canonical_bytes(&out).unwrap()).unwrap();
+        assert_eq!(out, r#"{"deviations":["0.012 mm",null],"rms":{"primary":"1 mm"}}"#, "{id}");
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+}
