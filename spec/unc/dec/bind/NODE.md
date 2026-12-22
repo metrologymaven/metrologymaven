@@ -43,9 +43,9 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 ## Requirements
 
 - **REQ-UNC.DEC.BIND-001** When `decide.bind_rule@1` runs on characteristics with no existing results under their current resolution, the system shall store the binding with rule ID and version and commit one journal event.
-- **REQ-UNC.DEC.BIND-002** If any affected characteristic already has a result, then `decide.bind_rule@1` shall fail with `results_exist_use_change_rule` and commit nothing.
-- **REQ-UNC.DEC.BIND-003** When `decide.change_rule@1` runs, the system shall require a reason, store the new binding, mark every existing result under the old resolution with `rule_changed_after_measurement` (old rule, new rule, reason, principal, journal time) and commit all of it as one journal event.
-- **REQ-UNC.DEC.BIND-004** When an agent or script principal binds or changes a rule, the system shall record and show which kind of principal it was and its name, and shall treat the binding like one of a person.
+- **REQ-UNC.DEC.BIND-002** If any affected characteristic has a result, or had one in a stage that was removed, then `decide.bind_rule@1` shall fail with `results_exist_use_change_rule` and commit nothing.
+- **REQ-UNC.DEC.BIND-003** When `decide.change_rule@1` runs, the system shall require a reason, store the new binding, mark every existing result under the old resolution, and every one of a removed stage, with `rule_changed_after_measurement` (old rule, new rule, reason, principal, journal time) and commit all of it as one journal event.
+- **REQ-UNC.DEC.BIND-004** When an agent or script principal binds or changes a rule, the system shall record which kind of principal it was and its name, show both with every decision under the rule, also for the default of a tenant, and shall treat the binding like one of a person.
 - **REQ-UNC.DEC.BIND-005** The commands `decide.adopt_rule@1` and `decide.set_default_rule@1` shall not refuse a caller for being no person, and their events shall name the kind of an agent or a script.
 - **REQ-UNC.DEC.BIND-007** When a characteristic has results at a change of its rule, then every later decision on any of its results shall show that change with the earlier rule, the reason and the number of results there were, whatever ID a result has.
 - **REQ-UNC.DEC.BIND-006** The `decide.set_default_rule@1` command shall be side-effect class A0 and shall be journaled with the previous and new tenant default.
@@ -83,7 +83,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 ## Open questions
 
 - **D-072 (2026-12-22):** no command here waits for a person. Where the Build prompt says otherwise, this page goes before it. The class A0 of `decide.set_default_rule@1` is still closed to agents and scripts by the bus policy (`CORE.BUS.POL.CLASS`), which changes in its own session; the handler refuses nobody.
-- **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
+- **A removed stage (2026-12-22):** its results are decided no more, but the data stays in the project and the file can be imported again. So a change of the rule needs its reason then as well, and marks them. A result that an undo took back before the change is not known to the project at that head and leaves no trace.
 - Classing `decide.set_default_rule@1` as A0 (admin configuration) follows CONSTITUTION §3; if the steering group prefers W3, only the class changes.
 - **Replay cannot tell whether a change marked every result.** A `decide.change_rule@1` or `decide.set_default_rule@1` entry lists the results it marked, but nothing in it says which results existed at that head, so an entry with a mark left out replays as `IDENTICAL`. Recording, for each affected characteristic, the number of its results and a SHA-256 over their sorted project-wide IDs at the parent head would make it checkable, if replay also gets the project state at that head.
 - **The host does not see who wrote an entry.** The rules are rebuilt from the committed events, and the state view gives neither the principal kind nor the branch of an entry. `fid_dec::replay` compares them; the host cannot until the view carries them.

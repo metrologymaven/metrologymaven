@@ -1,6 +1,6 @@
 ---
 id: UNC.MODEL.BIND
-title: Model binding to characteristics and human adoption
+title: Model binding to characteristics and adoption
 level: 3
 parent: UNC.MODEL
 kind: feature
@@ -20,7 +20,7 @@ journal: [unc.bind_model@1, unc.adopt_model@1]
 updated: 2026-12-22
 ---
 
-# UNC.MODEL.BIND: Model binding to characteristics and human adoption
+# UNC.MODEL.BIND: Model binding to characteristics and adoption
 
 ## Purpose
 
@@ -74,17 +74,15 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 
 ## Build prompt
 
-> In crate `fid-unc`, implement registry commands `unc.bind_model@1` (W2; CLI `fid unc bind-model`; MCP `unc_bind_model`; journal `unc.bind_model@1`) and `unc.adopt_model@1` (W2 with the registry `human_only` flag so the MCP projection omits it; CLI `fid unc adopt-model`; journal `unc.adopt_model@1`).
+> In crate `fid-unc`, implement registry commands `unc.bind_model@1` (W2; CLI `fid unc bind-model`; MCP `unc_bind_model`; journal `unc.bind_model@1`) and `unc.adopt_model@1` (W2; CLI `fid unc adopt-model`; journal `unc.adopt_model@1`).
 > Bind: resolve the model reference to a validated model (else `model_not_valid`), check every characteristic exists (`char_not_found`) and every model input is mapped (`input_unmapped`), store `ModelBinding` with the model semver and digest, commit one event. Never rewrite the model reference on existing results when a binding changes.
-> Provenance: a model version created or edited by an agent principal is `agent_proposal`; expose `model_releasable(digest)` returning false until a human adopts that exact digest. Adopt: reject agent principals with `principal_not_human` (CONSTITUTION C5: agents never adopt their own proposals); record adopter and journal time.
-> Tests with `fixtures/unc/bind/bore.fidproj` and `um_bore_ls.json`: happy path; unmapped input; agent proposal blocked then adopted by a human; agent adopt refused and absent from the MCP tool list; old results keep `@1.0.0`; exact replay IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
+> Provenance: record and show the kind of principal of a model version and of a binding; it holds nothing back (D-072). Adopt: a record of who accepts that exact digest, open to every kind of principal; record adopter and journal time.
+> Tests with `fixtures/unc/bind/bore.fidproj` and `um_bore_ls.json`: happy path; unmapped input; model and binding of a script released like those of a person and named; adoption by a script or an agent recorded; old results keep `@1.0.0`; exact replay IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
 
 ## Open questions
 
-- **D-072 (2026-12-22):** nothing here waits for a person. Where the Design or the Build prompt says otherwise, the requirements go before them.
 - **Every input is named** ([D-088](../../../../decisions/D-088-every-model-input-is-in-the-map.md)): an input that keeps what the model declares is mapped to `model`. AC-1 was corrected; it left out the thermal input, which REQ-002 refuses.
 - **What a mapped value does in propagation** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional). This leaf only stores the map, and refuses a value for an input whose distribution ends at exactly zero (`one_sided_distribution_mapped`) and one value for two inputs (`value_used_twice`).
-- **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
 - Whether adoption should instead be a generic CORE.JRN promotion of the agent branch that contains the model is for CORE to confirm; this leaf keeps an explicit digest-level adoption so the release gate has one fact to check.
 
 ## Children

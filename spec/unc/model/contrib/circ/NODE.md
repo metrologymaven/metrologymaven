@@ -41,6 +41,7 @@ The operator `unc.op.fit_circle@1.0.0`: how much the diameter or the roundness o
 - **REQ-UNC.MODEL.CONTRIB.CIRC-003** The operator shall return derivatives for the least-squares diameter only, and `no_derivative` for every other output, which is not smooth.
 - **REQ-UNC.MODEL.CONTRIB.CIRC-004** If the directions leave a gap of half a circle or more with a circumscribed or inscribed circle, or do not determine the circle, then the parameters shall be refused with the reason.
 - **REQ-UNC.MODEL.CONTRIB.CIRC-006** If the roundness of a circumscribed or inscribed circle is asked for, or a minimum-zone circle with neighbouring points less than 0.01 rad apart, then the parameters shall be refused, because the deviations alone do not decide the result.
+- **REQ-UNC.MODEL.CONTRIB.CIRC-007** If a model uses any output but the least-squares diameter, then its uncertainty shall have the mark `form_not_in_model`, which holds back a release, and the answer shall say why.
 - **REQ-UNC.MODEL.CONTRIB.CIRC-005** If the search for a minimum does not end, then the operator shall fail with `no_convergence` and give no number.
 
 ## Acceptance criteria
@@ -51,6 +52,7 @@ The operator `unc.op.fit_circle@1.0.0`: how much the diameter or the roundness o
 - **AC-4** (error path) Given points on less than half a circle with `mc` or `mi`, two directions, three with `mz`, a direction that is no unit vector or one value too few, then each is refused with its reason.
 - **AC-6** Given any order of the points, then every result is the same within 1e-12 of the largest deviation, also for evenly spread points where two opposite ones carry the circle; the roundness with `mc` or `mi` is refused with `no_roundness` and close neighbours with `mz` with `too_close`.
 - **AC-5** Given a model with a minimum-zone roundness, then `unc.propagate_auto@1` selects the Monte Carlo method with the reason `no_derivative` and discloses the bias of a value at zero; given the least-squares diameter, then linear propagation.
+- **AC-7** Given a model with a minimum-zone, circumscribed or inscribed diameter or with a roundness, then the statement has the mark `form_not_in_model` and `held_back_by` names it; given the least-squares diameter, then not.
 
 ## Design
 
@@ -76,7 +78,7 @@ The operator `unc.op.fit_circle@1.0.0`: how much the diameter or the roundness o
 ## Open questions
 
 - **The errors of the points count as independent** if a model gives each an input of its own. Points close together often share a part of their error. A model states that part with one more input that is added to every point, or with a correlation group.
-- **Roundness of a real part.** At the estimates the deviations are zero, so the operator starts from a perfect circle. The roundness of a measured profile and the errors of its points do not add up like that; it needs the measured deviations as estimates, which an imported result does not have.
+- **A part that is not round.** At the estimates the deviations are zero, so the operator starts from a perfect circle. The least-squares diameter is a weighted sum, so the form does not matter to it. For all other outputs the form decides which points carry the circle, and with it the uncertainty. An outside review found with exact fits, a radius of 10 mm and an uncertainty u of each point: minimum zone, 24 points, three lobes of 3 u: 0.76 u where the model gives 0.59 u, and U holds the true value in 87 % of the cases; 8 points, one of them 30 u out: 1.14 u and not 0.76 u; circumscribed, 24 points, lobes of 10 u: 1.00 u and not 0.73 u, with an interval that is shifted by about 3 u and holds the true value in 1 to 50 % of the cases. So such a number holds back a release (REQ-007). The operator could start from the measured deviations if a model had them as estimates. An imported result does not have them; a circle that the project fitted does, which is for a later version of the operator.
 
 ## Children
 
