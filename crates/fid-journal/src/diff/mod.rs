@@ -556,7 +556,9 @@ where
                 let i = w.lookup(&Digest::from_bytes(d.0)).ok_or_else(|| {
                     tampered(format!("entry {p}: logical_parent {d} names no entry verified before it"))
                 })?;
-                Some(i)
+                // The next command names the newest entry of its branch. One that says who works on the
+                // project stands for the state before it (as `CORE.JRN.UNDO.MOVE` has it).
+                w.node(i)?.state
             }
             _ => return Err(tampered("verified logical_parent is not a digest or null")),
         };
@@ -587,7 +589,8 @@ where
             }
             Some(i)
         } else {
-            w.last_state.get(branch).copied()
+            // Before the first command of the branch it is the state that it names itself, if any.
+            w.last_state.get(branch).copied().or(parent)
         };
         let hash = Digest::from_bytes(hash.0);
         w.nodes.push(Node { seq: p, hash, parent, state, command });
