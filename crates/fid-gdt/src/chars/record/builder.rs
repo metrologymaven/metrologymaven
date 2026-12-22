@@ -208,6 +208,8 @@ reasons! {
     SideNotMeasured = "side_not_measured",
     /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
     PointsSwapped = "points_swapped",
+    /// A rule is bound, but the program does not decide this kind of data yet.
+    DecisionNotReleased = "decision_not_released",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

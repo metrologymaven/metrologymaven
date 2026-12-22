@@ -44,8 +44,14 @@ const HELP_SHAPE: &str =
 /// What helps where the face was not measured all around the place.
 const HELP_GAP: &str =
     "the scan has no points of this face at the place, or a gap beside it wider than 0.3 times the search radius; \
-     a mesh across a gap is no measurement. Use a larger search radius, scan the place again or more densely, or \
-     compare the scan before points were removed";
+     a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
+     were removed";
+/// What helps while the program decides no place of a scan.
+const HELP_NOT_RELEASED: &str =
+    "not decided: decisions on scans are not released yet. comparison says whether the value lies within the \
+     limits, which is no decision; points_outside, displacement and speaks_against say what was measured around it";
+/// What a comparison of a value with its limits is.
+const COMPARISON_IS: &str = "a comparison of the value with the limits, not a decision";
 /// What helps where another face is near and the sides of the points were guessed.
 const HELP_SIDE: &str =
     "another face is within reach of the search radius, and the program guessed the directions of the points. Give \
@@ -74,6 +80,8 @@ pub(crate) struct Item {
     pub record: Option<ResultRecordBuilder<Interpreted>>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// While decisions are not released: the reason that would have withheld this one anyway.
+    pub against: Option<String>,
     /// The record with an empty journal entry.
     pub trial: Option<ResultRecord>,
     /// How far earlier steps displaced the measured surface at the point.
@@ -110,6 +118,7 @@ fn outside(o: &Outside) -> CValue {
         [("count", CValue::Num(o.swapped as f64)), ("note", text(note)), ("points", CValue::Arr(from.collect()))];
     obj([
         ("gap", CValue::Bool(o.gap)),
+        ("side_guessed", CValue::Bool(o.side_guessed)),
         ("swapped", if o.swapped > 0 { obj(swapped) } else { CValue::Null }),
         ("count", CValue::Num(o.count as f64)),
         ("excluded", CValue::Num(o.excluded as f64)),
@@ -151,6 +160,7 @@ impl Item {
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
             ("help", self.help.map_or(CValue::Null, text)),
             ("lower", CValue::Num(self.limits[0])),
+            ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("quantity", text(self.quantity)),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
@@ -163,6 +173,19 @@ impl Item {
             ("value", optional(self.value)),
         ])
     }
+    /// Whether the value lies within the limits. This decides nothing.
+    fn inside(&self) -> Option<bool> {
+        let [lower, upper] = self.limits;
+        self.value.map(|v| (lower..=upper).contains(&v))
+    }
+    fn comparison(&self) -> CValue {
+        obj([
+            ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
+            ("lower", CValue::Num(self.limits[0])),
+            ("note", text(COMPARISON_IS)),
+            ("upper", CValue::Num(self.limits[1])),
+        ])
+    }
     fn row(&self) -> BTreeMap<String, CValue> {
         let reason = self.reason.as_deref().map_or(CValue::Null, text);
         let mut row: BTreeMap<String, CValue> = [
@@ -170,6 +193,8 @@ impl Item {
             ("decision", text(&self.outcome)),
             ("help", self.help.map_or(CValue::Null, text)),
             ("reason", reason),
+            ("comparison", self.comparison()),
+            ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
             ("value", optional(self.value)),
         ]
         .into_iter()
@@ -521,6 +546,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             limits: [q.point.lower, q.point.upper],
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
+            against: None,
             trial: None,
             displaced: displaced.unwrap_or_default(),
             outside,
@@ -626,6 +652,12 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                         }
                     }
                 }
+                if !s.decides {
+                    let own =
+                        matches!(decision.outcome(), Outcome::NotDecidable(_)).then(|| decision.outcome().reason());
+                    item.against = doubt.map(|d| d.wire().to_owned()).or(own.flatten().map(|r| r.wire().to_owned()));
+                    doubt = Some(NotDecidableReason::DecisionNotReleased);
+                }
                 doubt.is_none().then_some(decision)
             }
         };
@@ -663,6 +695,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             }
             Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE),
             Some(NotDecidableReason::SideNotMeasured) => Some(HELP_SIDE),
+            Some(NotDecidableReason::DecisionNotReleased) => Some(HELP_NOT_RELEASED),
             Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED),
             _ => None,
         };

@@ -205,6 +205,11 @@ pub struct Env<'a> {
     pub plans: &'a dyn PlanIndex,
 }
 
+/// Whether the program decides if a place of a scan conforms. While this is false every place is
+/// `NOT_DECIDABLE` with reason `decision_not_released`, whatever was measured. This is the only switch: no
+/// parameter, setting or environment variable changes it.
+const DECISIONS_RELEASED: bool = false;
+
 /// What the commands change.
 #[derive(Clone)]
 pub struct State {
@@ -215,6 +220,8 @@ pub struct State {
     pub results: ResultStore,
     /// The events, canonical bytes.
     pub journal: Vec<Vec<u8>>,
+    /// Whether a place of a scan gets a decision at all ([`DECISIONS_RELEASED`]).
+    pub(crate) decides: bool,
 }
 
 pub(crate) fn text(s: &str) -> CValue {
@@ -232,7 +239,13 @@ pub(crate) fn hash(bytes: &[u8]) -> Digest {
 
 impl State {
     pub fn new(project: Project, gdt: GdtState) -> State {
-        State { project, gdt, results: ResultStore::new(), journal: Vec::new() }
+        State { project, gdt, results: ResultStore::new(), journal: Vec::new(), decides: DECISIONS_RELEASED }
+    }
+    /// A state that decides although decisions are not released, for the tests of the rules behind them. No
+    /// program may use it (`tests/released.rs`).
+    #[doc(hidden)]
+    pub fn with_unreleased_decisions(project: Project, gdt: GdtState) -> State {
+        State { decides: true, ..State::new(project, gdt) }
     }
 
     /// `fid <group> <sub> <flags>`; the source gives the clock and random bits of new identities.

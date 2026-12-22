@@ -54,11 +54,20 @@ pub fn table() -> DmtTable {
 
 impl World {
     /// `plan-1` hands a governing spec to its characteristics, `plan-2` has none.
+    /// With the decisions that are not released, to test the rules behind them.
     pub fn new(project: Project) -> World {
+        World::of(project, State::with_unreleased_decisions)
+    }
+    /// As the program is.
+    #[allow(dead_code)]
+    pub fn released(project: Project) -> World {
+        World::of(project, State::new)
+    }
+    fn of(project: Project, state: fn(Project, GdtState) -> State) -> World {
         let v = fid_canon::parse(&read("dprof/vocabulary.json")).unwrap();
         let vocabulary = KeyVocabulary::new(list(field(&v, "keys")).iter().map(string)).unwrap();
         let (specs, dprof) = load_project(&read("spec/plan_asme.fidproj"), &vocabulary).unwrap();
-        let state = State::new(project, GdtState::new(specs, dprof));
+        let state = state(project, GdtState::new(specs, dprof));
         let journal = format!(r#"{{"entries":[],"schema":"{JOURNAL_SCHEMA}"}}"#);
         World {
             first: state.clone(),

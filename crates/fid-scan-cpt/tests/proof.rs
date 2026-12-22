@@ -423,7 +423,7 @@ fn a_mesh_over_a_hole_measured_nothing() {
                     assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "no_match"), "{wide} {radius}: {r:?}");
                     assert_eq!((field(r, "value"), field(r, "record")), (&V::Null, &V::Null));
                     // A cloud with nothing near the place has no value at all.
-                    assert!(string(field(r, "help")).contains("larger search radius"), "{r:?}");
+                    assert!(string(field(r, "help")).contains("Scan the place again"), "{r:?}");
                 }
             }
         }

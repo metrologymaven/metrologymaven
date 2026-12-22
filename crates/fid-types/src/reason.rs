@@ -8,6 +8,7 @@
 /// `fid_gdt`; `fid-gdt` tests that each of theirs is here. The texts stand in parentheses after an
 /// outcome and in cells of a CSV file, so they have no full stop and no comma.
 pub const REASONS: &[(&str, &str)] = &[
+    ("decision_not_released", "decisions on scans are not released yet"),
     ("doubtful_registration", "it is in doubt or not known how well the scans are placed to each other"),
     ("exclusion_not_accepted", "an agent or a script left measured points out and no person has accepted that"),
     ("instrument_missing", "no measuring device was named for the uncertainty"),
