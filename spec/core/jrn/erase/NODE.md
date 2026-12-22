@@ -17,7 +17,6 @@ determinism: D0
 cli: [fid journal erase-blob]
 mcp: [journal_erase_blob]
 journal: [journal.erase_blob@1]
-built_in: [fid-journal-cmd, fid-journal, fid-store]
 updated: 2026-12-22
 ---
 
@@ -68,10 +67,13 @@ None: the tests make their projects.
 
 ## Open questions
 
-- A payload cannot be erased by a command yet, so imported values cannot be erased either. Verification already tolerates an absent payload (REQ-CORE.JRN.CHAIN.VERIFY-007).
-
-- The bytes are removed after the commit lock is released. If the same file is imported on another branch in that moment, the import loses its copy and a verification reports it as missing. `fid-compose` works on one branch, where calls wait for each other, so this cannot happen there yet.
-- An agent can be given this command only as a request that a person approves. No surface of `fid-compose` files or approves requests for this command yet, because no client name is bound to an agent's session.
+- **Not to be built yet** (coordination, 2026-12-22). Until then a removed source is reported as missing and the verification fails (D-076, 11). A first version is in the history of this repository at commit 1c78e09cd and was taken out again. Two problems have to be solved in the text first:
+  - (a) The provenance of an import holds the SHA-256 of its source, so a rule that refuses every blob that an event names would refuse what AC-1 requires. Only an event that needs the bytes (`blob_refs`) may refuse.
+  - (b) A lost blob can pass as an erased one: REQ-004 commits also when the blob is absent, and an old tombstone could excuse the loss of a later import of the same file. The entry has to record whether the blob was `present` or `absent` when a person erased it. A verification counts a blob as erased only for a tombstone `present` by a person that comes after every reference, and calls anything else missing, acknowledged or not.
+- If a request of an agent is approved, the bus adds an event to those of the command. The tombstone must be there then too.
+- Copying a project has to accept a source that was erased.
+- What an import took from the file stays in the payload of its entry, which for a QIF document is all of it.
+- A payload cannot be erased by a command yet.
 
 ## Children
 

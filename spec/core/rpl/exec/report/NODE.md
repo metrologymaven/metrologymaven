@@ -41,6 +41,7 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **REQ-CORE.RPL.EXEC.REPORT-005** `journal.replay_verify@1` shall be class R1, run through the verifier worker, and accept an optional kernel manifest digest to use instead of the recorded one.
 - **REQ-CORE.RPL.EXEC.REPORT-006** Neither command shall append to the Record Journal; each shall be logged to the Activity Log only under the D-031 rules (recording session active or Command Program step).
 - **REQ-CORE.RPL.EXEC.REPORT-007** Two runs of either command on the same inputs and kernel shall return byte-identical reports apart from the `run_started` and `run_finished` fields.
+- **REQ-CORE.RPL.EXEC.REPORT-008** (D-076) Every report shall carry `signature` (`not_checked`, `valid`, `invalid` or `none`) and `trusted_head` (`not_checked`, `same` or `other`) for the journal it replayed, and every surface that shows the outcome shall show both with it.
 
 ## Acceptance criteria
 

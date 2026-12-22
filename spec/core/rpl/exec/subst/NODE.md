@@ -9,7 +9,6 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-replay]
 built_pr: 194
 satisfies: [REQ-CORE.RPL.EXEC-001, REQ-CORE.RPL.EXEC-002]
 covers: []
@@ -45,6 +44,8 @@ Makes a replay see exactly what the recording saw. Every class-N input (instrume
 
 - **REQ-CORE.RPL.EXEC.SUBST-008** (D-076) A replay shall accept every record that the journal can hold, including one with 65,536 decisions.
 
+- **REQ-CORE.RPL.EXEC.SUBST-009** (D-076) The conversion of a recorded entry for a replay shall apply REQ-007 to every entry of a command whose payload is present, whichever span source it comes from.
+
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/rpl/exec/subst/clock_and_salt` (entries whose handlers read the clock and draw salts), when replayed with a clock and RNG that panic if called, then every step is `IDENTICAL` and neither is called.
@@ -54,6 +55,7 @@ Makes a replay see exactly what the recording saw. Every class-N input (instrume
 - **AC-5** (error path) Given a handler changed to read two clock values where the recording has one, then the step is `DIVERGENT` with cause `input`.
 - **AC-6** (error path, D-076) Given a stored entry of schema version 1 whose handler reads nothing, when it is replayed from the store, then the scan names `record` with the entry hash and the step is `NOT_REPLAYABLE`; given the same command recorded with an empty replay record, then the step is `IDENTICAL`; given a record with a gap, then `NOT_REPLAYABLE`, naming the gap.
 - **AC-7** (D-076) Given a stored entry with 65,536 decisions, when it is replayed from the store, then the run does not stop at a limit.
+- **AC-8** (error path, D-076) Given an entry without a replay record in a `MemSpanSource`, when it is replayed, then the step is `NOT_REPLAYABLE` and its handler does not run; given the workspace, then no crate enables the feature `test-support` of `fid-replay` outside its dev-dependencies.
 
 ## Design
 

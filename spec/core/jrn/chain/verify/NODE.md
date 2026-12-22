@@ -42,8 +42,8 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-006** Both commands shall be side-effect class R0 and shall write nothing to the Record Journal.
 - **REQ-CORE.JRN.CHAIN.VERIFY-007** When payloads have been removed, verification shall still pass for headers and blobs and shall report the number of entries without payload.
 
-- **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) When a referenced blob is absent and an entry of the verified range has the tombstone output `blob:<digest>` of `journal.erase_blob@1`, verification shall count the blob as erased and go on; an absent blob without such an entry shall fail with kind `blob`.
-- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-076) When verification succeeds, the result shall report the number of erased blobs, the number of blobs that were erased last and are still in the store (`not_removed`), and `complete`, which is true only if both are zero and no entry is without its payload.
+- **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) While the payload of an entry is present, verification shall fail with kind `blob` unless the blobs in the rows of role `source` of the entry are exactly those that its replay record names.
+- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint, if there is one, and the number of verified entries after it.
 - **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
 
 ## Acceptance criteria
@@ -54,8 +54,8 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **AC-4** Given `good`, when `fid journal list-entries --branch main --command project.set_tags@1 --json` runs, then exactly the matching headers are returned in sequence order; with 2,500 matches, three pages are returned.
 - **AC-5** Given a recording session active, when `fid journal verify-chain` runs, then one Activity Log record exists and the Record Journal is unchanged.
 
-- **AC-6** (D-076) Given a journal whose entry 2 references an absent blob and whose entry 5 erases it, then the result is `ok` with one erased blob and `complete: false`; without entry 5, or with an erasure of another blob, then it fails at sequence 2 with kind `blob`; given an entry of another command with the same tombstone, then it fails too; given entry 4 damaged, then it fails at sequence 4 and the detail names the absent blob; given the blob still in the store after entry 5, then `not_removed` is one and `complete` is false.
-- **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok` and counts them all; with the last of them naming another head, then it fails with kind `checkpoint`.
+- **AC-6** (D-076) Given an entry whose record names two sources, when one of its `source` rows is removed together with its blob, renamed to `ref`, or joined by a row that the record does not name, then verification fails with kind `blob` at that entry; given the payload removed, then the rows are not compared.
+- **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok`, counts them all and reports the last one with the entries after it; with the last of them naming another head, then it fails with kind `checkpoint`.
 
 ## Design
 
