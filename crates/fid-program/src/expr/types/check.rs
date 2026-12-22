@@ -552,7 +552,9 @@ fn is_entity(e: &str) -> bool {
 /// catalogue kind) is a quantity, `x-ref` an element, `path_like` a data handle, `boolean`/`integer`/`number`/`string`
 /// the scalar types, a `string` (or untyped) schema whose `enum` holds only strings an
 /// `enum`, `array` with `items` a list, `object` a record of its `properties`. `$ref`, type
-/// unions and anything else have no static type.
+/// unions and anything else have no static type. Nor has a property that the list `required` of its object leaves
+/// out: an answer may come without it, and a step that uses it would stop there although the check has passed.
+/// An object without that list says nothing about it, and its properties count as given.
 pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -> Option<Type> {
     if depth > MAX_TYPE_DEPTH {
         return None;
@@ -601,7 +603,12 @@ pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -
                 if let Some(CValue::Obj(props)) = m.get("properties") {
                     for (k, v) in props {
                         let child = format!("{name}.{k}");
-                        fields.insert(k.clone(), schema_type(v, &child, kinds, depth.saturating_add(1)));
+                        let always = match m.get("required") {
+                            Some(CValue::Arr(names)) => names.iter().any(|n| matches!(n, CValue::Str(n) if n == k)),
+                            _ => true,
+                        };
+                        let ty = always.then(|| schema_type(v, &child, kinds, depth.saturating_add(1)));
+                        fields.insert(k.clone(), ty.flatten());
                     }
                 }
                 Some(Type::Record(Arc::new(RecordType { name: name.to_string(), fields })))
