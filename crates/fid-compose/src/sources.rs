@@ -201,7 +201,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
         free: Some(|set, parts| crate::quality::accept(set, parts, false)),
     },
-    src("fid-agent", none),
+    src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align),
     src("fid-bus", none),
     src("fid-catalog", crate::inspection::catalog),
@@ -242,8 +242,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
 /// (REQ-003). Removing an entry is part of the change that wires its handler.
 pub const UNWIRED: &[(&str, &str)] = &[
-    ("agent.attach_brief@1", "no handler in fid-agent"),
-    ("agent.compute_impact@1", "no handler in fid-agent"),
     ("align.get_alignment@1", "no handler in fid-align"),
     ("align.get_diagnostics@1", "no handler in fid-align"),
     ("align.get_residuals@1", "no handler in fid-align"),

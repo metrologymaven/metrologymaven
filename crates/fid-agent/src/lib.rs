@@ -9,10 +9,14 @@
 //!   `agent.attach_brief@1` (`AGENT.PROPOSE.BRIEF`).
 //! - [`impact`]: [`ProposalImpact`] and `agent.compute_impact@1`, computed from the branch
 //!   diff and the stored ResultRecords (`AGENT.PROPOSE.IMPACT`).
+//! - [`show`]: `agent.show_brief@1`, the current brief beside that impact (`AGENT.PROPOSE.SHOW`).
+//! - [`handlers`]: the three commands on the bus.
 
 pub mod catalog;
+pub mod handlers;
 pub mod impact;
 pub mod propose;
+pub mod show;
 pub mod style;
 
 pub use catalog::{
@@ -34,4 +38,5 @@ pub use propose::{
     MAX_RATIONALE_STEP_CHARS, MAX_SKILLS_USED, MAX_SKILL_REF_CHARS, MCP_ATTACH_BRIEF, MIN_CLIENT_MODEL_CHARS,
     MIN_CONFIDENCE_REASONS, MIN_GOAL_CHARS, MIN_RATIONALE_STEPS, MIN_RATIONALE_STEP_CHARS,
 };
+pub use show::{show_brief, show_brief_command_def, Attached, ProposalVerdict, ShownBrief, SHOW_BRIEF};
 pub use style::{lint, LintFinding, LintReport, Rule, StyleInputs};

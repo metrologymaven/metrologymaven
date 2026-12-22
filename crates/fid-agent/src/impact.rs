@@ -70,7 +70,7 @@
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, CanonError, MAX_DEPTH};
 use fid_journal::branch::Branches;
-use fid_journal::branch::{Owner, NAME_PATTERN};
+use fid_journal::branch::{Owner, MAIN, NAME_PATTERN};
 use fid_journal::diff::{diff_rows, DiffError, DiffOptions, EntityDelta};
 use fid_journal::verify::{StoredEntry, MAX_HEADER_BYTES};
 use fid_journal::PrincipalKind;
@@ -214,7 +214,7 @@ impl fmt::Display for ImpactError {
 
 impl std::error::Error for ImpactError {}
 
-fn invariant(why: impl Into<String>) -> ImpactError {
+pub(crate) fn invariant(why: impl Into<String>) -> ImpactError {
     ImpactError::Journal(DiffError::Tampered(why.into()))
 }
 
@@ -743,6 +743,10 @@ fn bump(n: &mut u32, what: &'static str) -> Result<(), ImpactError> {
 fn target_of(project: &ImpactProject<'_>, branch: &str) -> Result<(String, i64), ImpactError> {
     let b = project.branches.get(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
     let from = b.created_from.ok_or_else(|| ImpactError::NoTarget(truncate(branch)))?;
+    // An agent that starts in an empty project forks before the first entry; it can only want to go to `main`.
+    if from.to_bytes() == [0; 32] && b.owner() == Owner::Agent {
+        return Ok((MAIN.to_string(), 0));
+    }
     let row = project
         .rows
         .iter()
@@ -973,7 +977,7 @@ pub fn invoke_compute_impact_mcp(project: &ImpactProject<'_>, params_json: &[u8]
 
 // ------------------------------------------------------------------ registry definition
 
-fn object(required: &[&str], properties: CValue) -> CValue {
+pub(crate) fn object(required: &[&str], properties: CValue) -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),

@@ -33,6 +33,7 @@ mod interop;
 pub mod leftover;
 pub mod mcp;
 pub mod presence;
+mod proposals;
 mod quality;
 mod quality_io;
 mod reads;
