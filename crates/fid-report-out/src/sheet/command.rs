@@ -239,7 +239,7 @@ impl Request {
                 vec![receipt]
             }
         };
-        Ok(ExportResult { report: report.digest, dry_run: self.dry_run, files })
+        Ok(ExportResult { report: report.digest, dry_run: self.dry_run, files, left_out: report.left_out() })
     }
 }
 
@@ -261,6 +261,8 @@ pub struct ExportResult {
     pub report: Digest,
     pub dry_run: bool,
     pub files: Vec<ExportReceipt>,
+    /// What the project has and the report does not show.
+    pub left_out: Vec<String>,
 }
 
 impl ExportResult {
@@ -279,6 +281,7 @@ impl ExportResult {
                 ("report".into(), CValue::Str(self.report.as_str().to_owned())),
                 ("dry_run".into(), CValue::Bool(self.dry_run)),
                 ("files".into(), CValue::Arr(files.collect())),
+                ("left_out".into(), CValue::Arr(self.left_out.iter().cloned().map(CValue::Str).collect())),
             ]
             .into(),
         )

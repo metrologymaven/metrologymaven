@@ -1,12 +1,15 @@
 //! Reports of an open project: `report.generate_report@1`, and its exports as PDF, HTML, CSV and XLSX.
 //!
-//! A report is filled in at the current head ([`data`]) and gets a last part ([`about`]) that says what the
-//! file of an import states, which alignment was used, which program and journal head it comes from, and
+//! A report is filled in at the current head ([`data`]) with what was imported and what was measured
+//! ([`measured`]), and gets a last part ([`about`]) that says where each value comes from, what the project has
+//! and the report does not show ([`left_out`]), which alignment was used, which program and journal head it comes from, and
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
 
 mod about;
 mod data;
+mod left_out;
+mod measured;
 mod refusals;
 mod scans;
 
@@ -37,6 +40,7 @@ use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_store::Store;
 use fid_types::Digest;
+use left_out::LeftOut;
 use refusals::refused;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -68,6 +72,9 @@ fn flag(o: &Fields, key: &str) -> bool {
 }
 fn number(n: usize) -> CValue {
     CValue::Num(n as f64)
+}
+fn texts(lines: Vec<String>) -> CValue {
+    Arr(lines.into_iter().map(Str).collect())
 }
 /// The ID of a command without its major version, as its definition has it.
 fn trimmed(command: &str) -> &str {
@@ -199,7 +206,12 @@ impl Host {
             ));
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
-        let data = Data::read(view, state.tree(), &at.head, self.namespace, self.project)?;
+        let comparisons = match &self.scan {
+            Some(host) => scans::read(host, &self.poses, view, ctx, state.tree())?,
+            None => scans::Comparisons::default(),
+        };
+        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements)?;
+        data.left_out.extend(comparisons.not_compared.iter().cloned().map(LeftOut::Scan));
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
         let mut env = GenerateCmdEnv {
@@ -219,10 +231,6 @@ impl Host {
             scratch: &mut scratch,
         };
         let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
-        let comparisons = match &self.scan {
-            Some(host) => scans::read(host, &self.poses, view, ctx, state.tree())?,
-            None => scans::Comparisons::default(),
-        };
         let of = match params.report.as_deref().map(Uuid::parse) {
             Some(Ok(id)) => {
                 let shown = show_report(&book.backend, &book.kinds, &ShowReport { report: id })
@@ -363,7 +371,9 @@ impl Host {
     }
 
     fn result(&self, report: &ResolvedReport, written: &Written, dry_run: bool) -> Result<CValue, BusError> {
-        let sheets = ExportResult { report: report.digest, dry_run, files: written.files.clone() }.to_value();
+        let sheets =
+            ExportResult { report: report.digest, dry_run, files: written.files.clone(), left_out: report.left_out() }
+                .to_value();
         if matches!(self.def.id.as_str(), id if id == trimmed(csv::EXPORT_CSV) || id == trimmed(xlsx::EXPORT_SPREADSHEET))
         {
             return Ok(sheets);
@@ -376,6 +386,7 @@ impl Host {
             ("file", files.first().cloned().ok_or_else(|| bad("no file"))?),
             ("warnings", Arr(shown)),
             ("warning_count", number(written.warnings.len())),
+            ("left_out", texts(report.left_out())),
         ]))
     }
 
@@ -392,6 +403,7 @@ impl Host {
             ("locale_release", Str(from.locale_release.clone())),
             ("page_count", number(report.pages.len())),
             ("warning_count", number(report.warnings.len())),
+            ("left_out", texts(report.left_out())),
         ]);
         Ok(HandlerOutcome::with_result(vec![], Some(result)))
     }

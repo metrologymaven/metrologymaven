@@ -9,7 +9,7 @@ use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::DeviationField;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known, and what it is.
 pub(super) type Facts = Vec<(String, String)>;
@@ -96,6 +96,10 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// All scans and models.
+    pub elements: BTreeSet<Uuid>,
+    /// The names of those that no comparison used.
+    pub not_compared: Vec<String>,
 }
 
 impl Comparisons {
@@ -257,6 +261,16 @@ pub(super) fn read(
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }
+    let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
+    for (id, element) in elements {
+        if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {
+            continue;
+        }
+        out.elements.insert(*id);
+        if !references.contains(&element.digest()) && !fields().any(|(_, actual, _)| actual == id) {
+            out.not_compared.push(name(tree, id, Some(element)));
+        }
+    }
     Ok(out)
 }
 
@@ -300,7 +314,9 @@ mod tests {
 
     #[test]
     fn what_is_open_is_said_the_worst_first() {
-        let of = |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec() }.first();
+        let of = |open: &[(Open, usize)]| {
+            Comparisons { all: vec![vec![]; 3], open: open.to_vec(), ..Default::default() }.first()
+        };
         assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";

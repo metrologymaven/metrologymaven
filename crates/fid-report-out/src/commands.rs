@@ -3,7 +3,9 @@
 
 use crate::html::EXPORT_HTML;
 use crate::pdf::EXPORT_PDF;
-use crate::sheet::registry::{closed, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM};
+use crate::sheet::registry::{
+    closed, left_out, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM,
+};
 use crate::MAX_EXPORT_NAME_BYTES;
 use fid_canon::CValue;
 use fid_registry::{decl::rt::number, CommandDef, DefError};
@@ -62,6 +64,7 @@ fn result() -> CValue {
         ("dry_run", obj([("type", text("boolean"))])),
         ("file", receipt()),
         ("warnings", warnings),
+        ("left_out", left_out()),
     ]);
     result.insert("warning_count", obj([("type", text("integer")), ("minimum", number(0))]));
     closed(result, &[])

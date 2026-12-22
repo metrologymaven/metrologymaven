@@ -795,3 +795,116 @@ fn imported_values_do_not_use_the_best_fit_of_the_project() {
         }
     }
 }
+
+/// The answer's sentences about what the report does not show.
+fn left_out(result: &CValue) -> Vec<String> {
+    let CValue::Obj(result) = result else { panic!("{result:?}") };
+    let Some(CValue::Arr(lines)) = result.get("left_out") else { panic!("{result:?}") };
+    lines.iter().map(|l| if let CValue::Str(l) = l { l.clone() } else { panic!("{l:?}") }).collect()
+}
+
+fn element(pc: &Computer, args: &[&str]) -> String {
+    text(&pc.done(args), &["element"])
+}
+
+/// The points and planes of the example page `docs/cli/first-report.md`. Gives the IDs of the two planes.
+fn block(pc: &Computer) -> [String; 2] {
+    let points = |name: &str, xyz: &str| {
+        element(pc, &["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", xyz])
+    };
+    let top = points("Top points", "5 5 20.01; 55 5 20.02; 5 35 20.00; 55 35 20.01");
+    let bottom = points("Bottom points", "5 5 0; 55 5 0; 5 35 0; 55 35 0");
+    let hole = points("Hole points", "35.01 20 10; 30 25.02 10; 25 20 10; 30 15 10");
+    let fit = |what: &str, from: &str, name: &str| element(pc, &["fit", what, "--element", from, "--name", name]);
+    fit("ls-circle3", &hole, "Hole");
+    [fit("ls-plane", &top, "Top"), fit("ls-plane", &bottom, "Bottom")]
+}
+
+fn distance(pc: &Computer, name: &str, [top, bottom]: &[String; 2], more: &[&str]) {
+    let relate = ["construct", "relate-elements", "--name", name, "--variant", "plane_plane_distance"];
+    let between = ["--inputs", top, "--inputs", bottom, "--angular-threshold", "0.1 deg"];
+    pc.done(&[&relate[..], &between, more].concat());
+}
+
+const LIMITS: [&str; 6] = ["--nominal", "20 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "0.05 mm"];
+
+/// The example page from the first point to the finished report: the height that `fid` measured itself is in one
+/// table with what was imported, with its limits and where it comes from, and the answers name what is missing.
+#[test]
+fn what_was_measured_here_is_in_the_report() {
+    let pc = Computer::new("measured-report");
+    let planes = block(&pc);
+    distance(&pc, "Height", &planes, &LIMITS);
+    let left = [
+        "The positions, directions and sizes of 3 features are not in this report: Hole, Top, Bottom.",
+        "3 point sets are not in this report: Top points, Bottom points, Hole points.",
+    ];
+
+    // Without any file.
+    let report = new_report(&pc);
+    assert_eq!(left_out(&pc.done(&["report", "generate-report", "--report", &report])), left);
+    for (format, shown) in all_formats(&pc, &report, "alone") {
+        for fact in ["Height", "20.010", "19.95", "20.05", "0.010", "measured in this project (distance"] {
+            assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+        }
+        for other in ["source file", "no results", "This report has no"] {
+            assert!(!shown.contains(other), "{format}: {other}: {shown}");
+        }
+    }
+
+    // With the file of the page, in which the width is too large.
+    std::fs::write(
+        pc.base.join("in/map.json"),
+        r#"{"schema":"colmap@1","id":"example.block","version":"1.0.0","layout":"long","dialect":{"delimiter":"comma","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},"columns":[{"field":"characteristic_id","header":"id","required":true},{"field":"characteristic_name","header":"name","required":false},{"field":"nominal","header":"nominal","required":false},{"field":"lower_limit","header":"lower","required":false},{"field":"upper_limit","header":"upper","required":false},{"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pc.base.join("in/results.csv"),
+        "id,name,nominal,lower,upper,actual,unit\n1,Height,20,19.95,20.05,20.01,mm\n2,Hole diameter,10,10,10.1,10.015,mm\n3,Width,60,59.9,60.1,60.14,mm\n",
+    )
+    .unwrap();
+    import(&pc, "results", &[]);
+    for (format, shown) in all_formats(&pc, &report, "block") {
+        for fact in [
+            "Height, measured in this project",
+            "20.010 mm",
+            "min 19.95 mm, max 20.05 mm",
+            "measured in this project (distance, plane to plane: Top and Bottom)",
+            "60.14",
+            "file 1 (Shop CMM 4.2)",
+        ] {
+            assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+        }
+        if ["PDF", "HTML"].contains(&format) {
+            assert!(shown.contains("1 of 4 values is outside its limits: "), "{format}: {shown}");
+            assert!(shown.contains("does not decide whether a value conforms"), "{format}: {shown}");
+            assert!(left.iter().all(|line| shown.contains(line)), "{format}: {shown}");
+        }
+    }
+    let export = |command: &str, option: &str, name: &str| {
+        let args =
+            ["report", command, "--resolved", &report, "--root", "root:out", option, name, "--overwrite", "true"];
+        left_out(&pc.done(&args))
+    };
+    assert_eq!(export("export-pdf", "--name", "block.pdf"), left);
+    assert_eq!(export("export-html", "--name", "block.html"), left);
+    assert_eq!(export("export-csv", "--base", "block"), left);
+    assert_eq!(export("export-spreadsheet", "--name", "block.xlsx"), left);
+}
+
+/// A value without limits is not called inside of them, and one beyond a limit never looks like one on it.
+#[test]
+fn a_measured_value_is_compared_only_with_limits_that_it_has() {
+    let pc = Computer::new("measured-limits");
+    let planes = block(&pc);
+    distance(&pc, "Free", &planes, &[]);
+    distance(&pc, "Tight", &planes, &["--nominal", "20 mm", "--upper-deviation", "9.9999 um"]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "limits") {
+        for fact in ["Free", "no limits", "Tight", "above the upper limit", "20.0099999"] {
+            assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+        }
+        for decided in ["CONFORMS", "conforming", "Pass", "PASS", "Fail", "FAIL"] {
+            assert!(!shown.contains(decided), "{format}: {decided}: {shown}");
+        }
+    }
+}

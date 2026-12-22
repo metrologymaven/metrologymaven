@@ -19,7 +19,7 @@ cli: [fid report generate-report, fid report save-report]
 mcp: [report_generate_report, report_save_report]
 journal: [report.generate_report@1, report.save_report@1]
 built_in: [fid-report]
-updated: 2026-12-13
+updated: 2026-12-22
 ---
 
 # RPT.MODEL.BIND.GEN: Report generation, resolved document, provenance and digest
@@ -45,6 +45,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **REQ-RPT.MODEL.BIND.GEN-007** Non-fatal conditions reported by resolvers (for example `report.view_missing`, `report.display_tie`) shall be collected into a warnings list sorted by block ID and code, which is part of the digested content.
 - **REQ-RPT.MODEL.BIND.GEN-008** Generation of a 500-characteristic, three-stage report shall complete in under 2 s on reference hardware [unverified].
 - **REQ-RPT.MODEL.BIND.GEN-009** Each row of a table by stage shall hold the limits of its characteristic as `limits`, with `lower` and `upper` as value texts or `null`, and `null` in place of both if the characteristic has none.
+- **REQ-RPT.MODEL.BIND.GEN-010** The result of `report.generate_report@1` shall list in `left_out` the lines of the block with the key `rpt.about.left_out`, which names what the project has and the report does not show, and an empty list if the report has no such block.
 
 ## Acceptance criteria
 
@@ -56,6 +57,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **AC-6** (performance) Given fixture `fixtures/rpt/model/perf_500x3`, when generated on reference hardware, then it completes in under 2 s [unverified until measured].
 - **AC-7** (replay) Given a journal containing AC-3, when replayed in exact mode, then the outcome is `IDENTICAL` and the saved digest is reproduced.
 - **AC-8** (REQ-009) Given the bracket with limits for one characteristic and only an upper limit for another, when generated, then their rows hold these limits, and `limits` of every other row is `null`.
+- **AC-9** (REQ-010) Given a project with a measured height and imported values, when a report is generated from the table of characteristics, then the height is in it with its nominal, limits and deviation, and `left_out` names the features and point sets of the project.
 
 ## Design
 
@@ -81,7 +83,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 >
 > **Contract:** `ResolvedReport { schema_version, provenance { head, template (id, version, digest), kernel_version, formatters (sorted), locale, locale_release }, pages, warnings (sorted by block ID, code), digest }`. Digest = SHA-256 of RFC 8785 canonical JSON without the digest field. Images and snapshots by digest only. Generation = expand (EXPAND leaf) then resolve each block through its registered `BlockResolver` (RESOLVE leaf) with value text from the report formatter layer and locale rules from the pinned locale data file.
 >
-> **Acceptance:** AC-1..AC-7 in `spec/rpt/model/bind/gen/NODE.md`, including the golden resolved JSON and the 2 s budget.
+> **Acceptance:** AC-1..AC-9 in `spec/rpt/model/bind/gen/NODE.md`, including the golden resolved JSON and the 2 s budget.
 >
 > **Constraints:** CONSTITUTION C1 (no value computed here), C4/D-031 (R1 not in the Record Journal), §8 (no panic, no `unsafe`, deny `unwrap`/`expect`); no clock reads, no std HashMap/HashSet.
 

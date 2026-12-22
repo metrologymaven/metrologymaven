@@ -1,7 +1,8 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
-use super::data::{natural, Data, Imported, Place, SourceFile};
+use super::data::{natural, Data, Origin, Place, SourceFile, Value};
+use super::left_out;
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
 use fid_bus::error::BusError;
@@ -70,7 +71,7 @@ fn time(utc: &str) -> String {
 }
 
 /// `1 value` or `3 values`.
-fn count(n: usize, one: &str) -> String {
+pub(super) fn count(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -168,7 +169,7 @@ fn said(text: &Option<String>) -> &str {
 }
 
 /// Whether the file says something else than that the value is in order.
-fn not_ok(i: &Imported) -> bool {
+fn not_ok(i: &Value) -> bool {
     i.status.as_ref().is_some_and(|status| {
         let word: String =
             status.chars().filter(|c| *c != '.' && !c.is_whitespace()).flat_map(char::to_uppercase).collect();
@@ -177,36 +178,45 @@ fn not_ok(i: &Imported) -> bool {
 }
 
 /// Whether the value is not between its limits, or has none that can be right.
-fn misplaced(i: &Imported) -> bool {
+fn misplaced(i: &Value) -> bool {
     matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
 }
 
 /// Whether a person should look at the value first.
-fn stands_out(i: &Imported) -> bool {
+fn stands_out(i: &Value) -> bool {
     not_ok(i) || misplaced(i)
 }
 
-/// The rows of `of` as their files state them. Columns that say the same in every row are left out: the
-/// caller says it in a sentence.
+/// The rows of `of` with where each comes from. Imported ones are as their files state them. Columns that say the
+/// same in every row are left out: the caller says it in a sentence.
 fn source_table<'a>(
-    of: impl Iterator<Item = &'a Imported>,
+    of: impl Iterator<Item = &'a Value>,
     stages: Option<&BTreeMap<Uuid, String>>,
     whole: bool,
     data: &Data,
 ) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
-    let files = data.files.len() > 1;
-    let uncertainty = whole && data.imported.iter().any(|i| i.uncertainty.is_some());
-    let measured = whole && data.imported.iter().any(|i| i.measured.is_some());
-    let nominal = data.imported.iter().any(|i| i.nominal.is_some());
+    let measured_here = data.values.iter().any(|i| !i.imported());
+    // Without a file there is no column for its status, and with measured values the room is needed.
+    let status = !measured_here || data.values.iter().any(|i| i.status.is_some());
+    let files = data.files.len() > 1 && !measured_here;
+    let uncertainty = whole && data.values.iter().any(|i| i.uncertainty.is_some());
+    let measured = whole && data.values.iter().any(|i| i.measured.is_some());
+    let nominal = data.values.iter().any(|i| i.nominal.is_some());
     let mut header = vec!["Characteristic"];
     header.extend(stages.map(|_| "Stage"));
     header.push("Value");
     header.extend(nominal.then_some(["Nominal", "Deviation"]).into_iter().flatten());
-    header.extend(["Limits", "Compared with the limits", "Status in the file"]);
+    header.extend(["Limits", "Compared with the limits"]);
+    header.extend(status.then_some("Status in the file"));
     header.extend(uncertainty.then_some("Uncertainty in the file"));
     header.extend(measured.then_some("Measured"));
     header.extend(files.then_some("File"));
-    let row = |i: &Imported| {
+    header.extend(measured_here.then_some("Source"));
+    let source = |i: &Value| match i.origin {
+        Origin::Measured => format!("measured in this project ({})", i.how.as_deref().unwrap_or("no more is known")),
+        Origin::File(n) => format!("file {} ({})", n + 1, data.files.get(n).map_or("", |f| &f.software)),
+    };
+    let row = |i: &Value| {
         let bold = |cell| if stands_out(i) { strong(cell) } else { cell };
         let mut row = vec![bold(cell(&i.name))];
         row.extend(stages.map(|labels| cell(labels.get(&i.stage).map_or("", String::as_str))));
@@ -216,14 +226,14 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([
-            cell(if i.limits.is_empty() { "none" } else { &i.limits }),
-            bold(cell(i.place.words())),
-            bold(cell(said(&i.status))),
-        ]);
+        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(cell(i.compared()))]);
+        row.extend(status.then(|| if i.imported() { bold(cell(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
-        row.extend(files.then(|| number(&(i.file + 1).to_string())));
+        if let (true, Origin::File(n)) = (files, i.origin) {
+            row.push(number(&(n + 1).to_string()));
+        }
+        row.extend(measured_here.then(|| cell(&source(i))));
         row
     };
     (header, of.map(row).collect())
@@ -262,7 +272,7 @@ fn claim(status: &str) -> String {
 
 /// The names of `rows` in their order, each with its note. Rows of the same name are one. `all` is how many
 /// rows there are, if `rows` has only the first ones.
-fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all: usize) -> String {
+pub(super) fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all: usize) -> String {
     let mut found: Vec<(Option<&str>, usize, BTreeSet<String>)> = vec![];
     for (name, note) in rows {
         let at = found.iter().position(|(n, ..)| *n == name).unwrap_or(found.len());
@@ -301,24 +311,24 @@ fn says(status: Option<&str>) -> Option<String> {
 ///
 /// The lines about the limits have every value once, so their numbers add up. A value without limits to compare with is never said
 /// to be inside of them.
-fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
+fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
-    let outside = |i: &&Imported| matches!(i.place, Place::Above | Place::Below);
-    let at = |place: Place, bad: bool| move |i: &&Imported| i.place == place && not_ok(i) == bad;
+    let outside = |i: &&Value| matches!(i.place, Place::Above | Place::Below);
+    let at = |place: Place, bad: bool| move |i: &&Value| i.place == place && not_ok(i) == bad;
     let how_many = |n: usize, first: bool| match n {
         1 if all.len() == 1 => "The only value".to_owned(),
         _ if n == all.len() => format!("All {n} values"),
         _ if first => format!("{n} of {} values", all.len()),
         _ => count(n, "value"),
     };
-    let mut line = |rows: Vec<&Imported>, [one, more]: [&str; 2], note: &dyn Fn(&Imported) -> Option<String>| {
+    let mut line = |rows: Vec<&Value>, [one, more]: [&str; 2], note: &dyn Fn(&Value) -> Option<String>| {
         if !rows.is_empty() {
             let values = how_many(rows.len(), lines.is_empty());
             let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len());
             lines.push(format!("{values} {}: {names}.", if rows.len() == 1 { one } else { more }));
         }
     };
-    let bad = |i: &Imported| says(i.status.as_deref().filter(|_| not_ok(i)));
+    let bad = |i: &Value| says(i.status.as_deref().filter(|_| not_ok(i)));
 
     // That the file calls a value good that is outside is worth a word.
     line(all.iter().filter(outside).collect(), ["is outside its limits", "are outside their limits"], &|i| {
@@ -351,7 +361,15 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         &bad,
     );
     line(
-        all.iter().filter(|i| i.place == Place::Unknown).collect(),
+        all.iter().filter(|i| i.place == Place::Unknown && !i.imported()).collect(),
+        [
+            "has limits that this report cannot calculate exactly, so it is not counted as an outcome",
+            "have limits that this report cannot calculate exactly, so they are not counted as outcomes",
+        ],
+        &bad,
+    );
+    line(
+        all.iter().filter(|i| i.place == Place::Unknown && i.imported()).collect(),
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
     );
@@ -365,7 +383,7 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         let were = if skipped == 1 { "was not imported and is" } else { "were not imported and are" };
         lines.push(format!("{} {were} missing here: {names}.", count(skipped, "row")));
     }
-    let without: Vec<&Imported> = all.iter().filter(at(Place::NoLimits, false)).collect();
+    let without: Vec<&Value> = all.iter().filter(at(Place::NoLimits, false)).collect();
     if !without.is_empty() {
         let have = if without.len() == 1 { "has no limits" } else { "have no limits" };
         lines.push(format!("{} {have} to compare with.", how_many(without.len(), lines.is_empty())));
@@ -376,7 +394,8 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
     }
     // These are in one of the lines above as well.
-    let hidden: Vec<&Imported> = all.iter().filter(|i| !i.shown && i.place != Place::Contradiction).collect();
+    let hidden: Vec<&Value> =
+        all.iter().filter(|i| !i.shown && i.imported() && i.place != Place::Contradiction).collect();
     if !hidden.is_empty() {
         let what = if hidden.len() == 1 {
             "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
@@ -402,8 +421,8 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 
 /// What the report is about, and of when.
 fn subject(data: &Data, state: &State) -> String {
-    let parts = data.imported.iter().filter_map(|i| i.part.as_deref()).collect();
-    let mut measured: Vec<&str> = data.imported.iter().filter_map(|i| i.measured.as_deref()).collect();
+    let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
+    let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
     let mut lines = vec![format!("Project: {}", state.label)];
     if !data.files.is_empty() {
@@ -431,17 +450,27 @@ fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
     facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
 }
 
-fn alignment(view: &dyn StateView, imported: bool, compared: bool) -> Result<String, BusError> {
-    let used = match (imported, compared) {
-        (true, _) => {
+fn alignment(view: &dyn StateView, values: &[Value], compared: bool) -> Result<String, BusError> {
+    let mut used = Vec::new();
+    if values.iter().any(|i| !i.imported()) {
+        used.push(
+            "Values measured in this project: none was applied. They were calculated in the coordinates of the \
+             points that they come from.",
+        );
+    }
+    if values.iter().any(Value::imported) {
+        used.push(
             "Imported values: none was applied. They are as the source files state them, and the files do not say \
-             which alignment they have."
-        }
-        (false, true) => "See the scan comparisons.",
-        (false, false) => "None was used.",
+             which alignment they have.",
+        );
+    }
+    let used = match (used.is_empty(), compared) {
+        (false, _) => used.join(" "),
+        (true, true) => "See the scan comparisons.".to_owned(),
+        (true, false) => "None was used.".to_owned(),
     };
-    Ok(match (crate::inspection::alignments(view), imported) {
-        (0, _) | (_, false) => used.to_owned(),
+    Ok(match (crate::inspection::alignments(view), !values.is_empty()) {
+        (0, _) | (_, false) => used,
         (1, true) => format!("{used} The project has 1 alignment, which these values do not use."),
         (n, true) => format!("{used} The project has {n} alignments, which these values do not use."),
     })
@@ -527,28 +556,40 @@ pub(super) fn add(
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
     }
 
+    let imported = data.values.iter().any(Value::imported);
+    let measured = data.values.iter().any(|i| !i.imported());
+    let heading = match (measured, imported) {
+        (false, _) => "As the source files state it",
+        (true, false) => "Measured in this project",
+        (true, true) => "All values, and where they come from",
+    };
     blocks.add_text("subject", &subject(data, state))?;
-    let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
+    let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = comparisons.first();
-    first.extend(first_facts(&data.imported, &data.files));
+    first.extend(left_out::lines(&data.left_out, true));
+    first.extend(first_facts(&data.values, &data.files));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
     first.push(match (known, comparisons.all.is_empty()) {
-        (false, true) => "This project has no results.".to_owned(),
+        (false, true) if data.left_out.is_empty() => "This project has no results.".to_owned(),
+        (false, true) => {
+            "This report has no results. What the project has is named under \"Not in this report\".".to_owned()
+        }
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
     });
     blocks.add_text("uncertainty", &first.join("\n"))?;
-    let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
+    let mut out: Vec<&Value> = data.values.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
     if !out.is_empty() {
-        blocks.add_text("out.heading", "Outside the limits, or with another status than OK in the source file")?;
+        let title = "Outside the limits, or with another status than OK in the source file";
+        blocks.add_text("out.heading", if imported { title } else { "Outside the limits" })?;
         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
         blocks.add_table("out", &header, rows)?;
         if out.len() > MAX_FIRST {
             let more = count(out.len() - MAX_FIRST, "more value");
-            blocks.add_text("out.more", &format!("{more} of this kind: see \"As the source files state it\"."))?;
+            blocks.add_text("out.more", &format!("{more} of this kind: see \"{heading}\"."))?;
         }
     }
     let (header, rows) = skipped_table(&data.files);
@@ -562,18 +603,24 @@ pub(super) fn add(
     }
     let above = std::mem::take(&mut blocks.made);
 
-    if !data.imported.is_empty() {
-        blocks.add_text("source.heading", "As the source files state it")?;
-        let (header, rows) = source_table(data.imported.iter(), stages, true, data);
+    if !data.values.is_empty() {
+        blocks.add_text("source.heading", heading)?;
+        let (header, rows) = source_table(data.values.iter(), stages, true, data);
         blocks.add_table("source", &header, rows)?;
-        let mut note = "The comparison with the limits leaves out the uncertainty, so it is not a decision. The \
-                        status is the claim of the source file."
-            .to_owned();
-        if data.imported.iter().any(|i| i.nominal.is_some()) {
+        let mut note = "The comparison with the limits leaves out the uncertainty, so it is not a decision.".to_owned();
+        match (data.values.iter().any(|i| i.status.is_some()), measured) {
+            (false, true) if imported => note.push_str(" The files state no status."),
+            (false, true) => {}
+            _ => note.push_str(" The status is the claim of the source file."),
+        }
+        if data.values.iter().any(|i| i.nominal.is_some()) {
             note.push_str(" The deviation is the value minus the nominal.");
         }
-        if data.imported.iter().all(|i| i.uncertainty.is_none()) {
+        if imported && data.values.iter().all(|i| i.uncertainty.is_none()) {
             note.push_str(" The files state no uncertainty.");
+        }
+        if measured {
+            note.push_str(" The uncertainty of the values measured in this project was not evaluated.");
         }
         blocks.add_text("source.note", &note)?;
     }
@@ -596,9 +643,15 @@ pub(super) fn add(
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
+    let left_out = left_out::lines(&data.left_out, false);
+    if !left_out.is_empty() {
+        blocks.add_text("left_out.heading", "Not in this report")?;
+        let name = ResolvedReport::LEFT_OUT_KEY.trim_start_matches("rpt.about.");
+        blocks.add_text(name, &left_out.join("\n"))?;
+    }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.all.is_empty())?),
+        ("Alignment".to_owned(), alignment(view, &data.values, !comparisons.all.is_empty())?),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
@@ -643,8 +696,8 @@ mod tests {
     use super::*;
     use crate::reporting::data::Skipped;
 
-    fn value(name: &str, place: Place, status: Option<&str>) -> Imported {
-        Imported {
+    fn value(name: &str, place: Place, status: Option<&str>) -> Value {
+        Value {
             name: name.to_owned(),
             part: None,
             stage: Uuid::from_u128(1),
@@ -656,7 +709,8 @@ mod tests {
             status: status.map(str::to_owned),
             uncertainty: None,
             measured: None,
-            file: 0,
+            origin: Origin::File(0),
+            how: None,
             shown: true,
         }
     }
@@ -735,7 +789,7 @@ mod tests {
         };
         let none = first_facts(&[], &[file()]);
         assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));
-        let hidden = Imported { shown: false, ..value("Hardness", Place::Inside, None) };
+        let hidden = Value { shown: false, ..value("Hardness", Place::Inside, None) };
         assert_eq!(
             first_facts(&[hidden], &[file()]),
             [

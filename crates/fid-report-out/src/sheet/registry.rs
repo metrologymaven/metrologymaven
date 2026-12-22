@@ -101,9 +101,25 @@ fn result(workbook: bool) -> CValue {
             ("report", pattern(Digest::PATTERN)),
             ("dry_run", obj([("type", text("boolean"))])),
             ("files", files),
+            ("left_out", left_out()),
         ]),
         &[],
     )
+}
+
+/// What the project has and the report does not show, in every result of an export.
+pub(crate) fn left_out() -> CValue {
+    obj([
+        ("type", text("array")),
+        ("items", obj([("type", text("string"))])),
+        (
+            "description",
+            text(
+                "What the project has and the report does not show, one sentence for each kind: missing measured \
+                 values, then features, points and others.",
+            ),
+        ),
+    ])
 }
 
 fn export(workbook: bool) -> Result<CommandDef, DefError> {

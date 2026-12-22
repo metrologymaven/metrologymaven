@@ -38,6 +38,7 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option:
 6. A row can be copied out of the file without its table. So a table that has the notes of its signs for each row (`row_notes`) shows them in full in a last column.
 7. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
 8. No line ends within a number, between a number and its unit, or within an identifier that a table gives as such, on a screen or on paper: half of a number reads as another number.
+9. The result of every export has `left_out` as that of `report.generate_report@1` does (REQ-RPT.MODEL.BIND.GEN-010), so a person who exports without looking first is told what is missing.
 
 ## Consequences
 

@@ -523,6 +523,24 @@ pub struct ResolvedReport {
 }
 
 impl ResolvedReport {
+    /// The text key of the block that says what the project has and this report does not show, one kind in a line.
+    pub const LEFT_OUT_KEY: &'static str = "rpt.about.left_out";
+
+    /// The lines of the block [`Self::LEFT_OUT_KEY`]. Empty if the report has none.
+    pub fn left_out(&self) -> Vec<String> {
+        let blocks = self.pages.iter().flat_map(|page| &page.blocks);
+        let text = |block: &GeneratedBlock| match &block.payload {
+            CValue::Obj(o) if o.get("key") == Some(&CValue::Str(Self::LEFT_OUT_KEY.to_owned())) => {
+                match o.get("text") {
+                    Some(CValue::Str(text)) => Some(text.lines().map(str::to_owned).collect::<Vec<_>>()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        blocks.filter_map(text).flatten().collect()
+    }
+
     /// Builds a [`ResolvedReport`], sorting formatters and warnings deterministically and
     /// computing `digest` from its canonical JSON excluding `digest` (`REQ-001`).
     pub fn finalize(
@@ -2533,6 +2551,10 @@ pub struct GenerateReportOutput {
     pub page_count: u32,
     #[fid(description = "Number of non-fatal warnings in the resolved document.")]
     pub warning_count: u32,
+    #[fid(
+        description = "What the project has and the report does not show, one sentence for each kind: missing measured values, then features, points and others."
+    )]
+    pub left_out: Vec<String>,
 }
 
 /// Wire output of `report.save_report@1`.
@@ -2570,6 +2592,7 @@ fn generate_report_decl(
 ) -> Result<GenerateReportOutput, GenError> {
     let resolved = generate_report(&params, env)?;
     Ok(GenerateReportOutput {
+        left_out: resolved.left_out(),
         digest: resolved.digest.as_str().to_string(),
         head: resolved.provenance.head.digest().as_str().to_string(),
         locale: resolved.provenance.locale,
