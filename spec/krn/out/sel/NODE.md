@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid fit select-points]
 mcp: [fit_select_points]
 journal: [fit.select_points@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # KRN.OUT.SEL: Point-selection command
@@ -66,6 +66,9 @@ Chooses which points of an input set a fit uses, by an index set already resolve
 ## Open questions
 
 - The source-tag vocabulary is owned by the producing domains; agree a shared u16 registry with `GEO.TYPES` (per-point attributes).
+- Built so far (`fid-filter::select`, `fid-fit-cmd::select`). Not flagged built: exact replay (AC-4) is open. The result of the command is a new point set, so that every fit takes it, with the selection as a member of its value.
+- The points of a project have no source tags yet, so a selection by source takes the tags with the call (`tags`), as numbers from 0 to 65535. The names `probe`, `section` and `surface` of AC-1 wait for the shared registry above.
+- The record of a selection has no impact disclosure: it is made before any fit.
 
 ## Children
 
