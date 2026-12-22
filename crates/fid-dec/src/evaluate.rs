@@ -100,7 +100,9 @@ pub struct DecisionView {
     pub resolved_from: Option<String>,
     #[fid(description = "True when the call named the rule to try it. Such a decision is never stored.")]
     pub what_if: bool,
-    #[fid(description = "Whether a release can rest on it: it is decided under the rule in force, and nothing that is flagged holds it back. Who chose the rule or stated the uncertainty does not matter; the answer names both.")]
+    #[fid(
+        description = "Whether a release can rest on it: it is decided under the rule in force, and nothing that is flagged holds it back. Who chose the rule or stated the uncertainty does not matter; the answer names both."
+    )]
     pub releasable: bool,
     #[fid(description = NUMBER)]
     pub value: Option<String>,
