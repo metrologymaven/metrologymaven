@@ -4,137 +4,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
 mod synth;
+mod world;
 use fid_canon::CValue as V;
-use fid_gdt::chars::cmds::GdtState;
-use fid_gdt::chars::dprof::{CharId, KeyVocabulary};
-use fid_gdt::chars::interp::RegisterView;
-use fid_gdt::chars::qpid::CounterRng;
-use fid_gdt::chars::record::{ResultRecord, RunId};
-use fid_gdt::chars::spec::{load_project, PlanId};
-use fid_gdt::dmt_flow::status::{JournalExtract, JOURNAL_SCHEMA};
+use fid_gdt::chars::dprof::CharId;
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_types::{FrameRef, Mesh};
 use fid_gps::dmt::DmtTable;
 use fid_io_reg::Principal;
-use fid_kunc::{EvidenceClass, Expanded, Method, ModelRef, PrincipalKind, StatementParts, UncertaintyStatement};
+use fid_kunc::EvidenceClass;
 use fid_replay::ReplayOutcome;
 use fid_scan_cmd::{Element, Project};
-use fid_scan_cpt::{command_defs, Env, Error, State};
-use fid_types::Digest;
+use fid_scan_cpt::{command_defs, Env};
 use fid_uuid::Uuid;
-use std::collections::{BTreeMap, BTreeSet};
 use synth::*;
-
-type V3 = [f64; 3];
-const RULE: &str = "--decision-rule dr:simple-acceptance@1";
-const SCAN_FRAME: FrameRef = FrameRef::from_bytes([2; 16]);
-
-fn read(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/../../fixtures/gdt/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-/// The state with what the commands read beside it.
-struct World {
-    state: State,
-    first: State,
-    table: DmtTable,
-    register: RegisterView,
-    statements: BTreeMap<CharId, UncertaintyStatement>,
-    plans: BTreeSet<PlanId>,
-    ids: CounterRng,
-}
-
-/// The synthetic table with its row for `deviation` and the same row for `thickness`.
-fn table() -> DmtTable {
-    let mut base = fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap();
-    let extra = String::from_utf8(read("dim/ptdev_table.json")).unwrap();
-    let V::Obj(o) = &mut base else { panic!() };
-    let Some(V::Arr(rows)) = o.get_mut("rows") else { panic!() };
-    for characteristic in ["deviation", "thickness"] {
-        let one = fid_canon::parse(extra.replace("deviation", characteristic).as_bytes()).unwrap();
-        rows.extend(list(field(&one, "rows")).iter().cloned());
-    }
-    DmtTable::from_value(&base).unwrap()
-}
-
-impl World {
-    /// `plan-1` hands a governing spec to its characteristics, `plan-2` has none.
-    fn new(project: Project) -> World {
-        let v = fid_canon::parse(&read("dprof/vocabulary.json")).unwrap();
-        let vocabulary = KeyVocabulary::new(list(field(&v, "keys")).iter().map(string)).unwrap();
-        let (specs, dprof) = load_project(&read("spec/plan_asme.fidproj"), &vocabulary).unwrap();
-        let state = State::new(project, GdtState::new(specs, dprof));
-        let journal = format!(r#"{{"entries":[],"schema":"{JOURNAL_SCHEMA}"}}"#);
-        World {
-            first: state.clone(),
-            state,
-            table: table(),
-            register: RegisterView::none(&JournalExtract::load(journal.as_bytes()).unwrap()),
-            statements: BTreeMap::new(),
-            plans: ["plan-1", "plan-2"].iter().map(|p| PlanId::parse(p).unwrap()).collect(),
-            ids: CounterRng::new(37, 1_700_000_000_000),
-        }
-    }
-    fn run(&mut self, line: &str) -> Result<V, Error> {
-        self.run_as(Principal::Human, line)
-    }
-    fn run_as(&mut self, who: Principal, line: &str) -> Result<V, Error> {
-        let env = Env {
-            table: Some(&self.table),
-            register: &self.register,
-            statements: &self.statements,
-            plans: &self.plans,
-        };
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let out = self.state.invoke_cli(&env, &mut self.ids, who, &words)?;
-        quantities(&command_defs().unwrap(), &words, &out);
-        Ok(out)
-    }
-    /// The IDs of the points a command creates.
-    fn create(&mut self, line: &str) -> Vec<String> {
-        let out = self.run(line).unwrap();
-        list(field(&out, "outputs")).iter().map(|v| string(v).to_owned()).collect()
-    }
-    fn declare(&mut self, point: &str, expanded: f64) {
-        let mut p = StatementParts::new(EvidenceClass::Uec1);
-        p.method = Some(Method::Declared);
-        p.unit = Some("si:m".into());
-        p.expanded = Some(Expanded { value: expanded, k: 2. });
-        let digest = Digest::from_bytes([7; 32]);
-        p.model = Some(ModelRef { id: "um:declared".into(), semver: "1.0.0".into(), digest });
-        p.provenance.principal = Some("person:qa".into());
-        p.provenance.principal_kind = Some(PrincipalKind::Human);
-        self.statements.insert(CharId::parse(point).unwrap(), UncertaintyStatement::new(p).unwrap());
-    }
-    fn record(&self, report: &V, point: &str) -> &ResultRecord {
-        let run = RunId::parse(string(field(report, "run"))).unwrap();
-        self.state.results.get(Principal::Human, &run, &CharId::parse(point).unwrap()).unwrap()
-    }
-    /// Every event runs again on the first state with the recorded bytes and records.
-    fn replays(&self) {
-        let env = Env {
-            table: Some(&self.table),
-            register: &self.register,
-            statements: &self.statements,
-            plans: &self.plans,
-        };
-        let mut again = self.first.clone();
-        for event in &self.state.journal {
-            assert_eq!(again.replay(&env, event), ReplayOutcome::Identical);
-        }
-        assert_eq!(again.journal, self.state.journal);
-        assert_eq!(again.results.len(), self.state.results.len());
-        // Another tolerance in the parameters than in the characteristic made from them.
-        let first = String::from_utf8(self.state.journal[0].clone()).unwrap();
-        if let Some(at) = first.rfind("\"upper\":") {
-            let edited = format!("{}\"upper\":1{}", &first[..at], &first[at + 8..]);
-            assert_eq!(self.first.clone().replay(&env, edited.as_bytes()), ReplayOutcome::Divergent);
-        }
-    }
-}
-fn row<'a>(report: &'a V, point: &str) -> &'a V {
-    list(field(report, "points")).iter().find(|r| string(field(r, "char")) == point).unwrap()
-}
+use world::*;
 
 // ------------------------------------------------------------------ the box
 
@@ -206,23 +89,6 @@ fn box_offset(put: fn(V3) -> V3) -> World {
     let axes = Rigid::new(std::array::from_fn(|r| [x[r], y[r], z[r]]), [0.; 3]).unwrap();
     p.elements.insert(id(5), Element::Alignment { from: FrameRef::from_bytes([5; 16]), to: FRAME, pose: axes });
     World::new(p)
-}
-fn comma(v: &[f64]) -> String {
-    v.iter().map(f64::to_string).collect::<Vec<_>>().join(",")
-}
-fn place(at: V3, direction: V3) -> String {
-    place_on(id(1), at, direction)
-}
-fn place_on(nominal: Uuid, at: V3, direction: V3) -> String {
-    format!(
-        "compare point-create --plan plan-1 --nominal {nominal} --position {} --direction {}",
-        comma(&at),
-        comma(&direction)
-    )
-}
-const TOLERANCE: &str = "--upper 0.10mm --lower -0.10mm --search-radius 2mm";
-fn same(q: V3) -> V3 {
-    q
 }
 
 #[test]
@@ -606,36 +472,6 @@ fn an_event_with_two_principals_does_not_replay() {
 
 // ------------------------------------------------------------------ how a bad part could pass
 
-const EVALUATE: &str = "compare point-evaluate --points";
-fn verdict(report: &V, point: &str) -> (String, Option<String>) {
-    let r = row(report, point);
-    let reason = if let V::Str(s) = field(r, "reason") { Some(s.clone()) } else { None };
-    (string(field(r, "decision")).to_owned(), reason)
-}
-fn said(outcome: &str, reason: &str) -> (String, Option<String>) {
-    (outcome.into(), Some(reason.into()))
-}
-/// A flat 20 mm plate of 0.25 mm cells, `out(x, y)` above its nominal.
-fn flat(put: fn(V3) -> V3, out: impl Fn(f64, f64) -> f64) -> Mesh {
-    plate(80, put, out)
-}
-/// The same with `n` cells along a side.
-fn plate(n: u64, put: fn(V3) -> V3, out: impl Fn(f64, f64) -> f64) -> Mesh {
-    let at = |i: u64| i as f64 * (0.02 / n as f64) - 0.01;
-    let points: Vec<V3> = (0..(n + 1) * (n + 1))
-        .map(|k| (at(k % (n + 1)), at(k / (n + 1))))
-        .map(|(x, y)| put([x, y, out(x, y)]))
-        .collect();
-    let cell = |k: u64| {
-        let a = k / n * (n + 1) + k % n;
-        [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
-    };
-    Mesh::from_points(FRAME, &points, &(0..n * n).flat_map(cell).collect::<Vec<_>>()).unwrap()
-}
-fn unit(v: V3) -> V3 {
-    let len = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    v.map(|x| x / len)
-}
 fn peak(x: f64, y: f64) -> f64 {
     0.0003 * (-(x * x + y * y) / (0.0003 * 0.0003)).exp()
 }
@@ -1254,18 +1090,30 @@ fn a_high_point_is_found_through_a_registration() {
     let moved: Vec<V3> = points.iter().map(|q| shift(*q)).collect();
     p.elements.insert(id(3), oriented(&moved, &normals));
     let made = cli(&mut p, &format!("cloud register-pair --moving {} --fixed {}", id(3), id(2))).unwrap().0;
-    let roots = p.measured(made[0]).unwrap();
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].0, id(3));
+    // And a chain: what is left after the outliers were removed is registered to another scan.
+    let line = format!("cloud remove-outliers --cloud {} --method radius --radius 0.4mm --min-count 6", made[0]);
+    let kept = cli(&mut p, &line).unwrap();
+    assert!(num(field(&kept.1, "removed")) >= 1.);
+    let other: Vec<V3> = flat.iter().map(|q| [q[0] - 0.00005, q[1], q[2] + 0.00002]).collect();
+    p.elements.insert(id(4), oriented(&other, &normals));
+    let chain = cli(&mut p, &format!("cloud register-pair --moving {} --fixed {}", kept.0[0], id(4))).unwrap().0;
+    for cloud in [made[0], chain[0]] {
+        let roots = p.measured(cloud).unwrap();
+        assert_eq!(roots.iter().map(|r| r.0).collect::<Vec<_>>(), [id(3)]);
+    }
     let mut w = World::new(p);
     let line = format!("{} {TOLERANCE} {RULE} --max-angle 80deg", place(flat[60 * 121 + 60], normals[60 * 121 + 60]));
     let point = w.create(&line).remove(0);
-    let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[0])).unwrap();
-    let beside = field(row(&report, &point), "points_outside");
-    assert_eq!(num(field(beside, "count")), 1.);
-    let worst = &list(field(beside, "worst"))[0];
-    assert_eq!(string(field(worst, "point")), format!("{}:{}", id(3), 60 * 121 + 60));
-    assert!((num(field(worst, "deviation")) - 0.0003).abs() < 1e-5, "{worst:?}");
+    // The second scan was moved by so much, and the first one with it.
+    let up = normals[60 * 121 + 60];
+    for (actual, moved) in [(made[0], 0.), (chain[0], 0.00002 * up[2] - 0.00005 * up[0])] {
+        let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
+        let beside = field(row(&report, &point), "points_outside");
+        assert_eq!(num(field(beside, "count")), 1.);
+        let worst = &list(field(beside, "worst"))[0];
+        assert_eq!(string(field(worst, "point")), format!("{}:{}", id(3), 60 * 121 + 60));
+        assert!((num(field(worst, "deviation")) - 0.0003 - moved).abs() < 1e-5, "{worst:?}");
+    }
 }
 
 /// On a curved face a typed place reaches the nominal along its direction, and a refusal says why.
@@ -1290,34 +1138,5 @@ fn a_place_beside_a_cylinder_is_put_on_it() {
         assert!(e.code() == "scan.cmp.off_nominal" && e.to_string().contains("not the normal"), "{e}");
         let e = at(0.0002, 0.).unwrap_err();
         assert!(e.code() == "scan.cmp.off_nominal" && e.to_string().contains("more than"), "{e}");
-    }
-}
-
-/// Points of the table under the part and a gross error far above it are named, not judged.
-#[test]
-fn points_beyond_the_search_radius_are_named() {
-    for put in [same, turned] {
-        let up = put([0., 0., 1.]);
-        let part = flat(put, |_, _| 0.);
-        let mut points: Vec<V3> = (0..part.vertex_count()).map(|i| part.vertex(i).unwrap()).collect();
-        // Two of the table facing up in line with the place, one far beside it, one facing down.
-        points.extend([[0.0005, 0., -0.02], [0., 0.0005, -0.021], [0.008, 0., -0.02], [0., 0., -0.015]].map(put));
-        let mut normals = vec![up; points.len()];
-        *normals.last_mut().unwrap() = up.map(|v| -v);
-        let mut p = Project::default();
-        p.elements.insert(id(1), mesh(flat(put, |_, _| 0.)));
-        p.elements.insert(id(2), oriented(&points, &normals));
-        p.origins.insert(id(2), "as imported from part.e57".into());
-        let mut w = World::new(p);
-        let point = w.create(&format!("{} {TOLERANCE} {RULE}", place(put([0.; 3]), up))).remove(0);
-        w.declare(&point, 1e-6);
-        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
-        assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None));
-        let far = field(field(row(&report, &point), "points_outside"), "not_judged");
-        assert_eq!(num(field(far, "count")), 2.);
-        assert!((num(field(far, "largest_distance")) - 0.021).abs() < 1e-9);
-        assert!(string(field(far, "note")).contains("not judged"));
-        let origin = &list(field(&report, "origins"))[0];
-        assert_eq!(string(field(origin, "origin")), "as imported from part.e57, nothing changed since");
     }
 }

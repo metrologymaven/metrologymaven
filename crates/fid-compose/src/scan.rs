@@ -19,7 +19,10 @@ use fid_geo_cmd::{
 use fid_geo_frame::Rigid;
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
-use fid_io_reg::env::import::ImportEvent;
+use fid_io_reg::env::{
+    export::{ExportEvent, SourceRef},
+    import::ImportEvent,
+};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
@@ -270,7 +273,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-22.2";
+const REPORTS: &str = "2026-12-22.3";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -344,7 +347,11 @@ impl Projection<'_> {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
             if let Some(key) = scan_mesh::current(view, self.project.namespace, &handle)? {
-                bindings.insert(s.clone(), text(key.as_str()));
+                // What was exported later must not change what this call saw, so it is recorded with it.
+                let key = text(key.as_str());
+                let written = Self::written_from(view, &handle);
+                let bound = written.map(|ids| obj([("digest", key.clone()), ("written_from", ids)])).unwrap_or(key);
+                bindings.insert(s.clone(), bound);
                 continue;
             }
             let entity = EntityId::new(s)?;
@@ -362,16 +369,28 @@ impl Projection<'_> {
 
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
+        let mut copies = Vec::new();
         for (handle, key) in bindings {
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
             if let V::Arr(_) = key {
                 self.poses.insert(handle, scan_mesh::pose_of(key).ok_or_else(mismatch)?);
                 continue;
             }
+            let written_from = member(key, "written_from");
+            let key = if written_from.is_some() { member(key, "digest").ok_or_else(mismatch)? } else { key };
             let V::Str(key) = key else { return Err(mismatch()) };
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
-                self.project.origins.extend(Self::origin(view, &handle).map(|o| (handle, o)));
+                let Some(file) = Self::file_of(view, &handle) else { continue };
+                let Some(V::Arr(ids)) = written_from else {
+                    self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));
+                    continue;
+                };
+                let words = "which this project itself wrote: it is no new measurement";
+                self.project.origins.insert(handle, format!("imported from {file}, {words}"));
+                // It keeps the history of what it was written from.
+                let read = |v: &V| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None };
+                copies.push((handle, ids.iter().filter_map(read).collect::<Vec<Uuid>>()));
                 continue;
             }
             let entity =
@@ -382,6 +401,12 @@ impl Projection<'_> {
             self.project.elements.insert(handle, Element::Cloud(Box::new(Cloud::new(cloud))));
             self.project.origins.entry(handle).or_insert_with(|| "entered as points in this project".into());
             self.chunks.versions.remove(&handle);
+        }
+        for (handle, of) in copies {
+            let known = |id: &Uuid| *id != handle && self.project.elements.contains_key(id);
+            if !of.is_empty() && of.iter().all(known) {
+                self.project.copies.insert(handle, of);
+            }
         }
         Ok(())
     }
@@ -416,14 +441,31 @@ impl Projection<'_> {
         Ok(())
     }
 
-    /// The file an imported element came from, by the import that its provenance names.
-    fn origin(view: &dyn StateView, handle: &Uuid) -> Option<String> {
+    /// The import that brought an element, by the record that its provenance names.
+    fn import_of(view: &dyn StateView, handle: &Uuid) -> Option<ImportEvent> {
         let entity = view.entity(&EntityId::new(&handle.to_string()).ok()?)?;
         let named = string(member(member(entity.body, "meta")?, "provenance")?, "provenance_sha256").ok()?;
         let record = view.entity(&EntityId::new(named).ok()?).filter(|e| e.kind == crate::interop::IMPORT_RECORD)?;
-        let source = ImportEvent::from_value(record.body).ok()?.source.to_string();
-        // The name only: a path says more of the computer than of the part.
-        source.rsplit(['/', '\\', ':']).next().map(|file| format!("as imported from {file}"))
+        ImportEvent::from_value(record.body).ok()
+    }
+    /// The name of the file it came from. A path would say more of the computer than of the part.
+    fn file_of(view: &dyn StateView, handle: &Uuid) -> Option<String> {
+        let source = Self::import_of(view, handle)?.source.to_string();
+        source.rsplit(['/', '\\', ':']).next().map(str::to_owned)
+    }
+    /// The elements that an export of this project wrote into the file that `handle` was read from.
+    fn written_from(view: &dyn StateView, handle: &Uuid) -> Option<V> {
+        let import = Self::import_of(view, handle)?;
+        let sha256 = member(&import.provenance, "sha256")?;
+        let exports = view.project_events().iter().filter(|(_, e)| e.type_id().as_str().starts_with("export."));
+        let same = |e: &Event| {
+            let read = to_canonical_bytes(e.body()).ok().and_then(|b| ExportEvent::from_json(&b).ok());
+            read.filter(|e| *sha256 == text(e.sha256.as_str()))
+        };
+        exports.filter_map(|(_, e)| same(e)).next().map(|e| match e.source {
+            SourceRef::One(id) => V::Arr(vec![text(&id)]),
+            SourceRef::Selection(ids) => V::Arr(ids.iter().map(|id| text(id)).collect()),
+        })
     }
 
     /// A bound pose maps the frame of the actual to that of the nominal, the two this call names.
@@ -626,6 +668,7 @@ impl Projection<'_> {
             if self.project.elements.insert(output, Element::Cloud(Box::new(cloud))).is_some() {
                 return Err(refused("scan.id_collision"));
             }
+            self.project.copies.insert(output, vec![source]);
         }
         Ok(result)
     }

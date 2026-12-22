@@ -6,7 +6,7 @@ mod compare;
 mod cut;
 mod decim;
 mod edge;
-pub use compare::{not_judged, SURFACE_BIN};
+pub use compare::{behind, not_judged, SURFACE_BIN};
 mod group;
 mod index;
 pub use index::Indexes;
@@ -283,6 +283,10 @@ pub struct Project {
     pub effects: BTreeMap<Uuid, Effect>,
     /// Where elements that no scan command made come from, as `imported from part.3mf`. The host fills it in.
     pub origins: BTreeMap<Uuid, String>,
+    /// Elements that hold the data of others and that no scan command made: a cloud stored in another way,
+    /// or a file that this project wrote and read again. They keep the history of those others. The host
+    /// fills it in.
+    pub copies: BTreeMap<Uuid, Vec<Uuid>>,
     pub indexes: Indexes,
 }
 
@@ -470,6 +474,7 @@ impl Default for Project {
             threads: 1,
             effects: BTreeMap::new(),
             origins: BTreeMap::new(),
+            copies: BTreeMap::new(),
             indexes: Indexes::default(),
         }
     }

@@ -398,6 +398,15 @@ pub fn not_judged(count: u64, farthest: f64) -> CValue {
                 use a larger search radius, or they belong to the table or a fixture";
     obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
 }
+/// Says how many measured points lie behind the opposite face of the nominal; null when there is none.
+pub fn behind(count: u64, farthest: f64) -> CValue {
+    if count == 0 {
+        return CValue::Null;
+    }
+    let note = "these measured points lie behind the opposite face of the part, as those of a table do, and were not \
+                judged";
+    obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
+}
 pub(super) fn alignment_digest(from: FrameRef, to: FrameRef, pose: Rigid) -> Digest {
     let mut bytes = b"fid.scan.rigid@1".to_vec();
     bytes.extend(from.to_bytes());

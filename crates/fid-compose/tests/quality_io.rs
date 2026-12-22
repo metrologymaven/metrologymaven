@@ -43,6 +43,11 @@ fn fixture(base: &Path, path: &str) {
     fs::copy(&from, base.join("in").join(from.file_name().unwrap())).unwrap();
 }
 fn operation(base: &Path, command: &str) -> CValue {
+    let mut bodies = operations(base, command);
+    assert_eq!(bodies.len(), 1);
+    bodies.remove(0)
+}
+fn operations(base: &Path, command: &str) -> Vec<CValue> {
     use fid_journal::{Field, Journal};
     let store = Store::open(&base.join("p"), OpenMode::Write).unwrap();
     let mut bodies = vec![];
@@ -60,8 +65,7 @@ fn operation(base: &Path, command: &str) -> CValue {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(bodies.len(), 1);
-    bodies.remove(0)
+    bodies
 }
 
 #[test]
@@ -329,7 +333,7 @@ fn an_imported_mesh_can_be_cleaned_and_compared() {
         // The file explains where the mesh is from, so its history is not unknown.
         let Arr(origins) = &report["origins"] else { panic!() };
         // No noise was there to remove.
-        let want = format!("as imported from {file}, nothing changed since");
+        let want = format!("imported from {file}, earlier processing unknown, nothing changed since");
         assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
         assert!(!report.contains_key("history_not_known"));
         let compare = [
@@ -340,8 +344,51 @@ fn an_imported_mesh_can_be_cleaned_and_compared() {
         ];
         let Obj(report) = run("compare.surface_actual@1", &compare).1 else { panic!() };
         let Arr(origins) = &report["origins"] else { panic!() };
-        let want = format!("as imported from {file}, changed_inputs says what was done since");
+        let want = format!("imported from {file}, earlier processing unknown, changed_inputs says what was done since");
         assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
         fs::remove_dir_all(base).unwrap();
     }
+}
+
+/// A file that this project wrote and reads again is no new measurement.
+#[test]
+fn an_own_export_that_comes_back_is_recognised() {
+    let base = start("mesh-back");
+    fixture(&base, "mesh/tmf/cube_mm.3mf");
+    let import = |file: &str| {
+        let made = send(&mut project(&base), tmf::IMPORT, obj(&[("source", s(file))]));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let Some(Obj(imported)) = operations(&base, tmf::IMPORT).pop() else { panic!() };
+        fid_io_reg::env::import::ImportEvent::from_value(&imported["record"]).unwrap().entities[0].to_string()
+    };
+    let origins = |command: &str, params: CValue| {
+        let out = send(&mut project(&base), command, params);
+        assert_eq!(out.outcome, Outcome::Committed, "{out:?}");
+        let Obj(result) = out.result.unwrap() else { panic!() };
+        let Obj(report) = &result["report"] else { panic!() };
+        let Arr(rows) = &report["origins"] else { panic!() };
+        let mut said: Vec<_> = rows.iter().map(|r| text_at(r, &["origin"]).unwrap()).collect();
+        said.sort();
+        said
+    };
+    let compare = |actual: &str, reference: &str| {
+        let on = [("actual", s(actual)), ("reference", s(reference)), ("method", s("shortest"))];
+        let params: Vec<_> = on.into_iter().chain([("max_distance", CValue::Num(0.01))]).collect();
+        origins("compare.surface_actual@1", obj(&params))
+    };
+    let first = import("root:src/cube_mm.3mf");
+    let target = obj(&[("meshes", Arr(vec![s(&first)])), ("unit", s("mm")), ("target", s("root:work/in/back.3mf"))]);
+    let export = send(&mut project(&base), tmf::EXPORT, target);
+    assert_eq!(export.outcome, Outcome::Committed, "{export:?}");
+    let back = import("root:src/back.3mf");
+    let foreign = "imported from cube_mm.3mf, earlier processing unknown, nothing changed since";
+    let own =
+        "imported from back.3mf, which this project itself wrote: it is no new measurement, nothing changed since";
+    // Alone it is a file like any other but for these words; beside what it was written from it has the
+    // history of that.
+    let alone = obj(&[("source", s(&back)), ("max_thickness", CValue::Num(0.1))]);
+    assert_eq!(origins("compare.thickness_wall@1", alone), [own]);
+    assert_eq!(compare(&first, &back), [own, foreign]);
+    assert_eq!(compare(&back, &first), [own, foreign]);
+    fs::remove_dir_all(base).unwrap();
 }

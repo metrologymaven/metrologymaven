@@ -132,6 +132,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         let value = obj([
             ("anchor", member("position")?),
             ("point", CValue::Null),
+            ("points_left_out", member("points_left_out")?),
             ("source_digest", text(r.digest().as_str())),
             ("status", text(status.as_str())),
             ("value", value),

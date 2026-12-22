@@ -22,7 +22,8 @@ pub struct Trace {
     pub displacement: f64,
     /// What pair registrations said of their poses.
     pub fits: Vec<PairFit>,
-    /// The clouds and meshes at the beginning, which no command made, and where they come from.
+    /// The clouds and meshes at the beginning, which no command made, and where they come from, and copies
+    /// that came from a file.
     pub roots: Vec<(Uuid, Option<String>)>,
 }
 
@@ -66,6 +67,9 @@ impl Project {
     }
     /// What `id` was made from.
     pub(crate) fn inputs_of(&self, id: Uuid) -> Vec<Uuid> {
+        if let Some(of) = self.copies.get(&id) {
+            return of.clone();
+        }
         match (self.entry_of(id), self.elements.get(&id)) {
             (Some(e), _) => e.inputs.iter().map(|(i, _)| *i).collect(),
             // A version whose command is not in the journal names the content it was made from.
@@ -116,8 +120,10 @@ impl Project {
             let Some((step, inputs)) = made else {
                 let (step, inputs) = self.made(at);
                 let measured = matches!(self.elements.get(&at), Some(Element::Cloud(_) | Element::Mesh(_)));
-                if measured && self.entry_of(at).is_none() {
-                    out.roots.push((at, self.origins.get(&at).cloned()));
+                let origin = self.origins.get(&at).cloned();
+                // A copy is no beginning, but if it came from a file, that is worth saying.
+                if measured && self.entry_of(at).is_none() && (origin.is_some() || !self.copies.contains_key(&at)) {
+                    out.roots.push((at, origin));
                 }
                 let new: Vec<Uuid> = inputs.iter().copied().filter(|i| seen.insert(*i)).collect();
                 todo.push((at, Some((step, inputs))));

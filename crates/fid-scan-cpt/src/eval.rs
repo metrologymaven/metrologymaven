@@ -4,8 +4,8 @@ use fid_gdt::chars::dprof::Branch;
 use fid_gdt::chars::interp::{requires_provisional_label, Interpreted};
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::record::{
-    AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, NotDecidableReason, Quantity, ResultRecord,
-    ResultRecordBuilder, RunId, Uncertainty,
+    AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, LeftOut, Measurand, NotDecidableReason, Quantity,
+    ResultRecord, ResultRecordBuilder, RunId, Uncertainty,
 };
 use fid_gdt::resolve::{resolve_chain, CharacteristicRef, CHAR_SCHEMA};
 use fid_gps::resolve::Resolution;
@@ -25,6 +25,9 @@ const EDGE_ALGORITHM: &str = "scan.edge.edev@1.0.0";
 /// The part of the tolerance width that the uncertainty of a pose may be for a decision [unverified:
 /// provisional, `SCAN.CMP.CPT`].
 const SMALL: f64 = 0.1;
+/// So many measured points must be left at a place where some were left out, and as many as those
+/// [unverified: provisional, `SCAN.CMP.CPT`].
+const ENOUGH: u64 = 3;
 
 pub(crate) struct Item {
     pub char: CharId,
@@ -42,6 +45,8 @@ pub(crate) struct Item {
     pub displaced: Displacement,
     /// The measured points beside it that are outside its tolerance; `None` where nobody looked.
     pub outside: Option<Outside>,
+    /// Those of them that were left out by name.
+    pub left_out: Option<LeftOut>,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -62,7 +67,8 @@ fn outside(o: &Outside) -> CValue {
     obj([
         ("count", CValue::Num(o.count as f64)),
         ("excluded", CValue::Num(o.excluded as f64)),
-        ("not_judged", fid_scan_cmd::not_judged(o.far, o.farthest)),
+        ("not_judged", fid_scan_cmd::behind(o.far, o.farthest)),
+        ("of", CValue::Num(o.total as f64)),
         ("worst", CValue::Arr(worst.collect())),
     ])
 }
@@ -93,6 +99,7 @@ impl Item {
     pub fn latest(&self, record: Option<Digest>) -> CValue {
         obj([
             ("char", text(self.char.as_str())),
+            ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
             ("record", record.map_or(CValue::Null, |d| text(d.as_str()))),
             ("value", optional(self.value)),
@@ -111,6 +118,11 @@ impl Item {
         .collect();
         row.extend(self.displacement());
         row.insert("points_outside".into(), self.outside.as_ref().map_or(CValue::Null, outside));
+        let left_out = self.left_out.map(|l| {
+            let count = |v: u64| CValue::Num(v as f64);
+            obj([("count", count(l.count)), ("note", text(&l.note())), ("of", count(l.of))])
+        });
+        row.insert("points_left_out".into(), left_out.unwrap_or(CValue::Null));
         row
     }
     /// The displacement used and where it was taken.
@@ -422,6 +434,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let mut items = Vec::new();
     for ((q, chain), read) in asked.into_iter().zip(resolved).zip(values) {
         let Value { value, algorithm, mut digests, sources, displaced, outside } = read;
+        let left_out =
+            outside.as_ref().filter(|o| o.excluded > 0).map(|o| LeftOut { count: o.excluded, of: o.total, by: who });
         let mut item = Item {
             char: q.id.clone(),
             element: q.element,
@@ -433,6 +447,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             trial: None,
             displaced: displaced.unwrap_or_default(),
             outside,
+            left_out,
         };
         let Some(value) = value else {
             items.push(item);
@@ -451,10 +466,13 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         };
         // The record names what was read and what had happened to it before.
         let before: Vec<(Uuid, Trace)> = traces.iter().filter(|(id, _)| sources.contains(id)).cloned().collect();
-        // Both sides of a wall can have moved.
-        let sides = if matches!(q.point.source, Source::Thickness { .. }) { 2. } else { 1. };
+        // An edge and a thickness have no place that could be followed or looked at. No bound is known for
+        // them: a turned normal or the angle between two faces changes them by more than the displacement.
+        let followed = matches!(q.point.source, Source::Surface { .. });
+        let removed = before.iter().flat_map(|(_, t)| &t.steps);
+        let removed = removed.map(|s| s.change.removed_points + s.change.removed_triangles).sum::<u64>() > 0;
         let whole = before.iter().map(|(_, t)| t.displacement).sum::<f64>();
-        let displaced = displaced.unwrap_or(Displacement { metres: whole * sides, whole_mesh: whole > 0. });
+        let displaced = displaced.unwrap_or(Displacement { metres: whole, whole_mesh: whole > 0. });
         item.displaced = displaced;
         let mut known = named(&before);
         let beside = item.outside.as_ref().filter(|o| o.count + o.excluded + o.far > 0);
@@ -499,8 +517,11 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                     // only at the limits, so the two ends show it, and the middle of the tolerance when it
                     // lies between them.
                     let other = |v: f64| Ok::<_, Error>(at(v)?.outcome() != decision.outcome());
-                    if moved > 0.
-                        && (!moved.is_finite()
+                    if removed && !followed {
+                        doubt = Some(NotDecidableReason::PointsNotChecked);
+                    } else if moved > 0.
+                        && (!followed
+                            || !moved.is_finite()
                             || other(value - moved)?
                             || other(value + moved)?
                             || ((value - middle).abs() < moved && other(middle)?))
@@ -508,8 +529,14 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                         doubt = Some(NotDecidableReason::ShapeChanged);
                     } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
                         doubt = Some(NotDecidableReason::DoubtfulRegistration);
-                    } else if decision.outcome() == Outcome::Conforms && beside.is_some_and(|o| o.count > 0) {
-                        doubt = Some(NotDecidableReason::PointsOutsideTolerance);
+                    } else if left_out.is_some_and(|l| l.of - l.count < ENOUGH.max(l.count)) {
+                        doubt = Some(NotDecidableReason::TooFewPointsLeft);
+                    } else if decision.outcome() == Outcome::Conforms {
+                        if beside.is_some_and(|o| o.count > 0) {
+                            doubt = Some(NotDecidableReason::PointsOutsideTolerance);
+                        } else if left_out.is_some_and(|l| l.by != Principal::Human) {
+                            doubt = Some(NotDecidableReason::ExclusionNotAccepted);
+                        }
                     }
                 }
                 doubt.is_none().then_some(decision)
@@ -531,6 +558,10 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .input_digests(InputDigests::new(digests)?)
             .resolved(&chain)
             .interpretation(&[row], Some(profile.doc()), env.register);
+        let record = match left_out {
+            Some(l) => record.points_left_out(l),
+            None => record,
+        };
         let record = match (doubt, &q.point.decision_rule) {
             (Some(reason), Some(rule)) => record.doubt(rule, reason),
             (_, rule) => record.bind_decision(rule.as_ref(), decision),
