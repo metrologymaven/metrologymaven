@@ -53,6 +53,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **REQ-AUTO.CTRL.EXEC-008** If the key of a `command.execute` or `job.cancel` belongs to an earlier `command.dry_run` of the session, then the server shall treat it as a wait for, or a cancel of, that dry run and shall never run the command.
 - **REQ-AUTO.CTRL.EXEC-009** When the connection of a client ends, the server shall request the cancellation of every call of its session that has not ended.
 - **REQ-AUTO.CTRL.EXEC-010** While a call of a session has not ended, the server shall not close the connection for being idle.
+- **REQ-AUTO.CTRL.EXEC-011** The server shall not end a call before the bus does, however long that takes, so that REQ-005 and REQ-009 reach it as long as it runs. How long a client waits is the client's own matter.
 
 ## Acceptance criteria
 
@@ -66,6 +67,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **AC-8** (error path) Given a `command.dry_run` with key K, when `command.execute` follows with key K and `{job, timeout}` or with the command's own parameters, then the journal is unchanged.
 - **AC-9** Given a running job, when its client's connection ends, with or without a `job.cancel` as its last request, then the bus receives one `job.cancel_job@1`.
 - **AC-10** Given a running job and a client that says nothing for longer than the idle timeout, then the connection stays open and the job runs on.
+- **AC-11** Given a job that runs for longer than the tracker's wait, then its client can still cancel it, and the end of the connection still does.
 
 ## Design
 
