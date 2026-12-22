@@ -157,8 +157,8 @@ fn doctor(args: &[String]) -> ExitCode {
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Parameter documents remain stdin-only. Explicit array file inputs
-/// must pass the bus import-root, extension and safe-open checks.
+/// Parameter documents and array inputs in files must pass the bus import-root, extension and
+/// safe-open checks.
 struct CliInputs;
 
 impl HandleReader for CliInputs {

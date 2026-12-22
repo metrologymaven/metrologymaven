@@ -262,3 +262,57 @@ fn a_creation_without_room_leaves_nothing() {
     assert_eq!((code(made), zero, p), (None, "exit 0", "p"));
     assert_eq!((code(checked), zero_too), (None, "exit 0"));
 }
+
+/// A document in an approved folder, as people save one: `--params root:in/<name>.json`.
+#[test]
+fn a_params_document_is_read_from_an_approved_folder_only() {
+    let c = Computer::new("params-file");
+    c.approve(&[("work", "export", &c.base.join("work")), ("in", "import", &c.base.join("in"))]);
+    let put = |name: &str, bytes: &[u8]| std::fs::write(c.base.join(name), bytes).unwrap();
+    let create = ["project", "create-project", "--target", "root:work/p", "--params"];
+    let document = r#"{"label":"Gehäuse Ø 5"}"#;
+
+    // Nothing is made while a document is refused.
+    put("in/latin.json", b"{\"label\":\"Geh\xe4use\"}");
+    let units = |swap: bool| -> Vec<u8> {
+        let pair = |u: u16| if swap { u.to_be_bytes() } else { u.to_le_bytes() };
+        std::iter::once(0xfeff).chain(document.encode_utf16()).flat_map(pair).collect()
+    };
+    put("in/utf16.json", &units(false));
+    put("in/utf16be.json", &units(true));
+    put("in/params.txt", document.as_bytes());
+    put("work/params.json", document.as_bytes());
+    put("home/params.json", document.as_bytes());
+    std::os::unix::fs::symlink(c.base.join("home/params.json"), c.base.join("in/outside.json")).unwrap();
+    std::os::unix::fs::symlink(c.base.join("home"), c.base.join("in/folder")).unwrap();
+    let folder = "a .json file in an approved import folder";
+    for (file, why) in [
+        // `>` in Windows PowerShell 5.1 writes this.
+        ("root:in/utf16.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/utf16be.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/latin.json", "is not valid JSON"),
+        ("root:in/params.txt", folder),
+        ("root:in/none.json", folder),
+        // A folder for writing, one that nobody approved, and ways out of the approved one.
+        ("root:work/params.json", folder),
+        ("root:home/params.json", folder),
+        ("root:in/outside.json", folder),
+        ("root:in/folder/params.json", folder),
+        ("root:in/../home/params.json", ""),
+    ] {
+        let (_, message) = c.refused(None, &[&create[..], &[file]].concat());
+        assert!(message.contains(why), "{file}: {message}");
+        assert!(!message.contains(c.base.to_str().unwrap()), "{message}");
+        assert!(!c.base.join("work/p").exists(), "{file}");
+    }
+
+    // With the byte order mark that Notepad and `Set-Content -Encoding utf8` write; and umlauts arrive.
+    put("in/notepad.json", format!("\u{feff}{}\r\n", document).as_bytes());
+    c.done(None, &[&create[..], &["root:in/notepad.json"]].concat());
+    let projects = c.done(None, &["project", "list-projects"]).1;
+    assert_eq!(text(&items(&projects, "projects")[0], "label"), "Gehäuse Ø 5");
+    // A link that stays in the approved folder leads to an approved file.
+    put("in/plain.json", br#"{"label":"Teil"}"#);
+    std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
+    c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
+}
