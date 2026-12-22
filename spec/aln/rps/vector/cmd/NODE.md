@@ -71,6 +71,8 @@ The registry command `align.run_rps_vector@1` (PC-DMIS-style iterative alignment
 ## Open questions
 
 - Whether unlocked vector points should contribute with a low weight (some incumbents' best-fit-with-RPS variants) stays open [unverified]; they are reported only.
+- **For the first release notes:** projects made before 2026-12-22 can have frames and RPS runs whose lengths were converted twice (`--translate 10mm --unit mm` gave 0.01 mm). A frame shows this in `align.list_frames@1`, but nothing warns: the event of the frame has the number 0.01 with the unit mm, which is also how a person writes 10 µm.
+- **`dry_run` as a parameter** is refused by the host: it kept nothing and the call was reported as committed. A dry run is a property of the call.
 
 ## Children
 

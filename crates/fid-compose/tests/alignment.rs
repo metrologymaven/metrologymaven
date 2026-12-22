@@ -85,11 +85,14 @@ fn typed_by_person(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
     typed_in(host(confirming_host(), PortKind::Cli, both(base)), &[argv, &["--confirm-human"]].concat())
 }
 fn typed_in(host: fid_compose::InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
+    typed_with(host, argv, "")
+}
+fn typed_with(host: fid_compose::InProcessHost, argv: &[&str], input: &str) -> (ExitCode, Envelope) {
     close();
     let argv: Vec<String> =
         argv.iter().chain(&["--project", "root:work/p", "--json"]).map(|a| (*a).to_string()).collect();
     let tree = workspace_tree().unwrap();
-    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let mut args = Args { stdin: &mut input.as_bytes(), handles: &mut NoFiles };
     let timeout = Duration::from_secs(60);
     let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout };
     let (mut out, mut err) = (vec![], vec![]);
@@ -145,7 +148,9 @@ impl Pose {
         )
     }
     fn of(result: &V) -> Pose {
-        let row = |v: &V| -> P3 { arr(v).iter().map(num).collect::<Vec<_>>().try_into().unwrap() };
+        // Some commands write the bits of a number.
+        let either = |v: &V| if matches!(v, V::Str(_)) { f64_of(v) } else { num(v) };
+        let row = |v: &V| -> P3 { arr(v).iter().map(either).collect::<Vec<_>>().try_into().unwrap() };
         let r: Vec<P3> = arr(at(result, &["transform", "r"])).iter().map(row).collect();
         Pose(r.try_into().unwrap(), row(at(result, &["transform", "t"])))
     }
@@ -1074,13 +1079,128 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     let call = [("name", s("h")), ("mode", s("nested")), ("translate", lengths), ("rotation", turned)];
     assert_eq!(x(&done(&base, "align.create_frame@1", &call), "transform"), 0.01);
     let (exit, env) = typed_as("no", Some("in"));
-    assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length has its own unit"), "{env:?}");
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length states its own unit"), "{env:?}");
+    refused(
+        &base,
+        "align.create_frame@1",
+        &[("name", s("no")), ("mode", s("nested")), ("unit", s("furlong"))],
+        "furlong",
+    );
     // Read again from the journal, the frames are where they were made.
     let listed = ran(&base, &["align", "list-frames"]);
     assert_eq!(arr(at(&listed, &["frames"])).len(), 8);
     for row in arr(at(&listed, &["frames"])) {
         assert_eq!(x(row, "root_transform"), 0.01);
     }
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Six points on three faces of a block, each a set of its own, and the block turned and moved.
+fn six_points(base: &Path) -> (Vec<(String, P3, P3)>, Pose) {
+    let moved = Pose::new([0.2, 1.0, -0.3], 0.01, [4e-4, -3e-4, 2e-4]);
+    let rows: [(P3, P3); 6] = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.1, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.08, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, -0.02], [0.0, 1.0, 0.0]),
+        ([0.1, 0.0, -0.02], [0.0, 1.0, 0.0]),
+        ([0.0, 0.04, -0.02], [1.0, 0.0, 0.0]),
+    ];
+    let one = |(i, (p, n)): (usize, (P3, P3))| (given(base, &format!("p{i}"), &[moved.apply(p)]), p, n);
+    (rows.into_iter().enumerate().map(one).collect(), moved)
+}
+/// The parameters of `align.run_321_iterative@1` and `align.run_rps_vector@1` for these points.
+fn rps_calls(points: &[(String, P3, P3)]) -> [(&'static str, Vec<(&'static str, V)>); 2] {
+    let group = |r: std::ops::Range<usize>| {
+        let row =
+            |(id, p, n): &(String, P3, P3)| obj(&[("point", s(id)), ("nominal", point(*p)), ("direction", point(*n))]);
+        V::Arr(points[r].iter().map(row).collect())
+    };
+    let row = |(i, (id, p, n)): (usize, &(String, P3, P3))| {
+        let source = obj(&[("Hit", obj(&[("element", s(id))]))]);
+        let name = s(&format!("n{i}"));
+        let (nominal, vector) = (point(*p), point(*n));
+        obj(&[("name", name), ("nominal", nominal), ("vector", vector), ("locked", V::Bool(true)), ("source", source)])
+    };
+    let all = V::Arr(points.iter().enumerate().map(row).collect());
+    [
+        (
+            "align.run_321_iterative@1",
+            vec![("primary", group(0..3)), ("secondary", group(3..5)), ("tertiary", group(5..6))],
+        ),
+        ("align.run_rps_vector@1", vec![("points", all)]),
+    ]
+}
+
+/// Both RPS commands in a project: a dry run keeps nothing, a run is there when the project is opened again, and what
+/// is saved from it runs on the points of the next part.
+#[test]
+fn rps_runs_in_a_project() {
+    let base = project("align-rps");
+    let (points, moved) = six_points(&base);
+    let truth: Vec<P3> = points.iter().map(|p| p.1).collect();
+    let listed = |base: &Path| arr(&done(base, "align.list_alignments@1", &[])).len();
+    for (k, (command, call)) in rps_calls(&points).into_iter().enumerate() {
+        let entries = || journal_headers(&base.join("p")).len();
+        let before = entries();
+        close();
+        let argv = ["align", &command[6..command.len() - 2].replace('_', "-")].map(str::to_string);
+        let json = String::from_utf8(fid_canon::to_canonical_bytes(&obj(&call)).unwrap()).unwrap();
+        let (exit, dry) = typed_with(
+            host(plain_host(), PortKind::Cli, both(&base)),
+            &[&argv[0], &argv[1], "--dry-run", "--params", "-"],
+            &json,
+        );
+        assert_eq!((exit, dry.outcome), (ExitCode::Success, Outcome::DryRun), "{:?}", dry.error);
+        assert_eq!(entries(), before);
+        // The same as a parameter would say `committed` with nothing kept.
+        refused(&base, command, &[&call[..], &[("dry_run", V::Bool(true))]].concat(), "--dry-run");
+
+        let made = done(&base, command, &call);
+        assert!(miss(&Pose::of(&made), &moved, &truth) < 1e-9, "{command}");
+        close();
+        assert_eq!(listed(&base), 2 * k + 1, "{command}: read again from the journal");
+        let id = text_at(&made, &["id"]).unwrap();
+        done(&base, "align.save_alignment@1", &[("alignment", s(&id)), ("name", s(&format!("jig{k}")))]);
+        close();
+        let recalled = done(&base, "align.recall_alignment@1", &[("name", s(&format!("jig{k}")))]);
+        assert_eq!(text_at(&recalled, &["status"]).as_deref(), Some("ok"), "{recalled:?}");
+        close();
+        assert_eq!(listed(&base), 2 * k + 2);
+    }
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// JSON knows -0, and the journal writes it as 0. What a command makes has to be the same from both.
+#[test]
+fn a_negative_zero_does_not_close_the_project() {
+    let base = project("minus-zero");
+    let (points, _) = six_points(&base);
+    let zero = |x: f64| V::Num(if x == 0.0 { -0.0 } else { x });
+    let row = |p: P3| V::Arr(p.map(zero).to_vec());
+    let turn = V::Arr([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(row).to_vec());
+    let frame = [("name", s("z")), ("mode", s("nested")), ("rotation", turn), ("translate", row([0.0, 0.0, 0.0]))];
+    done(&base, "align.create_frame@1", &frame);
+    for (command, call) in rps_calls(&points) {
+        fn minus(v: &V) -> V {
+            match v {
+                V::Num(x) if *x == 0.0 => V::Num(-0.0),
+                V::Arr(a) => V::Arr(a.iter().map(minus).collect()),
+                V::Obj(o) => V::Obj(o.iter().map(|(k, v)| (k.clone(), minus(v))).collect()),
+                v => v.clone(),
+            }
+        }
+        let call: Vec<_> = call.iter().map(|(k, v)| (*k, minus(v))).collect();
+        done(&base, command, &call);
+    }
+    let pair = |p: P3| obj(&[("measured", row(p)), ("reference", row(p))]);
+    let pairs = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(pair).to_vec();
+    done(&base, "align.run_point_pairs@1", &[("pairs", V::Arr(pairs))]);
+    close();
+    assert_eq!(arr(at(&done(&base, "align.list_frames@1", &[]), &["frames"])).len(), 1);
+    assert_eq!(arr(&done(&base, "align.list_alignments@1", &[])).len(), 3);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

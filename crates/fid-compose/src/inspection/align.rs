@@ -127,9 +127,20 @@ impl Command {
     }
 
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
-        let mut ws = self.fold(view, ctx)?;
+        // The parameters as the journal will have them. It writes -0 as 0, and a pose made from -0 has other bits.
+        let params = &parse(&to_canonical_bytes(params).map_err(invalid)?).map_err(invalid)?;
         let command = self.id.as_str();
+        if matches!(params, V::Obj(o) if o.get("dry_run") == Some(&V::Bool(true))) {
+            // As a parameter it would keep nothing and still be reported as committed.
+            let why = "dry_run_not_a_parameter: to try it without keeping anything, make the call itself a dry run \
+                       (`--dry-run` on the command line) and leave `dry_run` out of the parameters";
+            return Err(BusError::Validation(ValidationReason::Schema, Detail::new(why)).into());
+        }
         let refused = |e: EditError| refusal(&e);
+        if fid_align::WITH_UNIT.contains(&command) {
+            fid_align::workspace::known_unit(params).map_err(refused)?;
+        }
+        let mut ws = self.fold(view, ctx)?;
         if command == fid_align::LIST_FRAMES {
             self.outdated(view, &mut ws)?;
             return Ok((Vec::new(), ws.list_frames(params).map_err(refused)?));
