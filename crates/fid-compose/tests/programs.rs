@@ -1060,7 +1060,8 @@ fn a_refused_run_journals_nothing_and_a_failed_step_ends_the_run() {
     let before = entries(&dir).len();
     let mut t = open(&base, false);
     // No such file, no such program parameter, and an unknown program.
-    assert!(refused(run(&mut t, &id, "none.csv")).1.starts_with("input_unreadable"));
+    let (_, why) = refused(run(&mut t, &id, "none.csv"));
+    assert!(why.starts_with("input_unreadable") && why.contains("none.csv: the file"), "{why}");
     let odd = obj(&[("binding", obj(&[("speed", CValue::Num(1.0))])), ("program", s(&id))]);
     assert!(refused(send(&mut t, "program.run@1", odd)).1.starts_with("binding_invalid"));
     let other = obj(&[("program", s("0190d000-0000-7000-8000-000000000009"))]);
@@ -3215,6 +3216,66 @@ fn runs_and_batches_can_be_looked_up() {
         assert_eq!(text_at(&cut, &["last_committed", "command"]).unwrap(), "project.create_group@1");
         assert_eq!(text_at(&cut, &["last_committed", "step"]), None);
     }
+}
+
+/// D-120: what a run measured can be read after it, of each run its own, and nothing of the recorded part.
+#[test]
+fn the_results_of_a_run_can_be_read_after_it() {
+    let base = two_parts("programs-results");
+    let mut t = open(&base, true);
+    let make = |t: &mut Track, name: &str, points: &str| {
+        let set = [("coordinates", s(points)), ("name", s(name)), ("unit", s("mm"))];
+        go(t, "geo.create_point_set@1", &set)
+    };
+    let nominal = text(&make(&mut t, "nominal", "0 0 0; 9 0 0; 0 9 0; 9 9 0").1, "element");
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    let (from, _) = go(&mut t, "import.results_csv@1", &part);
+    let top = text(&make(&mut t, "top", "0 0 0; 1 0 0; 0 1 0; 1 1 0").1, "element");
+    go(&mut t, "fit.ls_plane@1", &[("element", s(&top)), ("name", s("face"))]);
+    let (to, _) = go(&mut t, "fit.ls_plane@1", &[("element", s(&nominal)), ("name", s("nominal face"))]);
+    let shared = CValue::Arr(vec![s("root:in/map.json"), s(&nominal)]);
+    let made = go(&mut t, "program.from_journal@1", &[("from", s(&from)), ("shared", shared), ("to", s(&to))]).1;
+    let program = text(&made, "program_id");
+    lifted(&mut t, &program, &text(&made, "draft_digest"));
+    let try_out = |t: &mut Track, more: &[(&str, CValue)]| {
+        let mut ask = vec![("program", s(&program)), ("trial", CValue::Bool(true))];
+        ask.extend_from_slice(more);
+        send(t, "program.run@1", obj(&ask))
+    };
+    let ran = done(try_out(&mut t, &[input("part2")]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let first = done(try_out(&mut t, &[input("part1")]));
+    drop(t);
+    let mut t = open(&base, false);
+    let show =
+        |t: &mut Track, run: &CValue| done(send(t, "program.show_results@1", obj(&[("run", s(&text(run, "run_id")))])));
+    let list = |v: &CValue, key: &str| {
+        let Some(CValue::Arr(rows)) = field(v, key) else { panic!("{v:?}") };
+        rows
+    };
+    let shown = show(&mut t, &ran);
+    let rows = list(&shown, "results");
+    assert_eq!((rows.len(), field(&shown, "results_total")), (1, Some(CValue::Num(1.0))));
+    assert_eq!(text_at(&rows[0], &["characteristic", "text"]).unwrap(), "C01");
+    assert_eq!((text(&rows[0], "value"), text(&rows[0], "unit")), ("0.0345".into(), "mm".into()));
+    assert_eq!(text_at(&list(&show(&mut t, &first), "results")[0], &["value"]).unwrap(), "0.0123");
+    assert_eq!((text(&shown, "state"), field(&shown, "trial")), ("succeeded".into(), Some(CValue::Bool(true))));
+    let elements = list(&shown, "elements");
+    let of = |name: &str| elements.iter().find(|e| text_at(e, &["name", "text"]).as_deref() == Some(name)).unwrap();
+    assert_eq!(
+        (field(of("nominal"), "shared"), field(of("top"), "shared")),
+        (Some(CValue::Bool(true)), Some(CValue::Bool(false)))
+    );
+    // The plane has its value; a set of points is named, and not shown as if it had none.
+    assert!(matches!(field(of("face"), "value"), Some(CValue::Obj(_))), "{elements:?}");
+    assert_eq!((field(of("top"), "value"), elements.len()), (Some(CValue::Null), 4));
+    let none = send(&mut t, "program.show_results@1", obj(&[("run", s(WRITTEN))]));
+    assert!(refused(none).1.contains("run_not_found"));
 }
 
 /// A desk that keeps the summary of a cycle, as the kiosk does.

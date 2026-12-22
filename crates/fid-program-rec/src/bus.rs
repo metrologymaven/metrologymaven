@@ -101,7 +101,7 @@ pub(crate) struct Draft {
 }
 
 /// The parameter that lists what every run shares.
-pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
+pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Files, by their handle, and elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
 
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
 
@@ -194,7 +194,48 @@ fn definition(d: &Draft) -> Result<CommandDef, DefError> {
         result = fill(d.result),
         fs = d.fs_effect,
     );
-    CommandDef::from_value(parse(text.as_bytes()).unwrap_or(CValue::Null))
+    let mut value = parse(text.as_bytes()).unwrap_or(CValue::Null);
+    describe(&mut value);
+    CommandDef::from_value(value)
+}
+
+/// What a parameter of these commands is, where its schema does not say it.
+fn described(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "arg" => "The parameter of the command, as the step names it, whose value becomes the parameter of the program.",
+        "at" => "Where to insert: <block>:<index>, as program.show@1 gives it for each step.",
+        "cursor" => "The value of next in the page before this one.",
+        "declaration_step" => "The step that makes the variable, if several do.",
+        "description" => "What the parameter is, for whoever runs the program.",
+        "expected_digest" => {
+            "The state of the draft that you have seen: draft_digest in the answer of the last command that changed it, or program_digest in that of program.show@1. The command is refused if the draft has changed since."
+        }
+        "from" => "The first journal entry of the range: its hash, as the command that wrote it gave it.",
+        "name" => "The new name: letters, digits and underscores.",
+        "new" => "The new name of the variable.",
+        "old" => "The name of the variable now.",
+        "patch" => "The members of the step to replace, as JSON.",
+        "program" => "The program: program_id in the answer of the command that made it.",
+        "step" => "The step: step_id in the answer of program.show@1.",
+        "steps" => "The steps: step_id in the answer of program.show@1.",
+        "title" => "The name of the program, for people.",
+        "to" => "The last journal entry of the range, or where to move the steps: <block>:<index>.",
+        "view" => "command: every step with its arguments. summary: the steps in groups, with a title each.",
+        _ => return None,
+    })
+}
+
+/// Describes every parameter of a definition that has no description.
+fn describe(def: &mut CValue) {
+    let CValue::Obj(def) = def else { return };
+    let Some(CValue::Obj(schema)) = def.get_mut("params_schema") else { return };
+    let Some(CValue::Obj(props)) = schema.get_mut("properties") else { return };
+    for (name, p) in props {
+        let CValue::Obj(p) = p else { continue };
+        if let Some(text) = described(name).filter(|_| !p.contains_key("description")) {
+            p.insert("description".to_owned(), CValue::Str(text.to_owned()));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ errors
@@ -599,7 +640,8 @@ fn run_check(c: &Call<'_>) -> Reply {
 }
 
 fn not_found(id: Uuid7) -> BusError {
-    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
+    let what = format!("program_not_found: the project has no program {id}, or no open draft of it");
+    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&what))
 }
 
 /// The open draft of program `id`, else its newest identified version, and its state.

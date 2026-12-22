@@ -343,11 +343,22 @@ impl fmt::Display for LifeError {
             LifeError::PolicyRefused { reason } => write!(f, "policy_refused: {reason}"),
             LifeError::ArtifactNotFound { artifact } => write!(f, "artifact_not_found: {artifact}"),
             LifeError::IllegalTransition { artifact, from, to } => {
-                write!(f, "illegal_transition: {artifact} is {}, cannot become {}", from.as_str(), to.as_str())
+                write!(f, "illegal_transition: {artifact} is {}, cannot become {}", from.as_str(), to.as_str())?;
+                match (from, to) {
+                    (LifeState::Draft, LifeState::Released) => f.write_str("; register it first"),
+                    (LifeState::Released, LifeState::Registered) => {
+                        f.write_str("; open a draft of it to change it, or deprecate it")
+                    }
+                    _ => Ok(()),
+                }
             }
             LifeError::Immutable { artifact } => write!(f, "immutable: {artifact}"),
             LifeError::CheckFailed { diagnostics } => write!(f, "check_failed: {}", diagnostics.join("; ")),
-            LifeError::UnadoptedSteps { steps } => write!(f, "unadopted_steps: {}", steps.join(",")),
+            LifeError::UnadoptedSteps { steps } => {
+                let what = "nobody has taken responsibility for these steps, which no person wrote";
+                let how = "unregister the program, look at it, adopt the steps and register it again";
+                write!(f, "unadopted_steps: {what}: {}; {how}", steps.join(","))
+            }
             LifeError::UnadoptedVersion { version } => write!(f, "unadopted_version: {version}"),
             LifeError::Conflict { detail } => write!(f, "conflict: {detail}"),
             LifeError::Journal { reason } => write!(f, "journal: {reason}"),

@@ -258,7 +258,10 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
                 }
                 out.params.push(BTreeMap::from([
                     ("default".to_owned(), s(handle)),
-                    ("description".to_owned(), s("A file the recorded session read")),
+                    (
+                        "description".to_owned(),
+                        s(&format!("The file for {name} of {command}@{major}. Recorded with {handle}")),
+                    ),
                     ("name".to_owned(), s(&free)),
                     ("required".to_owned(), CValue::Bool(true)),
                     ("type".to_owned(), s("data_handle")),

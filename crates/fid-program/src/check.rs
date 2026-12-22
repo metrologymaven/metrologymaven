@@ -545,6 +545,15 @@ fn echo(s: &str) -> String {
     s.get(..end).unwrap_or_default().to_string()
 }
 
+/// What the code means for whoever records or writes the program, where its name does not say it.
+fn advice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        FIXED_OUTPUT => "every run would write the same file, and the second one finds it there: put {run} or {serial} into the name",
+        RECORDED_DATA => "this was typed in or measured on the recorded part, and every run uses it as it is",
+        _ => return None,
+    })
+}
+
 fn message(code: &str, slot: Option<&str>, names: &[String]) -> String {
     let mut m = code.to_string();
     if let Some(s) = slot {
@@ -554,6 +563,10 @@ fn message(code: &str, slot: Option<&str>, names: &[String]) -> String {
     if !names.is_empty() {
         m.push_str(": ");
         m.push_str(&names.join(", "));
+    }
+    if let Some(how) = advice(code) {
+        m.push_str("; ");
+        m.push_str(how);
     }
     m
 }

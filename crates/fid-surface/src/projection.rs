@@ -189,6 +189,8 @@ pub struct ParamSpec {
     /// Unambiguous named presets alongside structured JSON alternatives.
     pub presets: Vec<String>,
     pub array_input: Option<ArrayInput>,
+    /// `description`, when declared: what the parameter is, for whoever gives it.
+    pub description: Option<String>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -462,6 +464,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             None
         };
         out.push(ParamSpec {
+            description: opt_str(p, "description", &pat)?,
             array_input,
             presets,
             name: name.clone(),

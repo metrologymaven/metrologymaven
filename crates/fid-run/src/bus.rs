@@ -64,7 +64,7 @@ const RUN_DEF: &str = r#"{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
-  "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+  "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program: program_id in the answer of the command that made it, or of program.list_operator_programs@1."},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
   "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
   "trial":{"type":"boolean","description":"Mark the run as a trial."},
@@ -110,6 +110,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
+    defs.push(crate::play::results::command_def()?);
     defs.extend(crate::play::state::command_defs()?);
     Ok(defs)
 }
@@ -140,6 +141,8 @@ pub trait RunProject: ProgramHost {
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
+    /// What the stage of `run` holds at the end of its branch.
+    fn results(&self, run: &RunRecord) -> Result<crate::play::results::RunResults, BusError>;
     /// The [`RUN_STAGE_OPENED`] event of a run that starts at the state `view`: a stage
     /// [`crate::run_stage`] with the label `run/<run_id>` becomes the active one, and those of the
     /// `shared` elements that are current in the stage in use have the same values in it.
@@ -242,7 +245,7 @@ impl InputSource for Files<'_> {
 
 /// The elements that keep their values in the run's stage: what the program version shares and what
 /// the caller gives it.
-fn kept_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
+pub(crate) fn kept_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
     let (id, digest) = (record.program_id(), record.program_digest());
     let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).map(|p| p.meta.clone());
     let stored = || Some(fid_program::Program::parse(bytes_of(state, id, &digest)?).ok()?.meta);
@@ -371,7 +374,10 @@ pub fn plan(
     known: &Known,
 ) -> Result<RunPlan, BusError> {
     let digest = request.version(state).ok_or_else(|| {
-        let what = format!("program_not_found: {} has no released version", request.program);
+        let what = format!(
+            "program_not_found: {} has no released version; a draft can be tried out with trial",
+            request.program
+        );
         BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
     })?;
     let draft = state.draft(&request.program).filter(|p| p.digest().ok() == Some(digest));
@@ -474,7 +480,9 @@ pub fn plan(
         recorded.extend(taken.map(|(param, i)| format!("{param} ({}, from the variant)", i.handle)));
         if !recorded.is_empty() {
             let what = recorded.join(", ");
-            let text = format!("recorded_input: name this run's file for {what}, or set use_recorded_inputs");
+            let text = format!(
+                "recorded_input: name this run's file for {what}, with inputs, such as {{\"input_1\": \"root:<folder>/<file>\"}}, or set use_recorded_inputs"
+            );
             return Err(schema(&text));
         }
     }
@@ -784,6 +792,8 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
     set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
     set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;
+    let show = crate::play::results::Show(Arc::clone(project));
+    set.register(crate::play::results::definition()?, Box::new(show))?;
     for def in own_defs().map_err(|e| invariant(&e.to_string()))? {
         let handler: Box<dyn Handler> = match def.id.as_str() {
             "program.run" => Box::new(Start(Arc::clone(project))),

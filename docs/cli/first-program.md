@@ -1,0 +1,61 @@
+# Your first program
+
+A program does the steps of one measurement again on the next part. This page records one, checks it, and runs it on a second part. It needs a project ([first-project.md](first-project.md)), here `root:work/bracket` in `FID_PROJECT`, and a folder with the files of the parts, here `root:parts`.
+
+Every command prints the IDs that the next one needs. `fid <domain> <command> --help` says what each parameter is.
+
+**Only a person can release a program.** `--confirm-human` asks the person at the computer to confirm. This version of `fid` cannot ask yet, so it refuses `--confirm-human` with `no_presence_provider`: you can record, change and check a program, but not try it out or release it.
+
+## 1. Record
+
+```sh
+fid program record-start --title Bracket
+fid import results-csv --source root:parts/part1.csv --map root:parts/map.json --create-missing true --source-software Caliper
+fid export results-aqdef --stages active --target root:work/part1.dfq
+fid program record-stop --shared root:parts/map.json
+```
+
+`record-stop` gives `program_id` and `draft_digest`. `--shared` lists what every part uses as it is, such as a nominal or a column map. Give it once for each of them. What you do not list belongs to the part.
+
+The digest stands for the state of the program that you have seen. Every command that changes the program needs the last one and gives a new one.
+
+## 2. Make it fit for other parts
+
+```sh
+fid program lift-parameters --program <program_id> --expected-digest <draft_digest>
+fid program check --program-id <program_id>
+```
+
+`lift-parameters` turns the files of the recorded part into parameters, such as `input_1`, and puts `{run}` into the names of the files that the program writes, so that a second run does not find them there.
+
+## 3. Release
+
+```sh
+fid program run --confirm-human --trial --program <program_id> --inputs '{"input_1":"root:parts/part2.csv"}'
+fid program adopt-steps --confirm-human --all-unadopted --program <program_id> --reviewed-digest <draft_digest>
+fid program register --confirm-human --program <program_id> --expected-digest <draft_digest>
+fid program release --confirm-human --program <program_id> --expected-digest <draft_digest>
+```
+
+Steps that no confirmed person recorded have to be adopted: a person takes responsibility for them. Do it before you register. A registered program is not changed any more; `unregister` makes it a draft again.
+
+## 4. Run it on the next part
+
+```sh
+fid program list-operator-programs
+fid program run --program <program_id> --serial SN-2 --inputs '{"input_1":"root:parts/part2.csv"}'
+fid program show-results --run <run_id>
+```
+
+Anybody can run a released program. The last lines of the answer say how the run ended, and why if it failed.
+
+The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does. `list-runs` lists the runs, the newest first.
+
+## 5. Many parts
+
+```sh
+fid program run-batch --program <program_id> --table root:parts/batch.csv
+fid program show-batch
+```
+
+The table has one row for each part. Its header names the parameters, and a column `{serial}` holds the serials. If the batch was interrupted, `fid program resume-batch` measures the parts that are left.

@@ -142,6 +142,29 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     }
     Ok(rows)
 }
+/// The results of `stage`, for whoever shows them ([`fid_run::play::results`]).
+pub(crate) fn measured(
+    tree: &Tree,
+    view: &dyn StateView,
+    stage: &Uuid,
+) -> Result<Vec<fid_run::play::results::Measured>, BusError> {
+    let one = |r: ResultRow| {
+        let get = |f: Field| r.get(f).map(str::to_owned);
+        fid_run::play::results::Measured {
+            characteristic: get(Field::CharacteristicId).unwrap_or_default(),
+            name: get(Field::CharacteristicName),
+            part: get(Field::PartId),
+            value: get(Field::Actual).unwrap_or_default(),
+            unit: get(Field::Unit),
+            lower_limit: get(Field::LowerLimit),
+            upper_limit: get(Field::UpperLimit),
+            reported_outcome: get(Field::Status),
+            source_software: get(Field::SourceSoftware),
+        }
+    };
+    Ok(rows(tree, view)?.remove(stage).unwrap_or_default().into_iter().map(one).collect())
+}
+
 pub(super) fn stages<'a>(
     namespace: Uuid,
     tree: &'a Tree,

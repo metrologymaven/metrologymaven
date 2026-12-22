@@ -38,7 +38,7 @@ const DEF: &str = r#"{
  "description":"Answers the operator step a program run waits at. The process that runs the program issues it on the run's branch, under the operator; a refused answer names every field that is wrong and leaves the run waiting.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["answer","iteration_path","run","step_id"],"properties":{
   "answer":{"type":"object","description":"The answers by field name; a number is given as its decimal text, a quantity as {unit, value}."},
-  "iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},
+  "iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0},"description":"The passes of the loops around the step, outermost first; empty outside a loop."},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
   "step_id":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["run","step_id"],"properties":{"run":{"type":"string"},"step_id":{"type":"string"}}},

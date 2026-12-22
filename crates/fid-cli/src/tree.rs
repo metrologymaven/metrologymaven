@@ -54,6 +54,8 @@ pub struct CliParam {
     /// String enum options of a string-or-structure schema.
     pub presets: Vec<String>,
     pub array_input: Option<ArrayInput>,
+    /// What the parameter is, as the registry describes it.
+    pub description: Option<String>,
 }
 
 impl CliParam {
@@ -70,6 +72,7 @@ impl CliParam {
             items: spec.items.clone(),
             presets: spec.presets.clone(),
             array_input: spec.array_input,
+            description: spec.description.clone(),
         }
     }
 
@@ -77,6 +80,9 @@ impl CliParam {
         let mut o = BTreeMap::new();
         if let Some(input) = self.array_input {
             o.insert("array_input".into(), CValue::Str(input.as_str().into()));
+        }
+        if let Some(text) = &self.description {
+            o.insert("description".into(), CValue::Str(text.clone()));
         }
         if !self.presets.is_empty() {
             o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
@@ -133,7 +139,21 @@ impl CliParam {
                 Some(ArrayInput::parse(key).ok_or_else(|| CliTreeError::Parse(format!("{at}: bad array input")))?)
             }
         };
-        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets, array_input })
+        let description = opt_str_val(o, "description", at)?;
+        Ok(Self {
+            description,
+            name,
+            ty,
+            quantity_kind,
+            unit,
+            default,
+            required,
+            path_like,
+            accepts,
+            items,
+            presets,
+            array_input,
+        })
     }
 }
 
@@ -451,7 +471,15 @@ impl CliTree {
                 } else {
                     out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
                 }
+                if let Some(text) = &p.description {
+                    out.push_str(&format!("        {text}\n"));
+                }
             }
+        }
+        out.push_str("\nFor every command:\n");
+        for line in OPTIONS.lines().filter(|l| major.dry_run || !l.contains("--dry-run ")) {
+            out.push_str(line);
+            out.push('\n');
         }
         out
     }
@@ -461,6 +489,17 @@ impl CliTree {
         format!("fid {version} (manifest {})", self.manifest_digest.as_str())
     }
 }
+
+/// The flags that every command takes.
+const OPTIONS: &str =
+    "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
+    --json              print the whole answer as one line of JSON
+    --dry-run           show what the command would do, and write nothing
+    --confirm-human     ask the person at this computer to confirm the command, for what only a person may do
+    --params -          read parameters from standard input as one JSON object
+A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv
+(docs/cli/first-project.md). A list is given by its flag once for each item. The value of an object is JSON, such as '{\"scan\":\"root:in/a.stl\"}'.
+";
 
 /// What a person has to know before the commands of a domain are of use to them.
 fn domain_note(domain: &str) -> Option<&'static str> {

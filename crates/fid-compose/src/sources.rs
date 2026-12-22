@@ -34,6 +34,7 @@ pub fn not_wired_detail(id: &str) -> String {
 /// An isolated, pinned document fold, including untouched imported geometry.
 pub struct Revision {
     pub view: Box<dyn StateView>,
+    pub tree: Arc<fid_project_cmd::tree::TreeState>,
     pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
 }
 
