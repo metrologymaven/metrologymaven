@@ -18,7 +18,13 @@ use fid_types::{Determinism, SideEffect};
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/mz-cyl-v1/cases.txt");
 const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
-const OUTPUT_PIN: &str = "13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12";
+/// Re-recorded for deterministic coarse-to-fine pre-polishing in `ls_cyl::solve_fast_lm`
+/// (`n >= 512`, `COARSE_POINTS = 128`, previous value
+/// `13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12`). 9 of 10 cases are
+/// bit-identical; only `planted-many` (`n = 2_000`) shifts by 1 ULP in radius (`3.5e-18 m`),
+/// `<= 4.5e-15 rad` in axis, and `3.5e-18 m` closer to the planted `1e-5 m` width, with identical
+/// contacts, lower bound, and certificate.
+const OUTPUT_PIN: &str = "9bcf4ebcf31c3d0aa0b3a19d94f582da608d524fbc9913d91e96dc95e650794b";
 
 struct Case {
     name: String,

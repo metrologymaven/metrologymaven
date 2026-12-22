@@ -88,8 +88,9 @@ use fid_num::{f, red, NumError};
 use fid_solv::mstart::StartSpec;
 
 use crate::contract::{
-    check, check_points, data_shape, normalize_direction, shape_of_rows, tsqr, unit_direction, Centred, DataShape,
-    Degeneracy, FitError, PointsView, Primitive, Thresholds, DEFAULT_RANK_TOL, TWO_PI, V3,
+    check, check_points, data_shape, normalize_direction, pow2, probe_scale_exp, reduce_centroid_opt, shape_of_rows,
+    tsqr, unit_direction, Centred, DataShape, Degeneracy, FitError, Normalisation, PointsView, Primitive, Thresholds,
+    DEFAULT_RANK_TOL, TWO_PI, V3,
 };
 
 const OP: &str = "fit.init";
@@ -157,6 +158,30 @@ pub const LATTICE: [[f64; 3]; 13] = [
     [1.0, -1.0, 1.0],
     [1.0, -1.0, -1.0],
 ];
+
+/// Pre-normalised [`LATTICE`] directions, bit-identical to `unit_direction(LATTICE[k])`.
+const fn lattice_unit_table() -> [V3; 13] {
+    const SQRT2: f64 = core::f64::consts::SQRT_2;
+    const SQRT3: f64 = 1.732_050_807_568_877_2;
+    let mut out = [[0.0; 3]; 13];
+    let mut i = 0;
+    while i < 13 {
+        let v = LATTICE[i];
+        let n2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        let denom = if n2 == 1.0 {
+            1.0
+        } else if n2 == 2.0 {
+            SQRT2
+        } else {
+            SQRT3
+        };
+        out[i] = [v[0] / denom, v[1] / denom, v[2] / denom];
+        i += 1;
+    }
+    out
+}
+
+const LATTICE_UNIT: [V3; 13] = lattice_unit_table();
 
 /// Where a candidate direction came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,39 +536,55 @@ pub(crate) fn alloc_vec<T>(n: usize) -> Result<Vec<T>, FitError> {
     Ok(v)
 }
 
-/// Fixed-order pairwise block-tree accumulator (D0 bit-identical across x86-64, ARM64, wasm32).
-fn push_tree_block<const N: usize>(stack: &mut [([f64; N], bool); 32], mut acc: [f64; N]) {
-    for slot in stack.iter_mut() {
-        if slot.1 {
-            for k in 0..N {
-                acc[k] += slot.0[k];
-            }
-            slot.1 = false;
-        } else {
-            slot.0 = acc;
-            slot.1 = true;
-            return;
-        }
-    }
+/// Fixed-order pairwise block-tree accumulator using a `u32` bitmask (D0 bit-identical across
+/// x86-64, ARM64, wasm32; 20 slots supports `256 * 2^20 = 268M` points > `MAX_POINTS`).
+struct MomentTree<const N: usize> {
+    slots: [[f64; N]; 20],
+    mask: u32,
 }
 
-/// Finishes a pairwise block-tree reduction in fixed top-down order.
-fn finish_tree_blocks<const N: usize>(stack: &[([f64; N], bool); 32]) -> [f64; N] {
-    let mut out = [0.0_f64; N];
-    let mut have = false;
-    for slot in stack.iter().rev() {
-        if slot.1 {
-            if have {
+impl<const N: usize> MomentTree<N> {
+    #[inline]
+    fn new() -> Self {
+        Self { slots: [[0.0_f64; N]; 20], mask: 0 }
+    }
+
+    #[inline]
+    fn push(&mut self, mut acc: [f64; N]) {
+        let mut bit = 1u32;
+        for slot in &mut self.slots {
+            if (self.mask & bit) != 0 {
                 for k in 0..N {
-                    out[k] += slot.0[k];
+                    acc[k] += slot[k];
                 }
+                self.mask &= !bit;
+                bit <<= 1;
             } else {
-                out = slot.0;
-                have = true;
+                *slot = acc;
+                self.mask |= bit;
+                return;
             }
         }
     }
-    out
+
+    #[inline]
+    fn finish(&self) -> [f64; N] {
+        let mut rem = self.mask & ((1u32 << 20) - 1);
+        if rem == 0 {
+            return [0.0_f64; N];
+        }
+        let hi = (31 - rem.leading_zeros()) as usize;
+        let mut out = self.slots[hi];
+        rem &= !(1u32 << hi);
+        while rem != 0 {
+            let i = (31 - rem.leading_zeros()) as usize;
+            for k in 0..N {
+                out[k] += self.slots[i][k];
+            }
+            rem &= !(1u32 << i);
+        }
+        out
+    }
 }
 
 /// Precomputed 35 scalar moments (`M0..M4`) of a centred, scaled point cloud, plus derived
@@ -568,9 +609,10 @@ pub(crate) struct Moments35 {
 }
 
 /// Pre-validated centred point cloud with Structure-of-Arrays coordinates, 35 moments, and
-/// degeneracy/principal shape, shared between `init` and `ls_cyl`.
+/// degeneracy/principal shape, shared between `init` and `ls_cyl`. AoS `Centred` is materialised
+/// lazily only on cold fallback paths.
 pub(crate) struct PreparedCylinder {
-    pub(crate) c: Centred,
+    pub(crate) map: Normalisation,
     pub(crate) deg: Degeneracy,
     pub(crate) qx: Vec<f64>,
     pub(crate) qy: Vec<f64>,
@@ -578,7 +620,294 @@ pub(crate) struct PreparedCylinder {
     pub(crate) moments: Option<Moments35>,
 }
 
+impl PreparedCylinder {
+    #[inline]
+    pub(crate) fn map(&self) -> &Normalisation {
+        &self.map
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.qx.len()
+    }
+
+    /// Reconstructs the exact AoS [`Centred`] view from `(map, qx, qy, qz)` on cold fallback paths.
+    #[cold]
+    pub(crate) fn to_centred(&self) -> Result<Centred, FitError> {
+        interleave_centred(self.map, &self.qx, &self.qy, &self.qz)
+    }
+}
+
+#[cold]
+fn interleave_centred(map: Normalisation, qx: &[f64], qy: &[f64], qz: &[f64]) -> Result<Centred, FitError> {
+    let n = qx.len();
+    let mut xyz = alloc_vec(n * 3)?;
+    for ((&x, &y), &z) in qx.iter().zip(qy).zip(qz) {
+        xyz.push(x);
+        xyz.push(y);
+        xyz.push(z);
+    }
+    Ok(Centred::from_parts(map, xyz))
+}
+
+/// Borrowed or lazily materialised [`Centred`] view so cold fallbacks allocate AoS `xyz` at most once.
+enum CentredRef<'a> {
+    Borrowed(&'a Centred),
+    Lazy { map: Normalisation, soa: Soa<'a>, cache: Option<Centred> },
+}
+
+impl<'a> CentredRef<'a> {
+    #[cold]
+    fn get(&mut self) -> Result<&Centred, FitError> {
+        match self {
+            CentredRef::Borrowed(c) => Ok(c),
+            CentredRef::Lazy { map, soa, cache } => {
+                if cache.is_none() {
+                    *cache = Some(interleave_centred(*map, soa.x, soa.y, soa.z)?);
+                }
+                match cache.as_ref() {
+                    Some(c) => Ok(c),
+                    None => Err(FitError::Num(NumError::Domain { op: OP, detail: "centred_cache" })),
+                }
+            }
+        }
+    }
+}
+
 type SoaMoments = (Vec<f64>, Vec<f64>, Vec<f64>, Option<Moments35>);
+
+/// Four register-resident 2-wide sweeps computing the 34 scalar moments (`M1..M4`) of one
+/// `<= MOMENT_BLOCK` L1-hot slice (D0 bit-identical).
+#[inline(never)]
+fn moment_block(bx: &[f64], by: &[f64], bz: &[f64]) -> [f64; 34] {
+    let (cx, rx) = bx.as_chunks::<2>();
+    let (cy, ry) = by.as_chunks::<2>();
+    let (cz, rz) = bz.as_chunks::<2>();
+
+    // Sweep 1: M1 (3) + M2 (6) = 9 [f64; 2] accumulators (register-resident).
+    let (mut m_x, mut m_y, mut m_z) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_xx, mut m_xy, mut m_xz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_yy, mut m_yz, mut m_zz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+        let (x0, x1) = (px[0], px[1]);
+        let (y0, y1) = (py[0], py[1]);
+        let (z0, z1) = (pz[0], pz[1]);
+        m_x[0] += x0;
+        m_x[1] += x1;
+        m_y[0] += y0;
+        m_y[1] += y1;
+        m_z[0] += z0;
+        m_z[1] += z1;
+        m_xx[0] += x0 * x0;
+        m_xx[1] += x1 * x1;
+        m_xy[0] += x0 * y0;
+        m_xy[1] += x1 * y1;
+        m_xz[0] += x0 * z0;
+        m_xz[1] += x1 * z1;
+        m_yy[0] += y0 * y0;
+        m_yy[1] += y1 * y1;
+        m_yz[0] += y0 * z0;
+        m_yz[1] += y1 * z1;
+        m_zz[0] += z0 * z0;
+        m_zz[1] += z1 * z1;
+    }
+    if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+        m_x[0] += x0;
+        m_y[0] += y0;
+        m_z[0] += z0;
+        m_xx[0] += x0 * x0;
+        m_xy[0] += x0 * y0;
+        m_xz[0] += x0 * z0;
+        m_yy[0] += y0 * y0;
+        m_yz[0] += y0 * z0;
+        m_zz[0] += z0 * z0;
+    }
+
+    // Sweep 2: M3 (10 [f64; 2] accumulators, register-resident).
+    let (mut m_xxx, mut m_xxy, mut m_xxz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_xyy, mut m_xyz, mut m_xzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_yyy, mut m_yyz, mut m_yzz, mut m_zzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+        let (x0, x1) = (px[0], px[1]);
+        let (y0, y1) = (py[0], py[1]);
+        let (z0, z1) = (pz[0], pz[1]);
+        let (xx0, xx1) = (x0 * x0, x1 * x1);
+        let (yy0, yy1) = (y0 * y0, y1 * y1);
+        let (zz0, zz1) = (z0 * z0, z1 * z1);
+        m_xxx[0] += xx0 * x0;
+        m_xxx[1] += xx1 * x1;
+        m_xxy[0] += xx0 * y0;
+        m_xxy[1] += xx1 * y1;
+        m_xxz[0] += xx0 * z0;
+        m_xxz[1] += xx1 * z1;
+        m_xyy[0] += x0 * yy0;
+        m_xyy[1] += x1 * yy1;
+        m_xyz[0] += (x0 * y0) * z0;
+        m_xyz[1] += (x1 * y1) * z1;
+        m_xzz[0] += x0 * zz0;
+        m_xzz[1] += x1 * zz1;
+        m_yyy[0] += yy0 * y0;
+        m_yyy[1] += yy1 * y1;
+        m_yyz[0] += yy0 * z0;
+        m_yyz[1] += yy1 * z1;
+        m_yzz[0] += y0 * zz0;
+        m_yzz[1] += y1 * zz1;
+        m_zzz[0] += zz0 * z0;
+        m_zzz[1] += zz1 * z1;
+    }
+    if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+        let (xx0, yy0, zz0) = (x0 * x0, y0 * y0, z0 * z0);
+        m_xxx[0] += xx0 * x0;
+        m_xxy[0] += xx0 * y0;
+        m_xxz[0] += xx0 * z0;
+        m_xyy[0] += x0 * yy0;
+        m_xyz[0] += (x0 * y0) * z0;
+        m_xzz[0] += x0 * zz0;
+        m_yyy[0] += yy0 * y0;
+        m_yyz[0] += yy0 * z0;
+        m_yzz[0] += y0 * zz0;
+        m_zzz[0] += zz0 * z0;
+    }
+
+    // Sweep 3: M4 first 8 [f64; 2] accumulators (register-resident).
+    let (mut m_xxxx, mut m_xxxy, mut m_xxxz, mut m_xxyy) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_xxyz, mut m_xxzz, mut m_xyyy, mut m_xyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+        let (x0, x1) = (px[0], px[1]);
+        let (y0, y1) = (py[0], py[1]);
+        let (z0, z1) = (pz[0], pz[1]);
+        let (xx0, xx1) = (x0 * x0, x1 * x1);
+        let (yy0, yy1) = (y0 * y0, y1 * y1);
+        let (zz0, zz1) = (z0 * z0, z1 * z1);
+        let (xxx0, xxx1) = (xx0 * x0, xx1 * x1);
+        m_xxxx[0] += xx0 * xx0;
+        m_xxxx[1] += xx1 * xx1;
+        m_xxxy[0] += xxx0 * y0;
+        m_xxxy[1] += xxx1 * y1;
+        m_xxxz[0] += xxx0 * z0;
+        m_xxxz[1] += xxx1 * z1;
+        m_xxyy[0] += xx0 * yy0;
+        m_xxyy[1] += xx1 * yy1;
+        m_xxyz[0] += (xx0 * y0) * z0;
+        m_xxyz[1] += (xx1 * y1) * z1;
+        m_xxzz[0] += xx0 * zz0;
+        m_xxzz[1] += xx1 * zz1;
+        m_xyyy[0] += x0 * (yy0 * y0);
+        m_xyyy[1] += x1 * (yy1 * y1);
+        m_xyyz[0] += (x0 * yy0) * z0;
+        m_xyyz[1] += (x1 * yy1) * z1;
+    }
+    if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+        let (xx0, yy0, zz0) = (x0 * x0, y0 * y0, z0 * z0);
+        let xxx0 = xx0 * x0;
+        m_xxxx[0] += xx0 * xx0;
+        m_xxxy[0] += xxx0 * y0;
+        m_xxxz[0] += xxx0 * z0;
+        m_xxyy[0] += xx0 * yy0;
+        m_xxyz[0] += (xx0 * y0) * z0;
+        m_xxzz[0] += xx0 * zz0;
+        m_xyyy[0] += x0 * (yy0 * y0);
+        m_xyyz[0] += (x0 * yy0) * z0;
+    }
+
+    // Sweep 4: M4 remaining 7 [f64; 2] accumulators (register-resident).
+    let (mut m_xyzz, mut m_xzzz, mut m_yyyy, mut m_yyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    let (mut m_yyzz, mut m_yzzz, mut m_zzzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+    for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+        let (x0, x1) = (px[0], px[1]);
+        let (y0, y1) = (py[0], py[1]);
+        let (z0, z1) = (pz[0], pz[1]);
+        let (yy0, yy1) = (y0 * y0, y1 * y1);
+        let (zz0, zz1) = (z0 * z0, z1 * z1);
+        let (zzz0, zzz1) = (zz0 * z0, zz1 * z1);
+        m_xyzz[0] += (x0 * y0) * zz0;
+        m_xyzz[1] += (x1 * y1) * zz1;
+        m_xzzz[0] += x0 * zzz0;
+        m_xzzz[1] += x1 * zzz1;
+        m_yyyy[0] += yy0 * yy0;
+        m_yyyy[1] += yy1 * yy1;
+        m_yyyz[0] += (yy0 * y0) * z0;
+        m_yyyz[1] += (yy1 * y1) * z1;
+        m_yyzz[0] += yy0 * zz0;
+        m_yyzz[1] += yy1 * zz1;
+        m_yzzz[0] += y0 * zzz0;
+        m_yzzz[1] += y1 * zzz1;
+        m_zzzz[0] += zz0 * zz0;
+        m_zzzz[1] += zz1 * zz1;
+    }
+    if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+        let (yy0, zz0) = (y0 * y0, z0 * z0);
+        let zzz0 = zz0 * z0;
+        m_xyzz[0] += (x0 * y0) * zz0;
+        m_xzzz[0] += x0 * zzz0;
+        m_yyyy[0] += yy0 * yy0;
+        m_yyyz[0] += (yy0 * y0) * z0;
+        m_yyzz[0] += yy0 * zz0;
+        m_yzzz[0] += y0 * zzz0;
+        m_zzzz[0] += zz0 * zz0;
+    }
+
+    [
+        m_x[0] + m_x[1],
+        m_y[0] + m_y[1],
+        m_z[0] + m_z[1],
+        m_xx[0] + m_xx[1],
+        m_xy[0] + m_xy[1],
+        m_xz[0] + m_xz[1],
+        m_yy[0] + m_yy[1],
+        m_yz[0] + m_yz[1],
+        m_zz[0] + m_zz[1],
+        m_xxx[0] + m_xxx[1],
+        m_xxy[0] + m_xxy[1],
+        m_xxz[0] + m_xxz[1],
+        m_xyy[0] + m_xyy[1],
+        m_xyz[0] + m_xyz[1],
+        m_xzz[0] + m_xzz[1],
+        m_yyy[0] + m_yyy[1],
+        m_yyz[0] + m_yyz[1],
+        m_yzz[0] + m_yzz[1],
+        m_zzz[0] + m_zzz[1],
+        m_xxxx[0] + m_xxxx[1],
+        m_xxxy[0] + m_xxxy[1],
+        m_xxxz[0] + m_xxxz[1],
+        m_xxyy[0] + m_xxyy[1],
+        m_xxyz[0] + m_xxyz[1],
+        m_xxzz[0] + m_xxzz[1],
+        m_xyyy[0] + m_xyyy[1],
+        m_xyyz[0] + m_xyyz[1],
+        m_xyzz[0] + m_xyzz[1],
+        m_xzzz[0] + m_xzzz[1],
+        m_yyyy[0] + m_yyyy[1],
+        m_yyyz[0] + m_yyyz[1],
+        m_yyzz[0] + m_yyzz[1],
+        m_yzzz[0] + m_yzzz[1],
+        m_zzzz[0] + m_zzzz[1],
+    ]
+}
+
+fn finalize_moments35(n: usize, m: &[f64; 34]) -> Option<Moments35> {
+    if !m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let m1 = [m[0], m[1], m[2]];
+    let m2 = [m[3], m[4], m[5], m[6], m[7], m[8]];
+    let m3 = [m[9], m[10], m[11], m[12], m[13], m[14], m[15], m[16], m[17], m[18]];
+    let m4 = [m[19], m[20], m[21], m[22], m[23], m[24], m[25], m[26], m[27], m[28], m[29], m[30], m[31], m[32], m[33]];
+    let s1 = [m3[0] + m3[3] + m3[5], m3[1] + m3[6] + m3[8], m3[2] + m3[7] + m3[9]];
+    let s2_mat = [
+        m4[0] + m4[3] + m4[5],
+        m4[1] + m4[6] + m4[8],
+        m4[2] + m4[7] + m4[9],
+        m4[3] + m4[10] + m4[12],
+        m4[4] + m4[11] + m4[13],
+        m4[5] + m4[12] + m4[14],
+    ];
+    let s2 = s2_mat[0] + s2_mat[3] + s2_mat[5];
+    if !s1.iter().all(|v| v.is_finite()) || !s2_mat.iter().all(|v| v.is_finite()) || !s2.is_finite() {
+        return None;
+    }
+    Some(Moments35 { n, m1, m2, m3, m4, s1, s2_mat, s2 })
+}
 
 /// Converts centred AoS `c.xyz()` into SoA `(qx, qy, qz)` while accumulating the 35 moments
 /// `M0..M4` in deterministic `MOMENT_BLOCK`-partitioned sweeps. Returns `None` for the moments
@@ -612,244 +941,108 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
         return Ok((qx, qy, qz, None));
     }
 
-    let mut stack = [([0.0_f64; 34], false); 32];
+    let m = if n <= MOMENT_BLOCK {
+        moment_block(&qx, &qy, &qz)
+    } else {
+        let mut tree = MomentTree::<34>::new();
+        let mut idx = 0usize;
+        while idx < n {
+            let end = if n - idx < MOMENT_BLOCK { n } else { idx + MOMENT_BLOCK };
+            tree.push(moment_block(&qx[idx..end], &qy[idx..end], &qz[idx..end]));
+            idx = end;
+        }
+        tree.finish()
+    };
+    Ok((qx, qy, qz, finalize_moments35(n, &m)))
+}
+
+/// Direct 2-pass `(Normalisation, qx, qy, qz, Moments35)` builder skipping intermediate AoS
+/// `Centred` allocation. Returns `Ok(None)` on extreme scales, power-of-two scale boundaries, or
+/// overflow so `prepare_cylinder_cloud` falls back cleanly to exact `Centred::new(pts)`.
+fn try_prepare_fast(pts: &PointsView<'_>) -> Result<Option<(Normalisation, SoaMoments)>, FitError> {
+    let n = pts.len();
+    let xyz = pts.xyz();
+    let Some(centroid) = reduce_centroid_opt(xyz, n) else {
+        return Ok(None);
+    };
+    let Some(exp) = probe_scale_exp(xyz, n, centroid) else {
+        return Ok(None);
+    };
+    let inv_s = pow2(-exp);
+    let (cx, cy, cz) = (centroid[0], centroid[1], centroid[2]);
+    let mut qx = alloc_vec(n)?;
+    let mut qy = alloc_vec(n)?;
+    let mut qz = alloc_vec(n)?;
+    let mut bx = [0.0_f64; MOMENT_BLOCK];
+    let mut by = [0.0_f64; MOMENT_BLOCK];
+    let mut bz = [0.0_f64; MOMENT_BLOCK];
+    let mut tree = MomentTree::<34>::new();
+    let mut single_m = [0.0_f64; 34];
+    let single = n <= MOMENT_BLOCK;
+    let mut max_abs = 0.0_f64;
     let mut idx = 0usize;
     while idx < n {
-        let end = if n - idx < MOMENT_BLOCK { n } else { idx + MOMENT_BLOCK };
-        let bx = &qx[idx..end];
-        let by = &qy[idx..end];
-        let bz = &qz[idx..end];
-
-        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
-        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
-        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
-
-        // Sweep 1: M1 (3) + M2 (6) = 9 [f64; 2] accumulators (register-resident).
-        let (mut m_x, mut m_y, mut m_z) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_xx, mut m_xy, mut m_xz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_yy, mut m_yz, mut m_zz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
-            let (x0, x1) = (px[0], px[1]);
-            let (y0, y1) = (py[0], py[1]);
-            let (z0, z1) = (pz[0], pz[1]);
-            m_x[0] += x0;
-            m_x[1] += x1;
-            m_y[0] += y0;
-            m_y[1] += y1;
-            m_z[0] += z0;
-            m_z[1] += z1;
-            m_xx[0] += x0 * x0;
-            m_xx[1] += x1 * x1;
-            m_xy[0] += x0 * y0;
-            m_xy[1] += x1 * y1;
-            m_xz[0] += x0 * z0;
-            m_xz[1] += x1 * z1;
-            m_yy[0] += y0 * y0;
-            m_yy[1] += y1 * y1;
-            m_yz[0] += y0 * z0;
-            m_yz[1] += y1 * z1;
-            m_zz[0] += z0 * z0;
-            m_zz[1] += z1 * z1;
+        let len = if n - idx < MOMENT_BLOCK { n - idx } else { MOMENT_BLOCK };
+        let end = idx + len;
+        let chunk_xyz = &xyz[3 * idx..3 * end];
+        let mut block_max = 0.0_f64;
+        for (k, p) in chunk_xyz.chunks_exact(3).enumerate() {
+            let x = (p[0] - cx) * inv_s;
+            let y = (p[1] - cy) * inv_s;
+            let z = (p[2] - cz) * inv_s;
+            bx[k] = x;
+            by[k] = y;
+            bz[k] = z;
+            let ax = x.abs();
+            let ay = y.abs();
+            let az = z.abs();
+            if ax > block_max {
+                block_max = ax;
+            }
+            if ay > block_max {
+                block_max = ay;
+            }
+            if az > block_max {
+                block_max = az;
+            }
         }
-        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
-            m_x[0] += x0;
-            m_y[0] += y0;
-            m_z[0] += z0;
-            m_xx[0] += x0 * x0;
-            m_xy[0] += x0 * y0;
-            m_xz[0] += x0 * z0;
-            m_yy[0] += y0 * y0;
-            m_yz[0] += y0 * z0;
-            m_zz[0] += z0 * z0;
+        if !(block_max.is_finite() && block_max <= 1e50) {
+            return Ok(None);
         }
-
-        // Sweep 2: M3 (10 [f64; 2] accumulators, register-resident).
-        let (mut m_xxx, mut m_xxy, mut m_xxz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_xyy, mut m_xyz, mut m_xzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_yyy, mut m_yyz, mut m_yzz, mut m_zzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
-            let (x0, x1) = (px[0], px[1]);
-            let (y0, y1) = (py[0], py[1]);
-            let (z0, z1) = (pz[0], pz[1]);
-            let (xx0, xx1) = (x0 * x0, x1 * x1);
-            let (yy0, yy1) = (y0 * y0, y1 * y1);
-            let (zz0, zz1) = (z0 * z0, z1 * z1);
-            m_xxx[0] += xx0 * x0;
-            m_xxx[1] += xx1 * x1;
-            m_xxy[0] += xx0 * y0;
-            m_xxy[1] += xx1 * y1;
-            m_xxz[0] += xx0 * z0;
-            m_xxz[1] += xx1 * z1;
-            m_xyy[0] += x0 * yy0;
-            m_xyy[1] += x1 * yy1;
-            m_xyz[0] += (x0 * y0) * z0;
-            m_xyz[1] += (x1 * y1) * z1;
-            m_xzz[0] += x0 * zz0;
-            m_xzz[1] += x1 * zz1;
-            m_yyy[0] += yy0 * y0;
-            m_yyy[1] += yy1 * y1;
-            m_yyz[0] += yy0 * z0;
-            m_yyz[1] += yy1 * z1;
-            m_yzz[0] += y0 * zz0;
-            m_yzz[1] += y1 * zz1;
-            m_zzz[0] += zz0 * z0;
-            m_zzz[1] += zz1 * z1;
+        if block_max > max_abs {
+            max_abs = block_max;
         }
-        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
-            let (xx0, yy0, zz0) = (x0 * x0, y0 * y0, z0 * z0);
-            m_xxx[0] += xx0 * x0;
-            m_xxy[0] += xx0 * y0;
-            m_xxz[0] += xx0 * z0;
-            m_xyy[0] += x0 * yy0;
-            m_xyz[0] += (x0 * y0) * z0;
-            m_xzz[0] += x0 * zz0;
-            m_yyy[0] += yy0 * y0;
-            m_yyz[0] += yy0 * z0;
-            m_yzz[0] += y0 * zz0;
-            m_zzz[0] += zz0 * z0;
+        let sx = &bx[..len];
+        let sy = &by[..len];
+        let sz = &bz[..len];
+        qx.extend_from_slice(sx);
+        qy.extend_from_slice(sy);
+        qz.extend_from_slice(sz);
+        let blk_m = moment_block(sx, sy, sz);
+        if single {
+            single_m = blk_m;
+        } else {
+            tree.push(blk_m);
         }
-
-        // Sweep 3: M4 first 8 [f64; 2] accumulators (register-resident).
-        let (mut m_xxxx, mut m_xxxy, mut m_xxxz, mut m_xxyy) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_xxyz, mut m_xxzz, mut m_xyyy, mut m_xyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
-            let (x0, x1) = (px[0], px[1]);
-            let (y0, y1) = (py[0], py[1]);
-            let (z0, z1) = (pz[0], pz[1]);
-            let (xx0, xx1) = (x0 * x0, x1 * x1);
-            let (yy0, yy1) = (y0 * y0, y1 * y1);
-            let (zz0, zz1) = (z0 * z0, z1 * z1);
-            let (xxx0, xxx1) = (xx0 * x0, xx1 * x1);
-            m_xxxx[0] += xx0 * xx0;
-            m_xxxx[1] += xx1 * xx1;
-            m_xxxy[0] += xxx0 * y0;
-            m_xxxy[1] += xxx1 * y1;
-            m_xxxz[0] += xxx0 * z0;
-            m_xxxz[1] += xxx1 * z1;
-            m_xxyy[0] += xx0 * yy0;
-            m_xxyy[1] += xx1 * yy1;
-            m_xxyz[0] += (xx0 * y0) * z0;
-            m_xxyz[1] += (xx1 * y1) * z1;
-            m_xxzz[0] += xx0 * zz0;
-            m_xxzz[1] += xx1 * zz1;
-            m_xyyy[0] += x0 * (yy0 * y0);
-            m_xyyy[1] += x1 * (yy1 * y1);
-            m_xyyz[0] += (x0 * yy0) * z0;
-            m_xyyz[1] += (x1 * yy1) * z1;
-        }
-        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
-            let (xx0, yy0, zz0) = (x0 * x0, y0 * y0, z0 * z0);
-            let xxx0 = xx0 * x0;
-            m_xxxx[0] += xx0 * xx0;
-            m_xxxy[0] += xxx0 * y0;
-            m_xxxz[0] += xxx0 * z0;
-            m_xxyy[0] += xx0 * yy0;
-            m_xxyz[0] += (xx0 * y0) * z0;
-            m_xxzz[0] += xx0 * zz0;
-            m_xyyy[0] += x0 * (yy0 * y0);
-            m_xyyz[0] += (x0 * yy0) * z0;
-        }
-
-        // Sweep 4: M4 remaining 7 [f64; 2] accumulators (register-resident).
-        let (mut m_xyzz, mut m_xzzz, mut m_yyyy, mut m_yyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        let (mut m_yyzz, mut m_yzzz, mut m_zzzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.zip(cy).zip(cz) {
-            let (x0, x1) = (px[0], px[1]);
-            let (y0, y1) = (py[0], py[1]);
-            let (z0, z1) = (pz[0], pz[1]);
-            let (yy0, yy1) = (y0 * y0, y1 * y1);
-            let (zz0, zz1) = (z0 * z0, z1 * z1);
-            let (zzz0, zzz1) = (zz0 * z0, zz1 * z1);
-            m_xyzz[0] += (x0 * y0) * zz0;
-            m_xyzz[1] += (x1 * y1) * zz1;
-            m_xzzz[0] += x0 * zzz0;
-            m_xzzz[1] += x1 * zzz1;
-            m_yyyy[0] += yy0 * yy0;
-            m_yyyy[1] += yy1 * yy1;
-            m_yyyz[0] += (yy0 * y0) * z0;
-            m_yyyz[1] += (yy1 * y1) * z1;
-            m_yyzz[0] += yy0 * zz0;
-            m_yyzz[1] += yy1 * zz1;
-            m_yzzz[0] += y0 * zzz0;
-            m_yzzz[1] += y1 * zzz1;
-            m_zzzz[0] += zz0 * zz0;
-            m_zzzz[1] += zz1 * zz1;
-        }
-        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
-            let (yy0, zz0) = (y0 * y0, z0 * z0);
-            let zzz0 = zz0 * z0;
-            m_xyzz[0] += (x0 * y0) * zz0;
-            m_xzzz[0] += x0 * zzz0;
-            m_yyyy[0] += yy0 * yy0;
-            m_yyyz[0] += (yy0 * y0) * z0;
-            m_yyzz[0] += yy0 * zz0;
-            m_yzzz[0] += y0 * zzz0;
-            m_zzzz[0] += zz0 * zz0;
-        }
-
-        push_tree_block(
-            &mut stack,
-            [
-                m_x[0] + m_x[1],
-                m_y[0] + m_y[1],
-                m_z[0] + m_z[1],
-                m_xx[0] + m_xx[1],
-                m_xy[0] + m_xy[1],
-                m_xz[0] + m_xz[1],
-                m_yy[0] + m_yy[1],
-                m_yz[0] + m_yz[1],
-                m_zz[0] + m_zz[1],
-                m_xxx[0] + m_xxx[1],
-                m_xxy[0] + m_xxy[1],
-                m_xxz[0] + m_xxz[1],
-                m_xyy[0] + m_xyy[1],
-                m_xyz[0] + m_xyz[1],
-                m_xzz[0] + m_xzz[1],
-                m_yyy[0] + m_yyy[1],
-                m_yyz[0] + m_yyz[1],
-                m_yzz[0] + m_yzz[1],
-                m_zzz[0] + m_zzz[1],
-                m_xxxx[0] + m_xxxx[1],
-                m_xxxy[0] + m_xxxy[1],
-                m_xxxz[0] + m_xxxz[1],
-                m_xxyy[0] + m_xxyy[1],
-                m_xxyz[0] + m_xxyz[1],
-                m_xxzz[0] + m_xxzz[1],
-                m_xyyy[0] + m_xyyy[1],
-                m_xyyz[0] + m_xyyz[1],
-                m_xyzz[0] + m_xyzz[1],
-                m_xzzz[0] + m_xzzz[1],
-                m_yyyy[0] + m_yyyy[1],
-                m_yyyz[0] + m_yyyz[1],
-                m_yyzz[0] + m_yyzz[1],
-                m_yzzz[0] + m_yzzz[1],
-                m_zzzz[0] + m_zzzz[1],
-            ],
-        );
         idx = end;
     }
-    let m = finish_tree_blocks(&stack);
-    if !m.iter().all(|v| v.is_finite()) {
-        return Ok((qx, qy, qz, None));
+    if !(max_abs.is_finite() && max_abs <= 1e50) {
+        return Ok(None);
     }
-    let m1 = [m[0], m[1], m[2]];
-    let m2 = [m[3], m[4], m[5], m[6], m[7], m[8]];
-    let m3 = [m[9], m[10], m[11], m[12], m[13], m[14], m[15], m[16], m[17], m[18]];
-    let m4 = [m[19], m[20], m[21], m[22], m[23], m[24], m[25], m[26], m[27], m[28], m[29], m[30], m[31], m[32], m[33]];
-    let s1 = [m3[0] + m3[3] + m3[5], m3[1] + m3[6] + m3[8], m3[2] + m3[7] + m3[9]];
-    let s2_mat = [
-        m4[0] + m4[3] + m4[5],
-        m4[1] + m4[6] + m4[8],
-        m4[2] + m4[7] + m4[9],
-        m4[3] + m4[10] + m4[12],
-        m4[4] + m4[11] + m4[13],
-        m4[5] + m4[12] + m4[14],
-    ];
-    let s2 = s2_mat[0] + s2_mat[3] + s2_mat[5];
-    if !s1.iter().all(|v| v.is_finite()) || !s2_mat.iter().all(|v| v.is_finite()) || !s2.is_finite() {
-        return Ok((qx, qy, qz, None));
+    let m = if single { single_m } else { tree.finish() };
+    let Some(moments) = finalize_moments35(n, &m) else {
+        return Ok(None);
+    };
+    let tr = (moments.m2[0] + moments.m2[3]) + moments.m2[5];
+    if !(tr.is_finite() && tr > 0.0) {
+        return Ok(None);
     }
-    Ok((qx, qy, qz, Some(Moments35 { n, m1, m2, m3, m4, s1, s2_mat, s2 })))
+    let rms_scaled = f::sqrt(tr / (n as f64))?;
+    if !(1.0 + 1e-9..=2.0 - 1e-9).contains(&rms_scaled) {
+        return Ok(None);
+    }
+    let map = Normalisation::from_parts(centroid, exp);
+    Ok(Some((map, (qx, qy, qz, Some(moments)))))
 }
 
 #[inline]
@@ -967,14 +1160,30 @@ fn cylinder_degeneracy_from_m2(n: usize, m2: &[f64; 6], t: &Thresholds) -> Resul
     Ok(Some(Degeneracy { n, rank: 3, cond, shape: DataShape { singular_values: [s0, s1, s2], axes }, coverage: None }))
 }
 
-/// Validates point count, centres the cloud once, extracts SoA coordinates and 35 moments,
-/// and runs the Weyl-certified cylinder degeneracy check (falling back to exact `contract::check`
-/// whenever near-coplanar, collinear, or ill-conditioned).
+/// Validates point count, centres and scales the cloud into SoA coordinates and 35 moments,
+/// and runs the Weyl-certified cylinder degeneracy check (falling back to exact `Centred::new` /
+/// `contract::check` whenever near-coplanar, collinear, ill-conditioned, or at an extreme scale).
 pub(crate) fn prepare_cylinder_cloud(pts: &PointsView<'_>, t: &Thresholds) -> Result<PreparedCylinder, FitError> {
     check_thresholds_bounds(t)?;
     let need = Primitive::Cylinder.requirement().min_points;
     if pts.len() < need {
         return Err(FitError::TooFewPoints { n: pts.len(), need });
+    }
+    if let Some((map, (qx, qy, qz, moments))) = try_prepare_fast(pts)? {
+        let deg = match moments {
+            Some(ref m) => match cylinder_degeneracy_from_m2(qx.len(), &m.m2, t)? {
+                Some(d) => d,
+                None => {
+                    let c = interleave_centred(map, &qx, &qy, &qz)?;
+                    check(Primitive::Cylinder, &c, t)?
+                }
+            },
+            None => {
+                let c = interleave_centred(map, &qx, &qy, &qz)?;
+                check(Primitive::Cylinder, &c, t)?
+            }
+        };
+        return Ok(PreparedCylinder { map, deg, qx, qy, qz, moments });
     }
     let c = Centred::new(pts)?;
     let (qx, qy, qz, moments) = extract_soa_and_moments(&c)?;
@@ -985,7 +1194,8 @@ pub(crate) fn prepare_cylinder_cloud(pts: &PointsView<'_>, t: &Thresholds) -> Re
         },
         None => check(Primitive::Cylinder, &c, t)?,
     };
-    Ok(PreparedCylinder { c, deg, qx, qy, qz, moments })
+    let map = *c.map();
+    Ok(PreparedCylinder { map, deg, qx, qy, qz, moments })
 }
 
 /// Borrowed Structure-of-Arrays view of centred, scaled coordinates.
@@ -1000,74 +1210,79 @@ struct Soa<'a> {
 /// in deterministic `MOMENT_BLOCK` order (used only when `g33 - y^T y` approaches cancellation).
 fn kasa_residual_soa(soa: Soa<'_>, e1: V3, e2: V3, dd: f64, ee: f64, ff: f64) -> Result<f64, FitError> {
     let n = soa.x.len();
-    let mut stack = [([0.0_f64; 1], false); 32];
+    let (e1x, e1y, e1z) = (e1[0], e1[1], e1[2]);
+    let (e2x, e2y, e2z) = (e2[0], e2[1], e2[2]);
+    let mut tree = MomentTree::<1>::new();
     let mut idx = 0usize;
     while idx < n {
         let end = if n - idx < MOMENT_BLOCK { n } else { idx + MOMENT_BLOCK };
+        let (cx, rx) = soa.x[idx..end].as_chunks::<2>();
+        let (cy, ry) = soa.y[idx..end].as_chunks::<2>();
+        let (cz, rz) = soa.z[idx..end].as_chunks::<2>();
         let mut s0 = 0.0_f64;
         let mut s1 = 0.0_f64;
-        let mut i = idx;
-        while i + 1 < end {
-            let u0 = soa.x[i] * e1[0] + soa.y[i] * e1[1] + soa.z[i] * e1[2];
-            let v0 = soa.x[i] * e2[0] + soa.y[i] * e2[1] + soa.z[i] * e2[2];
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+            let u0 = px[0] * e1x + py[0] * e1y + pz[0] * e1z;
+            let v0 = px[0] * e2x + py[0] * e2y + pz[0] * e2z;
             let r0 = (u0 * u0 + v0 * v0) + (dd * u0 + ee * v0 + ff);
             s0 += r0 * r0;
 
-            let u1 = soa.x[i + 1] * e1[0] + soa.y[i + 1] * e1[1] + soa.z[i + 1] * e1[2];
-            let v1 = soa.x[i + 1] * e2[0] + soa.y[i + 1] * e2[1] + soa.z[i + 1] * e2[2];
+            let u1 = px[1] * e1x + py[1] * e1y + pz[1] * e1z;
+            let v1 = px[1] * e2x + py[1] * e2y + pz[1] * e2z;
             let r1 = (u1 * u1 + v1 * v1) + (dd * u1 + ee * v1 + ff);
             s1 += r1 * r1;
-            i += 2;
         }
-        if i < end {
-            let u0 = soa.x[i] * e1[0] + soa.y[i] * e1[1] + soa.z[i] * e1[2];
-            let v0 = soa.x[i] * e2[0] + soa.y[i] * e2[1] + soa.z[i] * e2[2];
+        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+            let u0 = x0 * e1x + y0 * e1y + z0 * e1z;
+            let v0 = x0 * e2x + y0 * e2y + z0 * e2z;
             let r0 = (u0 * u0 + v0 * v0) + (dd * u0 + ee * v0 + ff);
             s0 += r0 * r0;
         }
-        push_tree_block(&mut stack, [s0 + s1]);
+        tree.push([s0 + s1]);
         idx = end;
     }
-    let sum_sq = finish_tree_blocks(&stack)[0];
+    let sum_sq = tree.finish()[0];
     Ok(f::sqrt(sum_sq)?)
 }
 
 /// Fast O(1) Kasa circle evaluation from `Moments35`, with exact `tsqr::<4>` fallback whenever
 /// the `3 x 3` normal matrix is non-SPD, ill-conditioned (`cond_2(R) > 1e4`, i.e.,
-/// `cond_2(N) > 1e8`), non-finite, or gives non-positive `r^2`.
+/// `cond_2(N) > 1e8`), non-finite, or gives non-positive `r^2`. When `need_residual` is `false`,
+/// the caller ignores `Circle::residual`, so the cancellation-safe `O(n)` residual pass is skipped.
 fn circle_from_moments(
-    c: &Centred,
+    c: &mut CentredRef<'_>,
     soa: Soa<'_>,
     moments: Option<&Moments35>,
     d: V3,
+    need_residual: bool,
 ) -> Result<Option<Circle>, FitError> {
     let Some(m) = moments else {
-        return circle(c, d);
+        return circle(c.get()?, d);
     };
     let (e1, e2) = basis_fast(d)?;
     let (nm, b, g33) = m.kasa_gram(e1, e2, d);
     // Guard against quartic cancellation in g33 = sum (u^2 + v^2)^2 relative to the uncancelled
     // quartic scale m.s2 = sum |q|^4 (protects g33, g03, and g13 on slender L/R >= ~30 cylinders).
     if !(g33.is_finite() && m.s2.is_finite() && g33 > 1e-6 * m.s2) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
     // 3x3 upper-triangular Cholesky R^T R = N.
     let (n00, n01, n02, n11, n12, n22) = (nm[0], nm[1], nm[2], nm[3], nm[4], nm[5]);
     if !(n00.is_finite() && n00 > 0.0) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
     let r00 = f::sqrt(n00)?;
     let r01 = n01 / r00;
     let r02 = n02 / r00;
     let d1 = n11 - r01 * r01;
     if !(d1.is_finite() && d1 > 0.0) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
     let r11 = f::sqrt(d1)?;
     let r12 = (n12 - r01 * r02) / r11;
     let d2 = (n22 - r02 * r02) - r12 * r12;
     if !(d2.is_finite() && d2 > 0.0) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
     let r22 = f::sqrt(d2)?;
 
@@ -1083,7 +1298,7 @@ fn circle_from_moments(
     let fro_inv2 = (i00 * i00 + i01 * i01 + i02 * i02) + (i11 * i11 + i12 * i12) + i22 * i22;
     let cond2_ub = fro_r2 * fro_inv2;
     if !(cond2_ub.is_finite() && cond2_ub <= 1e8) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
 
     // Forward solve R^T y = b, back solve R x = y.
@@ -1097,26 +1312,35 @@ fn circle_from_moments(
 
     let r2 = (dd * dd + ee * ee) / 4.0 - ff;
     if !(dd.is_finite() && ee.is_finite() && ff.is_finite() && r2.is_finite() && r2 > 0.0) {
-        return circle(c, d);
+        return circle(c.get()?, d);
     }
 
     let y_sq = (y0 * y0 + y1 * y1) + y2 * y2;
     let res2 = g33 - y_sq;
-    let residual = if res2.is_finite() && res2 > 1e-10 * m.s2 {
-        f::sqrt(res2)?
+    let residual = if need_residual {
+        let r = if res2.is_finite() && res2 > 1e-10 * m.s2 {
+            f::sqrt(res2)?
+        } else {
+            kasa_residual_soa(soa, e1, e2, dd, ee, ff)?
+        };
+        if !r.is_finite() {
+            return circle(c.get()?, d);
+        }
+        r
     } else {
-        kasa_residual_soa(soa, e1, e2, dd, ee, ff)?
+        if !res2.is_finite() {
+            return circle(c.get()?, d);
+        }
+        0.0
     };
-    if !residual.is_finite() {
-        return circle(c, d);
-    }
     Ok(Some(Circle { e1, e2, centre: [-dd / 2.0, -ee / 2.0], r: f::sqrt(r2)?, residual }))
 }
 
-/// Fast Kasa algebraic circle for `PreparedCylinder` (used by fixed-direction fits in `ls_cyl`).
+/// Fast Kasa algebraic circle for `PreparedCylinder` (used by fixed-direction fits and Rule 9 in `ls_cyl`).
 pub(crate) fn kasa_prepared(prep: &PreparedCylinder, d: V3) -> Result<Option<Kasa>, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-    Ok(circle_from_moments(&prep.c, soa, prep.moments.as_ref(), d)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
+    let mut cref = CentredRef::Lazy { map: prep.map, soa, cache: None };
+    Ok(circle_from_moments(&mut cref, soa, prep.moments.as_ref(), d, false)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
 }
 
 /// The start specification about a known axis (centred, scaled units): through `p`, the foot of the
@@ -1129,13 +1353,14 @@ pub(crate) fn cylinder_start_on(
     r: f64,
 ) -> Result<AxialStart, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+    let mut cref = CentredRef::Lazy { map: prep.map, soa, cache: None };
     let (e1, e2) = basis(d)?;
     let k = Circle { e1, e2, centre: [red::dot(&p, &e1)?, red::dot(&p, &e2)?], r, residual: 0.0 };
-    let rms = prep.c.map().inverse_length(radial_rms_soa(&prep.c, soa, &k, d)?)?;
-    let r = prep.c.map().inverse_length(r)?;
+    let rms = prep.map.inverse_length(radial_rms_soa(&mut cref, soa, &k, d)?)?;
+    let r = prep.map.inverse_length(r)?;
     Ok(AxialStart {
         primitive: Primitive::Cylinder,
-        frame: frame_of(&prep.c, d, &k)?,
+        frame: frame_of_map(&prep.map, d, &k)?,
         spec: spec(vec![0.0, 0.0, 0.0, 0.0, r], rms, seed, STREAM_CYLINDER, &[])?,
         candidates: Vec::new(),
         selected: 0,
@@ -1174,7 +1399,7 @@ fn circle(c: &Centred, d: V3) -> Result<Option<Circle>, FitError> {
 
 /// Pattern search on the cylinder circle score using the O(1) 35-moment evaluator.
 fn refine_circle_moments(
-    c: &Centred,
+    c: &mut CentredRef<'_>,
     soa: Soa<'_>,
     moments: Option<&Moments35>,
     mut d: V3,
@@ -1187,7 +1412,7 @@ fn refine_circle_moments(
             for (e, sg) in [(e1, 1.0), (e1, -1.0), (e2, 1.0), (e2, -1.0)] {
                 let t = sg * h;
                 let nd = unit_dir_fast([d[0] + t * e[0], d[1] + t * e[1], d[2] + t * e[2]])?;
-                if let Some(nk) = circle_from_moments(c, soa, moments, nd)? {
+                if let Some(nk) = circle_from_moments(c, soa, moments, nd, true)? {
                     let better = match &best {
                         None => true,
                         Some((_, b)) => f::total_cmp(nk.residual, b.residual)? == Ordering::Less,
@@ -1211,10 +1436,10 @@ fn refine_circle_moments(
 
 /// Ranks scored cylinder candidates and refines the best [`REFINED`] using the moment evaluator.
 fn refine_best_circle_moments(
-    c: &Centred,
+    c: &mut CentredRef<'_>,
     soa: Soa<'_>,
     moments: Option<&Moments35>,
-    mut scored_dirs: Vec<(usize, V3, Circle)>,
+    scored_dirs: &mut [(usize, V3, Circle)],
 ) -> Result<(usize, V3, Circle), FitError> {
     for k in 1..scored_dirs.len() {
         let mut p = k;
@@ -1307,31 +1532,38 @@ fn axis_candidates(
 /// Steps 2 and 5 for cylinders using precomputed `DataShape`, SoA buffers, and `Moments35`.
 fn cylinder_axis_candidates(
     pts: &PointsView<'_>,
-    c: &Centred,
+    c: &mut CentredRef<'_>,
     shape: &DataShape,
     soa: Soa<'_>,
     moments: Option<&Moments35>,
 ) -> Result<(Vec<Candidate>, usize, V3, Circle), FitError> {
-    let mut dirs: Vec<(CandidateSource, V3)> = alloc_vec(17)?;
+    let mut dirs = [(CandidateSource::Normals, [0.0; 3]); 17];
+    let mut n_dirs = 0usize;
     if let Some(normals) = pts.normals() {
-        dirs.push((CandidateSource::Normals, shape_of_rows(normals)?.axes[2]));
+        dirs[n_dirs] = (CandidateSource::Normals, shape_of_rows(normals)?.axes[2]);
+        n_dirs += 1;
     }
     for (k, &a) in shape.axes.iter().enumerate() {
-        dirs.push((CandidateSource::Principal(k as u8), a));
+        dirs[n_dirs] = (CandidateSource::Principal(k as u8), a);
+        n_dirs += 1;
     }
-    for (k, l) in LATTICE.iter().enumerate() {
-        dirs.push((CandidateSource::Lattice(k as u8), unit_direction(*l)?));
+    for (k, &l) in LATTICE_UNIT.iter().enumerate() {
+        dirs[n_dirs] = (CandidateSource::Lattice(k as u8), l);
+        n_dirs += 1;
     }
-    let mut cands = alloc_vec(dirs.len())?;
-    let mut scored_dirs: Vec<(usize, V3, Circle)> = alloc_vec(dirs.len())?;
-    for (idx, (source, d)) in dirs.into_iter().enumerate() {
-        let scored = circle_from_moments(c, soa, moments, d)?;
+    let mut cands = alloc_vec(n_dirs)?;
+    const ZERO_CIRCLE: Circle = Circle { e1: [0.0; 3], e2: [0.0; 3], centre: [0.0; 2], r: 0.0, residual: 0.0 };
+    let mut scored_dirs = [(0usize, [0.0; 3], ZERO_CIRCLE); 17];
+    let mut n_scored = 0usize;
+    for (idx, &(source, d)) in dirs[..n_dirs].iter().enumerate() {
+        let scored = circle_from_moments(c, soa, moments, d, true)?;
         cands.push(Candidate { source, direction: d, residual: scored.map(|k| k.residual) });
         if let Some(k) = scored {
-            scored_dirs.push((idx, d, k));
+            scored_dirs[n_scored] = (idx, d, k);
+            n_scored += 1;
         }
     }
-    let (sel, d, k) = refine_best_circle_moments(c, soa, moments, scored_dirs)?;
+    let (sel, d, k) = refine_best_circle_moments(c, soa, moments, &mut scored_dirs[..n_scored])?;
     Ok((cands, sel, d, k))
 }
 
@@ -1376,8 +1608,13 @@ fn centre_point(k: &Circle) -> V3 {
 }
 
 /// The frame of a circle along `d` (centred frame), mapped to SI (step 8).
+fn frame_of_map(map: &Normalisation, d: V3, k: &Circle) -> Result<AxisFrame, FitError> {
+    Ok(AxisFrame { point: map.inverse(centre_point(k))?, axis: d, e1: k.e1, e2: k.e2 })
+}
+
+/// The frame of a circle along `d` (centred frame), mapped to SI (step 8).
 fn frame_of(c: &Centred, d: V3, k: &Circle) -> Result<AxisFrame, FitError> {
-    Ok(AxisFrame { point: c.map().inverse(centre_point(k))?, axis: d, e1: k.e1, e2: k.e2 })
+    frame_of_map(c.map(), d, k)
 }
 
 /// RMS distance of the centred points to the line through `p` with unit direction `d`
@@ -1402,40 +1639,42 @@ fn radial(c: &Centred, p: V3, d: V3) -> Result<(Vec<f64>, Vec<f64>, f64), FitErr
 /// Zero-allocation RMS radial distance to the axis line `(centre, e1, e2)` in centred units,
 /// computed directly from SoA buffers in deterministic `MOMENT_BLOCK` order (falling back to
 /// `radial` if any intermediate overflows).
-fn radial_rms_soa(c: &Centred, soa: Soa<'_>, k: &Circle, d: V3) -> Result<f64, FitError> {
+fn radial_rms_soa(c: &mut CentredRef<'_>, soa: Soa<'_>, k: &Circle, d: V3) -> Result<f64, FitError> {
     let n = soa.x.len();
-    let (e1, e2) = (k.e1, k.e2);
+    let (e1x, e1y, e1z) = (k.e1[0], k.e1[1], k.e1[2]);
+    let (e2x, e2y, e2z) = (k.e2[0], k.e2[1], k.e2[2]);
     let (uc, vc) = (k.centre[0], k.centre[1]);
-    let mut stack = [([0.0_f64; 1], false); 32];
+    let mut tree = MomentTree::<1>::new();
     let mut idx = 0usize;
     while idx < n {
         let end = if n - idx < MOMENT_BLOCK { n } else { idx + MOMENT_BLOCK };
+        let (cx, rx) = soa.x[idx..end].as_chunks::<2>();
+        let (cy, ry) = soa.y[idx..end].as_chunks::<2>();
+        let (cz, rz) = soa.z[idx..end].as_chunks::<2>();
         let mut s0 = 0.0_f64;
         let mut s1 = 0.0_f64;
-        let mut i = idx;
-        while i + 1 < end {
-            let du0 = (soa.x[i] * e1[0] + soa.y[i] * e1[1] + soa.z[i] * e1[2]) - uc;
-            let dv0 = (soa.x[i] * e2[0] + soa.y[i] * e2[1] + soa.z[i] * e2[2]) - vc;
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
+            let du0 = (px[0] * e1x + py[0] * e1y + pz[0] * e1z) - uc;
+            let dv0 = (px[0] * e2x + py[0] * e2y + pz[0] * e2z) - vc;
             s0 += du0 * du0 + dv0 * dv0;
 
-            let du1 = (soa.x[i + 1] * e1[0] + soa.y[i + 1] * e1[1] + soa.z[i + 1] * e1[2]) - uc;
-            let dv1 = (soa.x[i + 1] * e2[0] + soa.y[i + 1] * e2[1] + soa.z[i + 1] * e2[2]) - vc;
+            let du1 = (px[1] * e1x + py[1] * e1y + pz[1] * e1z) - uc;
+            let dv1 = (px[1] * e2x + py[1] * e2y + pz[1] * e2z) - vc;
             s1 += du1 * du1 + dv1 * dv1;
-            i += 2;
         }
-        if i < end {
-            let du0 = (soa.x[i] * e1[0] + soa.y[i] * e1[1] + soa.z[i] * e1[2]) - uc;
-            let dv0 = (soa.x[i] * e2[0] + soa.y[i] * e2[1] + soa.z[i] * e2[2]) - vc;
+        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+            let du0 = (x0 * e1x + y0 * e1y + z0 * e1z) - uc;
+            let dv0 = (x0 * e2x + y0 * e2y + z0 * e2z) - vc;
             s0 += du0 * du0 + dv0 * dv0;
         }
-        push_tree_block(&mut stack, [s0 + s1]);
+        tree.push([s0 + s1]);
         idx = end;
     }
-    let sum_sq = finish_tree_blocks(&stack)[0];
+    let sum_sq = tree.finish()[0];
     if sum_sq.is_finite() && sum_sq > 0.0 {
         Ok(f::sqrt(sum_sq / n as f64)?)
     } else {
-        Ok(radial(c, centre_point(k), d)?.2)
+        Ok(radial(c.get()?, centre_point(k), d)?.2)
     }
 }
 
@@ -1458,20 +1697,21 @@ fn spec(primary: Vec<f64>, rms: f64, seed: u64, stream: u64, angle_params: &[usi
     Ok(StartSpec { primary, half_widths, count: DEFAULT_COUNT, seed, stream, tolerances })
 }
 
-/// Builds the cylinder start from a pre-validated [`PreparedCylinder`], reusing its centred
-/// cloud, SoA buffers, 35 moments, and principal axes.
+/// Builds the cylinder start from a pre-validated [`PreparedCylinder`], reusing its normalisation,
+/// SoA buffers, 35 moments, and principal axes.
 pub(crate) fn cylinder_start_prepared(
     pts: &PointsView<'_>,
     prep: &PreparedCylinder,
     seed: u64,
 ) -> Result<AxialStart, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+    let mut cref = CentredRef::Lazy { map: prep.map, soa, cache: None };
     let (candidates, selected, d, k) =
-        cylinder_axis_candidates(pts, &prep.c, &prep.deg.shape, soa, prep.moments.as_ref())?;
-    let frame = frame_of(&prep.c, d, &k)?;
-    let rms_c = radial_rms_soa(&prep.c, soa, &k, d)?;
-    let rms = prep.c.map().inverse_length(rms_c)?;
-    let r = prep.c.map().inverse_length(k.r)?;
+        cylinder_axis_candidates(pts, &mut cref, &prep.deg.shape, soa, prep.moments.as_ref())?;
+    let frame = frame_of_map(&prep.map, d, &k)?;
+    let rms_c = radial_rms_soa(&mut cref, soa, &k, d)?;
+    let rms = prep.map.inverse_length(rms_c)?;
+    let r = prep.map.inverse_length(k.r)?;
     let spec = spec(vec![0.0, 0.0, 0.0, 0.0, r], rms, seed, STREAM_CYLINDER, &[])?;
     Ok(AxialStart { primitive: Primitive::Cylinder, frame, spec, candidates, selected, rms_radius: rms, apex: None })
 }
@@ -1487,9 +1727,10 @@ pub(crate) fn cylinder_start_centred(
 ) -> Result<AxialStart, FitError> {
     let (qx, qy, qz, moments) = extract_soa_and_moments(c)?;
     let soa = Soa { x: &qx, y: &qy, z: &qz };
-    let (candidates, selected, d, k) = cylinder_axis_candidates(pts, c, &deg.shape, soa, moments.as_ref())?;
+    let mut cref = CentredRef::Borrowed(c);
+    let (candidates, selected, d, k) = cylinder_axis_candidates(pts, &mut cref, &deg.shape, soa, moments.as_ref())?;
     let frame = frame_of(c, d, &k)?;
-    let rms_c = radial_rms_soa(c, soa, &k, d)?;
+    let rms_c = radial_rms_soa(&mut cref, soa, &k, d)?;
     let rms = c.map().inverse_length(rms_c)?;
     let r = c.map().inverse_length(k.r)?;
     let spec = spec(vec![0.0, 0.0, 0.0, 0.0, r], rms, seed, STREAM_CYLINDER, &[])?;
@@ -1623,12 +1864,77 @@ mod tests {
         let c = Centred::new(&PointsView::new(&xyz, None).unwrap()).unwrap();
         let (qx, qy, qz, moments) = extract_soa_and_moments(&c).unwrap();
         let soa = Soa { x: &qx, y: &qy, z: &qz };
+        let mut cref = CentredRef::Borrowed(&c);
         assert_eq!(
-            refine_best_circle_moments(&c, soa, moments.as_ref(), Vec::new()).unwrap_err(),
+            refine_best_circle_moments(&mut cref, soa, moments.as_ref(), &mut []).unwrap_err(),
             FitError::IllConditioned { cond: None }
         );
         for model in [Model::Cone, Model::Torus] {
             assert_eq!(refine_best(&c, Vec::new(), model).unwrap_err(), FitError::IllConditioned { cond: None });
+        }
+    }
+
+    #[test]
+    fn lattice_unit_matches_unit_direction_bits() {
+        for (i, &l) in LATTICE.iter().enumerate() {
+            let expected = unit_direction(l).unwrap();
+            for k in 0..3 {
+                assert_eq!(LATTICE_UNIT[i][k].to_bits(), expected[k].to_bits(), "LATTICE[{i}][{k}]");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_prepare_matches_centred_and_moments_bits() {
+        let make_cloud = |n: usize, r: f64, len: f64, off: [f64; 3]| {
+            let mut xyz = Vec::with_capacity(n * 3);
+            for i in 0..n {
+                let th = (i as f64) * (core::f64::consts::TAU * 7.0 / (n as f64));
+                let z = -0.5 * len + ((i as f64) / ((n - 1) as f64)) * len;
+                xyz.push(off[0] + r * fid_num::f::cos(th).unwrap());
+                xyz.push(off[1] + r * fid_num::f::sin(th).unwrap());
+                xyz.push(off[2] + z);
+            }
+            xyz
+        };
+        let cases = [
+            // Normal scale, > MOMENT_BLOCK
+            make_cloud(600, 0.0125, 0.08, [0.055, 0.031, -0.024]),
+            // Large offset (1 km) with tiny cylinder
+            make_cloud(300, 0.01, 0.04, [1_000.0, -2_000.0, 500.0]),
+            // Tiny scale (sub-nanometre)
+            make_cloud(120, 1e-12, 5e-12, [0.0, 0.0, 0.0]),
+            // Near power-of-two RMS boundary (forces boundary check / fallback)
+            make_cloud(64, 1.0, 0.001, [0.0, 0.0, 0.0]),
+        ];
+        for (idx, xyz) in cases.iter().enumerate() {
+            let view = PointsView::new(xyz, None).unwrap();
+            let prep = prepare_cylinder_cloud(&view, &Thresholds::default()).unwrap();
+            let ref_c = Centred::new(&view).unwrap();
+            let (rx, ry, rz, ref_m) = extract_soa_and_moments(&ref_c).unwrap();
+            assert_eq!(prep.map.scale_exp(), ref_c.map().scale_exp(), "case {idx} exp");
+            for k in 0..3 {
+                assert_eq!(prep.map.centroid()[k].to_bits(), ref_c.map().centroid()[k].to_bits(), "case {idx} c[{k}]");
+            }
+            assert_eq!(prep.qx.len(), rx.len());
+            for i in 0..rx.len() {
+                assert_eq!(prep.qx[i].to_bits(), rx[i].to_bits(), "case {idx} qx[{i}]");
+                assert_eq!(prep.qy[i].to_bits(), ry[i].to_bits(), "case {idx} qy[{i}]");
+                assert_eq!(prep.qz[i].to_bits(), rz[i].to_bits(), "case {idx} qz[{i}]");
+            }
+            let (pm, rm) = (prep.moments.unwrap(), ref_m.unwrap());
+            for k in 0..3 {
+                assert_eq!(pm.m1[k].to_bits(), rm.m1[k].to_bits(), "case {idx} m1[{k}]");
+            }
+            for k in 0..6 {
+                assert_eq!(pm.m2[k].to_bits(), rm.m2[k].to_bits(), "case {idx} m2[{k}]");
+            }
+            for k in 0..10 {
+                assert_eq!(pm.m3[k].to_bits(), rm.m3[k].to_bits(), "case {idx} m3[{k}]");
+            }
+            for k in 0..15 {
+                assert_eq!(pm.m4[k].to_bits(), rm.m4[k].to_bits(), "case {idx} m4[{k}]");
+            }
         }
     }
 
@@ -1661,11 +1967,13 @@ mod tests {
         }
         let view = PointsView::new(&xyz, None).unwrap();
         let prep = prepare_cylinder_cloud(&view, &Thresholds::default()).unwrap();
+        let prep_c = prep.to_centred().unwrap();
         let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let mut cref = CentredRef::Borrowed(&prep_c);
         for l in LATTICE {
             let d = unit_direction(l).unwrap();
-            let exact = circle(&prep.c, d).unwrap();
-            let fast = circle_from_moments(&prep.c, soa, prep.moments.as_ref(), d).unwrap();
+            let exact = circle(&prep_c, d).unwrap();
+            let fast = circle_from_moments(&mut cref, soa, prep.moments.as_ref(), d, true).unwrap();
             assert_eq!(exact.is_some(), fast.is_some(), "presence mismatch for {l:?}");
             if let (Some(e), Some(f)) = (exact, fast) {
                 assert!((e.r - f.r).abs() < 1e-11, "r mismatch for {l:?}");
@@ -1675,7 +1983,7 @@ mod tests {
             }
         }
         let s1 = cylinder_start(&view, 99).unwrap();
-        let s2 = cylinder_start_centred(&view, &prep.c, &prep.deg, 99).unwrap();
+        let s2 = cylinder_start_centred(&view, &prep_c, &prep.deg, 99).unwrap();
         assert_eq!(s1.selected, s2.selected);
         assert_eq!(s1.frame.axis, s2.frame.axis);
         assert_eq!(s1.spec.primary, s2.spec.primary);
@@ -1734,9 +2042,10 @@ mod tests {
                     }
                     let view = PointsView::new(&xyz, None).unwrap();
                     let prep = prepare_cylinder_cloud(&view, &Thresholds::default()).unwrap();
+                    let prep_c = prep.to_centred().unwrap();
                     let start = cylinder_start_prepared(&view, &prep, 0).unwrap();
                     let c0 = &start.candidates[0];
-                    let exact0 = circle(&prep.c, c0.direction).unwrap().unwrap();
+                    let exact0 = circle(&prep_c, c0.direction).unwrap().unwrap();
                     let got0 = c0.residual.unwrap();
                     let err0 = (got0 - exact0.residual).abs();
                     assert!(
@@ -1750,7 +2059,7 @@ mod tests {
                         let mut best_got = (usize::MAX, f64::INFINITY);
                         let mut best_exact = (usize::MAX, f64::INFINITY);
                         for (idx, cand) in start.candidates.iter().enumerate() {
-                            let exact = circle(&prep.c, cand.direction).unwrap();
+                            let exact = circle(&prep_c, cand.direction).unwrap();
                             assert_eq!(cand.residual.is_some(), exact.is_some());
                             if let (Some(gr), Some(ek)) = (cand.residual, exact) {
                                 let err = (gr - ek.residual).abs();
@@ -1790,9 +2099,10 @@ mod tests {
         }
         let nview = PointsView::new(&needle_xyz, None).unwrap();
         let nprep = prepare_cylinder_cloud(&nview, &Thresholds::default()).unwrap();
+        let nprep_c = nprep.to_centred().unwrap();
         let nstart = cylinder_start_prepared(&nview, &nprep, 42).unwrap();
         let nc0 = &nstart.candidates[0];
-        let nexact0 = circle(&nprep.c, nc0.direction).unwrap().unwrap();
+        let nexact0 = circle(&nprep_c, nc0.direction).unwrap().unwrap();
         let ngot0 = nc0.residual.unwrap();
         assert!(
             (ngot0 - nexact0.residual).abs() <= 1e-10 * nexact0.residual + 1e-15,

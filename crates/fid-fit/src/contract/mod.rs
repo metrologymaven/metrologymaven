@@ -41,6 +41,7 @@ pub use degen::{
 pub(crate) use degen::{shape_of_rows, tsqr};
 pub use encode::{encode, encode_feature};
 pub use error::{FitError, NotConvergedReason};
+pub(crate) use normalise::{pow2, probe_scale_exp, reduce_centroid_opt};
 pub use normalise::{Centred, Normalisation};
 pub use params::{
     Constraint, FitParams, Thresholds, Weights, DEFAULT_COND_MAX, DEFAULT_EIG_RATIO_MAX, DEFAULT_MIN_COVERAGE,
@@ -54,6 +55,7 @@ pub use primitive::{
 pub use rows::{
     command_name, command_row, feature_fields, CommandRow, Field, RowError, ValueType, QUANTITIES, ROW_FORMAT,
 };
+pub(crate) use stats::SummaryAccum;
 pub use stats::{Certificate, FitDiagnostics, ResidualStats, StopReason};
 
 pub use fid_kci::AlgorithmId;
@@ -89,6 +91,22 @@ impl FitResult {
         }
         let feature = feature.canonical()?;
         let stats = ResidualStats::of(&residuals)?;
+        Ok(FitResult { feature, residuals, stats, diagnostics, certificate, algorithm })
+    }
+
+    /// Same as [`FitResult::assemble`] given precomputed bit-exact `stats`.
+    pub(crate) fn assemble_with_stats(
+        feature: &FittedFeature,
+        residuals: Vec<f64>,
+        stats: ResidualStats,
+        diagnostics: FitDiagnostics,
+        certificate: Option<Certificate>,
+        algorithm: AlgorithmId,
+    ) -> Result<FitResult, FitError> {
+        if algorithm.module != "fit" || algorithm.feature != feature.primitive().slug() {
+            return Err(FitError::InvalidParams { field: "algorithm" });
+        }
+        let feature = feature.canonical()?;
         Ok(FitResult { feature, residuals, stats, diagnostics, certificate, algorithm })
     }
 }
