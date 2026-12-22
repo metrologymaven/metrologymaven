@@ -170,6 +170,13 @@ fn a_thickness_after_points_were_removed_decides_nothing() {
         assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "points_not_checked"));
         assert_eq!(w.record(&report, &point).decision().reason(), Some("points_not_checked"));
         assert!(string(field(row(&report, &point), "help")).contains("a mesh that was imported"));
+        // A drawing can say why.
+        let mut p = w.state.project.clone();
+        let label = cli(&mut p, &format!("compare point-add-label --source {point}")).unwrap().0[0];
+        let shown = p.label(label).unwrap().judged.unwrap();
+        assert_eq!(shown.decision, "NOT_DECIDABLE");
+        assert_eq!(shown.reason.as_deref(), Some(string(field(row(&report, &point), "reason"))));
+        assert!(shown.help.unwrap().contains("a mesh that was imported"));
     }
 }
 

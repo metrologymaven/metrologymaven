@@ -46,6 +46,8 @@ pub(crate) struct Item {
     pub frame: Option<fid_geo_types::FrameRef>,
     /// `deviation` or `thickness`.
     pub quantity: &'static str,
+    /// The lower and the upper limit, in metres.
+    pub limits: [f64; 2],
     pub value: Option<f64>,
     /// All but the journal entry.
     pub record: Option<ResultRecordBuilder<Interpreted>>,
@@ -110,14 +112,24 @@ fn exclusions(a: &Args<'_>) -> Result<Vec<Excluded>> {
 
 impl Item {
     /// What a label reads.
-    pub fn latest(&self, record: Option<Digest>) -> CValue {
+    pub fn latest(&self, record: Option<&ResultRecord>) -> CValue {
+        let of = |f: fn(&ResultRecord) -> &str| record.map_or(CValue::Null, |r| text(f(r)));
         obj([
             ("char", text(self.char.as_str())),
+            ("decision", text(&self.outcome)),
+            ("evaluation_basis", of(|r| r.evaluation_basis().wire())),
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
+            ("help", self.help.map_or(CValue::Null, text)),
+            ("lower", CValue::Num(self.limits[0])),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("quantity", text(self.quantity)),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
-            ("record", record.map_or(CValue::Null, |d| text(d.as_str()))),
+            // Without a record nothing says that the reading of the rules was signed off.
+            ("provisional", CValue::Bool(record.is_none_or(requires_provisional_label))),
+            ("reason", self.reason.as_deref().map_or(CValue::Null, text)),
+            ("record", record.map_or(CValue::Null, |r| text(r.digest().as_str()))),
+            ("uncertainty", of(|r| r.uncertainty().class().wire())),
+            ("upper", CValue::Num(self.limits[1])),
             ("value", optional(self.value)),
         ])
     }
@@ -470,6 +482,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             quantity: q.characteristic(),
             value,
             record: None,
+            limits: [q.point.lower, q.point.upper],
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
             trial: None,

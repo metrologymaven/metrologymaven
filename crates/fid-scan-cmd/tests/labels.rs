@@ -139,6 +139,11 @@ fn labels_copy_field_values_and_follow_their_field() {
     assert_eq!((drawn.anchor, drawn.frame, drawn.value), ([0.0502, 0.0499, 0.0003], FRAME, Some(want)));
     assert_eq!((drawn.quantity.as_str(), drawn.source, drawn.source_digest), ("deviation", f, p.elements[&f].digest()));
     assert_eq!((drawn.edge_limited, drawn.note), (false, None));
+    // A field has no decision, and a label of a field that is gone says so.
+    assert!(!drawn.stale && drawn.judged.is_none());
+    let mut without = p.clone();
+    without.elements.remove(&f);
+    assert!(without.label(label[0]).unwrap().stale);
     assert!(shown.iter().any(|(_, l)| l.value.is_none() && l.anchor == [0.05, 0.05, 0.0053]));
     // Halfway between two points the lower index is read.
     let line = format!("compare point-add-label --source {f} --at 0.0005,0,0");

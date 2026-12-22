@@ -197,6 +197,14 @@ fn a_point_on_a_cad_face_reads_the_same() {
         }
         let drawn = p.label(label.0[0]).unwrap();
         assert_eq!((drawn.frame, drawn.quantity.as_str(), drawn.note), (FRAME, "deviation", None));
+        // The limits, the decision and its evidence are those of the record.
+        let (judged, record) = (drawn.judged.unwrap(), w.record(&report, &point));
+        assert_eq!(judged.characteristic, point);
+        assert_eq!(judged.decision, record.decision().outcome());
+        assert_eq!(judged.record, Some(record.digest()));
+        assert_eq!(judged.uncertainty.as_deref(), Some(record.uncertainty().class().wire()));
+        assert!((judged.lower + 1e-4).abs() < 1e-15 && (judged.upper - 1e-4).abs() < 1e-15);
+        assert!(!drawn.stale && judged.provisional);
         replays(&p, w.state.project.clone());
         assert!(cli(&mut p, &format!("compare point-add-label --source {point} --at 0,0,0")).is_err());
         // A later evaluation gives the label another source digest.
@@ -204,6 +212,11 @@ fn a_point_on_a_cad_face_reads_the_same() {
         w.run(&line).unwrap();
         let later = cli(&mut w.state.project, &format!("compare point-add-label --source {point}")).unwrap();
         assert_ne!(field(&later.1, "source_digest"), field(&label.1, "source_digest"));
+        // The earlier label says that it is out of date and shows no decision that is not its own.
+        let label = label.0[0];
+        w.state.project.elements.insert(label, p.elements[&label].clone());
+        let old = w.state.project.label(label).unwrap();
+        assert!(old.stale && old.judged.is_none() && old.value == drawn.value);
     }
 }
 
@@ -277,6 +290,10 @@ fn a_thickness_point_reads_its_field() {
     let report = w.run(&format!("compare point-evaluate --points {} {}", made[0], made[1])).unwrap();
     let scalar = w.state.project.scalar(thickness).unwrap();
     for (point, want, outcome) in [(&made[0], 0.002, "NONCONFORMS"), (&made[1], 0.003, "CONFORMS")] {
+        let mut p = w.state.project.clone();
+        let label = cli(&mut p, &format!("compare point-add-label --source {point}")).unwrap().0[0];
+        let shown = p.label(label).unwrap().judged.unwrap();
+        assert_eq!((shown.decision.as_str(), shown.lower, shown.upper), (outcome, 0.0025, 0.0035));
         let r = w.record(&report, point);
         assert!((r.value().value() - want).abs() < 1e-9);
         assert!(scalar.values.iter().any(|v| v.to_bits() == r.value().value().to_bits()));

@@ -311,7 +311,7 @@ impl State {
         if who == Principal::Human {
             let mut made = records.iter();
             for item in &done.items {
-                let record = if item.record.is_some() { made.next().map(|r| r.digest()) } else { None };
+                let record = if item.record.is_some() { made.next() } else { None };
                 project.set_point_result(item.element, item.latest(record))?;
             }
         }

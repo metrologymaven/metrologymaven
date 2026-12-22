@@ -125,6 +125,51 @@ pub struct Label {
     pub edge_limited: bool,
     /// What must be shown with the value, for example that points were left out.
     pub note: Option<String>,
+    /// The source is gone or has another digest than the value was read from. It must be shown.
+    pub stale: bool,
+    /// For a comparison point its limits and what was decided; `None` for a field and when `stale`.
+    pub judged: Option<Judged>,
+}
+
+/// What was decided about a comparison point. The label does not hold it: it is read from the result
+/// that the label's value came from, so the two always belong together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Judged {
+    pub characteristic: String,
+    /// In metres.
+    pub lower: f64,
+    pub upper: f64,
+    /// `CONFORMS`, `NONCONFORMS`, `NOT_DECIDABLE` and what else a decision rule gives.
+    pub decision: String,
+    /// Why it is not decidable, and what a user can do about it.
+    pub reason: Option<String>,
+    pub help: Option<String>,
+    /// The evidence: the digest of the result record; `None` where the point got none.
+    pub record: Option<Digest>,
+    pub evaluation_basis: Option<String>,
+    /// The class of the uncertainty that was used.
+    pub uncertainty: Option<String>,
+    /// The reading of the rules is not signed off. It must be shown.
+    pub provisional: bool,
+}
+
+impl Judged {
+    fn of(r: &Record) -> Option<Judged> {
+        let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.clone()) } else { None };
+        let number = |k: &str| if let Some(CValue::Num(x)) = r.get(k) { Some(*x) } else { None };
+        Some(Judged {
+            characteristic: string("char")?,
+            lower: number("lower")?,
+            upper: number("upper")?,
+            decision: string("decision")?,
+            reason: string("reason"),
+            help: string("help"),
+            record: string("record").and_then(|d| Digest::parse(&d).ok()),
+            evaluation_basis: string("evaluation_basis"),
+            uncertainty: string("uncertainty"),
+            provisional: r.get("provisional") != Some(&CValue::Bool(false)),
+        })
+    }
 }
 
 impl Project {
@@ -134,15 +179,21 @@ impl Project {
         let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.as_str()) } else { None };
         let Some(CValue::Arr(at)) = r.get("anchor") else { return None };
         let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
+        let source_digest = Digest::parse(string("source_digest")?).ok()?;
+        let point = self.record(r.source, point::POINT_RESULT);
+        let now = point.map(Record::digest).or_else(|| self.scalar(r.source).map(|f| f.digest));
+        let stale = now.as_ref() != Some(&source_digest);
         Some(Label {
             anchor: at.try_into().ok()?,
             frame: fid_geo_types::FrameRef::from_bytes(*Uuid::parse(string("frame")?).ok()?.as_bytes()),
             value: if let Some(CValue::Num(v)) = r.get("value") { Some(*v) } else { None },
             quantity: string("quantity")?.to_owned(),
             source: r.source,
-            source_digest: Digest::parse(string("source_digest")?).ok()?,
+            source_digest,
             edge_limited: r.get("edge_limited") == Some(&CValue::Bool(true)),
             note: string("points_left_out").map(str::to_owned),
+            stale,
+            judged: point.filter(|_| !stale).and_then(Judged::of),
         })
     }
     /// Every label with its ID, in the order of the IDs.
