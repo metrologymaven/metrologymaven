@@ -1053,11 +1053,12 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
             }
         }
     }
+    // A face without a boundary (a whole sphere) is its whole surface: there is nothing to assemble.
+    if !index.has_loops && Surf::of(&index.surface).is_some() {
+        return Ok(TrimClass::Inside);
+    }
     if let Err(r) = &index.asm {
         return Err(TrimError::Undecidable(*r));
-    }
-    if !index.has_loops {
-        return Ok(TrimClass::Inside);
     }
     let Some(s) = Surf::of(&index.surface) else {
         return Err(TrimError::Undecidable(Undecidable::NoSurface));
