@@ -81,8 +81,12 @@ Holds the release key where only a human-approved signing job can use it, record
 
 ## Open questions
 
-- Hardware token versus environment secret for the release key is a maintainer call; both are supported by the tool. A hardware token held by a person is stronger but makes every signing an in-person act [unverified operational cost].
+- Hardware token versus environment secret for the release key is a maintainer call. The tool supports the secret; it refuses `--pkcs11` with `SIGN-KEY-UNAVAILABLE` until token support is built. A hardware token held by a person is stronger but makes every signing an in-person act [unverified operational cost].
 - D-011 (Linux user verification) concerns result signing in the product, not release signing; no conflict.
+
+- The tool signs the four kinds of statement of REQ-005 and nothing else. Update bundles (`application/vnd.fid.update-bundle+json`) and key transitions (`application/vnd.fid.key-transition+json`), which `PLAT.DEPLOY.UPDATE` reads, have no signing tool and no leaf that asks for one.
+- REQ-003 asks for an approval always, `release/RUNBOOK.md` asks for none for nightly builds. The tool follows the runbook: without an approval only a nightly key signs, and only nightly payloads.
+- The tool refuses an approval by the person who started the release. A project with one maintainer cannot release under that rule; relaxing it is a maintainer call.
 
 ## Children
 
