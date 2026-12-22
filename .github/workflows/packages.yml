@@ -57,7 +57,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/*/smoke.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -98,6 +98,10 @@ jobs:
           for image in $IMAGES; do
             for p in fid fid-verify; do packaging/linux/upgrade.sh "$image" dist dist-next "$p"; done
           done
+      - name: Upgrade when the disk is too small
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/full-disk.sh "$image" stub; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
