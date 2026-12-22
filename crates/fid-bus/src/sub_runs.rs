@@ -25,7 +25,8 @@ pub const MAY_RUN_OTHERS: [&str; 1] = ["project.recompute_dependents@1"];
 /// The commands that others may run, in ascending order. Each reads the project from the view alone: one
 /// that reads the journal or the store would miss the values that lie over it, and nobody would notice.
 /// `fid-compose` has a test for each that its result follows such a view (`tests/replay_record/overlay.rs`),
-/// and a command joins the list only with it. `geo.apply_transform@1` belongs here once it has a handler.
+/// and a command joins the list only with it. Its optional `id`, if it has one, must be that of the new
+/// element, because [`SubCall::params`] says that it is left out. `geo.apply_transform@1` belongs here once it has a handler.
 pub const RUN_BY_OTHERS: &[&str] = &[
     "construct.bisect_elements@1",
     "construct.build_circle@1",
