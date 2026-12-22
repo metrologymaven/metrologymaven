@@ -12,6 +12,11 @@ repository.workspace = true
 name = "fid"
 path = "src/bin/fid.rs"
 
+# CI runner of the reference suites (UNC.ORS.RUN). Not shipped.
+[[bin]]
+name = "ors-ci"
+path = "src/bin/ors-ci.rs"
+
 [dependencies]
 fid-view = { path = "../fid-view" }
 fid-pick = { path = "../fid-pick" }

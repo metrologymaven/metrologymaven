@@ -37,6 +37,7 @@ mod refdata;
 pub mod scan;
 mod scan_mesh;
 mod sources;
+pub mod suites;
 pub mod uncertainty;
 mod views;
 
