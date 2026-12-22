@@ -46,3 +46,13 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option.
 
 - The command line acts as a program unless a person confirms who they are, and the shipped binary has no way to confirm it yet (`PRESENCE_PROVIDERS` is empty). Until it has one, only a host with its own provider can adopt rules.
 - If the project decides that an agent-written draft may be evaluated without adoption, only point 3 changes.
+
+## Amended by the owner's decision D-072
+
+[D-072](D-072-who-counts-as-a-person.md) ended every step that only a person could take. For the rules this means:
+
+- `gdt.adopt_rules@1` and `gdt.set_plan_spec@1` are for a person, a script or an agent alike. Points 3 and 4 above no longer say "human only", and the first consequence is settled: the shipped program adopts rules on every system.
+- The adoption is still a step of its own, by the digest that `gdt.show_rules@1` prints. A project never gets rules that nobody chose for it.
+- `gdt.show_rules@1`, each check, each row of `gdt.list_results@1` and each recorded decision say in `rules_accepted_by` who accepted the rules: "a person", "a script" or "the assistant NAME". An assistant gives its name itself and nobody checks it.
+- Accepting is not reviewing. Every result stays `interpretation: provisional`, and this holds nothing up. The sign-off by experts in `GDT.RES.ROWFLOW` stays a signature of a person.
+- What a caller states about a measurement (`one_setup`, `separate_faces`) anybody may state too. The result says who did, and that the program cannot check it.

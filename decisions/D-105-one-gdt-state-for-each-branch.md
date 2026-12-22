@@ -35,9 +35,9 @@ Who sees a tolerance, a datum or a result that a program changed, and what happe
 The third option.
 
 1. **One state.** The state of a branch is the same for everybody who reads it. What keeps an agent apart is its branch of the journal.
-2. **Adoption stays.** A profile that a program published cannot be selected before a person adopts it. This is a permission that depends on the author, not a view.
+2. **Adoption stays.** A profile that a program published cannot be selected before it is adopted. Anybody may adopt it ([D-072](D-072-who-counts-as-a-person.md)).
 3. **Changes are named.** `gdt.list_characteristics@1`, every check and `check.decide_result@1` give `changes` and `notice`. For each field, `changes` has the last old and new value, who changed it, when, and the value that a person gave last. All of it is read from the journal.
-4. **Not confirmed.** A change by a program reads "changed by a program, not confirmed by a person" and comes first. A wider tolerance comes before all others. "Wider" compares with what a person gave last and not with the step before, so two small steps do not hide a large one. Back at the value of the person, nothing is left to confirm.
+4. **Who did it.** A change says "changed by a script" or "changed by the assistant NAME", with the name that the assistant gives itself. Values that no person gave come first. This is information and holds nothing up. A wider tolerance comes before all others. "Wider" compares with what a person gave last and not with the step before, so two small steps do not hide a large one. Back at the value of the person, the change is not among them any more.
 5. **One result for each run and characteristic.** A check writes the digest of everything that it depends on: tolerance, datums, governing spec, rules, points, parameters, stage and program version.
    - The digest is the same: the check calculates again, compares, adds no result, and says who had the result made and when. If the outcome differs, that is an error to report (`result_not_reproduced`).
    - The digest differs: the check adds a new result that supersedes the old one. The old one stays in the journal.
@@ -56,7 +56,6 @@ The third option.
 
 ## Limits
 
-- No command lets a person confirm a change without changing something. The note stays until a person gives another value.
 - No command deletes a characteristic. When its creation is undone it is gone from the lists, without a note.
 - The bus writes an entry for every call of a W2 command, so a repeated check adds an entry without a result.
 - `gdt.get_result@1` gives the stored record only, without the changes.

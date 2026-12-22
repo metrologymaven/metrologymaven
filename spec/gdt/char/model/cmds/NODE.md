@@ -85,7 +85,7 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 - The default governing specs of plans and tenant (`GDT.CHAR.SPEC`) and adopted profiles (`GDT.CHAR.DPROF`) change without a journal event. Until those nodes journal them, a journal with such a change in the middle replays `DIVERGENT` though nothing was tampered with.
 - `GdtState` cannot be loaded from a saved project or saved to one yet. `GDT.CHAR.SPEC` saves the governing specs alone; the project format has no place for characteristics.
 - The frame holds the IDs of its simultaneous requirement groups. The groups themselves (`SimultaneousGroup`) are not part of a characteristic, and no command creates one.
-- A human adopts the work of an agent by promoting its journal branch (`CORE.JRN.BR`). No command confirms the change of a program without changing something.
+- The work of an agent gets into `main` by promoting its journal branch (`CORE.JRN.BR`), which the agent may do itself ([D-072](../../../../../decisions/D-072-who-counts-as-a-person.md)). The list says who gave each value.
 - No command deletes a characteristic.
 
 ## Children

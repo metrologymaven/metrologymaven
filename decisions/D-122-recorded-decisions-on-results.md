@@ -41,8 +41,8 @@ The third option: `check.record_decision@1` (W2).
    - The mark `decided_before` says that another one had other terms or another outcome.
    - The mark `rule_changed_after_measurement` says that the same result was decided with another rule before. It is the mark that `UNC.DEC.BIND` gives when a bound rule changes.
    - The same decision by the same kind of caller twice is one.
-5. **An agent proposes.** What an agent records decides nothing. It counts when a person or a script records the same. This is the rule for declared uncertainties too.
-6. **Without a decision** the list shows `NOT_EVALUATED` with `not_decided_yet`, or `only_proposed_by_agent`.
+5. **Whoever records it, it counts.** Each decision names who did: a person, a script, or an assistant with the name that it gives itself ([D-072](D-072-who-counts-as-a-person.md)). An earlier draft of this decision kept what an agent records as a proposal; the owner decided otherwise.
+6. **Without a decision** the list shows `NOT_EVALUATED` with `not_decided_yet`.
 7. **The trial stays.** `check.decide_result@1` stores nothing, says so, and names the command that does.
 8. **Undo** takes a decision back like any other change; the one before counts again.
 
@@ -57,4 +57,4 @@ The third option: `check.record_decision@1` (W2).
 
 - The rule is the one that the caller names. A rule bound with `decide.bind_rule@1` is not compared with it, because those commands know imported results only. When the project has bound rules, the answer says that they were not compared.
 - An undone decision is gone from the list. It stays in the journal, and `journal` commands show it. The tag in the catalog stays too.
-- An agent writes on a branch of its own, so its proposals are in the list of that branch.
+- An agent writes on a branch of its own by default, so its decisions are in the list of that branch until it is promoted.
