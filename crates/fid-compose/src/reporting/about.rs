@@ -8,7 +8,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Arr, Str};
 use fid_project::{uuid_v5, Uuid};
-use fid_report::bind::{GeneratedBlock, Provenance, ResolvedReport};
+use fid_report::bind::{GeneratedBlock, Provenance, ResolvedPage, ResolvedReport};
 use fid_report::doc::BlockKindId;
 use fid_report::tmpl::starter::starter_name_for_id;
 use fid_types::Digest;
@@ -628,7 +628,23 @@ pub(super) fn add(
             page.blocks.push(blocks.footer(&page.id.to_string(), &footer)?);
         }
     }
-    let page = pages.first_mut().ok_or_else(|| bad("the report has no page; add one or apply a template"))?;
+    if pages.is_empty() {
+        return Err(bad("the report has no page; add one or apply a template"));
+    }
+    // A page whose blocks have positions stays as it was laid out. What stands before and after the results
+    // gets pages of its own then, because it would run into those blocks.
+    let placed = |page: Option<&ResolvedPage>| page.is_some_and(|p| p.blocks.iter().any(|b| b.frame.is_some()));
+    let own = |name: &str| -> Result<ResolvedPage, BusError> {
+        let id = uuid_v5(&project, format!("report_about/{}/page.{name}", state.head).as_bytes());
+        Ok(ResolvedPage { id, blocks: vec![blocks.footer(&id.to_string(), &footer)?] })
+    };
+    if placed(pages.last()) {
+        pages.push(own("sources")?);
+    }
+    if placed(pages.first()) {
+        pages.insert(0, own("front")?);
+    }
+    let page = pages.first_mut().ok_or_else(|| bad("no page"))?;
     let chrome = |b: &GeneratedBlock| matches!(b.kind.as_str(), "header" | "footer");
     // The headings of the template stay with its tables.
     let at = page.blocks.iter().take_while(|b| chrome(b)).count();

@@ -8,6 +8,7 @@
 mod about;
 mod data;
 mod defaults;
+mod placement;
 mod refusals;
 mod scans;
 
@@ -31,13 +32,14 @@ use fid_registry::{CommandDef, DefError};
 use fid_report::bind::{
     generate_report, GenerateCmdEnv, GenerateReportParams, MemoryScratch, ResolvedReport, ResolverRegistry,
 };
-use fid_report::doc::{show_report, ShowReport};
+use fid_report::doc::{show_report, ReportId, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
 use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
 use fid_report_out::{commands, html, names, pdf, ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_store::Store;
 use fid_types::Digest;
+use placement::Placement;
 use refusals::refused;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -88,6 +90,7 @@ struct Chosen {
     content: CValue,
     /// Absent for a report that an earlier export wrote.
     source: Source,
+    placement: Placement,
 }
 
 /// What to export and where to.
@@ -179,6 +182,18 @@ fn entry_time(store: &Store, hash: &Digest) -> Result<Option<String>, BusError> 
     Ok(utc)
 }
 
+/// Puts `more` warnings before those of the renderer.
+fn add_warnings(result: &mut CValue, more: Vec<CValue>) {
+    let Obj(result) = result else { return };
+    if let Some(CValue::Num(n)) = result.get_mut("warning_count") {
+        *n += more.len() as f64;
+    }
+    if let Some(Arr(shown)) = result.get_mut("warnings") {
+        shown.splice(0..0, more);
+        shown.truncate(commands::MAX_WARNINGS);
+    }
+}
+
 impl Host {
     fn state(&self, view: &dyn StateView) -> Result<State, BusError> {
         let mut head = Digest::from_bytes(view.head().0);
@@ -202,7 +217,7 @@ impl Host {
         view: &dyn StateView,
         ctx: &HandlerCtx,
         params: &GenerateReportParams,
-    ) -> Result<(ResolvedReport, Source), BusError> {
+    ) -> Result<(ResolvedReport, Source, Placement), BusError> {
         let at = self.state(view)?;
         let now = Digest::from_bytes(view.head().0);
         if params.head.as_deref().is_some_and(|head| head != at.head.as_str() && head != now.as_str()) {
@@ -231,7 +246,14 @@ impl Host {
             custom_locales: BTreeMap::new(),
             scratch: &mut scratch,
         };
-        let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
+        let mut report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
+        let mut placement = Placement::default();
+        if let Some(id) = params.report.as_deref().and_then(|id| ReportId::new(Uuid::parse(id).ok()?)) {
+            let document = book.backend.stored(&id).ok_or_else(|| bad("report not found"))?;
+            let document = document.open(&id, &book.kinds).map_err(|e| bad(e.to_string()))?;
+            let (layout, frames) = crate::page_layout::of(view, book.backend.clone(), &id)?;
+            placement = placement::place(&mut report.pages, &document, &layout, &frames);
+        }
         let comparisons = match &self.scan {
             Some(host) => scans::read(host, &self.poses, view, ctx, state.tree())?,
             None => scans::Comparisons::default(),
@@ -244,7 +266,7 @@ impl Host {
             }
             _ => None,
         };
-        Ok((about::add(report, of.clone(), &data, &comparisons, view, &at, self.namespace)?, of))
+        Ok((about::add(report, of.clone(), &data, &comparisons, view, &at, self.namespace)?, of, placement))
     }
 
     /// The report that `resolved` names, or without it the one that was made or changed last.
@@ -262,13 +284,20 @@ impl Host {
         };
         if Digest::parse(resolved).is_err() {
             let params = GenerateReportParams { report: Some(resolved.to_owned()), ..Default::default() };
-            let (report, source) = self.generate(view, ctx, &params)?;
+            let (report, source, placement) = self.generate(view, ctx, &params)?;
             // The journal keeps the content of a report once.
             let known = self.stored(view, report.digest.as_str())?.is_some();
             let content = if known { Null } else { report.to_content_value() };
-            return Ok(Chosen { report, content, source });
+            return Ok(Chosen { report, content, source, placement });
         }
-        self.stored(view, resolved)?.map(|report| Chosen { report, content: Null, source: None }).ok_or_else(|| {
+        let found = self.stored(view, resolved)?;
+        let chosen = |(report, setup)| Chosen {
+            report,
+            content: Null,
+            source: None,
+            placement: Placement { setup, warnings: vec![] },
+        };
+        found.map(chosen).ok_or_else(|| {
             BusError::Precondition(
                 PreconditionReason::False,
                 Detail::new(
@@ -279,22 +308,29 @@ impl Host {
         })
     }
 
-    /// The report that an earlier export kept under this digest.
-    fn stored(&self, view: &dyn StateView, resolved: &str) -> Result<Option<ResolvedReport>, BusError> {
+    /// The report that an earlier export kept under this digest, with the page set-up of the last one.
+    fn stored(&self, view: &dyn StateView, resolved: &str) -> Result<Option<(ResolvedReport, Setup)>, BusError> {
+        let mut setup = None;
         for (_, event) in view.project_events().iter().rev() {
             let Ok(body) = fields(event.body()) else { continue };
             if body.get("inspection") != Some(&Str(OUTPUT.to_owned())) {
                 continue;
             }
             let data = fields(get(body, "data")?)?;
-            if text(data, "report")? == resolved && get(data, "content")? != &Null {
+            if text(data, "report")? != resolved {
+                continue;
+            }
+            if let (None, Some(v)) = (&setup, data.get("page_setup")) {
+                setup = Some(placement::read(v)?);
+            }
+            if get(data, "content")? != &Null {
                 let bytes = fid_canon::to_canonical_bytes(get(data, "content")?)
                     .map_err(|_| bad("report.resolved_invalid: the stored report"))?;
                 let report = ResolvedReport::from_cas_bytes(&bytes).map_err(|e| bad(format!("{}: {e}", e.code())))?;
                 if report.digest.as_str() != resolved {
                     return Err(bad("report.resolved_invalid: the stored report has another digest"));
                 }
-                return Ok(Some(report));
+                return Ok(Some((report, setup.unwrap_or_default())));
             }
         }
         Ok(None)
@@ -311,7 +347,7 @@ impl Host {
             Err(_) if table => defaults::root(&self.roots, &["csv", "json"])?,
             Err(_) => defaults::root(&self.roots, &[extension])?,
         };
-        let Chosen { report, content, source } = self.resolve(view, ctx, text(args, "resolved").ok())?;
+        let Chosen { report, content, source, placement } = self.resolve(view, ctx, text(args, "resolved").ok())?;
         let stem = match (given, &source) {
             (Some(stem), _) => stem.to_owned(),
             (None, Some((_, title))) => names::from_title(title),
@@ -336,15 +372,23 @@ impl Host {
         if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }
-        let written = self.write(&request, &sink, who(ctx), dry)?;
+        let written = self.write(&request, &placement.setup, &sink, who(ctx), dry)?;
         let mut result = self.result(&report, &written, dry)?;
+        if extension == "pdf" {
+            add_warnings(&mut result, placement.warnings);
+        }
         if let (Obj(result), Some((id, _))) = (&mut result, &source) {
             result.insert("report_id".to_owned(), Str(id.to_string()));
         }
         let Some((event, file)) = written.prepared else {
             return Ok(HandlerOutcome::with_result(vec![], Some(result)));
         };
-        let data = obj([("report", Str(report.digest.as_str().to_owned())), ("content", content), ("export", event)]);
+        let data = obj([
+            ("report", Str(report.digest.as_str().to_owned())),
+            ("content", content),
+            ("export", event),
+            ("page_setup", pdf::setup_value(&placement.setup)),
+        ]);
         let kind = format!("{}@{}", self.def.id, self.def.major);
         let event = Event::new(EventType::new(&kind)?, obj([("inspection", Str(OUTPUT.to_owned())), ("data", data)]));
         let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
@@ -363,13 +407,19 @@ impl Host {
     }
 
     /// The files of the export under temporary names, or in a dry run only what they would be.
-    fn write(&self, to: &Request<'_>, sink: &ExportSink<'_>, who: Principal, dry: bool) -> Result<Written, BusError> {
+    fn write(
+        &self,
+        to: &Request<'_>,
+        setup: &Setup,
+        sink: &ExportSink<'_>,
+        who: Principal,
+        dry: bool,
+    ) -> Result<Written, BusError> {
         let Request { report, root, name, overwrite, si } = *to;
-        let setup = Setup::default();
         let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, prepared: None };
         let id = self.def.id.as_str();
         if id == trimmed(pdf::EXPORT_PDF) {
-            let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
+            let request = pdf::PdfRequest { report, setup, root, name, overwrite };
             if dry {
                 return pdf::check(&request, sink, who).map(plan).map_err(|e| refused(report, e));
             }
@@ -430,7 +480,7 @@ impl Host {
         if self.def.id != "report.generate_report" {
             return self.export(view, ctx, args, dry);
         }
-        let (report, _) = self.generate(view, ctx, &generate_params(args)?)?;
+        let (report, ..) = self.generate(view, ctx, &generate_params(args)?)?;
         let from = &report.provenance;
         let result = obj([
             ("digest", Str(report.digest.as_str().to_owned())),

@@ -23,7 +23,7 @@ use super::model::ReportFrames;
 use crate::doc::{KindRegistry, Report, ReportId, StoredReport, MAX_REPLAY_EVENTS};
 use crate::layout::edit;
 use crate::layout::page::replay::{layout_step, report_step, Step};
-use crate::layout::page::{is_layout_event, ReportLayout};
+use crate::layout::page::{is_layout_event, LayoutError, ReportLayout};
 use fid_canon::CValue;
 use fid_project::Uuid;
 use fid_replay::ReplayOutcome;
@@ -69,6 +69,21 @@ pub fn replay_exact(events: &[CValue], kinds: &KindRegistry, project: Uuid) -> F
         return FrameReplayRun { outcome, first_mismatch: Some(i), reports, layouts, frames };
     }
     FrameReplayRun { outcome: ReplayOutcome::Identical, first_mismatch: None, reports, layouts, frames }
+}
+
+/// The report after `event`, which moved a block to another page, from the one before it.
+pub fn moved(stored: &StoredReport, event: &FrameEvent, kinds: &KindRegistry) -> Result<StoredReport, LayoutError> {
+    let mut report = stored.open(&event.report, kinds)?;
+    let block = event.block.uuid();
+    if report.page_of_block(&block) != Some(event.from_page) {
+        return Err(LayoutError::StoreInvalid("the block was on another page"));
+    }
+    report.move_block_to_page(&block, &event.page.uuid())?;
+    let after = StoredReport::of(&report)?;
+    if after.digest != event.report_digest {
+        return Err(LayoutError::StoreInvalid("the report after the move is another one"));
+    }
+    Ok(after)
 }
 
 fn frame_step(

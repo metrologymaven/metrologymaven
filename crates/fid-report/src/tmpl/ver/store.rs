@@ -137,6 +137,12 @@ impl MemoryTemplateBackend {
         self.docs.get(id)
     }
 
+    /// Puts `stored` in the place of the report, for a host that replays a command which is not in this
+    /// journal: a block that went to another page.
+    pub fn replace(&mut self, id: &ReportId, stored: StoredReport) {
+        self.docs.insert(*id, stored);
+    }
+
     fn put(&mut self, object: Vec<u8>) -> Result<(), ReportError> {
         let d = digest_of(&object);
         match self.objects.get(&d) {

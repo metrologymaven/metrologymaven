@@ -5,9 +5,11 @@
 //! holds the whole page setup or all frames of its report after the command, with their digest, so the
 //! last event of a report is its state and a later change of the document cannot break the reading.
 //!
-//! **Not here yet.** A block cannot go to another page, and the content of view, chart and drawing
-//! blocks cannot be set: these change the document, and have to go through the replay of the report
-//! commands.
+//! A move to another page does change the document. Whoever rebuilds the documents takes it from the event
+//! of the move, between the report commands before and after it ([`page_move`]).
+//!
+//! **Not here yet.** The content of view, chart and drawing blocks cannot be set: no file of a report can
+//! show such a block.
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{
@@ -34,9 +36,8 @@ use crate::uncertainty::{failed, invalid, not_now, unknown};
 /// The events of this module, in the list of project operations.
 pub(crate) const EVENTS: [&str; 6] = [ALIGN, GROUP, MOVE_BLOCK_LAYOUT, ORDER, SET_BREAK, SET_PAGE_LAYOUT];
 
-const OTHER_PAGE: &str = "a block cannot be moved to another page yet; remove it and add it to that page";
-const CONTENT: &str = "the content of view, chart and drawing blocks cannot be set yet: it belongs to the report \
-                       document, whose commands are being completed";
+const CONTENT: &str = "the content of view, chart and drawing blocks cannot be set yet: no file of a report can show \
+                       such a block";
 
 type Fields = BTreeMap<String, CValue>;
 
@@ -128,8 +129,6 @@ struct State {
     layouts: BTreeMap<ReportId, ReportLayout>,
     frames: BTreeMap<ReportId, ReportFrames>,
     event: Option<(String, CValue)>,
-    /// The command moved a block to another page.
-    other_page: bool,
 }
 
 impl State {
@@ -160,7 +159,7 @@ impl State {
                 return Err(stored("its digest is another"));
             }
         }
-        Ok(State { documents, layouts, frames, event: None, other_page: false })
+        Ok(State { documents, layouts, frames, event: None })
     }
 
     /// `state` is the whole state of `report` after the command, `change` the event of the library.
@@ -205,11 +204,11 @@ impl FrameBackend for State {
     fn commit_frames(
         &mut self,
         id: &ReportId,
-        moved: Option<StoredReport>,
+        _: Option<StoredReport>,
         frames: ReportFrames,
         event: FrameEvent,
     ) -> Result<(), LayoutError> {
-        self.other_page = moved.is_some();
+        // The document is rebuilt from the event, which has the page.
         self.keep(MOVE_BLOCK_LAYOUT, id, frames.to_value(), frames.digest()?.as_str(), event.to_value());
         Ok(())
     }
@@ -221,6 +220,35 @@ impl EditBackend for State {
         self.keep(&event.command, &event.report, frames.to_value(), digest.as_str(), event.to_value());
         Ok(())
     }
+}
+
+/// The report that a layout event changed, and the move to another page if it was one.
+pub(crate) fn page_move(event: &Event) -> Result<Option<(ReportId, Option<FrameEvent>)>, BusError> {
+    let kind = event.type_id().as_str();
+    if !EVENTS.contains(&kind) {
+        return Ok(None);
+    }
+    let body = fields(Some(event.body()), "event")?;
+    let Some(CValue::Str(id)) = body.get("report") else { return Err(stored("report")) };
+    let report = ReportId::new(uuid(id)?).ok_or_else(|| stored("report"))?;
+    if kind != MOVE_BLOCK_LAYOUT {
+        return Ok(Some((report, None)));
+    }
+    let change = FrameEvent::from_value(body.get("change").unwrap_or(&CValue::Null)).map_err(|e| refused(&e))?;
+    if change.report != report {
+        return Err(stored("its report is another"));
+    }
+    Ok(Some((report, Some(change).filter(|c| c.page != c.from_page))))
+}
+
+/// The page setup of `report` and the positions of its blocks at the head of `view`.
+pub(crate) fn of(
+    view: &dyn StateView,
+    documents: MemoryTemplateBackend,
+    report: &ReportId,
+) -> Result<(ReportLayout, ReportFrames), BusError> {
+    let mut state = State::read(view, documents)?;
+    Ok((state.layouts.remove(report).unwrap_or_default(), state.frames.remove(report).unwrap_or_default()))
 }
 
 struct Adapter {
@@ -262,9 +290,6 @@ impl Handler for Adapter {
         let (documents, kinds) = (book.backend, book.kinds);
         let mut state = State::read(view, documents)?;
         let result = self.execute(&mut state, &kinds, params.value(), caps.dry_run()).map_err(|e| refused(&e))?;
-        if state.other_page {
-            return Err(not_now(OTHER_PAGE).into());
-        }
         let mut events = Vec::new();
         if let Some((kind, body)) = state.event {
             events.push(Event::new(EventType::new(&kind)?, body));

@@ -121,8 +121,8 @@ pub fn prepare(
     Ok(PreparedPdf { report: request.report.digest, setup, overwrite: request.overwrite, file, warnings })
 }
 
-/// The lengths in 0.01 mm.
-fn setup_value(setup: &Setup) -> CValue {
+/// The set-up as an entry in the journal has it. The lengths are in 0.01 mm.
+pub fn setup_value(setup: &Setup) -> CValue {
     let object = |members: Vec<(&str, CValue)>| {
         CValue::Obj(members.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
     };

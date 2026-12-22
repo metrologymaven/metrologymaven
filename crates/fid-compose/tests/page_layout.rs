@@ -128,13 +128,11 @@ fn blocks_are_placed_aligned_grouped_ordered_and_broken() {
     assert!(why.contains("report.not_found"), "{why}");
 }
 
-/// What would change the document itself is refused with a reason, and writes nothing.
+/// The content of a block that no file can show is refused with a reason, and writes nothing.
 #[test]
-fn what_changes_the_document_is_refused_with_a_reason() {
+fn what_no_file_can_show_is_refused_with_a_reason() {
     let d = Doc::new("layout-refuse");
     d.place(0, "0mm", "0mm");
-    let why = d.refused("report.move_block_layout@1", &[d.block(0), ("page", s(&d.pages[1])), ("x", s("1mm"))]);
-    assert!(why.contains("cannot be moved to another page yet"), "{why}");
     // The page it is on already is no other page.
     d.ok("report.move_block_layout@1", &[d.block(0), ("page", s(&d.pages[0])), ("x", s("1mm"))]);
     let sheet = fid_canon::parse(format!(r#"{{"sheet":"{}"}}"#, d.report).as_bytes()).unwrap();

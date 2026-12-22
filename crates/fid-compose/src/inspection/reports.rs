@@ -4,6 +4,7 @@ use super::*;
 use fid_report::{
     blocks::{table::TableBlockKind, text::*},
     fmt::ValueText,
+    layout::frame,
     style::ovr::Styles,
     tmpl::starter,
 };
@@ -166,8 +167,20 @@ fn explained(cmd: &str, params: &V, e: &doc::ReportError) -> BusError {
 /// project of which this one is a copy, or the namespace, which earlier versions took for the ID.
 pub(crate) fn book(project: Uuid, view: &dyn StateView) -> Result<Book, BusError> {
     let mut book = Book::new(project)?;
-    for old in history(view, "report") {
-        let old = old?;
+    for (_, event) in view.project_events() {
+        if let Some((report, moved)) = crate::page_layout::page_move(event)? {
+            if let Some(moved) = moved {
+                let before = book.backend.stored(&report).ok_or_else(|| bad("report not found"))?;
+                let after = frame::moved(before, &moved, &book.kinds).map_err(refused)?;
+                book.backend.replace(&report, after);
+            }
+            book.active = Some(report);
+            continue;
+        }
+        if text(event.body(), "inspection") != Some("report") {
+            continue;
+        }
+        let old = field(event.body(), "data")?;
         let mut ids = replay(old)?;
         let (cmd, params) = (text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?);
         let made_in = text(params, "project").map(Uuid::parse).transpose().map_err(invalid)?;

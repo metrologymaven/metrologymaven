@@ -36,4 +36,4 @@ pub use defs::command_defs;
 pub use event::{is_frame_event, FrameEvent, MOVE_BLOCK_LAYOUT};
 pub use model::{payloads_digest, snap_edge, BlockFrame, ReportFrames, MAX_COORD, MAX_SIDE, MIN_SIDE};
 pub use pitch::{report_settings, GridPitch, PitchSetting, DEFAULT_PITCH, GRID_PITCH_KEY, MAX_PITCH, MIN_PITCH};
-pub use replay::{replay_exact, FrameReplayRun};
+pub use replay::{moved, replay_exact, FrameReplayRun};
