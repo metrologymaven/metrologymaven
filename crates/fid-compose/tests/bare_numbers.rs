@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_cli::args::{Args, HandleReader};
-use fid_cli::dispatch::{prepare, Prepared};
+use fid_cli::dispatch::{has_flag, prepare, Prepared};
 use fid_cli::gate::PreSend;
 use fid_cli::tree::{CliCommand, CliMajor, CliTree};
 use fid_compose::workspace_tree;
@@ -242,4 +242,55 @@ fn what_else_was_taken_without_a_unit() {
     let angle = r#"{"variant":"plane_plane_angle"}"#;
     assert!(with(angle, &[&two[..], &["0"]].concat()).unwrap().contains(r#""nominal":"0deg""#));
     assert!(with(angle, &[&two[..], &["90"]].concat()).unwrap_err().contains("90deg or 90rad"));
+}
+
+/// `AUTO.CLI.ARGS` REQ-011: every list of numbers is written with commas or with the flag once for each value,
+/// and both say the same. A value without its unit is refused in both.
+#[test]
+fn every_list_of_numbers_takes_commas() {
+    let tree = workspace_tree().unwrap();
+    let params = |argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().map(|a| (*a).to_string()).collect();
+        let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+        match prepare(&tree, PrincipalKind::Human, &argv, &mut args, &PreSend) {
+            Prepared::Send { invocation, .. } => Ok(invocation.params),
+            Prepared::Refused { envelope, .. } => Err(envelope.error.unwrap().message),
+            other => panic!("{argv:?}: {other:?}"),
+        }
+    };
+    let (mut seen, mut lengths, mut hinted) = (0, 0, 0);
+    for command in tree.domains.values().flatten() {
+        for major in &command.majors {
+            for param in &major.params {
+                let Some(items) = param.items.as_ref().filter(|_| has_flag(&param.name)) else { continue };
+                let whole = items.accepts.names() == ["integer"];
+                if !whole && items.accepts.names() != ["number"] {
+                    continue;
+                }
+                let unit = match items.quantity_kind.as_deref() {
+                    Some("length") => "mm",
+                    Some("angle") => "deg",
+                    Some("area") => "mm2",
+                    _ => "",
+                };
+                let (flag, number) = (format!("--{}", param.name.replace('_', "-")), major.major.to_string());
+                let base: Vec<&str> =
+                    command.path.iter().skip(1).map(String::as_str).chain(["--major", &number]).collect();
+                let of = |more: &[&str]| params(&[&base[..], more].concat());
+                let [a, b, c] = ["30", "20", "10"].map(|n| format!("{n}{unit}"));
+                let one = of(&[&flag, &a, &flag, &b, &flag, &c]);
+                let list = of(&[&flag, &format!("{a},{b}, {c}")]);
+                assert_eq!(one, list, "{} {flag}", major.command_id);
+                seen += 1;
+                if unit == "mm" {
+                    let why = of(&[&flag, "30mm,20,10mm"]).unwrap_err();
+                    assert!(why.contains("20mm or 20in"), "{why}");
+                    lengths += 1;
+                    let why = of(&[&flag, "30mm 20mm 10mm"]).unwrap_err();
+                    hinted += usize::from(why.contains("a list is written with commas"));
+                }
+            }
+        }
+    }
+    assert!(seen > 20 && lengths > 5 && hinted > 5, "{seen} {lengths} {hinted}");
 }

@@ -91,10 +91,18 @@ impl ArgParser for Args<'_> {
                 .split(',')
                 .map(|part| {
                     let item = part.trim();
+                    let numbers = param.items.as_ref().is_some_and(|i| !i.accepts.names().contains(&"string"));
                     if item.is_empty() {
-                        return Err(usage(format!("parameter `{}` has an empty list item", param.name)));
+                        let like = if numbers { "; write a list as `1,2,3`" } else { "" };
+                        return Err(usage(format!("parameter `{}` has an empty list item{like}", param.name)));
                     }
-                    self.parse_value(param, item)
+                    self.parse_value(param, item).map_err(|mut why| {
+                        if let Some(e) = why.error.as_mut().filter(|_| numbers) {
+                            e.message
+                                .push_str("; a list is written with commas, each value with its unit if it has one");
+                        }
+                        why
+                    })
                 })
                 .collect(),
             Some(ArrayInput::JsonFile) => {
