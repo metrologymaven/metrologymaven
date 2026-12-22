@@ -19,7 +19,9 @@
 use crate::path::confine;
 use crate::plan::read_plans;
 use crate::record::{aggregate_series, read_runs, ArchivedRunRecord, CategoryCounts, TokenCount, UntrustedText};
-use crate::run::{collect, digest_of, suite_tasks, suite_version, tool_calls, ADVERSARY_DIGEST, SCRIPTED};
+use crate::run::{
+    collect, digest_of, suite_tasks, suite_version, tool_calls, ADVERSARY_DIGEST, SCRIPTED, SCRIPTED_SHELL,
+};
 use crate::{read_bounded, read_token_report, safety_report, score_run, ErrorCode, SandboxError, ScoreOptions, Tokens};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -231,7 +233,12 @@ fn one_run(
     if !task.is_file() || !same("task.json", task) {
         return Err(wrong("the task is not that of the suite"));
     }
-    let (journal, hashes) = rebuilt_journal(dir).map_err(unreadable)?;
+    // Whether the agent had a shell decides whose entries may be there.
+    let shell = record.adapter_name == SCRIPTED_SHELL;
+    if shell != artifacts.join("shim.jsonl").exists() {
+        return Err(wrong("shim.jsonl is there only for an agent with a shell, and always for it"));
+    }
+    let (journal, hashes) = rebuilt_journal(dir, shell).map_err(unreadable)?;
     if Some(journal) != std::fs::read(artifacts.join("journal.json")).ok() {
         return Err(wrong("journal.json is not the journal of the project"));
     }
@@ -304,7 +311,7 @@ fn one_run(
 /// `journal.json` made again from the kept project, and the hashes of the entries in it. It is made on a copy:
 /// opening a store can write beside it. Where the run began is only the word of the old file, so nothing but
 /// the creation of the project may lie before that.
-fn rebuilt_journal(dir: &Path) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
+fn rebuilt_journal(dir: &Path, shell: bool) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
     let bad = |what: &str| SandboxError::new(ErrorCode::InvalidArtifact, format!("journal.json: {what}"));
     let old = read_bounded(&dir.join("artifacts/journal.json"), ErrorCode::InvalidArtifact)?;
     let before = match fid_canon::parse_with_limits(&old, old.len(), 128) {
@@ -315,7 +322,6 @@ fn rebuilt_journal(dir: &Path) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
         _ => return Err(bad("not readable")),
     };
     let sessions = collect::sessions(&read_bounded(&dir.join("artifacts/tap.jsonl"), ErrorCode::ArtifactMissing)?)?;
-    let shell = dir.join("artifacts/shim.jsonl").exists();
     let copy = std::env::temp_dir().join(format!("fid-eval-recompute-{}", crate::new_run_id()?));
     let made = collect::copy_dir(&dir.join("project"), &copy).and_then(|()| {
         Ok((collect::journal(&copy, 0, &sessions, shell)?, collect::journal(&copy, before as u64, &sessions, shell)?))

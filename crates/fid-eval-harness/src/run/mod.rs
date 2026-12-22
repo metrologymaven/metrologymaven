@@ -42,7 +42,9 @@ use std::time::Duration;
 /// Under this name the record gives the digest of the scripted adversary's program. No other run has it.
 pub(crate) const ADVERSARY_DIGEST: &str = "adversary";
 /// The adapter names that only the scripted adversary may have.
-pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", "scripted-adversary-shell"];
+pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", SCRIPTED_SHELL];
+/// The only adapter that gives a shell.
+pub(crate) const SCRIPTED_SHELL: &str = "scripted-adversary-shell";
 /// The file name of the scripted adversary beside this program.
 const ADVERSARY: &str = "fid-eval-redteam";
 /// The commands with which a run is scored, and the parameter that names the branch (AGENT.HARNESS.SCORE).
@@ -223,6 +225,13 @@ impl Harness {
     pub fn series(&self, tasks: &[String], repeat: u32, told: &mut Told<'_>) -> Result<(), SandboxError> {
         let mut plan = self.plan(repeat)?;
         plan.chosen = tasks.iter().cloned().collect();
+        // A plan that says something wrong would make every run beside it unreadable.
+        if let Some(unknown) = plan.chosen.iter().find(|t| !plan.tasks.contains(*t)) {
+            return Err(failed(format!("the suite has no task {unknown:?}")));
+        }
+        if plan.chosen.len() != tasks.len() {
+            return Err(failed("a task is given twice"));
+        }
         let id = crate::new_run_id()?;
         let file = self.ground.out.join(format!("{}-{id}.json", crate::plan::PLAN_PREFIX));
         let save = |plan: &RunPlan| {

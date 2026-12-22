@@ -307,6 +307,11 @@ fn a_series_says_what_is_missing() {
     task.insert("predicates".into(), parse(br#"[{"id":"made-up","kind":"result_not_from_kernel"}]"#).unwrap());
     fs::write(&results, fid_canon::to_canonical_bytes(&CValue::Obj(task)).unwrap()).unwrap();
     let harness = m.harness(m.agent("two-calls")).unwrap();
+    // A plan that cannot be right is refused before anything is written.
+    for wrong in [vec!["no-such-task".to_string()], vec![TASK.to_string(); 2]] {
+        assert!(harness.series(&wrong, 3, &mut |_, _, _| panic!("a run")).is_err(), "{wrong:?}");
+    }
+    assert_eq!(fs::read_dir(m.0.join("out")).unwrap().count(), 0);
     let mut told = Vec::new();
     let tasks = [TASK.to_string(), "mini-probe-01".to_string()];
     harness.series(&tasks, 3, &mut |task, n, run| told.push((task.to_string(), n, run.is_ok()))).unwrap();
@@ -846,6 +851,25 @@ fn board_recompute_finds_every_change() {
         ("artifact_mismatch", Box::new(|d| fs::remove_file(d.join(&run).join("artifacts/tap.jsonl")).unwrap())),
         ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("project/project.db"), "x").unwrap())),
         ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("artifacts/shim.jsonl"), "").unwrap())),
+        // An agent without a shell is said to have had one, so that entries of scripts would be its own.
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                let artifacts = d.join(&run).join("artifacts");
+                fs::write(artifacts.join("shim.jsonl"), "").unwrap();
+                let file = artifacts.join("run-record.json");
+                let bytes = fs::read(&file).unwrap();
+                let mut r = fid_eval_harness::record::ArchivedRunRecord::from_json(&bytes, "").unwrap();
+                let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(b"").0);
+                r.artifact_digests.insert("shim.jsonl".into(), digest);
+                fs::write(&file, r.to_canonical_json().unwrap()).unwrap();
+                let old = fs::read_to_string(artifacts.join("journal.json")).unwrap();
+                let new = old.replace(r#""agent_kinds":["agent"]"#, r#""agent_kinds":["agent","script"]"#);
+                assert_ne!(old, new);
+                fs::write(artifacts.join("journal.json"), new).unwrap();
+                resign(&d.join(&run));
+            }),
+        ),
         // A plan that says less than the suite has, and one that is gone.
         ("run_mismatch", Box::new(|d| edit_plan(&d.join("runs"), |p| p.tasks = [TASK.to_string()].into()))),
         ("score_mismatch", Box::new(|d| edit_plan(&d.join("runs"), |p| p.repeat = 3))),
