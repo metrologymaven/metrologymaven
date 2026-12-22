@@ -3180,6 +3180,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-update-offline"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-install",
+ "fid-platform-core",
+ "fid-sign-core",
+ "fid-types",
+ "semver",
+]
+
+[[package]]
 name = "fid-uuid"
 version = "0.0.1"
 dependencies = [

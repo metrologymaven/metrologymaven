@@ -229,6 +229,24 @@ pub enum BundleError {
 
 impl BundleError {
     /// Stable code of the variant.
+    /// The file or path the finding is about, if it is about one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            BundleError::BadPath { path, .. }
+            | BundleError::UnexpectedEntry { path, .. }
+            | BundleError::DigestMismatch { path }
+            | BundleError::MissingFile { path }
+            | BundleError::Unlisted { path }
+            | BundleError::Io { path, .. } => Some(path),
+            BundleError::Parse { file, .. }
+            | BundleError::UnsupportedSchema { file, .. }
+            | BundleError::TooLarge { file }
+            | BundleError::RemoteResource { file, .. }
+            | BundleError::Mismatch { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             BundleError::Parse { .. } => "Parse",
@@ -326,7 +344,7 @@ pub fn check_relpath(p: &str) -> Result<(), &'static str> {
 
 /// Checks a whole sorted path list: each path valid, strictly increasing in byte order,
 /// unique ASCII-case-insensitively, and never also a folder of another entry.
-fn check_path_list<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), BundleError> {
+pub fn check_path_list<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), BundleError> {
     let mut prev: Option<&str> = None;
     let mut folded: BTreeSet<String> = BTreeSet::new();
     let mut files: BTreeSet<&str> = BTreeSet::new();
