@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const T: Duration = Duration::from_secs(20);
+/// After this the tracker would give a call up, if the worker let it.
+const WAIT: Duration = Duration::from_millis(100);
 /// How long the session holds the send of `align.run_bestfit@2`.
 const HELD: Duration = Duration::from_millis(400);
 
@@ -136,7 +138,7 @@ fn app_with(name: &str, manifest: &[u8], kind: PrincipalKind, change: impl FnOnc
     let projection = project(manifest).unwrap();
     let digest = projection.manifest_digest.as_str().to_string();
     let token_path = root.join("profile").join("ctrl.token");
-    let handler = Arc::new(ExecHandler::new(Arc::new(host), projection));
+    let handler = Arc::new(ExecHandler::new(Arc::new(host), projection).with_wait(WAIT));
     let mut config = Config::new("127.0.0.1", &root.join("run"), &token_path);
     change(&mut config);
     let server = Server::start(config, handler, Arc::new(MemoryLog::default())).unwrap();
@@ -324,6 +326,31 @@ fn a_job_does_not_outlive_its_connection() {
         }
         app.server.stop().unwrap();
         assert_eq!(app.sent.lock().unwrap().iter().filter(|s| s.0 == Purpose::Cancel).count(), 1);
+    }
+}
+
+/// REQ-AUTO.CTRL.EXEC-011: a job that takes longer than any wait still has its owner, who can cancel it, as does
+/// the end of the connection.
+#[test]
+fn a_long_job_keeps_its_owner() {
+    for asked in [true, false] {
+        let app = app(if asked { "long-asked" } else { "long-left" });
+        let mut t = app.track();
+        let id = t.submit(cmd("sim.run_program@1"), obj(&[]), T).unwrap();
+        until(&mut t, id, |s| matches!(s, State::Accepted { .. }));
+        std::thread::sleep(8 * WAIT);
+        t.pump(&mut ());
+        assert!(matches!(t.state(id), Some(State::Accepted { .. })), "{:?}", t.state(id));
+        if asked {
+            t.request_cancel(id).unwrap();
+            assert_eq!(end(&mut t, id).outcome, Outcome::Cancelled);
+        }
+        drop(t);
+        let start = Instant::now();
+        while app.sent().len() < 2 {
+            assert!(start.elapsed() < T, "{:?}", app.sent());
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 

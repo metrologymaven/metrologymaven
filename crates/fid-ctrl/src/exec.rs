@@ -93,6 +93,7 @@ pub trait ExecHost: Send + Sync {
 pub struct ExecHandler {
     host: Arc<dyn ExecHost>,
     projection: Arc<Projection>,
+    wait: Duration,
 }
 
 impl fmt::Debug for ExecHandler {
@@ -103,7 +104,12 @@ impl fmt::Debug for ExecHandler {
 
 impl ExecHandler {
     pub fn new(host: Arc<dyn ExecHost>, projection: Projection) -> ExecHandler {
-        ExecHandler { host, projection: Arc::new(projection) }
+        ExecHandler { host, projection: Arc::new(projection), wait: MAX_WAIT }
+    }
+
+    /// How long the tracker waits before the worker asks it to wait on. No call ends by it.
+    pub fn with_wait(self, wait: Duration) -> ExecHandler {
+        ExecHandler { wait, ..self }
     }
 }
 
@@ -123,14 +129,14 @@ impl Handler for ExecHandler {
             return None;
         }
         let (tx, rx) = sync_channel(QUEUE);
-        let projection = Arc::clone(&self.projection);
+        let (projection, wait) = (Arc::clone(&self.projection), self.wait);
         let closed = Arc::new(AtomicBool::new(false));
         let theirs = Arc::clone(&closed);
         let busy = Arc::new(AtomicBool::new(false));
         let tells = Arc::clone(&busy);
         let worker = thread::Builder::new()
             .name("fid-ctrl-exec".into())
-            .spawn(move || Worker::new(session, projection).run(&rx, &theirs, &tells))
+            .spawn(move || Worker::new(session, projection, wait).run(&rx, &theirs, &tells))
             .ok()?;
         Some(Box::new(Queued { requests: Some(tx), closed, busy, worker: Some(worker) }))
     }
@@ -213,6 +219,7 @@ struct Worker {
     kept: VecDeque<Uuid>,
     /// The IDs of refused calls.
     ids: SystemKeySource,
+    wait: Duration,
 }
 
 fn text(s: &str) -> CValue {
@@ -250,9 +257,9 @@ fn never(command: &SurfaceProjection) -> Option<DisabledReason> {
 }
 
 impl Worker {
-    fn new(session: Box<dyn ExecSession>, projection: Arc<Projection>) -> Worker {
+    fn new(session: Box<dyn ExecSession>, projection: Arc<Projection>, wait: Duration) -> Worker {
         let tracker = Tracker::new(Session(session), InstantClock::new(), SystemKeySource::new());
-        Worker { tracker, projection, calls: BTreeMap::new(), kept: VecDeque::new(), ids: SystemKeySource::new() }
+        Worker { tracker, projection, calls: BTreeMap::new(), kept: VecDeque::new(), ids: SystemKeySource::new(), wait }
     }
 
     /// Serves until the connection ends, and then cancels what still runs. Nobody is left to do it, and a
@@ -260,10 +267,19 @@ impl Worker {
     fn run(mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool, busy: &AtomicBool) {
         self.serve(requests, closed, busy);
         // A call that the bus has only just accepted can be cancelled by its job.
-        self.tracker.pump(&mut ());
+        self.listen(&mut ());
         for id in self.calls.values().filter_map(|c| c.id) {
             let _ = self.tracker.request_cancel(id);
         }
+    }
+
+    /// Reads what the bus said. A call ends when the bus ends it, however long that takes: one that the tracker gave
+    /// up would run on, and neither its client nor the end of the connection could cancel it.
+    fn listen(&mut self, progress: &mut dyn ProgressSubscriber) {
+        for id in self.calls.values().filter_map(|c| c.id) {
+            let _ = self.tracker.extend(id, self.wait);
+        }
+        self.tracker.pump(progress);
     }
 
     fn serve(&mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool, busy: &AtomicBool) {
@@ -358,9 +374,9 @@ impl Worker {
             return self.refuse(key, call, refusal, &replies);
         }
         let submitted = if dry_run {
-            self.tracker.submit_dry_run(command, params, MAX_WAIT)
+            self.tracker.submit_dry_run(command, params, self.wait)
         } else {
-            self.tracker.submit(command, params, MAX_WAIT)
+            self.tracker.submit(command, params, self.wait)
         };
         match submitted {
             Ok(id) => {
@@ -423,7 +439,7 @@ impl Worker {
             }
         }
         let mut progress = Progress(Vec::new());
-        self.tracker.pump(&mut progress);
+        self.listen(&mut progress);
         let running: Vec<Uuid> = self.calls.iter().filter(|(_, c)| c.id.is_some()).map(|(k, _)| *k).collect();
         for key in running {
             let Some(call) = self.calls.get_mut(&key) else { continue };
