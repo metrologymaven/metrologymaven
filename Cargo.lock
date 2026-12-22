@@ -1428,6 +1428,8 @@ dependencies = [
  "fid-num",
  "fid-overlay",
  "fid-pick",
+ "fid-program",
+ "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
  "fid-qif",

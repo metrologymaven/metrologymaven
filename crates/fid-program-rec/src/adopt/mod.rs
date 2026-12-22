@@ -49,9 +49,10 @@ pub use command::{
     CLI_ADOPT_STEPS, CLI_ADOPT_VERSION, MCP_ADOPT_STEPS, MCP_ADOPT_VERSION,
 };
 pub use event::AdoptEvent;
+pub(crate) use replay::reapply;
 pub use replay::{replay, AdoptReplayed, RecordedEntry, ReplayedProvenance};
 
-use fid_bus::principal::{Principal, PrincipalKind};
+use fid_bus::principal::{Principal, PrincipalKind, PrincipalRef};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_program::{Program, Uuid7};
 use fid_types::Digest;
@@ -62,6 +63,13 @@ use std::fmt;
 pub const ADOPT_STEPS_COMMAND: &str = "program.adopt_steps@1";
 /// Command ID of the script version adoption command.
 pub const ADOPT_VERSION_COMMAND: &str = "script.adopt_version@1";
+/// Both commands of this module.
+pub const COMMANDS: [&str; 2] = [ADOPT_STEPS_COMMAND, ADOPT_VERSION_COMMAND];
+
+/// Whether `s` is an adoption command, `name@major`.
+pub fn is_adopt_command(s: &str) -> bool {
+    COMMANDS.contains(&s)
+}
 /// The branch every adoption is written to: adoption is human-only, and a person writes the
 /// working branch.
 pub const WORKING_BRANCH: &str = "working";
@@ -383,7 +391,12 @@ impl ProvenanceStore {
     /// principal only. A non-human authorship after an adoption makes the target unadopted
     /// again (REQ-004), and so does any content other than the adopted content.
     pub fn record_authorship(&mut self, target: Target, content: Digest, principal: &Principal, journal_entry: u64) {
-        let kind = principal.kind();
+        self.record_author(target, content, &principal.reference(), journal_entry);
+    }
+
+    /// [`ProvenanceStore::record_authorship`] for a principal read from a verified journal entry.
+    pub(crate) fn record_author(&mut self, target: Target, content: Digest, author: &PrincipalRef, journal_entry: u64) {
+        let kind = author.kind;
         let mark = Mark { entry: journal_entry, content, human: is_person(kind) };
         let st = self.state.entry(target.clone()).or_default();
         st.author = Some(later(st.author, mark));
@@ -391,7 +404,7 @@ impl ProvenanceStore {
             target,
             content,
             principal_kind: kind,
-            principal_id: principal.id().as_str().to_owned(),
+            principal_id: author.id.as_str().to_owned(),
             journal_entry,
         });
     }

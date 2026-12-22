@@ -1,0 +1,480 @@
+//! The bus handlers of every `program.*` and `script.*` command of this crate and of
+//! `program.check@1`, and the definitions of the commands that write drafts.
+//!
+//! A handler reads the program state at the call's own head ([`ProgramState::fold`] over
+//! [`StateView::project_events`]) and returns the event that changes it; the bus commits it.
+//! Nothing is kept between calls, so undo, redo and reopening need no code here. What the state
+//! view does not hold comes through [`ProgramHost`], which the composition root implements.
+//!
+//! **Branch.** The state is that of the project's working branch ([`ProgramHost::branch`]), where
+//! people release programs. The branch rule of `AUTO.REC.LIFE` therefore refuses a lifecycle
+//! command by anyone but a person there (`not_agent_branch`); an agent's own branch has no
+//! program state in this build, and its request reaches a person through the bus's
+//! pending-request flow.
+//!
+//! **Errors.** The library's stable code starts the detail of the bus error, whose own code and
+//! reason are the closest of the bus catalogue.
+
+use crate::adopt::{self, AdoptError};
+use crate::conv::{convert, ConvError, RecordedCommand};
+use crate::draft::{text_of, DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT, LIFT_PARAMETERS};
+use crate::life::command::{call_of, plan, View};
+use crate::life::{self, ArtifactId, CheckVerdict, LifeError, ProgramChecker};
+use crate::lift::{lift, SameArguments};
+use crate::state::{EntryMeta, ProgramState};
+use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
+use fid_bus::error::{PreconditionReason, ValidationReason};
+use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
+use fid_bus::principal::{Principal, PrincipalKind};
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_program::{check_in_force, CheckResult, Program, Uuid7};
+use fid_registry::query::Audience;
+use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
+use fid_types::Digest;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Largest program file a command reads, in bytes.
+pub const MAX_FILE_BYTES: usize = fid_program::MAX_BYTES;
+
+/// What the handlers get from the project's host.
+pub trait ProgramHost: Send + Sync {
+    /// The verified facts of every command entry of the journal, by entry hash.
+    fn metas(&self) -> Result<BTreeMap<Digest, EntryMeta>, BusError>;
+    /// The commands that lead to the head of `branch`, in order, from the verified journal.
+    fn history(&self, branch: &str) -> Result<Vec<RecordedCommand>, BusError>;
+    /// The branch the state view belongs to.
+    fn branch(&self) -> &str;
+    /// The manifest in force.
+    fn manifest(&self) -> &ManifestInForce;
+    /// A new UUIDv7 from the project's ID source.
+    fn new_id(&self) -> Result<Uuid7, BusError>;
+    /// The bytes of the file `handle` names in parameter `param` of `def`, through the bus file
+    /// policy for `principal`; at most `limit` bytes.
+    fn read(
+        &self,
+        principal: &Principal,
+        def: &CommandDef,
+        param: &str,
+        handle: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, BusError>;
+}
+
+// ------------------------------------------------------------------ definitions
+
+const ID: &str =
+    r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}"#;
+const DIGEST: &str = r#"{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}"#;
+
+struct Draft {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    params: &'static str,
+    required: &'static str,
+    result: &'static str,
+    fs_effect: &'static str,
+    /// What the web build has: `available`, or why not all of it.
+    web_note: &'static str,
+}
+
+const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
+
+fn drafts() -> [Draft; 3] {
+    [
+        Draft {
+            id: "program.from_journal",
+            title: "Make program from journal",
+            description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
+            params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST"#,
+            required: r#""from","to""#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command"]}}}}"#,
+            fs_effect: "none",
+            web_note: "",
+        },
+        Draft {
+            id: "program.import_draft",
+            title: "Import draft program",
+            description: "Reads a program file and makes it the open draft of its program ID. A file that is not in canonical form is canonicalised. Replacing an open draft needs its digest.",
+            params: r#""expected_digest":DIGEST,"source":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["json"],"description":"The program file, as a read-root handle."}"#,
+            required: r#""source""#,
+            result: "COUNTS",
+            fs_effect: "read_root",
+            web_note: "The web build has no file-system roots for handles.",
+        },
+        Draft {
+            id: "program.lift_parameters",
+            title: "Lift program parameters",
+            description: "Turns every file the steps of a draft program read into a declared program parameter whose default is the recorded file, so the program can run on another part's files.",
+            params: r#""expected_digest":DIGEST,"program":ID"#,
+            required: r#""expected_digest","program""#,
+            result: r#""draft_digest":DIGEST,"program_id":ID,"report":{"type":"object","additionalProperties":false,"required":["lifted","outcome","step_id","unlifted"],"properties":{"lifted":{"type":"array","items":{"type":"object"}},"outcome":{"enum":["lifted","not_identical"]},"step_id":{"type":["string","null"]},"unlifted":{"type":"array","items":{"type":"object"}}}}"#,
+            fs_effect: "none",
+            web_note: "",
+        },
+    ]
+}
+
+/// The definitions of `program.from_journal@1`, `program.import_draft@1` and
+/// `program.lift_parameters@1` (W1 on drafts).
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    drafts().iter().map(definition).collect()
+}
+
+fn definition(d: &Draft) -> Result<CommandDef, DefError> {
+    let fill = |t: &str| t.replace("COUNTS", COUNTS).replace("DIGEST", DIGEST).replace("ID", ID);
+    let web = if d.web_note.is_empty() {
+        r#""web":"available""#.to_owned()
+    } else {
+        format!(r#""web":"partial","web_note":"{}""#, d.web_note)
+    };
+    let required: Vec<&str> = ["draft_digest", "program_id", "step_count", "skipped", "report"]
+        .into_iter()
+        .filter(|k| fill(d.result).contains(&format!("\"{k}\":")))
+        .collect();
+    let text = format!(
+        r#"{{"id":"{id}","major":1,"title":"{title}","description":"{description}",
+        "params_schema":{{"type":"object","additionalProperties":false,"required":[{req}],"properties":{{{params}}}}},
+        "result_schema":{{"type":"object","additionalProperties":false,"required":["{res}"],"properties":{{{result}}}}},
+        "side_effect":"W1","mcp_projection":"exposed","determinism":"D0","idempotency":"none","fs_effect":"{fs}",
+        "undo":"head_move","preconditions":[],"effects":["{id}@1"],"algorithms":[],"exposure":["cli","mcp","gui"],
+        "lifecycle":{{"state":"active","since":"2026-12-22"}},"human_only":false,"network":"none","cli_bare":false,{web}}}"#,
+        id = d.id,
+        title = d.title,
+        description = d.description,
+        req = d.required,
+        params = fill(d.params),
+        res = required.join("\",\""),
+        result = fill(d.result),
+        fs = d.fs_effect,
+    );
+    CommandDef::from_value(parse(text.as_bytes()).unwrap_or(CValue::Null))
+}
+
+// ------------------------------------------------------------------ errors
+
+fn detail(e: &dyn std::fmt::Display) -> Detail {
+    Detail::new(&e.to_string())
+}
+
+fn invariant(what: &str) -> BusError {
+    BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
+}
+
+fn schema(e: &dyn std::fmt::Display) -> BusError {
+    BusError::Validation(ValidationReason::Schema, detail(e))
+}
+
+fn from_life(e: &LifeError) -> BusError {
+    let d = detail(e);
+    match e {
+        LifeError::BadParams { .. } => BusError::Validation(ValidationReason::Schema, d),
+        LifeError::PolicyRefused { reason: "class_forbidden" } => BusError::Policy(PolicyReason::ClassForbidden, d),
+        LifeError::PolicyRefused { .. } => BusError::Policy(PolicyReason::HumanOnly, d),
+        LifeError::ArtifactNotFound { .. } => BusError::NotFound(NotFoundReason::UnknownEntity, d),
+        LifeError::IllegalTransition { .. } | LifeError::Immutable { .. } => {
+            BusError::Precondition(PreconditionReason::InvalidTransition, d)
+        }
+        LifeError::CheckFailed { .. } | LifeError::UnadoptedSteps { .. } | LifeError::UnadoptedVersion { .. } => {
+            BusError::Precondition(PreconditionReason::False, d)
+        }
+        LifeError::Conflict { .. } => BusError::Conflict(ConflictReason::HeadMoved, d),
+        LifeError::Journal { .. } | LifeError::RequestFailed { .. } | LifeError::Internal { .. } => {
+            BusError::Internal(InternalReason::HandlerFailed, d)
+        }
+    }
+}
+
+fn from_adopt(e: &AdoptError) -> BusError {
+    let d = detail(e);
+    match e {
+        AdoptError::BadParams { .. } => BusError::Validation(ValidationReason::Schema, d),
+        AdoptError::PolicyRefused { .. } => BusError::Policy(PolicyReason::HumanOnly, d),
+        AdoptError::ProgramNotFound { .. } | AdoptError::UnknownStep { .. } | AdoptError::UnknownVersion { .. } => {
+            BusError::NotFound(NotFoundReason::UnknownEntity, d)
+        }
+        AdoptError::StaleReview { .. } => BusError::Conflict(ConflictReason::HeadMoved, d),
+        AdoptError::NothingToAdopt { .. } => BusError::Precondition(PreconditionReason::False, d),
+        AdoptError::Journal { .. } | AdoptError::Internal { .. } => {
+            BusError::Internal(InternalReason::HandlerFailed, d)
+        }
+    }
+}
+
+fn from_conv(e: &ConvError) -> BusError {
+    let d = detail(e);
+    match e {
+        ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
+        ConvError::CommandMissing { .. } => BusError::NotFound(NotFoundReason::UnknownCommand, d),
+        ConvError::RangeEmpty | ConvError::BadEntry(_) => BusError::Precondition(PreconditionReason::False, d),
+        ConvError::TooLarge => BusError::Validation(ValidationReason::EffectLimit, d),
+    }
+}
+
+// ------------------------------------------------------------------ handlers
+
+/// The program state at the head of `view`.
+pub fn state_at(host: &dyn ProgramHost, view: &dyn StateView) -> Result<ProgramState, BusError> {
+    let events = view.project_events();
+    if !events.iter().any(|(_, e)| crate::state::is_program_event(e.type_id().as_str())) {
+        return Ok(ProgramState::default());
+    }
+    let metas = host.metas()?;
+    ProgramState::fold(events.iter().map(|(h, e)| (Digest::from_bytes(h.0), e.as_ref())), &metas)
+}
+
+/// `program.check@1` against the manifest in force, for the release gate.
+struct InForce<'a>(&'a ManifestInForce);
+
+impl ProgramChecker for InForce<'_> {
+    fn check(&self, program: &Program) -> CheckVerdict {
+        let failed = |d: Vec<String>| CheckVerdict::Failed { diagnostics: d };
+        let Ok(bytes) = program.to_canonical() else { return failed(vec!["no canonical form".into()]) };
+        match check_in_force(&bytes, self.0, Audience::Person) {
+            Ok(r) if r.passed => CheckVerdict::Passed,
+            Ok(r) => failed(r.diagnostics.into_iter().map(|d| d.message).collect()),
+            Err(e) => failed(vec![e.to_string()]),
+        }
+    }
+}
+
+type Reply = Result<(Vec<Event>, Option<CValue>), BusError>;
+
+struct Call<'a> {
+    host: &'a dyn ProgramHost,
+    view: &'a dyn StateView,
+    def: &'a CommandDef,
+    principal: &'a Principal,
+    params: &'a CValue,
+}
+
+struct Command {
+    host: Arc<dyn ProgramHost>,
+    def: CommandDef,
+    run: fn(&Call<'_>) -> Reply,
+}
+
+impl Handler for Command {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, p, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let host = self.host.as_ref();
+        let call = Call { host, view, def: &self.def, principal: ctx.principal(), params: params.value() };
+        (self.run)(&call).map_err(HandlerError::Refused)
+    }
+}
+
+impl Call<'_> {
+    fn text(&self, key: &str) -> Option<&str> {
+        match self.params {
+            CValue::Obj(o) => o.get(key).and_then(text_of),
+            _ => None,
+        }
+    }
+
+    fn need(&self, key: &str) -> Result<&str, BusError> {
+        self.text(key).ok_or_else(|| schema(&format!("missing {key}")))
+    }
+
+    fn digest(&self, key: &str) -> Result<Option<Digest>, BusError> {
+        self.text(key).map(|t| Digest::parse(t).map_err(|_| schema(&format!("{key} is no digest")))).transpose()
+    }
+
+    fn state(&self) -> Result<ProgramState, BusError> {
+        state_at(self.host, self.view)
+    }
+
+    fn manifest(&self) -> Result<Manifest, BusError> {
+        Manifest::from_json(&self.host.manifest().export().bytes).map_err(|e| invariant(&e.to_string()))
+    }
+
+    /// The canonical bytes of the program file in parameter `key`.
+    fn file(&self, key: &str, handle: &str) -> Result<Vec<u8>, BusError> {
+        self.host.read(self.principal, self.def, key, handle, MAX_FILE_BYTES)
+    }
+
+    fn event(&self, body: CValue) -> Result<Event, BusError> {
+        Ok(Event::new(EventType::new(&format!("{}@{}", self.def.id, self.def.major))?, body))
+    }
+
+    /// The event of a written draft and its counts.
+    fn written(
+        &self,
+        program: Program,
+        before: Option<Digest>,
+        steps: Vec<WrittenStep>,
+    ) -> Result<(Event, BTreeMap<String, CValue>), BusError> {
+        let count = program.step_ids().len();
+        let id = program.program_id.to_string();
+        let e = DraftEvent::new(program, before, self.principal.id().as_str(), steps);
+        let body = e.as_ref().and_then(DraftEvent::to_value).ok_or_else(|| schema(&"the program is too large"))?;
+        let after = e.map(|e| e.after.as_str().to_owned()).unwrap_or_default();
+        let result = BTreeMap::from([
+            ("draft_digest".to_owned(), CValue::Str(after)),
+            ("program_id".to_owned(), CValue::Str(id)),
+            ("step_count".to_owned(), CValue::Num(count as f64)),
+        ]);
+        Ok((self.event(body)?, result))
+    }
+}
+
+fn run_life(c: &Call<'_>) -> Reply {
+    let state = c.state()?;
+    let command = format!("{}@{}", c.def.id, c.def.major);
+    let call = call_of(&command, c.params).map_err(|e| from_life(&e))?;
+    let checker = InForce(c.host.manifest());
+    let view = View { store: state.life(), drafts: &state, provenance: state.provenance(), checker: &checker };
+    let (event, result) = plan(&view, c.principal, c.host.branch(), &call).map_err(|e| from_life(&e))?;
+    Ok((vec![c.event(event.to_value())?], Some(result.to_value())))
+}
+
+fn run_adopt(c: &Call<'_>) -> Reply {
+    let state = c.state()?;
+    let command = format!("{}@{}", c.def.id, c.def.major);
+    let (event, result) = adopt::command::plan(state.provenance(), &state, c.principal, &command, c.params)
+        .map_err(|e| from_adopt(&e))?;
+    Ok((vec![c.event(event.to_value())?], Some(result)))
+}
+
+fn run_from_journal(c: &Call<'_>) -> Reply {
+    let branch = c.text("branch").unwrap_or(c.host.branch());
+    let (from, to) = (c.digest("from")?, c.digest("to")?);
+    let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
+    let path = c.host.history(branch)?;
+    let id = c.host.new_id()?;
+    let made = convert(&path, &from, &to, c.text("title"), id, &c.manifest()?).map_err(|e| from_conv(&e))?;
+    let (event, mut result) = c.written(made.program, None, made.steps)?;
+    result.insert("skipped".into(), CValue::Arr(made.skipped.iter().map(|s| s.to_value()).collect()));
+    Ok((vec![event], Some(CValue::Obj(result))))
+}
+
+fn run_import(c: &Call<'_>) -> Reply {
+    let bytes = c.file("source", c.need("source")?)?;
+    let doc = fid_canon::parse_with_limits(&bytes, MAX_FILE_BYTES, fid_program::MAX_DEPTH)
+        .map_err(|e| schema(&format!("the file is not a JSON document: {e}")))?;
+    let canonical = to_canonical_bytes(&doc).map_err(|e| schema(&e))?;
+    let program = Program::parse(&canonical).map_err(|e| schema(&e))?;
+    let id = program.program_id;
+    let state = c.state()?;
+    state.life().guard_edit(&ArtifactId::Program(id)).map_err(|e| from_life(&e))?;
+    let old = state.draft(&id);
+    let before = old.map(|p| p.digest().map_err(|e| schema(&e))).transpose()?;
+    if before != c.digest("expected_digest")? {
+        let now = before.map_or("none".to_owned(), |d| d.as_str().to_owned());
+        return Err(BusError::Conflict(
+            ConflictReason::HeadMoved,
+            detail(&format!("stale_program: the draft is {now}")),
+        ));
+    }
+    // The caller wrote the steps that are new or have another content; the others keep their author.
+    let contents = |p: &Program| adopt::step_contents(p).ok_or_else(|| invariant("the steps have no digests"));
+    let was = old.map(contents).transpose()?.unwrap_or_default();
+    let now = contents(&program)?;
+    let changed = program.step_ids().into_iter().filter(|s| was.get(s) != now.get(s));
+    let steps = changed.map(|step| WrittenStep { step, source: None }).collect();
+    let (event, result) = c.written(program, before, steps)?;
+    Ok((vec![event], Some(CValue::Obj(result))))
+}
+
+fn run_lift(c: &Call<'_>) -> Reply {
+    let id = Uuid7::parse(c.need("program")?).ok_or_else(|| schema(&"program is no program ID"))?;
+    let state = c.state()?;
+    state.life().guard_edit(&ArtifactId::Program(id)).map_err(|e| from_life(&e))?;
+    let draft = state.draft(&id).ok_or_else(|| {
+        BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
+    })?;
+    let before = draft.digest().map_err(|e| schema(&e))?;
+    if Some(before) != c.digest("expected_digest")? {
+        let text = format!("stale_program: the draft is {}", before.as_str());
+        return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new(&text)));
+    }
+    let (program, steps, report) = lift(draft, &c.manifest()?, &SameArguments);
+    let steps = steps.into_iter().map(|step| WrittenStep { step, source: None }).collect();
+    let (event, mut result) = c.written(program, Some(before), steps)?;
+    result.remove("step_count");
+    result.insert("report".into(), report.to_value());
+    Ok((vec![event], Some(CValue::Obj(result))))
+}
+
+fn run_check(c: &Call<'_>) -> Reply {
+    let bytes = match (c.text("program"), c.text("program_id")) {
+        (Some(handle), None) => c.file("program", handle)?,
+        (None, Some(id)) => {
+            let id = Uuid7::parse(id).ok_or_else(|| schema(&"program_id is no program ID"))?;
+            stored(&c.state()?, id)?
+        }
+        _ => return Err(schema(&"give program or program_id, one of them")),
+    };
+    let agent = c.principal.kind() == PrincipalKind::Agent;
+    let audience = if agent { Audience::Agent } else { Audience::Person };
+    let result: CheckResult =
+        check_in_force(&bytes, c.host.manifest(), audience).map_err(|e| invariant(&e.to_string()))?;
+    if c.digest("manifest")?.is_some_and(|d| d != result.manifest_digest) {
+        return Err(BusError::NotFound(
+            NotFoundReason::UnknownEntity,
+            Detail::new("this build holds only the running manifest"),
+        ));
+    }
+    Ok((Vec::new(), Some(result.to_value())))
+}
+
+/// The open draft of program `id`, else its newest identified version.
+fn stored(state: &ProgramState, id: Uuid7) -> Result<Vec<u8>, BusError> {
+    if let Some(p) = state.draft(&id) {
+        return p.to_canonical().map_err(|e| schema(&e));
+    }
+    let artifact = ArtifactId::Program(id);
+    let newest = state.life().versions(&artifact).into_iter().rfind(|v| v.state != life::LifeState::Draft);
+    newest
+        .and_then(|v| state.life().frozen_bytes(&artifact, v.version))
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}"))))
+}
+
+fn add(
+    set: &mut HandlerSet,
+    host: &Arc<dyn ProgramHost>,
+    def: CommandDef,
+    run: fn(&Call<'_>) -> Reply,
+) -> Result<(), BusError> {
+    set.register(def.clone(), Box::new(Command { host: Arc::clone(host), def, run }))
+}
+
+/// Registers the handlers of this crate's commands.
+pub fn register(set: &mut HandlerSet, host: &Arc<dyn ProgramHost>) -> Result<(), BusError> {
+    for d in adopt::declarations() {
+        add(set, host, d.def, run_adopt)?;
+    }
+    for d in life::declarations() {
+        add(set, host, d.def, run_life)?;
+    }
+    for def in command_defs().map_err(|e| invariant(&e.to_string()))? {
+        let run = match format!("{}@{}", def.id, def.major).as_str() {
+            FROM_JOURNAL => run_from_journal,
+            IMPORT_DRAFT => run_import,
+            LIFT_PARAMETERS => run_lift,
+            other => return Err(invariant(&format!("no handler for {other}"))),
+        };
+        add(set, host, def, run)?;
+    }
+    Ok(())
+}
+
+/// Registers the handler of `program.check@1`, whose definition is `fid-program`'s.
+pub fn register_check(set: &mut HandlerSet, host: &Arc<dyn ProgramHost>) -> Result<(), BusError> {
+    for def in fid_program::command_defs().map_err(|e| invariant(&e.to_string()))? {
+        add(set, host, def, run_check)?;
+    }
+    Ok(())
+}

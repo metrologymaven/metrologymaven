@@ -511,7 +511,7 @@ fn is_entity(e: &str) -> bool {
 }
 
 /// The static type of a manifest JSON Schema, or `None` when it has none: `x-quantity` (a
-/// catalogue kind) is a quantity, `x-ref` an element, `boolean`/`integer`/`number`/`string`
+/// catalogue kind) is a quantity, `x-ref` an element, `path_like` a data handle, `boolean`/`integer`/`number`/`string`
 /// the scalar types, a `string` (or untyped) schema whose `enum` holds only strings an
 /// `enum`, `array` with `items` a list, `object` a record of its `properties`. `$ref`, type
 /// unions and anything else have no static type.
@@ -531,6 +531,10 @@ pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -
             CValue::Str(e) if is_entity(e) => Some(Type::Element(e.clone())),
             _ => None,
         };
+    }
+    // A file parameter takes a data handle: a program parameter of that type, or its default.
+    if m.get("path_like") == Some(&CValue::Bool(true)) {
+        return Some(Type::Element("data_handle".into()));
     }
     let enum_of = || -> Option<Type> {
         let CValue::Arr(items) = m.get("enum")? else { return None };

@@ -76,7 +76,9 @@ updated: 2026-11-16
 
 ## Open questions
 
-- None.
+- Partial build (`fid-program-rec`: `conv`, `draft`, `state`, `bus`; decision D-080), so `built_in` is not set. AC-3 is met on the library, and AC-1 and AC-4 on hand-written histories and a two-entry project; `fixtures/projects/align-and-check/` does not exist. Open: AC-2 and AC-5 need `journal.replay_exact@1` on the bus.
+- A step ID must be a UUIDv7 (`AUTO.PROG.FMT`), so it is derived from the program ID and the source entry hash as one, not as a UUIDv5. The program ID comes from the project's ID source, recorded in the event: a handler cannot know its own entry's hash.
+- `journal.*` entries are skipped too (`branch_command`): a run may not issue them.
 
 ## Children
 

@@ -37,6 +37,10 @@ impl Commands {
         Commands { manifest, index: OnceLock::new() }
     }
 
+    pub(crate) fn manifest(&self) -> &ManifestInForce {
+        &self.manifest
+    }
+
     fn index(&self) -> Result<&Registry, BusError> {
         let built = self.index.get_or_init(|| Registry::new(&self.manifest).map_err(|e| e.to_string()));
         built.as_ref().map_err(|e| failed(e))

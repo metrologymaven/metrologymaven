@@ -4,6 +4,16 @@
 //! - [`adopt`]: the agent-provenance gate on release (`AUTO.REC.ADOPT`, CONSTITUTION C5).
 //! - [`life`]: lifecycle states and content identity of programs and scripts
 //!   (`AUTO.REC.LIFE`).
+//! - [`draft`], [`conv`], [`lift`]: the commands that write drafts: a journal range as a draft
+//!   (`AUTO.REC.CONV`), a program file as a draft (D-080), recorded files as program parameters
+//!   (`AUTO.REC.LIFT.PASS`).
+//! - [`state`]: all of it folded from the committed journal, and [`bus`]: the bus handlers of
+//!   every command above and of `program.check@1`.
 
 pub mod adopt;
+pub mod bus;
+pub mod conv;
+pub mod draft;
 pub mod life;
+pub mod lift;
+pub mod state;

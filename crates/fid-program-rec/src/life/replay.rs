@@ -95,7 +95,7 @@ fn recorded_draft(e: &LifeEvent) -> Option<Recorded> {
 }
 
 /// Whether a principal of `kind` may have committed `e` (class rule, then branch rule).
-fn may_commit(kind: PrincipalKind, e: &LifeEvent) -> bool {
+pub(crate) fn may_commit(kind: PrincipalKind, e: &LifeEvent) -> bool {
     let person = is_person(kind);
     (person || !e.verb.is_w3()) && branch_allowed(person, &e.branch).is_ok()
 }

@@ -574,6 +574,51 @@ fn call_through_the_surface_tracker() {
     assert!(matches!(&d["job_id"], CValue::Str(_)));
 }
 
+/// D-080: a recorded element ID in a literal, however deep, is the element of this run once its
+/// step has run; before that, and in expressions and keys, it stays.
+#[test]
+fn recorded_elements_are_relinked_in_literals_only() {
+    let mut s = setup("program/interp/ten.json");
+    let key = |id: &str| CommandRef { id: id.into(), major: 1 };
+    let def = s.manifest.commands.get_mut(&key("demo.measure")).unwrap();
+    def.result_schema = parse(br#"{"type":"object","properties":{"element":{"type":"string"}}}"#).unwrap();
+    s.manifest.commands.get_mut(&key("demo.calibrate")).unwrap().params_schema =
+        parse(br#"{"type":"object","additionalProperties":false,"properties":{"probe":{"type":"object"}}}"#).unwrap();
+    let measure = |n: u32, feature: &str| {
+        format!(
+            r#"{{"kind":"invoke","step_id":"{}","command":"demo.measure","major":1,"args":{{"feature":{feature},"samples":{{"literal":1}}}}}}"#,
+            sid(9, n)
+        )
+    };
+    let nested = r#"{"kind":"invoke","step_id":"STEP","command":"demo.calibrate","major":1,"args":{"probe":{"literal":{"old":["old","older"]}}}}"#
+        .replace("STEP", &sid(9, 4).to_string());
+    let main = [
+        measure(1, r#"{"literal":"old"}"#),
+        measure(2, r#"{"literal":"old"}"#),
+        measure(3, r#"{"expr":"\"old\""}"#),
+        nested,
+    ];
+    let link = format!(r#""meta":{{"recorded_elements":{{"{}":{{"field":"element","id":"old"}}}},"#, sid(9, 1));
+    s.program = inline(&format!("[{}]", main.join(",")), "[]").program;
+    s.program = String::from_utf8(s.program).unwrap().replace(r#""meta":{"#, &link).into_bytes();
+    s.program = to_canonical_bytes(&parse(&s.program).unwrap()).unwrap();
+    let element = || done(parse(br#"{"element":"new"}"#).unwrap());
+    let mut run = s.start().unwrap();
+    let mut bus = FakeBus::scripted([element(), done(parse(br#"{"element":"x"}"#).unwrap()), element(), element()]);
+    assert_eq!(drive(&mut run, &mut bus, &mut Vec::new()), RunState::Ended(RunEnd::Completed));
+    let args: Vec<_> =
+        bus.log.iter().map(|i| String::from_utf8(to_canonical_bytes(&i.args).unwrap()).unwrap()).collect();
+    assert_eq!(
+        args,
+        [
+            r#"{"feature":"old","samples":1}"#,
+            r#"{"feature":"new","samples":1}"#,
+            r#"{"feature":"old","samples":1}"#,
+            r#"{"probe":{"old":["new","older"]}}"#
+        ]
+    );
+}
+
 // ------------------------------------------------------------------ OPIN
 
 /// The fixture catalogue with a temperature kind, which the real one does not have yet.

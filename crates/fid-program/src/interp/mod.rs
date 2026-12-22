@@ -4,12 +4,14 @@
 //!   walks a checked program, with step hooks, limits, cancellation and the event stream.
 //! - [`call`] (`AUTO.PROG.INTERP.CALL`): one `invoke` step as one bus invocation through the
 //!   [`StepBus`] port, and what its reply means for the run.
+//! - [`links`]: recorded element IDs that a new run replaces with its own (D-080).
 //! - [`operator`] (`AUTO.PROG.INTERP.OPIN`): operator steps: waiting, one validated answer, its
 //!   run-input record and replay from recorded answers.
 //! - [`value`]: JSON documents to typed expression values and back.
 
 pub mod call;
 pub mod engine;
+pub mod links;
 pub mod operator;
 pub mod value;
 

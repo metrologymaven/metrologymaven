@@ -66,7 +66,7 @@ use fid_project::{
 };
 use fid_project_cmd::tree::TreeState;
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext, Undo};
+use fid_registry::{Catalogue, CommandDef, PredContext, Undo};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -97,6 +97,21 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "NamedViewDeleted",
     "NamedViewRestored",
     "ViewportLayoutSet",
+    "program.adopt_steps@1",
+    "program.deprecate@1",
+    "program.from_journal@1",
+    "program.import_draft@1",
+    "program.lift_parameters@1",
+    "program.open_draft@1",
+    "program.register@1",
+    "program.release@1",
+    "program.unregister@1",
+    "script.adopt_version@1",
+    "script.deprecate@1",
+    "script.open_draft@1",
+    "script.register@1",
+    "script.release@1",
+    "script.unregister@1",
 ];
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
@@ -276,8 +291,13 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
         };
-        let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
-            .map_err(|e| invariant(&format!("command table: {e}")))?;
+        let table = CommandTable::build(
+            manifest_digest,
+            defs.clone(),
+            catalogue,
+            &fid_program_rec::life::command::context_types(),
+        )
+        .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
         Ok(Composition {
@@ -1328,7 +1348,7 @@ impl CallParts for ProjectState {
         }
         let head = self.current(&mut cell)?;
         let view = ProjectView { held: cell.held.clone(), head };
-        Ok((Box::new(view), Box::new(NoRoots)))
+        Ok((Box::new(view), Box::new(crate::programs::CallRoots)))
     }
 }
 
@@ -1611,6 +1631,13 @@ impl CallParts for NoProjectParts {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_program_event_is_a_project_operation() {
+        for kind in fid_program_rec::state::program_events() {
+            assert!(PROJECT_OPERATIONS.contains(&kind), "{kind}");
+        }
+    }
 
     fn state() -> ProjectState {
         let tree = replay_tree(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001), &[]).unwrap();

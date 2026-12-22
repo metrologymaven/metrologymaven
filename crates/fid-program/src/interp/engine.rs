@@ -40,6 +40,7 @@
 //! failed command, a call whose fate is unknown).
 
 use super::call::{self, obj, perform, prepare, ArgValue, Invocation, RunScope, StepBus, StepOutcome, Stop};
+use super::links::{links, relink, Link};
 use super::value::{read, BadValue};
 use crate::check::{check_program, CheckResult};
 use crate::expr::eval::{eval_expr, Env, Value, V};
@@ -300,6 +301,8 @@ struct Plan {
     names: BTreeMap<String, usize>,
     /// The declared program variables.
     variables: BTreeMap<String, Type>,
+    /// Recorded element IDs by the step that made them ([`super::links`]).
+    links: BTreeMap<Uuid7, Link>,
     kinds: Kinds,
     cat: SharedCatalogue,
     digest: Digest,
@@ -441,7 +444,7 @@ impl Plan {
             nodes.insert(step.step_id, Node { kind: step.kind.clone(), path, edges, def, result, exprs });
         }
         let digest = program.digest().map_err(|_| "the program has no digest")?;
-        Ok(Plan { nodes, units, names, variables, kinds, cat, digest })
+        Ok(Plan { nodes, units, names, variables, links: links(&program.meta)?, kinds, cat, digest })
     }
 }
 
@@ -493,6 +496,7 @@ impl Interpreter {
             cancel: args.cancel,
             recorded: args.recorded_inputs,
             globals,
+            linked: BTreeMap::new(),
             calls: 0,
             executed: BTreeSet::new(),
             phase: Phase::Ready,
@@ -635,6 +639,8 @@ pub struct RunHandle {
     pub(super) recorded: Option<BTreeMap<StepKey, CValue>>,
     pub(super) globals: Scope,
     pub(super) frames: Vec<Frame>,
+    /// What each recorded element ID is in this run, once its step has run.
+    linked: BTreeMap<String, String>,
     /// Calls made so far in the run.
     calls: u32,
     executed: BTreeSet<StepKey>,
@@ -1051,7 +1057,7 @@ impl RunHandle {
         let mut values = BTreeMap::new();
         for (name, a) in args {
             let v = match a {
-                Arg::Literal(v) => ArgValue::Literal(v.clone()),
+                Arg::Literal(v) => ArgValue::Literal(relink(v, &self.linked)),
                 Arg::Expr(_) => ArgValue::Computed(self.eval(node, &format!("args.{name}"))?),
             };
             values.insert(name.clone(), v);
@@ -1064,6 +1070,16 @@ impl RunHandle {
         };
         for h in &mut self.hooks {
             h.after_step(key, &result);
+        }
+        if let Some(link) = self.plan.links.get(&key.step_id) {
+            match &result {
+                CValue::Obj(m) if matches!(m.get(&link.field), Some(CValue::Str(_))) => {
+                    if let Some(CValue::Str(id)) = m.get(&link.field) {
+                        self.linked.insert(link.id.clone(), id.clone());
+                    }
+                }
+                _ => return Err(fail(Stop::new(call::BAD_VALUE, &format!("the result has no {}", link.field)))),
+            }
         }
         if let Some(name) = bind {
             let shape = node.result.as_ref().ok_or_else(|| broken("a bound result has no type"))?;

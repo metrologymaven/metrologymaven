@@ -28,6 +28,7 @@ mod host;
 pub mod inspection;
 mod interop;
 pub mod presence;
+mod programs;
 mod quality;
 mod quality_io;
 mod reads;

@@ -79,6 +79,8 @@ The first generalisation of a recorded draft: every input data handle the sessio
 ## Open questions
 
 - Which manifest parameter types count as "data handles" needs a flag in `CORE.REG.DEF` (for example `input_handle: true`); until then the pass recognises the root-handle type and project input reference types by name.
+- Partial build (`fid-program-rec::lift`), so `built_in` is not set. AC-3 to AC-5 are met on the library or a project. The identity check compares every step's arguments, with the defaults put in, against the recorded ones; AC-2's exact replay needs `CORE.RPL` behind the bus. The pass runs on demand only, not after `program.from_journal@1`.
+- Data handles are the `path_like` parameters of commands with `fs_effect` `read_root`; the target of an export is not lifted.
 
 ## Children
 

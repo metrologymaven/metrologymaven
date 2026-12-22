@@ -80,11 +80,14 @@ fn store_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The two adoption commands of `AUTO.REC.ADOPT` (`human_only`, request-only on MCP) and the
 /// ten lifecycle commands of `AUTO.REC.LIFE` (register, unregister and open_draft W2;
 /// release and deprecate W3, `human_only`, request-only on MCP), declared with the registry
-/// macros.
+/// macros; and the three draft commands (`program.from_journal@1` of `AUTO.REC.CONV`,
+/// `program.import_draft@1` of D-080, `program.lift_parameters@1` of `AUTO.REC.LIFT.PASS`).
 fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
     let adopt = fid_program_rec::adopt::declarations().into_iter().map(|d| d.def);
     let life = fid_program_rec::life::declarations().into_iter().map(|d| d.def);
-    Ok(adopt.chain(life).collect())
+    let mut defs: Vec<CommandDef> = adopt.chain(life).collect();
+    defs.extend(fid_program_rec::bus::command_defs()?);
+    Ok(defs)
 }
 
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of

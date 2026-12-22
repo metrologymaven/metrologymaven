@@ -617,6 +617,51 @@ fn check_note(note: Option<&str>) -> Result<Option<String>, LifeError> {
     }
 }
 
+/// AUTO.REC.ADOPT: script registration records who authored the version, so an agent's version
+/// needs a person's adoption before release. Registering is not authoring: if any non-human
+/// authorship of this content is on record, a person who registers (or re-registers) it is not
+/// recorded as its author, so it stays unadopted until a person adopts it with
+/// `script.adopt_version@1`.
+pub(crate) fn registered_by(
+    provenance: &mut ProvenanceStore,
+    script: &ScriptId,
+    digest: Digest,
+    by: &PrincipalRef,
+    entry: u64,
+) {
+    let target = Target::ScriptVersion { script: script.clone(), version: digest };
+    let non_human = provenance.authorships().iter().any(|a| a.target == target && !is_person(a.principal_kind));
+    if !(non_human && is_person(by.kind)) {
+        provenance.record_author(target, digest, by, entry);
+    }
+}
+
+/// Checks one call against `view` and returns the event to commit and the result, changing
+/// nothing: the form a bus handler needs, whose commit comes after it returns.
+pub(crate) fn plan(
+    view: &View<'_>,
+    principal: &Principal,
+    branch: &str,
+    call: &LifeCall,
+) -> Result<(LifeEvent, LifeResult), LifeError> {
+    authorise(principal, branch, &def_for(call.verb, call.kind))?;
+    let id = ArtifactId::parse(call.kind, &call.artifact)?;
+    let expected = Digest::parse(&call.expected_digest)
+        .map_err(|_| LifeError::bad("expected_digest is not sha256:<64 lowercase hex>"))?;
+    let note = check_note(call.note.as_deref())?;
+    let actor = Actor { by: principal.id().as_str(), branch };
+    let prepared = prepare(view, call.verb, &id, &expected, &actor, note)?;
+    let result = LifeResult::from_event(&prepared.event);
+    Ok((prepared.event, result))
+}
+
+/// Reads the parameters of `command` (`name@major`) strictly.
+pub(crate) fn call_of(command: &str, params: &CValue) -> Result<LifeCall, LifeError> {
+    let (kind, verb) = Verb::from_command(command).ok_or(LifeError::bad("unknown command"))?;
+    let CValue::Obj(o) = params else { return Err(LifeError::bad("params is not an object")) };
+    call_from(kind, verb, o)
+}
+
 fn run(
     ctx: &mut LifeCtx<'_>,
     verb: Verb,
@@ -638,18 +683,7 @@ fn run(
     let entry = ctx.journal.commit(&prepared.event).map_err(|reason| LifeError::Journal { reason: echo(&reason) })?;
     ctx.store.apply(&prepared.change, entry);
     if let (Verb::Register, ArtifactId::Script(script)) = (verb, &id) {
-        // AUTO.REC.ADOPT: script registration records who authored the version, so an agent's
-        // version needs a person's adoption before release. Registering is not authoring: if
-        // any non-human authorship of this content is on record, a person who registers (or
-        // re-registers) it is not recorded as its author, so it stays unadopted until a person
-        // adopts it with `script.adopt_version@1`.
-        let digest = prepared.event.digest;
-        let target = Target::ScriptVersion { script: script.clone(), version: digest };
-        let non_human = ctx.provenance.authorships().iter().any(|a| a.target == target && !is_person(a.principal_kind));
-        let person_over_non_human = non_human && is_person(ctx.principal.kind());
-        if !person_over_non_human {
-            ctx.provenance.record_authorship(target, digest, ctx.principal, entry);
-        }
+        registered_by(ctx.provenance, script, prepared.event.digest, &ctx.principal.reference(), entry);
     }
     Ok(LifeResult::from_event(&prepared.event))
 }

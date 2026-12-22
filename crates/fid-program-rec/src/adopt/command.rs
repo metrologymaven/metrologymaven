@@ -357,12 +357,7 @@ fn commit(ctx: &mut AdoptCtx<'_>, prepared: &Prepared) -> Result<(), AdoptError>
 )]
 pub fn adopt_steps(ctx: &mut AdoptCtx<'_>, params: AdoptStepsParams) -> Result<AdoptStepsResult, AdoptError> {
     require_person(ctx.principal, &__fid_command_adopt_steps().def)?;
-    let selection = match (&params.steps, params.all_unadopted) {
-        (Some(steps), None | Some(false)) => Selection::Ids(steps),
-        (None, Some(true)) => Selection::AllUnadopted,
-        (Some(_), Some(true)) => return Err(AdoptError::bad("give steps or all_unadopted, not both")),
-        (None, None | Some(false)) => return Err(AdoptError::bad("give steps or all_unadopted")),
-    };
+    let selection = selection(&params)?;
     let human = ctx.principal.id().as_str().to_owned();
     let prepared = prepare_steps(ctx.store, ctx.programs, &human, &params.program, selection, &params.reviewed_digest)?;
     commit(ctx, &prepared)?;
@@ -401,6 +396,42 @@ pub fn adopt_version(ctx: &mut AdoptCtx<'_>, params: AdoptVersionParams) -> Resu
 }
 
 fid_commands![adopt_steps, adopt_version];
+
+fn selection(params: &AdoptStepsParams) -> Result<Selection<'_>, AdoptError> {
+    match (&params.steps, params.all_unadopted) {
+        (Some(steps), None | Some(false)) => Ok(Selection::Ids(steps)),
+        (None, Some(true)) => Ok(Selection::AllUnadopted),
+        (Some(_), Some(true)) => Err(AdoptError::bad("give steps or all_unadopted, not both")),
+        (None, None | Some(false)) => Err(AdoptError::bad("give steps or all_unadopted")),
+    }
+}
+
+/// Checks one call of `command` against the store and returns the event to commit and the
+/// result, changing nothing (the form a bus handler needs).
+pub(crate) fn plan(
+    store: &ProvenanceStore,
+    programs: &dyn Programs,
+    principal: &Principal,
+    command: &str,
+    params: &CValue,
+) -> Result<(AdoptEvent, CValue), AdoptError> {
+    let CValue::Obj(o) = params else { return Err(AdoptError::bad("params is not an object")) };
+    let human = principal.id().as_str();
+    if command == ADOPT_STEPS_COMMAND {
+        require_person(principal, &__fid_command_adopt_steps().def)?;
+        let p = steps_params(o)?;
+        let prepared = prepare_steps(store, programs, human, &p.program, selection(&p)?, &p.reviewed_digest)?;
+        let adopted = match &prepared.event {
+            AdoptEvent::Steps { steps, .. } => steps.iter().map(Uuid7::to_string).collect(),
+            AdoptEvent::Version { .. } => Vec::new(),
+        };
+        return Ok((prepared.event, AdoptStepsResult { adopted }.to_value()));
+    }
+    require_person(principal, &__fid_command_adopt_version().def)?;
+    let p = version_params(o)?;
+    let prepared = prepare_version(store, human, &p.script, &p.version_digest)?;
+    Ok((prepared.event, AdoptVersionResult { adopted: true }.to_value()))
+}
 
 // ------------------------------------------------------------------ parameter readers
 
