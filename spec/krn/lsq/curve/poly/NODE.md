@@ -65,7 +65,12 @@ Fits a polyline with a caller-given number of vertices to points ordered along a
 
 ## Open questions
 
-- None.
+- **Built, not flagged (2026-12-22).** `fid-fit` module `ls_poly` with the command `fit.ls_polyline@1`. AC-1 to AC-3 have tests (`tests/ls_poly.rs`, `fid-compose/tests/fit_more.rs`) against a reference made in 60-digit Decimal; of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **Other starts and another solver than the Design names.** Runs of equal length alone fail for segments of different lengths, so runs are also made by joining neighbours, and with few points by a search of the best cuts. The solver is a Levenberg-Marquardt of its own with block tridiagonal equations: `fid_solv::nlls` is dense, and its time grows with the square of the vertices for each point. There is no cap of 20 reassignment rounds, only `max_iter`.
+- **Free ends.** The sum of squares does not tell where an end lies along its segment. It is put to the foot of the outermost point.
+- **Order (REQ-003)** is judged on the result and, where the solver fails, on its start: on a rough start good points can seem out of order. The default `order_tol` of 0.1 mm is a choice of this project [unverified]. A closed outline is refused as `not_ordered`.
+- A bend that is too slight for the noise does not hold its vertex and is refused (`ill_conditioned`, measure `vertex`); the leaf does not name this case. The limit, a quarter of the shorter segment, is a choice of this project [unverified].
+- Measured on x86-64: 100 000 points and 100 vertices 0.07 s, a million points 0.56 s, 100 000 points and 1 024 vertices 0.14 s; the budget of 0.3 s is met.
 
 ## Children
 
