@@ -303,8 +303,7 @@ impl TanPlaneResult {
     /// The contract summary of a fit of `pts`: the feature (canonical, so its normal is
     /// sign-normalised); the residuals signed as the contract has them (`ls_lin` rule 6:
     /// positive on the normal's side), so `-depth` when the canonical normal is the outward
-    /// normal and `+depth` when the sign rule flipped it (the outward normal's first non-zero
-    /// component is negative); diagnostics `rank` = parameter count (1 for a
+    /// normal and `+depth` when the sign rule turned it round (`contract::sign_turns`); diagnostics `rank` = parameter count (1 for a
     /// fixed normal), `cond` = the certificate's condition estimate (0 for a fixed normal),
     /// `grad_norm` 0 and `iterations` 0 (iterate values are not values of record), stop
     /// `exchange` (`closed_form` for a fixed normal), and a contract certificate with the
@@ -326,7 +325,7 @@ impl TanPlaneResult {
         support.extend(r.contacts.iter().map(|&i| i as usize));
         let cert = contract::Certificate { support, gap };
         let flipped = match r.feature {
-            FittedFeature::Plane { n, .. } => n.iter().copied().find(|x| *x != 0.0).is_some_and(|x| x < 0.0),
+            FittedFeature::Plane { n, .. } => contract::sign_turns(&n),
             _ => false,
         };
         let mut residuals = contract_alloc(r.residuals.len())?;

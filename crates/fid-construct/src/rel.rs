@@ -10,9 +10,9 @@
 //! # Conventions
 //!
 //! - **One algorithm, one value.** Two lines have an angle and a distance, so those are two rows.
-//! - **No sign from a stored direction.** The sign of a stored direction carries no meaning: its
-//!   first component that is not 0 is positive (REQ-KRN.LSQ.TRAIT-007), so for a normal near z the
-//!   noise in x decides whether it points up or down. Where a value has two sides, the caller names
+//! - **No sign from a stored direction.** The sign of a stored direction carries no meaning: it
+//!   follows from the components (REQ-KRN.LSQ.TRAIT-007, D-098), so for some directions noise decides
+//!   which way it points. Where a value has two sides, the caller names
 //!   the positive one with a direction, `toward` ([`toward_params`]): the value is positive when the
 //!   first feature lies further that way than the second. Angles lie in `[0, pi/2]`, between lines
 //!   and planes without a sense.

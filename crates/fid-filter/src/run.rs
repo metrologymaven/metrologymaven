@@ -19,9 +19,11 @@
 //! 4. The fit of all points can be refused just because of the points that have to go: with outliers a
 //!    sphere looks flat to its fit, or seen from one side. For a policy on the points that is no obstacle.
 //!    For one on residuals the points are then fitted again with the thresholds `planarity_ratio_min` 1 and
-//!    `min_coverage` 0, only to have residuals to judge by. The final fit always has the thresholds of the
-//!    call. In both cases the record says with which error the fit of all points was refused, and has no
-//!    fit before the exclusion.
+//!    `min_coverage` 0, only to have residuals to judge by. That helps against a few points that stand out
+//!    by less than the size of the part. It does not against one far away: such a fit follows that point,
+//!    or is refused too, and the error is [`RunError::NoFirstFit`]; `ransac` is the policy for that. The
+//!    final fit always has the thresholds of the call. The record says with which error the fit of all
+//!    points was refused, and has no fit before the exclusion.
 //! 5. Residuals are computed from the features, for every fit, by one rule with the signs of `fid-fit`; a
 //!    feature without such a rule (slot, rectangle, curves) is refused by a policy on residuals. A point
 //!    whose residual, or its distance from their median, is at most [`ROUNDING`] times the largest coordinate
@@ -101,6 +103,8 @@ pub enum RunError {
     Policy(PolicyError),
     /// The record could not be made.
     Disclose(DiscloseError),
+    /// The points as they are cannot be fitted, and a policy on residuals needs a fit to judge by.
+    NoFirstFit(Box<FitError>),
     /// The caller cancelled the run.
     Cancelled,
 }
@@ -109,7 +113,7 @@ impl RunError {
     /// Stable code: that of the error inside.
     pub fn code(&self) -> &'static str {
         match self {
-            RunError::Fit(e) => e.code(),
+            RunError::Fit(e) | RunError::NoFirstFit(e) => e.code(),
             RunError::Policy(e) => e.code(),
             RunError::Disclose(e) => e.code(),
             RunError::Cancelled => "cancelled",
@@ -123,6 +127,11 @@ impl fmt::Display for RunError {
             RunError::Fit(e) => write!(f, "{}: {e}", e.code()),
             RunError::Policy(e) => e.fmt(f),
             RunError::Disclose(e) => e.fmt(f),
+            RunError::NoFirstFit(e) => write!(
+                f,
+                "{}: {e}; this policy judges by a fit of all points, and points far from the feature prevent one: the policy ransac needs none",
+                e.code()
+            ),
             RunError::Cancelled => write!(f, "cancelled"),
         }
     }
@@ -298,7 +307,12 @@ impl Run<'_> {
         // What cannot be fitted leniently either keeps its first error.
         let start = match &first {
             Ok(f) => f.clone(),
-            Err(e) => self.fitted(self.pts, &lenient).map_err(|_| e.clone())?,
+            Err(e) => match (self.fitted(self.pts, &lenient), e) {
+                (Ok(f), _) => f,
+                (Err(RunError::Cancelled), _) => return Err(RunError::Cancelled),
+                (Err(_), RunError::Fit(e)) => return Err(RunError::NoFirstFit(e.clone())),
+                (Err(_), e) => return Err(e.clone()),
+            },
         };
         let mut last: Option<Fitted> = None;
         let mut seen: Vec<Vec<u32>> = vec![Vec::new()];

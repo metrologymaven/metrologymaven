@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=@TITLE@
+Comment=@SUMMARY@
+Exec="@EXE@" %f
+Terminal=false
+Categories=Science;Engineering;
+MimeType=application/x-metrologymaven-project;

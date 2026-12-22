@@ -485,11 +485,11 @@ impl Composition {
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
-        activity: PathBuf,
+        activity: ActivityLog,
     ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
         // Written only while a recording is active (`capture.start_recording@1`).
-        let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
+        let activity = Arc::new(activity);
         let router = match &branches {
             Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
             None => SessionRouter::new(branch),
@@ -514,7 +514,8 @@ impl Composition {
     /// The bus of a process with no project open (REQ-005, REQ-006): free handlers and
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
-        let activity = std::env::temp_dir().join("fid-no-project-activity");
+        // Never a folder of its own: one in the shared temporary folder can be made first by another user.
+        let activity = ActivityLog::nowhere(self.manifests);
         let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
@@ -621,7 +622,9 @@ impl Composition {
             free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
+        let activity =
+            ActivityLog::new(root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
+        let mut bus = self.bus(handlers, record, table, activity)?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
             displays: self.free.displays.clone(),

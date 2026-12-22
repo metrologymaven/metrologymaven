@@ -225,8 +225,11 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
-    if all.contains_key("rejection") {
-        keys.push("rejection");
+    // These came later than the first values, or are there only when asked for.
+    for key in ["axis_bound", "optimum", "rejection"] {
+        if all.contains_key(key) {
+            keys.push(key);
+        }
     }
     let o = exactly(Some(value), "it", &keys)?;
 
@@ -256,7 +259,11 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.tangent() {
         keys.push("tangent");
     }
+    if o.contains_key("axis_bound") {
+        keys.push("axis_bound");
+    }
     let params = exactly(o.get("params"), "params", &keys)?;
+    crate::axis::check(command, o, params)?;
     if command.trust() {
         more::check_trust(params)?;
     }
@@ -273,6 +280,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let stats = fit_stats(command.primitive, o)?;
     more::check(command, o, stats.n, &stats)?;
+    if o.get("optimum").is_some_and(|w| *w != crate::proof::words(o)) {
+        return Err(wrong("optimum is not what the other members say"));
+    }
     if let Some(v) = o.get("rejection") {
         crate::reject::check(command, v, feature, stats)?;
     }

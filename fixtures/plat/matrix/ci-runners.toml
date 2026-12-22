@@ -1,0 +1,31 @@
+# Runner mapping of the PLAT.MATRIX.CI tests.
+
+[[runner]]
+os = "windows"
+version_min = "10.0.22000"
+arch = "x86_64"
+runner = "windows-latest"
+
+[[runner]]
+os = "ubuntu"
+version_min = "24.04"
+arch = "x86_64"
+runner = "ubuntu-24.04"
+
+[[runner]]
+os = "macos"
+version_min = "15"
+arch = "aarch64"
+runner = "macos-15"
+
+[[runner]]
+os = "ubuntu"
+version_min = "24.04"
+arch = "aarch64"
+runner = "ubuntu-24.04-arm"
+
+[[runner]]
+os = "ubuntu"
+version_min = "26.04"
+arch = "aarch64"
+runner = "ubuntu-26.04-arm"

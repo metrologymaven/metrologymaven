@@ -1,0 +1,12 @@
+# Upgrade codes of the Windows packages (spec node ECO.REL.PKG.WIN).
+#
+# Windows Installer recognises a newer version of a package by this code. Never change or reuse a
+# code once a release with it is published; add a row when an app is added.
+
+[upgrade_codes]
+fid = "7eb1806a-20ae-4050-aae2-ef2d007b4369"
+fid-verify = "842251ba-5224-46fa-9c35-f9ae68fbf642"
+inspect = "c2b0a28e-aa6c-412b-8fc3-307642e22654"
+network = "5c4d1627-067f-41a2-9e97-b197aa39572e"
+probe = "b9844926-6c74-4213-a7b9-a27e9e05c9c3"
+report = "89014a05-8f3e-4022-b1a2-11fb06a231f4"

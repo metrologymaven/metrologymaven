@@ -291,5 +291,9 @@ fixtures/outr/content/** -text
 fixtures/outr/repro/** -text
 fixtures/outr/launch/kit/** -text
 fixtures/outr/tut/** -text
+
+# ECO.REL.PKG notice fixtures: line ends are part of the case.
+fixtures/rel/notices/crates/** -text
+
 # Candidates of reference data (UNC.RDL.FREEZE): every file is digested byte for byte.
 data/rdl/** -text

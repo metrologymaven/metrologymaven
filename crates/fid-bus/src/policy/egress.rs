@@ -84,8 +84,7 @@ use fid_journal::EntryTime;
 use fid_registry::{CommandDef, DefError, Network};
 use fid_store::cas::{BlobStore, CasError, ChunkManifest, CHUNK_SIZE};
 use fid_store::settings::{
-    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
-    SettingsRegistry, Sources,
+    resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning, SettingsRegistry, Sources,
 };
 use fid_types::{Digest, SideEffect};
 use std::collections::hash_map::RandomState;
@@ -474,6 +473,8 @@ impl std::error::Error for DestinationsError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Destinations {
     map: BTreeMap<DestinationId, Destination>,
+    /// Why the machine settings are not used, if they are not.
+    refused: Option<String>,
 }
 
 impl Destinations {
@@ -549,7 +550,7 @@ impl Destinations {
                 .map_err(|e| DestinationsError(format!("destination {id} has no canonical form: {}", e.code())))?;
             map.insert(id.clone(), Destination { id, kind, digest });
         }
-        Ok(Destinations { map })
+        Ok(Destinations { map, refused: None })
     }
 
     /// Reads [`DESTINATIONS_KEY`] through the settings layer (CORE.STO.SET, read only), with
@@ -571,33 +572,43 @@ impl Destinations {
     }
 
     /// The production path: reads [`DESTINATIONS_KEY`] from this machine's real settings
-    /// files, located by `fid_store::settings::machine_config_dir` (Windows
-    /// `%ProgramData%`, macOS `/Library/Application Support`, other Unix `/etc`, then
-    /// `fiducial/settings.json`) and `user_config_dir` for the user scope, whose values of
-    /// this key are ignored. Fails closed when the machine folder cannot be located; the
-    /// caller then uses [`Destinations::default`] (none).
+    /// files, read by `FileStore::machine` (never through the environment, which a caller controls) and
+    /// located by `user_config_dir` for the user scope, whose values of this key are ignored. Fails
+    /// closed when somebody who is no administrator can change the machine settings (D-101) or the value
+    /// is not valid; the caller then uses [`Destinations::refused`].
     pub fn from_machine_settings() -> Result<(Destinations, Vec<SettingWarning>), DestinationsError> {
         let os = std::env::consts::OS;
         let env = |k: &str| std::env::var_os(k);
-        let machine_path = machine_config_dir(os, env)
-            .ok_or_else(|| DestinationsError("the machine settings folder is unknown".into()))?;
+        let machine = FileStore::machine().map_err(|e| DestinationsError(e.to_string()))?;
         // The user scope may not hold this key; when its folder is unknown, an empty path is
         // read as a missing file.
         let user_path = user_config_dir(os, env).unwrap_or_default();
-        let machine = FileStore::new(Scope::Machine, machine_path)
-            .map_err(|_| DestinationsError("the machine settings file cannot be opened".into()))?;
         let user = FileStore::new(Scope::User, user_path)
             .map_err(|_| DestinationsError("the user settings file cannot be opened".into()))?;
-        Destinations::from_settings(&Sources { project: None, user: &user, machine: &machine })
+        let (found, warnings) =
+            Destinations::from_settings(&Sources { project: None, user: &user, machine: &machine })?;
+        if let Some(w) =
+            warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(DESTINATIONS_KEY))
+        {
+            return Err(DestinationsError(format!("{}: {w}", machine.path().display())));
+        }
+        Ok((found, warnings))
+    }
+
+    /// No destinations, because the machine settings are not used: every send is refused with this
+    /// reason (D-101).
+    pub fn refused(why: &DestinationsError) -> Destinations {
+        Destinations { map: BTreeMap::new(), refused: Some(why.to_string()) }
     }
 
     /// The destination with exactly this ID text; `bad_destination` if the text is not a
     /// valid ID or no destination has it.
     pub fn lookup(&self, id: &str) -> Result<&Destination, BusError> {
         let shown: String = id.chars().take(64).filter(|c| c.is_ascii_graphic()).collect();
-        DestinationId::new(id)
-            .and_then(|i| self.map.get(&i))
-            .ok_or_else(|| bad_destination(&format!("destination {shown:?} is not configured")))
+        DestinationId::new(id).and_then(|i| self.map.get(&i)).ok_or_else(|| {
+            let why = self.refused.as_ref().map_or_else(String::new, |why| format!(": {why}"));
+            bad_destination(&format!("destination {shown:?} is not configured{why}"))
+        })
     }
 
     /// Every destination, by ID.

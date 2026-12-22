@@ -96,7 +96,7 @@ fn branches_compare_through_the_root() {
     use fid_uuid::Uuid;
     let key = |n: u8| Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap();
     let mut w = Workspace::default();
-    let actor = || Actor { principal: "user:a", kind: PrincipalKind::Human };
+    let actor = || Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
     for (n, parent, shift) in [(1, None, "1"), (2, Some(1), "2"), (3, Some(2), "4"), (4, Some(1), "-8")] {
         let parent = parent.map_or(String::new(), |p| format!(r#","parent":"{}""#, key(p)));
         let params = format!(

@@ -16,9 +16,10 @@
 //! or evenly spaced sections) has no certificate and stands on the cross-check or the duality gap.
 //! Every other `fid-fit` refusal passes through typed as `simulation_failed{label:code}`.
 //!
-//! An **internal** cylinder (a bore) needs the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`),
-//! which is not built: it is refused before anything is fitted,
-//! `unsupported_datum_type_p1a{label}`; no axis is ever made up for it.
+//! An **internal** cylinder (a bore) is simulated by the maximum inscribed cylinder
+//! (`KRN.ENV.MIC.CYL`) through [`super::bore_sim`], when the chain names it (`fit.cylinder.mi@1.0.0`).
+//! Without it the bore is refused before anything is fitted, `unsupported_datum_type_p1a{label}`; no
+//! other fit ever stands in for it.
 //!
 //! # Orientation constraint per datum (pinned)
 //!
@@ -47,6 +48,7 @@
 //! D0: `fid-fit`'s envelope with the pinned seed [`MCC_SEED`] (eight seeded starts for a free
 //! direction, one for a fixed one), and the planar path's own D0 rules.
 
+use super::bore_sim::simulate_bore;
 use super::build::{build_drf, DatumKind, Dof, DrfError, SimGeometry, SimulatedDatum, MAX_DATUMS, UNIT_TOL};
 use super::plane_sim::{
     about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, Ctx, DatumEvidence,
@@ -71,7 +73,7 @@ pub fn mcc_algorithm_id() -> String {
 pub enum CylinderSide {
     /// A shaft, boss or pin: material inside (simulated by the minimum circumscribed cylinder).
     External,
-    /// A bore or hole: material outside (needs the maximum inscribed cylinder, not built).
+    /// A bore or hole: material outside (simulated by the maximum inscribed cylinder).
     Internal,
 }
 
@@ -118,26 +120,29 @@ pub struct MeasuredFeature<'a> {
     pub kind: MeasuredKind,
 }
 
-/// The simulators the DMT row's chain names: at most one tangential plane and at most one
-/// cylinder envelope.
+/// The simulators the DMT row's chain names: at most one tangential plane, one circumscribed cylinder
+/// for shafts and one inscribed cylinder for bores.
 #[derive(Debug, Clone)]
 pub struct Simulators {
     plane: Option<(AlgId, TanVariant)>,
     cylinder: Option<AlgId>,
+    bore: Option<AlgId>,
 }
 
 impl Simulators {
     /// From the algorithm IDs of the chain's association steps: each must be one of `fid-fit`'s
     /// tangential planes (`fit.plane.tan_*@1.0.0`) or its minimum circumscribed cylinder
-    /// (`fit.cylinder.mc@1.0.0`), at most one of each (`unsupported_simulator{alg}` otherwise,
+    /// (`fit.cylinder.mc@1.0.0`) or its maximum inscribed one (`fit.cylinder.mi@1.0.0`), at most one of each (`unsupported_simulator{alg}` otherwise,
     /// naming the offending or repeated step; `unsupported_simulator{none}` for no step).
     pub fn from_association(algs: &[&AlgId]) -> Result<Simulators, SimError> {
         if algs.is_empty() {
             return Err(SimError::UnsupportedSimulator { alg: "none".to_owned() });
         }
         const MCC_ALG_ID: &str = "fit.cylinder.mc@1.0.0";
+        const MIC_ALG_ID: &str = "fit.cylinder.mi@1.0.0";
         let mut plane: Option<(AlgId, TanVariant)> = None;
         let mut cylinder: Option<AlgId> = None;
+        let mut bore: Option<AlgId> = None;
         for alg in algs {
             let bad = || SimError::UnsupportedSimulator { alg: alg.as_str().to_owned() };
             if let Some(v) = variant_of(alg) {
@@ -150,11 +155,16 @@ impl Simulators {
                     return Err(bad());
                 }
                 cylinder = Some((*alg).clone());
+            } else if alg.as_str() == MIC_ALG_ID {
+                if bore.is_some() {
+                    return Err(bad());
+                }
+                bore = Some((*alg).clone());
             } else {
                 return Err(bad());
             }
         }
-        Ok(Simulators { plane, cylinder })
+        Ok(Simulators { plane, cylinder, bore })
     }
 
     /// The plane simulator, if the chain names one.
@@ -165,6 +175,11 @@ impl Simulators {
     /// The cylinder simulator, if the chain names one.
     pub fn cylinder(&self) -> Option<&AlgId> {
         self.cylinder.as_ref()
+    }
+
+    /// The bore simulator, if the chain names one.
+    pub fn bore(&self) -> Option<&AlgId> {
+        self.bore.as_ref()
     }
 }
 
@@ -182,7 +197,7 @@ enum Hold {
     AboutZ(V3),
 }
 
-fn fit_error(label: &str, e: FitError) -> SimError {
+pub(super) fn fit_error(label: &str, e: FitError) -> SimError {
     match e {
         FitError::FlaggedFit { .. } => SimError::FlaggedFit { label: label.to_owned() },
         other => SimError::Fit { label: label.to_owned(), code: other.code() },
@@ -247,14 +262,14 @@ pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(Fit
 
 /// How an envelope was obtained and accepted, beyond its geometry (hashed by
 /// [`cylinder_digest`]).
-struct Identity<'a> {
-    alg: &'a str,
-    seed: u64,
-    optimality: &'a str,
-    orientation: &'a str,
-    max_violation: f64,
+pub(super) struct Identity<'a> {
+    pub alg: &'a str,
+    pub seed: u64,
+    pub optimality: &'a str,
+    pub orientation: &'a str,
+    pub max_violation: f64,
     /// The cross-check outcome and its work: cap tests, full tests, deepest level.
-    cross_check: Option<(&'a str, [u32; 3])>,
+    pub cross_check: Option<(&'a str, [u32; 3])>,
 }
 
 /// SHA-256 of `fid.gdt-drf-cylinder-fit/2\n`, then, each text followed by `\n`: the algorithm
@@ -265,7 +280,14 @@ struct Identity<'a> {
 /// `none` for a fit that rests on its cross-check or duality gap alone. The
 /// selected envelope's identity (`fid-fit` has no output digest for it yet): a change in the
 /// algorithm, seed, acceptance or the way the cross-check passed changes it, so replay sees it.
-fn cylinder_digest(p: V3, d: V3, r: f64, contacts: &[u32], cert: Option<&Digest>, id: &Identity<'_>) -> Digest {
+pub(super) fn cylinder_digest(
+    p: V3,
+    d: V3,
+    r: f64,
+    contacts: &[u32],
+    cert: Option<&Digest>,
+    id: &Identity<'_>,
+) -> Digest {
     let mut b = Vec::with_capacity(160 + 4 * contacts.len() + 80);
     b.extend_from_slice(b"fid.gdt-drf-cylinder-fit/2\n");
     let seed = id.seed.to_string();
@@ -308,8 +330,16 @@ pub fn simulate_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<
     accept_cylinder(label, &m, fixed.is_some())
 }
 
-fn fit_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(V3, V3, DatumEvidence), SimError> {
-    let (accepted, ev) = simulate_cylinder(label, xyz, fixed)?;
+fn fit_cylinder(
+    label: &str,
+    xyz: &[f64],
+    side: CylinderSide,
+    fixed: Option<V3>,
+) -> Result<(V3, V3, DatumEvidence), SimError> {
+    let (accepted, ev) = match side {
+        CylinderSide::External => simulate_cylinder(label, xyz, fixed)?,
+        CylinderSide::Internal => simulate_bore(label, xyz, fixed)?,
+    };
     match accepted.feature {
         FittedFeature::Cylinder { p, d, .. } => Ok((p, d, ev)),
         _ => Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" }),
@@ -344,7 +374,7 @@ pub fn build_measured_drf(
         nominals.push(unit(f.nominal).ok_or_else(invalid)?);
         match f.kind {
             MeasuredKind::Plane if sims.plane.is_none() => return Err(none()),
-            MeasuredKind::Cylinder(CylinderSide::Internal) => {
+            MeasuredKind::Cylinder(CylinderSide::Internal) if sims.bore.is_none() => {
                 return Err(SimError::UnsupportedDatumType { label: f.label.to_owned() })
             }
             MeasuredKind::Cylinder(CylinderSide::External) if sims.cylinder.is_none() => return Err(none()),
@@ -419,14 +449,15 @@ pub fn build_measured_drf(
                 pending_plane_digests.push((evidence.len(), encoded));
                 (plane_of(f.label, &r)?, ev, alg.clone())
             }
-            MeasuredKind::Cylinder(_) => {
-                let alg = sims.cylinder.as_ref().ok_or_else(none)?;
+            MeasuredKind::Cylinder(side) => {
+                let sim = if side == CylinderSide::Internal { &sims.bore } else { &sims.cylinder };
+                let alg = sim.as_ref().ok_or_else(none)?;
                 let fixed = match hold {
                     Hold::Free => None,
                     Hold::Fixed(axis) => Some(sign_toward(axis, nominal)),
                     Hold::AboutZ(_) => return Err(SimError::OrientationUnsupported { label: f.label.to_owned() }),
                 };
-                let (point, d, ev) = fit_cylinder(f.label, f.xyz, fixed)?;
+                let (point, d, ev) = fit_cylinder(f.label, f.xyz, side, fixed)?;
                 (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg.clone())
             }
         };

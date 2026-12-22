@@ -212,7 +212,7 @@ fn a_second_parallel_plane_is_redundant() {
 
 // ------------------------------------------------------------------ the command
 
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 
 fn key(n: u8) -> Uuid {
     Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap()

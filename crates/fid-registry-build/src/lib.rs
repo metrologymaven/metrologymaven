@@ -114,6 +114,16 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).collect())
 }
 
+/// The two doctor commands of `PLAT.DOCTOR.CMD`, both R0. Their handlers are in `fid-doctor`, an
+/// app-layer crate this one cannot depend on.
+fn doctor_defs() -> Result<Vec<CommandDef>, DefError> {
+    let CValue::Arr(defs) = fid_canon::parse(include_bytes!("doctor.json")).map_err(|_| DefError::Json("doctor"))?
+    else {
+        return Err(DefError::Json("doctor"));
+    };
+    defs.into_iter().map(CommandDef::from_value).collect()
+}
+
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
 /// RPT.MODEL.TMPL.VER (`report.save_template@1`, `report.apply_template@1`,
 /// `report.show_template@1`, `report.list_template@1`), the six balloon register commands
@@ -170,7 +180,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 42] = [
+pub const SOURCES: [Source; 43] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -194,6 +204,7 @@ pub const SOURCES: [Source; 42] = [
     },
     Source { krate: "fid-dec", defs: || Ok(fid_dec::command_defs()) },
     Source { krate: "fid-dep", defs: dep_defs },
+    Source { krate: "fid-doctor", defs: doctor_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
@@ -205,7 +216,14 @@ pub const SOURCES: [Source; 42] = [
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
-    Source { krate: "fid-ors", defs: fid_ors::command_defs },
+    Source {
+        krate: "fid-ors",
+        defs: || {
+            let mut defs = fid_ors::command_defs()?;
+            defs.extend(fid_ors::run::declarations().into_iter().map(|d| d.def));
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
     Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },

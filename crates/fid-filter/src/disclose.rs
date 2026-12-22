@@ -34,8 +34,8 @@
 //!
 //! [`ImpactDisclosure::new`] checks, for `before` then `after`: the feature passes
 //! `fid_fit`'s [`FittedFeature::canonical`] validation ([`DiscloseError::Fit`]); every
-//! direction that `canonical` sign-normalises satisfies the sign rule (first component that is
-//! not `±0.0` positive, no `-0.0` component) and every orientation axis (cone, paraboloid) has
+//! direction that `canonical` sign-normalises satisfies the sign rule (`fid_fit`'s
+//! [`sign_turns`] leaves it as it is, no `-0.0` component) and every orientation axis (cone, paraboloid) has
 //! no `-0.0` component, every direction and axis has unit length
 //! (`|red::sum_sq(u) - 1| <= UNIT_LENGTH_TOL`, a few ulp), and a slot's `length` and `width`
 //! are not `-0.0` ([`DiscloseError::NotCanonical`]): the record stores the values it is given,
@@ -84,7 +84,7 @@
 
 use core::fmt;
 
-use fid_fit::contract::{encode_feature, AlgorithmId, FitError, FittedFeature, Primitive, ResidualStats};
+use fid_fit::contract::{encode_feature, sign_turns, AlgorithmId, FitError, FittedFeature, Primitive, ResidualStats};
 use fid_num::{red, NumError};
 use fid_types::Digest;
 
@@ -628,10 +628,10 @@ fn is_negative_zero(x: f64) -> bool {
     x == 0.0 && x.is_sign_negative()
 }
 
-/// The sign rule of `fid_fit::contract::normalize_direction`, checked: the first component
-/// that is not `±0.0` is positive, and no component is `-0.0`.
+/// The sign rule of `fid_fit::contract::normalize_direction`, checked: it does not turn `u` round, and no
+/// component is `-0.0`.
 fn sign_normalised(u: &[f64]) -> bool {
-    !u.iter().any(|&x| is_negative_zero(x)) && matches!(u.iter().find(|&&x| x != 0.0), Some(&x) if x > 0.0)
+    !u.iter().any(|&x| is_negative_zero(x)) && !sign_turns(u)
 }
 
 /// Largest accepted `|‖u‖² - 1|` of a direction: a few units in the last place of 1, the

@@ -294,8 +294,8 @@ fn output_bits() {
     assert_eq!(
         h.map(|h| h.finish()),
         [
-            "sha256:ccb92cf3797a0b18b03aaef05c596a5d4406e39a8ec6f2cef3f3bca22662254d",
-            "sha256:0c4596b1fd14a3276b06c65e1015870aacfb228e1f18b4099bdf33c2cc80b5d2"
+            "sha256:e34d5f554b1f14431fa4e40f3e9485c88203c512df47b89101e4b218d26ce42d",
+            "sha256:735325481496ac54729236973a641ec0e4036627b9e2beb2e56c5cf2f3bcfd68"
         ]
     );
 }

@@ -2,7 +2,7 @@
 #
 # `eu_distribution` says whether people in the EU can get the files there. `cargo xtask rel gate`
 # closes such a venue until counsel has reviewed the project's position under the Cyber Resilience Act
-# (gate `qual-cra`). The other fields are for `rel manifest`, which is not built yet.
+# (gate `qual-cra`). `cargo xtask rel manifest` reads the other fields.
 
 [[venue]]
 id = "gh-releases"

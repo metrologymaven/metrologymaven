@@ -156,9 +156,13 @@ fn a_cylinder_with_spikes_as_typed() {
     let mut t = open(&base, OpenMode::Write);
     let value = stored(&mut t, &text_at(&result, &["element"]).unwrap());
     assert_eq!(numbers(&find(&value, "excluded").unwrap()), whole(&rounds[rounds.len() - 1]));
-    // The result names the points too, and has nothing to warn of for a least-squares fit.
+    // The result names the points too, and warns: a spike and a defect look the same to a policy.
     assert_eq!(numbers(&member(&rejection, &["excluded"])), whole(&rounds[rounds.len() - 1]));
-    assert_eq!(member(&rejection, &["warning"]), CValue::Null);
+    assert!(text_at(&rejection, &["warning"]).unwrap().contains("defect"));
+    assert_eq!(member(&rejection, &["excluded_cut"]), CValue::Null);
+    // Whoever looks at the feature later reads the same.
+    assert_eq!(find(&value, "warning"), Some(member(&rejection, &["warning"])));
+    assert_eq!(find(&value, "optimum"), Some(s("not proven to be the best one")));
     drop(t);
 
     let (_, one) = call("robust_scale", "3", "1", &[]);
@@ -218,12 +222,48 @@ fn a_seeded_consensus_is_the_same_again() {
     form[2].1 = s("fit.plane.mz");
     let form = fitted(send(&mut t, "fit.reject_outliers@1", obj(&form)));
     assert_eq!(numbers(&member(&form, &["rejection", "excluded"])).len(), 100);
-    assert!(numbers(&member(&form, &["rejection", "excluded_count"]))[0] > 100.0);
-    assert!(text_at(&form, &["rejection", "warning"]).unwrap().contains("defect"), "{form:?}");
+    let all = numbers(&member(&form, &["rejection", "excluded_count"]))[0];
+    let cut = text_at(&form, &["rejection", "excluded_cut"]).unwrap();
+    assert!(all > 100.0 && cut.contains(&format!("first 100 of {all}")), "{cut}");
+    assert!(text_at(&form, &["rejection", "warning"]).unwrap().contains("extreme points"), "{form:?}");
     drop(t);
     assert!(made.len() == 10, "{}", made.len());
     let mut t = open(&base, OpenMode::Write);
     for (more, digest) in made {
         assert_eq!(member(&fitted(send(&mut t, "fit.reject_outliers@1", obj(&more))), &["digest"]), digest);
     }
+}
+
+/// A dent of 50 um in a face goes with the outliers, and the rest looks good: only the warning tells.
+#[test]
+fn a_dent_does_not_go_without_a_word() {
+    let base = temp_dir("fit-reject-dent");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let points: Vec<[f64; 3]> = (0..300)
+        .map(|i| {
+            let k = f64::from(i);
+            let dent = if i < 6 { -5e-5 } else { 0.0 };
+            let (x, y) =
+                if i < 6 { (0.02 + 1e-3 * k, 0.02) } else { ((k * 0.618).fract() * 0.1, (k * 0.414).fract() * 0.1) };
+            [x, y, 3e-6 * ((k * 0.732).fract() - 0.5) + dent]
+        })
+        .collect();
+    let id = given(&mut t, "face", &points);
+    let call = |k: f64| {
+        obj(&[
+            ("element", s(&id)),
+            ("name", s("f")),
+            ("fit", s("fit.plane.ls")),
+            ("policy", s("robust_scale")),
+            ("k", CValue::Num(k)),
+            ("max_iterations", CValue::Num(20.0)),
+        ])
+    };
+    let result = fitted(send(&mut t, "fit.reject_outliers@1", call(5.0)));
+    assert_eq!(numbers(&member(&result, &["rejection", "excluded"])), whole(&["0", "1", "2", "3", "4", "5"]));
+    assert!(numbers(&member(&result, &["stats", "max"]))[0] < 1e-5);
+    assert!(text_at(&result, &["rejection", "warning"]).unwrap().contains("dent"));
+    let result = fitted(send(&mut t, "fit.reject_outliers@1", call(1e5)));
+    assert_eq!(member(&result, &["rejection", "warning"]), CValue::Null);
 }

@@ -212,8 +212,13 @@ fn as_who(base: &Path, kind: PortKind, person: bool, open: bool) -> Track {
 
 fn freeze_as(base: &Path, person: bool, name: &str) -> Envelope {
     let digest = reviewed();
-    let params =
-        [("name", name), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
+    let params = [
+        ("name", name),
+        ("from", "root:in/reviewed"),
+        ("source_digest", &digest),
+        ("result_digest", &digest),
+        ("select", "root:in/sel.txt"),
+    ];
     ask(&mut as_who(base, PortKind::Cli, person, true), FREEZE, &params)
 }
 
@@ -266,10 +271,15 @@ fn a_person_freezes_a_release_once() {
     let path = |rel: &str| base.join(rel).to_str().unwrap().to_owned();
     let (from, select) = (path("in/reviewed"), path("in/sel.txt"));
     let digest = reviewed();
+    let CValue::Obj(mut covered) = expected.clone() else { panic!() };
+    covered.remove("suite_digest");
+    covered.insert("name".into(), CValue::Str("rdl-release-1.0.0".into()));
+    let other = fid_canon::digest(&CValue::Obj(covered)).unwrap().to_string();
     let params = [
         ("name", "rdl-release-1.0.0"),
         ("from", from.as_str()),
         ("source_digest", digest.as_str()),
+        ("result_digest", other.as_str()),
         ("select", select.as_str()),
     ];
     let e = ask(&mut as_who(&base, PortKind::Cli, true, true), FREEZE, &params);
@@ -326,8 +336,13 @@ fn the_shipped_program_cannot_freeze_yet() {
 fn nobody_but_a_person_freezes() {
     let base = freezing("freeze-who");
     let digest = reviewed();
-    let params =
-        [("name", FIXTURE), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
+    let params = [
+        ("name", FIXTURE),
+        ("from", "root:in/reviewed"),
+        ("source_digest", &digest),
+        ("result_digest", &digest),
+        ("select", "root:in/sel.txt"),
+    ];
     for (kind, person, open) in
         [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
     {

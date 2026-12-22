@@ -5,7 +5,7 @@
 use fid_canon::CValue;
 use fid_fit::contract::{CommandRow, Method, Primitive, StopReason};
 use fid_fit::tan_rock::TanVariant;
-use fid_fit::{ls_lin, ls_rnd, tan_line, tan_plane};
+use fid_fit::{ls_lin, ls_rnd, tan_cyl, tan_line, tan_plane};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
@@ -209,7 +209,7 @@ fn result_schema(c: &FitCommand) -> CValue {
     // These are given in space, though they are fitted in a plane.
     let flat = c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle);
     let (n, place) = if flat { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
-    let sign = "The first component that is not 0 is positive.";
+    let sign = "The last component of a size of at least 0.4375 is positive, whatever the side of the material.";
     let part = |key: &'static str| match key {
         "c" => coordinates(n, length(), &format!("Centre.{place}")),
         "a" | "b" => saying(length(), "Half the longer (a) or the shorter (b) axis."),
@@ -258,7 +258,8 @@ fn result_schema(c: &FitCommand) -> CValue {
         members.push(("off_plane", saying(object(&["max", "min"], off), d)));
     }
     members.extend(more::result(c));
-    let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    // Only when asked for.
+    let required: Vec<&str> = members.iter().map(|(k, _)| *k).filter(|k| *k != "axis_bound").collect();
     object(&required, members)
 }
 
@@ -338,6 +339,7 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     let algorithms: Vec<String> = if c.tangent() {
         let of = |v: &TanVariant| match c.primitive {
             Primitive::Plane => tan_plane::algorithm_id(*v),
+            Primitive::Cylinder => tan_cyl::algorithm_id(*v),
             _ => tan_line::algorithm_id(*v),
         };
         TanVariant::ALL.iter().map(|v| of(v).to_string()).collect()
