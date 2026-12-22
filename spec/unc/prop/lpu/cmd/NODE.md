@@ -77,7 +77,7 @@ Reuses `fixtures/unc/select/ring.fidproj` (CC-BY-4.0).
   - `fixtures/unc/select/ring.fidproj` (AC-1) does not exist, and no result that this program evaluates is stored in a project yet. The tests use a results file instead.
   - AC-4 replays a Command Program, and `fid-program` has no handler in the program yet. The tests show that the same call gives the same bytes in another session.
   - AC-H1 needs operators for products and ratios in the kernel, and for H.1 a coverage factor from effective degrees of freedom. Neither the operators nor a place for the degrees of freedom of an input in `uncertainty-model/v1` exist. The hypothesis is untested, neither supported nor refuted.
-- **What the model gives is not checked against the measured value.** `y` and `value` are both shown. They differ if the model corrects the value, and also if somebody bound a model that has nothing to do with it. `UNC.PROP.SELECT` has to decide what that means before a number is attached to a result.
+- **The value of the model and the measured value** are both shown. If they differ, the mark `value_differs` holds back a release (D-089 rule 10). `UNC.PROP.SELECT` has to decide which of them is reported before that can be lifted. A one-sided effect with a mean (rule 5) is held back by this as well.
 - **Quantities that cannot be negative** are recognised by the `quantity_kind` that the model gives an input (`form`, `runout`, `position_deviation`). A flatness that a model calls a `length` gets no mark.
 
 ## Children

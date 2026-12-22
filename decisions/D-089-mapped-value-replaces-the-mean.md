@@ -43,6 +43,13 @@ Let an input declare a distribution with mean `m` and standard uncertainty `u`.
 
 An input that is mapped to `model` keeps its distribution unchanged.
 
+### Added after the review of the first command (2026-12-22)
+
+The review ran `unc.propagate_lpu@1` on projects and found two cases that the rules above let pass. Both additions only refuse or mark more.
+
+9. **The value of another characteristic is of the same measurement.** A stage of a project is one measured part, or one repetition. The value comes from the stage of the result that is evaluated, whichever stage is active, and is refused if that stage has none. Before, it came from the active stage, so a value of one part could be combined with that of another. In the implicit stage nobody has said for which part a file is; values of different files, or with different part labels, are marked `part_unclear`.
+10. **A model whose value is not the measured one is held back.** If the output of the model at the estimates is not equal to the measured value, bit for bit, the result is flagged `value_differs` and cannot be released. Rule 1 looks at operators, but a plain sum corrects a value as well, as soon as an input that nobody measured has a mean other than zero. A model that does not use the value at all is found too. So is one that calculates a characteristic from others, where the two differ by rounding or more. What the reported value is in these cases is for `UNC.PROP.SELECT` to say.
+
 ## Why not something else
 
 | Alternative | Why not |
