@@ -272,6 +272,8 @@ pub struct SourceRow {
     pub value: Option<String>,
     /// Unit text.
     pub unit: Option<String>,
+    /// The unit is not that of the source: it states none, and the caller of the import gave this one.
+    pub unit_given: bool,
     /// The status as the importer classified it.
     pub status: SourceStatus,
     /// The status text as the source wrote it.
@@ -469,6 +471,7 @@ pub struct TranscribedResult {
     evaluation_basis: EvaluationBasis,
     value: SourceText,
     unit: Option<SourceText>,
+    unit_given: bool,
     uncertainty: UncertaintyStatement,
     outcome: Outcome,
     reason: Option<NotDecidableReason>,
@@ -811,6 +814,7 @@ pub fn transcribe_with_fields(
             evaluation_basis,
             value: SourceText::new(value_text),
             unit: text(&row.unit),
+            unit_given: row.unit_given,
             uncertainty: uncertainty.clone(),
             outcome,
             reason,
@@ -818,7 +822,7 @@ pub fn transcribe_with_fields(
             input_digest: source.file_sha256,
             as_reported: AsReported {
                 value: SourceText::new(value_text),
-                unit: text(&row.unit),
+                unit: text(&row.unit).filter(|_| !row.unit_given),
                 status: text(&row.status_text),
                 uncertainty: text(&row.uncertainty),
                 decision_rule: text(&row.decision_rule),

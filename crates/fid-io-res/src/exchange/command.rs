@@ -40,6 +40,10 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(bad()) };
     props.remove("options");
     let required = if name.starts_with("import.") {
+        if let Some(Obj(unit)) = props.get_mut("unit") {
+            // What it means for a table stands in help.json.
+            unit.remove("description");
+        }
         props.insert("source_software".into(), string());
         props.insert("source_version".into(), string());
         props.insert("create_missing".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
@@ -168,6 +172,7 @@ pub fn prepare<'a>(
     params.source = io_handle(&params.source);
     let source = field(values, "source").map_err(diagnostic)?;
     input.file = source.and_then(|s| s.rsplit(['/', '\\', ':']).next()).filter(|name| !name.is_empty());
+    input.unit = params.unit.map(|u| u.symbol());
     let command = import_command(input, table).map_err(diagnostic)?;
     command.prepare(env, &params, blobs)
 }

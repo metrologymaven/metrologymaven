@@ -36,6 +36,7 @@ pub fn read(bytes: &[u8], b: &mut Budget) -> Result<History> {
         by_name: BTreeMap::new(),
         create_missing: true,
         file: None,
+        unit: None,
     };
     let Batch { transcription, .. } = aqdef::r#in::import(bytes, &input).map_err(|e| e.code)?;
     let record = transcription.record();

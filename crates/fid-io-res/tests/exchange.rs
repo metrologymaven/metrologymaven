@@ -25,6 +25,7 @@ fn input() -> Input<'static> {
         by_name: BTreeMap::new(),
         create_missing: true,
         file: None,
+        unit: None,
     }
 }
 #[test]
@@ -330,7 +331,7 @@ fn command_roundtrip() {
 /// for one characteristic or for all, and a reading without one gets none.
 #[test]
 fn a_dfq_keeps_times_and_nominals() {
-    let head = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2101/1 1,0\nK2001/2 B\n";
+    let head = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK2101/1 1,0\nK2001/2 B\nK2142/2 mm\n";
     let text = format!(
         "{head}K0004/1/1 01.03.2026/08:00:00\nK0001/1/1 1,01\nK0001/2/1 2\nK0001/1/2 1,02\nK0001/2/2 2\nK0001/1/3 1\n\
          K0004/0/2 2026-03-01T09:00:00+01:00\n"
@@ -353,7 +354,7 @@ fn a_dfq_keeps_times_and_nominals() {
 #[test]
 fn a_dfq_time_without_its_reading_is_named() {
     let read = |lines: &str| {
-        let text = format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\n{lines}");
+        let text = format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\n{lines}");
         let batch = dfq::import(text.as_bytes(), &input()).unwrap();
         let of = |r: &fid_io_res::trans::model::TranscribedResult| {
             r.as_reported().measured_at.as_ref().map_or(String::new(), |t| t.escaped())

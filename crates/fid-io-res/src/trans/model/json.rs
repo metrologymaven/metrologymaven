@@ -141,6 +141,9 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
         ("input_digests", CValue::Arr(r.input_digests().iter().map(d).collect())),
         ("as_reported", reported),
     ]);
+    if let (CValue::Obj(fields), true) = (&mut result, r.unit_given) {
+        fields.insert("unit_given".into(), CValue::Bool(true));
+    }
     if let (CValue::Obj(fields), Some(line)) = (&mut result, r.source_line) {
         fields.insert("source_line".into(), CValue::U64(line.into()));
     }

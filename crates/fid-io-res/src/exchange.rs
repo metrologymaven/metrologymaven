@@ -31,10 +31,13 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
+pub type Warning = (&'static str, String);
 #[derive(Debug)]
 pub struct Batch {
     pub transcription: Transcription,
-    pub warnings: Vec<(&'static str, String)>,
+    pub warnings: Vec<Warning>,
+    /// How many rows without a unit got that of the caller, if one was given.
+    pub units_filled: Option<usize>,
     pub dropped: Vec<Error>,
     pub normalized: usize,
     pub map: Option<CValue>,
@@ -51,6 +54,8 @@ pub struct Input<'a> {
     pub create_missing: bool,
     /// Name of the file, without its folder. The record of the import is called like it.
     pub file: Option<&'a str>,
+    /// The unit that the caller gives for the rows that state none.
+    pub unit: Option<&'a str>,
 }
 
 /// What people call a result: its characteristic as the file states it, then the part, then the number of the
@@ -67,6 +72,40 @@ fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
     name
 }
 impl Input<'_> {
+    /// The rows with their units, how many got the caller's, and what to warn about
+    /// (REQ-IO.RES.TRANS.MODEL-008 to 011).
+    fn units(&self, rows: &[SourceRow]) -> Result<(Vec<SourceRow>, Option<usize>, Vec<Warning>)> {
+        let mut rows = rows.to_vec();
+        let total = rows.len();
+        let mut without = 0;
+        for row in &mut rows {
+            if row.unit.as_ref().is_some_and(|u| !u.trim().is_empty()) {
+                continue;
+            }
+            without += 1;
+            row.unit = self.unit.map(str::to_owned);
+            row.unit_given = self.unit.is_some();
+        }
+        match self.unit {
+            Some(unit) if without == 0 && !rows.iter().any(|r| r.unit.as_deref() == Some(unit)) => Err(Error {
+                code: "unit_unused",
+                at: String::new(),
+                column: format!(
+                    "every row states its unit and none is in {unit}; the unit given here is only for rows without \
+                     one, and a value is never converted by it"
+                ),
+            }),
+            Some(_) => Ok((rows, Some(without), Vec::new())),
+            None if without == 0 => Ok((rows, None, Vec::new())),
+            None => {
+                let text = format!(
+                    "{without} of {total} results have no unit in the file; they are kept without one and are not \
+                     compared or averaged; import the file with a unit if you know it"
+                );
+                Ok((rows, None, vec![("unit_not_stated", text)]))
+            }
+        }
+    }
     pub(crate) fn link(&self, id: Option<&str>, name: Option<&str>) -> Result<String> {
         if let Some(id) = id.filter(|s| self.by_id.contains(*s)) {
             return Ok(id.to_owned());
@@ -98,11 +137,12 @@ impl Input<'_> {
         let mut replay = ReplaySource::new(vec![]);
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
-        let transcription = transcribe_with_fields(rows, &source, &ids, raw).map_err(|e| e.code())?;
+        let (rows, units_filled, warnings) = self.units(rows)?;
+        let transcription = transcribe_with_fields(&rows, &source, &ids, raw).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));
         }
-        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings: vec![], map: None })
+        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, units_filled, map: None })
     }
 }
 pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: String) -> SourceRow {
@@ -152,8 +192,8 @@ pub fn import_command<'a>(input: Input<'a>, table: Table<'a>) -> Result<import::
     };
     let info = ReaderInfo {
         id: ReaderId::new(format).map_err(|_| "invalid_reader")?,
-        // 2 keeps the nominal and the time of measurement.
-        version: VersionToken::new("2").map_err(|_| "invalid_reader")?,
+        // 2 keeps the nominal and the time of measurement, 3 says what became of rows without a unit.
+        version: VersionToken::new("3").map_err(|_| "invalid_reader")?,
     };
     import::ImportCommand::new(
         Reader { format: FormatId::new(format).map_err(|_| "invalid_reader")?, info, input, table },
@@ -162,6 +202,9 @@ pub fn import_command<'a>(input: Input<'a>, table: Table<'a>) -> Result<import::
     .map_err(|e| e.code().into())
 }
 impl import::Reader for Reader<'_> {
+    fn units_per_value(&self) -> bool {
+        true
+    }
     fn format(&self) -> &FormatId {
         &self.format
     }
@@ -230,15 +273,6 @@ impl import::Reader for Reader<'_> {
             let details = [e.at, e.column].into_iter().filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;
-        if let Some(unit) = batch
-            .transcription
-            .results()
-            .first()
-            .and_then(|r| r.unit())
-            .and_then(|u| prov::LengthUnit::ALL.into_iter().find(|l| u.is(l.symbol())))
-        {
-            sink.declare_unit(unit);
-        }
         for (code, detail) in batch.warnings {
             report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&detail));
         }
@@ -253,6 +287,11 @@ impl import::Reader for Reader<'_> {
         let normalized = UntrustedText::new(&batch.normalized.to_string());
         report.metadata(Code::new("normalized_decimals").map_err(|_| malformed("code"))?, &normalized);
         sink.declare("normalized_decimals", normalized);
+        if let Some(n) = batch.units_filled {
+            let filled = UntrustedText::new(&n.to_string());
+            report.metadata(Code::new("units_filled").map_err(|_| malformed("code"))?, &filled);
+            sink.declare("units_filled", filled);
+        }
         let record = batch.transcription.record();
         sink.add_entity(
             "results.transcription_record",

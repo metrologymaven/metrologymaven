@@ -76,7 +76,7 @@ use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, LimitRequest, Principal};
 use crate::prov::{
     Detection, EffectiveOptions, HashingSource, LengthUnit, PrincipalCommit, ProvError, ReaderInfo, SourceProvenance,
-    VersionToken,
+    UnitResolution, VersionToken,
 };
 use crate::report::{Code, FormatId, ImportReport, Location, ReportBuilder, ReportError, ReportPos, TypeName};
 use crate::roots::{plain_name, Direction, RootHandle, RootSet, RootWarning};
@@ -593,6 +593,11 @@ pub trait Reader {
     /// Readers must explicitly opt into unit replacement. A caller cannot
     /// silently override a file declaration via unchecked option keys.
     fn override_unit(&self, _effective: &CValue) -> bool {
+        false
+    }
+    /// Whether the format states a unit with each value and none for the whole file. The caller's unit is then
+    /// the reader's to use or to refuse ([`StageSink::caller_unit`]).
+    fn units_per_value(&self) -> bool {
         false
     }
     /// The format it reads; must be registered for import.
@@ -1354,7 +1359,11 @@ fn prepare_with<R: Reader + ?Sized>(
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
+    let unit = if reader.units_per_value() {
+        UnitResolution::per_value()
+    } else {
+        crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?
+    };
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {

@@ -205,7 +205,7 @@ pub fn import(
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![])?;
     batch.map = Some(map.identity().to_cvalue());
     batch.dropped = dropped;
-    batch.warnings = warnings;
+    batch.warnings.splice(..0, warnings);
     batch.normalized = normalized;
     Ok(batch)
 }

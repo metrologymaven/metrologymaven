@@ -613,6 +613,7 @@ impl SourceProvenance {
             FrameCapture::Synthesized => (s(&source_frame_name(&self.source.sha256())), "synthesized"),
         };
         let declared = self.declared.iter().map(|(k, v)| (k.clone(), s(v.raw()))).collect();
+        let unit = self.unit.of_file();
         let fields = [
             ("schema", s(SCHEMA)),
             ("sha256", s(self.source.sha256().as_str())),
@@ -625,8 +626,8 @@ impl SourceProvenance {
             ("reader_version", s(self.reader.version.as_str())),
             ("principal", principal_value(&self.principal)),
             ("options", self.options.0.clone()),
-            ("unit", s(self.unit.unit().symbol())),
-            ("unit_factor", s(self.unit.factor_decimal())),
+            ("unit", unit.map_or(CValue::Null, |u| s(u.symbol()))),
+            ("unit_factor", unit.map_or(CValue::Null, |_| s(self.unit.factor_decimal()))),
             ("unit_source", s(self.unit.source().as_str())),
             ("unit_overridden", CValue::Bool(self.unit.overridden())),
             ("frame", s(&self.frame_id().to_string())),

@@ -14,15 +14,18 @@ pub enum UnitSource {
     Caller,
     /// The file declared another unit and the caller replaced it with `override_unit`.
     Override,
+    /// The file states a unit with each value, if at all, and none for the whole file.
+    PerValue,
 }
 
 impl UnitSource {
-    /// The stable wire name: `declared`, `caller` or `override`.
+    /// The stable wire name: `declared`, `caller`, `override` or `per_value`.
     pub fn as_str(self) -> &'static str {
         match self {
             UnitSource::Declared => "declared",
             UnitSource::Caller => "caller",
             UnitSource::Override => "override",
+            UnitSource::PerValue => "per_value",
         }
     }
 }
@@ -63,6 +66,11 @@ pub fn resolve_unit(
 }
 
 impl UnitResolution {
+    /// Of a file whose values each state their own unit or none (REQ-IO.REG.PROV-006). No value is converted.
+    pub fn per_value() -> Self {
+        Self { unit: LengthUnit::M, source: UnitSource::PerValue }
+    }
+
     /// The effective unit.
     pub fn unit(&self) -> LengthUnit {
         self.unit
@@ -73,9 +81,14 @@ impl UnitResolution {
         self.source
     }
 
+    /// The unit of the whole file, if there is one.
+    pub fn of_file(&self) -> Option<LengthUnit> {
+        (self.source != UnitSource::PerValue).then_some(self.unit)
+    }
+
     /// True when the effective unit is not one the file declared (`caller` or `override`).
     pub fn overridden(&self) -> bool {
-        self.source != UnitSource::Declared
+        matches!(self.source, UnitSource::Caller | UnitSource::Override)
     }
 
     /// The exact factor to metres as a decimal string ([`factor_decimal`]).

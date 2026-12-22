@@ -65,6 +65,14 @@ struct Source<'a> {
     source_entity: Uuid,
 }
 
+/// The unit is that of the source, or the source states none and the result says that it was given.
+fn unit_agrees(result: &V, unit: &V, reported: &V) -> bool {
+    match get(result, "unit_given") {
+        Ok(given) => given == &V::Bool(true) && matches!((unit, reported), (V::Str(_), V::Null)),
+        Err(_) => unit == reported,
+    }
+}
+
 fn verify_claim(result: &V) -> Result<()> {
     let claim = get(result, "claim")?;
     let unc = get(result, "uncertainty")?;
@@ -81,7 +89,7 @@ fn verify_claim(result: &V) -> Result<()> {
         || text(value, "text")?.is_empty()
         || text(value, "text")? != text(reported, "value")?
         || !matches!(get(value, "unit")?, V::Null | V::Str(_))
-        || get(value, "unit")? != get(reported, "unit")?
+        || !unit_agrees(result, get(value, "unit")?, get(reported, "unit")?)
     {
         return Err(bad());
     }

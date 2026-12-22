@@ -50,7 +50,8 @@ impl Lab {
             obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
         };
         let roots = Arr(vec![root(&self.0, "work", "export"), root(&self.0.join("in"), "src", "import")]);
-        let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap());
+        let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap())
+            .with_catalog_settings(self.0.join("settings"));
         h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
         send(&mut tracker(h.into_transport()), command, obj(params))
     }

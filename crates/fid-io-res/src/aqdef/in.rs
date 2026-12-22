@@ -193,6 +193,6 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
     batch.normalized = normalized;
-    batch.warnings = warnings;
+    batch.warnings.splice(..0, warnings);
     Ok(batch)
 }

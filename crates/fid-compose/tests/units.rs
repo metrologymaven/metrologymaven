@@ -1,0 +1,160 @@
+//! A value whose file states no unit is visible as such, and a unit that the user gives is used or refused,
+//! never ignored: table, workbook and DFQ file through the composed host.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+#[path = "common/lab.rs"]
+mod lab;
+
+use common::*;
+use fid_canon::CValue::{self, Bool, Null};
+use lab::*;
+use std::fs;
+use std::path::Path;
+
+fn map(unit_column: bool) -> String {
+    let unit = r#",{"field":"unit","header":"unit","required":false}"#;
+    format!(
+        r#"{{"schema":"colmap@1","id":"test.units","version":"1.0.0","layout":"long",
+"dialect":{{"delimiter":"semicolon","decimal_mark":",","header":true,"quote":"rfc4180","encoding":"utf-8"}},
+"columns":[{{"field":"characteristic_id","header":"characteristic_id","required":true}},
+{{"field":"actual","header":"actual","required":true}}{}]}}"#,
+        if unit_column { unit } else { "" }
+    )
+}
+
+const MIXED: &str = "characteristic_id;actual;unit\nA;1,0;mm\nB;2,0;\nC;3,0;in\nD;4,0; \n";
+
+struct Import<'a> {
+    lab: &'a Lab,
+    command: &'static str,
+    params: Vec<(&'static str, CValue)>,
+}
+
+impl Import<'_> {
+    fn with(&self, unit: Option<&str>) -> Vec<(&'static str, CValue)> {
+        let unit = unit.map(|u| ("unit", s(u)));
+        self.params.iter().cloned().chain(unit).collect()
+    }
+
+    /// The answer, and unit, unit as the file has it and mark of each result.
+    fn run(&self, unit: Option<&str>) -> (CValue, Vec<(CValue, CValue, bool)>) {
+        let answer = self.lab.ok(self.command, &self.with(unit));
+        self.lab.ok("stats.register_catalog@1", &[("project", s("root:work/p"))]);
+        let all = self.lab.ok("stats.query_results@1", &[("sort", CValue::Arr(vec![s("characteristic")]))]);
+        let of = |e: &CValue| {
+            let result = at(e, &["transcription", "result"]);
+            let marked = matches!(result, CValue::Obj(o) if o.get("unit_given") == Some(&Bool(true)));
+            (at(result, &["value", "unit"]).clone(), at(result, &["as_reported", "unit"]).clone(), marked)
+        };
+        (answer, list(&all, &["entries"]).iter().map(of).collect())
+    }
+}
+
+fn table<'a>(lab: &'a Lab, file: &str, text: &[u8], unit_column: bool) -> Import<'a> {
+    fs::write(lab.0.join("in").join(file), text).unwrap();
+    fs::write(lab.0.join("in/map.json"), map(unit_column)).unwrap();
+    let mut params = vec![
+        ("source", s(&format!("root:src/{file}"))),
+        ("map", s("root:src/map.json")),
+        ("source_software", s("G")),
+        ("create_missing", Bool(true)),
+    ];
+    if file.ends_with("xlsx") {
+        params.push(("sheet", s("Data")));
+    }
+    Import { lab, command: "import.results_csv@1", params }
+}
+
+fn warning(answer: &CValue) -> Vec<(String, String)> {
+    let of = |w: &CValue| (text_at(w, &["code"]).unwrap(), text_at(w, &["detail", "text"]).unwrap());
+    list(answer, &["warnings"]).iter().map(of).filter(|(code, _)| code == "unit_not_stated").collect()
+}
+
+fn filled(answer: &CValue) -> Option<String> {
+    let CValue::Obj(all) = at(answer, &["metadata"]) else { panic!("{answer:?}") };
+    all.get("units_filled").map(|m| text_at(m, &["text"]).unwrap())
+}
+
+fn same(unit: &str) -> (CValue, CValue, bool) {
+    (s(unit), s(unit), false)
+}
+
+#[test]
+fn rows_of_a_table_without_a_unit_are_counted_or_filled() {
+    let plain = Lab::new("units-plain");
+    let (answer, units) = table(&plain, "r.csv", MIXED.as_bytes(), true).run(None);
+    assert_eq!(units, [same("mm"), (Null, Null, false), same("in"), (Null, Null, false)]);
+    let [(_, text)] = warning(&answer).try_into().unwrap();
+    assert!(text.starts_with("2 of 4 results"), "{text}");
+    assert_eq!(filled(&answer), None);
+
+    let given = Lab::new("units-given");
+    let (answer, units) = table(&given, "r.csv", MIXED.as_bytes(), true).run(Some("mm"));
+    assert_eq!(units, [same("mm"), (s("mm"), Null, true), same("in"), (s("mm"), Null, true)]);
+    assert!(warning(&answer).is_empty());
+    assert_eq!(filled(&answer).as_deref(), Some("2"));
+}
+
+/// Neither the file nor the user says anything: the values are there, and none of them counts.
+#[test]
+fn a_table_without_any_unit_can_be_imported_and_not_averaged() {
+    let lab = Lab::new("units-none");
+    let text = "characteristic_id;actual\nA;1,0\nB;2,0\n";
+    let import = table(&lab, "r.csv", text.as_bytes(), false);
+    let (answer, units) = import.run(None);
+    assert_eq!(units.len(), 2);
+    assert!(units.iter().all(|u| *u == (Null, Null, false)));
+    assert!(warning(&answer)[0].1.starts_with("2 of 2 results"), "{answer:?}");
+    let options = [("name", s("all")), ("order", s("part-sequence"))];
+    let set = text_at(&lab.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    assert_eq!(number(&summary, &["summaries", "0", "n"]), 0.0, "{summary:?}");
+    assert_eq!(list(&summary, &["summaries", "0", "excluded"]).len(), 1, "{summary:?}");
+}
+
+#[test]
+fn a_unit_that_no_row_needs_is_refused_and_angles_need_none() {
+    let lab = Lab::new("units-unused");
+    let inches = "characteristic_id;actual;unit\nA;1,0;in\nB;2,0;in\n";
+    let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", inches.as_bytes(), true).with(Some("mm")));
+    assert!(why.contains("unit_unused") && why.contains("never converted"), "{why}");
+    let (answer, units) = table(&lab, "r.csv", inches.as_bytes(), true).run(Some("in"));
+    assert_eq!((units, filled(&answer).as_deref()), (vec![same("in"), same("in")], Some("0")));
+
+    let lab = Lab::new("units-angles");
+    let degrees = "characteristic_id;actual;unit\nA;1,0;deg\n";
+    let (answer, units) = table(&lab, "r.csv", degrees.as_bytes(), true).run(None);
+    assert_eq!((units, list(&answer, &["warnings"]).len()), (vec![same("deg")], 0));
+}
+
+/// The unit column of the workbook is there, but the map does not name it.
+#[test]
+fn a_workbook_follows_the_same_rule() {
+    let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in/readings.xlsx");
+    let book = fs::read(book).unwrap();
+    let lab = Lab::new("units-book");
+    let (answer, units) = table(&lab, "r.xlsx", &book, false).run(None);
+    assert_eq!(units.len(), 40);
+    assert!(warning(&answer)[0].1.starts_with("40 of 40 results"), "{answer:?}");
+    let lab = Lab::new("units-book-given");
+    let (answer, units) = table(&lab, "r.xlsx", &book, false).run(Some("mm"));
+    assert!(units.iter().all(|u| *u == (s("mm"), Null, true)));
+    assert_eq!(filled(&answer).as_deref(), Some("40"));
+}
+
+#[test]
+fn a_dfq_file_follows_the_same_rule() {
+    let text = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK2001/2 B\nK0001/1 1\nK0001/2 2\n";
+    let import = |lab: &Lab, unit: Option<&str>| {
+        fs::write(lab.0.join("in/r.dfq"), text).unwrap();
+        let params = vec![("source", s("root:src/r.dfq")), ("create_missing", Bool(true))];
+        Import { lab, command: "import.results_aqdef@1", params }.run(unit)
+    };
+    let (answer, units) = import(&Lab::new("units-dfq"), None);
+    assert_eq!(units, [same("mm"), (Null, Null, false)]);
+    assert!(warning(&answer)[0].1.starts_with("1 of 2 results"), "{answer:?}");
+    let (answer, units) = import(&Lab::new("units-dfq-given"), Some("mm"));
+    assert_eq!(units, [same("mm"), (s("mm"), Null, true)]);
+    assert_eq!(filled(&answer).as_deref(), Some("1"));
+}
