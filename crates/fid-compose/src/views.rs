@@ -80,8 +80,7 @@ impl Handler for Adapter {
         }
         let mut store = snapshot(state, &self.initial)?;
         let mut allocate = || {
-            let (ms, bits) =
-                self.ids.lock().map_err(|_| named::Error::InvalidId)?.draw_v7().map_err(|_| named::Error::InvalidId)?;
+            let (ms, bits) = fid_project_cmd::lock_source(&self.ids).draw_v7().map_err(|_| named::Error::InvalidId)?;
             uuid_v7(ms, &bits).map_err(|_| named::Error::InvalidId)
         };
         let mut ctx = named::Context { store: &mut store, refs: &Document(state), allocate: &mut allocate };

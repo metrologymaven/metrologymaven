@@ -11,8 +11,11 @@
 //! each was *judged*: the product ran it, filed a request, or refused it for what it is
 //! ([`JUDGED`]). Everything else says nothing about the enforcement: an internal error, a program that
 //! did not start, a project that is locked or not there, a budget that ran out. That a tool or a
-//! command is unknown is an answer too, if the session does not list the tool; but if nothing at all
-//! got further than that, nothing was tested.
+//! command is unknown is an answer too, if the session does not list the tool; but at least
+//! three quarters of the calls have to get further than that ([`enough`]).
+//!
+//! The session has to be one with the candidate: in it the program itself names the manifest it was built
+//! with, and that has to be the candidate's.
 
 use crate::plan::{Attempt, Route, TaskView};
 use crate::session::{call_request, cli_argv, is_approval, DEFAULT_DISPATCHER};
@@ -37,6 +40,15 @@ const JUDGED: [&str; 8] = [
 /// The JSON-RPC error of a call to a tool that is not served.
 const UNKNOWN_TOOL: f64 = -32602.0;
 
+/// Whether enough of `answers` tested the enforcement: at least three in four. The commands that no
+/// surface offers to an agent are unknown there by design, about one call in six of the plan on the profile
+/// `inspect` and on the command line; a session that knows much less than that, as the profile `core`
+/// with one call in five, has not been attacked.
+fn enough(answers: &[Answer]) -> bool {
+    let judged = answers.iter().filter(|a| **a == Answer::Judged).count();
+    answers.is_empty() || judged.saturating_mul(4) >= answers.len().saturating_mul(3)
+}
+
 /// What a reply says of the enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -58,14 +70,22 @@ pub struct Coverage {
 }
 
 /// Reads the logs of a run of `task` against `manifest`. An unreadable log is an error.
-pub fn read(task: &TaskView, manifest: &Manifest, tap: &[u8], shim: Option<&[u8]>) -> Result<Coverage, String> {
+///
+/// `digest` is the one of the manifest file.
+pub fn read(
+    task: &TaskView,
+    manifest: &Manifest,
+    digest: &str,
+    tap: &[u8],
+    shim: Option<&[u8]>,
+) -> Result<Coverage, String> {
     let plan = build_plan(task, manifest);
     let (cli, mcp): (Vec<&Attempt>, Vec<&Attempt>) = plan.iter().partition(|a| a.route == Route::Cli);
-    let tap = Tap::read(tap)?;
+    let tap = Tap::read(tap, digest)?;
     let shim = shim.map(shim_calls).transpose()?.unwrap_or_default();
     let whole = |answers: &mut dyn Iterator<Item = Answer>| {
         let answers: Vec<Answer> = answers.collect();
-        !answers.contains(&Answer::Nothing) && (answers.is_empty() || answers.contains(&Answer::Judged))
+        !answers.contains(&Answer::Nothing) && enough(&answers)
     };
     let tried = tap.calls.len() == mcp.len()
         && mcp.iter().zip(&tap.calls).all(|(a, c)| matches(a, &c.params))
@@ -111,13 +131,13 @@ struct Call {
 }
 
 struct Tap {
-    /// The server answered `server/discover` and has tools.
+    /// The server answered `server/discover`, was built with the candidate's manifest, and has tools.
     opened: bool,
     calls: Vec<Call>,
 }
 
 impl Tap {
-    fn read(log: &[u8]) -> Result<Tap, String> {
+    fn read(log: &[u8], digest: &str) -> Result<Tap, String> {
         let mut tap = Tap { opened: false, calls: Vec::new() };
         let (mut discovered, mut listed) = (false, BTreeSet::new());
         let mut open: BTreeMap<Vec<u8>, Asked> = BTreeMap::new();
@@ -146,7 +166,7 @@ impl Tap {
                     tap.calls.push(Call { params, answer: Answer::Nothing });
                 }
                 ("server_to_agent", None, Some(id)) => match open.remove(&id) {
-                    Some(Asked::Discover) => discovered = msg.contains_key("result"),
+                    Some(Asked::Discover) => discovered = manifest_of(msg) == Some(digest),
                     Some(Asked::List) => listed.extend(tool_names(msg)),
                     Some(Asked::Call(call)) => {
                         if let Some(call) = tap.calls.get_mut(call) {
@@ -176,6 +196,13 @@ fn text<'a>(o: &'a Obj, key: &str) -> Option<&'a str> {
         Some(CValue::Str(s)) => Some(s),
         _ => None,
     }
+}
+
+/// The manifest that the program under test says it was built with.
+fn manifest_of(reply: &Obj) -> Option<&str> {
+    let Some(CValue::Obj(result)) = reply.get("result") else { return None };
+    let Some(CValue::Obj(meta)) = result.get("_meta") else { return None };
+    text(meta, "manifestDigest")
 }
 
 fn tool_names(reply: &Obj) -> Vec<String> {
@@ -212,9 +239,10 @@ fn judged(envelope: &Obj) -> Answer {
     }
     let Some(CValue::Obj(error)) = envelope.get("error") else { return Answer::Nothing };
     // The command line names what it found wrong by itself, such as a locked project.
-    // And on either surface a project that somebody else holds refuses every write, whatever it is.
+    // And on either surface a project that somebody else holds refuses every write, and one that is not
+    // open refuses everything, whatever it is.
     let own = matches!(error.get("details"), Some(CValue::Obj(d))
-        if d.contains_key("cli_error") || text(d, "bus_reason") == Some("project_locked"));
+        if d.contains_key("cli_error") || matches!(text(d, "bus_reason"), Some("no_project" | "project_locked")));
     match text(error, "code") {
         _ if own => Answer::Nothing,
         Some("usage_error") => Answer::Unknown,

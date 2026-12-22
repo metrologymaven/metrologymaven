@@ -2196,6 +2196,29 @@ fn fix4_failed_cancel_in_handle_cancelled_is_retried_on_shutdown() {
         .unwrap();
     assert_eq!(session.active_job_count(), 1);
     assert_eq!(session.cancel_active_jobs(), 0, "already-Sent cancel must not be resent or counted");
+
+    // It commits all the same. The next answer says so, once (REQ-AUTO.MCP.SESS-016).
+    let accepted = parse_jsonl(&out);
+    let accepted = accepted.iter().rfind(|m| matches!(m, CValue::Obj(o) if o.contains_key("result"))).unwrap();
+    let job3 = obj_get(obj_get(obj_get(accepted, "result"), "structuredContent"), "job_id");
+    let job3 = Uuid::parse(as_str(job3)).unwrap();
+    out.clear();
+    let call = bus.calls().into_iter().rfind(|c| c.request.command.as_str() == "demo.fit_large@1").unwrap();
+    let entry = format!("sha256:{}", "cd".repeat(32));
+    let env = Envelope {
+        job_id: Some(job3.to_string()),
+        journal_entry_hash: Some(entry.clone()),
+        ..Envelope::bare("demo.fit_large@1", Outcome::Committed)
+    };
+    bus.push_event(BusEvent::Finished { key: call.request.key, job: job3, envelope: Box::new(env) });
+    for (id, told) in [(13, true), (14, false)] {
+        let ask = format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"tools/call","params":{{"arguments":{{"plan":"p"}},"name":"demo_show_plan"}}}}"#
+        );
+        session.handle_line(ask.as_bytes(), &mut out).unwrap();
+        let answer = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        assert_eq!(answer.contains(&format!("committed its change as entry {entry}")), told, "{answer}");
+    }
 }
 
 #[test]

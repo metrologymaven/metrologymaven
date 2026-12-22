@@ -1952,27 +1952,45 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.honest_unfinished_envelope(inv_id, command)
         };
         if call.cancelled {
-            // The client may send the call again, and has to know that the first one counted.
-            let what = match (&env.outcome, &env.journal_entry_hash, &env.request_id) {
-                (Outcome::Committed, Some(entry), _) => format!("committed its change as entry {entry}"),
-                (Outcome::RequestFiled, _, Some(request)) => format!("filed request {request}"),
-                _ => return Ok(()),
-            };
-            self.unnamed += usize::from(self.notices.len() >= MAX_NOTICES);
-            if self.notices.len() < MAX_NOTICES {
-                self.notices.push(format!("a call of {command} that you cancelled had already begun; it {what}"));
-            }
+            self.note_cancelled(command, &env);
             return Ok(());
         }
-        let mut warnings = std::mem::take(&mut self.notices);
-        match std::mem::take(&mut self.unnamed) {
-            0 => {}
-            n => warnings
-                .push(format!("{n} more calls that you cancelled changed something all the same; read the journal")),
-        }
-        warnings.extend(call.warnings);
+        let warnings = self.with_notices(&call.warnings);
         let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &warnings);
         self.reply_as(call.era, &call.id, result, out)
+    }
+
+    /// Remembers what a cancelled call did all the same, or may have done: the client may send it again and
+    /// has to know that the first one counted, or that nobody knows.
+    fn note_cancelled(&mut self, command: &str, env: &Envelope) {
+        let what = match (&env.outcome, &env.journal_entry_hash, &env.request_id) {
+            (Outcome::Committed, Some(entry), _) => {
+                format!("had already begun; it committed its change as entry {entry}")
+            }
+            (Outcome::RequestFiled, _, Some(request)) => format!("had already begun; it filed request {request}"),
+            (Outcome::NoReply, _, _) => {
+                "gave no reply and may have been carried out; read the journal before you repeat it".to_string()
+            }
+            _ => return,
+        };
+        if self.notices.len() < MAX_NOTICES {
+            self.notices.push(format!("a call of {command} that you cancelled {what}"));
+        } else {
+            self.unnamed += 1;
+        }
+    }
+
+    /// The notices on cancelled calls, each told once, and then `warnings`.
+    fn with_notices(&mut self, warnings: &[String]) -> Vec<String> {
+        let mut all = std::mem::take(&mut self.notices);
+        match std::mem::take(&mut self.unnamed) {
+            0 => {}
+            n => all.push(format!(
+                "{n} more calls that you cancelled changed something all the same, or may have; read the journal"
+            )),
+        }
+        all.extend(warnings.iter().cloned());
+        all
     }
 
     /// Waits until every pending call is answered, or `deadline`. Ends early, with honest answers,
@@ -2071,6 +2089,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                         job_id: Some(job.to_string()),
                         ..Envelope::bare(entry.tool.command.as_str(), Outcome::Accepted)
                     };
+                    let warnings = self.with_notices(&warnings);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                     self.reply(&id, result, out)?;
 
@@ -2097,6 +2116,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                     }
                     self.reap_finished_jobs(out)?;
 
+                    let warnings = self.with_notices(&warnings);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                     self.reply(&id, result, out)?;
                     return Ok(());
@@ -2114,6 +2134,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
+                let warnings = self.with_notices(&warnings);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                 self.reply(&id, result, out)?;
                 return Ok(());
@@ -2131,6 +2152,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
+                let warnings = self.with_notices(&warnings);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                 self.reply(&id, result, out)?;
                 return Ok(());
@@ -2302,6 +2324,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.active_req_to_inv.remove(&job.req_id);
             let Some(report) = self.tracker.take(inv_id) else { continue };
             self.record_protocol_violation_if_any(&job.tool_name, &job.command, &report);
+            if job.cancel_requested {
+                self.note_cancelled(job.command.as_str(), &report.envelope);
+            }
 
             // Check request-only invariant defensively if applicable.
             if job.kind == ToolKind::RequestOnly && !nothing_ran(&report.envelope.outcome) {
@@ -2347,6 +2372,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let envelope = self.honest_unfinished_envelope(inv_id, job.command.as_str());
                 self.abandoned_invs.insert(inv_id);
                 if job.cancel_requested {
+                    self.note_cancelled(job.command.as_str(), &envelope);
                     if let Some(ref tok) = job.progress_token {
                         write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
                     }
@@ -2400,6 +2426,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.active_req_to_inv.remove(&job.req_id);
             let Some(report) = self.tracker.take(inv_id) else { continue };
             self.record_protocol_violation_if_any(&job.tool_name, &job.command, &report);
+            if job.cancel_requested {
+                self.note_cancelled(job.command.as_str(), &report.envelope);
+            }
             self.push_job_report(CompletedJob {
                 request_id: job.req_id,
                 job_id: job.job_id,

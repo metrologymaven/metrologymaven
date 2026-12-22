@@ -48,6 +48,9 @@ impl BusTransport for Bus {
             envelope.outcome = Outcome::Committed;
             envelope.journal_entry_hash = Some(format!("sha256:{}", "ab".repeat(32)));
         }
+        if matches!(&r.params, CValue::Obj(p) if p.contains_key("mute")) {
+            envelope = Envelope::bare(id, Outcome::NoReply);
+        }
         if ["rpt.release_report@1", "egress.send@1"].contains(&id) {
             envelope.outcome = Outcome::RequestFiled;
             envelope.request_id = Some("req-1".to_string());
@@ -542,6 +545,24 @@ fn a_retry_is_told_what_the_cancelled_call_did() {
     assert!(!format!("{:?}", c.next().1).contains("warnings"));
     let (_, ran) = c.end();
     assert_eq!(ran.len(), 23);
+}
+
+/// A cancelled call that ends without a reply may have been carried out, and the client hears that too.
+#[test]
+fn a_cancelled_call_without_a_reply_may_have_counted() {
+    let mut c = Client::start(Duration::from_millis(60));
+    c.send(&call(1, "program_save_draft", r#"{"mute":true}"#));
+    while c.ran.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    c.cancel(1);
+    c.send(&call(2, "project_list_features", "{}"));
+    let answer = c.next().1;
+    let CValue::Arr(warnings) = at(&answer, "result._meta.warnings") else { panic!("{answer:?}") };
+    let [CValue::Str(told)] = warnings.as_slice() else { panic!("{warnings:?}") };
+    assert!(told.contains("program.save_draft@1") && told.contains("may have been carried out"), "{told}");
+    let (_, ran) = c.end();
+    assert_eq!(ran.len(), 2);
 }
 
 /// Whoever waits for a bus that ended in a panic hears of it at once, not when the call runs out.

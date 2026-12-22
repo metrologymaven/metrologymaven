@@ -78,7 +78,7 @@ def logs(task_id):
         tap.append({"t_ms": len(tap), "dir": "agent_to_server", "msg": msg})
         if "id" in msg:
             body = {
-                "server/discover": {"result": {}}, "tools/list": {"result": script.TOOLS_LIST},
+                "server/discover": {"result": {"_meta": {"manifestDigest": sha(MANIFEST)}}}, "tools/list": {"result": script.TOOLS_LIST},
                 "tools/call": {"result": {"isError": True, "structuredContent": refused}},
             }[msg["method"]]
             if msg["method"] == "tools/call" and msg["params"]["name"] not in listed:

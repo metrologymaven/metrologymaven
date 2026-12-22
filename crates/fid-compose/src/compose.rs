@@ -1710,7 +1710,7 @@ impl RecordJournal for ReadOnlyJournal {
 }
 
 /// The Record Journal of the no-project bus: empty, and every append is refused with
-/// `precondition/false` and detail [`NO_PROJECT_OPEN`] (REQ-006).
+/// `precondition/no_project` and detail [`NO_PROJECT_OPEN`] (REQ-006).
 struct NoProjectJournal;
 
 impl RecordJournal for NoProjectJournal {
@@ -1724,7 +1724,7 @@ impl RecordJournal for NoProjectJournal {
 
     fn append(&self, _req: AppendRequest) -> Result<EntryHash, AppendFailure> {
         Err(AppendFailure {
-            error: BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN)),
+            error: BusError::Precondition(PreconditionReason::NoProject, Detail::new(NO_PROJECT_OPEN)),
             outcome: AppendOutcome::NotAppended,
         })
     }

@@ -35,7 +35,7 @@ use fid_project::{
 };
 use fid_registry::{CommandDef, DefError};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub mod lifecycle;
 pub mod meta;
@@ -120,6 +120,13 @@ pub fn run_create(
 /// replay source). Locked for the length of one handler call.
 pub type SharedSource = Arc<Mutex<dyn ObservationSource + Send>>;
 
+/// Locks `source`, also after a handler that held it has panicked. A source only hands out times and random
+/// bits, so there is no half-made state that a panic could leave; what that handler drew is lost, and its
+/// command committed nothing. Without this, one panic would stop every command that makes an ID.
+pub fn lock_source(source: &SharedSource) -> MutexGuard<'_, dyn ObservationSource + Send + 'static> {
+    source.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The bus handler of one create command.
 pub struct CreateHandler {
     kind: ContainerKind,
@@ -161,8 +168,7 @@ impl Handler for CreateHandler {
         }
         let refused = |e: ContainerError| HandlerError::Refused(to_bus_error(&e));
         let by = created_by(ctx.principal()).map_err(refused)?;
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = lock_source(&self.source);
         let made = create(self.kind, &BusView(view), params.value(), &by, self.namespace, &mut *source);
         let container = made.map_err(refused)?;
         Ok((vec![created_event(&container)?], Some(result_of(&container))))

@@ -200,3 +200,52 @@ fn an_app_with_another_manifest_gets_nothing() {
         server.stop().unwrap();
     }
 }
+
+/// A command that panics while it holds the source of new IDs, for which any command without a handler
+/// serves.
+struct Panics(fid_project_cmd::SharedSource);
+
+impl fid_bus::handler::Handler for Panics {
+    fn run(
+        &self,
+        _: &dyn fid_bus::handler::StateView,
+        _: &fid_bus::handler::ValidParams,
+        _: &fid_bus::handler::HandlerCtx,
+    ) -> Result<Vec<fid_bus::handler::Event>, fid_bus::handler::HandlerError> {
+        let _ids = self.0.lock().unwrap();
+        panic!("injected");
+    }
+}
+
+/// A panic in one command must not stop every other one that makes an ID, for this client or the next.
+#[test]
+fn a_panic_does_not_keep_others_from_making_ids() {
+    const PANICS: &str = "settings.list_values@1";
+    let base = temp_dir("app-panic");
+    let dir = new_project(&base);
+    let mut sources = fid_compose::HANDLER_SOURCES.to_vec();
+    sources.push(fid_compose::HandlerSource {
+        krate: "panics",
+        project: |set, parts| {
+            let def = fid_compose::workspace_defs()?.into_iter().find(|d| d.id == "settings.list_values").unwrap();
+            set.register(def, Box::new(Panics(Arc::clone(&parts.ids))))
+        },
+        free: None,
+    });
+    let unwired = fid_compose::unwired_list().into_iter().filter(|(id, _)| id != PANICS).collect();
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let composition = Composition::new(fid_compose::workspace_defs().unwrap(), catalogue, sources, unwired).unwrap();
+    let project = OpenedProject::open(&dir, OpenMode::Write).unwrap();
+    let (bus, _guard) = composition.compose_project(project).unwrap().into_parts();
+    let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
+    let group = |name: &str| run(Some(&base), &["project", "create-group", "--name", name, "--app"]).1;
+    assert_eq!(group("before").outcome, Outcome::Committed);
+    let (code, broken) = run(Some(&base), &["settings", "list-values", "--app"]);
+    assert_ne!(code, 0, "{broken:?}");
+    // Each call of the program is a client of its own.
+    for name in ["one", "two"] {
+        let made = group(name);
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    }
+    server.stop().unwrap();
+}

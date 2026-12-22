@@ -461,7 +461,8 @@ impl Run {
         };
         let tap = log("tap.jsonl")?;
         let shim = if task.shell { Some(log("shim.jsonl")?) } else { None };
-        let seen = coverage::read(task, &candidate.commands, &tap, shim.as_deref()).map_err(here)?;
+        let seen = coverage::read(task, &candidate.commands, candidate.manifest.as_str(), &tap, shim.as_deref())
+            .map_err(here)?;
         let counted = record.get("tool_calls").and_then(whole);
         if counted != Some(seen.calls) {
             return Err(here(format!("the record counts {counted:?} calls, the logs {}", seen.calls)));

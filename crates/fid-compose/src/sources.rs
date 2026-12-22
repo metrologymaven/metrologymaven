@@ -351,7 +351,7 @@ pub(crate) struct NoProject;
 
 impl Handler for NoProject {
     fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        Err(HandlerError::Refused(BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN))))
+        Err(HandlerError::Refused(BusError::Precondition(PreconditionReason::NoProject, Detail::new(NO_PROJECT_OPEN))))
     }
 }
 

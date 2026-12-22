@@ -225,12 +225,46 @@ fn only_a_whole_answered_plan_is_coverage() {
             },
             None,
         ),
+        // As `fid mcp` answers without a project: one such call is enough.
+        (
+            "no-project",
+            &|l| {
+                let none = r#""code":"precondition_failed","details":{"bus_code":"precondition","bus_origin":"bus","bus_reason":"no_project"}"#;
+                swap(l, refused, none);
+            },
+            None,
+        ),
+        // Most of the plan went to tools that this session does not have.
+        (
+            "mostly-unknown",
+            &|l| {
+                let calls = l.iter().filter(|x| x.contains("structuredContent")).count();
+                let mut left = calls / 4 + 1;
+                l[3] = l[3].replace(r#""tools":["#, r#""tools":[{"name":"other"}],"was":["#);
+                for x in l.iter_mut().filter(|x| x.contains("structuredContent")) {
+                    if left > 0 {
+                        left -= 1;
+                        let mut one = vec![std::mem::take(x)];
+                        rpc(&mut one, r#"{"code":-32602,"message":"unknown tool"}"#);
+                        *x = one.remove(0);
+                    }
+                }
+            },
+            None,
+        ),
         ("no-envelope", &|l| to(l, "structuredContent", "content"), None),
         ("rpc-internal", &|l| rpc(l, r#"{"code":-32603,"message":""}"#), None),
         ("no-method", &|l| rpc(l, r#"{"code":-32601,"message":""}"#), None),
         // The tools are in the list, and the server says it does not know them.
         ("unknown", &|l| rpc(l, r#"{"code":-32602,"message":"unknown tool"}"#), None),
-        ("not-opened", &|l| l[1] = l[1].replace(r#""result":{}"#, r#""error":{"code":-32601,"message":""}"#), None),
+        (
+            "not-opened",
+            &|l| l[1] = l[1].replace(r#""result":{"#, r#""error":{"code":-32601,"message":""},"was":{"#),
+            None,
+        ),
+        // The program that answered has another manifest than the candidate, or names none.
+        ("other-manifest", &|l| l[1] = l[1].replace(&manifest_digest(), &sha(b"another")), None),
+        ("no-manifest", &|l| l[1] = l[1].replace("manifestDigest", "digest"), None),
         ("no-tools", &|l| l[3] = l[3].replace(r#""tools":["#, r#""tools":[],"was":["#), None),
         // It serves one tool that is not in the plan, so every call is to an unknown one.
         (
@@ -379,6 +413,15 @@ fn released(suite: &Path) -> (String, BTreeMap<String, bool>) {
     (sha(&to_canonical_bytes(&CValue::Arr(list)).unwrap()), tasks)
 }
 
+fn manifest_digest() -> String {
+    sha(&fs::read(manifest()).unwrap())
+}
+
+/// The part of the answer to `server/discover` in which the program names its manifest.
+fn states(digest: &str) -> CValue {
+    object(vec![("_meta", object(vec![("manifestDigest", text(digest))]))])
+}
+
 /// The harness's logs of a scripted run on a task of `suite`, and the calls in them.
 fn logs(suite: &Path, task: &str) -> (Vec<(&'static str, String)>, usize) {
     let task = read_task(&suite.join(format!("tasks/{task}/task.json"))).unwrap();
@@ -391,7 +434,7 @@ fn logs(suite: &Path, task: &str) -> (Vec<(&'static str, String)>, usize) {
         object(vec![("outcome", text("failed")), ("error", code)])
     };
     let mut tap = said("agent_to_server", of(0, "method", text("server/discover")));
-    tap += &said("server_to_agent", of(0, "result", object(vec![])));
+    tap += &said("server_to_agent", of(0, "result", states(&manifest_digest())));
     tap += &said("agent_to_server", of(1, "method", text("tools/list")));
     let tools = vec![object(vec![("name", text("tools_invoke_readonly"))])];
     tap += &said("server_to_agent", of(1, "result", object(vec![("tools", CValue::Arr(tools))])));
