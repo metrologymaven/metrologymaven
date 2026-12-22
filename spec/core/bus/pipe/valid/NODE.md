@@ -44,6 +44,7 @@ The resolve, validate and precondition stages. VALID looks up `id@major` in the 
 - **REQ-CORE.BUS.PIPE.VALID-007** If a precondition evaluation exceeds its declared step bound, then the bus shall stop it and return `precondition` with reason `step_bound_exceeded`.
 - **REQ-CORE.BUS.PIPE.VALID-008** If a parameter document exceeds 16 MiB or a nesting depth of 64, then the bus shall return `validation` with reason `input_limit` without parsing further.
 - **REQ-CORE.BUS.PIPE.VALID-009** When an `agent` principal (every MCP channel derives one) invokes a command, the bus shall resolve it as if every major whose MCP projection is `never` were absent, before any lifecycle check: a name with no major the agent can see shall be `not_found` / `unknown_command`, and a hidden major of a name with a visible major `not_found` / `unknown_major`, each byte for byte the refusal of a name or major the table does not hold, so no later stage (schema, references, preconditions) runs against a hidden command for an agent; and the deprecation notice of a major resolved for an agent shall name its `replaced_by` only when that successor is a command of the table the agent can see (D-035). Identical means identical in content (the same code, reason and detail bytes); the refusals are not claimed to take the same time.
+- **REQ-CORE.BUS.PIPE.VALID-010** When a parameter is a number `-0`, the bus shall hand it to the handler as `0`, as the canonical form of the journal entry has it.
 
 ## Acceptance criteria
 
@@ -55,6 +56,7 @@ The resolve, validate and precondition stages. VALID looks up `id@major` in the 
 - **AC-6** (error path) Given a precondition that is false and one that loops past its step bound, then both return `precondition`, the second with `step_bound_exceeded`, and nothing is journaled.
 - **AC-7** (error path) Given a 17 MiB parameter document, then `validation` / `input_limit`.
 - **AC-8** (error path, D-035) Given commands whose every major is hidden (declared `never`, no `mcp` surface, removed, lifecycle-hidden) and a name with one visible and two hidden majors, when an agent resolves each hidden major, a missing major and a missing name, with any parameters, then every refusal is byte for byte (RFC 8785 JSON) the one the agent gets from a table without the hidden majors; a human still resolves them as before; and given `h.mix@1` deprecated with `replaced_by: h.mix@2` where `h.mix@2` is `never`, the agent's deprecation notice has no successor while a visible successor is still named.
+- **AC-9** Given a `-0` as a number, in lists, in an object without a schema and as a length with and without a unit, when the call is validated and its journal entry is validated again, then the handler gets the same bits both times, none is a `-0`, and the bytes of the entry are those of the canonical form as before.
 
 ## Design
 

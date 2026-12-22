@@ -866,3 +866,49 @@ fn validated_params_are_valid_params() {
     let v: ValidParams = r.validate_value(&p, &view()).unwrap().into_params();
     assert_eq!(v.value(), &p);
 }
+
+// ------------------------------------------------------------------ one zero
+
+/// REQ-010: the handler of a call and that of its replay get the same bits. The journal has the arguments in the
+/// canonical form, which has no `-0`, and that form does not change for older journals.
+#[test]
+fn a_negative_zero_is_a_zero_for_the_handler_too() {
+    let schema = r#"{"type":"object","properties":{
+        "n":{"type":"number"},
+        "list":{"type":"array","items":{"type":"array","items":{"type":"number"}}},
+        "free":{"type":"object"},
+        "len":{"type":"number","x-quantity":"length"}}}"#;
+    let t = CommandTable::build(DIGEST, vec![def_with("t.zero", schema, "[]")], catalogue(), &ContextTypes::new());
+    let t = t.unwrap();
+    let r = t.resolve("t.zero", 1, &principal("human")).unwrap();
+    // The bits of every number in it.
+    fn bits(v: &CValue, out: &mut Vec<u64>) {
+        match v {
+            CValue::Num(x) => out.push(x.to_bits()),
+            CValue::Arr(a) => a.iter().for_each(|v| bits(v, out)),
+            CValue::Obj(o) => o.values().for_each(|v| bits(v, out)),
+            _ => {}
+        }
+    }
+    let seen = |v: &Validated| {
+        let mut out = Vec::new();
+        bits(v.params().value(), &mut out);
+        bits(v.params().entered(), &mut out);
+        out
+    };
+    let with = |zero: &str, len: &str| {
+        format!(r#"{{"n":{zero},"list":[[1,{zero}],[{zero}]],"free":{{"a":{{"b":[{zero},-1]}}}},"len":{len}}}"#)
+    };
+    for len in ["-0.0", r#"{"value":"-0","unit":"mm"}"#, "-0.25"] {
+        let call = with("-0.0", len);
+        let ran = r.validate_json(call.as_bytes(), &view()).unwrap();
+        assert!(!seen(&ran).contains(&(-0.0f64).to_bits()), "{len}");
+        // The same as a value, which does not go through the text.
+        let value = parse(call.as_bytes()).unwrap();
+        assert_eq!(seen(&r.validate_value(&value, &view()).unwrap()), seen(&ran), "{len}");
+        // The entry, and what a replay of it gets.
+        let entry = to_canonical_bytes(ran.entry_params()).unwrap();
+        assert_eq!(seen(&r.validate_json(&entry, &view()).unwrap()), seen(&ran), "{len}");
+        assert_eq!(entry, to_canonical_bytes(&value).unwrap(), "an entry has the bytes that it had before");
+    }
+}

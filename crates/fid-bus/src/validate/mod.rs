@@ -496,7 +496,10 @@ impl<'a> Resolved<'a> {
         self.validate_checked(params.clone(), view)
     }
 
-    fn validate_checked(&self, value: CValue, view: &dyn StateView) -> Result<Validated, ValidationError> {
+    /// The one place through which all parameters go. The journal writes `-0` as `0` (RFC 8785), so a handler has to
+    /// get it as `0` too: what it calculates from a `-0` can have other bits, and the replay would differ from the
+    /// run.
+    fn validate_checked(&self, mut value: CValue, view: &dyn StateView) -> Result<Validated, ValidationError> {
         let schema = self.cmd.schema.as_ref().map_err(|e| {
             ValidationError::new(
                 JsonPointer::root(),
@@ -505,12 +508,15 @@ impl<'a> Resolved<'a> {
                 &format!("the parameter schema of {} does not compile: {e}", self.command_id()),
             )
         })?;
+        one_zero(&mut value);
         let hooks = BusHooks { catalogue: &self.table.catalogue, view };
         let lits = schema.evaluate(&value, &hooks)?;
         let mut normalised = value.clone();
         for (p, n) in &lits {
             if let Some(slot) = get_mut(&mut normalised, p) {
                 *slot = n.si_value();
+                // A literal whose text is `-0`.
+                one_zero(slot);
             }
         }
         let entered = (!lits.is_empty()).then(|| value.clone());
@@ -677,6 +683,16 @@ impl Hooks for ResultHooks<'_> {
 
 /// Checks the limits of a parsed document iteratively, stopping at the first one exceeded,
 /// then refuses number forms JSON text does not produce.
+/// Makes every `-0` of `root` a `0`. The depth is bounded, because the document was scanned before.
+fn one_zero(root: &mut CValue) {
+    match root {
+        CValue::Num(x) if *x == 0.0 => *x = 0.0,
+        CValue::Arr(items) => items.iter_mut().for_each(one_zero),
+        CValue::Obj(m) => m.values_mut().for_each(one_zero),
+        _ => {}
+    }
+}
+
 fn prescan(root: &CValue) -> Result<(), ValidationError> {
     let mut elements = 0usize;
     let mut stack: Vec<(&CValue, usize)> = vec![(root, 0)];
