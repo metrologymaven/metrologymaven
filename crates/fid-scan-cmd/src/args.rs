@@ -143,6 +143,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             | "half_extents"
             | "distance"
             | "eye"
+            | "max_edge"
             | "direction"
             | "weld_tolerance"
             | "at"
@@ -175,6 +176,7 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
             // Only where the command has no parameter of the short name itself.
             "seed" if spec.kind("seed").is_err() => Some("seed_triangle"),
             "angle" => Some("max_dihedral"),
+            "target" if spec.kind("target").is_err() => Some("target_triangles"),
             _ => None,
         };
         if let Some(k) = alias {

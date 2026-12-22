@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh, fid-scan-cmd]
 satisfies: [REQ-SCAN.MESHOP-001, REQ-SCAN.MESHOP-002, REQ-SCAN.MESHOP-010]
 covers: [GOM.MSH.02, GOM.MSH.04]
 depends_on: [SCAN.MESHOP.PROV, GEO.INDEX, GEO.DIST]
@@ -85,6 +86,8 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 ## Open questions
 
 - Curvature-following refinement (new vertices placed on an interpolating surface rather than the planar triangles) is a likely user request; not in v1 because it moves data off the measured triangles.
+- As built: the deviation bound holds in both directions: no output vertex is farther than the bound from the input surface, and no input vertex farther than it from the output. A triangle may turn by at most 78 degrees in a collapse and in all, tighter than REQ-004, because folded slivers appeared on fine meshes with 90.
+- As built: AC-1 at its 1.3 million triangles is an ignored test (about 50 s); a smaller sphere with the bound scaled to it runs always. The 10⁸-triangle benchmark of REQ-007 has not been run.
 
 ## Children
 
