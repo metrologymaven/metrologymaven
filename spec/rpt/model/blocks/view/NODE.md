@@ -70,6 +70,7 @@ The `view` block kind: a snapshot of the 3D scene in a report that can be reopen
 ## Open questions
 
 - The NamedView and capture-manifest record formats must be listed with schema versions in the Interfaces of `VIZ.VIEW.NAMED` and `VIZ.CAPTURE.SHOT` (publisher side of D-034); `VIZ.VIEW.NAMED` is still open.
+- **Not marked built (2026-12-22):** the command `report.set_view_block@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project capture index and report backend adapter). The library functions and their tests exist.
 
 ## Children
 

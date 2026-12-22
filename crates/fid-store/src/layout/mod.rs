@@ -50,7 +50,7 @@ use sys_windows as sys;
 mod folder;
 pub use folder::{CopyTarget, FolderId, VerifiedFolder};
 mod copy;
-pub use copy::{set_copy_hook, CopyStep, COPY_PREFIX};
+pub use copy::{set_copy_fault, set_copy_hook, CopyStep, Published, COPY_PREFIX};
 
 /// Layout version this build writes and the newest it can open.
 pub const LAYOUT_VERSION: u32 = 1;
@@ -349,14 +349,7 @@ impl ProjectLocation {
             return Err(StoreError::NetworkFsUnsupported);
         }
         let locked = acquire(&dir)?;
-        for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
-            dir.sub(d, true)?;
-        }
-        dir.write_file(DB_FILE, b"")?;
-        let uuid = new_uuid();
-        // Written last: a folder without `format` is not a project.
-        dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-        Ok((ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir }, locked))
+        Ok((lay_out(root, dir)?, locked))
     }
 
     /// Opens the project in `path`. `Write` takes the write lock and fails with `locked`,
@@ -547,6 +540,18 @@ fn list_into(dir: &sys::Dir, prefix: &str, depth: u32, out: &mut Vec<String>) ->
         out.push(rel);
     }
     Ok(())
+}
+
+/// Writes the layout of a new project into `dir`, whose lock the caller holds.
+fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> {
+    for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
+        dir.sub(d, true)?;
+    }
+    dir.write_file(DB_FILE, b"")?;
+    let uuid = new_uuid();
+    // Written last: a folder without `format` is not a project.
+    dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
+    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir })
 }
 
 /// Takes the write lock on `dir/lock` (REQ-003..005).

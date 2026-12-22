@@ -73,8 +73,7 @@ Golden resolved reports and golden CSV files under `fixtures/rpt/output/sheet/`;
 
 The files, the dry run, the two steps of the write and the event are built. Open before this node counts as built:
 
-- The command `report.export_csv@1` is not in the registry, so nothing journals the event yet and the CLI and MCP do not offer the export. Fetching the resolved report by digest or report ID belongs to it.
-- AC-5, the comparison with the PDF, waits for `RPT.OUTPUT.PDF.WRITE`.
+- The command `report.export_csv@1` is in the registry, but `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project report resolver and export journal adapter). A user cannot run it, and nothing journals the event yet. Fetching the resolved report by digest or report ID belongs to it.
 - The performance budget has not been measured.
 
 ## Build prompt

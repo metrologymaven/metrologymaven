@@ -1,0 +1,11 @@
+[graph]
+workspace = "."
+roots = ["rdl-lint-canary-crate"]
+allowlist = "kernel-allowlist.toml"
+spdx_allowlist = "spdx-allowlist.toml"
+
+[flags]
+profiles = ["kernel", "release"]
+
+[data]
+denylist = "../expected_denylist.json"

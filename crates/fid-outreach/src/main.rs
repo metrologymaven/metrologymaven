@@ -1,5 +1,8 @@
 //! `fid-outreach <command> ...`: Metrology Maven outreach tooling (domain OUTR).
 //!
+//! `cap-check --parity <file> --src <dir> [--json] [--out <file>]` (OUTR.SITE.CLAIM):
+//! report unsupported page capability tags. Exit 1 on findings and 2 on invalid inputs.
+//!
 //! `copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]` (spec node
 //! `OUTR.BRAND.COPY`, D-013 option C): prints one line per finding (`<code> [<subject>]`), or the
 //! canonical JSON report with `--json`. Exits 0 with no findings, 1 with any, and 2 when an input
@@ -101,6 +104,7 @@
 
 use fid_outreach::asset_check;
 use fid_outreach::bench::recipe;
+use fid_outreach::cap_check;
 use fid_outreach::copy_guard;
 use fid_outreach::doc_run;
 use fid_outreach::docs_build;
@@ -154,6 +158,8 @@ commands:
   gdt-template-check <file> [--json]
   gdt-route --kind <post|case> --id <id> --channel <id> --date <date> [--json]
   site build --site <dir> --out <dir> --revision <sha> --revision-date <YYYY-MM-DD>
+  mig-map gen --guide <file> --inventory <file> --oos <file> --trace <file> --coverage <file>
+  mig-map check --root <dir> --trace <file> --coverage <file> --seeds <dir> [--json]
   cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
   review-gate --record <file> --release <id> --author <id>... --roster <file> --checklist <file> [--bots <file>] [--json]
@@ -180,6 +186,7 @@ commands:
   site import fetch --site <dir> --release <tag> --base-url <url>
   search-index --edition <dir> --budget <file> [--json]
   link-check --edition <dir> [--external [--out <dir>]] [--json]
+  bench-acc fragment --recipe <file> --result <file> [--out <file>]
   bench-recipe check --catalogue <file> [--allowlist <file>] [--json] <paths>...";
 
 fn main() -> ExitCode {
@@ -212,6 +219,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(result.code)
         }
+        (Some("mig-map"), _) => fid_outreach::mig_map::run(args.get(1..).unwrap_or(&[])),
         (Some("copy-guard"), _) => copy_guard_cmd(args.get(1..).unwrap_or(&[])),
         (Some("review-gate"), _) => review_gate_cmd(args.get(1..).unwrap_or(&[])),
         (Some("metric-def"), Some("check")) => metric_def_check(args.get(2..).unwrap_or(&[])),
@@ -230,11 +238,12 @@ fn main() -> ExitCode {
         (Some(cmd @ ("mod-check" | "mod-stats")), _) => moderation_cmd(cmd, args.get(1..).unwrap_or(&[])),
         (Some(cmd @ ("ref-render" | "ref-check")), _) => ref_pages_cmd(cmd, args.get(1..).unwrap_or(&[])),
         (Some("site"), Some("serve-check")) => serve_check(args.get(2..).unwrap_or(&[])),
-        (Some("site"), Some("build")) => site_cli(args.get(2..).unwrap_or(&[]), true),
-        (Some("cap-check"), _) => site_cli(args.get(1..).unwrap_or(&[]), false),
+        (Some("site"), Some("build")) => site_build_cmd(args.get(2..).unwrap_or(&[])),
+        (Some("cap-check"), _) => cap_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some("site"), Some("import")) => site_import_cmd(args.get(2..).unwrap_or(&[])),
         (Some("search-index"), _) => search_index_cmd(args.get(1..).unwrap_or(&[])),
         (Some("link-check"), _) => link_check_cmd(args.get(1..).unwrap_or(&[])),
+        (Some("bench-acc"), _) => fid_outreach::bench::accuracy::run(args.get(1..).unwrap_or(&[])),
         (Some("bench-recipe"), Some("check")) => bench_recipe_check(args.get(2..).unwrap_or(&[])),
         _ => usage(),
     }
@@ -249,6 +258,45 @@ fn emit(bytes: &[u8]) {
     let mut out = std::io::stdout().lock();
     // A closed stdout is not worth a different exit code; the exit status carries the result.
     let _ = out.write_all(bytes).and_then(|()| out.write_all(b"\n"));
+}
+
+fn cap_check_cmd(args: &[String]) -> ExitCode {
+    let mut opts = BTreeMap::new();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            key @ ("--parity" | "--src" | "--out") => {
+                let Some(value) = it.next().filter(|s| !s.is_empty() && !s.starts_with("--")) else { return usage() };
+                if opts.insert(key, Path::new(value)).is_some() {
+                    return usage();
+                }
+            }
+            _ => return usage(),
+        }
+    }
+    let (Some(&parity), Some(&src)) = (opts.get("--parity"), opts.get("--src")) else { return usage() };
+    let result = cap_check::Parity::load(parity).and_then(|live| cap_check::check(src, &live)).and_then(|report| {
+        let bytes = report.to_json()?;
+        if let Some(&path) = opts.get("--out") {
+            cap_check::write_report(path, parity, src, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if json {
+            emit(&bytes);
+        } else {
+            print!("{}", report.render());
+            println!("cap-check: {} finding(s)", report.findings.len());
+        }
+        Ok(report.exit_code())
+    });
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("cap-check: {e}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn copy_guard_cmd(args: &[String]) -> ExitCode {
@@ -1285,60 +1333,30 @@ fn dress_render_cmd(args: &[String]) -> ExitCode {
     }
 }
 
-fn site_cli(args: &[String], build: bool) -> ExitCode {
+fn site_build_cmd(args: &[String]) -> ExitCode {
     let mut flags = BTreeMap::new();
-    let mut json = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        match (build, flag.as_str()) {
-            (false, "--json") if !json => {
-                json = true;
-                continue;
-            }
-            (false, "--src" | "--parity" | "--out") | (true, "--site" | "--out" | "--revision" | "--revision-date") => {
-            }
-            _ => return usage(),
+        if !matches!(flag.as_str(), "--site" | "--out" | "--revision" | "--revision-date") {
+            return usage();
         }
         let Some(value) = it.next().filter(|v| !v.is_empty() && !v.starts_with("--")) else { return usage() };
         if flags.insert(flag.as_str(), value.as_str()).is_some() {
             return usage();
         }
     }
-    let output = flags.get("--out").map(Path::new);
-    if build {
-        let (Some(site), Some(out), Some(revision), Some(date)) =
-            (flags.get("--site"), output, flags.get("--revision"), flags.get("--revision-date"))
-        else {
-            return usage();
-        };
-        return match fid_outreach::site::build::build(Path::new(site), out, revision, date) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{e}");
-                ExitCode::from(if e.starts_with("BUILD-INPUT") || e.starts_with("BUILD-IO") { 2 } else { 1 })
-            }
-        };
+    let (Some(site), Some(out), Some(revision), Some(date)) =
+        (flags.get("--site"), flags.get("--out"), flags.get("--revision"), flags.get("--revision-date"))
+    else {
+        return usage();
+    };
+    match fid_outreach::site::build::build(Path::new(site), Path::new(out), revision, date) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(if e.starts_with("BUILD-INPUT") || e.starts_with("BUILD-IO") { 2 } else { 1 })
+        }
     }
-    let (Some(src), Some(parity)) = (flags.get("--src"), flags.get("--parity")) else { return usage() };
-    use fid_outreach::cap_check::{self, Parity};
-    let result = Parity::load(Path::new(parity)).and_then(|report| cap_check::check(Path::new(src), &report)).and_then(
-        |report| {
-            let data = report.to_json()?;
-            if let Some(file) = output {
-                std::fs::write(file, &data).map_err(|e| format!("{}: {e}", file.display()))?;
-            }
-            if json {
-                emit(&data);
-            } else {
-                print!("{}", report.render());
-            }
-            Ok(ExitCode::from(u8::from(!report.findings.is_empty())))
-        },
-    );
-    result.unwrap_or_else(|e| {
-        eprintln!("cap-check: {e}");
-        ExitCode::from(2)
-    })
 }
 
 fn serve_check(args: &[String]) -> ExitCode {

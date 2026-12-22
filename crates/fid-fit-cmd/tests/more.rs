@@ -1,0 +1,479 @@
+//! The fits of `fid_fit_cmd::more` without a project: what they store, what is refused, and what the
+//! registry says of them. On a project they run in `fid-compose/tests/fit_more.rs`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use fid_bus::error::BusError;
+use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
+use fid_canon::{to_canonical_bytes, CValue};
+use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView, Primitive};
+use fid_fit::mic_cyl::{MicCylinderFit, MicParams};
+use fid_fit_cmd::more::MORE;
+use fid_fit_cmd::{command_defs, commands, run_fit, value_of, FitCommand, FEATURE_FITTED};
+use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_VALUE_KIND};
+use fid_project::{
+    value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid, V7_RANDOM_BITS,
+};
+use fid_project_cmd::tree::TreeState;
+use fid_project_cmd::BusView;
+
+const NS: &str = "0190a3b2-0000-7000-8000-00000000000f";
+const POINTS: &str = "0190a3b2-0000-7000-8000-000000000001";
+const FEATURE: &str = "0190a3b2-0000-7000-8000-000000000002";
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+fn n(x: f64) -> CValue {
+    CValue::Num(x)
+}
+
+fn obj(pairs: &[(&str, CValue)]) -> CValue {
+    CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
+}
+
+fn at(v: &CValue, path: &[&str]) -> CValue {
+    path.iter().fold(v.clone(), |v, k| match v {
+        CValue::Obj(o) => o.get(*k).cloned().unwrap_or_else(|| panic!("no {k}")),
+        _ => panic!("no {k}"),
+    })
+}
+
+fn number(v: &CValue, path: &[&str]) -> f64 {
+    let CValue::Num(x) = at(v, path) else { panic!("{path:?}") };
+    x
+}
+
+fn digest(v: &CValue) -> String {
+    value_digest(&to_canonical_bytes(v).unwrap()).as_str().to_string()
+}
+
+fn source() -> ReplaySource {
+    ReplaySource::new(vec![
+        Observation::NowMs(1_760_000_000_000),
+        Observation::RandomBits(Bits::new(V7_RANDOM_BITS, 7).unwrap()),
+    ])
+}
+
+struct State {
+    tree: TreeState,
+    id: EntityId,
+    value: CValue,
+}
+
+impl StateView for State {
+    fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
+        if *id == self.id {
+            return Some(EntityRef { id: &self.id, kind: POINT_SET_VALUE_KIND, body: &self.value });
+        }
+        self.tree.entity(id)
+    }
+
+    fn head(&self) -> fid_canon::Digest {
+        self.tree.head()
+    }
+
+    fn setting(&self, key: &SettingKey) -> Option<CValue> {
+        self.tree.setting(key)
+    }
+}
+
+fn state(points: &[[f64; 3]]) -> State {
+    let mut types = ElementTypeRegistry::new();
+    fid_geo_cmd::given::register_types(&mut types).unwrap();
+    fid_fit_cmd::register_types(&mut types).unwrap();
+    let ns = Uuid::parse(NS).unwrap();
+    let mut tree = Tree::new(ns, Arc::new(types)).unwrap();
+    let zeros = fid_canon::Digest([0; 32]);
+    let value = point_set_value(points);
+    let params = obj(&[("id", s(POINTS)), ("name", s("p")), ("points", at(&value, &["points"]))]);
+    let empty = TreeState::new(tree.clone(), zeros).unwrap();
+    tree.apply_commit(&[create_point_set(&BusView(&empty), &params, ns, &mut source()).unwrap()]).unwrap();
+    State { tree: TreeState::new(tree, zeros).unwrap(), id: EntityId::new(&digest(&value)).unwrap(), value }
+}
+
+fn command(method: Method, primitive: Primitive) -> &'static FitCommand {
+    commands().find(|c| c.method == method && c.primitive == primitive).unwrap()
+}
+
+fn fit(c: &FitCommand, state: &State, more: &[(&str, CValue)]) -> Result<CValue, BusError> {
+    let params = [&[("element", s(POINTS)), ("id", s(FEATURE)), ("name", s("f"))], more].concat();
+    let made = run_fit(c, state, &obj(&params), Uuid::parse(NS).unwrap(), &mut source())?;
+    assert_eq!(made.event_type, FEATURE_FITTED);
+    Ok(made.body)
+}
+
+/// Sixty points near a feature of the kind of `p`, 25 mm in size, with uneven form of up to 5 um.
+fn near(p: Primitive) -> Vec<[f64; 3]> {
+    (0..60)
+        .map(|i| {
+            let k = f64::from(i);
+            let form = 5e-6 * (k * 2.7).sin() * (k * 0.31 + 1.0).cos();
+            let (a, z) = (k * 2.399_963, 0.05 * (k * 0.414_213_56).fract());
+            let r = 0.025 + form;
+            match p {
+                Primitive::Line2 => [z, form, 0.0],
+                Primitive::Line3 => [form, 5e-6 * (k * 1.9).cos(), z],
+                Primitive::Plane => [0.025 * a.cos(), z, form],
+                Primitive::Circle2 => [r * a.cos(), r * a.sin(), 0.0],
+                Primitive::Ellipse => [(0.04 + form) * a.cos(), r * a.sin(), 0.0],
+                Primitive::Slot if i % 3 > 0 => {
+                    let side = if a.cos() > 0.0 { 0.02 } else { -0.02 };
+                    [side + r * a.cos(), r * a.sin(), 0.0]
+                }
+                Primitive::Slot | Primitive::Rectangle if i % 2 > 0 => [0.7 * z - 0.0175, r * (k - 30.0).signum(), 0.0],
+                Primitive::Slot => [0.7 * z - 0.0175, r * (30.0 - k).signum(), 0.0],
+                Primitive::Rectangle => [(0.04 + form) * (k - 30.0).signum(), 0.9 * z - 0.0225, 0.0],
+                Primitive::Sphere => {
+                    let h: f64 = 40.0 * z - 1.0;
+                    let q = (1.0 - h * h).sqrt();
+                    [r * q * a.cos(), r * q * a.sin(), r * h]
+                }
+                Primitive::Cone => [(r + 0.4 * z) * a.cos(), (r + 0.4 * z) * a.sin(), z],
+                _ => [r * a.cos(), r * a.sin(), z],
+            }
+        })
+        .collect()
+}
+
+/// The parameters that `c` requires, and a seed where it has one.
+fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
+    let mut out = Vec::new();
+    if c.plane {
+        out.push(("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)])));
+    }
+    if c.seeded {
+        out.push(("seed", n(7.0)));
+    }
+    if c.trust() {
+        out.push(("tr_fraction", n(0.2)));
+    }
+    if c.primitive == Primitive::Rectangle {
+        out.push(("corner", s("sharp")));
+    }
+    if c.tangent() {
+        let up = if c.primitive == Primitive::Plane { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+        out.extend([("outward", CValue::Arr(up.map(n).to_vec())), ("variant", s("constrained_l2"))]);
+    }
+    out
+}
+
+fn name(c: &FitCommand) -> String {
+    format!("{}_{}", c.method.slug(), c.primitive.slug())
+}
+
+/// Each of them stores a value that its own check and the element tree accept, that says what
+/// proves the result, and that a second call gives again.
+#[test]
+fn every_fit_makes_its_feature() {
+    for c in &MORE {
+        let state = state(&near(c.primitive));
+        let body = fit(c, &state, &required(c)).unwrap_or_else(|e| panic!("{}: {e:?}", name(c)));
+        let (_, value) = value_of(&body).unwrap_or_else(|e| panic!("{}: {e}", name(c)));
+        let mut tree = state.tree.tree().clone();
+        tree.apply_commit(&[TreeEvent::new(FEATURE_FITTED, body.clone())]).unwrap();
+        let kind = tree.entity(&Uuid::parse(FEATURE).unwrap()).unwrap().0;
+        assert_eq!(kind, format!("feature.{}", c.primitive.slug()));
+        let method = if c.tangent() { "tan_l2" } else { c.method.slug() };
+        assert_eq!(at(value, &["algorithm"]), s(&format!("fit.{}.{method}@1.0.0", c.primitive.slug())));
+        assert_eq!(at(value, &["seed"]), if c.seeded { n(7.0) } else { CValue::Null }, "{}", name(c));
+        assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(false), "{}", name(c));
+        let certified = matches!(at(value, &["certificate"]), CValue::Obj(_));
+        assert_eq!(certified, c.method != Method::LeastSquares, "{}", name(c));
+        let (max, min) = (number(value, &["stats", "max"]), number(value, &["stats", "min"]));
+        match c.method {
+            Method::MinimumZone => {
+                let zone = number(value, &["zone_width"]);
+                let want = if c.primitive == Primitive::Line3 { 2.0 * max } else { max - min };
+                assert!(zone == want && zone > 5e-6 && zone < 2e-5, "{}: {zone}", name(c));
+            }
+            // Every point is inside, or outside, and one of them touches.
+            Method::MinimumCircumscribed => assert!(max.abs() < 1e-12 && min < -5e-6, "{}", name(c)),
+            Method::MaximumInscribed => assert!(min.abs() < 1e-12 && max > 5e-6, "{}", name(c)),
+            // A plane or a line on top of the points: every residual is on one side.
+            Method::Tangential => assert!((max == 0.0 && min < -5e-6) || (min == 0.0 && max > 5e-6), "{}", name(c)),
+            _ => assert!(max > 0.0 && min < 0.0),
+        }
+        assert_eq!(fit(c, &state, &required(c)).unwrap(), body, "{}", name(c));
+    }
+}
+
+/// The digest of the exact result is that of the kernel, called with the parameters of the value.
+#[test]
+fn the_result_is_that_of_the_kernel() {
+    let points = near(Primitive::Cylinder);
+    let state = state(&points);
+    let c = command(Method::MaximumInscribed, Primitive::Cylinder);
+    let given = [("seed", n(3.0)), ("tr_fraction", n(0.1)), ("boundary_tol", n(2e-9))];
+    let value = at(&fit(c, &state, &given).unwrap(), &["value"]);
+    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+    let direct = MicCylinderFit { mic: MicParams::new(0.1, 2e-9) }
+        .fit(&PointsView::new(&xyz, None).unwrap(), &FitParams::new(Method::MaximumInscribed), Some(3))
+        .unwrap();
+    assert_eq!(at(&value, &["output_digest"]), s(value_digest(&encode(&direct).unwrap()).as_str()));
+    let region = obj(&[("boundary_tol", n(2e-9)), ("tr_fraction", n(0.1))]);
+    assert_eq!(at(&value, &["params", "trust_region"]), region);
+    // The defaults stand in the value too.
+    let value = at(&fit(c, &state, &[("tr_fraction", n(0.1))]).unwrap(), &["value"]);
+    assert_eq!((at(&value, &["seed"]), number(&value, &["params", "trust_region", "boundary_tol"])), (n(0.0), 1e-9));
+}
+
+#[test]
+fn refusals_say_whose_fault_it_is() {
+    let half: Vec<[f64; 3]> = near(Primitive::Cylinder).into_iter().filter(|p| p[0] > 0.015).collect();
+    let half = state(&half);
+    let whole = state(&near(Primitive::Cylinder));
+    let (mi, mz) = (Method::MaximumInscribed, Method::MinimumZone);
+    let cyl = Primitive::Cylinder;
+    let coverage = ("min_coverage", n(3.0));
+    for (st, c, more, reason, says) in [
+        (&half, command(mi, cyl), vec![("tr_fraction", n(0.2))], "false", "unbounded_envelope"),
+        (&half, command(mz, cyl), vec![coverage], "false", "insufficient_coverage"),
+        (&whole, command(mi, cyl), vec![], "schema", "tr_fraction must be given"),
+        (&whole, command(mi, cyl), vec![("tr_fraction", s("1"))], "schema", "tr_fraction must be a number"),
+        (&whole, command(mi, cyl), vec![("tr_fraction", n(-1.0))], "schema", "invalid_params"),
+        (&whole, command(mz, cyl), vec![("seed", n(0.5))], "schema", "seed must be a whole number"),
+        (&whole, command(mz, cyl), vec![("seed", n(-1.0))], "schema", "seed must be a whole number"),
+        (&whole, command(mz, cyl), vec![("seed", n(1e16))], "schema", "seed must be a whole number"),
+        (&whole, command(mz, cyl), vec![("min_coverage", n(7.0))], "schema", "min_coverage"),
+        (&whole, command(mz, Primitive::Circle2), vec![], "schema", "plane_normal must be given"),
+    ] {
+        let e = fit(c, st, &more).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{}: {e}: {detail}", name(c));
+    }
+}
+
+/// KRN.LSQ.PLAN2D.SLOT and .RECT: what the value says of the outline, and the options of a call.
+#[test]
+fn outlines() {
+    let ls = Method::LeastSquares;
+    let up = ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]));
+    let (c, st) = (command(ls, Primitive::Slot), state(&near(Primitive::Slot)));
+    let value = at(&fit(c, &st, std::slice::from_ref(&up)).unwrap(), &["value"]);
+    let size = |k: &str| number(&value, &["feature", k]);
+    assert!((size("length") - 0.04).abs() < 1e-5 && (size("width") - 0.05).abs() < 1e-5);
+    assert_eq!(number(&value, &["outline", "overall_length"]), size("length") + size("width"));
+    let CValue::Arr(segments) = at(&value, &["outline", "segments"]) else { panic!() };
+    assert_eq!(segments.iter().map(|x| number(x, &["n"])).sum::<f64>(), 60.0);
+    let CValue::Arr(of) = at(&value, &["segment_of"]) else { panic!() };
+    assert_eq!(of.len(), 60);
+    let given = at(&fit(c, &st, &[up.clone(), ("width", n(0.05))]).unwrap(), &["value"]);
+    assert_eq!(number(&given, &["feature", "width"]), 0.05);
+    assert_eq!(number(&given, &["params", "outline", "width"]), 0.05);
+
+    let r = command(ls, Primitive::Rectangle);
+    let rect = state(&near(Primitive::Rectangle));
+    let sharp = at(&fit(r, &rect, &[up.clone(), ("corner", s("sharp"))]).unwrap(), &["value"]);
+    assert_eq!(number(&sharp, &["outline", "corner_radius"]), 0.0);
+    // The points of a slot on a rectangle with fitted corners: the radius reaches half the width.
+    let corner = |k: &str| ("corner", s(k));
+    for (c, st, more, reason, says) in [
+        (r, &rect, vec![], "schema", "corner must be"),
+        (r, &rect, vec![corner("round")], "schema", "corner must be"),
+        (r, &rect, vec![corner("fixed")], "schema", "corner_radius must be given"),
+        (r, &rect, vec![corner("free"), ("corner_radius", n(0.001))], "schema", "fixed corner only"),
+        (r, &rect, vec![corner("fixed"), ("corner_radius", n(0.0))], "schema", "invalid_params"),
+        (r, &rect, vec![corner("fixed"), ("corner_radius", n(0.003))], "false", "under_sampled"),
+        (r, &st, vec![corner("free")], "false", "corner_radius"),
+        (c, &st, vec![("width", n(-1.0))], "schema", "invalid_params"),
+        (c, &st, vec![("min_length_ratio", n(1.0))], "false", "length_over_width"),
+    ] {
+        let e = fit(c, st, &[vec![up.clone()], more].concat()).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{}: {e}: {detail}", name(c));
+    }
+}
+
+/// KRN.ENV.TAN.PLANE and .LINE: the variants, the side, what rocks, and a given orientation.
+#[test]
+fn tangents() {
+    let tan = Method::Tangential;
+    let side = |z: f64| ("outward", CValue::Arr(vec![n(0.0), n(0.0), n(z)]));
+    let (c, st) = (command(tan, Primitive::Plane), state(&near(Primitive::Plane)));
+    let value = |c: &FitCommand, st: &State, more: &[(&str, CValue)]| at(&fit(c, st, more).unwrap(), &["value"]);
+    let mut least = Vec::new();
+    for (variant, optimality) in
+        [("external_minimax", "strict_local"), ("constrained_l1", "strict_local"), ("constrained_l2", "global")]
+    {
+        let (over, under) = (
+            value(c, &st, &[side(2.0), ("variant", s(variant))]),
+            value(c, &st, &[side(-1.0), ("variant", s(variant))]),
+        );
+        assert_eq!(at(&over, &["tangent", "optimality"]), s(optimality), "{variant}");
+        for (v, sign) in [(&over, 1.0), (&under, -1.0)] {
+            let CValue::Arr(normal) = at(v, &["tangent", "outward"]) else { panic!() };
+            assert!(matches!(normal[2], CValue::Num(z) if (z * sign - 1.0).abs() < 1e-6), "{normal:?}");
+            let CValue::Arr(sets) = at(v, &["tangent", "sets"]) else { panic!() };
+            assert_eq!(sets.len(), 1, "{variant}");
+        }
+        least.push(number(&over, &["tangent", "objective"]));
+    }
+    // The largest depth, the sum of sixty of them, and that of their squares.
+    assert!(least[0] < 2e-5 && least[1] > least[0] && least[1] < 60.0 * least[0] && least[2] < 60.0 * least[0].powi(2));
+    let given = [side(1.0), ("variant", s("constrained_l1")), ("direction", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]))];
+    assert_eq!(at(&value(c, &st, &given), &["tangent", "optimality"]), s("closed_form"));
+
+    // Three crests, the middle one the highest: the straight edge rocks.
+    let crests = [0.0, 8.0, 0.0, 0.0, 16.0, 0.0, 0.0, 8.0, 0.0];
+    let crests: Vec<[f64; 3]> = (0..9).map(|i| [f64::from(i) / 1024.0, crests[i as usize] * 1e-6, 0.0]).collect();
+    let (l, st2) = (command(tan, Primitive::Line2), state(&crests));
+    let more = [
+        ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)])),
+        ("outward", CValue::Arr(vec![n(0.0), n(1.0), n(0.0)])),
+        ("variant", s("constrained_l1")),
+        ("rock_tol", n(1e-6)),
+    ];
+    let set = |a: f64, b: f64| CValue::Arr(vec![n(a), n(b)]);
+    assert_eq!(at(&value(l, &st2, &more), &["tangent", "sets"]), CValue::Arr(vec![set(1.0, 4.0), set(4.0, 7.0)]));
+
+    for (c, st, more, reason, says) in [
+        (c, &st, vec![side(1.0)], "schema", "variant must be one of"),
+        (c, &st, vec![side(1.0), ("variant", s("l2"))], "schema", "variant must be one of"),
+        (c, &st, vec![("variant", s("constrained_l2"))], "schema", "outward must be given"),
+        (c, &st, vec![side(0.0), ("variant", s("constrained_l2"))], "schema", "invalid_direction"),
+        (c, &st, vec![side(1.0), ("variant", s("constrained_l1")), ("rock_tol", n(2.0))], "schema", "rock_tol"),
+        (l, &st2, vec![more[0].clone(), side(1.0), more[2].clone()], "schema", "material_side"),
+    ] {
+        let e = fit(c, st, &more).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{}: {e}: {detail}", name(c));
+    }
+}
+
+/// A right digest does not make a wrong value right.
+#[test]
+fn a_forged_value_is_refused() {
+    let state = state(&near(Primitive::Cylinder));
+    let [mz, mi, ls] = [Method::MinimumZone, Method::MaximumInscribed, Method::LeastSquares].map(|m| {
+        let c = command(m, Primitive::Cylinder);
+        fit(c, &state, &required(c)).unwrap()
+    });
+    let certificate = |gap: f64, support: Vec<f64>| {
+        let support = CValue::Arr(support.into_iter().map(n).collect());
+        Some(obj(&[("gap", n(gap)), ("support", support)]))
+    };
+    let slot = {
+        let (c, state) = (command(Method::LeastSquares, Primitive::Slot), self::state(&near(Primitive::Slot)));
+        fit(c, &state, &required(c)).unwrap()
+    };
+    let tan = {
+        let (c, state) = (command(Method::Tangential, Primitive::Plane), self::state(&near(Primitive::Plane)));
+        fit(c, &state, &required(c)).unwrap()
+    };
+    let tangent = |variant: &str, point: f64| {
+        let CValue::Obj(mut t) = at(&tan, &["value", "tangent"]) else { panic!() };
+        t.insert("variant".to_string(), s(variant));
+        t.insert("sets".to_string(), CValue::Arr(vec![CValue::Arr(vec![n(point)])]));
+        Some(CValue::Obj(t))
+    };
+    let outline = |size: f64| {
+        let segments = at(&slot, &["value", "outline", "segments"]);
+        Some(obj(&[("overall_length", n(size)), ("segments", segments)]))
+    };
+    for (body, key, to, says) in [
+        (&mz, "zone_width", Some(n(1.0)), "zone_width is not that"),
+        (&mz, "zone_width", None, "exactly the keys"),
+        (&mz, "certificate", None, "exactly the keys"),
+        (&mz, "certificate", Some(s("yes")), "certificate is not an object"),
+        (&mz, "certificate", certificate(-1.0, vec![1.0]), "gap is negative"),
+        (&mz, "certificate", certificate(0.0, vec![]), "support does not name points"),
+        (&mz, "certificate", certificate(0.0, vec![60.0]), "support does not name points"),
+        (&mz, "certificate", certificate(0.0, vec![1.5]), "support does not name points"),
+        (&mz, "local_optimum_only", Some(n(0.0)), "is not true or false"),
+        (&mz, "seed", Some(CValue::Null), "seed is not a number"),
+        (&mz, "seed", Some(n(0.5)), "seed is not a seed"),
+        (&mz, "algorithm", Some(s("fit.cylinder.tan@1.0.0")), "not one of a command"),
+        (&mz, "algorithm", Some(s("fit.cylinder.mi@1.0.0")), "exactly the keys"),
+        (&mi, "zone_width", Some(n(1.0)), "exactly the keys"),
+        (&mi, "params", Some(at(&mz, &["value", "params"])), "params must have exactly"),
+        (&ls, "local_optimum_only", None, "exactly the keys"),
+        (&tan, "tangent", None, "exactly the keys"),
+        (&tan, "tangent", tangent("constrained_l1", 0.0), "not that of the algorithm"),
+        (&tan, "tangent", tangent("constrained_l2", 60.0), "sets does not name points"),
+        (&tan, "algorithm", Some(s("fit.plane.tan_l1@1.0.0")), "not that of the algorithm"),
+        (&tan, "algorithm", Some(s("fit.plane.tan_l7@1.0.0")), "not that of the algorithm"),
+        (&slot, "segment_of", None, "exactly the keys"),
+        (&slot, "segment_of", Some(CValue::Arr(vec![n(4.0); 60])), "does not name a segment"),
+        (&slot, "segment_of", Some(CValue::Arr(vec![n(0.0); 60])), "segments is not that"),
+        (&slot, "outline", outline(1.0), "overall_length is not that"),
+        (&slot, "params", Some(at(&ls, &["value", "params"])), "params must have exactly"),
+    ] {
+        let CValue::Obj(mut value) = at(body, &["value"]) else { panic!() };
+        match to {
+            Some(v) => value.insert(key.to_string(), v),
+            None => value.remove(key),
+        };
+        let value = CValue::Obj(value);
+        let CValue::Obj(mut b) = body.clone() else { panic!() };
+        b.insert("digest".to_string(), s(&digest(&value)));
+        b.insert("value".to_string(), value);
+        let e = value_of(&CValue::Obj(b)).unwrap_err().to_string();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+}
+
+/// What the registry says is what the kernel's rows say and what the command does.
+#[test]
+fn the_definitions_follow_the_rows() {
+    let defs = command_defs().unwrap();
+    // The last one is `fit.reject_outliers@1` (tests/reject.rs).
+    assert_eq!(defs.len(), commands().count() + 1);
+    let (mut names, mut titles) = (Vec::new(), Vec::new());
+    for (c, d) in commands().zip(&defs) {
+        names.push(d.id.to_string());
+        titles.push(d.title.clone());
+        let of = |method: &str| format!("fit.{}.{method}@1.0.0", c.primitive.slug());
+        let algorithms: Vec<String> = d.algorithms.iter().map(ToString::to_string).collect();
+        if c.tangent() {
+            assert_eq!(algorithms, ["tan_minimax", "tan_l2", "tan_l1"].map(of));
+        } else {
+            assert_eq!(algorithms, [of(c.method.slug())]);
+        }
+        let CValue::Obj(has) = at(&d.params_schema, &["properties"]) else { panic!() };
+        for (key, there) in [
+            ("seed", c.seeded),
+            ("min_coverage", c.coverage),
+            ("tr_fraction", c.trust()),
+            ("boundary_tol", c.trust()),
+            ("direction", c.direction),
+            ("plane_normal", c.plane),
+            ("radius", c.radius),
+        ] {
+            assert_eq!(has.contains_key(key), there, "{} {key}", d.id);
+        }
+        let CValue::Arr(must) = at(&d.params_schema, &["required"]) else { panic!() };
+        assert_eq!((must.contains(&s("tr_fraction")), must.contains(&s("plane_normal"))), (c.trust(), c.plane));
+    }
+    let more: Vec<&str> = names.iter().skip(7).map(String::as_str).collect();
+    assert_eq!(
+        more,
+        [
+            "fit.ls_cylinder",
+            "fit.ls_cone",
+            "fit.ls_ellipse",
+            "fit.ls_slot",
+            "fit.ls_rectangle",
+            "fit.mz_line2",
+            "fit.mz_line3",
+            "fit.mz_plane",
+            "fit.mz_circle2",
+            "fit.mz_sphere",
+            "fit.mz_cylinder",
+            "fit.mc_circle2",
+            "fit.mc_sphere",
+            "fit.mc_cylinder",
+            "fit.mi_circle2",
+            "fit.mi_sphere",
+            "fit.tan_plane",
+            "fit.tan_line2",
+            "fit.mi_cylinder",
+        ]
+    );
+    titles.push(defs[defs.len() - 1].title.clone());
+    titles.sort();
+    titles.dedup();
+    assert_eq!(titles.len(), defs.len(), "two commands with one title");
+}

@@ -43,7 +43,7 @@ impl Commands {
     }
 }
 
-type ReadFn = Box<dyn Fn(&CValue, &Principal) -> Result<CValue, BusError> + Send + Sync>;
+pub(crate) type ReadFn = Box<dyn Fn(&CValue, &Principal) -> Result<CValue, BusError> + Send + Sync>;
 
 /// One read. It returns no event.
 struct Read(ReadFn);
@@ -79,7 +79,7 @@ fn unknown(what: &str) -> BusError {
 }
 
 /// Registers the majors of `reads`, each with its definition from `defs`.
-fn register(
+pub(crate) fn register(
     set: &mut HandlerSet,
     defs: Vec<fid_registry::CommandDef>,
     reads: Vec<(&str, ReadFn)>,

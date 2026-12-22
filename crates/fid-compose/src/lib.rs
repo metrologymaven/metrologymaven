@@ -25,16 +25,20 @@
 mod capture;
 mod cli;
 mod compose;
+mod decisions;
 mod host;
 pub mod inspection;
 mod interop;
+mod lifecycle;
 pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+mod refdata;
 pub mod scan;
 mod scan_mesh;
 mod sources;
+pub mod uncertainty;
 mod views;
 
 pub use cli::{workspace_tree, HostConnector};

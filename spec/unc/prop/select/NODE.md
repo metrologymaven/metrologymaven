@@ -84,6 +84,7 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
 
 ## Open questions
 
+- **What a mapped measured value does** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (proposed, provisional). It has to be accepted before this is built.
 - The disclosure threshold (value < 3u) is a placeholder for review by an uncertainty expert [unverified].
 - Bias correction methods (rather than disclosure) are future `est-policy` versions; GUM-11 Bayesian estimation is the tracked option.
 

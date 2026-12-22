@@ -1,0 +1,102 @@
+{
+ "standard_uncertainty": [
+  {
+   "length_m": "0",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "8.66025403784438646764e-7",
+   "u_hex": "0x3ead0f1a00b8dd08"
+  },
+  {
+   "length_m": "0.001",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "8.67759188376599685096e-7",
+   "u_hex": "0x3ead1dfea2ad721a"
+  },
+  {
+   "length_m": "0.1",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "1.03940386300054247995e-6",
+   "u_hex": "0x3eb17034a2218c12"
+  },
+  {
+   "length_m": "0.3",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "1.38616078143275014632e-6",
+   "u_hex": "0x3eb74183e5abc72f"
+  },
+  {
+   "length_m": "0.777",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "2.21317603189356543062e-6",
+   "u_hex": "0x3ec290c264045453"
+  },
+  {
+   "length_m": "1",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "2.59980999594547697862e-6",
+   "u_hex": "0x3ec5cf0ca907cb0a"
+  },
+  {
+   "length_m": "2",
+   "set": "example",
+   "symbol": "EX_L",
+   "u_dec": "4.33359458810651531048e-6",
+   "u_hex": "0x3ed22d2968f0af69"
+  },
+  {
+   "length_m": "0.3",
+   "set": "example",
+   "symbol": "EX_P",
+   "u_dec": "1.09696551146028895257e-6",
+   "u_hex": "0x3eb2676e55ca69da"
+  },
+  {
+   "length_m": "0.3",
+   "set": "wide",
+   "symbol": "EX.A",
+   "u_dec": "2.50000000000000000000e-6",
+   "u_hex": "0x3ec4f8b588e368f1"
+  },
+  {
+   "length_m": "0",
+   "set": "wide",
+   "symbol": "EX_M",
+   "u_dec": "1.15470053837925152902e-6",
+   "u_hex": "0x3eb35f66ab25e8b0"
+  },
+  {
+   "length_m": "0.3",
+   "set": "wide",
+   "symbol": "EX_M",
+   "u_dec": "1.84752086140680244643e-6",
+   "u_hex": "0x3ebeff0aab6fdab3"
+  },
+  {
+   "length_m": "0.49",
+   "set": "wide",
+   "symbol": "EX_M",
+   "u_dec": "2.28630706599091802746e-6",
+   "u_hex": "0x3ec32dce9a139c1f"
+  },
+  {
+   "length_m": "0.51",
+   "set": "wide",
+   "symbol": "EX_M",
+   "u_dec": "2.30940107675850305804e-6",
+   "u_hex": "0x3ec35f66ab25e8b0"
+  },
+  {
+   "length_m": "1.5",
+   "set": "wide",
+   "symbol": "EX_M",
+   "u_dec": "2.30940107675850305804e-6",
+   "u_hex": "0x3ec35f66ab25e8b0"
+  }
+ ]
+}

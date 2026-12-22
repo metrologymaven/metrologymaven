@@ -43,8 +43,9 @@ gates = ["pkg-plan"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` is evaluated from the file this step writes.
+Planned: no job builds the packages yet (ECO.REL.PKG). `cargo xtask rel pkg-plan` writes the package
+plan, and `cargo xtask rel pkg-gate` compares it with the support matrix and the build results. The
+package-build gate `pkg-plan` is evaluated from the file that `pkg-gate` writes.
 """
 
 [[step]]

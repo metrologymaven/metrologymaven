@@ -1,0 +1,30 @@
+{
+ "device_class": "cmm",
+ "max_length": {
+  "unit": "mm",
+  "value": "1500"
+ },
+ "model": "im:example-wide@1.0.0",
+ "schema": "mpe-values/v1",
+ "source": "Invented datasheet of an invented device, for tests",
+ "terms": {
+  "EX.A": {
+   "a": "5",
+   "unit": "urad"
+  },
+  "EX_M": {
+   "min_of": [
+    {
+     "a": "0.002",
+     "divisor": "250",
+     "length_unit": "m",
+     "unit": "mm"
+    },
+    {
+     "a": "4",
+     "unit": "um"
+    }
+   ]
+  }
+ }
+}

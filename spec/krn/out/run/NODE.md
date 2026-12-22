@@ -33,9 +33,9 @@ The user-facing command that applies an outlier policy to a fit: fit, apply the 
 
 ## Requirements
 
-- **REQ-KRN.OUT.RUN-001** When `fit.reject_outliers` runs, the system shall fit the input with the named fit algorithm, apply the named policy, and refit on the kept points, repeating until the excluded set is unchanged between two iterations or `max_iterations` (a required parameter) is reached.
+- **REQ-KRN.OUT.RUN-001** When `fit.reject_outliers` runs, the system shall fit the input with the named fit algorithm, apply the named policy, and refit on the kept points, repeating until the excluded set is unchanged between two iterations, is that of an earlier iteration, or `max_iterations` (a required parameter) is reached. A policy that reads neither the fit nor the residuals (`ransac` and the gate policies) shall be applied once, whether or not the input can be fitted before the exclusion.
 - **REQ-KRN.OUT.RUN-002** Each iteration shall apply the policy to the original full input's residuals against the current fit, so a point excluded earlier can return.
-- **REQ-KRN.OUT.RUN-003** The result shall report the iteration count and which stop condition fired (`fixed_point` or `iteration_limit`), the final fit and the `ExclusionRecord` with its impact disclosure (initial fit versus final fit).
+- **REQ-KRN.OUT.RUN-003** The result shall report the iteration count and which stop condition fired (`fixed_point`, `cycle` or `iteration_limit`), the final fit and the `ExclusionRecord` with its impact disclosure (initial fit versus final fit).
 - **REQ-KRN.OUT.RUN-004** If a policy guard fails in any iteration, then the command shall return that typed error and no fit, and shall journal nothing.
 - **REQ-KRN.OUT.RUN-005** When the command is committed, the system shall journal one `fit.reject_outliers@1` event with the policy ID, its parameters, the seed, the fit algorithm ID, the excluded-set digest and the output digest.
 
@@ -67,6 +67,9 @@ The user-facing command that applies an outlier policy to a fit: fit, apply the 
 
 ## Open questions
 
+- **Contaminated input (2026-12-22, after review).** The first version had to fit all points before any policy ran. On a ball with a fifth of its points elsewhere, or with one large spike, that fit is refused (`coplanar`, `insufficient_coverage`), so the command failed on the data that it is for. Now `ransac` and the gates judge the points first. For `nsigma` and `robust_scale` a refused first fit is repeated with `planarity_ratio_min` 1 and `min_coverage` 0, only to have residuals; the final fit has the thresholds of the call. The record then has no fit before the exclusion and names the error (`KRN.OUT.DISC`).
+- **Rounding.** Residuals within 64 epsilon of the largest coordinate are never excluded: between exact points the scale is one of rounding errors. The limit is [unverified].
+- **Gate policies** run in `fid-filter`. The command does not offer them until a point set can have distances to nominal.
 - The fit-algorithm lookup by ID is done by the command layer, which passes a `&dyn Fit`; confirm with `KRN.MAN` when the call interface is built.
 
 ## Children

@@ -19,7 +19,8 @@ pub mod rule;
 
 pub use decision::{Decision, EvidenceBasis};
 pub use eval::{
-    evaluate, evaluate_with_samples, DecisionRecord, EvalError, EvalInput, Flag, PSource, SampleBytes, Tolerance,
+    evaluate, evaluate_authored, evaluate_with_samples, Authored, DecisionRecord, EvalError, EvalInput, Flag, PSource,
+    SampleBytes, Tolerance,
 };
 pub use risk::{
     acceptance_zone_for_rule, compute as compute_risk, global_risk, specific_risk, AcceptanceZone, Prior, RiskError,

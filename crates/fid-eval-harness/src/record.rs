@@ -379,9 +379,16 @@ fn bad(path: &str, detail: impl Into<String>) -> RecordError {
 
 // ------------------------------------------------------------------ JSON helpers
 
-fn read_u64(v: &CValue, path: &str, field: &str) -> Result<u64, RecordError> {
+pub(crate) fn read_u64(v: &CValue, path: &str, field: &str) -> Result<u64, RecordError> {
     match v {
         CValue::U64(n) => Ok(*n),
+        // fid_canon serializes U64 as an exact decimal string. Accept that
+        // representation on read as well as safe JSON integers from older runs.
+        CValue::Str(raw) => raw
+            .parse::<u64>()
+            .ok()
+            .filter(|n| n.to_string() == *raw)
+            .ok_or_else(|| bad(path, format!("{field}: expected canonical unsigned integer"))),
         CValue::I64(n) if *n >= 0 => Ok(*n as u64),
         CValue::Num(n) if *n >= 0.0 && *n <= 9_007_199_254_740_991.0 && n.fract() == 0.0 => Ok(*n as u64),
         _ => Err(bad(path, format!("{field}: expected non-negative integer"))),

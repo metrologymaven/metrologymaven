@@ -5,8 +5,8 @@
 
 use fid_kdec::eval::{ALGORITHM_ID, DEFAULT_WARN_RATIO, OUTCOME_REPLAY_KIND};
 use fid_kdec::{
-    evaluate, Catalog, DecisionRecord, DecisionRule, EvalError, EvalInput, Flag, Outcome, ParamDecimal, PdfSource,
-    RiskReporting, RuleParams, RuleParts, RuleRef, SampleBytes, Tolerance,
+    evaluate, evaluate_authored, Authored, Catalog, DecisionRecord, DecisionRule, EvalError, EvalInput, Flag, Outcome,
+    ParamDecimal, PdfSource, RiskReporting, RuleParams, RuleParts, RuleRef, SampleBytes, Tolerance,
 };
 use fid_kunc::prop::mcm::samples::{decode, SampleSet, DEFAULT_CAP};
 use fid_kunc::{
@@ -467,4 +467,58 @@ fn reviewer_case_is_not_conforms() {
     let (lo, hi) = rec.p_bounds().unwrap();
     assert!(lo < 0.95 && hi < 0.95, "[{lo}, {hi}]");
     assert!(rec.p_conformance().unwrap() < 0.95);
+}
+
+/// A decimal on a limit is on it, whichever side its nearest binary64 falls. By hand: limits 24.99
+/// and 25.01 mm, U = 4 um, so with r = 1 the acceptance zone is 24.994 to 25.006 mm.
+#[test]
+fn authored_decimals_are_compared_as_they_were_written() {
+    let dec = |s: &str| Decimal::parse(s).unwrap();
+    let base = statement(&row("gb_half_r"));
+    let mut p = base.to_parts();
+    p.expanded = Some(Expanded { value: 4e-6, k: 2.0 });
+    let statement = UncertaintyStatement::new(p).unwrap();
+    let tolerance = Tolerance { lsl: Some(dec("0.02499")), usl: Some(dec("0.02501")), unit: "si:m".to_owned() };
+    let (simple, guard) = (rule("dr:simple-acceptance@1"), rule("dr:guard-band(r=1)@1"));
+    let run = |rule: &DecisionRule, value: &str, written: bool| {
+        let value = dec(value);
+        let input = EvalInput {
+            value: value.to_f64().unwrap(),
+            statement: &statement,
+            tolerance: &tolerance,
+            rule,
+            warn_ratio: dec(DEFAULT_WARN_RATIO),
+        };
+        let authored =
+            if written { Authored { value: Some(value), expanded_u: Some(dec("4e-6")) } } else { Authored::default() };
+        evaluate_authored(&input, &authored).unwrap().outcome()
+    };
+    for (rule, inside, outside) in [
+        (&simple, ["0.02499", "0.02501"], ["0.024989999999999999999", "0.025010000000000000001"]),
+        (&guard, ["0.024994", "0.025006"], ["0.024993999999999999999", "0.025006000000000000001"]),
+    ] {
+        for v in inside {
+            assert_eq!(run(rule, v, true), Outcome::Conforms, "{v}");
+        }
+        for v in outside {
+            assert_eq!(run(rule, v, true), Outcome::Nonconforms, "{v}");
+        }
+    }
+    // A computed value is the binary64 it is, and gets no tolerance: 0.02501 is above the limit.
+    assert!(fid_num::kdec::cmp(0.02501, &dec("0.02501")).unwrap().is_gt());
+    assert_eq!(run(&simple, "0.02501", false), Outcome::Nonconforms);
+    // A decimal that is not the number of the input.
+    let input = EvalInput {
+        value: 0.025,
+        statement: &statement,
+        tolerance: &tolerance,
+        rule: &simple,
+        warn_ratio: dec(DEFAULT_WARN_RATIO),
+    };
+    for wrong in [
+        Authored { value: Some(dec("0.0251")), expanded_u: None },
+        Authored { value: None, expanded_u: Some(dec("4.1e-6")) },
+    ] {
+        assert_eq!(evaluate_authored(&input, &wrong).unwrap_err().code(), "invalid_number");
+    }
 }
