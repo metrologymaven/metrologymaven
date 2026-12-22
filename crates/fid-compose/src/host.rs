@@ -627,6 +627,17 @@ impl BusPort for ScopedPort {
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
         let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
+        // The catalog belongs to the person and holds the results of every project they registered.
+        // An agent works in the one project it was started for: it neither changes nor reads it.
+        if user && self.port.principal_kind() == PrincipalKind::Agent {
+            let refused = BusError::Policy(
+                PolicyReason::OutsideRoot,
+                Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
+            );
+            return ApiReply::Failed(
+                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
+            );
+        }
         if user != self.on_settings {
             let bus = if user {
                 match self.settings_bus() {
