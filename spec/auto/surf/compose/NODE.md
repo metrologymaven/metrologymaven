@@ -19,7 +19,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-22
 ---
 
 # AUTO.SURF.COMPOSE: Composition root: handlers, project buses and the fid entry point
@@ -73,6 +73,9 @@ The one place that links the bus, the storage layer, every domain's handlers and
 - **REQ-AUTO.SURF.COMPOSE-022** If the working branch of a project holds an event that changes project state and cannot be applied to the view, then the composition root shall refuse to open the project.
 - **REQ-AUTO.SURF.COMPOSE-023** When a commit other than a move of the head changes the project state, the composition root shall name as the outputs of its entry exactly the containers, groups, stages, stage list and elements whose canonical body differs before and after it, with the tombstone digest for one that is gone.
 - **REQ-AUTO.SURF.COMPOSE-024** When an undo or a redo moves the head of the working branch, the project bus shall show every later call the project at the state that the head moved to.
+- **REQ-AUTO.SURF.COMPOSE-025** (D-077) When the first entry of an opening of a project for writing is appended, the composition shall append one `session_header` entry directly before it, and an opening that appends no other entry shall append no header.
+- **REQ-AUTO.SURF.COMPOSE-026** (D-077) When a project opened for writing is closed after its session appended an entry, the composition shall store a `close` checkpoint of the Record Journal.
+- **REQ-AUTO.SURF.COMPOSE-027** (D-076) When a command commits on a project bus, its entry shall hold a replay record with every observation the handler drew through the composition and a gap for every input it read that the journal does not hold.
 
 ## Acceptance criteria
 
@@ -90,8 +93,10 @@ The one place that links the bus, the storage layer, every domain's handlers and
 - **AC-12** Given a project, when a script creates a part, a revision, a plan and a run, adds three stages, activates the second, removes the first and reorders the rest, then every command returns the result its schema declares, and `project.list_stages@1` gives the same list in this session and in a later one, open for reading or for writing, where the active stage still cannot be removed. When it creates, renames and moves groups, then a later session refuses to move a group into one that it holds, and refuses an ID that a group or a container has. (error path) `project.set_visibility@1` on a group is refused with `bad_reference`. Given a session that opened the project for reading before another one adds a run and a stage, then it lists both.
 - **AC-13** (error path) Given a journal whose working branch holds an `ElementCreated`, `ElementSlotSet`, `MetadataSet` or `TagsSet` event, a `head_move` entry from a state that is not the head, a `Renamed` event of an unknown ID, a group in an unknown group, a new stage with metadata, or a container and a group with one ID, when the project is opened, for reading or for writing, then it is refused and its lock is free. Given a test-only command that returns a valid `GroupCreated` event and one that the view cannot apply, when it is sent, then it fails, the journal has no entry, and the group's ID is still free.
 - **AC-14** Given a project, when a script creates a part and groups, renames and moves a group, adds stages and activates one, then each entry names exactly the entities it changed, with the SHA-256 of the canonical body written out by hand, and the entry of a name that was the same before, or of a new branch, names none. Given a branch made from `main` and later changes on `main`, then `journal.diff_branch@1` lists the new group as added and the renamed one as changed with both digests, in this session and in a later one, also one that has the project open read-only.
-- **AC-15** Given a project with four entries, when `journal.verify_chain@1` runs in a session that has it open for writing or reading, then the result is `ok` with four entries checked, `journal.list_entries@1` returns their headers filtered by command and sequence, and the journal is unchanged. Given a payload file changed on disk while the project is open, then the check names the entry with kind `blob`; a later session cannot open the project.
+- **AC-15** Given a project with four command entries, when `journal.verify_chain@1` runs in a session that has it open for writing or reading, then the result is `ok` with those entries and their session headers checked, `journal.list_entries@1` returns their headers filtered by command and sequence, and the journal is unchanged. Given a payload file changed on disk while the project is open, then the check names the entry with kind `blob`; a later session cannot open the project.
 - **AC-16** Given a project with a run and two stages, when two undos and a redo of two steps run, then the session, a later one and a read-only one each list the stages of the state at the head, the journal keeps all its entries and verifies, and a further redo is `precondition`. Given a group whose creation is undone and another one created after it, then the first cannot be renamed and the second can, `journal.show_undo_tree@1` shows both as children of one state, and after an undo of two steps and a redo to the first it is the other way round, in a later session too. An undo of the first command, with no command at all, of a branch without commands or in a read-only project is refused and writes nothing. A branch stays when the command that created it is undone.
+- **AC-17** (D-077) Given a new project, when a session commits two commands and is closed and a second session commits one, then the journal holds a session header, two commands, a session header and a command; the headers name the program version and the manifests in force; a `close` checkpoint verifies for each session. Given a session with a refused command, a dry run and a read only, then the journal and the checkpoints are unchanged.
+- **AC-18** (D-076) Given a project made and changed by real commands (containers, stages, groups, point sets, fits, constructions, alignments, imports, exports and reports), when it is opened again, then every command entry has a replay record; and for every entry whose record has no gap, running its handler again on the state it was decided at, with the recorded observations and with a clock and a random source that fail when they are read, gives the recorded events. The test names each entry that has a gap.
 
 ## Design
 
@@ -148,6 +153,8 @@ A project created by `CORE.STO.LAYOUT` in a temporary directory per test (no che
 ## Change log
 
 - 2026-11-25 (maintainer decision, errata from PR 633): AC-4 is narrowed to the majors that reach the handler stage, which return the no-project stub; every other major (script-forbidden classes, hidden, removed) fails at the bus pipeline and nothing is written. AC-8 and AC-7 no longer say a lock file is created or deleted: the lock is a fixed, store-managed entry that is never deleted (REQ-CORE.STO.LAYOUT-001, -003), and its holder record names this PID while the transport lives and is cleared after, and stays empty for a read-only open. No REQ changed.
+
+- 2026-12-22 (D-076, D-077): REQ-025 to REQ-027, AC-17 and AC-18 added: session header, close checkpoint and replay records. AC-15 counts the session headers. No REQ ID was renumbered.
 
 ## Children
 

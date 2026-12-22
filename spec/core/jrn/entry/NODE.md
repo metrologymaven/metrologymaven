@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-26
+updated: 2026-12-22
 ---
 
 # CORE.JRN.ENTRY: Entry model, salted commitments and session entries
@@ -30,7 +30,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 
 ## Scope
 
-**In:** header fields; entry kinds `command`, `session_header`, `principal_upgrade`, `head_move`; header/payload separation; salted commitments (128-bit salt, SHA-256 over salt then canonical bytes); the human-assertion pre-image rule; consumed R1 result digests among input digests (D-031); the recorded source stage of every event and the `agent_coedited` flag (schema version 2); `entry.schema.json` (schema versions 1 and 2).
+**In:** header fields; entry kinds `command`, `session_header`, `principal_upgrade`, `head_move`; header/payload separation; salted commitments (128-bit salt, SHA-256 over salt then canonical bytes); the human-assertion pre-image rule; consumed R1 result digests among input digests (D-031); the recorded source stage of every event and the `agent_coedited` flag (schema version 2); the committed replay record (schema version 3, D-076); `entry.schema.json` (schema versions 1 to 3).
 **Out:** canonical bytes and digests (`CORE.JRN.CANON`); appending and chaining (`CORE.JRN.CHAIN.APPEND`); producing human assertions and signatures (`TRUST`); Access Ledger extensions (`CORE.JRN.STREAM.LEDGER`); deciding when an upgrade happens (`CORE.BUS.PRIN`).
 
 ## Requirements
@@ -50,6 +50,9 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **REQ-CORE.JRN.ENTRY-013** (maintainer decision, 2026-11-21) A `command` entry header of schema version 2 shall record, in `command.event_sources`, the pipeline stage that added each committed event (`handler`, `bus_route`, `bus_release` or `bus_approval`), one per event in event order, and readers shall take an event's source only from this record, never from the event body.
 - **REQ-CORE.JRN.ENTRY-014** (maintainer decision, 2026-11-21) An entry header of schema version 2 shall record `agent_coedited` (a boolean): `true` for an agent commit the bus routed to a non-agent branch under a human opt-in (`CORE.BUS.ROUTE` REQ-002).
 - **REQ-CORE.JRN.ENTRY-015** (maintainer decision, 2026-11-21) A header shall be written as schema version 2 exactly when it records `agent_coedited: true` or an event source other than `handler`, and as schema version 1, without either field, otherwise; readers shall accept both versions, read an absent field as `handler` and `false`, and refuse with `schema` a version 2 header that records only those defaults.
+- **REQ-CORE.JRN.ENTRY-016** (D-076) When a `command` entry records a replay record, its header shall be schema version 3 and shall hold `command.replay_commit`, the salted commitment to that record, together with `agent_coedited` and `command.event_sources`.
+- **REQ-CORE.JRN.ENTRY-017** (D-076) If a header of schema version 1 or 2 holds `replay_commit`, or a header of schema version 3 lacks it or is not a `command` header, then validation shall fail with `schema`.
+- **REQ-CORE.JRN.ENTRY-018** (D-076) If a replay record is not in the form of D-076 or exceeds its bounds, then building the entry shall fail with `schema`.
 
 ## Acceptance criteria
 
@@ -62,8 +65,10 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **AC-7** (replay) Given a recorded entry, when rebuilt from its draft and recorded salts, then the hash is identical.
 - **AC-8** (compatibility) Given the version 1 vectors of AC-1 and the 103 version 1 entries of `fixtures/core/jrn/chain/append/chain.json`, then each still verifies byte for byte, reads back as version 1 and records every event as `handler`, not co-edited.
 - **AC-9** Given the version 2 vectors (`fixtures/core/jrn/entry/vectors.json` from `36_v2_command` on) and the `v2_entries` of `chain.json` appended after the version 1 entries, then every header equals the reference byte for byte, `EntryHeader::from_value` reads it back to the same header, and `event_sources` and `agent_coedited` are as drafted; a draft whose sources are all `handler` and not co-edited is written as version 1.
-- **AC-10** (error path) Given a version 1 header with `agent_coedited` or `event_sources`, a version 2 header without them, with an unknown source, or with only default values, or schema version 3, then validation fails with `schema`; a source list that is not one per event fails to build with `schema`; a recorded source rewritten without rehashing fails with `hash_mismatch`.
+- **AC-10** (error path) Given a version 1 header with `agent_coedited` or `event_sources`, a version 2 header without them, with an unknown source, or with only default values, or schema version 4, then validation fails with `schema`; a source list that is not one per event fails to build with `schema`; a recorded source rewritten without rehashing fails with `hash_mismatch`.
 - **AC-11** (forged source) Given an entry whose header records an agent `BranchCreated` as the handler's (a handler claiming to be the route stage), when its events are folded with `EntryOrigin::of_event`, then `Branches::apply` refuses it (`internal/invariant_violated`); recorded as `bus_route` it folds; `BranchProtected{release}` folds only when recorded as `bus_release`.
+- **AC-12** (D-076) Given the version 3 vectors of `fixtures/core/jrn/entry/replay_record.json` (written by the independent reference script), when each draft is built with its recorded salts, then the header equals the reference byte for byte, reads back to the same header, and the payload's record verifies against `replay_commit`; the same draft without a record is written as version 1 or 2, byte for byte as before.
+- **AC-13** (error path, D-076) Given `replay_commit` in a version 1 or 2 header, a version 3 header without it, without `event_sources` or on a `session_header`, or a record with an unknown key, an unsorted gap, a malformed observation or too many observations, then `schema`.
 
 ## Design
 
@@ -75,6 +80,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **Performance budget:** build and hash a 4 KiB header in < 50 µs [unverified until measured].
 - **Crate:** `fid-journal` (module `entry`).
 - **Schema version 2 (maintainer decision, REQ-013..REQ-015).** Encoding: `agent_coedited` is a top-level boolean; `command.event_sources` is a parallel array of wire strings, one per element of the committed `events` array, in the same order. Both are hashed with the header (RFC 8785, like every other field); the payload and its commitments are unchanged, so detaching the payload leaves the sources verifiable. Because the header holds no event count, the count is checked when the payload is opened: `EntryHeader::event_sources(n)` returns the sources of `n` events or `schema`. Versioning: a header is version 2 only when it records something version 1 cannot (a non-`handler` source or `agent_coedited: true`); otherwise it is written as version 1 byte for byte, so the 1:1 content-to-bytes rule of CONSTITUTION §6 holds and no old entry is rewritten or re-hashed. Readers (`validate_header_value`, `verify_header_value`, `EntryHeader::from_value`, `CORE.JRN.CHAIN.VERIFY`) accept versions 1 and 2. `EventSource` lives in module `entry` and is re-exported as `fid_journal::branch::EventSource`. Fold: `EntryOrigin::of_event(header, i)` / `EntryOrigin::of_entry(header, n)` build each event's origin from a header read with `EntryHeader::from_value` (which checks the hash), so `Branches::apply` and release protection see the recorded source. Drafts: `CommandDraft.event_sources` (empty = every event from the handler, else one per event) and `EntryDraft.agent_coedited`.
+- **Schema version 3 (D-076, REQ-016 to REQ-018).** `CommandDraft.replay: Option<ReplayRecord>` (module `entry::replay`); `None` writes version 1 or 2 as before. The record is payload field `replay` (`Field::Replay`), committed as `command.replay_commit`. `ReplayRecord { context, observations, gaps, decisions, values }` has one JSON form, checked when it is built and when it is read.
 - **Reserved no-kernel digest.** The SHA-256 of the empty string (`sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`) is reserved as the value of `manifests.kernel` meaning "no kernel manifest attested". It is `fid_journal::NO_KERNEL_MANIFEST` (re-exported as `fid_compose::NO_KERNEL_MANIFEST`), a valid header value, so such entries build, hash and verify as usual. Readers take the kernel only through `Manifests::kernel_attestation()` (`KernelAttestation::Unattested` for the reserved digest, `Attested(d)` for any other) or `Manifests::attested_kernel()` (`None` when unattested), never from the raw digest. Verify (`CORE.JRN.CHAIN.VERIFY`) counts the verified entries that attest no kernel (`Checked::without_kernel`). Replay: `same_attested_kernel(recorded, replayed)` is true only when both attest a kernel and the digests are equal, so two unattested entries never count as the same kernel; replay pre-flight (`CORE.RPL.EXEC.SUBST`) lists the reserved digest as a missing kernel and never asks a kernel source for it.
 - **Unchained streams:** the schema's `prev` is required on every entry, but only chained streams link it. Stream `activity` (the P0 Activity Log, `CORE.JRN.STREAM.ALOG`) is unchained: every `activity` entry carries `prev` = `sha256:` followed by 64 zeros and its `seq` only counts lines. Chaining of the Activity Log is P1b (`CORE.JRN.STREAM.COMPACT`).
 
@@ -98,6 +104,8 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - 2026-11-21 (maintainer decision): schema version 2 adds `command.event_sources` and `agent_coedited` to the hashed header (REQ-013, REQ-014, REQ-015; AC-8 to AC-11), unblocking release protection (`CORE.JRN.BR.NAME` REQ-006) and the `agent_coedited` flag of `CORE.BUS.ROUTE` REQ-002. Version 1 entries are unchanged and still verify; `entry.schema.json` accepts both versions. Source `bus_approval` records the `RequestApproved` event the bus adds to an approval (`CORE.BUS.PIPE.STAGE` "Deferred"). `CORE.JRN.CHAIN.VERIFY`'s `hash/unknown_version` now means a version other than 1 or 2. No REQ ID was renumbered.
 - 2026-11-25 (maintainer decision, recording what `fid-compose` does): the SHA-256 of the empty string is reserved as the `manifests.kernel` value meaning "no kernel manifest attested" (`fid_compose::NO_KERNEL_MANIFEST`); replay and verify must treat it as "no kernel attested", never as a real attestation. No REQ ID was renumbered.
 - 2026-11-26: verify/replay handling of the reserved no-kernel digest implemented (`fid-journal` `KernelAttestation`, `same_attested_kernel`, `Checked::without_kernel`; `fid-replay` pre-flight); the reservation moved from Open questions to Design. No REQ ID was renumbered.
+
+- 2026-12-22 (D-076): schema version 3 adds `command.replay_commit` (REQ-016 to REQ-018, AC-12, AC-13). Versions 1 and 2 are unchanged. AC-10's "schema version 3" case becomes version 4: 3 is now a version. No REQ ID was renumbered.
 
 ## Children
 
