@@ -54,6 +54,7 @@ Adds projects to the catalog and removes them. Registration only records the pro
 - **Registry commands:** `stats.register_catalog@1(project: ProjectRef) -> { project_id, status: Registered | AlreadyRegistered }` (W1); `stats.unregister_catalog@1(project_id: ProjectId) -> { removed_entries: u64 }` (W1). Both `--json`.
 - **Algorithm:** open the project read-only to read its ID → upsert the row; unregister deletes rows by project ID in one transaction.
 - **Errors:** `stats.project_unavailable`, `stats.not_registered`, `stats.catalog_read_only` (shared catalog attached read-only).
+- **Handles:** `root:id/...`, as every other command writes them, and `root://id/...` name the same project. The catalog keeps the second form.
 - **Determinism:** D0.
 - **Performance budget:** unregister of 1 000 000 entries under 5 s [unverified until measured].
 - **Crate:** `fid-catalog` (module `register`).
