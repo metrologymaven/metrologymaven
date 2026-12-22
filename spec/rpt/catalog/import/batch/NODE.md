@@ -11,64 +11,70 @@ owners: []
 claimed_by:
 satisfies: [REQ-RPT.CATALOG.IMPORT-002, REQ-RPT.CATALOG.IMPORT-003, REQ-RPT.CATALOG.IMPORT-004, REQ-RPT.CATALOG.IMPORT-005]
 covers: []
-depends_on: [RPT.CATALOG.IMPORT.MAP, RPT.CATALOG.STORE.REG, IO.RES.CSV, IO.RES.AQDEF, IO.RES.QIFR, IO.REG.ROOTS, IO.REG.LIMITS]
+depends_on: [RPT.CATALOG.STORE.REG, IO.RES.CSV, IO.RES.AQDEF, IO.REG.ROOTS, IO.REG.LIMITS]
 side_effect: W2
 determinism: D0
 cli: [fid stats import-history]
 mcp: [stats_import_history]
-journal: [stats.import_history@1]
-updated: 2026-11-17
+journal: [import.results_csv@1, import.results_aqdef@1]
+updated: 2026-12-22
 ---
 
 # RPT.CATALOG.IMPORT.BATCH: Historical import command, duplicates and limits
 
 ## Purpose
 
-The `stats.import_history@1` command: takes one or more files (CSV with a column map, Q-DAS AQDEF, QIF Statistics) from approved import roots, skips files already imported, reads each with IO's results readers, maps the records with `RPT.CATALOG.IMPORT.MAP`, commits everything into the historical-results project as one journaled event, and registers that project with the catalog. Any malformed or oversized file fails the whole command closed.
+`stats.import_history@1` takes the result files of a folder, or a list of files (CSV or workbook with a column map, Q-DAS DFQ), into the open project in one go. It names files that are already in, that have changed, that are faulty and that it does not read, and it can be repeated until nothing is left (D-115).
 
 ## Scope
 
-**In:** the command; file handles; format selection; SHA-256 duplicate detection against the project's import log; size and record limits; creating the historical-results project on first import; registration with the catalog.
+**In:** the command; folder and file handles; order; duplicates and changed files against the imports of the project; checking all files before the first write; as many files as fit into one entry; the next command.
 
-**Out:** parsing (`IO.RES.CSV`, `IO.RES.AQDEF`, `IO.RES.QIFR`); mapping (`RPT.CATALOG.IMPORT.MAP`); indexing (`RPT.CATALOG.STORE.INDEX`, on the next catalog command).
+**Out:** parsing (`IO.RES.CSV`, `IO.RES.AQDEF`); QIF Statistics until `IO.RES.QIFR.STATS` is built; registering with the catalog (`RPT.CATALOG.STORE.REG`) and indexing (`RPT.CATALOG.STORE.INDEX`).
 
 ## Requirements
 
-- **REQ-RPT.CATALOG.IMPORT.BATCH-001** `stats.import_history@1` shall be side-effect class W2 and, for agent and script principals, accept files only as approved import-root handles.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-002** If any file is malformed or exceeds the configured size limit (default 1 GiB per file and 10 000 000 records per command [unverified defaults]), then the command shall fail, report the file and the first offending line or element, and journal nothing.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-003** If a file's SHA-256 digest is already in the historical project's import log, then the system shall skip it and report it as `duplicate`.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-004** When all files are valid, the system shall commit the mapped entities and records and the new import-log entries as one journaled event in the historical-results project.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-005** After a successful import, the historical-results project shall be registered with the catalog (if not already) so that the next catalog command indexes it.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-006** If no historical-results project exists for the catalog, then the first import shall create it at the configured location.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-001** `stats.import_history@1` shall be side-effect class W2 and accept a folder or files only as handles of approved import roots.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-002** The command shall take the files in the order of their names, with numbers in names compared as numbers, and list them in that order.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-003** If any file cannot be read, is malformed or has more results than one journal entry holds, then the command shall journal nothing and name every such file with its first offending line or its reason.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-004** Where the caller asks to leave faulty files out (`skip_faulty`), the command shall import the others and list the faulty ones in the answer.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-005** If the content of a file is already in the project, or in an earlier file of the same call, then the command shall skip the file and list it as a duplicate with the file that it repeats.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-006** If a file was imported from the same place with other content, then the command shall skip it and list it as changed.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-007** The command shall commit the import events of as many whole files as one journal entry holds, in one entry.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-008** If files are left, then the answer shall say how many and give the exact command that continues.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-009** The command shall read subfolders only when asked to (`recursive`), never follow a symbolic link but treat it as a faulty file, and list files of other types as ignored.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-010** If the folder holds more than 10 000 files, then the command shall refuse it and journal nothing.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixtures `fixtures/rpt/catalog/history_csv_two_parts` and `history_qifstats_small.qif` in an approved root, when `fid stats import-history --file root://hist/a.csv --map root://hist/a.map.json --file root://hist/b.qif --json` runs, then one event is journaled in the historical project, the catalog lists that project, and the next `query-results` returns the imported records with basis `RESULTS_ONLY`.
-- **AC-2** When the same command runs again, then both files are reported `duplicate` and nothing is journaled.
-- **AC-3** (error path) Given a CSV with a malformed line 17 plus a valid QIF file, then the command fails naming line 17 and journals nothing.
-- **AC-4** (error path) Given a file over the size limit, then the command fails with `stats.import_too_large` and journals nothing; given an agent principal with a raw path, then it is refused.
-- **AC-5** (replay) Given the historical project journal after AC-1, when replayed exactly, then `IDENTICAL`.
+- **AC-1** Given a folder with `part2.csv`, `part10.csv`, a DFQ file and a text file, when `fid stats import-history --folder root:in/history --map root:in/map.json --source-software CMM --json` runs, then one entry is journaled, the files stand in the answer as `part2`, `part10`, the text file is ignored, and a data set over the project has the results in that order.
+- **AC-2** When the same command runs again, then every file is a duplicate and nothing is journaled; a copy under another name is a duplicate that names the first; a file with changed content is listed as changed and not imported.
+- **AC-3** (error path) Given two malformed files and a good one, then the command fails, names both with their lines and journals nothing; with `skip_faulty` the good one is imported and both are listed.
+- **AC-4** Given files that together do not fit into one entry, when the command that the answer gives is run until nothing is left, then every result is in the project exactly once, and one undo takes back one call.
+- **AC-5** (error path) Given a symbolic link in the folder, then it is faulty; given a subfolder, then it is read only with `recursive`; given an agent with a raw path, then it is refused.
+- **AC-6** (replay) Given the journal after AC-1, when it is read again, then the state of the project is the same.
 
 ## Design
 
-- **Registry command:** `stats.import_history@1(files: Vec<ImportFile { file: FileHandle, format: Csv{map: FileHandle} | Aqdef | QifStats }>) -> { imported: Vec<FileReport>, duplicates: Vec<Sha256> }` (W2, `--json`, `--dry-run`).
-- **Algorithm:** resolve handles → hash files, drop duplicates → check limits → read each with its IO reader → map (pure) → open or create the historical project → commit one event → register with the catalog.
-- **Errors:** `stats.import_malformed { file, at }`, `stats.import_too_large { file }`, `stats.import_unmapped`, root resolution errors.
-- **Determinism:** D0; files processed in the given order; IDs derived by the mapper.
-- **Performance budget:** import 100 000 records in under 30 s [unverified until measured].
-- **Crate:** `fid-catalog` (module `import::batch`).
+- **Registry command:** `stats.import_history@1(folder?, files?, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Exactly one of `folder` and `files`. Characteristics that the project does not have are created.
+- **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
+- **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
+- **Errors:** `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
+- **Determinism:** D0; IDs are those of the ordinary imports.
+- **Crates:** `fid-catalog` (`import::batch`: definition, order, sorting out, next command), `fid-compose` (files and events).
 
 ## Test fixtures
 
-- `fixtures/rpt/catalog/history_csv_two_parts`, `history_qifstats_small.qif`, and an AQDEF sample from the `IO.RES.AQDEF` fixtures; all synthetic, CC-BY-4.0.
+Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_parts`) split into files.
 
 ## Build prompt
 
-> In crate `fid-catalog`, module `import::batch`, implement `stats.import_history@1` (W2, `--json`, `--dry-run`; CLI `fid stats import-history`; MCP name derived). Accept files as approved import-root handles (raw paths only for humans), skip files whose SHA-256 is in the historical project's import log (`duplicate`), enforce limits (`stats.import_too_large`), read each file with the IO results reader for its format (CSV with column map, AQDEF, QIF Statistics), fail closed on the first malformed line or element of any file (`stats.import_malformed { file, at }`), map with the import mapper, create the historical-results project on first use, commit entities, records and import-log entries in one event, and register the project with the catalog. Tests AC-1 to AC-5. CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/import/batch/NODE.md`.
+> In crate `fid-catalog`, module `import::batch`, declare `stats.import_history@1` and implement the pure part: natural order of names, sorting out duplicates and changed files, the answer and the next command. In `fid-compose` read the folder through the held folder of the file policy, read each file with the results readers of `fid-io-res`, and return their import events in one outcome. Read everything before the first event. Tests AC-1 to AC-6. CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/import/batch/NODE.md`, D-115.
 
 ## Open questions
 
-- **Cross-domain:** `IO.RES.CSV`, `IO.RES.AQDEF` and `IO.RES.QIFR` are still open; this leaf assumes each offers a bounded reader returning transcription records with a first-error location.
+- QIF Statistics files are ignored until their reader is built.
+- How long the commands take with many results is measured below.
 
 ## Children
 
