@@ -22,6 +22,7 @@ use crate::adopt::{self, step_contents, AdoptEvent, Programs, ProvenanceStore, S
 use crate::draft::{DraftEvent, DRAFT_EVENTS};
 use crate::life::command::{prepare, Actor, Drafts, View};
 use crate::life::{self, ArtifactId, CheckVerdict, LifeEvent, LifeStore, ProgramChecker, ScriptBundle, Verb};
+use crate::record::{damaged, title_of, Recording, MARKS, RECORD_STOP};
 use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_bus::handler::Event;
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
@@ -48,6 +49,7 @@ pub struct ProgramState {
     provenance: ProvenanceStore,
     drafts: BTreeMap<Uuid7, Program>,
     scripts: BTreeMap<ScriptId, ScriptBundle>,
+    recording: Option<Recording>,
 }
 
 impl Drafts for ProgramState {
@@ -76,14 +78,17 @@ impl ProgramChecker for AsCommitted {
 
 /// Whether the fold reads events of this type.
 pub fn is_program_event(kind: &str) -> bool {
-    DRAFT_EVENTS.contains(&kind) || Verb::from_command(kind).is_some() || adopt::is_adopt_command(kind)
+    DRAFT_EVENTS.contains(&kind)
+        || MARKS.contains(&kind)
+        || Verb::from_command(kind).is_some()
+        || adopt::is_adopt_command(kind)
 }
 
 /// Every event type the fold reads.
 pub fn program_events() -> Vec<&'static str> {
     use life::ArtifactKind::{Program, Script};
     let life = [Program, Script].into_iter().flat_map(|k| Verb::ALL.into_iter().map(move |v| v.command(k)));
-    DRAFT_EVENTS.into_iter().chain(life).chain(adopt::COMMANDS).collect()
+    DRAFT_EVENTS.into_iter().chain(MARKS).chain(life).chain(adopt::COMMANDS).collect()
 }
 
 fn refuse(meta: &EntryMeta, what: &str) -> BusError {
@@ -116,6 +121,13 @@ impl ProgramState {
         let kind = event.type_id().as_str();
         if meta.command != kind {
             return Err(refuse(meta, "the entry holds an event of another command"));
+        }
+        if MARKS.contains(&kind) || kind == RECORD_STOP {
+            let title = if kind == RECORD_STOP { None } else { title_of(event.body()).map_err(|e| refuse(meta, e))? };
+            self.recording = Recording::step(self.recording.as_ref(), kind, meta.hash, title).map_err(damaged)?;
+            if kind != RECORD_STOP {
+                return Ok(());
+            }
         }
         if DRAFT_EVENTS.contains(&kind) {
             let d = DraftEvent::from_value(event.body()).map_err(|e| refuse(meta, e))?;
@@ -212,6 +224,11 @@ impl ProgramState {
     /// The open draft of program `id`.
     pub fn draft(&self, id: &Uuid7) -> Option<&Program> {
         self.drafts.get(id)
+    }
+
+    /// The active recording.
+    pub fn recording(&self) -> Option<&Recording> {
+        self.recording.as_ref()
     }
 
     /// The open drafts, by program ID.

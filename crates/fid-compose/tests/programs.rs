@@ -923,3 +923,84 @@ fn a_program_runs_through_the_kiosk() {
     assert_eq!(text_at(&answers[0].2, &["answer", "gap", "value"]).unwrap(), "19.50");
     assert_eq!(answers.len(), 2);
 }
+
+// ------------------------------------------------------------------ AUTO.REC.MACRO
+
+fn group(t: &mut Track, name: &str) {
+    done(send(t, "project.create_group@1", obj(&[("name", s(name))])));
+}
+
+/// The names of the groups a program makes: its literals, or the expression.
+fn made_names(t: &mut Track, id: &str) -> Vec<String> {
+    let first = |r: &CValue| {
+        let CValue::Obj(r) = r else { panic!() };
+        let CValue::Arr(args) = &r["args"] else { panic!() };
+        text_at(&args[0], &["literal"]).or_else(|| text_at(&args[0], &["expr"])).unwrap()
+    };
+    items(&show(t, id, "command")).iter().map(first).collect()
+}
+
+/// AC-1 to AC-3, and AUTO.REC.LIFT.VALUES on a project: record, change a value, run with another.
+#[test]
+fn a_recording_survives_a_restart_and_its_values_can_be_bound() {
+    let base = temp_dir("programs-record");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let none = || obj(&[]);
+    assert!(refused(send(&mut t, "program.record_stop@1", none())).1.starts_with("not_recording"));
+    group(&mut t, "before");
+    let on = done(send(&mut t, "program.record_start@1", obj(&[("title", s("My macro"))])));
+    assert_eq!(text(&on, "recording"), "active");
+    assert!(refused(send(&mut t, "program.record_stop@1", none())).1.starts_with("range_empty"));
+    assert!(refused(send(&mut t, "program.record_start@1", none())).1.starts_with("already_recording"));
+    group(&mut t, "one");
+    group(&mut t, "one");
+    // The process ends here; the marks are in the journal.
+    drop(t);
+    let mut t = open(&base, true);
+    group(&mut t, "undone");
+    done(send(&mut t, "journal.undo@1", none()));
+    done(send(&mut t, "program.record_pause@1", none()));
+    group(&mut t, "paused");
+    assert!(refused(send(&mut t, "program.record_pause@1", none())).1.starts_with("not_recording"));
+    done(send(&mut t, "program.record_resume@1", none()));
+    group(&mut t, "two");
+    let made = done(send(&mut t, "program.record_stop@1", none()));
+    assert!(refused(send(&mut t, "program.record_stop@1", none())).1.starts_with("not_recording"));
+    group(&mut t, "after");
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    assert_eq!(made_names(&mut t, &id), ["one", "one", "two"]);
+
+    let step = text(&items(&show(&mut t, &id, "command"))[0], "step_id");
+    let lift = |digest: &str, name: &str| {
+        obj(&[
+            ("all_equal", CValue::Bool(true)),
+            ("arg", s("name")),
+            ("expected_digest", s(digest)),
+            ("name", s(name)),
+            ("program", s(&id)),
+            ("step", s(&step)),
+        ])
+    };
+    let lifted = done(send(&mut t, "program.lift_value@1", lift(&digest, "label")));
+    let CValue::Obj(o) = &lifted else { panic!() };
+    assert!(matches!(&o["rewritten"], CValue::Arr(a) if a.len() == 2));
+    let digest = text(&lifted, "draft_digest");
+    assert!(refused(send(&mut t, "program.lift_value@1", lift(&digest, "again"))).1.starts_with("not_a_literal"));
+    assert_eq!(made_names(&mut t, &id), ["label", "label", "two"]);
+    done(life(&mut t, "register", &id, &digest));
+    assert!(refused(send(&mut t, "program.lift_value@1", lift(&digest, "again"))).1.starts_with("immutable"));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+
+    let mut t = open(&base, false);
+    let ran = |t: &mut Track, binding: CValue| {
+        let ran = done(send(t, "program.run@1", obj(&[("binding", binding), ("program", s(&id))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let (all, branch) = (entries(&dir), text(&ran, "branch"));
+        let made = |e: &&(String, String, CValue)| e.0 == branch && e.1 == "project.create_group";
+        all.iter().filter(made).map(|e| text(&e.2, "name")).collect::<Vec<_>>()
+    };
+    assert_eq!(ran(&mut t, obj(&[])), ["one", "one", "two"]);
+    assert_eq!(ran(&mut t, obj(&[("label", s("part 2"))])), ["part 2", "part 2", "two"]);
+}

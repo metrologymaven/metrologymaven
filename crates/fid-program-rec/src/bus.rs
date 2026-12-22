@@ -16,12 +16,13 @@
 //! reason are the closest of the bus catalogue.
 
 use crate::adopt::{self, AdoptError};
-use crate::conv::{convert, ConvError, RecordedCommand};
-use crate::draft::{text_of, DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT, LIFT_PARAMETERS};
+use crate::conv::{convert, ConvError, Converted, RecordedCommand};
+use crate::draft::{text_of, DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT, LIFT_PARAMETERS, LIFT_VALUE};
 use crate::life::command::{call_of, plan, View};
 use crate::life::{self, ArtifactId, CheckVerdict, LifeError, ProgramChecker};
 use crate::lift::{lift, SameArguments};
 use crate::state::{EntryMeta, ProgramState};
+use crate::values::{lift_value, Choice, ValueError};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
@@ -85,7 +86,7 @@ pub(crate) struct Draft {
 
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
 
-fn drafts() -> [Draft; 3] {
+fn drafts() -> [Draft; 4] {
     [
         Draft {
             id: "program.from_journal",
@@ -120,13 +121,25 @@ fn drafts() -> [Draft; 3] {
             web_note: "",
             writes: true,
         },
+        Draft {
+            id: "program.lift_value",
+            title: "Lift program value",
+            description: "Turns a recorded literal of a draft program into a declared program parameter whose default is the recorded value, so another part can have another one. A value of record stays a literal.",
+            params: r#""all_equal":{"type":"boolean","description":"Also every other literal of the same type and value."},"arg":{"type":"string","minLength":1,"maxLength":64},"description":{"type":"string","minLength":1,"maxLength":1024},"expected_digest":DIGEST,"name":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]{0,63}$"},"program":ID,"step":ID"#,
+            required: r#""arg","expected_digest","name","program","step""#,
+            result: r#""draft_digest":DIGEST,"program_id":ID,"rewritten":{"type":"array","items":ID}"#,
+            fs_effect: "none",
+            web_note: "",
+            writes: true,
+        },
     ]
 }
 
 /// The definitions of `program.from_journal@1`, `program.import_draft@1` and
-/// `program.lift_parameters@1` (W1 on drafts), and of the commands of [`crate::edit`].
+/// `program.lift_parameters@1` and `program.lift_value@1` (W1 on drafts), and of the commands of
+/// [`crate::edit`] and [`crate::record`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    drafts().iter().chain(&crate::edit::rows()).map(definition).collect()
+    drafts().iter().chain(&crate::edit::rows()).chain(&crate::record::rows()).map(definition).collect()
 }
 
 fn definition(d: &Draft) -> Result<CommandDef, DefError> {
@@ -214,7 +227,7 @@ fn from_adopt(e: &AdoptError) -> BusError {
     }
 }
 
-fn from_conv(e: &ConvError) -> BusError {
+pub(crate) fn convert_error(e: &ConvError) -> BusError {
     let d = detail(e);
     match e {
         ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
@@ -342,8 +355,15 @@ impl Call<'_> {
         self.host.read(self.principal, self.def, key, handle, MAX_FILE_BYTES)
     }
 
-    fn event(&self, body: CValue) -> Result<Event, BusError> {
+    pub(crate) fn event(&self, body: CValue) -> Result<Event, BusError> {
         Ok(Event::new(EventType::new(&format!("{}@{}", self.def.id, self.def.major))?, body))
+    }
+
+    /// The answer of a command that made a draft from recorded entries.
+    pub(crate) fn converted(&self, made: Converted) -> Reply {
+        let (event, mut result) = self.written(made.program, None, made.steps)?;
+        result.insert("skipped".into(), CValue::Arr(made.skipped.iter().map(|s| s.to_value()).collect()));
+        Ok((vec![event], Some(CValue::Obj(result))))
     }
 
     /// The event of a written draft and its counts.
@@ -391,9 +411,32 @@ fn run_from_journal(c: &Call<'_>) -> Reply {
     let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
     let path = c.host.history(branch)?;
     let id = c.host.new_id()?;
-    let made = convert(&path, &from, &to, c.text("title"), id, &c.manifest()?).map_err(|e| from_conv(&e))?;
-    let (event, mut result) = c.written(made.program, None, made.steps)?;
-    result.insert("skipped".into(), CValue::Arr(made.skipped.iter().map(|s| s.to_value()).collect()));
+    let made = convert(&path, &from, &to, c.text("title"), id, &c.manifest()?).map_err(|e| convert_error(&e))?;
+    c.converted(made)
+}
+
+fn run_lift_value(c: &Call<'_>) -> Reply {
+    let state = c.state()?;
+    let (draft, before) = c.open_draft(&state)?;
+    let choice = Choice {
+        step: Uuid7::parse(c.need("step")?).ok_or_else(|| schema(&"step is no step ID"))?,
+        arg: c.need("arg")?.to_owned(),
+        name: c.need("name")?.to_owned(),
+        description: c.text("description").map(str::to_owned),
+        all_equal: matches!(c.params, CValue::Obj(o) if o.get("all_equal") == Some(&CValue::Bool(true))),
+    };
+    let (program, rewritten) = lift_value(draft, &c.manifest()?, &choice).map_err(|e| {
+        let d = detail(&e);
+        match e {
+            ValueError::UnknownStep(_) => BusError::NotFound(NotFoundReason::UnknownEntity, d),
+            _ => BusError::Precondition(PreconditionReason::False, d),
+        }
+    })?;
+    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance())?;
+    let (event, mut result) = c.written(program, Some(before), steps)?;
+    result.remove("step_count");
+    let ids = rewritten.iter().map(|s| CValue::Str(s.to_string())).collect();
+    result.insert("rewritten".into(), CValue::Arr(ids));
     Ok((vec![event], Some(CValue::Obj(result))))
 }
 
@@ -489,7 +532,10 @@ pub fn register(set: &mut HandlerSet, host: &Arc<dyn ProgramHost>) -> Result<(),
             FROM_JOURNAL => run_from_journal,
             IMPORT_DRAFT => run_import,
             LIFT_PARAMETERS => run_lift,
-            _ => crate::edit::handler(&def.id).ok_or_else(|| invariant(&format!("no handler for {}", def.id)))?,
+            LIFT_VALUE => run_lift_value,
+            _ => crate::edit::handler(&def.id)
+                .or_else(|| crate::record::handler(&def.id))
+                .ok_or_else(|| invariant(&format!("no handler for {}", def.id)))?,
         };
         add(set, host, def, run)?;
     }

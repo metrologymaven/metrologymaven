@@ -9,7 +9,9 @@ use fid_program::{Arg, Program, StepKind, Uuid7};
 use fid_program_rec::conv::{convert, step_id, ConvError, Converted, RecordedCommand};
 use fid_program_rec::draft::{DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT};
 use fid_program_rec::lift::{lift, LiftOutcome, LiftReplay, SameArguments};
+use fid_program_rec::record::{recorded, MarkError, Recording, RECORD_PAUSE, RECORD_RESUME, RECORD_START, RECORD_STOP};
 use fid_program_rec::state::{EntryMeta, ProgramState};
+use fid_program_rec::values::{lift_value, Choice};
 use fid_registry::{CommandRef, FsEffect, Manifest};
 use fid_types::{Digest, SideEffect};
 use std::collections::BTreeMap;
@@ -271,4 +273,110 @@ fn a_draft_event_is_read_strictly() {
         b.insert(key.into(), value);
         assert!(DraftEvent::from_value(&CValue::Obj(b)).is_err(), "{key}");
     }
+}
+
+// ------------------------------------------------------------------ AUTO.REC.LIFT.VALUES
+
+fn typed() -> Program {
+    use SideEffect::W2;
+    let element = "0190d000-0000-7000-8000-0000000000e1";
+    let offset = |note: &str| format!(r#"{{"axis":"x","note":"{note}","offset":{{"unit":"mm","value":"12.700"}}}}"#);
+    let mut two = [entry(1, W2, "demo.set_offset", &offset("a")), entry(2, W2, "demo.set_offset", &offset("b"))];
+    two.iter_mut().for_each(|e| e.major = 2);
+    let [a, b] = two;
+    let fit = format!(r#"{{"max_iter":5,"points":"{element}","tol":0.01}}"#);
+    let v = [
+        a,
+        b,
+        entry(3, W2, "demo.set_offset", r#"{"offset":{"unit":"mm","value":"12.70"}}"#),
+        entry(4, W2, "feature.fit_cylinder", &fit),
+        entry(5, W2, "report.set_nominal", r#"{"characteristic":"c","nominal":{"unit":"mm","value":"12.700"}}"#),
+    ];
+    convert(&v, &hash(1), &hash(5), None, P(), &manifest()).unwrap().program
+}
+
+fn choice(n: u8, arg: &str, name: &str, all_equal: bool) -> Choice {
+    Choice { step: step_id(P(), &hash(n)), arg: arg.into(), name: name.into(), description: None, all_equal }
+}
+
+/// AC-1, AC-4 and REQ-003: the default is the literal as written, and equal ones follow.
+#[test]
+fn a_chosen_literal_becomes_a_parameter() {
+    let (p, m) = (typed(), manifest());
+    let at = |n: u8| step_id(P(), &hash(n));
+    let (one, steps) = lift_value(&p, &m, &choice(1, "offset", "hole_dia", false)).unwrap();
+    assert_eq!(steps, [at(1)]);
+    let param = r#"{"default":{"unit":"mm","value":"12.700"},"name":"hole_dia","quantity_kind":"length","required":true,"type":"quantity"}"#;
+    assert_eq!(CValue::Obj(one.params[0].clone()), json(param));
+    let arg = |p: &Program, i: usize, name: &str| match &p.main[i].kind {
+        StepKind::Invoke { args, .. } => args[name].clone(),
+        _ => panic!(),
+    };
+    assert_eq!(arg(&one, 0, "offset"), Arg::Expr("hole_dia".into()));
+    assert_eq!(arg(&one, 1, "offset"), arg(&p, 1, "offset"));
+    // `12.70` is another text, and a nominal has the same text but is a value of record.
+    let (all, steps) = lift_value(&p, &m, &choice(1, "offset", "hole_dia", true)).unwrap();
+    assert_eq!(steps, [at(1), at(2)]);
+    assert_eq!((arg(&all, 2, "offset"), arg(&all, 4, "nominal")), (arg(&p, 2, "offset"), arg(&p, 4, "nominal")));
+    let (with, _) = lift_value(&all, &m, &choice(4, "points", "cloud", false)).unwrap();
+    let param =
+        r#"{"default":"0190d000-0000-7000-8000-0000000000e1","name":"cloud","required":true,"type":"ref:element"}"#;
+    assert_eq!(CValue::Obj(with.params[1].clone()), json(param));
+    let (with, _) = lift_value(&with, &m, &choice(4, "max_iter", "rounds", false)).unwrap();
+    assert_eq!(with.params[2]["type"], CValue::Str("integer".into()));
+}
+
+/// AC-3, and what no parameter can hold.
+#[test]
+fn a_literal_that_cannot_be_a_parameter_stays() {
+    let (p, m) = (typed(), manifest());
+    let code = |p: &Program, c: Choice| lift_value(p, &m, &c).unwrap_err().code();
+    let (once, _) = lift_value(&p, &m, &choice(1, "offset", "d", false)).unwrap();
+    assert_eq!(code(&once, choice(1, "offset", "e", false)), "not_a_literal");
+    assert_eq!(code(&once, choice(2, "offset", "d", false)), "name_conflict");
+    assert_eq!(code(&p, choice(1, "nothing", "e", false)), "not_a_literal");
+    assert_eq!(code(&p, choice(99, "offset", "e", false)), "unknown_step");
+    // A value of record (C1), a choice, and a quantity written as a bare number.
+    for (n, arg) in [(5, "nominal"), (1, "axis"), (4, "tol")] {
+        assert_eq!(code(&p, choice(n, arg, "e", false)), "not_liftable", "{arg}");
+    }
+}
+
+// ------------------------------------------------------------------ AUTO.REC.MACRO
+
+#[test]
+fn a_recording_is_one_state_with_one_rule() {
+    let step = |now: Option<&Recording>, c: &str| Recording::step(now, c, hash(1), Some("T".into()));
+    for c in [RECORD_PAUSE, RECORD_RESUME, RECORD_STOP] {
+        assert_eq!(step(None, c), Err(MarkError::NotRecording));
+    }
+    let on = step(None, RECORD_START).unwrap().unwrap();
+    assert_eq!((on.start, on.title.as_deref(), on.paused), (hash(1), Some("T"), false));
+    assert_eq!(step(Some(&on), RECORD_START), Err(MarkError::AlreadyRecording));
+    assert_eq!(step(Some(&on), RECORD_RESUME), Err(MarkError::NoChange));
+    let paused = step(Some(&on), RECORD_PAUSE).unwrap().unwrap();
+    assert_eq!(step(Some(&paused), RECORD_PAUSE), Err(MarkError::NoChange));
+    assert_eq!(step(Some(&paused), RECORD_RESUME), Ok(Some(on.clone())));
+    assert_eq!((step(Some(&on), RECORD_STOP), step(Some(&paused), RECORD_STOP)), (Ok(None), Ok(None)));
+}
+
+#[test]
+fn paused_spans_are_left_out() {
+    use SideEffect::{W1, W2};
+    let mark = |n, c: &str| entry(n, W1, c.split('@').next().unwrap(), r#"{"title":null}"#);
+    let work = |n| entry(n, W2, "demo.make", "{}");
+    let path = vec![
+        work(1),
+        mark(2, RECORD_START),
+        work(3),
+        mark(4, RECORD_PAUSE),
+        work(5),
+        mark(6, RECORD_RESUME),
+        work(7),
+        mark(8, RECORD_PAUSE),
+        work(9),
+    ];
+    let kept: Vec<_> = recorded(path.clone(), &hash(2)).iter().map(|c| c.entry).collect();
+    assert_eq!(kept, [hash(3), hash(7)]);
+    assert!(recorded(path, &hash(50)).is_empty());
 }

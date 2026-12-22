@@ -82,7 +82,9 @@ fn store_defs() -> Result<Vec<CommandDef>, DefError> {
 /// release and deprecate W3, `human_only`, request-only on MCP), declared with the registry
 /// macros; and the three draft commands (`program.from_journal@1` of `AUTO.REC.CONV`,
 /// `program.import_draft@1` of D-080, `program.lift_parameters@1` of `AUTO.REC.LIFT.PASS`); and the
-/// seven `program.edit_*@1` commands and `program.show@1` of `AUTO.PROG.EDIT`.
+/// seven `program.edit_*@1` commands and `program.show@1` of `AUTO.PROG.EDIT`, the four
+/// `program.record_*@1` commands of `AUTO.REC.MACRO` and `program.lift_value@1` of
+/// `AUTO.REC.LIFT.VALUES`.
 fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
     let adopt = fid_program_rec::adopt::declarations().into_iter().map(|d| d.def);
     let life = fid_program_rec::life::declarations().into_iter().map(|d| d.def);

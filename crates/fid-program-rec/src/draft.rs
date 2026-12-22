@@ -26,8 +26,11 @@ pub const FROM_JOURNAL: &str = "program.from_journal@1";
 pub const IMPORT_DRAFT: &str = "program.import_draft@1";
 /// `program.lift_parameters@1`.
 pub const LIFT_PARAMETERS: &str = "program.lift_parameters@1";
-/// Every event type of this module: the commands above and the edits of [`crate::edit`].
-pub const DRAFT_EVENTS: [&str; 10] = [
+/// `program.lift_value@1`.
+pub const LIFT_VALUE: &str = "program.lift_value@1";
+/// Every event type of this module: the commands above, the edits of [`crate::edit`] and
+/// the end of a recording ([`crate::record`]).
+pub const DRAFT_EVENTS: [&str; 12] = [
     FROM_JOURNAL,
     IMPORT_DRAFT,
     LIFT_PARAMETERS,
@@ -38,6 +41,8 @@ pub const DRAFT_EVENTS: [&str; 10] = [
     "program.edit_rename_variable@1",
     "program.edit_update_step@1",
     "program.edit_wrap_steps@1",
+    LIFT_VALUE,
+    crate::record::RECORD_STOP,
 ];
 
 /// The journal entry a step was converted from, and who committed it.

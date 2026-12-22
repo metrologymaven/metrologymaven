@@ -85,10 +85,10 @@ pub struct SameArguments;
 
 impl LiftReplay for SameArguments {
     fn first_divergent(&self, recorded: &Program, lifted: &Program) -> Option<Uuid7> {
-        let defaults = defaults(lifted);
+        let (before, after) = (values(recorded), values(lifted));
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        each_step(recorded, &mut |s| a.push((s.step_id, arguments(s, &BTreeMap::new()))));
-        each_step(lifted, &mut |s| b.push((s.step_id, arguments(s, &defaults))));
+        each_step(recorded, &mut |s| a.push((s.step_id, arguments(s, &before))));
+        each_step(lifted, &mut |s| b.push((s.step_id, arguments(s, &after))));
         let short = a.len().min(b.len());
         let differs = a.iter().zip(&b).find(|(x, y)| x != y).map(|(x, _)| x.0);
         differs.or_else(|| a.get(short).or_else(|| b.get(short)).map(|x| x.0))
@@ -97,16 +97,21 @@ impl LiftReplay for SameArguments {
 
 /// The argument documents of a step: a literal or a known default as canonical JSON, any other
 /// expression as its source.
-fn arguments(step: &Step, defaults: &BTreeMap<String, String>) -> Vec<(String, Vec<u8>)> {
+fn arguments(step: &Step, defaults: &BTreeMap<String, CValue>) -> Vec<(String, Vec<u8>)> {
     let StepKind::Invoke { args, .. } = &step.kind else { return Vec::new() };
     let doc = |a: &Arg| match a {
         Arg::Literal(v) => to_canonical_bytes(v).unwrap_or_default(),
         Arg::Expr(e) => match defaults.get(e) {
-            Some(h) => to_canonical_bytes(&s(h)).unwrap_or_default(),
+            Some(v) => to_canonical_bytes(v).unwrap_or_default(),
             None => format!("expr {e}").into_bytes(),
         },
     };
     args.iter().map(|(k, a)| (k.clone(), doc(a))).collect()
+}
+
+/// The default of every parameter that has one, by name.
+fn values(p: &Program) -> BTreeMap<String, CValue> {
+    p.params.iter().filter_map(|d| Some((text_of(d.get("name")?)?.to_owned(), d.get("default")?.clone()))).collect()
 }
 
 /// The data-handle parameters with a default, by name.
@@ -120,7 +125,7 @@ fn defaults(p: &Program) -> BTreeMap<String, String> {
 }
 
 /// Calls `f` for every step, in document order.
-fn each_step<'a>(p: &'a Program, f: &mut dyn FnMut(&'a Step)) {
+pub(crate) fn each_step<'a>(p: &'a Program, f: &mut dyn FnMut(&'a Step)) {
     let mut stack: Vec<std::slice::Iter<'a, Step>> = Vec::new();
     for body in std::iter::once(&p.main).chain(p.subroutines.iter().map(|s| &s.body)) {
         stack.push(body.iter());
@@ -143,7 +148,7 @@ fn each_step<'a>(p: &'a Program, f: &mut dyn FnMut(&'a Step)) {
 }
 
 /// The mutable walk, in no particular order.
-fn each_step_mut(p: &mut Program, f: &mut dyn FnMut(&mut Step)) {
+pub(crate) fn each_step_mut(p: &mut Program, f: &mut dyn FnMut(&mut Step)) {
     let mut stack: Vec<&mut Vec<Step>> = vec![&mut p.main];
     stack.extend(p.subroutines.iter_mut().map(|s| &mut s.body));
     while let Some(body) = stack.pop() {
@@ -170,7 +175,7 @@ fn reads_file(def: &CommandDef, arg: &str) -> bool {
 }
 
 /// Every name the program declares.
-fn names(p: &Program) -> BTreeSet<String> {
+pub(crate) fn names(p: &Program) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = p.params.iter().filter_map(|d| Some(text_of(d.get("name")?)?.to_owned())).collect();
     out.extend(p.variables.iter().map(|v| v.name.clone()));
     out.extend(p.subroutines.iter().flat_map(|s| s.params.iter().map(|v| v.name.clone())));
