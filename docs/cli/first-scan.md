@@ -16,19 +16,21 @@ A file in it is then `root:scans/<name>`.
 
 ```sh
 fid import cad-step --source root:scans/bracket.stp
-fid import mesh-stl --source root:scans/scan.stl --unit mm
+fid import mesh-stl --source root:scans/scan.stl --unit mm --role actual
 ```
 
 An STL file does not say its unit, so you have to: `mm`, `cm`, `in` or another. PLY and OBJ files need it too; STEP and 3MF files have a unit of their own.
+
+The role says what a mesh or a cloud is: `actual` for a scan, `nominal` for the design. A comparison refuses the two the wrong way round, and it can only do that if you state them. A STEP file is always the design and takes no role.
 
 Each import prints a line about what it made:
 
 ```text
 created nominal CAD body "block" (ID b053b9d2-1a7f-542c-ab15-edf9ba88f056), 6 faces, 100 x 60 x 40 mm
-created mesh "scan.stl" (ID 0a133953-a6fe-5ada-8ac9-1b193446d650), 5760 triangles, 100.26 x 60.425 x 39.278 mm, role not stated
+created measured mesh "scan" (ID 0a133953-a6fe-5ada-8ac9-1b193446d650), 5760 triangles, 100.26 x 60.425 x 39.278 mm
 ```
 
-Check the size: a wrong unit shows there first. The name is that in the file, or the name of the file if it has none, and a second one of the same name gets a number. The ID is what the next commands need, here `<nominal>` and `<scan>`. If your nominal is a mesh, import it with the command of its format, and use its ID in the same way.
+Check the size: a wrong unit shows there first. The name is that in the file, or the name of the file if it has none, and a second one of the same name gets a number. With `--name` you choose it yourself. The ID is what the next commands need, here `<nominal>` and `<scan>`. If your nominal is a mesh, import it with the command of its format and `--role nominal`, and use its ID in the same way.
 
 `fid import list-formats` shows the formats that can be read.
 
