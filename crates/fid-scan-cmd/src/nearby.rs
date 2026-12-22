@@ -12,7 +12,7 @@
 //! What a dent leaves of the face of the place shows as a gap there (`super::cover`), and is far too small
 //! to pass for a measured face itself.
 use super::*;
-use cover::{Cover, GAP};
+use cover::Cover;
 use fid_geo_frame::{Rigid, Transform, XformError};
 use fid_geo_index::PointTree;
 use fid_geo_types::PointBuffer;
@@ -54,8 +54,13 @@ pub struct Outside {
     pub farthest: f64,
     /// No point of the face of the place was measured right at it.
     pub nothing_here: bool,
-    /// Somewhere around the place there is a gap in the points of its face, wider than [`gap_limit`].
+    /// Somewhere around the place there is a gap in the points of its face, as wide as `widest` or wider.
     pub gap: bool,
+    /// The widest gap that still counts as measured there, in metres: some spacings of the points.
+    pub widest: f64,
+    /// Of the points left out by name those that deviate by more than is allowed, and the worst deviation.
+    pub excluded_outside: u64,
+    pub excluded_worst: f64,
     /// Another face is within reach, and the program only guessed which side the points are on.
     pub side_guessed: bool,
     /// Points of another face right where the face of the place has none and the other one has more than
@@ -68,10 +73,6 @@ impl Outside {
     pub fn proves(&self) -> bool {
         self.count == 0 && !self.nothing_here && !self.gap && !self.side_guessed && self.swapped == 0
     }
-}
-/// The widest gap between the points of a face that still counts as measured, for a search radius.
-pub fn gap_limit(search_radius: f64) -> f64 {
-    GAP * search_radius
 }
 /// Most points named for one place.
 const NAMED: usize = 10;
@@ -100,6 +101,18 @@ fn vertex_normals(mesh: &fid_geo_types::Mesh) -> Vec<Option<V3>> {
         Some(s.map(|x| x / len))
     };
     sums.into_iter().map(unit).collect()
+}
+/// The middle length of the edges of up to [`SAMPLE`] triangles.
+fn middle_edge(mesh: &fid_geo_types::Mesh) -> Result<f64> {
+    let mut out = Vec::new();
+    for t in sample(usize::try_from(mesh.triangle_count()).map_err(|_| invalid())?) {
+        let [a, b, c] = mesh.triangle(t as u64).ok_or_else(invalid)?.map(|v| mesh.vertex(v).unwrap_or_default());
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            let d = [0, 1, 2].map(|k| b[k] - a[k]);
+            out.push(fid_num::f::sqrt(dot(d, d)).map_err(|_| invalid())?);
+        }
+    }
+    Ok(middle(out).unwrap_or(0.))
 }
 /// The least and largest coordinates; the least are the larger ones when there is no point.
 fn span(points: &PointBuffer) -> [V3; 2] {
@@ -194,6 +207,14 @@ const SPACINGS: f64 = 0.05;
 /// The part of the disc around a place in which another face must have been measured before its place
 /// is taken from the points [unverified: provisional]. A dent that leaves no gap covers a tenth of it.
 const SEEN: f64 = 0.4;
+/// The most that another face may have been measured off its nominal, in metres, and as a part of its
+/// distance from the face of the place [unverified: provisional]. What lies beyond is judged as a deviation.
+const FACE_OFF: f64 = 0.0003;
+const PART_OFF: f64 = 0.25;
+/// Fewer points than this do not show where a face is [unverified: provisional].
+const ENOUGH: usize = 20;
+/// How far a point may be from a face for the noise of the whole scan, in metres.
+const NEAR_FACE: f64 = 0.002;
 /// Most points from which noise and spacing are taken.
 const SAMPLE: usize = 200;
 /// In so many steps the way to another face is looked at.
@@ -208,28 +229,68 @@ struct Source<'a> {
     to: Transform,
     back: Transform,
     own: &'a dyn Fn(u64) -> Option<V3>,
-    /// Later versions with normals, the latest first, with the way into the frame of the nominal.
-    later: &'a [(Uuid, Transform)],
-    /// Whether the program guessed the sides of those.
-    guessed: bool,
+    /// The middle length of the edges of a mesh, whose vertices are its points.
+    edge: Option<f64>,
+    /// Later versions with normals, the latest first, with the way into the frame of the nominal and whether
+    /// the program guessed the sides of its normals.
+    later: &'a [(Uuid, Transform, bool)],
 }
 impl Source<'_> {
+    /// The nearest other point of the scan and its distance.
+    fn nearest(&self, i: u64) -> Result<Option<(u64, f64)>> {
+        let at = self.points.point(i).ok_or_else(invalid)?;
+        let near = self.index.knn(self.points, at, 2).map_err(|e| Error::new(e.code()))?;
+        let Some(h) = near.iter().find(|h| h.index != i) else { return Ok(None) };
+        Ok(Some((h.index, fid_num::f::sqrt(h.dist2).map_err(|_| invalid())?)))
+    }
+    /// The middle distance of the points `rows` from their nearest one.
+    /// The vertices of a mesh lie less evenly than its triangles are large.
+    fn spacing(&self, rows: &[&Point]) -> Result<Option<f64>> {
+        if self.edge.is_some() && !rows.is_empty() {
+            return Ok(self.edge);
+        }
+        let mut apart = Vec::new();
+        for p in sample(rows.len()).filter_map(|i| rows.get(i)) {
+            apart.extend(self.nearest(p.index)?.map(|n| n.1));
+        }
+        Ok(middle(apart))
+    }
+    /// The spacing of the points and the standard deviation of the noise of the whole scan. The noise is taken
+    /// from how much the distances of a point and its nearest one from their face differ, so neither a defect
+    /// nor a place decides how far a point may be from its face.
+    fn texture(&self, site: &Site<'_>) -> Result<(f64, f64)> {
+        let off =
+            |i: u64| -> Result<Option<f64>> { site.from(self.place(i)?, self.normal(i)?.map(|n| n.0), NEAR_FACE) };
+        let (mut apart, mut differ) = (Vec::new(), Vec::new());
+        let count = usize::try_from(self.points.len()).map_err(|_| invalid())?;
+        for i in sample(count) {
+            let Some((j, d)) = self.nearest(i as u64)? else { continue };
+            apart.push(d);
+            if let (Some(a), Some(b)) = (off(i as u64)?, off(j)?) {
+                differ.push((a - b).abs());
+            }
+        }
+        // The middle difference of two normal values is 0.954 standard deviations.
+        Ok((middle(apart).unwrap_or(0.), middle(differ).unwrap_or(0.) / 0.954))
+    }
     fn place(&self, i: u64) -> Result<V3> {
         self.to.apply_point(&self.points.point(i).ok_or_else(invalid)?).map_err(turn)
     }
     /// The normal of a point, its own or that of the same point in a later version.
-    fn normal(&self, i: u64) -> Result<Option<V3>> {
+    /// Says as well whether the program guessed its side.
+    fn normal(&self, i: u64) -> Result<Option<(V3, bool)>> {
         if let Some(n) = (self.own)(i) {
-            return Ok(Some(self.to.apply_dir(&n).map_err(turn)?));
+            // The normals of a file and the triangles of a mesh were measured.
+            return Ok(Some((self.to.apply_dir(&n).map_err(turn)?, false)));
         }
         let q = self.place(i)?;
-        for (id, to) in self.later {
+        for (id, to, guessed) in self.later {
             let cloud = self.project.cloud(*id)?;
             let at = to.inverse().map_err(turn)?.apply_point(&q).map_err(turn)?;
             let index = self.project.index(*id)?;
             let near = index.radius(cloud.data.buffer(), at, SAME).map_err(|e| Error::new(e.code()))?;
             if let Some(n) = near.iter().find_map(|h| cloud.normal_at(h.index)) {
-                return Ok(Some(to.apply_dir(&n).map_err(turn)?));
+                return Ok(Some((to.apply_dir(&n).map_err(turn)?, *guessed)));
             }
         }
         Ok(None)
@@ -245,6 +306,8 @@ struct Point {
     /// Along the direction of the place.
     height: f64,
     own: Own,
+    /// Whether it was measured which side the point is on; not asked for one of the face of the place.
+    sided: bool,
 }
 /// What the nominal says about a point.
 #[derive(Clone, Copy)]
@@ -281,8 +344,6 @@ struct Sheet {
     to: f64,
     /// Where it was measured, as a distance from the nominal; zero when too little of it was.
     offset: f64,
-    /// How far a point of it may be from there.
-    limit: f64,
 }
 
 fn middle(mut v: Vec<f64>) -> Option<f64> {
@@ -367,17 +428,19 @@ impl Look<'_> {
         let height = dot(offset, d);
         let beside = self.site.across.map(|a| dot(offset, a));
         let near = height.abs() <= radius;
+        let mut sided = false;
         let here = if near { self.site.from(at, Some(d), radius)? } else { None };
         let own = if let Some(d) = here {
             Own::Here(d)
-        } else if let Some(n) = self.source.normal(index)? {
+        } else if let Some((n, guess)) = self.source.normal(index)? {
+            sided = !guess;
             // What faces as the place does could be the place itself, moved far.
             let to = |n: V3| self.site.from(at, Some(n), if dot(n, d) >= self.least { radius } else { ANYWHERE });
             let other = n.map(|x| 0. - x);
             let found = match to(n)? {
                 Some(distance) => Some((n, distance)),
                 // The program can have guessed the wrong side.
-                None if self.source.guessed => to(other)?.map(|distance| (other, distance)),
+                None if guess => to(other)?.map(|distance| (other, distance)),
                 None => None,
             };
             found.map_or(Own::None, |(n, distance)| {
@@ -398,49 +461,29 @@ impl Look<'_> {
             let found = self.site.from(at, None, radius)?;
             found.map_or(Own::None, |distance| Own::Other(Near { distance, foot: height, way: Way::Unknown }))
         };
-        Ok(Point { index, at, beside, height, own })
-    }
-
-    /// The middle distance of the points `rows` from their nearest one, and the standard deviation of the
-    /// noise, from how much the distances from the nominal differ between those two. `known` holds these
-    /// distances by index.
-    fn texture(&self, rows: &[&Point], known: &BTreeMap<u64, f64>) -> Result<Option<(f64, f64)>> {
-        let s = self.source;
-        let (mut apart, mut differ) = (Vec::new(), Vec::new());
-        for p in sample(rows.len()).filter_map(|i| rows.get(i)) {
-            let at = s.points.point(p.index).ok_or_else(invalid)?;
-            let near = s.index.knn(s.points, at, 2).map_err(|e| Error::new(e.code()))?;
-            let Some(h) = near.iter().find(|h| h.index != p.index) else { continue };
-            apart.push(fid_num::f::sqrt(h.dist2).map_err(|_| invalid())?);
-            if let (Some(a), Some(b)) = (known.get(&p.index), known.get(&h.index)) {
-                differ.push((a - b).abs());
-            }
-        }
-        // The middle difference of two normal values is 0.954 standard deviations.
-        Ok(middle(apart).map(|spacing| (spacing, middle(differ).unwrap_or(0.) / 0.954)))
+        sided |= matches!(own, Own::Here(_));
+        Ok(Point { index, at, beside, height, own, sided })
     }
 
     /// The other faces that were measured in line with the place. `basis` is the spacing and the noise on
     /// the face of the place.
-    fn sheets(&self, points: &[Point], basis: (f64, f64)) -> Result<Vec<Sheet>> {
-        let allowed = |(spacing, noise): (f64, f64)| DEVIATIONS * noise + SPACINGS * spacing;
+    fn sheets(&self, points: &[Point], spacing: f64, limit: f64) -> Result<Vec<Sheet>> {
         let mut rows: Vec<(Near, &Point)> =
             points.iter().filter_map(|p| if let Own::Other(n) = p.own { Some((n, p)) } else { None }).collect();
         rows.sort_by(|(a, p), (b, q)| a.way.cmp(&b.way).then(a.foot.total_cmp(&b.foot)).then(p.index.cmp(&q.index)));
-        let known: BTreeMap<u64, f64> = rows.iter().map(|(n, p)| (p.index, n.distance)).collect();
         let mut out = Vec::new();
         // One face has feet at heights that follow each other closely.
-        for part in rows.chunk_by(|(a, _), (b, _)| a.way == b.way && b.foot - a.foot <= 2. * basis.0) {
+        for part in rows.chunk_by(|(a, _), (b, _)| a.way == b.way && b.foot - a.foot <= 2. * spacing) {
             let (Some((first, _)), Some((last, _))) = (part.first(), part.last()) else { continue };
-            let mut sheet =
-                Sheet { way: first.way, from: first.foot, to: last.foot, offset: 0., limit: allowed(basis) };
-            let mut seen = Cover::new(self.site.probe.search_radius);
+            let mut sheet = Sheet { way: first.way, from: first.foot, to: last.foot, offset: 0. };
+            let radius = self.site.probe.search_radius;
+            let mut seen = Cover::new(radius, cover::widest(spacing, radius));
             part.iter().for_each(|(_, p)| seen.add(p.beside));
-            if seen.share() >= SEEN {
-                let own: Vec<&Point> = part.iter().map(|(_, p)| *p).collect();
-                sheet.offset = middle(part.iter().map(|(n, _)| n.distance).collect()).unwrap_or(0.);
-                if let Some(texture) = self.texture(&own, &known)? {
-                    sheet.limit = allowed(texture);
+            if part.len() >= ENOUGH && seen.share() >= SEEN {
+                let off = middle(part.iter().map(|(n, _)| n.distance).collect()).unwrap_or(0.);
+                // A layer inside the part, as pores make, is not the other face measured a little off.
+                if off.abs() <= limit + FACE_OFF && off.abs() <= limit + PART_OFF * first.foot.abs() {
+                    sheet.offset = off;
                 }
             }
             out.push(sheet);
@@ -452,7 +495,7 @@ impl Look<'_> {
     fn elsewhere(&self, near: &Near, sheets: &[Sheet], limit: f64) -> bool {
         let radius = self.site.probe.search_radius;
         let sheet = sheets.iter().find(|s| s.way == near.way && (s.from..=s.to).contains(&near.foot));
-        let (offset, limit) = sheet.map_or((0., limit), |s| (s.offset, s.limit));
+        let offset = sheet.map_or(0., |s| s.offset);
         // A face at the height of the place that faces as it does could be the place itself, moved.
         let offset = if near.way == Way::Same && near.foot.abs() <= radius { 0. } else { offset };
         (near.distance - offset).abs() <= limit
@@ -463,7 +506,7 @@ impl Look<'_> {
     }
     /// The points behind the opposite face with their distances from it, when they are spread wider than a
     /// dent that leaves no gap.
-    fn under(&self, points: &[Point], sheets: &[Sheet], limit: f64) -> Result<BTreeMap<u64, f64>> {
+    fn under(&self, points: &[Point], sheets: &[Sheet], limit: f64, gap: f64) -> Result<BTreeMap<u64, f64>> {
         let mut out = BTreeMap::new();
         let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for p in points {
@@ -479,7 +522,6 @@ impl Look<'_> {
                 high[k] = if p.beside[k] > high[k] { p.beside[k] } else { high[k] };
             }
         }
-        let gap = gap_limit(self.site.probe.search_radius);
         if high[0] - low[0] <= gap && high[1] - low[1] <= gap {
             out.clear();
         }
@@ -502,21 +544,27 @@ impl Look<'_> {
     }
 }
 
-/// Of `others` those where the face of the place has a hole and their own face has another point close by.
-fn swapped<'a>(here: &[&Point], others: &[&'a Point], spacing: f64) -> Vec<&'a Point> {
-    if spacing <= 0. || here.is_empty() {
-        return Vec::new();
+/// Points by square cells beside the line, to find the nearest one.
+struct Cells<'a> {
+    size: f64,
+    cells: BTreeMap<[i64; 2], Vec<&'a Point>>,
+}
+impl<'a> Cells<'a> {
+    fn new(points: &[&'a Point], size: f64) -> Cells<'a> {
+        let mut out = Cells { size, cells: BTreeMap::new() };
+        for p in points {
+            out.cells.entry(out.of(p.beside)).or_default().push(p);
+        }
+        out
     }
-    let cell = |b: [f64; 2]| b.map(|x| (x / spacing).floor() as i64);
-    let mut cells: [BTreeMap<[i64; 2], Vec<&Point>>; 2] = Default::default();
-    for (list, map) in [here, others].into_iter().zip(&mut cells) {
-        list.iter().for_each(|p| map.entry(cell(p.beside)).or_default().push(p));
+    fn of(&self, b: [f64; 2]) -> [i64; 2] {
+        b.map(|x| (x / self.size).floor() as i64)
     }
-    // The square of the distance across the direction to the nearest one, up to three spacings.
-    let nearest = |p: &Point, map: &BTreeMap<[i64; 2], Vec<&Point>>| {
-        let [i, j] = cell(p.beside);
-        let mut best = 9. * spacing * spacing;
-        for q in (-3..=3).flat_map(|a| (-3..=3).filter_map(move |b| map.get(&[i + a, j + b]))).flatten() {
+    /// The square of the distance beside the line to the nearest other point, at most that of three cells.
+    fn nearest(&self, p: &Point) -> f64 {
+        let [i, j] = self.of(p.beside);
+        let mut best = 9. * self.size * self.size;
+        for q in (-3..=3).flat_map(|a| (-3..=3).filter_map(move |b| self.cells.get(&[i + a, j + b]))).flatten() {
             let (x, y) = (q.beside[0] - p.beside[0], q.beside[1] - p.beside[1]);
             let d = x * x + y * y;
             if q.index != p.index && d < best {
@@ -524,13 +572,35 @@ fn swapped<'a>(here: &[&Point], others: &[&'a Point], spacing: f64) -> Vec<&'a P
             }
         }
         best
-    };
-    let [this, other] = &cells;
-    let holes: Vec<f64> = others.iter().map(|p| nearest(p, this)).collect();
+    }
+}
+
+/// Of `others` those where the face of the place has a hole and their own face has another point close by.
+fn swapped<'a>(here: &[&Point], others: &[&'a Point], spacing: f64) -> Vec<&'a Point> {
+    if spacing <= 0. || here.is_empty() {
+        return Vec::new();
+    }
+    let (this, other) = (Cells::new(here, spacing), Cells::new(others, spacing));
+    let holes: Vec<f64> = others.iter().map(|p| this.nearest(p)).collect();
     let usual = middle(holes.clone()).unwrap_or(0.);
     let wide = |d: f64| d > 6.25 * usual && d > 0.5 * spacing * spacing;
-    let twice = |p: &Point| nearest(p, other) < 0.25 * spacing * spacing;
+    let twice = |p: &Point| other.nearest(p) < 0.25 * spacing * spacing;
     others.iter().zip(holes).filter(|(p, d)| wide(*d) && twice(p)).map(|(p, _)| *p).collect()
+}
+
+/// Whether one of `others` could be missing on the face of the place: whether that face has a hole there as
+/// wide as any of its own points would leave. Where the points are so irregular that such holes are common
+/// this is true nearly always, and then the sides of the points must be measured.
+fn hollow(here: &[&Point], others: &[&Point], spacing: f64) -> bool {
+    if others.is_empty() {
+        return false;
+    }
+    if spacing <= 0. || here.len() < 2 {
+        return true;
+    }
+    let this = Cells::new(here, spacing);
+    let least = here.iter().map(|p| this.nearest(p)).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+    others.iter().any(|p| this.nearest(p) >= 0.99 * least)
 }
 
 impl Project {
@@ -631,7 +701,8 @@ impl Project {
             }
         }
         let mut out = vec![Outside::default(); probes.len()];
-        let mut covers: Vec<Cover> = probes.iter().map(|(p, _)| Cover::new(p.search_radius)).collect();
+        // The points of the face of each place, beside the line, and their smallest spacing in one scan.
+        let mut faces: Vec<(Vec<[f64; 2]>, f64)> = vec![(Vec::new(), f64::INFINITY); probes.len()];
         compare::run_target(self, nominal, None, false, compare::MIN_NORMALS, |surface| {
             for (root, pose) in &roots {
                 let vertices;
@@ -653,33 +724,40 @@ impl Project {
                         &|i| made.get(i as usize).copied().flatten()
                     }
                 };
-                let later: Vec<(Uuid, Transform)> = normals
+                let later: Vec<(Uuid, Transform, bool)> = normals
                     .iter()
                     .filter(|(id, _)| id != root)
-                    .map(|(id, pose)| Ok((*id, into(*pose)?)))
+                    .map(|(id, pose)| Ok((*id, into(*pose)?, self.side_guessed(*id))))
                     .collect::<Result<_>>()?;
                 let index = match self.elements.get(root) {
                     Some(Element::Cloud(_)) => self.index(*root)?,
                     _ => PointTree::build(points, 1).map_err(|e| Error::new(e.code()))?.into(),
                 };
                 let back = to.inverse().map_err(turn)?;
-                // The normals of a file and the triangles of a mesh were measured.
-                let sided = !matches!(self.elements.get(root), Some(Element::Cloud(c)) if !c.has_normals());
-                let guessed = !sided && normals.iter().any(|(id, _)| id != root && self.side_guessed(*id));
-                let bare = !sided && later.is_empty();
+                let edge = match self.elements.get(root) {
+                    Some(Element::Cloud(_)) => None,
+                    _ => Some(middle_edge(self.mesh(*root)?.mesh())?),
+                };
                 let span = span(points);
                 let left_out = |i: u64| excluded.iter().any(|e| e.element == *root && (e.first..=e.last).contains(&i));
-                let source = Source { project: self, points, index, span, to, back, own, later: &later, guessed };
-                for ((probe, allowed), (found, cover)) in probes.iter().zip(out.iter_mut().zip(&mut covers)) {
+                let source = Source { project: self, points, index, span, to, back, own, later: &later, edge };
+                let texture = match probes.first() {
+                    Some((probe, _)) => source.texture(&Site::new(surface, probe)?)?,
+                    None => (0., 0.),
+                };
+                let limit = DEVIATIONS * texture.1 + SPACINGS * texture.0;
+                for ((probe, allowed), (found, face)) in probes.iter().zip(out.iter_mut().zip(&mut faces)) {
                     let look = Look {
                         source: &source,
                         site: Site::new(surface, probe)?,
                         share: dot(probe.direction, allowed.along),
                         least: fid_num::f::cos(probe.max_angle).map_err(|_| invalid())?,
                     };
+                    // A little more than is judged, so that no hole seems to be at the rim.
+                    let around = probe.search_radius + 2. * texture.0;
                     let centre = source.back.apply_point(&probe.position).map_err(turn)?;
                     let facing = source.back.apply_dir(&probe.direction).map_err(turn)?;
-                    let line = in_line(&source.index, points, &source.span, centre, facing, probe.search_radius)?;
+                    let line = in_line(&source.index, points, &source.span, centre, facing, around)?;
                     let mut measured = Vec::with_capacity(line.len());
                     for (k, i) in line.into_iter().enumerate() {
                         if k.is_multiple_of(64) && self.cancel.is_cancelled() {
@@ -687,15 +765,25 @@ impl Project {
                         }
                         measured.push(look.read(i)?);
                     }
-                    let here: Vec<&Point> = measured.iter().filter(|p| matches!(p.own, Own::Here(_))).collect();
-                    let known: BTreeMap<u64, f64> = (measured.iter())
-                        .filter_map(|p| if let Own::Here(d) = p.own { Some((p.index, d)) } else { None })
-                        .collect();
-                    let basis = look.texture(&here, &known)?.unwrap_or((0., 0.));
-                    let limit = DEVIATIONS * basis.1 + SPACINGS * basis.0;
-                    let sheets = look.sheets(&measured, basis)?;
+                    let wider = std::mem::take(&mut measured);
+                    let inside = |p: &Point| {
+                        let [u, v] = p.beside;
+                        u * u + v * v <= probe.search_radius * probe.search_radius
+                    };
+                    let (inner, outer): (Vec<Point>, Vec<Point>) = wider.into_iter().partition(inside);
+                    let measured = inner;
+                    let own = |p: &&Point| matches!(p.own, Own::Here(_));
+                    let here: Vec<&Point> = measured.iter().filter(own).collect();
+                    let here_around: Vec<&Point> = measured.iter().chain(&outer).filter(own).collect();
+                    // A scan that saw nothing of this face still has a spacing of its own.
+                    let spacing = source.spacing(&here)?.unwrap_or(texture.0);
+                    if !here.is_empty() && spacing < face.1 {
+                        face.1 = spacing;
+                    }
+                    let sheets = look.sheets(&measured, spacing, limit)?;
                     let mut others = Vec::new();
-                    let under = look.under(&measured, &sheets, limit)?;
+                    let widest = cover::widest(spacing, probe.search_radius);
+                    let under = look.under(&measured, &sheets, limit, widest)?;
                     for p in &measured {
                         let i = p.index;
                         let d = match &p.own {
@@ -716,10 +804,15 @@ impl Project {
                         found.total += 1;
                         if left_out(i) {
                             found.excluded += 1;
+                            if !(allowed.lower..=allowed.upper).contains(&d) {
+                                found.excluded_outside += 1;
+                                let worse = d.abs() > found.excluded_worst.abs();
+                                found.excluded_worst = if worse { d } else { found.excluded_worst };
+                            }
                             continue;
                         }
                         if matches!(p.own, Own::Here(_)) {
-                            cover.add(p.beside);
+                            face.0.push(p.beside);
                         }
                         if !(allowed.lower..=allowed.upper).contains(&d) {
                             found.count += 1;
@@ -728,7 +821,7 @@ impl Project {
                             found.worst.truncate(NAMED);
                         }
                     }
-                    for p in swapped(&here, &others, basis.0) {
+                    for p in swapped(&here_around, &others, spacing) {
                         if left_out(p.index) {
                             found.total += 1;
                             found.excluded += 1;
@@ -739,18 +832,34 @@ impl Project {
                             found.swapped_points.push((*root, p.index));
                         }
                     }
+                    // Guessed sides prove something only where a missing point would show.
+                    let guessed = measured.iter().any(|p| !p.sided);
+                    if guessed && {
+                        // A point that somebody looked at and left out by name is no question any more.
+                        let open: Vec<&Point> = others.iter().copied().filter(|p| !left_out(p.index)).collect();
+                        hollow(&here_around, &open, spacing)
+                    } {
+                        found.side_guessed = true;
+                    }
                     let larger = if allowed.upper.abs() > allowed.lower.abs() { allowed.upper } else { allowed.lower };
-                    if (guessed || bare) && !found.side_guessed {
+                    if guessed && !found.side_guessed {
                         found.side_guessed = look.site.crossed(probe.search_radius + limit + larger.abs())?;
                     }
                 }
             }
             // All roots together show where the face was measured.
-            for ((probe, _), (found, cover)) in probes.iter().zip(out.iter_mut().zip(&covers)) {
+            for ((probe, _), (found, (face, spacing))) in probes.iter().zip(out.iter_mut().zip(&faces)) {
                 if self.cancel.is_cancelled() {
                     return Err(Error::new("scan.cloud.cancelled"));
                 }
                 let site = Site::new(surface, probe)?;
+                found.widest = if face.is_empty() { 0. } else { cover::widest(*spacing, probe.search_radius) };
+                if found.widest <= 0. {
+                    (found.nothing_here, found.gap) = (true, true);
+                    continue;
+                }
+                let mut cover = Cover::new(probe.search_radius, found.widest);
+                face.iter().for_each(|p| cover.add(*p));
                 found.nothing_here = !cover.middle();
                 found.gap = found.nothing_here || cover.gap(&|beside, ring| site.faces(beside, ring))?;
             }

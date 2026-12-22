@@ -36,7 +36,8 @@ const LENGTHS: &[(&str, &str)] = &[
     ),
     (
         "compare.point_evaluate",
-        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation \
+        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation points[].points_outside.widest_gap_allowed \
+         points[].points_outside.excluded_outside.worst \
          points[].points_outside.not_judged.largest_distance",
     ),
     ("cloud.register_pair", "max_corr_distance overlap_distance pose_uncertainty"),

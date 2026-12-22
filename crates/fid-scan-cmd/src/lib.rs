@@ -44,7 +44,7 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
-pub use nearby::{gap_limit, Allowed, Excluded, Outside};
+pub use nearby::{Allowed, Excluded, Outside};
 pub use place::Displacement;
 pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;

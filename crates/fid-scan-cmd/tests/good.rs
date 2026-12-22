@@ -27,15 +27,17 @@ fn nominal(size: V3) -> Element {
     mesh(Mesh::from_points(FRAME, &corners, &faces).unwrap())
 }
 
-/// The scan with the normals of its faces; the lower side is `off` further out.
-fn scan(size: V3, noise: f64, off: f64, rng: &mut Rng) -> (Vec<V3>, Vec<V3>) {
+/// The scan with the normals of its faces; the lower side is `off` further out. The points lie on a grid with
+/// a scatter of `scatter` steps in all, and the grid of each lower side is shifted against that of the upper.
+fn scan(size: V3, noise: f64, off: f64, scatter: f64, rng: &mut Rng) -> (Vec<V3>, Vec<V3>) {
     let (mut points, mut normals) = (Vec::new(), Vec::new());
     for (a, b, c, upper) in SIDES {
         let [n, m] = [a, b].map(|k| (size[k] / STEP).floor() as usize);
         for i in 0..n * m {
             let mut q = [0.; 3];
-            q[a] = (((i % n) as f64) + 0.5 + 0.4 * (rng.uniform() - 0.5)) * STEP;
-            q[b] = (((i / n) as f64) + 0.5 + 0.4 * (rng.uniform() - 0.5)) * STEP;
+            let start = if upper { [0.5, 0.5] } else { [0.87, 0.21] };
+            q[a] = (((i % n) as f64) + start[0] + scatter * (rng.uniform() - 0.5)) * STEP;
+            q[b] = (((i / n) as f64) + start[1] + scatter * (rng.uniform() - 0.5)) * STEP;
             let out = noise * rng.normal() + if c == 2 && !upper { off } else { 0. };
             q[c] = if upper { size[c] + out } else { 0. - out };
             let mut d = [0.; 3];
@@ -99,7 +101,7 @@ fn study(walls: &[f64], noises: &[f64]) {
         for &noise in noises {
             for off in [0., 5e-5] {
                 let size = [0.02, 0.015, thick];
-                let (points, normals) = scan(size, noise, off, &mut rng);
+                let (points, normals) = scan(size, noise, off, 0.4, &mut rng);
                 let probes = places(size, &mut rng);
                 let mut p = Project::default();
                 p.elements.insert(id(1), nominal(size));
@@ -116,25 +118,71 @@ fn study(walls: &[f64], noises: &[f64]) {
                     assert!(p.mesh(made).unwrap().mesh().facts().oriented, "{thick} {noise} {off}");
                     row.push(decided(&p, made, &probes));
                 }
-                // Behind a wall thinner than the reach a guess is no proof.
-                let least = if thick < RADIUS + LIMIT { [40, 40, 0, 0] } else { [40; 4] };
                 if noise < 1.5e-5 {
-                    assert!(row.iter().zip(least).all(|(n, least)| *n >= least), "{thick} {noise} {off}: {row:?}");
+                    assert!(row[0] >= 40 && row[1] >= 40, "{thick} {noise} {off}: {row:?}");
                 }
-                assert!(thick > RADIUS + LIMIT || row[2..] == [0, 0], "{row:?}");
+                // Among points that lie as irregularly as these a guess is no proof.
+                assert!(row[2..] == [0, 0], "{row:?}");
                 println!("wall {thick} noise {noise} off {off}: of {PLACES} cloud/mesh measured, guessed {row:?}");
             }
         }
     }
 }
 
-/// What guessed normals cannot show: one point on the other face of a wall thicker than the reach, taken
-/// from this face. The search radius is so large that the hole it leaves is narrower than a gap. Counts the places that are still called good, by how regular the points lie.
+/// AC-38: how a scan usually comes, and what is decided of a good plate of 3 mm: as a mesh of the scanner's own
+/// program, as a cloud with normals, as two clouds with the position of the scanner for each, and as a cloud
+/// without anything, by how regularly the points lie.
 #[test]
-fn a_lone_point_on_the_other_face_is_seen_where_the_points_are_regular() {
+fn what_is_decided_of_ordinary_scans() {
+    let size = [0.02, 0.015, 0.003];
+    let mut rng = Rng(9);
+    println!("scatter: mesh file, cloud with normals, two clouds with positions, cloud without; of {PLACES}");
+    for scatter in [0., 0.1, 0.2, 0.4, 1.] {
+        let (points, normals) = scan(size, 5e-6, 2e-5, scatter, &mut rng);
+        let probes = places(size, &mut rng);
+        let mut p = Project::default();
+        p.elements.insert(id(1), nominal(size));
+        p.elements.insert(id(2), oriented(&points, &normals));
+        p.elements.insert(id(3), cloud(&points));
+        // A mesh from a file is one that no command of the project made.
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 0.3mm --max-gap 0.6mm", id(2));
+        let made = cli(&mut p, &line).unwrap().0[0];
+        let file = p.mesh(made).unwrap().mesh().clone();
+        p.elements.insert(id(4), mesh(file));
+        // Each side seen from above it.
+        let mut halves = Vec::new();
+        for (k, up) in [(5, 1.), (6, -1.)] {
+            let middle = turned([0.01, 0.0075, 0.0015]);
+            let out = turned([0., 0., up]);
+            let far: V3 = std::array::from_fn(|i| middle[i] + 0.3 * out[i]);
+            let side: Vec<V3> = (points.iter().zip(&normals))
+                .filter(|(_, n)| (0..3).map(|i| n[i] * out[i]).sum::<f64>() > 0.5)
+                .map(|(q, _)| *q)
+                .collect();
+            p.elements.insert(id(k), cloud(&side));
+            let made = cli(&mut p, &format!("cloud estimate-normals --cloud {} --k 12", id(k))).unwrap().0[0];
+            let at = far.map(|x| x.to_string()).join(",");
+            let line = format!("cloud orient-normals --cloud {made} --mode sensor_origin --origin {at}");
+            halves.push(cli(&mut p, &line).unwrap().0[0]);
+        }
+        let both = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", halves[0], halves[1])).unwrap().0[0];
+        let guess = cli(&mut p, &format!("cloud estimate-normals --cloud {} --k 12", id(3))).unwrap().0[0];
+        let guess = cli(&mut p, &format!("cloud orient-normals --cloud {guess} --propagate --axis z")).unwrap().0[0];
+        let row = [id(4), id(2), both, guess].map(|a| decided(&p, a, &probes));
+        println!("scatter {scatter}: {row:?}");
+        let regular = scatter < 0.3;
+        assert!(row[0] >= 45 && (row[1] >= 45 && row[2] >= 45 || scatter > 0.5), "{scatter}: {row:?}");
+        assert!(if regular { row[3] >= 40 } else { row[3] == 0 }, "{scatter}: {row:?}");
+    }
+}
+
+/// With guessed normals only the hole shows a point on the other face of a wall thicker than the reach that
+/// was taken from this face. Where the points are too irregular for that, no place is good. The search radius is so large that the hole it leaves is narrower than a gap.
+#[test]
+fn a_lone_point_on_the_other_face_is_never_good() {
     let size = [0.02, 0.015, 0.003];
     let mut rng = Rng(5);
-    for (jitter, most) in [(0., 0), (0.1, 0), (0.4, 3), (1., PLACES)] {
+    for jitter in [0., 0.1, 0.2, 0.3, 0.4, 1.] {
         let mut at_places = Vec::new();
         let (mut points, n) = (Vec::new(), (size[0] / STEP) as usize);
         let rows = (size[1] / STEP) as usize;
@@ -163,7 +211,7 @@ fn a_lone_point_on_the_other_face_is_seen_where_the_points_are_regular() {
         let guess = cli(&mut p, &format!("cloud orient-normals --cloud {guess} --propagate --axis z")).unwrap().0[0];
         let good = decided(&p, guess, &at_places);
         println!("jitter {jitter}: {good} of {PLACES} lone points still called good");
-        assert!(good <= most, "{jitter}: {good}");
+        assert_eq!(good, 0, "{jitter}");
     }
 }
 

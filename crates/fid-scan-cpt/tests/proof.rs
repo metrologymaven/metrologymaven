@@ -557,3 +557,122 @@ fn a_point_that_changed_its_face_is_named() {
         assert!(!matches!(field(row(&report, &point), "points_left_out"), V::Null));
     }
 }
+
+/// AC-26: a larger search radius does not make a hole at the place smaller.
+#[test]
+fn a_large_radius_hides_no_hole() {
+    let (points, n, _) = wall(same, 0.003, |_, _| 0.);
+    for (wide, radii) in [(0.0012, [1., 3., 5.]), (0.0016, [2., 5., 7.5])] {
+        let kept: Vec<usize> = (0..points.len())
+            .filter(|&i| points[i][2] < 0. || (points[i][0] - 1e-4).hypot(points[i][1] - 1e-4) > 0.5 * wide)
+            .collect();
+        let of = |v: &[V3]| kept.iter().map(|&i| v[i]).collect::<Vec<_>>();
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(same, 0.003));
+        p.elements.insert(id(2), oriented(&of(&points), &of(&n)));
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 1mm --max-gap 2mm", id(2));
+        let made = cli(&mut p, &line).unwrap().0[0];
+        for radius in radii {
+            let tolerance = format!("--upper 0.1mm --lower -0.1mm --search-radius {radius}mm");
+            let (mut w, point) = world(p.clone(), same, &tolerance);
+            for r in never_good(&mut w, &point, &[id(2), made]) {
+                assert_eq!(string(field(&r, "reason")), "no_match", "{wide} {radius}: {r:?}");
+            }
+        }
+    }
+}
+
+/// AC-35: a layer of pores is not the other face, which was not scanned at all.
+#[test]
+fn a_layer_of_pores_is_not_the_other_face() {
+    for every in [2, 3] {
+        for deep in [0.0017, 0.002, 0.0023, 0.0026] {
+            for turned_round in [false, true] {
+                let (points, n, _) = wall(same, 0.003, |_, _| 0.);
+                let (mut kept, mut normals) = (Vec::new(), Vec::new());
+                for (k, (q, m)) in points.iter().zip(&n).enumerate().filter(|(_, (q, _))| q[2] == 0.) {
+                    let low = k % every == 1;
+                    kept.push([q[0], q[1], if low { -deep } else { 0. }]);
+                    normals.push(if low && turned_round { m.map(|x| -x) } else { *m });
+                }
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(same, 0.003));
+                p.elements.insert(id(2), oriented(&kept, &normals));
+                let (mut w, point) = world(p, same, TOLERANCE);
+                never_good(&mut w, &point, &[id(2)]);
+            }
+        }
+    }
+}
+
+/// AC-36: the normals of a file can be turned round, too: dents of 1 to 25 points that end on the opposite face.
+#[test]
+fn turned_normals_of_a_file_hide_no_dent() {
+    for thick in [0.002, 0.0025, 0.003] {
+        for half in [0i32, 1, 2] {
+            for (short, radius) in [0., 0.00001, 0.00005].into_iter().flat_map(|s| [(s, 1.), (s, 1.5), (s, 2.)]) {
+                let r = f64::from(half) * STEP + 1e-5;
+                let dent = move |x: f64, y: f64| x.abs().max(y.abs()) < r;
+                let (points, mut n, _) = wall(same, thick, move |x, y| if dent(x, y) { short - thick } else { 0. });
+                let top = points.len() / 2;
+                for k in (0..top).filter(|k| dent(points[*k][0], points[*k][1])) {
+                    n[k] = n[k].map(|x| -x);
+                }
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(same, thick));
+                p.elements.insert(id(2), oriented(&points, &n));
+                let tolerance = format!("--upper 0.1mm --lower -0.1mm --search-radius {radius}mm");
+                let (mut w, point) = world(p, same, &tolerance);
+                never_good(&mut w, &point, &[id(2)]);
+            }
+        }
+    }
+}
+
+/// AC-37: what an exclusion takes away besides what it was meant for is said.
+#[test]
+fn an_exclusion_says_what_it_hides() {
+    let (mut points, n, high) = wall(same, 0.003, one(0.0003));
+    points[high + 3][2] = -0.0004;
+    let mut p = Project::default();
+    p.elements.insert(id(1), slab(same, 0.003));
+    p.elements.insert(id(2), oriented(&points, &n));
+    let (mut w, point) = world(p, same, TOLERANCE);
+    let line = format!("{EVALUATE} {point} --actual {} --exclusion-reason dust --excluded", id(2));
+    let report = w.run(&format!("{line} {}:{high}-{}", id(2), high + 4)).unwrap();
+    let hidden = field(field(row(&report, &point), "points_outside"), "excluded_outside");
+    assert_eq!(num(field(hidden, "count")), 2.);
+    assert!((num(field(hidden, "worst")) + 0.0004).abs() < 1e-12);
+    let report = w.run(&format!("{line} {}:{high}", id(2))).unwrap();
+    assert_ne!(verdict(&report, &point).0, "CONFORMS");
+}
+
+/// AC-39: the help for a cloud without normals can be copied, and what it says works.
+#[test]
+fn the_help_for_a_cloud_without_normals_works() {
+    let (points, _, _) = wall(same, 0.001, |_, _| 0.);
+    let half = points.len() / 2;
+    let mut p = Project::default();
+    p.elements.insert(id(1), slab(same, 0.001));
+    p.elements.insert(id(2), cloud(&points[..half]));
+    p.elements.insert(id(3), cloud(&points[half..]));
+    let merged = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", id(2), id(3))).unwrap().0[0];
+    let guessed = normals(&mut p, merged);
+    let (mut w, point) = world(p, same, TOLERANCE);
+    let report = w.run(&format!("{EVALUATE} {point} --actual {guessed}")).unwrap();
+    assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "side_not_measured"));
+    let help = string(field(row(&report, &point), "help")).to_owned();
+    let commands = help.split("merged: ").nth(1).unwrap().split(". NEW").next().unwrap();
+    let commands: Vec<&str> = commands.split(" ; ").map(|c| c.strip_prefix("fid ").unwrap()).collect();
+    assert_eq!(commands.len(), 4, "{help}");
+    let mut made = Vec::new();
+    for (pair, height) in commands.chunks(2).zip(["0.3", "-0.3"]) {
+        let first = cli(&mut w.state.project, pair[0]).unwrap().0[0];
+        let second = pair[1].replace("NEW", &first.to_string()).replace("X,Y,Z", &format!("0,0,{height}"));
+        made.push(cli(&mut w.state.project, &second).unwrap().0[0]);
+    }
+    let line = format!("cloud merge-clouds --clouds {} {}", made[0], made[1]);
+    let both = cli(&mut w.state.project, &line).unwrap().0[0];
+    let report = w.run(&format!("{EVALUATE} {point} --actual {both}")).unwrap();
+    assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
+}

@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod synth;
 use fid_geo_types::Mesh;
-use fid_scan_cmd::{gap_limit, Allowed, Element, Probe, Project};
+use fid_scan_cmd::{Allowed, Element, Probe, Project};
 use synth::*;
 
 type V3 = [f64; 3];
@@ -84,6 +84,8 @@ struct Measured {
     deviation: f64,
     /// It was put onto the opposite face or just before it.
     through: bool,
+    /// Its normal in the file is turned round.
+    turned: bool,
 }
 
 #[derive(Default, Debug)]
@@ -96,11 +98,9 @@ struct Count {
     decided: usize,
     /// Places in holes that are wider than the largest gap.
     holes: usize,
-    /// Lone points on the opposite face behind a wall thicker than the reach, where the program guessed the
-    /// sides: nothing but the missing point can show them. Those that were called good, and those of them
-    /// that the result names.
+    /// Lone points on the opposite face whose normal in the file faces as that face does. Only the hole they
+    /// leave can show them, and among irregular points it does not. Those that were called good.
     through: usize,
-    named: usize,
 }
 
 #[test]
@@ -163,11 +163,23 @@ fn search(shapes: u64) {
                 })
                 .collect()
         };
-        let holes = spots(0.25 * radius * 0.5, 0.25 * radius * 1.2);
+        let holes = spots(step, 0.0012);
         let turned = spots(step, 3. * step);
         let within = |spots: &[[f64; 4]], s: usize, u: f64, v: f64| {
             spots.iter().any(|[on, a, b, r]| *on == s as f64 && (u - a).hypot(v - b) < *r)
         };
+        // Every second or third point of a round part of the upper side lies in a layer of pores.
+        let pores = (kind == 2 && between(0., 4.) < 1.).then(|| {
+            (
+                between(-0.006, 0.006),
+                between(-0.006, 0.006),
+                between(0.001, 0.004),
+                between(2., 4.) as usize,
+                between(0.5, 0.97),
+            )
+        });
+        // The other side was not scanned.
+        let one_sided = kind == 2 && between(0., 4.) < 1.;
         let shifted = if kind == 2 { [0., 1e-4, -2e-4][between(0., 3.) as usize % 3] } else { 0. };
 
         let (mut nominal, mut faces) = (Vec::new(), Vec::new());
@@ -215,11 +227,16 @@ fn search(shapes: u64) {
                 if through {
                     deviation = 1.2e-4 * rng.uniform() - wall;
                 }
-                if within(&holes, s, u, v) {
+                if let Some((a, b, wide, every, part)) = pores.filter(|_| s == 0) {
+                    if i % every == 1 && (u - a).hypot(v - b) < wide {
+                        deviation = -part * wall;
+                    }
+                }
+                if within(&holes, s, u, v) || (one_sided && s == 1) {
                     continue;
                 }
                 let shift = if s == 1 { shifted } else { 0. };
-                let facing = if within(&turned, s, u, v) { normal.map(|x| -x) } else { normal };
+                let facing = if through || within(&turned, s, u, v) { normal.map(|x| -x) } else { normal };
                 // Right up to a common edge, but not to an open rim.
                 let inside = match (kind, s) {
                     (4, 0) => u > -0.007,
@@ -227,7 +244,11 @@ fn search(shapes: u64) {
                     _ => u.abs() < 0.0085,
                 };
                 let inside = inside && v.abs() < 0.0085;
-                points.push((inside, Measured { at, normal, deviation: deviation + shift, through }, facing));
+                points.push((
+                    inside,
+                    Measured { at, normal, deviation: deviation + shift, through, turned: facing != normal },
+                    facing,
+                ));
             }
         }
         let cloud: Vec<V3> =
@@ -280,15 +301,17 @@ fn search(shapes: u64) {
         let some = |list: &[&'_ Measured], most: usize| {
             list.iter()
                 .step_by(list.len() / most + 1)
-                .map(|m| (m.at, m.normal, Some(m.deviation), m.through))
+                .map(|m| (m.at, m.normal, Some(m.deviation), m.through, m.turned))
                 .collect::<Vec<_>>()
         };
-        let mut chosen: Vec<(V3, V3, Option<f64>, bool)> = some(worst, 60).into_iter().chain(some(rest, 20)).collect();
+        let mut chosen: Vec<(V3, V3, Option<f64>, bool, bool)> =
+            some(worst, 60).into_iter().chain(some(rest, 20)).collect();
         // Nothing was measured in the middle of a hole; only of a flat part is it as wide as in u and v.
-        for [s, u, v, r] in holes.iter().filter(|h| matches!(kind, 2 | 5) && 2. * h[3] > gap_limit(radius)) {
-            assert!(*r < 0.01);
+        let (measured, mut wide) = (chosen.len(), Vec::new());
+        for [s, u, v, r] in holes.iter().filter(|_| matches!(kind, 2 | 5)) {
+            wide.push(2. * r);
             let (at, normal) = made.sheets[*s as usize](*u, *v);
-            chosen.push((at, normal, None, false));
+            chosen.push((at, normal, None, false, false));
         }
         let probes: Vec<Probe> = chosen
             .iter()
@@ -305,20 +328,22 @@ fn search(shapes: u64) {
             probes.iter().map(|q| (*q, Allowed { lower, upper, along: q.direction })).collect();
         let outside = p.outside(actual, None, id(1), &allowed, &[]).unwrap();
         let count = &mut counts[kind as usize];
-        for (k, (at, direction, deviation, through)) in chosen.iter().enumerate() {
+        for (k, (at, direction, deviation, through, turned)) in chosen.iter().enumerate() {
             let value = found[k].map(|v| (0..3).map(|i| v[i] * direction[i]).sum::<f64>());
             let within = value.is_some_and(|v| excess(v) <= 0.);
             let safe = value.is_some_and(|v| excess(v) + moved[k].metres <= 0.);
             let good = safe && outside[k].proves();
             let Some(deviation) = deviation else {
+                // Not wider than the points themselves are apart.
+                if wide[k - measured] < outside[k].widest {
+                    continue;
+                }
                 count.holes += 1;
                 assert!(!good, "a hole called good: part {shape} at {at:?}, radius {radius}, {:?}", outside[k]);
                 continue;
             };
-            let wall = if kind == 2 { -made.sheets[1](0., 0.).0[2] } else { 0. };
-            if *through && bare && wall > radius + limit && good {
+            if *through && !bare && good {
                 count.through += 1;
-                count.named += usize::from(outside[k].swapped > 0);
                 continue;
             }
             if excess(*deviation) > FACETS {
@@ -330,11 +355,13 @@ fn search(shapes: u64) {
                 );
                 assert!(!good, "called good: {how}");
                 // Where nothing was removed before a mesh was made, its displacement alone holds it back.
-                assert!(clean || !meshed || !safe, "{how}");
+                // The mesh takes a point with a turned normal for one of another face.
+                assert!(clean || !meshed || !safe || (*turned && !bare), "{how}");
                 // A place without a value has no decision.
-                // Where the sides were guessed near another face, a point can be taken for one of that face; then
-                // the guess holds the place back.
-                assert!(value.is_none() || outside[k].count > 0 || outside[k].side_guessed, "not counted: {how}");
+                // A point can be taken for one of another face, by a guessed normal or by a turned one of the file;
+                // then the guess or the hole that it leaves holds the place back.
+                let other = outside[k].side_guessed || outside[k].gap || outside[k].swapped > 0;
+                assert!(value.is_none() || outside[k].count > 0 || other, "not counted: {how}");
                 count.held += usize::from(within);
                 count.called_bad += usize::from(value.is_some_and(|v| excess(v) > moved[k].metres));
             } else {
@@ -355,5 +382,5 @@ fn search(shapes: u64) {
     let decided: usize = counts.iter().map(|c| c.decided).sum();
     assert!(decided > 20 * shapes / 20, "{counts:?}");
     assert!(counts.iter().map(|c| c.holes).sum::<usize>() > shapes / 2, "{counts:?}");
-    assert!(counts.iter().all(|c| c.named <= c.through), "{counts:?}");
+    assert!(counts.iter().map(|c| c.through).sum::<usize>() <= shapes / 100, "{counts:?}");
 }

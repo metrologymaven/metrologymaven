@@ -43,8 +43,8 @@ const HELP_SHAPE: &str =
      smaller deviation";
 /// What helps where the face was not measured all around the place.
 const HELP_GAP: &str =
-    "the scan has no points of this face at the place, or a gap beside it wider than 0.3 times the search radius; \
-     a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
+    "the scan has no points of this face at the place, or a gap beside it wider than widest_gap_allowed, which \
+     follows the distance between the points and is at most 1 mm; a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
      were removed";
 /// What helps while the program decides no place of a scan.
 const HELP_NOT_RELEASED: &str =
@@ -52,12 +52,40 @@ const HELP_NOT_RELEASED: &str =
      limits, which is no decision; points_outside, displacement and speaks_against say what was measured around it";
 /// What a comparison of a value with its limits is.
 const COMPARISON_IS: &str = "a comparison of the value with the limits, not a decision";
-/// What helps where another face is near and the sides of the points were guessed.
-const HELP_SIDE: &str =
-    "another face is within reach of the search radius, and the program guessed the directions of the points. Give \
-     the position of the scanner with cloud orient-normals --origin, use a scan file with normals, scan again \
-     with a scanner that stores its position, or use a smaller search radius";
-
+/// What helps where another face is near and the sides of the points were guessed, with the commands for each
+/// scan that has no measured normals.
+fn help_side(project: &Project, actual: Option<Uuid>) -> String {
+    let mut out = String::from(
+        "the program guessed which side the points are on, and here that proves nothing: another face is within reach, \
+         or the points lie so irregularly that a missing one would not show. Import the mesh that the software of the \
+         scanner makes, or a cloud file with normals; meshing the cloud here does not help. Or give the position of \
+         the scanner",
+    );
+    let scans = actual.and_then(|id| project.measured(id).ok()).unwrap_or_default();
+    let bare = scans
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| project.cloud(**id).is_ok_and(|c| c.sparse.is_none() && c.data.attributes().normal.is_none()));
+    let commands: Vec<String> = bare
+        .take(NAMED_SCANS)
+        .map(|id| {
+            format!(
+                "fid cloud estimate-normals --cloud {id} --k 12 ; fid cloud orient-normals --cloud NEW --mode \
+                 sensor_origin --origin X,Y,Z"
+            )
+        })
+        .collect();
+    if !commands.is_empty() {
+        out.push_str(&format!(
+            ", for each scan before scans are merged: {}. NEW is the element that the first command makes, X,Y,Z the \
+             position in metres in the frame of that scan",
+            commands.join(" ; ")
+        ));
+    }
+    out
+}
+/// Most scans whose commands are written out.
+const NAMED_SCANS: usize = 8;
 /// What helps where a point can have come from this face to another.
 const HELP_SWAPPED: &str =
     "look at the points that points_outside.swapped names: each lies on another face where this one has a hole. If \
@@ -91,7 +119,7 @@ pub(crate) struct Item {
     /// Those of them that were left out by name.
     pub left_out: Option<LeftOut>,
     /// What a user can do about a refusal.
-    pub help: Option<&'static str>,
+    pub help: Option<String>,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -118,6 +146,14 @@ fn outside(o: &Outside) -> CValue {
         [("count", CValue::Num(o.swapped as f64)), ("note", text(note)), ("points", CValue::Arr(from.collect()))];
     obj([
         ("gap", CValue::Bool(o.gap)),
+        ("widest_gap_allowed", CValue::Num(o.widest)),
+        (
+            "excluded_outside",
+            obj([
+                ("count", CValue::Num(o.excluded_outside as f64)),
+                ("worst", if o.excluded_outside > 0 { CValue::Num(o.excluded_worst) } else { CValue::Null }),
+            ]),
+        ),
         ("side_guessed", CValue::Bool(o.side_guessed)),
         ("swapped", if o.swapped > 0 { obj(swapped) } else { CValue::Null }),
         ("count", CValue::Num(o.count as f64)),
@@ -158,7 +194,7 @@ impl Item {
             ("decision", text(&self.outcome)),
             ("evaluation_basis", of(|r| r.evaluation_basis().wire())),
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
-            ("help", self.help.map_or(CValue::Null, text)),
+            ("help", self.help.as_deref().map_or(CValue::Null, text)),
             ("lower", CValue::Num(self.limits[0])),
             ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
@@ -191,7 +227,7 @@ impl Item {
         let mut row: BTreeMap<String, CValue> = [
             ("char", text(self.char.as_str())),
             ("decision", text(&self.outcome)),
-            ("help", self.help.map_or(CValue::Null, text)),
+            ("help", self.help.as_deref().map_or(CValue::Null, text)),
             ("reason", reason),
             ("comparison", self.comparison()),
             ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
@@ -558,7 +594,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
         let Some(value) = value.filter(|v| !(nothing && within(v))) else {
             item.value = None;
-            item.help = item.outside.as_ref().map(|_| HELP_GAP);
+            item.help = item.outside.as_ref().map(|_| HELP_GAP.to_owned());
             items.push(item);
             continue;
         };
@@ -643,10 +679,10 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                     } else if decision.outcome() == Outcome::Conforms {
                         if beside.is_some_and(|o| o.count > 0) {
                             doubt = Some(NotDecidableReason::PointsOutsideTolerance);
-                        } else if item.outside.as_ref().is_some_and(|o| o.side_guessed) {
-                            doubt = Some(NotDecidableReason::SideNotMeasured);
                         } else if beside.is_some_and(|o| o.swapped > 0) {
                             doubt = Some(NotDecidableReason::PointsSwapped);
+                        } else if item.outside.as_ref().is_some_and(|o| o.side_guessed) {
+                            doubt = Some(NotDecidableReason::SideNotMeasured);
                         } else if left_out.is_some_and(|l| l.by != Principal::Human) {
                             doubt = Some(NotDecidableReason::ExclusionNotAccepted);
                         }
@@ -665,7 +701,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let good = decision.as_ref().is_some_and(|d| d.outcome() == Outcome::Conforms);
         if good && item.outside.as_ref().is_some_and(|o| !o.proves()) {
             item.value = None;
-            item.help = Some(HELP_GAP);
+            item.help = Some(HELP_GAP.to_owned());
             items.push(item);
             continue;
         }
@@ -686,18 +722,26 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .resolved(&chain)
             .interpretation(&[row], Some(profile.doc()), env.register);
         let radius = if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. };
-        item.help = match doubt {
+        // While nothing is decided, what would help against the reason behind it is said as well.
+        let behind = NotDecidableReason::ALL.iter().find(|r| item.against.as_deref() == Some(r.wire())).copied();
+        let of = |reason: Option<NotDecidableReason>| match reason {
             Some(NotDecidableReason::PointsNotChecked | NotDecidableReason::ShapeChanged) if !followed => {
-                Some(HELP_WHOLE)
+                Some(HELP_WHOLE.to_owned())
             }
             Some(NotDecidableReason::PointsOutsideTolerance) => {
-                beside.and_then(|o| o.worst.first()).filter(|w| w.2.abs() > radius).map(|_| HELP_FAR)
+                let far = beside.and_then(|o| o.worst.first()).filter(|w| w.2.abs() > radius);
+                far.map(|_| HELP_FAR.to_owned())
             }
-            Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE),
-            Some(NotDecidableReason::SideNotMeasured) => Some(HELP_SIDE),
-            Some(NotDecidableReason::DecisionNotReleased) => Some(HELP_NOT_RELEASED),
-            Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED),
+            Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE.to_owned()),
+            Some(NotDecidableReason::SideNotMeasured) => Some(help_side(&s.project, a.id("actual").ok())),
+            Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED.to_owned()),
             _ => None,
+        };
+        item.help = if doubt == Some(NotDecidableReason::DecisionNotReleased) {
+            let more = of(behind).map(|h| format!(". What would help besides: {h}")).unwrap_or_default();
+            Some(format!("{HELP_NOT_RELEASED}{more}"))
+        } else {
+            of(doubt)
         };
         let record = match left_out {
             Some(l) => record.points_left_out(l),

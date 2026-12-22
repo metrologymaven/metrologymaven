@@ -37,9 +37,16 @@ fn on([n, a, b]: [V3; 3], u: f64, v: f64, out: f64) -> V3 {
 }
 
 /// `cpt_box_offset`: the box as CAD, and a scan of it with the +x face 0.20 mm further out, seed 37,
-/// 2 mm between points and 0.1 um of noise. The scan has its own frame; the alignment is element 3.
+/// 0.4 mm between the points of the +x and -x faces, 2 mm between the others, and 0.1 um of noise. The scan has its own frame; the alignment is element 3.
 /// Element 4 is a clean one with normals as a cloud, element 5 places the box's own axes.
+fn box_dense(put: fn(V3) -> V3) -> World {
+    box_with(put, 250)
+}
+/// The same with 2 mm between all points, for what needs no `CONFORMS`.
 fn box_offset(put: fn(V3) -> V3) -> World {
+    box_with(put, 50)
+}
+fn box_with(put: fn(V3) -> V3, dense: usize) -> World {
     let corner = |x: f64, y: f64, z: f64| put([x, y, z].map(|v| v * SIDE));
     let corners: Vec<V3> = (0..8)
         .map(|i| {
@@ -54,8 +61,8 @@ fn box_offset(put: fn(V3) -> V3) -> World {
     let back = Transform::Rigid(pose).inverse().unwrap();
     let mut rng = Rng(37);
     let (mut points, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
-    let n = 50usize;
     for (k, f) in FACES.into_iter().enumerate() {
+        let n = if k < 2 { dense } else { 50 };
         let first = points.len() as u64;
         for i in 0..(n + 1) * (n + 1) {
             let (i, j) = (i % (n + 1), i / (n + 1));
@@ -94,9 +101,8 @@ fn box_offset(put: fn(V3) -> V3) -> World {
 #[test]
 fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
     for put in [same, turned] {
-        let mut w = box_offset(put);
-        // The points of the scan are 2 mm apart.
-        let wide = TOLERANCE.replace("2mm", "12mm");
+        let mut w = box_dense(put);
+        let wide = TOLERANCE;
         let [plus, minus] = [0, 1].map(|k| (put(on(FACES[k], 0.0111, -0.0203, 0.)), put(FACES[k][0])));
         let points: Vec<String> = [plus, minus]
             .iter()
@@ -357,10 +363,10 @@ fn both_surfaces_reach_the_same_command() {
     assert_eq!(command_defs().unwrap().len(), 4);
 }
 
-/// A flat sheet of 60 mm with 1 mm cells, without those that `open` names.
+/// A flat sheet of 60 mm with 0.5 mm cells, without those that `open` names.
 fn sheet(open: impl Fn(f64, f64) -> bool) -> (Vec<V3>, Vec<[u64; 3]>) {
-    let n = 60u64;
-    let at = |i: u64| i as f64 * 0.001;
+    let n = 120u64;
+    let at = |i: u64| i as f64 * 0.0005;
     let points = (0..(n + 1) * (n + 1)).map(|k| [at(k % (n + 1)), at(k / (n + 1)), 0.]).collect();
     let mut t = Vec::new();
     for k in 0..n * n {
@@ -439,9 +445,9 @@ fn edit(w: &mut World, point: &str, path: &[&str], value: V) {
 
 #[test]
 fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
-    let mut w = box_offset(turned);
+    let mut w = box_dense(turned);
     let line = place(turned(on(FACES[0], 0.01, 0., 0.)), turned(FACES[0][0]));
-    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 12mm {RULE}")).remove(0);
+    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 2mm {RULE}")).remove(0);
     let evaluate = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
     let report = w.run(&evaluate).unwrap();
     assert_eq!(string(field(row(&report, &point), "reason")), "u_missing");

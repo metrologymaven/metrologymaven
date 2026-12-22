@@ -8,11 +8,18 @@ use super::*;
 
 type V3 = [f64; 3];
 
-/// The widest gap that still counts as measured, as a part of the search radius [unverified:
-/// provisional].
-pub(super) const GAP: f64 = 0.3;
-/// Cells across such a gap.
+/// The widest gap that still counts as measured, in spacings of the points, and never wider than this, in
+/// metres [unverified: provisional]. It does not grow with the search radius: a hole at the place stays one.
+const SPACINGS_WIDE: f64 = 3.5;
+const WIDEST: f64 = 0.001;
+/// Cells across such a gap, and most cells from the middle of the disc to its rim.
 const FINE: f64 = 16.;
+const MOST: f64 = 1000.;
+
+/// The widest gap for points so far from their nearest ones.
+pub(super) fn widest(spacing: f64, search_radius: f64) -> f64 {
+    [SPACINGS_WIDE * spacing, WIDEST, search_radius].into_iter().fold(f64::INFINITY, |a, b| if b < a { b } else { a })
+}
 
 fn invalid() -> Error {
     Error::new("scan.cmp.invalid_parameter")
@@ -63,8 +70,9 @@ pub(super) fn ring(radius: f64) -> Result<[[f64; 2]; 9]> {
 
 /// The cells that were seen.
 pub(super) struct Cover {
-    /// The search radius in cells.
+    /// The search radius and half the widest gap in cells.
     radius: f64,
+    half_gap: f64,
     /// The size of a cell in metres.
     cell: f64,
     /// Cells from the middle to the end of a row.
@@ -72,11 +80,14 @@ pub(super) struct Cover {
     seen: Vec<u64>,
 }
 impl Cover {
-    pub(super) fn new(search_radius: f64) -> Cover {
-        let radius = FINE / GAP;
+    pub(super) fn new(search_radius: f64, gap: f64) -> Cover {
+        let radius = FINE * search_radius / gap;
+        // Where the gap is tiny the cells are as fine as there is room for. Then smaller gaps are found, too.
+        let radius = if radius < MOST { radius } else { MOST };
+        let half_gap = 0.5 * radius * gap / search_radius;
         let half = radius.ceil() as i64;
         let cells = (2 * half + 1) * (2 * half + 1);
-        Cover { radius, cell: search_radius / radius, half, seen: vec![0; (cells / 64 + 1) as usize] }
+        Cover { radius, half_gap, cell: search_radius / radius, half, seen: vec![0; (cells / 64 + 1) as usize] }
     }
     fn at(&self, i: i64, j: i64) -> (usize, u64) {
         let k = (j + self.half) * (2 * self.half + 1) + i + self.half;
@@ -90,7 +101,10 @@ impl Cover {
     pub(super) fn add(&mut self, beside: [f64; 2]) {
         let [u, v] = beside.map(|x| x / self.cell);
         // Every place of a cell is within half its diagonal of its middle, so nearer than half a gap.
-        let reach = 0.5 * FINE - std::f64::consts::FRAC_1_SQRT_2;
+        let reach = self.half_gap - std::f64::consts::FRAC_1_SQRT_2;
+        if reach <= 0. {
+            return;
+        }
         let bound =
             |x: f64| [(x - reach).ceil() as i64, (x + reach).floor() as i64].map(|k| k.clamp(-self.half, self.half));
         let ([i0, i1], [j0, j1]) = (bound(u), bound(v));
@@ -129,8 +143,8 @@ impl Cover {
     /// Whether a circle as wide as a gap, wholly within the disc and wholly on the face, holds no point.
     /// `lies` says whether the face is there, from the middle of such a circle and [`ring`] of it.
     pub(super) fn gap(&self, lies: &Lies<'_>) -> Result<bool> {
-        let ring = ring(0.5 * FINE * self.cell)?;
-        for (i, j) in self.within(self.radius - 0.5 * FINE).filter(|(i, j)| !self.holds(*i, *j)) {
+        let ring = ring(self.half_gap * self.cell)?;
+        for (i, j) in self.within(self.radius - self.half_gap).filter(|(i, j)| !self.holds(*i, *j)) {
             if lies([i as f64 * self.cell, j as f64 * self.cell], &ring)? {
                 return Ok(true);
             }
@@ -142,10 +156,11 @@ impl Cover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GAP: f64 = 0.3;
 
     /// A square grid with a round hole.
     fn grid(step: f64, hole: f64, at: [f64; 2]) -> Cover {
-        let mut c = Cover::new(1.);
+        let mut c = Cover::new(1., GAP);
         let n = (1.2 / step) as i64;
         for (i, j) in (-n..=n).flat_map(|i| (-n..=n).map(move |j| (i, j))) {
             let p = [(i as f64 + 0.3) * step, (j as f64 + 0.4) * step];
@@ -171,11 +186,21 @@ mod tests {
         assert_eq!(grid(0.75 * GAP, 0., [0., 0.]).gap(&all), Ok(true));
         // Where the face ends there is nothing to see.
         let half = |c: [f64; 2], ring: &[[f64; 2]]| Ok(ring.iter().all(|r| c[0] + r[0] < 0.1));
-        let mut c = Cover::new(1.);
+        let mut c = Cover::new(1., GAP);
         (-60..=5)
             .flat_map(|i| (-60..=60).map(move |j| [f64::from(i) * 0.02, f64::from(j) * 0.02]))
             .for_each(|p| c.add(p));
         assert_eq!((c.gap(&half), c.gap(&all)), (Ok(false), Ok(true)));
+    }
+    #[test]
+    fn the_widest_gap_follows_the_points_and_not_the_radius() {
+        assert_eq!([0.0002, 0.001, 0.005].map(|r| widest(0.0001, r)), [0.0002, 0.00035, 0.00035]);
+        assert_eq!(widest(0.0008, 0.005), 0.001);
+        assert_eq!(widest(0., 0.005), 0.);
+        // As fine as there is room for, and then to the safe side.
+        let mut c = Cover::new(1., 0.0005);
+        c.add([0., 0.]);
+        assert!(!c.middle());
     }
     #[test]
     fn directions_across() {
