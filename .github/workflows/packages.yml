@@ -188,6 +188,8 @@ jobs:
       - name: Upgrade the real programs to the next version
         shell: pwsh
         run: |
+          ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid -Program fid -Check --version
+          ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid-verify -Program fid-verify -Check --version
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
