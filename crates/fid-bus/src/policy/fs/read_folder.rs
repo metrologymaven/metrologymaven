@@ -111,6 +111,7 @@ impl FolderEntry {
 pub struct FolderListing {
     entries: Vec<FolderEntry>,
     unnamed: usize,
+    left_out: Vec<FolderEntry>,
 }
 
 impl FolderListing {
@@ -125,6 +126,14 @@ impl FolderListing {
     /// child folders, the entry's kind could not be read.
     pub fn unnamed(&self) -> usize {
         self.unnamed
+    }
+
+    /// The entries that [`FolderListing::unnamed`] counts, for a message that has to say which they
+    /// are, sorted. The names are for reading only: whatever is not a plain character stands as its
+    /// escape (`\u{308}`), so none of them opens anything. An entry whose kind could not be read is
+    /// [`EntryKind::Other`].
+    pub fn left_out(&self) -> &[FolderEntry] {
+        &self.left_out
     }
 }
 
@@ -179,6 +188,14 @@ struct Listing<'a> {
     read: usize,
     entries: Vec<FolderEntry>,
     unnamed: usize,
+    left_out: Vec<FolderEntry>,
+}
+
+/// A name as text for a person: letters, digits and the visible ASCII signs, the rest as escapes.
+fn readable(name: &OsStr) -> String {
+    let plain = |c: char| c == ' ' || c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric());
+    let one = |c: char| if plain(c) { c.to_string() } else { c.escape_unicode().to_string() };
+    name.to_string_lossy().chars().map(one).collect()
 }
 
 impl Listing<'_> {
@@ -205,6 +222,7 @@ impl Listing<'_> {
         if self.entries.len().saturating_add(self.unnamed) >= self.limit {
             return Err(input_limit("the folder holds more entries than the caller's limit"));
         }
+        let any_kind = kind.unwrap_or(EntryKind::Other);
         let named = kind.and_then(|kind| {
             let name = name.to_str().filter(|n| handle_safe(n))?;
             // A root's own extension list is about files: a folder has no extension.
@@ -212,7 +230,10 @@ impl Listing<'_> {
         });
         match named {
             Some((name, kind)) => self.entries.push(FolderEntry { name: Untrusted::new(name.to_string()), kind }),
-            None => self.unnamed = self.unnamed.saturating_add(1),
+            None => {
+                self.unnamed = self.unnamed.saturating_add(1);
+                self.left_out.push(FolderEntry { name: Untrusted::new(readable(name)), kind: any_kind });
+            }
         }
         Ok(())
     }
@@ -222,7 +243,8 @@ impl Listing<'_> {
     fn finish(mut self) -> FolderListing {
         self.entries.sort_by(|a, b| a.name.as_untrusted().as_bytes().cmp(b.name.as_untrusted().as_bytes()));
         self.entries.dedup_by(|a, b| a.name == b.name);
-        FolderListing { entries: self.entries, unnamed: self.unnamed }
+        self.left_out.sort_by(|a, b| a.name.as_untrusted().cmp(b.name.as_untrusted()));
+        FolderListing { entries: self.entries, unnamed: self.unnamed, left_out: self.left_out }
     }
 }
 
@@ -276,7 +298,8 @@ fn list_folder(
     folders_only: bool,
     extensions: Option<&BTreeSet<Ext>>,
 ) -> Result<FolderListing, BusError> {
-    let mut listing = Listing { limit, folders_only, extensions, read: 0, entries: Vec::new(), unnamed: 0 };
+    let mut listing =
+        Listing { limit, folders_only, extensions, read: 0, entries: Vec::new(), unnamed: 0, left_out: Vec::new() };
     read_entries(dir, &mut listing)?;
     Ok(listing.finish())
 }
@@ -504,8 +527,15 @@ mod tests {
     #[test]
     fn listing_bounds_names_and_order() {
         let step: BTreeSet<Ext> = Ext::new("step").into_iter().collect();
-        let mut all =
-            Listing { limit: 4, folders_only: false, extensions: Some(&step), read: 0, entries: vec![], unnamed: 0 };
+        let mut all = Listing {
+            limit: 4,
+            folders_only: false,
+            extensions: Some(&step),
+            read: 0,
+            entries: vec![],
+            unnamed: 0,
+            left_out: vec![],
+        };
         for (name, kind) in [
             ("b.step", Some(EntryKind::File)),
             ("notes.txt", Some(EntryKind::File)),
@@ -523,9 +553,17 @@ mod tests {
         // Byte order; the file the root's list refuses is counted, the unreadable kind is `other`.
         assert_eq!(got, [("B.STEP", EntryKind::Other), ("b.step", EntryKind::File), ("sub", EntryKind::Folder)]);
         assert_eq!(listing.unnamed(), 1);
+        assert_eq!(listing.left_out().len(), 1);
 
-        let mut folders =
-            Listing { limit: 2, folders_only: true, extensions: Some(&step), read: 0, entries: vec![], unnamed: 0 };
+        let mut folders = Listing {
+            limit: 2,
+            folders_only: true,
+            extensions: Some(&step),
+            read: 0,
+            entries: vec![],
+            unnamed: 0,
+            left_out: vec![],
+        };
         folders.add(OsStr::new("loose.step"), Some(EntryKind::File)).unwrap();
         folders.add(OsStr::new("link"), Some(EntryKind::Link)).unwrap();
         folders.add(OsStr::new("a"), Some(EntryKind::Folder)).unwrap();
@@ -536,8 +574,15 @@ mod tests {
         assert_eq!((listing.entries().len(), listing.unnamed()), (1, 1));
 
         // The hard bound counts every entry read, and a name listed twice is given once.
-        let mut big =
-            Listing { limit: usize::MAX, folders_only: false, extensions: None, read: 0, entries: vec![], unnamed: 0 };
+        let mut big = Listing {
+            limit: usize::MAX,
+            folders_only: false,
+            extensions: None,
+            read: 0,
+            entries: vec![],
+            unnamed: 0,
+            left_out: vec![],
+        };
         for _ in 0..MAX_FOLDER_ENTRIES {
             big.read_one().unwrap();
         }

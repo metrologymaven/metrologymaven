@@ -110,6 +110,8 @@ pub struct ControlChart {
     pub order: Option<&'static str>,
     /// How many excluded readings have no known place in this order.
     pub without_place: u32,
+    /// How many values have a unit that their source does not state.
+    pub units_given: usize,
     pub location: ChartSeries,
     pub dispersion: ChartSeries,
     pub violations: Vec<(SeriesKind, RuleViolation)>,
@@ -375,6 +377,7 @@ pub fn build_control_chart(
     Ok(ControlChart {
         order: column.order_note(),
         without_place: column.without_place,
+        units_given: column.units_given(),
         location,
         dispersion,
         violations,
@@ -412,6 +415,7 @@ pub(crate) fn control_value(chart: &ControlChart) -> Result<CValue, ControlError
     Ok(obj([
         ("order", chart.order.map_or(CValue::Null, text)),
         ("without_place", CValue::Num(f64::from(chart.without_place))),
+        ("units_given", CValue::Num(chart.units_given as f64)),
         ("location", series_json(&chart.location)?),
         ("dispersion", series_json(&chart.dispersion)?),
         ("violations", CValue::Arr(violations)),

@@ -118,6 +118,8 @@ pub(crate) struct Host {
     pub(crate) namespace: Uuid,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
+    /// The folder of the open project.
+    project: Option<Arc<std::path::PathBuf>>,
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
 struct Adapter(Host, Run);
@@ -154,6 +156,7 @@ pub(crate) fn register(
             namespace: parts.namespace,
             def: def.clone(),
             id,
+            project: parts.free.project_root.clone(),
         };
         set.register(def, Box::new(Adapter(host, run)))?;
     }
@@ -210,14 +213,14 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
             let time = crate::host_time();
-            let (by_id, by_name) = records::characteristics(tree, view, args)?;
+            let found = records::characteristics(tree, view, args)?;
             let input = exchange::Input {
                 project: host.namespace,
                 imported_at: &time.utc,
                 software: None,
                 version: None,
-                by_id,
-                by_name,
+                by_id: found.ids,
+                by_name: found.names,
                 create_missing: false,
                 file: None,
                 unit: None,

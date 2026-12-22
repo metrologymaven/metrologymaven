@@ -2,10 +2,27 @@
 use super::*;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
-type Characteristics = (BTreeSet<String>, BTreeMap<String, String>);
+/// What an import links to: the IDs, the names that stand for one ID, and those that stand for several.
+#[derive(Default)]
+pub(super) struct Characteristics {
+    pub ids: BTreeSet<String>,
+    pub names: BTreeMap<String, String>,
+    pub ambiguous: BTreeSet<String>,
+}
 
-/// Match against live project data in the destination run. A name shared by
-/// different IDs cannot establish a link, even if one was encountered first.
+impl Characteristics {
+    /// A name shared by different IDs cannot establish a link, even if one was encountered first.
+    pub fn add(&mut self, id: &str, name: Option<&str>) {
+        self.ids.insert(id.to_owned());
+        let Some(name) = name.filter(|n| !n.trim().is_empty() && !self.ambiguous.contains(*n)) else { return };
+        if self.names.insert(name.to_owned(), id.to_owned()).is_some_and(|before| before != id) {
+            self.names.remove(name);
+            self.ambiguous.insert(name.to_owned());
+        }
+    }
+}
+
+/// Match against live project data in the destination run.
 pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) -> Result<Characteristics, BusError> {
     let target = if let Some(Str(stage)) = args.get("stage") {
         match Uuid::parse(stage) {
@@ -19,17 +36,7 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
     let run = tree.stage(&target).map(|s| s.run());
     let stages =
         tree.live_stages().into_iter().filter(|id| tree.stage(id).map(|s| s.run()) == run).collect::<BTreeSet<_>>();
-    let mut ids = BTreeSet::new();
-    let mut names = BTreeMap::<String, String>::new();
-    let mut ambiguous = BTreeSet::new();
-    let mut add = |id: &str, name: Option<&str>| {
-        ids.insert(id.to_owned());
-        if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-            if names.insert(name.to_owned(), id.to_owned()).is_some_and(|prior| prior != id) {
-                ambiguous.insert(name.to_owned());
-            }
-        }
-    };
+    let mut found = Characteristics::default();
     for id in tree.tree_order() {
         let Some(e) = tree.element(id).filter(|e| matches!(e.type_id(), "results.transcribed_result" | "qif.document"))
         else {
@@ -44,14 +51,13 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
                     Some(Str(n)) => Some(n.as_str()),
                     _ => None,
                 };
-                add(text(r, "characteristic")?, name);
+                found.add(text(r, "characteristic")?, name);
             } else {
-                qif_items(data, &mut |id, name, _| add(id, name))?;
+                qif_items(data, &mut |id, name, _| found.add(id, name))?;
             }
         }
     }
-    names.retain(|name, _| !ambiguous.contains(name));
-    Ok((ids, names))
+    Ok(found)
 }
 
 /// The characteristics of a stored QIF document: ID, name and the name of the QIF type.

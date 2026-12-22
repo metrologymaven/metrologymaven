@@ -78,10 +78,8 @@ fn a_folder_goes_in_by_name_and_only_once() {
     h.write("~$open.xlsx", "x");
     h.write("2023/old.csv", &table("P0", &["9"]));
     let before = h.0.entries();
-    let dry = h.0.call("stats.import_history@1", &h.params(&[]));
-    assert!(dry.error.is_none());
+    let answer = h.take(&[]);
     assert_eq!(h.0.entries(), before + 1);
-    let answer = dry.result.unwrap();
     let in_order = ["part2.csv", "Part3.csv", "part10.csv", "series.dfq"];
     assert_eq!(files(&answer, "imported"), in_order);
     assert_eq!(files(&answer, "ignored"), ["2023/", "notes.txt", "~$open.xlsx"]);
@@ -156,7 +154,9 @@ fn what_does_not_fit_waits_for_the_next_command() {
     let went_in = files(&first, "imported").len();
     assert!((1..4).contains(&went_in), "{first:?}");
     assert_eq!(at(&first, &["left"]), &s(&(4 - went_in).to_string()));
-    let next = "fid stats import-history --folder root:src/history --map root:src/map.json --source-software \"CMM 7\"";
+    let next =
+        "fid stats import-history --folder root:src/history --map root:src/map.json --source-software \"CMM 7\" \
+                --project root:work/p";
     assert_eq!(at(&first, &["next"]), &s(next));
     let mut calls = 1;
     let mut answer = first;
@@ -194,4 +194,182 @@ fn a_folder_outside_the_approved_ones_is_refused() {
     let no_map = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
     let why = h.0.refused("stats.import_history@1", &no_map);
     assert!(why.contains("which column holds what"), "{why}");
+}
+
+const HEAD: &str = "part;char;name;value;unit\n";
+
+impl History {
+    /// A map with the name of the characteristic too.
+    fn named(name: &str) -> History {
+        let h = History::new(name);
+        let map = MAP.replace(
+            r#""header":"char","required":true}"#,
+            r#""header":"char","required":false},{"field":"characteristic_name","header":"name","required":false}"#,
+        );
+        fs::write(h.0 .0.join("in/map.json"), map).unwrap();
+        h
+    }
+
+    /// The characteristic that each part's value stands under.
+    fn characteristics(&self) -> Vec<(String, String)> {
+        let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
+        let set = text_at(&self.0.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+        let data = self.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+        let of = |c: &CValue| {
+            let name = text_at(c, &["char"]).unwrap().rsplit('/').next().unwrap().to_owned();
+            let piece = |e: &CValue| text_at(e, &["piece"]).unwrap().rsplit(':').next().unwrap().to_owned();
+            list(c, &["entries"]).iter().map(|e| (piece(e), name.clone())).collect::<Vec<_>>()
+        };
+        let mut all: Vec<_> = list(&data, &["chars"]).iter().flat_map(of).collect();
+        all.sort();
+        all
+    }
+
+    fn one_by_one(&self, names: &[&str]) {
+        for name in names {
+            let single = [
+                ("source", s(&format!("root:src/history/{name}"))),
+                ("map", s("root:src/map.json")),
+                ("source_software", s("CMM")),
+                ("create_missing", Bool(true)),
+            ];
+            self.0.ok("import.results_csv@1", &single);
+        }
+    }
+}
+
+/// A folder gives what its files give one by one, also where names and IDs of characteristics overlap.
+#[test]
+fn a_folder_gives_what_its_files_give_one_by_one() {
+    let files = [
+        ("0.csv", "P1;C1;Bore;1;mm\nP2;C2;Bore;2;mm\n"),
+        ("1.csv", "P3;C3;Bore;3;mm\n"),
+        ("2.csv", "P4;;Bore;4;mm\n"),
+        ("3.csv", "P5;C5;Slot;5;mm\nP6;;Slot;6;mm\n"),
+        ("4.csv", "P7;;Slot;7;mm\nP8;C8;;8;mm\n"),
+        ("5.csv", "P9;C8;Slot;9;mm\n"),
+    ];
+    let of = |already: usize| {
+        let h = History::named(&format!("history-same-{already}"));
+        for (name, rows) in files {
+            h.write(name, &format!("{HEAD}{rows}"));
+        }
+        let names = files.map(|(name, _)| name);
+        h.one_by_one(&names[..already]);
+        if already < names.len() {
+            assert_eq!(crate::files(&h.take(&[]), "imported"), names[already..]);
+        }
+        h.characteristics()
+    };
+    let alone = of(files.len());
+    assert_eq!(alone.iter().find(|(part, _)| part == "P4").unwrap().1, "Bore");
+    assert_eq!(of(0), alone);
+    assert_eq!(of(1), alone);
+}
+
+/// A file that is left out leaves no trace in how the others are linked.
+#[test]
+fn a_file_left_out_does_not_steer_the_others() {
+    let h = History::named("history-steer");
+    let rows: String = (0..6000).map(|i| format!("L{i};C1;Bore;1;mm\n")).collect();
+    h.write("1.csv", &format!("{HEAD}{rows}"));
+    h.write("2.csv", &format!("{HEAD}P2;;Bore;2;mm\n"));
+    let answer = h.take(&[("skip_faulty", Bool(true))]);
+    assert_eq!((files(&answer, "faulty"), files(&answer, "imported")), (vec!["1.csv".into()], vec!["2.csv".into()]));
+    assert_eq!(h.characteristics(), [("P2".to_owned(), "Bore".to_owned())]);
+}
+
+/// One file for each part and feature: what one entry cannot hold waits, and nothing is refused.
+#[test]
+fn thousands_of_small_files_go_in() {
+    let h = History::new("history-small");
+    for i in 0..2600 {
+        h.write(&format!("{i}.csv"), &table(&format!("P{i}"), &["1"]));
+    }
+    let mut took = 0;
+    for _ in 0..5 {
+        let answer = h.take(&[]);
+        took += files(&answer, "imported").len();
+        if at(&answer, &["next"]) == &Null {
+            break;
+        }
+    }
+    assert_eq!(took, 2600);
+    let parts = h.parts();
+    assert_eq!((parts.len(), parts[2599].as_str()), (2600, "P2599"));
+}
+
+/// A result file that the program cannot name in a handle is faulty, not only counted.
+#[cfg(unix)]
+#[test]
+fn a_file_with_an_unusable_name_is_named() {
+    let h = History::new("history-names");
+    h.write("a.csv", &table("P1", &["1"]));
+    for name in ["U\u{308}.csv", "a?b.csv", "con.csv", "notes?.txt"] {
+        h.write(name, &table("P2", &["2"]));
+    }
+    let why = h.refused(&[]);
+    for part in ["U\\u{308}.csv: ", "a?b.csv: ", "con.csv: ", "rename the file"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let answer = h.take(&[("skip_faulty", Bool(true))]);
+    assert_eq!(files(&answer, "faulty"), ["a?b.csv", "con.csv", "U\\u{308}.csv"]);
+    assert_eq!(files(&answer, "ignored"), ["notes?.txt"]);
+}
+
+/// How many results got the unit of the caller is said for each file; a folder in which some files state
+/// every unit takes the option too.
+#[test]
+fn the_unit_of_the_caller_is_counted() {
+    let h = History::new("history-unit");
+    h.write("1.csv", "part;char;value;unit\nP1;Bore;1;in\nP2;Bore;2;in\n");
+    h.write("2.csv", "part;char;value;unit\nP3;Bore;3;\nP4;Bore;4;mm\n");
+    let answer = h.take(&[("unit", s("mm"))]);
+    let filled: Vec<_> = list(&answer, &["imported"]).iter().map(|f| text_at(f, &["units_filled"]).unwrap()).collect();
+    assert_eq!((filled, at(&answer, &["units_filled"])), (vec!["0".into(), "1".into()], &s("1")));
+    // Without the option nothing was filled, and what has no unit is warned about.
+    h.write("3.csv", "part;char;value;unit\nP5;Bore;5;\n");
+    let answer = h.take(&[]);
+    assert_eq!(at(&answer, &["units_filled"]), &s("0"));
+    assert!(format!("{answer:?}").contains("unit_not_stated"), "{answer:?}");
+}
+
+/// What only a removed stage holds is not in the project; what another stage holds is said to be there.
+#[test]
+fn a_duplicate_is_one_of_a_stage_that_is_still_there() {
+    let h = History::new("history-stages");
+    h.write("a.csv", &table("P1", &["1"]));
+    let make =
+        |command: &str, params: &[(&str, CValue)], name: &str| text_at(&h.0.ok(command, params), &[name]).unwrap();
+    let part = make("project.create_part@1", &[("label", s("Part"))], "part");
+    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let [_, two] =
+        ["One", "Two"].map(|label| make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage"));
+    assert_eq!(files(&h.take(&[("stage", s("Two"))]), "imported"), ["a.csv"]);
+    let answer = h.take(&[("stage", s("One"))]);
+    assert_eq!(at(&answer, &["duplicates", "0", "stage"]), &s("Two"));
+    h.0.ok("project.remove_stage@1", &[("stage", s(&two))]);
+    assert_eq!(files(&h.take(&[("stage", s("One"))]), "imported"), ["a.csv"]);
+}
+
+#[test]
+fn the_folder_can_be_the_whole_import_folder() {
+    let h = History::new("history-root");
+    fs::write(h.0 .0.join("in/a.csv"), table("P1", &["1"])).unwrap();
+    let params = [("folder", s("root:src")), ("map", s("root:src/map.json")), ("source_software", s("CMM"))];
+    let why = h.0.refused("stats.import_history@1", &params);
+    assert!(why.contains("a folder inside it"), "{why}");
+}
+
+/// A dry run writes nothing, and the journal read again gives the same state.
+#[test]
+fn a_dry_run_writes_nothing() {
+    let h = History::new("history-dry");
+    h.write("a.csv", &table("P1", &["1"]));
+    let before = h.0.entries();
+    let answer = h.0.dry("stats.import_history@1", &h.params(&[]));
+    assert!(answer.error.is_none(), "{answer:?}");
+    assert_eq!(h.0.entries(), before);
 }

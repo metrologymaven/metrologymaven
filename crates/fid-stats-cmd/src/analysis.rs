@@ -189,6 +189,10 @@ impl<'a> CapabilityIndex<'a> {
         self.column.entries.iter().any(|e| e.stated)
     }
 
+    pub(crate) fn units_given(&self) -> usize {
+        self.column.units_given()
+    }
+
     pub(crate) fn without_place(&self) -> u32 {
         self.column.without_place
     }
@@ -366,7 +370,7 @@ fn stat(value: Stat) -> CValue {
 
 fn units_given(dataset: &Materialised, characteristic: &str) -> CValue {
     let column = dataset.chars.iter().find(|c| c.characteristic == characteristic);
-    column.map_or(CValue::Num(0.0), Column::units_given)
+    CValue::Num(column.map_or(0, Column::units_given) as f64)
 }
 
 pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
@@ -470,7 +474,7 @@ fn capability_row(dataset: &Materialised, r: CapabilityIndex<'_>) -> CValue {
         ("uncertainty", text("NOT_EVALUATED")),
         ("pieces", CValue::Num(r.pieces as f64)),
         ("source", source(r.column)),
-        ("units_given", r.column.units_given()),
+        ("units_given", CValue::Num(r.column.units_given() as f64)),
         ("min_n", CValue::Num(r.min_n as f64)),
         ("n", CValue::Num(r.records.used.len() as f64)),
         ("pp", pp),

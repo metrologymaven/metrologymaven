@@ -46,6 +46,19 @@ impl Lab {
 
     /// A session of its own for every call, so all state comes from the journal.
     pub fn call(&self, command: &str, params: &[(&str, CValue)]) -> fid_surface::Envelope {
+        send(&mut self.session(), command, obj(params))
+    }
+
+    /// The call as a dry run.
+    pub fn dry(&self, command: &str, params: &[(&str, CValue)]) -> fid_surface::Envelope {
+        let mut t = self.session();
+        let command = fid_types::CommandId::parse(command).unwrap();
+        let id = t.submit_dry_run(command, obj(params), std::time::Duration::from_secs(60)).unwrap();
+        t.pump(&mut ());
+        t.take(id).unwrap().envelope
+    }
+
+    fn session(&self) -> Track {
         let root = |dir: &Path, id: &str, kind: &str| {
             obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
         };
@@ -53,7 +66,7 @@ impl Lab {
         let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap())
             .with_catalog_settings(self.0.join("settings"));
         h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-        send(&mut tracker(h.into_transport()), command, obj(params))
+        tracker(h.into_transport())
     }
 
     pub fn ok(&self, command: &str, params: &[(&str, CValue)]) -> CValue {

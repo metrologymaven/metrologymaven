@@ -96,6 +96,9 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
     if r.without_place() > 0 {
         fields.insert("without_place".into(), count(u64::from(r.without_place()))?);
     }
+    if r.units_given() > 0 {
+        fields.insert("units_given".into(), count(r.units_given() as u64)?);
+    }
     if r.stated() {
         fields.insert("values".into(), text(AS_STATED));
     }
@@ -232,6 +235,7 @@ struct Plot {
     violations: Vec<CValue>,
     order: Option<&'static str>,
     without_place: u32,
+    units_given: usize,
 }
 
 fn lines(series: &ChartSeries, unit: &str) -> TileResult<Vec<CValue>> {
@@ -322,6 +326,7 @@ fn evaluate(
                         violations: Vec::new(),
                         order: c.order_note(),
                         without_place: c.without_place,
+                        units_given: c.units_given(),
                     })
                 };
                 plots.push((c.characteristic.as_str(), shown()));
@@ -343,6 +348,7 @@ fn evaluate(
                         labels: lines(&result.location, &c.unit)?,
                         order: result.order,
                         without_place: result.without_place,
+                        units_given: result.units_given,
                         ..Plot::default()
                     };
                     plot.labels.extend(lines(&result.dispersion, &c.unit)?);
@@ -377,7 +383,7 @@ fn evaluate(
     for (id, plot) in plots {
         match plot {
             Ok(plot) => {
-                notes.push((id, plot.order, plot.without_place));
+                notes.push((id, plot.order, plot.without_place, plot.units_given));
                 characteristics.extend(plot.charts.iter().map(|_| text(id)));
                 charts.extend(plot.charts);
                 violations.extend(plot.violations);
@@ -396,16 +402,17 @@ fn evaluate(
     ]);
     // One sentence for all, or one for each: what is true of one file is not true of another.
     let same = notes.windows(2).all(|n| matches!(n, [a, b] if a.1 == b.1));
-    if let (true, Some((_, Some(order), _))) = (same, notes.first()) {
+    if let (true, Some((_, Some(order), ..))) = (same, notes.first()) {
         body.insert("order".to_owned(), text(order));
     }
-    if !same || notes.iter().any(|n| n.2 > 0) {
+    if !same || notes.iter().any(|n| n.2 > 0 || n.3 > 0) {
         let mut rows = Vec::with_capacity(notes.len());
-        for (id, order, without) in notes {
+        for (id, order, without, given) in notes {
             rows.push(obj([
                 ("characteristic", text(id)),
                 ("order", order.map_or(CValue::Null, text)),
                 ("without_place", count(u64::from(without))?),
+                ("units_given", count(given as u64)?),
             ]));
         }
         body.insert("notes".to_owned(), CValue::Arr(rows));

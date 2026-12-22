@@ -227,8 +227,9 @@ fn dashboard_view() -> CValue {
             ("estimator", kind("string")),
             ("constants", kind("string")),
             ("without_place", value_text()),
+            ("units_given", value_text()),
         ],
-        &["estimator", "constants", "values", "order", "without_place"],
+        &["estimator", "constants", "values", "order", "without_place", "units_given"],
     );
     let row = closed([("characteristic", label()), ("cells", cells), ("basis", basis)], &["basis"]);
     let not_shown = array(record([("characteristic", label()), ("status", source_id())]));
@@ -236,6 +237,7 @@ fn dashboard_view() -> CValue {
         ("characteristic", label()),
         ("order", nullable(choice(&ORDER_NOTES))),
         ("without_place", value_text()),
+        ("units_given", value_text()),
     ]));
     let body = vec![
         record([("table", array(row))]),
@@ -272,6 +274,7 @@ pub(super) fn definitions() -> Result<Vec<CommandDef>, DefError> {
     let control = record([
         ("order", nullable(choice(&ORDER_NOTES))),
         ("without_place", super::schema::count()),
+        ("units_given", super::schema::count()),
         ("location", series(&["CONTROL_XBAR", "CONTROL_I"])),
         ("dispersion", series(&["CONTROL_R", "CONTROL_S", "CONTROL_MR"])),
         ("violations", violations(false)),

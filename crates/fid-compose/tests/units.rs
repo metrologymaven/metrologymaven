@@ -149,6 +149,30 @@ fn a_unit_column_that_the_map_forgets_is_named() {
     }
 }
 
+/// Many ways to head a column of units, and one that only looks like it. A column that the map reads is
+/// no excuse where it is empty and another one is not.
+#[test]
+fn a_unit_column_is_known_by_its_header_and_its_cells() {
+    let lab = Lab::new("units-headers");
+    let headers =
+        ["Ma\u{df}einheit", "Mess-Einheit", "unit [mm]", "Unit (length)", "unit_of_measure", "Measurement unit"];
+    for header in headers {
+        let text = format!("characteristic_id;actual;{header}\nA;1,0;in\nB;2,0;\n");
+        let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", text.as_bytes(), false).with(Some("mm")));
+        assert!(why.contains("unit_column_unread") && why.contains(header), "{header}: {why}");
+    }
+    let beside = "characteristic_id;actual;unit;Einheit\nA;1,0;;in\nB;2,0;mm;\n";
+    let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", beside.as_bytes(), true).with(Some("mm")));
+    assert!(why.contains("unit_column_unread"), "{why}");
+
+    let machine = "characteristic_id;actual;Production unit;unit\nA;1,0;Line 3;\nB;2,0;Line 4;mm;stray\n";
+    let (answer, units) = table(&lab, "r.csv", machine.as_bytes(), true).run(Some("mm"));
+    assert_eq!((units.len(), filled(&answer).as_deref()), (2, Some("1")));
+    let cells = |w: &&CValue| at(w, &["code"]) == &s("cells_without_header");
+    let cells = list(&answer, &["warnings"]).iter().find(cells).unwrap_or_else(|| panic!("{answer:?}"));
+    assert_eq!(text_at(cells, &["detail", "text"]).as_deref(), Some("1, the first in line 3"));
+}
+
 /// Spelling with a blank, a file without rows, and a map that asks for a unit in every row.
 #[test]
 fn a_given_unit_meets_odd_tables() {
@@ -191,6 +215,39 @@ fn an_import_without_units_can_be_undone_and_repeated_with_one() {
         format!("{report:?}").contains("1 of 1 results have a unit that their source does not state"),
         "{report:?}"
     );
+}
+
+/// A control chart and the tiles of a dashboard say too that values have a unit that no source states.
+#[test]
+fn charts_and_tiles_count_given_units() {
+    let lab = Lab::new("units-charts");
+    let rows: String = (0..30).map(|i| format!("A;P{i};1,{i:02};{}\n", if i % 2 == 0 { "mm" } else { "" })).collect();
+    let import = table(&lab, "r.csv", format!("characteristic_id;part;actual;unit\n{rows}").as_bytes(), true);
+    let part = map(true)
+        .replace(r#"{"field":"actual""#, r#"{"field":"part_id","header":"part","required":true},{"field":"actual""#);
+    fs::write(lab.0.join("in/map.json"), part).unwrap();
+    lab.ok(import.command, &import.with(Some("mm")));
+    let options = [("name", s("all")), ("order", s("part-sequence"))];
+    let set = text_at(&lab.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+    let name = at(&data, &["chars", "0", "char"]).clone();
+    let chart = [
+        ("dataset", s(&set)),
+        ("char", name),
+        ("chart", s("imr")),
+        ("subgroup", s("individuals")),
+        ("rule_set", s("nelson@1")),
+    ];
+    let chart = lab.ok("stats.build_control_chart@1", &chart);
+    assert_eq!(number(&chart, &["units_given"]), 15.0);
+    let tile =
+        |kind: &str, more: &[(&str, CValue)]| obj(&[("kind", s(kind)), ("title", s(kind)), ("params", obj(more))]);
+    let tiles = CValue::Arr(vec![tile("TREND", &[("order", s("part-sequence"))])]);
+    let board = obj(&[("name", s("b")), ("dataset", s(&set)), ("tiles", tiles)]);
+    let board = text_at(&lab.ok("stats.save_dashboard@1", &[("dashboard", board)]), &["id"]).unwrap();
+    let shown = lab.ok("stats.open_dashboard@1", &[("dashboard", s(&board))]);
+    let note = at(&shown, &["tiles", "0", "body", "notes", "0", "units_given", "display"]);
+    assert_eq!(note, &s("15"));
 }
 
 #[test]

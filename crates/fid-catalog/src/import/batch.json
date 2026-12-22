@@ -98,6 +98,7 @@
       "dry_run",
       "imported",
       "results",
+      "units_filled",
       "duplicates",
       "changed",
       "faulty",
@@ -118,6 +119,7 @@
           "required": [
             "file",
             "results",
+            "units_filled",
             "warnings"
           ],
           "properties": {
@@ -128,6 +130,11 @@
             "results": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "units_filled": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Results that got the unit given with the command, because the file states none for them."
             },
             "warnings": {
               "type": "array",
@@ -146,6 +153,11 @@
         "pattern": "^(0|[1-9][0-9]*)$",
         "description": "Results of this call."
       },
+      "units_filled": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "description": "Results of this call that got the unit given with the command."
+      },
       "duplicates": {
         "type": "array",
         "items": {
@@ -153,7 +165,8 @@
           "additionalProperties": false,
           "required": [
             "file",
-            "same_as"
+            "same_as",
+            "stage"
           ],
           "properties": {
             "file": {
@@ -163,10 +176,15 @@
             "same_as": {
               "type": "string",
               "x-untrusted": true
+            },
+            "stage": {
+              "type": "string",
+              "x-untrusted": true,
+              "description": "The stage that has the results; empty for the stage of a project without stages."
             }
           }
         },
-        "description": "Files whose content is in the project already, with the file that brought it."
+        "description": "Files whose content is in a stage of the project already, whichever it is, with the file that brought it. To take a file over into another stage too, import it by itself."
       },
       "changed": {
         "type": "array",

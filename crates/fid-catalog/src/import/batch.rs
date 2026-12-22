@@ -67,8 +67,15 @@ fn number(s: &str) -> (&str, &str) {
 /// What the project has already: the place of the first file with a content, and the last content of a place.
 #[derive(Debug, Default)]
 pub struct Known {
-    content: BTreeMap<Digest, String>,
+    content: BTreeMap<Digest, First>,
     places: BTreeMap<String, Digest>,
+}
+
+/// The first file with some content: its place, and the stage that has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct First {
+    pub place: String,
+    pub stage: String,
 }
 
 /// What becomes of a file, before it is read.
@@ -76,15 +83,15 @@ pub struct Known {
 pub enum Standing {
     New,
     /// The same content came from this place.
-    Duplicate(String),
+    Duplicate(First),
     /// Other content came from the same place.
     Changed,
 }
 
 impl Known {
     /// A file that is in the project.
-    pub fn add(&mut self, place: &str, content: Digest) {
-        self.content.entry(content).or_insert_with(|| place.to_owned());
+    pub fn add(&mut self, place: &str, content: Digest, stage: &str) {
+        self.content.entry(content).or_insert_with(|| First { place: place.to_owned(), stage: stage.to_owned() });
         self.places.insert(place.to_owned(), content);
     }
 
@@ -121,6 +128,10 @@ pub fn command_line(params: &[(String, String)]) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn first(place: &str) -> First {
+        First { place: place.into(), stage: "S".into() }
+    }
+
     #[test]
     fn numbers_in_names_count_as_numbers() {
         let ordered = [
@@ -149,14 +160,14 @@ mod tests {
     fn a_file_is_new_a_duplicate_or_changed() {
         let [one, two, three] = [1, 2, 3].map(|n| Digest::from_bytes([n; 32]));
         let mut known = Known::default();
-        known.add("in/a.csv", one);
-        known.add("in/b.csv", two);
+        known.add("in/a.csv", one, "S");
+        known.add("in/b.csv", two, "S");
         assert_eq!(known.standing("in/c.csv", &three), Standing::New);
-        assert_eq!(known.standing("in/a.csv", &one), Standing::Duplicate("in/a.csv".into()));
-        assert_eq!(known.standing("in/copy.csv", &one), Standing::Duplicate("in/a.csv".into()));
+        assert_eq!(known.standing("in/a.csv", &one), Standing::Duplicate(first("in/a.csv")));
+        assert_eq!(known.standing("in/copy.csv", &one), Standing::Duplicate(first("in/a.csv")));
         assert_eq!(known.standing("in/a.csv", &three), Standing::Changed);
         // The content of another file under this name is in the project, so nothing is missing.
-        assert_eq!(known.standing("in/a.csv", &two), Standing::Duplicate("in/b.csv".into()));
+        assert_eq!(known.standing("in/a.csv", &two), Standing::Duplicate(first("in/b.csv")));
     }
 
     #[test]

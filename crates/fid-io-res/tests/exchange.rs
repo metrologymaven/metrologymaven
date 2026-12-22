@@ -385,6 +385,28 @@ fn a_dfq_time_without_its_reading_is_named() {
     assert!(String::from_utf8(json).unwrap().contains(r#""time_unplaced":true"#));
 }
 
+/// A value before the first part number belongs to the file's part only if there is one alone. A tolerance
+/// that is stated twice in two spellings is one statement.
+#[test]
+fn a_dfq_value_before_its_part_and_a_limit_stated_twice() {
+    let parts = |lines: &str| {
+        let text = format!("K0100 1\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\n{lines}");
+        let batch = dfq::import(text.as_bytes(), &input()).map_err(|e| format!("{e:?}"))?;
+        let part = |r: &fid_io_res::trans::model::TranscribedResult| {
+            let json = String::from_utf8(r.to_canonical_json().unwrap()).unwrap();
+            json.split(r#""part":"#).nth(1).unwrap().split([',', '}']).next().unwrap().to_owned()
+        };
+        let codes = batch.warnings.iter().map(|w| w.0).collect::<Vec<_>>().join(",");
+        Ok::<_, String>((batch.transcription.results().iter().map(part).collect::<Vec<_>>().join(","), codes))
+    };
+    let several = parts("K0001/1 1\nK1001 A\nK0001/1 2\nK1001 Z\nK0001/1 3\n").unwrap();
+    assert_eq!(several, (r#"null,"A","Z""#.into(), "part_unclear".into()));
+    assert_eq!(parts("K0001/1 1\nK1001 A\nK0001/1 2\nK1001 A\n").unwrap(), (r#""A","A""#.into(), String::new()));
+    assert!(parts("K1001 A\nK2110/1 0,5\nK2110/1 0,50\nK0001/1 1\n").is_ok());
+    let why = parts("K1001 A\nK2110/1 0,5\nK2110/1 0,51\nK0001/1 1\n").unwrap_err();
+    assert!(why.contains("stated before with another value"), "{why}");
+}
+
 /// The line of a value is its row in the sheet of a workbook, and the line of its `K0001` in a DFQ file.
 #[test]
 fn workbook_and_dfq_results_know_their_line() {

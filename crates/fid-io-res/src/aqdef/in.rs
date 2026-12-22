@@ -95,6 +95,17 @@ impl Times {
     }
 }
 pub const COMMAND: &str = "import.results_aqdef@1";
+/// Whether two statements say the same: 0.5 and 0.50 are one number.
+fn same(a: &str, b: &str, decimal: bool) -> bool {
+    let short = |s: &str| match s.split_once('.') {
+        Some((whole, rest)) => match rest.trim_end_matches('0') {
+            "" => whole.to_owned(),
+            rest => format!("{whole}.{rest}"),
+        },
+        None => s.to_owned(),
+    };
+    a == b || decimal && !a.contains(['e', 'E']) && !b.contains(['e', 'E']) && short(a) == short(b)
+}
 pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
         return Err("limit_exceeded".into());
@@ -103,7 +114,8 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut raw = vec![];
     let mut fields: BTreeMap<u32, BTreeMap<Field, String>> = BTreeMap::new();
     let mut count = None;
-    let mut part = None;
+    let mut part: Option<String> = None;
+    let mut several_parts = false;
     let mut software = None;
     let mut rows = vec![];
     let mut read = vec![];
@@ -156,7 +168,10 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             }
             match row.maps_to.as_str() {
                 "count" => count = Some(value.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(malformed)?),
-                "part_id" => part = Some(value),
+                "part_id" => {
+                    several_parts |= part.as_ref().is_some_and(|before| *before != value);
+                    part = Some(value);
+                }
                 "source_software" => {
                     if let Some(src) = value.strip_prefix("source_software=") {
                         software = Some(src.split(" | ").next().unwrap_or("").to_string())
@@ -175,11 +190,15 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             let n = stage.unwrap_or(*n);
             places.push((i, n));
             read.push((value, part.clone(), u32::try_from(line + 1).ok()));
-        } else if row.level == "char" && fields.insert(f, value.clone()).is_some_and(|before| before != value) {
+        } else if row.level == "char" {
             // Which of two statements about a characteristic holds is not guessed.
-            return Err(malformed());
+            if fields.get(&f).is_some_and(|before| !same(before, &value, row.kind == "decimal")) {
+                return Err(Error::malformed(line + 1, format!("dfq: {key} was stated before with another value")));
+            }
+            fields.entry(f).or_insert(value);
         }
     }
+    let mut no_part = 0;
     // What a file states about a characteristic can also come after its values.
     for ((i, n), (value, earlier_part, line)) in places.iter().zip(read) {
         let fields = fields.get(i).ok_or("malformed")?;
@@ -189,13 +208,18 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         )?;
         let mut r = exchange::source_row(fields, id);
         r.value = Some(value);
-        r.part = earlier_part.or_else(|| part.clone());
+        // The part can come after the values too, if the file has only one.
+        r.part = earlier_part.or_else(|| part.clone().filter(|_| !several_parts));
+        no_part += usize::from(r.part.is_none() && several_parts);
         r.source_occurrence = Some(*n);
         r.source_line = line;
         rows.push(r);
     }
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
+    }
+    if no_part > 0 {
+        warnings.push(("part_unclear", format!("{no_part} values stand before the first of several parts")));
     }
     warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, &exchange::UnitPlace::Read)?;

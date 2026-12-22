@@ -509,8 +509,8 @@ impl Column {
     }
 
     /// How many used values have a unit that their source does not state.
-    pub(crate) fn units_given(&self) -> CValue {
-        CValue::Num(self.entries.iter().filter(|e| e.unit_given).count() as f64)
+    pub(crate) fn units_given(&self) -> usize {
+        self.entries.iter().filter(|e| e.unit_given).count()
     }
 
     /// The used values that their source passes although they lie beyond its own limits.
@@ -582,7 +582,7 @@ impl Materialised {
                     if let CValue::Obj(row) = row {
                         row.insert("excluded".into(), self.excluded_of(column));
                         row.insert("contradicted".into(), column.contradicted());
-                        row.insert("units_given".into(), column.units_given());
+                        row.insert("units_given".into(), CValue::Num(column.units_given() as f64));
                     }
                 }
             }

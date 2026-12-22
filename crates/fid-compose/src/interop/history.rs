@@ -4,6 +4,7 @@
 
 use super::*;
 use fid_bus::error::CancelledReason;
+use fid_bus::policy::fs::Roots;
 use fid_bus::policy::fs::{resolve_read_folder, EntryKind};
 use fid_catalog::import::batch::{by_name, command_line, Known, Standing, MAX_FILES};
 use fid_io_res::csv::map::{self, ColumnMap};
@@ -29,6 +30,8 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
 struct Found {
     files: Vec<String>,
     links: Vec<String>,
+    /// What would be read if its name could be given to the file policy.
+    unusable: Vec<String>,
     ignored: Vec<String>,
     unnamed: usize,
 }
@@ -37,6 +40,12 @@ fn list(host: &Host, ctx: &HandlerCtx, folder: &str, recursive: bool) -> Result<
     let mut found = Found::default();
     let mut open = vec![(String::new(), 0)];
     let mut read = 0;
+    if !folder.contains('/') && folder.starts_with("root:") {
+        return Err(bad(format!(
+            "{folder} is the whole import folder; give a folder inside it, for example {folder}/history, or have the \
+             folder above it approved for import"
+        )));
+    }
     while let Some((below, depth)) = open.pop() {
         let handle = if below.is_empty() { folder.to_owned() } else { format!("{folder}/{below}") };
         let target = resolve_read_folder(ctx.principal(), &host.def, "folder", &handle, &host.roots)?;
@@ -48,9 +57,18 @@ fn list(host: &Host, ctx: &HandlerCtx, folder: &str, recursive: bool) -> Result<
         })?;
         read += listing.entries().len() + listing.unnamed();
         found.unnamed += listing.unnamed();
+        let path_of = |name: &str| if below.is_empty() { name.to_owned() } else { format!("{below}/{name}") };
+        for entry in listing.left_out() {
+            let name = entry.name().as_untrusted();
+            match entry.kind() {
+                EntryKind::Folder if !recursive => found.ignored.push(format!("{}/", path_of(name))),
+                EntryKind::File if format(name).is_none() => found.ignored.push(path_of(name)),
+                _ => found.unusable.push(path_of(name)),
+            }
+        }
         for entry in listing.entries() {
             let name = entry.name().as_untrusted();
-            let path = if below.is_empty() { name.clone() } else { format!("{below}/{name}") };
+            let path = path_of(name);
             match entry.kind() {
                 EntryKind::Link => found.links.push(path),
                 EntryKind::Folder if recursive && depth < MAX_DEPTH => open.push((path, depth + 1)),
@@ -60,7 +78,7 @@ fn list(host: &Host, ctx: &HandlerCtx, folder: &str, recursive: bool) -> Result<
             }
         }
     }
-    for names in [&mut found.files, &mut found.links, &mut found.ignored] {
+    for names in [&mut found.files, &mut found.links, &mut found.unusable, &mut found.ignored] {
         names.sort_by(|a, b| by_name(a, b));
     }
     Ok(found)
@@ -79,16 +97,26 @@ fn format(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The files that the results of the project came from.
-fn known(view: &dyn StateView) -> Result<Known, BusError> {
+/// The label of a stage; the default stage of a project without stages has none.
+fn label(tree: &Tree, id: &Uuid) -> String {
+    tree.stage(id).map(|s| s.label().as_untrusted_str().to_owned()).unwrap_or_default()
+}
+
+/// The files that the results of the project came from, but for those of removed stages.
+fn known(tree: &Tree, view: &dyn StateView) -> Result<Known, BusError> {
+    let live = tree.live_stages();
     let mut known = Known::default();
     for (_, event) in view.project_events() {
         if !crate::statistics::IMPORTS.contains(&event.type_id().as_str()) {
             continue;
         }
         let record = fields(get(fields(event.body())?, "record")?)?;
+        let stage = Uuid::parse(text(record, "stage")?).map_err(|e| failure(format!("stage: {e:?}")))?;
+        if !live.contains(&stage) {
+            continue;
+        }
         let content = text(fields(get(record, "provenance")?)?, "sha256")?;
-        known.add(text(record, "source")?, Digest::parse(content).map_err(bad)?);
+        known.add(text(record, "source")?, Digest::parse(content).map_err(bad)?, &label(tree, &stage));
     }
     Ok(known)
 }
@@ -104,7 +132,21 @@ fn read_file(roots: &RootSet, who: Principal, place: &str) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+/// The handle under which the open project can be named, if it is in an approved folder.
+fn project_handle(roots: &Roots, project: &std::path::Path) -> Option<String> {
+    let project = std::fs::canonicalize(project).ok()?;
+    roots.iter().find_map(|root| {
+        let below = project.strip_prefix(std::fs::canonicalize(root.path()).ok()?).ok()?;
+        let parts: Option<Vec<_>> = below.iter().map(|part| part.to_str()).collect();
+        let handle = format!("root:{}/{}", root.id().as_str(), parts?.join("/"));
+        fid_bus::policy::fs::FileHandle::parse(&handle).ok().map(|_| handle)
+    })
+}
+
 fn fault(e: &exchange::Error) -> String {
+    if e.code == "sheet_required" {
+        return "sheet_required: it is a workbook; say which sheet to read with `sheet`".to_owned();
+    }
     let line = if e.at.parse::<u32>().is_ok() { format!("line {}: ", e.at) } else { String::new() };
     let rest: Vec<_> = [e.code, if line.is_empty() { &e.at } else { "" }, &e.column]
         .into_iter()
@@ -123,13 +165,22 @@ struct Job<'a> {
     shared: Fields,
     map: Option<ColumnMap>,
     time: String,
-    by_id: BTreeSet<String>,
-    by_name: BTreeMap<String, String>,
-    two_ids: BTreeSet<String>,
+    links: records::Characteristics,
+}
+
+/// What reading a file to its end tells.
+struct Read {
+    results: usize,
+    warnings: Vec<CValue>,
+    /// Results without a unit of their own that got the one of the caller.
+    filled: usize,
+    /// Whether the unit of the caller is for this file: not if every row states another one.
+    unit: bool,
+    characteristics: Vec<(String, Option<String>)>,
 }
 
 impl Job<'_> {
-    fn input<'b>(&'b self, name: &'b str) -> exchange::Input<'b> {
+    fn input<'b>(&'b self, name: &'b str, unit: bool) -> exchange::Input<'b> {
         let given = |key: &str| match self.shared.get(key) {
             Some(Str(s)) => Some(s.as_str()),
             _ => None,
@@ -139,45 +190,53 @@ impl Job<'_> {
             imported_at: &self.time,
             software: given("source_software"),
             version: given("source_version"),
-            by_id: self.by_id.clone(),
-            by_name: self.by_name.clone(),
+            by_id: self.links.ids.clone(),
+            by_name: self.links.names.clone(),
             create_missing: true,
             file: name.rsplit('/').next(),
-            unit: given("unit"),
+            unit: given("unit").filter(|_| unit),
         }
     }
 
-    /// Reads a file to its end, and says how many results it has and what is odd about them.
-    fn check(&mut self, name: &str, bytes: &[u8]) -> Result<(usize, Vec<CValue>), String> {
-        let input = self.input(name);
-        let read = if format(name) == Some(table::COMMAND) {
-            let sheet = match self.shared.get("sheet") {
-                Some(Str(s)) => Some(s.as_str()),
-                _ => None,
-            };
-            table::import(bytes, self.map.as_ref(), sheet, false, &input)
-        } else {
-            aqdef::r#in::import(bytes, &input)
-        }
-        .map_err(|e| fault(&e))?;
-        for (id, name) in read.characteristics() {
-            self.by_id.insert(id.to_owned());
-            // As in the ordinary imports, a name that stands for two characteristics links to none.
-            let Some(name) = name.filter(|n| !self.two_ids.contains(*n)) else { continue };
-            if self.by_name.insert(name.to_owned(), id.to_owned()).is_some_and(|before| before != id) {
-                self.by_name.remove(name);
-                self.two_ids.insert(name.to_owned());
+    /// Reads a file to its end.
+    fn check(&self, name: &str, bytes: &[u8]) -> Result<Read, String> {
+        let read = |unit: bool| {
+            let input = self.input(name, unit);
+            if format(name) == Some(table::COMMAND) {
+                let sheet = match self.shared.get("sheet") {
+                    Some(Str(s)) => Some(s.as_str()),
+                    _ => None,
+                };
+                table::import(bytes, self.map.as_ref(), sheet, false, &input)
+            } else {
+                aqdef::r#in::import(bytes, &input)
             }
+        };
+        let (batch, unit) = match read(true) {
+            // Of one file that is a contradiction. In a folder the unit is for the files that need it.
+            Err(e) if e.code == "unit_unused" => (read(false), false),
+            other => (other, true),
+        };
+        let batch = batch.map_err(|e| fault(&e))?;
+        let results = batch.transcription.results().len();
+        if results == 0 {
+            return Err("it has no results".to_owned());
         }
-        let warnings = read.warnings.iter().take(MAX_WARNINGS);
-        Ok((
-            read.transcription.results().len(),
-            warnings.map(|(code, detail)| Str(format!("{code}: {detail}"))).collect(),
-        ))
+        let warnings = batch.warnings.iter().take(MAX_WARNINGS);
+        Ok(Read {
+            results,
+            warnings: warnings.map(|(code, detail)| Str(format!("{code}: {detail}"))).collect(),
+            filled: batch.units_filled.unwrap_or(0),
+            unit,
+            characteristics: batch
+                .characteristics()
+                .map(|(id, name)| (id.to_owned(), name.map(str::to_owned)))
+                .collect(),
+        })
     }
 
     /// The event that imports a file, and its size.
-    fn event(&self, name: &str, place: &str, content: &Digest) -> Result<(Event, usize), String> {
+    fn event(&self, name: &str, unit: bool, place: &str, content: &Digest) -> Result<(Event, usize), String> {
         let command = format(name).unwrap_or(table::COMMAND);
         let env = ImportEnv::new(
             &self.registry,
@@ -193,17 +252,20 @@ impl Job<'_> {
         } else if !name.to_ascii_lowercase().ends_with("xlsx") {
             values.remove("sheet");
         }
+        if !unit {
+            values.remove("unit");
+        }
         values.insert("source".into(), Str(place.to_owned()));
         values.insert("create_missing".into(), Bool(true));
         let mut blobs = MemoryBlobs::default();
-        let plan = command::prepare(command, &env, &Obj(values), self.input(name), Some(&mut blobs))
+        let plan = command::prepare(command, &env, &Obj(values), self.input(name, unit), Some(&mut blobs))
             .map_err(|e| e.to_string())?;
         if text(fields(&plan.event().provenance).map_err(|e| e.to_string())?, "sha256") != Ok(content.as_str()) {
             return Err("the file changed while it was read".to_owned());
         }
         let outcome = imports::staged_import(&plan, blobs).map_err(|e| e.detail().as_untrusted_str().to_owned())?;
         let event = outcome.events.into_iter().next().ok_or("the import has no event")?;
-        let size = to_canonical_bytes(event.body()).map_err(|_| "the import cannot be stored")?.len();
+        let size = to_canonical_bytes(&event.to_value()).map_err(|_| "the import cannot be stored")?.len() + 1;
         Ok((event, size))
     }
 }
@@ -252,14 +314,25 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         ));
     }
 
-    let (by_id, by_name) = records::characteristics(tree, view, args)?;
+    let links = records::characteristics(tree, view, args)?;
+    let target = match args.get("stage") {
+        Some(Str(stage)) => match Uuid::parse(stage) {
+            Ok(id) => label(tree, &id),
+            Err(_) => stage.clone(),
+        },
+        _ => label(tree, &tree.active_stage()),
+    };
     let time = crate::host_time().utc;
-    let mut job = Job { host, tree, ctx, registry, roots, shared, map, time, by_id, by_name, two_ids: BTreeSet::new() };
-    let mut known = known(view)?;
+    let mut job = Job { host, tree, ctx, registry, roots, shared, map, time, links };
+    let mut known = known(tree, view)?;
     let link = |name: String| (name, "it is a symbolic link, which is not followed".to_owned());
     let mut faulty: Vec<(String, String)> = found.links.into_iter().map(link).collect();
+    faulty.extend(found.unusable.into_iter().map(|name| {
+        let why = "its name cannot be used, or its type is not allowed in this folder; rename the file";
+        (name, why.to_owned())
+    }));
     let (mut duplicates, mut changed, mut imported, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut size, mut results, mut left) = (0, 0, 0);
+    let (mut size, mut results, mut filled, mut left) = (0, 0, 0, 0);
     let place_of = |name: &str| format!("{}/{name}", folder.replacen("root:", "root://", 1));
     for name in &found.files {
         if ctx.cancel().is_cancelled() {
@@ -277,7 +350,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         match known.standing(&place, &content) {
             Standing::New => {}
             Standing::Duplicate(first) => {
-                duplicates.push(entry(name, [("same_as", Str(first))]));
+                duplicates.push(entry(name, [("same_as", Str(first.place)), ("stage", Str(first.stage))]));
                 continue;
             }
             Standing::Changed => {
@@ -285,7 +358,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 continue;
             }
         }
-        let (n, warnings) = match job.check(name, &bytes) {
+        let read = match job.check(name, &bytes) {
             Ok(read) => read,
             Err(why) => {
                 faulty.push((name.clone(), why));
@@ -293,34 +366,54 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             }
         };
         // Once a file does not fit, the later ones wait too, or the order would be lost.
-        if left == 0 || n >= TRY_SIZE {
-            match job.event(name, &place, &content) {
+        if left == 0 || read.results >= TRY_SIZE {
+            match job.event(name, read.unit, &place, &content) {
                 Err(why) => {
                     faulty.push((name.clone(), why));
                     continue;
                 }
-                Ok((event, bytes)) if left == 0 && size + bytes <= imports::MAX_BODY => {
+                Ok((event, bytes)) if left == 0 && (events.is_empty() || size + bytes <= imports::MAX_BODY) => {
                     size += bytes;
-                    results += n;
+                    results += read.results;
+                    filled += read.filled;
                     events.push(event);
-                    imported.push(entry(name, [("results", count(n)), ("warnings", Arr(warnings))]));
+                    imported.push(entry(
+                        name,
+                        [
+                            ("results", count(read.results)),
+                            ("units_filled", count(read.filled)),
+                            ("warnings", Arr(read.warnings)),
+                        ],
+                    ));
                 }
                 Ok(_) => left += 1,
             }
         } else {
             left += 1;
         }
-        known.add(&place, content);
+        // Only now: what a file that was left out says of its characteristics must not link the later ones.
+        for (id, name) in &read.characteristics {
+            job.links.add(id, name.as_deref());
+        }
+        known.add(&place, content, &target);
     }
     faulty.sort_by(by_name_of);
     if !faulty.is_empty() && !flag("skip_faulty") {
         return Err(refusal(&faulty));
     }
-    let next = if left == 0 { CValue::Null } else { command_line(&again(args)).map_or_else(same_again, Str) };
+    let next = if left == 0 {
+        CValue::Null
+    } else {
+        // Which project the caller named is not known here, so the command names it.
+        let project = host.project.as_ref().and_then(|p| project_handle(&host.roots, p));
+        let all = project.map(|handle| [again(args), vec![("project".to_owned(), handle)]].concat());
+        all.and_then(|all| command_line(&all)).map_or_else(same_again, Str)
+    };
     let answer = obj([
         ("dry_run", Bool(dry)),
         ("imported", Arr(imported)),
         ("results", count(results)),
+        ("units_filled", count(filled)),
         ("duplicates", Arr(duplicates)),
         ("changed", names(changed)),
         ("faulty", Arr(faulty.into_iter().map(|(name, why)| entry(&name, [("reason", Str(why))])).collect())),
