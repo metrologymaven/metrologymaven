@@ -1,1 +1,1 @@
-journal replay-exact --project {project} --branch main --json
+journal replay-cross-version --project {project} --journal {journal} --json
