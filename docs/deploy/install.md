@@ -37,15 +37,16 @@ old version stays. The last line it prints names the script that removes the pro
 **macOS.** Unpack the `.tar.gz` and follow `docs/INSTALL.md` in it: its commands copy the program to
 `~/.local/opt` and link it in `~/.local/bin`. To upgrade, remove the old version first.
 
-## For everybody on the computer, unattended
+## For everybody on the computer
 
 | System | Install | Remove |
 |---|---|---|
-| Windows | `msiexec /i <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v install.log` | `msiexec /x <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart` |
+| Windows | `msiexec /i <file>.msi ALLUSERS=1 MSIINSTALLPERUSER=""` | Settings, Apps |
 | Ubuntu | `sudo dpkg -i <file>.deb` | `sudo dpkg -r metrologymaven-fid` |
 | Fedora | `sudo rpm -i <file>.rpm` | `sudo rpm -e metrologymaven-fid` |
 
-`msiexec` exits with 0 when it worked. With `/qn` it shows no window.
+To install on many computers with nobody there to answer, with exit codes and logs, see
+[Installing without anybody at the computer](silent-install.md).
 
 An upgrade or removal leaves your projects and settings alone. That includes the settings file of the
 computer, if an administrator made one: it stays after the program is removed. Delete it by hand if you no

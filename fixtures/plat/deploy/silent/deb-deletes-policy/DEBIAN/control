@@ -1,0 +1,5 @@
+Package: metrologymaven-deletes-policy
+Version: 1.0.0
+Architecture: amd64
+Maintainer: Metrology Maven contributors <noreply@metrologymaven.invalid>
+Description: Broken on purpose, for the test of unattended installs

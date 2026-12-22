@@ -24,8 +24,13 @@ $env:PATH = "$([Environment]::GetEnvironmentVariable('PATH', 'Machine'));$([Envi
 "fid: $((Get-Command fid).Source)"
 & $xtask page-run --page $page --folder $folder --settings
 if ($LASTEXITCODE -ne 0) { throw 'page.ps1: the settings were not written' }
-& $xtask page-run --page $page --folder $folder
-if ($LASTEXITCODE -ne 0) { throw 'page.ps1: the page is wrong' }
+# In Windows PowerShell 5.1, which every Windows has, and in PowerShell 7.
+foreach ($shell in 'powershell', 'pwsh') {
+    & $shell -NoProfile -Command '"PowerShell $($PSVersionTable.PSVersion)"'
+    & $xtask page-run --page $page --folder $folder --shell $shell
+    if ($LASTEXITCODE -ne 0) { throw "page.ps1: the page is wrong in $shell" }
+    Remove-Item -Recurse -Force (Join-Path $folder 'projects')
+}
 Msi 'x'
 'page.ps1: passed'
 exit 0
