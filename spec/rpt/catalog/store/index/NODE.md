@@ -42,6 +42,8 @@ Keeps the catalog current. For each registered project, the indexer reads journa
 - **REQ-RPT.CATALOG.STORE.INDEX-004** If a registered project cannot be opened, then the pass shall skip it, mark the project `UNAVAILABLE`, mark its rows `unverified`, and continue with the other projects.
 - **REQ-RPT.CATALOG.STORE.INDEX-005** Before any other catalog command runs, the system shall run an indexing pass over every registered project whose journal head differs from the stored head hash.
 - **REQ-RPT.CATALOG.STORE.INDEX-006** If a project's stored head hash is no longer in its journal (history rewritten or a different project at the handle), then the system shall mark the project `UNAVAILABLE` with reason `head_mismatch` and leave its rows for `RPT.CATALOG.CHECK`.
+- **REQ-RPT.CATALOG.STORE.INDEX-007** When a command is undone, the pass shall take the records of its entry out of the index, and when it is done again, put them back at their own journal position. An undo on one branch shall not touch the entries of another.
+- **REQ-RPT.CATALOG.STORE.INDEX-008** If a row of an earlier pass stands in the way of a new one, then the pass shall read that project again from its first entry.
 
 ## Acceptance criteria
 
