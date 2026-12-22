@@ -61,6 +61,8 @@ impl BusTransport for FakeSession {
                 self.journal.lock().unwrap().push(id.clone());
                 Envelope::bare(&id, Outcome::Computed)
             }
+            // Nor one that fails like this.
+            "project.list_features@1" if r.dry_run => panic!("the session of the test fails"),
             _ if r.dry_run => Envelope { result: Some(CValue::Null), ..Envelope::bare(&id, Outcome::DryRun) },
             "egress.send@1" => {
                 Envelope { request_id: Some("request-1".into()), ..Envelope::bare(&id, Outcome::RequestFiled) }
@@ -344,6 +346,32 @@ fn a_client_that_waits_for_its_job_is_not_idle() {
         assert!(start.elapsed() < T);
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The first request of a connection is one, although its worker has only just begun, also while the
+/// session holds the send for longer than the idle timeout.
+#[test]
+fn a_client_that_waits_for_a_held_send_is_not_idle() {
+    let short = |c: &mut Config| c.idle_timeout = Duration::from_millis(100);
+    let app = app_with("held", manifest().as_bytes(), PrincipalKind::Agent, short);
+    let mut t = app.track();
+    let id = t.submit(cmd("align.run_bestfit@2"), obj(&[]), T).unwrap();
+    assert_eq!(end(&mut t, id).outcome, Outcome::Computed);
+}
+
+/// Nobody answers any more on a connection whose session failed, so it is not kept open for an answer.
+#[test]
+fn a_connection_whose_session_failed_ends_with_the_idle_timeout() {
+    let short = |c: &mut Config| c.idle_timeout = Duration::from_millis(200);
+    let app = app_with("failed", manifest().as_bytes(), PrincipalKind::Agent, short);
+    let mut t = app.track();
+    t.submit_dry_run(cmd("project.list_features@1"), obj(&[]), T).unwrap();
+    let start = Instant::now();
+    while app.server.active_connections() > 0 {
+        assert!(start.elapsed() < T);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.sent(), ["Submit project.list_features@1 true"]);
 }
 
 #[test]

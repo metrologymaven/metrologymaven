@@ -173,7 +173,8 @@ impl Connection for Queued {
     }
 
     fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::SeqCst)
+        // A worker that ended before its time answers nothing more, so nobody waits for it.
+        self.busy.load(Ordering::SeqCst) && self.worker.as_ref().is_some_and(|w| !w.is_finished())
     }
 }
 
@@ -278,7 +279,11 @@ impl Worker {
                 return;
             }
             match next {
-                Ok((req, replies)) => self.request(&req, replies),
+                Ok((req, replies)) => {
+                    // The request may have come between the look at the calls and the store above.
+                    busy.store(true, Ordering::SeqCst);
+                    self.request(&req, replies);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
