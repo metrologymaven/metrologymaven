@@ -221,6 +221,19 @@ pub fn result_schema() -> CValue {
             "properties",
             obj([
                 (
+                    "comparable",
+                    obj([
+                        ("type", text("boolean")),
+                        (
+                            "description",
+                            text(
+                                "`false` when a comparison with the element will be refused; a warning says why. \
+                                 Absent when nothing is known against one.",
+                            ),
+                        ),
+                    ]),
+                ),
+                (
                     "extent",
                     obj([
                         ("type", text("array")),
@@ -230,8 +243,8 @@ pub fn result_schema() -> CValue {
                         (
                             "description",
                             text(
-                                "The size of the box around the element along the axes of the file, in metres. That \
-                                 of a CAD body is around its edges: a curved face can reach further.",
+                                "The size of the box around the element along the axes of the file, in metres. A \
+                                 CAD body has none when a round face could reach further than is known.",
                             ),
                         ),
                     ]),

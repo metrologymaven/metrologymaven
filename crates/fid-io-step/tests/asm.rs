@@ -151,6 +151,18 @@ fn mapped_items_place_a_representation() {
     assert_eq!(put(&tree.instances[2].placement, [6.0, 2.0, 3.0]), [-2.0, 21.0, 3.0]);
 }
 
+/// A second representation of the same solid that no product has.
+#[test]
+fn a_body_of_a_product_is_no_second_part() {
+    let t = text("asm/two_bolts.stp");
+    let (_, before) = read(&t).unwrap();
+    let rep = entities(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
+    let line = t.lines().find(|l| l.starts_with(&format!("#{rep}="))).unwrap();
+    let again = line.replacen(&format!("#{rep}="), "#99001=", 1);
+    let (_, after) = read(&t.replacen(line, &format!("{line}\n{again}"), 1)).unwrap();
+    assert_eq!(after, before);
+}
+
 /// A saved view shows the part again. That is not a second part.
 #[test]
 fn a_view_of_a_part_is_no_part() {
@@ -182,6 +194,7 @@ fn an_occurrence_of_no_product_is_malformed() {
     let line = t.lines().find(|l| l.contains("=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")).unwrap();
     let (_, tree) = read(&t.replacen(line, "", 1)).unwrap();
     assert_eq!((tree.skipped[0].occurrence, tree.skipped[0].cause), (use_1, "placement_missing"));
+    assert_eq!(tree.skipped[0].bodies, 1);
     assert_eq!(tree.instances.len(), 2);
 }
 

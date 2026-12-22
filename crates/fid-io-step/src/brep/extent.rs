@@ -9,7 +9,8 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::BTreeMap;
 
 use fid_geo_cad::{
-    classify_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimIndex, DEFAULT_TOL_M,
+    classify_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimIndex,
+    DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, Curve, NurbsCurve, NurbsSurface, Surface};
 

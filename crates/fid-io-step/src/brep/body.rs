@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_cad::{
-    derive_pcurves,
-    validate, Body, BodyBuilder, Curve2, Defect, EntityIx, Sense, SurfaceDef, ValidationReport, DEFAULT_TOL_M,
+    derive_pcurves, validate, Body, BodyBuilder, Curve2, Defect, EntityIx, Sense, SurfaceDef, ValidationReport,
+    DEFAULT_TOL_M,
 };
 
+use super::edge::{dist, hull, range, resolve, Range, Ranged};
 use super::extent::extent;
 use super::side::{look, Sides};
-use super::edge::{dist, hull, range, resolve, Range, Ranged};
 use super::trim::trim;
 use super::{is, omission, surface, Adjustment, AdjustmentCode, BrepError, Cause, Omitted, Run, ShellIn};
 use crate::geom::place::point3;
@@ -663,9 +663,9 @@ pub(super) fn build(
     if inside_out.is_empty() || !made.turned.is_empty() {
         let mut made = made;
         // Some faces are turned and the rest shows its inside: what is right cannot be told.
-        made.turned.extend(source.shells.iter().filter(|s| inside_out.contains(&s.entity)).flat_map(|s| {
-            s.faces.iter().map(|f| f.0)
-        }));
+        made.turned.extend(
+            source.shells.iter().filter(|s| inside_out.contains(&s.entity)).flat_map(|s| s.faces.iter().map(|f| f.0)),
+        );
         return Ok(Ok(made));
     }
     let mut shells = source.shells.to_vec();
@@ -796,7 +796,6 @@ fn build_once(
     notes.dedup();
     let approximations = work.approximations;
     let blind = sides.blind;
-    let made =
-        Made { body, faces, omitted, adjustments: notes, approximations, validation, extent_m, blind, turned };
+    let made = Made { body, faces, omitted, adjustments: notes, approximations, validation, extent_m, blind, turned };
     Ok(Ok((made, inside_out)))
 }

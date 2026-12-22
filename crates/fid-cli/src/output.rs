@@ -300,6 +300,11 @@ fn size_of(item: &CValue) -> String {
 /// How many new elements have a line of their own.
 const NAMED: usize = 20;
 
+/// Whether the import found that a comparison with the element is refused.
+fn refused(item: &CValue) -> bool {
+    matches!(item, CValue::Obj(o) if o.get("comparable") == Some(&CValue::Bool(false)))
+}
+
 /// The new elements of an import with the IDs that the next command needs, and that command.
 fn created_lines(made: &[CValue], out: &mut String) {
     let raw = |item: &CValue, key: &str| match item {
@@ -328,6 +333,7 @@ fn created_lines(made: &[CValue], out: &mut String) {
             "not_stated" => ("", ", role not stated"),
             _ => ("", ""),
         };
+        let more = if refused(item) { ", CANNOT BE COMPARED WITH: the warnings say why" } else { more };
         let name = quoted(&raw(item, "name"));
         out.push_str(&format!("created {role}{kind} {name} (ID {}){}{more}\n", field(item, "id"), size_of(item)));
     }
@@ -341,7 +347,7 @@ fn created_lines(made: &[CValue], out: &mut String) {
              --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
         )
     };
-    let next = made.iter().find_map(|item| {
+    let next = made.iter().filter(|item| !refused(item)).find_map(|item| {
         let id = field(item, "id");
         match (field(item, "type").as_str(), raw(item, "role").as_str()) {
             ("geo.cad_body", _) | ("geo.mesh", "nominal") => Some(compare("SCAN", &id)),

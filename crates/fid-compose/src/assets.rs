@@ -89,14 +89,22 @@ impl Reference {
     }
 }
 
-/// A distance to a body without some of its faces is the distance to another shape.
+/// A distance to a body without some of its faces is the distance to another shape, and one to a face
+/// that is turned round has the wrong sign.
 fn incomplete(doc: &CadDoc) -> BusError {
     let faces = if doc.missing_faces == 1 { "1 face" } else { &format!("{} faces", doc.missing_faces) };
-    let text = format!(
+    let turned = format!(
+        "cad_body_faces_turned: the STEP file contradicts itself about the side the material is on, at {} of the \
+         faces of body #{}, so a deviation could have the wrong sign. The import report names the faces. Export the \
+         part again, or repair the file, and import that.",
+        doc.turned_faces, doc.entity
+    );
+    let missing = format!(
         "cad_body_incomplete: {faces} of body #{} could not be read from its STEP file, so a result on it would be \
          wrong. The import report names what is missing. Export the part again, or repair the file, and import that.",
         doc.entity
     );
+    let text = if doc.missing_faces > 0 { missing } else { turned };
     BusError::Precondition(PreconditionReason::False, Detail::new(&text))
 }
 
@@ -222,7 +230,7 @@ impl Assets {
         }
         if CadDoc::is(&bytes) {
             let doc = CadDoc::from_bytes(&bytes).ok_or_else(|| corrupt("CAD document"))?;
-            if doc.missing_faces > 0 {
+            if doc.missing_faces > 0 || doc.turned_faces > 0 {
                 return Err(incomplete(&doc));
             }
             let stored = |b: &cad::BlobRef| self.store.blobs().read_object(&b.address, b.bytes);

@@ -42,6 +42,9 @@ pub struct CadDoc {
     /// How many of its faces could not be read. Without them the body has another shape: a distance to
     /// it is wrong wherever a missing face is the nearest one, so whoever measures on it refuses it.
     pub missing_faces: u64,
+    /// How many of its faces the file contradicts itself about, as to the side the material is on. A
+    /// distance to it can have the wrong sign, so whoever measures on it refuses it too.
+    pub turned_faces: u64,
 }
 
 /// Why a payload does not give a body.
@@ -117,6 +120,9 @@ impl CadDoc {
         if self.missing_faces > 0 {
             o.insert("missing_faces".into(), number(&self.missing_faces));
         }
+        if self.turned_faces > 0 {
+            o.insert("turned_faces".into(), number(&self.turned_faces));
+        }
         fid_canon::to_canonical_bytes(&CValue::Obj(o)).ok()
     }
 
@@ -145,6 +151,10 @@ impl CadDoc {
             path: path.iter().map(|v| number(Some(v))).collect::<Option<_>>()?,
             placement,
             missing_faces: match get(&v, "missing_faces") {
+                None => 0,
+                given => number(given)?,
+            },
+            turned_faces: match get(&v, "turned_faces") {
                 None => 0,
                 given => number(given)?,
             },

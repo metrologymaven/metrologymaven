@@ -131,6 +131,8 @@ pub struct SkippedOccurrence {
     pub occurrence: u64,
     /// [`PLACEMENT_UNSUPPORTED`] or [`PLACEMENT_MISSING`].
     pub cause: &'static str,
+    /// How many bodies are missing with it, those of the parts below included.
+    pub bodies: u64,
 }
 
 /// The product structure of a file.
@@ -304,7 +306,7 @@ pub fn read_products(
     let occurrences = occurrences(file, &t, &own, &owner)?;
     for o in occurrences.values().flatten() {
         if let Err(cause) = o.placement {
-            tree.skipped.push(SkippedOccurrence { occurrence: o.number, cause });
+            tree.skipped.push(SkippedOccurrence { occurrence: o.number, cause, bodies: 0 });
         }
     }
     tree.skipped.sort_by_key(|s| s.occurrence);
@@ -602,6 +604,8 @@ fn walk(
     let below = |part: u64| occurrences.get(&part).map(Vec::as_slice).unwrap_or_default();
     // Three colours, over every occurrence whether or not it can be placed.
     let mut done: BTreeSet<u64> = BTreeSet::new();
+    // The bodies of each part with all that is below it.
+    let mut held: BTreeMap<u64, u64> = BTreeMap::new();
     for &start in tree.parts.keys() {
         let mut open: BTreeSet<u64> = BTreeSet::new();
         let mut stack: Vec<(u64, usize)> = Vec::new();
@@ -614,6 +618,9 @@ fn walk(
             let Some(o) = below(part).get(*next) else {
                 open.remove(&part);
                 done.insert(part);
+                let own = tree.parts.get(&part).map_or(0, |p| p.bodies.len() as u64);
+                let all = below(part).iter().filter_map(|o| held.get(&o.child)).fold(own, |a, &b| a.saturating_add(b));
+                held.insert(part, all);
                 stack.pop();
                 continue;
             };
@@ -625,6 +632,11 @@ fn walk(
                 open.insert(o.child);
                 stack.push((o.child, 0));
             }
+        }
+    }
+    for o in occurrences.values().flatten() {
+        if let Some(s) = tree.skipped.iter_mut().find(|s| s.occurrence == o.number) {
+            s.bodies = held.get(&o.child).copied().unwrap_or(0);
         }
     }
     let children: BTreeSet<u64> = occurrences.values().flatten().map(|o| o.child).collect();

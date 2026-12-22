@@ -182,6 +182,9 @@ fn result(plan: &PreparedImport, role: Option<Role>) -> Result<CValue, BusError>
                 let role = if kind == cad::ELEMENT_TYPE { Some(Role::Nominal) } else { role };
                 item.insert(role::KEY.into(), role::value(role));
             }
+            if !plan.comparable(place) {
+                item.insert("comparable".into(), CValue::Bool(false));
+            }
             if let Some(size) = plan.size(place) {
                 item.insert(size.of.as_str().into(), Str(size.count.to_string()));
                 if let Some(extent) = size.extent {
@@ -200,6 +203,9 @@ fn result(plan: &PreparedImport, role: Option<Role>) -> Result<CValue, BusError>
 
 /// A length with five digits that count, and all of those before the point.
 fn short(x: f64) -> String {
+    if x.abs() >= 1e9 {
+        return format!("{x:.3e}");
+    }
     let (mut digits, mut top) = (4usize, x.abs());
     while top >= 10.0 && digits > 0 {
         top /= 10.0;

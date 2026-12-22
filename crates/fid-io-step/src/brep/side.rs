@@ -267,7 +267,8 @@ pub(super) fn look(
 fn nearest(faces: &[&(FaceIx, FaceProjector<'_>)], p: [f64; 3]) -> Option<FaceHit> {
     let mut best: Option<FaceHit> = None;
     for (_, to) in faces {
-        let options = FaceQueryOptions { max_distance: best.as_ref().map(|b| b.distance), ..FaceQueryOptions::default() };
+        let options =
+            FaceQueryOptions { max_distance: best.as_ref().map(|b| b.distance), ..FaceQueryOptions::default() };
         if let Ok(FaceProjection::Hit(h)) = to.project(p, options) {
             if best.as_ref().is_none_or(|b| h.distance < b.distance) {
                 best = Some(h);

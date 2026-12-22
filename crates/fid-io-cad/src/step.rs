@@ -223,53 +223,99 @@ impl Listed<'_> {
         self.drop(kind, o.entity, o.cause, &format!("{of}by #{} {}{why}", o.because, o.because_type))
     }
 
-    fn adjusted(&mut self, body: u64, a: &Adjustment) -> Result<(), IoError> {
-        let value = match (a.code, a.value) {
-            (_, None) => String::new(),
-            (AdjustmentCode::VerticesJoined, Some(v)) => format!(", {v:e} m apart"),
-            (AdjustmentCode::TrimmedAtTolerance, Some(v)) => format!(", {v:e} m"),
-            (AdjustmentCode::ShellNotClosed, Some(v)) => format!(", {v} open edges"),
-            (_, Some(v)) => format!(", {v}"),
-        };
-        self.warn(a.code.as_str(), a.entity, &format!("in body #{body}{value}"))
+    /// One sentence for all entities of a body to which the same applies.
+    fn group(&mut self, what: &str, body: u64, at: &[u64], text: &str) -> Result<(), IoError> {
+        let first = at.first().copied().unwrap_or(body);
+        self.report.warn(
+            &code(what)?,
+            Some(self.at(first)),
+            &UntrustedText::new(&format!("body #{body}: {text} ({})", named(at))),
+        );
+        Ok(())
     }
 
     fn body(&mut self, b: &StepBody) -> Result<(), IoError> {
         for o in &b.omitted {
             self.omitted(o, Some(b.entity))?;
         }
+        if b.incomplete() {
+            let of: Vec<u64> = b.omitted.iter().map(|o| o.entity).collect();
+            let text = format!(
+                "{} could not be read. Nothing can be measured against this body: export the part again, or repair \
+                 the file",
+                many(of.len(), "of its faces")
+            );
+            self.group("body_incomplete", b.entity, &of, &text)?;
+        }
+        if !b.turned.is_empty() {
+            let faces: Vec<u64> = b.turned.iter().copied().collect();
+            let text = format!(
+                "the file contradicts itself about the side the material is on, at {}. Nothing can be measured \
+                 against this body, because a deviation could have the wrong sign: export the part again, or repair \
+                 the file",
+                many(faces.len(), "of its faces")
+            );
+            self.group("faces_turned", b.entity, &faces, &text)?;
+        }
+        let mut blind: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+        b.blind.iter().for_each(|(face, why)| blind.entry(why).or_default().push(*face));
+        for (why, faces) in blind {
+            let n = many(faces.len(), "of its faces");
+            let (what, reason) = match why {
+                "boundary_undecided" => {
+                    ("face_inside_undecided", "it is not known which part of the surface belongs to the body")
+                }
+                "surface_unsupported" => {
+                    ("face_not_comparable", "the surface has a crease inside, for which there is no closest point yet")
+                }
+                _ => ("face_not_comparable", "no closest point could be found on the surface"),
+            };
+            let text = format!("a comparison with this body is refused, because of {n}: {reason}");
+            self.group(what, b.entity, &faces, &text)?;
+        }
+        if !b.approximations.is_empty() {
+            let faces: Vec<u64> = b.approximations.keys().copied().collect();
+            let most = b.approximations.values().fold(0.0, |m: f64, a| m.max(a.max_dev_m));
+            let n = many(faces.len(), "of its faces");
+            let text =
+                format!("{n} are written in a way that was replaced by a close surface, within {}", length(most));
+            self.group("surface_approximated", b.entity, &faces, &text)?;
+        }
+
+        let mut notes: BTreeMap<AdjustmentCode, (Vec<u64>, f64)> = BTreeMap::new();
         for a in &b.adjustments {
-            self.adjusted(b.entity, a)?;
+            let (at, most) = notes.entry(a.code).or_default();
+            at.push(a.entity);
+            *most = most.max(a.value.unwrap_or(0.0));
         }
-        for (face, a) in &b.approximations {
-            let detail = format!("within {:e} m of the exact surface at {} points", a.max_dev_m, a.samples);
-            self.warn("surface_approximated", *face, &detail)?;
+        for (what, (at, most)) in &notes {
+            self.group(what.as_str(), b.entity, at, &adjusted(*what, at.len(), *most))?;
         }
+
         let checked = match &b.validation {
             Ok(v) => v,
-            Err(why) => return self.warn(&words(why), b.entity, "the topology was not checked"),
+            Err(why) => {
+                let text = "the shape could not be checked. A result can be wrong without a warning";
+                return self.group(&words(why), b.entity, &[], text);
+            }
         };
+        let mut found: BTreeMap<&str, (DefectKind, Vec<u64>, f64)> = BTreeMap::new();
         for d in &checked.defects {
-            let face = d.second().and_then(number).map_or(String::new(), |f| format!(", face #{f}"));
-            let value = distance(d).map_or(String::new(), |v| format!(", {v:e} m"));
-            let at = number(d.entity()).unwrap_or(b.entity);
-            self.warn(&words(d.kind().code()), at, &format!("in body #{}{face}{value}", b.entity))?;
-        }
-        if checked.truncated > 0 {
-            self.warn("more_defects", b.entity, &checked.truncated.to_string())?;
-        }
-        for u in &checked.unchecked {
-            let at = number(&u.entity).unwrap_or(b.entity);
-            if u.check == DefectKind::SelfIntersectingLoop {
-                let what = "it is not known which part of its surface belongs to the body, so a comparison that needs this face is refused";
-                self.warn(
-                    "face_inside_undecided",
-                    at,
-                    &format!("in body #{}: {what} ({})", b.entity, words(u.reason)),
-                )?;
+            // What the comparison does not need is no defect for it, and what it needs was named above.
+            if matches!(d.kind(), DefectKind::PcurveFailed | DefectKind::SeamWinding) {
                 continue;
             }
-            self.warn(&words(u.reason), at, &format!("check {} of body #{}", words(u.check.code()), b.entity))?;
+            let (_, at, most) = found.entry(d.kind().code()).or_insert((d.kind(), Vec::new(), 0.0));
+            at.push(number(d.entity()).unwrap_or(b.entity));
+            *most = most.max(distance(d).unwrap_or(0.0));
+        }
+        for (name, (kind, at, most)) in &found {
+            let text = defect(*kind, at.len(), *most, !b.turned.is_empty());
+            self.group(&words(name), b.entity, at, &text)?;
+        }
+        if checked.truncated > 0 {
+            let text = format!("{} more defects of the file are not listed", checked.truncated);
+            self.group("more_defects", b.entity, &[], &text)?;
         }
         Ok(())
     }
@@ -284,8 +330,15 @@ impl Listed<'_> {
         for (kind, n) in &b.unused {
             self.report.warn(&code("not_a_body")?, None, &UntrustedText::new(&format!("{n} {kind}")));
         }
-        for w in &b.warnings {
-            self.warn(w.code, w.entity, &format!("{:e}", w.value))?;
+        if let Some(w) = b.warnings.first() {
+            let most = b.warnings.iter().fold(0.0, |m: f64, w| m.max(w.value));
+            let at: Vec<u64> = b.warnings.iter().map(|w| w.entity).collect();
+            let what = format!(
+                "{} not exactly square and were made square, by at most {most:.1e} of a radian ({})",
+                if at.len() == 1 { "1 axis system is" } else { "axis systems are" },
+                named(&at)
+            );
+            self.warn(w.code, w.entity, &what)?;
         }
         Ok(())
     }
@@ -301,6 +354,103 @@ fn words(code: &str) -> String {
         out.push(c.to_ascii_lowercase());
     }
     out
+}
+
+/// `1 of its faces`, `12 of its faces`.
+fn many(n: usize, what: &str) -> String {
+    format!("{n} {what}")
+}
+
+/// The first entities of a list: `#4, #7 and 12 more`.
+fn named(at: &[u64]) -> String {
+    const SHOWN: usize = 8;
+    let mut first: Vec<u64> = at.to_vec();
+    first.dedup();
+    let more = first.len().saturating_sub(SHOWN);
+    first.truncate(SHOWN);
+    let list = first.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+    match (list.is_empty(), more) {
+        (true, _) => "the whole body".into(),
+        (_, 0) => list,
+        _ => format!("{list} and {more} more"),
+    }
+}
+
+/// A small length for a person.
+fn length(m: f64) -> String {
+    match m {
+        m if m >= 1e-3 => format!("{:.3} mm", m * 1e3),
+        m if m >= 1e-6 => format!("{:.2} um", m * 1e6),
+        _ => format!("{:.2} nm", m * 1e9),
+    }
+}
+
+/// What was changed to make a body of the file, and what that means for a result.
+fn adjusted(what: AdjustmentCode, n: usize, most: f64) -> String {
+    let same = "The shape is the same";
+    match what {
+        AdjustmentCode::VerticesJoined => {
+            format!("{n} corners were joined with a corner at most {} away. {same}", length(most))
+        }
+        AdjustmentCode::EdgeWithoutLength => format!("{n} edges have no length and were left out. {same}"),
+        AdjustmentCode::EdgeSharedByMany => format!(
+            "{n} edges have more than two faces, or two that run along them the same way. Beside them the side of \
+             the material can be unknown, and a point there gets no sign"
+        ),
+        AdjustmentCode::EdgeSharedByShells => format!("{n} edges are shared by several shells. {same}"),
+        AdjustmentCode::ShellNotClosed => format!(
+            "the shell is said to be closed and is open at {most} edges. Near them a deviation can go to the edge \
+             and not to a face"
+        ),
+        AdjustmentCode::VertexLoopLeftOut => format!("{n} outlines are one point and were left out. {same}"),
+        AdjustmentCode::SeveralOuterBounds => format!("{n} faces name more than one outer outline. {same}"),
+        AdjustmentCode::TrimmedAtTolerance => format!(
+            "{n} edges lie at most {} off their faces. Beside them a deviation can be off by that much",
+            length(most)
+        ),
+        AdjustmentCode::EntityUsedTwice => format!("{n} faces or outlines are used twice. {same}"),
+        AdjustmentCode::ShellTurned => format!(
+            "CHECK THE SIGN: the file has the body inside out, with the material on the outside, and it was turned \
+             round. Its {most} faces are the same"
+        ),
+        AdjustmentCode::SideUnknown => {
+            "it could not be checked on which side of the surface the material is. Check the sign of a deviation".into()
+        }
+    }
+}
+
+/// What a defect of the file means for a result.
+fn defect(what: DefectKind, n: usize, most: f64, turned: bool) -> String {
+    match what {
+        DefectKind::OpenLoop => format!(
+            "{n} outlines of faces have a gap of at most {}. Beside it a deviation can be off by that much",
+            length(most)
+        ),
+        DefectKind::SelfIntersectingLoop => format!(
+            "{n} outlines of faces touch or cross themselves. If one crosses itself, a point there can be compared \
+             with a part of the surface that is not on the body"
+        ),
+        DefectKind::EdgeOffSurface => format!(
+            "{n} edges lie at most {} off their faces. Beside them a deviation can be off by that much",
+            length(most)
+        ),
+        DefectKind::PcurveMismatch => format!(
+            "{n} edges lie at most {} beside the outlines that the file has for the same faces. Beside them a \
+             deviation can be off by that much",
+            length(most)
+        ),
+        DefectKind::InconsistentOrientation if !turned => format!(
+            "{n} edges have faces whose outlines do not run as on a flat face. Seen from outside the body is the \
+             right way round"
+        ),
+        DefectKind::InconsistentOrientation => {
+            format!("{n} edges have two faces that do not agree about the side the material is on")
+        }
+        DefectKind::DanglingEdge => {
+            format!("{n} edges have a face on one side only. Near them a deviation can go to the edge")
+        }
+        _ => format!("{n} edges have more than two faces. Beside them a point can get no sign"),
+    }
 }
 
 /// How far a defect is off, if it has a distance that could be measured.
@@ -420,7 +570,10 @@ impl Reader for StepReader {
             Err(Refused::Cancelled) => return Err(IoError::Io { kind: std::io::ErrorKind::Interrupted, at: end }),
             Err(Refused::Reader(e)) => return Err(e),
             Err(Refused::File("unit_required", ..)) => return Err(IoError::UnitRequired),
-            Err(Refused::File(code, at, about)) => return Err(sink.reject(code, at, [about])),
+            Err(Refused::File(code, at, about)) => {
+                let about = about.strip_prefix(code).and_then(|a| a.strip_prefix(": ")).unwrap_or(&about).to_string();
+                return Err(sink.reject(code, at, [about]));
+            }
         };
         sink.source().budget_mut().charge_alloc(budget.alloc_used(), end)?;
         let unit = header.provenance_unit(&options).map_err(|e| match e.code() {
@@ -476,7 +629,13 @@ impl Reader for StepReader {
 
         let numbers: BTreeSet<u64> = build.bodies.iter().map(|b| b.entity).collect();
         for s in &tree.skipped {
-            listed.drop("cad.instance", s.occurrence, s.cause, "")?;
+            let why = if s.cause == fid_io_step::asm::PLACEMENT_MISSING {
+                "the file does not say where the part is"
+            } else {
+                "the part is mirrored or scaled, which is not supported"
+            };
+            let bodies = if s.bodies == 1 { "1 body is".into() } else { format!("{} bodies are", s.bodies) };
+            listed.drop("cad.instance", s.occurrence, s.cause, &format!("{why}, so {bodies} missing here"))?;
         }
 
         let mut stored: BTreeMap<u64, BlobRef> = BTreeMap::new();
@@ -493,12 +652,6 @@ impl Reader for StepReader {
         }
         let map = sink.add_part(&entity_map(&build, &source)?)?;
         sink.declare("step_entity_map", UntrustedText::new(map.as_str()));
-
-        for b in build.bodies.iter().filter(|b| b.incomplete()) {
-            let n = b.omitted.len();
-            let what = format!("{n} of its faces could not be read, so it cannot be measured against");
-            listed.warn("body_incomplete", b.entity, &what)?;
-        }
 
         let bodies: BTreeMap<u64, &StepBody> = build.bodies.iter().map(|b| (b.entity, b)).collect();
         let mut sizes = Sizes::default();
@@ -520,11 +673,15 @@ impl Reader for StepReader {
                     path: i.path.clone(),
                     placement: Some(i.world).filter(|w| *w != Rigid::IDENTITY),
                     missing_faces: made.omitted.len() as u64,
+                    turned_faces: made.turned.len() as u64,
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
                 let name = name.unwrap_or_else(|| UntrustedText::new(""));
                 sink.add_entity(ELEMENT_TYPE, &name, &payload, end, listed.report)?;
                 sink.size_in_metres(sizes.of(made, &i.world));
+                if made.incomplete() || !made.turned.is_empty() || !made.blind.is_empty() {
+                    sink.not_comparable();
+                }
             }
         }
         for entity in numbers.difference(&placed) {

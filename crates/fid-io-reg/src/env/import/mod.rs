@@ -714,6 +714,8 @@ pub struct StageSink<'s, 'b> {
     entities: Vec<StagedEntity>,
     /// By the place of the entity in `entities`.
     sizes: BTreeMap<usize, (SizeIn, ElementSize)>,
+    /// The places of the entities that a comparison refuses.
+    not_comparable: BTreeSet<usize>,
     parts: BTreeSet<Digest>,
     /// What the reader needs to know first.
     asks: Option<(&'static str, crate::ReportText)>,
@@ -863,6 +865,11 @@ impl<'s> StageSink<'s, '_> {
     /// Says how large the entity is that was staged last, with lengths in metres.
     pub fn size_in_metres(&mut self, size: ElementSize) {
         self.size(SizeIn::Metres, size);
+    }
+
+    /// Says that a comparison refuses the entity that was staged last. A warning says why.
+    pub fn not_comparable(&mut self) {
+        self.not_comparable.extend(self.entities.len().checked_sub(1));
     }
 
     fn size(&mut self, unit: SizeIn, size: ElementSize) {
@@ -1451,6 +1458,7 @@ pub struct PreparedImport {
     out: ImportOutput,
     unit: LengthUnit,
     sizes: BTreeMap<usize, ElementSize>,
+    not_comparable: BTreeSet<usize>,
     parts: Vec<Digest>,
     manifest: Vec<u8>,
     alloc_charged: u64,
@@ -1481,6 +1489,12 @@ impl PreparedImport {
     /// `None` when its reader does not say it.
     pub fn size(&self, place: usize) -> Option<&ElementSize> {
         self.sizes.get(&place)
+    }
+
+    /// Whether the entity at `place` can be compared with, as far as its reader knows
+    /// ([`StageSink::not_comparable`]).
+    pub fn comparable(&self, place: usize) -> bool {
+        !self.not_comparable.contains(&place)
     }
 
     /// The bytes of the blob manifest (stored unless a dry run).
@@ -1819,6 +1833,7 @@ fn prepare_with<R: Reader + ?Sized>(
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
         sizes: BTreeMap::new(),
+        not_comparable: BTreeSet::new(),
         parts: BTreeSet::new(),
         asks: None,
         declared_unit: None,
@@ -1853,6 +1868,7 @@ fn prepare_with<R: Reader + ?Sized>(
         blobs,
         mut entities,
         sizes,
+        not_comparable,
         parts,
         asks,
         declared_unit,
@@ -1976,6 +1992,7 @@ fn prepare_with<R: Reader + ?Sized>(
         out: ImportOutput { report, event },
         unit: length,
         sizes: sizes.into_iter().map(|(place, (unit, size))| (place, in_file_unit(unit, size, length))).collect(),
+        not_comparable,
         parts: parts.into_iter().collect(),
         manifest,
         alloc_charged: budget.alloc_used(),
