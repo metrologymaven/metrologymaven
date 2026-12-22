@@ -1,4 +1,4 @@
-# TEMPORARY, to be deleted: machine-settings.yml with the commit of another branch.
+# TEMPORARY, to be deleted (second try): machine-settings.yml with the commit of another branch.
 name: settings-try
 on:
   push:
