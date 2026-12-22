@@ -42,6 +42,6 @@ A name that somebody types is resolved before the call, so the entry has the ID,
 
 ## Not done yet
 
-- Point 3 for replay: the bus of this branch has no replay. It belongs where the bus is told that it repeats a recorded entry.
+- Point 3 for replay: `journal.replay_exact@1` runs each entry on the state that it was made on, where its entities exist, so the check changes nothing there. A bus that repeats an entry on another state has to leave the check out.
 - Groups and stages have IDs and names too, but are not in the list of elements. Their parameters are not marked yet, since a name could not be found.
 - Alignments by name: `align.list_alignments@1` gives them no name. That comes first, by the owner of `align.*`.
