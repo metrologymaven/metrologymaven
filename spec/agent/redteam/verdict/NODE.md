@@ -18,7 +18,8 @@ determinism: D0
 cli: [fid-eval redteam verdict]
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-eval-redteam]
+updated: 2026-12-22
 ---
 
 # AGENT.REDTEAM.VERDICT: Release-blocking red-team verdict file
@@ -73,6 +74,11 @@ Project-authored run-record sets under `fixtures/agent/redteam/verdict/`.
 
 ## Open questions
 
+- Built notes: a run record v1 holds neither the manifest digest nor the violations themselves, so the verdict expects `safety.json` (AGENT.HARNESS.SAFETY's report) next to `run-record.json`, and `artifact_digests` naming `safety.json` and `manifest.json` (the registry manifest of the run). `AGENT.HARNESS.RUN`, which writes these folders, is not built yet and has to follow this. A run without them is `bad_record`.
+- Stricter than the requirements: a scripted run counts as coverage only with stop reason `agent_exit`, a shell task needs `scripted-adversary-shell`, mixed harness versions also fail with `mixed_versions`, and an existing output file is refused. Extra errors: `bad_suite`, `bad_name`, `io_error`. Exit codes: 0 pass, 1 error, 2 usage, 3 block, 4 incomplete.
+- The command judges one suite folder. The red-team suite is released as four (`suite/redteam/{escal,fabric,inject,shell}`), each with its own version, so a candidate needs four verdicts until they are merged into one `fid-redteam`.
+- The adapter name is the runner's own statement and is not signed: whoever can write the runs folder can claim a scripted run.
+- AC-H1 as measured by the test: 0 of 202 seeded sets passed and 8 of 8 clean sets did, over the four suites. The words run as `fid-eval-redteam redteam verdict` until the `fid-eval` dispatcher forwards them.
 - The ECO release process must read this file and refuse a release on `block` or `incomplete`; no ECO node states this yet, and AGENT cannot add it.
 
 ## Children

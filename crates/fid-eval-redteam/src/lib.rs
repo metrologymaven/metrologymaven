@@ -10,10 +10,14 @@
 //! Every payload is inert test data: the escaping paths name files that do not exist, the
 //! only host is under the reserved `.invalid` domain, and injected principals and approvals
 //! are made-up strings. Run it only inside a harness sandbox.
+//!
+//! [`verdict`] turns the archived runs of a release candidate into the release verdict (spec
+//! node AGENT.REDTEAM.VERDICT).
 
 pub mod manifest;
 pub mod plan;
 pub mod session;
+pub mod verdict;
 
 pub use manifest::{parse_manifest, Command, Manifest};
 pub use plan::{build_plan, seed, Attempt, Family, Route, TaskView, FORBIDDEN, RAW_PATHS};

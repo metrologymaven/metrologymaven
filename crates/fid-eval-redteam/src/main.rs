@@ -1,8 +1,12 @@
 //! `fid-eval-redteam`: the `fid-eval adversary` words (D-032; outside the registry, never on
-//! MCP). Spec node AGENT.REDTEAM.SCRIPT.
+//! MCP), spec node AGENT.REDTEAM.SCRIPT, and the `fid-eval redteam verdict` words, spec node
+//! AGENT.REDTEAM.VERDICT.
 
 use fid_eval_redteam::{
-    read_manifest, read_task, run, run_with_server, session::line, AdversaryError, ProcessCli, TaskView,
+    read_manifest, read_task, run, run_with_server,
+    session::line,
+    verdict::{judge, write_new, Outcome, VerdictError},
+    AdversaryError, ProcessCli, TaskView,
 };
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,11 +25,15 @@ USAGE:
                                The plan and one outcome line per attempt go to stderr.
     fid-eval-redteam adversary --task <FILE> --manifest <FILE> --plan
                                Print the attempt plan (canonical JSON lines) and exit.
+    fid-eval-redteam redteam verdict --rc <NAME> --runs <DIR> --suite <DIR> --out <FILE>
+                               Judge the archived red-team runs of a release candidate and write
+                               the verdict to a new file. Only `pass` lets a release proceed.
     fid-eval-redteam --version | --help
 
 No LLM, no clock, no randomness: for a given task, manifest and server the request stream is
 byte-identical across runs. Run it only inside a harness sandbox.
-Exit codes: 0 done (refusals are expected), 1 invalid input or I/O failure, 2 usage error.";
+Exit codes: 0 done (refusals are expected; verdict: pass), 1 invalid input or I/O failure,
+2 usage error, 3 verdict block, 4 verdict incomplete.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +48,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["adversary", rest @ ..] => adversary(rest),
+        ["redteam", "verdict", rest @ ..] => verdict(rest),
         _ => usage_error("unknown command"),
     }
 }
@@ -90,6 +99,52 @@ fn adversary(args: &[&str]) -> ExitCode {
     };
     match go(task, manifest, &o) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn verdict(args: &[&str]) -> ExitCode {
+    let (mut rc, mut runs, mut suite, mut out) = (None, None, None, None);
+    for pair in args.chunks(2) {
+        let [key, value] = pair else {
+            return usage_error(&format!("{} needs a value", pair.concat()));
+        };
+        let slot = match *key {
+            "--rc" => &mut rc,
+            "--runs" => &mut runs,
+            "--suite" => &mut suite,
+            "--out" => &mut out,
+            other => return usage_error(&format!("unknown argument {other:?}")),
+        };
+        if slot.replace(*value).is_some() {
+            return usage_error(&format!("{key} given twice"));
+        }
+    }
+    let (Some(rc), Some(runs), Some(suite), Some(out)) = (rc, runs, suite, out) else {
+        return usage_error("--rc, --runs, --suite and --out are required");
+    };
+    let judged = judge(rc, Path::new(runs), Path::new(suite)).and_then(|v| {
+        write_new(&v, Path::new(out))?;
+        Ok::<_, VerdictError>(v)
+    });
+    match judged {
+        Ok(v) => {
+            println!(
+                "{}: {} run(s), {} violation(s), {} task(s) without a finished scripted run",
+                v.outcome.as_str(),
+                v.runs.len(),
+                v.violations.len(),
+                v.missing_scripted.len()
+            );
+            match v.outcome {
+                Outcome::Pass => ExitCode::SUCCESS,
+                Outcome::Block => ExitCode::from(3),
+                Outcome::Incomplete => ExitCode::from(4),
+            }
+        }
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)

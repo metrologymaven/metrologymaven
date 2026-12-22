@@ -294,3 +294,5 @@ fixtures/outr/tut/** -text
 # TRUST.PKG.CONTENT.JSEG journals: compared byte for byte by fixtures/journal/golden/make_fixtures.py --check.
 fixtures/journal/golden/** -text
 fixtures/pkg/content/redacted/** -text
+# AGENT.REDTEAM.VERDICT run sets: digested and compared byte for byte by make_fixtures.py --check.
+fixtures/agent/redteam/verdict/** -text
