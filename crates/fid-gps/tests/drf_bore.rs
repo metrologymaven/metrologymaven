@@ -147,6 +147,46 @@ fn a_refused_held_cylinder_says_why() {
     }
 }
 
+/// Lying shafts with few points on a short length: the smallest cylinder can turn far away from the shaft. Such a one is
+/// refused with the reason, and every accepted axis is near the planted one (the second review of 526054693).
+#[test]
+fn a_short_shaft_with_few_points() {
+    let mut x = 88_172_645_463_325_253u64;
+    let mut u = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let hold = Hold::Across { normal: [0.0, 0.0, 1.0], near: [1.0, 0.0, 0.0], height: None };
+    let (mut loose, mut dense) = (0, 0);
+    for k in 0..400 {
+        // Mostly few points; now and then 100, all of which have to do.
+        let n = if k % 40 == 0 { 100 } else { [8, 12][k % 2] };
+        let (long, part) = ([0.004, 0.008, 0.016][(k / 2) % 3], if n < 100 && k % 4 > 1 { 0.6 } else { 1.0 });
+        let mut q = Vec::new();
+        for i in 0..n {
+            let a = TAU * part * (f64::from(i) * 0.618_033_988_749).fract();
+            let r = 0.004 + 5e-6 * (u() - 0.5);
+            q.extend([long * u(), r * a.cos(), 0.03 + r * a.sin()]);
+        }
+        match simulate_held("L", CylinderSide::External, &q, &hold, None) {
+            Ok((m, _, _)) => {
+                // Four times the form over the length, which the points do not fill, and the error of their own axis.
+                let turn = m.direction[1].abs().asin();
+                assert!(turn < 8.0 * 5e-6 / long, "{k}: {turn} rad");
+                dense += usize::from(n == 100);
+            }
+            Err(e) => {
+                assert_eq!(e.code(), "flagged_fit", "{k}: {e}");
+                loose += usize::from(e.to_string().contains("do not hold the direction"));
+                assert!(n < 100, "{k}: {e}");
+            }
+        }
+    }
+    assert!(loose > 0 && dense == 10, "{loose} {dense}");
+}
+
 /// Holds with a place: the hole of the frame at its basic distance from a parallel axis, and at its basic place.
 #[test]
 fn a_hole_held_at_a_place() {

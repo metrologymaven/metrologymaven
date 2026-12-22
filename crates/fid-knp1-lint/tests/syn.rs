@@ -486,6 +486,7 @@ fn a_name_of_another_module_is_no_cycle() {
     for src in [
         "use crate::S;\npub fn g(x: f64) -> f64 { S::max(x, 1.0) }\n",
         "use crate::S;\npub fn g(x: f64) -> f64 { S::clamp(x, 0.0, 1.0) }\n",
+        "use crate::S;\npub fn g(x: f64, y: f64) -> f64 { <S>::max(x, y) }\n",
         "mod t { pub type F = f64; }\nmod a { use super::t::F as t; pub fn g(x: f64) -> f64 { t::max(x, 1.0) } }\n",
     ] {
         assert!(one(src).findings.iter().any(|f| f.line == 2), "{src}");

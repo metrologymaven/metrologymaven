@@ -644,6 +644,38 @@ fn nearly_round_cams() {
     assert!((1..16).contains(&marked), "{marked}");
 }
 
+/// Straight edges with a groove, measured in part and beside their place: the slide is searched. The zone is the planted
+/// one, or the fit says that it may not be.
+#[test]
+fn edges_with_a_groove() {
+    let mut marked = 0;
+    for (deep, wide) in [(2e-5, 1e-3), (1e-4, 3e-3)] {
+        let c = [[-0.05, 0.0], [0.015, 0.0], [0.015, -deep], [0.015 + wide, -deep], [0.015 + wide, 0.0], [0.05, 0.0]];
+        let nominal = Nominal { corners: c.to_vec(), closed: false };
+        let mut at = vec![0.0];
+        for w in c.windows(2) {
+            at.push(at[at.len() - 1] + (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
+        }
+        for (part, off) in [(1.0, 0.003), (0.8, 0.002), (0.8, 0.02)] {
+            let p: Vec<f64> = (0..100)
+                .flat_map(|j| {
+                    let s = part * (f64::from(j) + 0.5) / 100.0 * at[5];
+                    let i = at.partition_point(|x| *x <= s) - 1;
+                    let (a, b, l) = (c[i], c[i + 1], at[i + 1] - at[i]);
+                    let (t, e) = ((s - at[i]) / l, 1e-7 * f64::from(j * j + 1).sin());
+                    let d = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+                    [a[0] + t * l * d[0] - e * d[1] + off, a[1] + t * l * d[1] + e * d[0], 0.0]
+                })
+                .collect();
+            let pts = PointsView::new(&p, None).unwrap();
+            let m = fit_mz_curve(&pts, &mz(), &nominal, &CurveOptions::new(5e-3), None).unwrap();
+            assert!(m.width < 2.1e-7 || m.local_optimum_only, "{deep} {part} {off}: {:e}", m.width);
+            marked += usize::from(m.width >= 2.1e-7);
+        }
+    }
+    assert!(marked <= 1, "{marked}");
+}
+
 /// Curves that move along themselves have a zone and no place; and a gate that is wide by mistake.
 #[test]
 fn curves_with_play() {
@@ -771,7 +803,7 @@ const PINS: [&str; 4] = [
     "sha256:895c0e8c78b7610f479c022a1d8d1b2f8f743067f8fc70ad6026a3c3e7ac4b10",
     "sha256:3c1c499636b44f176e788bc1bf6c08ac1d7cf651dac7977e0651c748cdbca309",
     "sha256:fa5f6a6b26def8c9d4169599cc804f7dced6dd32039efb2736ef30794787f84d",
-    "sha256:92ed35a6193c3ebc4fc120d986bb3a27f0ab3eac9e0a723a5e236129e8115fc0",
+    "sha256:018eb38cb7dd5f4f82328120191583c1ddb00b890525dfa4b26681d79ed4f350",
 ];
 
 /// `cargo test --release -p fid-fit --test mz_ext -- --ignored --nocapture`

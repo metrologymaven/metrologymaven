@@ -269,7 +269,7 @@ impl fmt::Display for FitError {
             FitError::InvalidParams { field } => write!(f, "fit: invalid parameter {field}"),
             FitError::Undefined { reason: reason @ "no_feasible_tangent" } => write!(
                 f,
-                "fit: undefined ({reason}): no such cylinder has its axis within half a radius of the least-squares one; farther axes were not searched"
+                "fit: undefined ({reason}): there is no such cylinder with its axis within half a radius of the least-squares one; whether there is one with an axis farther away was not looked at"
             ),
             FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(

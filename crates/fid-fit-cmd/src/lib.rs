@@ -220,7 +220,7 @@ pub fn fit_error(e: &FitError) -> BusError {
             fid_fit::ls_torus::DEFAULT_MAX_AXIS_U_RAD,
         )),
         FitError::MultiStartFailed { .. } => {
-            unmet(&format!("{m}: a given value that does not suit the points is a usual reason"))
+            unmet(&format!("{m}: check any value that was given with the call against the points"))
         }
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
         FitError::NonFinite { .. }

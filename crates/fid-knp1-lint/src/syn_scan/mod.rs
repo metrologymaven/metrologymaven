@@ -1508,7 +1508,7 @@ impl<'a> Scan<'a> {
         };
         let (rs, overflow) = self.resolve(segs, absolute);
         if overflow {
-            self.parse_hit(first, "alias chain is cyclic, too deep or too wide to resolve");
+            self.parse_hit(first, "the scan cannot tell what the name stands for: its alias chain is cyclic, too deep or too wide, or may end at a float type of another file");
         }
         let aliased = rs.len() != 1 || rs.first().map(Vec::as_slice) != Some(segs);
         let shown = segs.join("::");
@@ -1905,7 +1905,7 @@ impl<'a> Scan<'a> {
         let (rs, overflow) = self.resolve(&l.segs, l.absolute);
         let first = l.toks.first().copied().unwrap_or(star);
         if overflow {
-            self.parse_hit(first, "alias chain is cyclic, too deep or too wide to resolve");
+            self.parse_hit(first, "the scan cannot tell what the name stands for: its alias chain is cyclic, too deep or too wide, or may end at a float type of another file");
         }
         let shown = if l.segs.is_empty() { "::".to_string() } else { l.segs.join("::") };
         for (rule, pat) in patterns(P::Module) {
@@ -2174,7 +2174,13 @@ impl<'a> Scan<'a> {
                 Some(Kind::Lt) => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return self.floaty(k, gt);
+                        // `<S>::max` with an `S` of another file, which can be a float type.
+                        let elsewhere = |s: &str| {
+                            let of = self.aliases.get(s);
+                            of.is_some_and(|ts| ts.iter().any(|t| names_itself_elsewhere(t, s).is_some()))
+                        };
+                        let lone = k + 2 == gt && self.ident(k + 1).is_some_and(elsewhere);
+                        return lone || self.floaty(k, gt);
                     }
                 }
                 None => return true,

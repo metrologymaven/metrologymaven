@@ -236,6 +236,15 @@ impl Curve {
         Ok(Near { d: side * d, n, at: s.from + t })
     }
 
+    /// Of an open curve the direction from its first corner to its last and their distance; `None` for a closed one and
+    /// for one that ends where it begins.
+    pub(super) fn chord(&self) -> Result<Option<(V2, f64)>, FitError> {
+        let (Some(a), Some(b)) = (self.pieces.first(), self.pieces.last()) else { return Ok(None) };
+        let d = [(b.a[0] + b.len * b.d[0]) - a.a[0], (b.a[1] + b.len * b.d[1]) - a.a[1]];
+        let l = f::hypot(d[0], d[1])?;
+        Ok((!self.closed && l > 1e-9 * self.length).then(|| (d.map(|x| x / l), l)))
+    }
+
     /// The normal of the curve near `p` as if it were rounded: between the mean normals of the two corners of
     /// the nearest piece, where the curve bends by less than [`SMOOTH`] there, else that of the piece. The
     /// pieces that stand for a circle do not hold it against a turn; their own normals would seem to.

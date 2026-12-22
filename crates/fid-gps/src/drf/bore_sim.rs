@@ -24,12 +24,18 @@
 //! a second plane or bore. Its optimum is proven over the region of [`HELD_REGION`] of the radius about the start, up to
 //! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}` with the reason. So is one that is
 //! not about the feature: with a radius or a form that differs by more than [`HELD_FORM`] from the least-squares
-//! radius of the points seen along the start axis. A held axis cannot follow a feature that is not where the hold
+//! radius of the points seen along the start axis; and one that is free to turn and has a form of more than
+//! [`HELD_LOOSE`] times that about the points' own least-squares axis, because a few points let the envelope turn away
+//! from the feature. A held axis cannot follow a feature that is not where the hold
 //! puts it.
 
 use fid_fit::axis_span::{held_axis_span, mcc_axis_span, mic_axis_span, AxisSpan};
-use fid_fit::contract::{Constraint, FitParams, FitResult, FittedFeature, Method, PointsView};
+use fid_fit::contract::{
+    foot_of_perpendicular, unit_direction, Constraint, FitError, FitParams, FitResult, FittedFeature, Method,
+    PointsView,
+};
 use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REACH};
+use fid_fit::ls_cyl::fit_cylinder;
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, to_fit_result, MicCylinder};
@@ -55,6 +61,11 @@ pub const HELD_GAP: f64 = 0.01;
 /// The largest form of a held cylinder, and the largest difference of its radius from the least-squares one, as
 /// parts of that one \[unverified\].
 pub const HELD_FORM: f64 = 0.2;
+
+/// The largest form of the points about a held axis that is free to turn, in units of their form about the
+/// least-squares axis that is turned as the hold allows \[unverified\]. With more the axis went where the points do not
+/// put it: a few of them do not stop the envelope from turning.
+pub const HELD_LOOSE: f64 = 4.0;
 
 /// The algorithm ID of the bore simulator, `fit.cylinder.mi@1.0.0` (`fid-fit`'s ID).
 pub fn mic_algorithm_id() -> String {
@@ -220,6 +231,59 @@ pub fn accept_held(
     Ok((accepted, ev))
 }
 
+/// The form of the points about their own least-squares axis, made square to `normal`: what a held cylinder that is
+/// about the feature shows but for a small factor.
+fn own_form(label: &str, pts: &PointsView<'_>, normal: V3) -> Result<f64, SimError> {
+    let error = |e| fit_error(label, e);
+    let m = fit_cylinder(pts, &FitParams::new(Method::LeastSquares), None).map_err(error)?;
+    let FittedFeature::Cylinder { p, d, .. } = m.result.feature else {
+        return Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" });
+    };
+    let n = unit_direction(normal).map_err(error)?;
+    let dot = |a: &V3, b: &V3| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    let (axis, off) = (d, dot(&d, &n));
+    let d = unit_direction([d[0] - off * n[0], d[1] - off * n[1], d[2] - off * n[2]]).map_err(error)?;
+    // Through the point of the axis beside the middle of the points, about which the turn moves them least.
+    let count = pts.len() as f64;
+    let mut c = [0.0; 3];
+    for q in pts.xyz().chunks_exact(3) {
+        for k in 0..3 {
+            c[k] += q[k] / count;
+        }
+    }
+    let foot = foot_of_perpendicular(c, p, axis).map_err(error)?;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for q in pts.xyz().chunks_exact(3) {
+        let w = [q[0] - foot[0], q[1] - foot[1], q[2] - foot[2]];
+        let t = dot(&w, &d);
+        let across = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
+        let r = fid_num::f::sqrt(dot(&across, &across)).map_err(|e| error(e.into()))?;
+        lo = if r < lo { r } else { lo };
+        hi = if r > hi { r } else { hi };
+    }
+    Ok(hi - lo)
+}
+
+/// Refuses a held cylinder that is free to turn and whose axis went where its points do not put it ([`HELD_LOOSE`]).
+fn accept_turn(label: &str, m: &HeldCylinder, pts: &PointsView<'_>) -> Result<(), SimError> {
+    let Hold::Across { normal, .. } = m.hold else { return Ok(()) };
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for r in &m.residuals {
+        lo = if *r < lo { *r } else { lo };
+        hi = if *r > hi { *r } else { hi };
+    }
+    let (form, own) = (hi - lo, own_form(label, pts, normal)?);
+    if form <= HELD_LOOSE * own + PROVEN_ABS {
+        return Ok(());
+    }
+    Err(SimError::HeldFit {
+        label: label.to_owned(),
+        why: format!(
+            "the points do not hold the direction of the axis: the best cylinder has a form of {form:.4e} m about it, and about their own axis they show {own:.4e} m. Measure more points, all around and over a longer part of the feature"
+        ),
+    })
+}
+
 /// The simulator of a bore or shaft whose axis is held, with the bounds on its axis.
 pub fn simulate_held(
     label: &str,
@@ -232,6 +296,7 @@ pub fn simulate_held(
     let m = held(label, side, &pts, hold)?;
     let orientation = if matches!(hold, Hold::Across { .. }) { Orientation::AboutZ } else { Orientation::Fixed };
     let (_, ev) = accept_held(label, &m, orientation)?;
+    accept_turn(label, &m, &pts)?;
     let span = held_axis_span(&pts, &m, projected).map_err(|e| fit_error(label, e))?;
     Ok((m, ev, span))
 }
@@ -241,7 +306,13 @@ fn held(label: &str, side: CylinderSide, pts: &PointsView<'_>, hold: &Hold) -> R
         CylinderSide::Internal => Side::Inscribed,
         CylinderSide::External => Side::Circumscribed,
     };
-    fit_held_cylinder(pts, side, hold, HELD_REGION).map_err(|e| fit_error(label, e))
+    fit_held_cylinder(pts, side, hold, HELD_REGION).map_err(|e| match e {
+        FitError::UnboundedEnvelope { .. } => SimError::HeldFit {
+            label: label.to_owned(),
+            why: "unbounded_envelope: the points do not enclose the axis, and the best cylinder is at the end of the region that is searched. Measure points all around the feature and over a longer part of it".to_owned(),
+        },
+        e => fit_error(label, e),
+    })
 }
 
 /// The axis square to `z` and free about it, near `nominal`: a cross hole or a lying shaft on a first plane.
@@ -255,6 +326,7 @@ pub(super) fn across_z(
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = held(label, side, &pts, &Hold::Across { normal: z, near: nominal, height: None })?;
     let (_, ev) = accept_held(label, &m, Orientation::AboutZ)?;
+    accept_turn(label, &m, &pts)?;
     let id = m.algorithm.to_string();
     let alg = AlgId::parse(&id).map_err(|_| SimError::UnsupportedSimulator { alg: id })?;
     Ok((m.point, m.direction, ev, alg))
