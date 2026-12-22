@@ -73,10 +73,14 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 
 ### Pinned at build
 
-- **Record `ors-run/v1`:** `{cases, kernel_manifest_digest, passed, schema, shard, stats, suites}`. Each suite has its handle, its digest and that of its decision table. Each case has its verdict, a detail for an error, and the largest `(|d| + U_d) / tolerance`. It holds no time. `passed` needs at least one case that passed and none that failed or gave an error.
+- **Record `ors-run/v1`:** `{cases, kernel_manifest_digest, passed, schema, shard, stats, suites}`. Each suite has its handle, its digest, that of its decision table and that of the list of all its case IDs. Each case has the command that was called, its verdict, a detail for an error, and the largest `(|d| + U_d) / tolerance`. It holds no time. `passed` needs at least one case that passed and none that failed or gave an error.
+- **Reading and merging a record:** a record that no run can give is refused, for example one with a case in the wrong shard or a pass above its tolerance. Merged shards have to have all cases of every suite. This finds losses and mistakes. A record is not signed, so it is no protection from somebody who makes one up.
+- **Command and aim:** the aim of the data set has to be the ID of the command in the input, or that ID and more parts (`align.run_321.exact` for `align.run_321@1`). Otherwise the case is the error `command_is_not_the_aim`.
+- **Uncertainty of the reference:** its output has to be of the kind of the number (length, angle, dimensionless), else `case_not_comparable`.
+- **Statistics `ors-stats/v1`:** `{kernel_manifest_digest, passed, record_digest, schema, suites}`, written by `ors-ci --stats`.
 - **Verdicts:** `passed`, `failed`, `not_applicable` (row `unsupported`), `error`. There is an error where there is no result to compare. A command that is missing or cannot be called is an error, so that a suite that nothing evaluates does not look good.
 - **Input `ors-call/v1`:** `{command, params, read, schema}`. `read` is `{"outcome": [path]}` or `{"values": {name: {path, unit}}}`. The command is in the input, because the aim of a data set has no version.
-- **Which commands are called:** those of class R0 and R1 that run without a project, on a bus of their own. So a case can change nothing. Everything else is the error `needs_a_project`.
+- **Which commands are called:** those of class R0 and R1 that run without a project, on a bus of their own. So a case can change nothing. A command of another class is the error `not_a_read`, and a read that needs a project `needs_a_project`.
 - **Outcomes:** `expected` can be `{"outcome": "CONFORMS"}`, without a tolerance (`UNC.ORS.TRACE`).
 - **Suites with findings are not run** (`suite_not_in_order`).
 - **Shard:** the first eight bytes of the SHA-256 of the case ID, as a big-endian number, modulo the count.
@@ -98,6 +102,8 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 - **AC-H1 is not measured:** there is no released suite, and the CI job is not defined. `ors-ci run` and `ors-ci merge` are what it would call.
 - **AC-H2 and AC-H3 hold for `ors-aln@0.1.0`** (2026-12-22): with the values of the independent solver all 19 cases pass, and for each of 24 faults the runner reports the cases that a comparison with 130 digits finds. The answers were given to the runner directly and not through a command.
 
+- **The kernel in a CI record:** `ors-ci` does not find the release manifest by itself. The CI job has to give `--kernel-manifest-digest`. Without it the record names no kernel, `ors-ci` says so, and shards of different builds can be merged unnoticed.
+- **In the browser** the command is declared as available, but the host there has no user account, which the inner bus needs, so it ends with an error [unverified: only read, not run].
 - Whether nightly runs on all platforms (not only per merge) are also required is for CI owners in ECO.
 
 ## Children

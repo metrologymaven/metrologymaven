@@ -40,7 +40,7 @@ Generates the ORS-ALN cases whose alignment has an exact solution: classic 3-2-1
 
 ## Acceptance criteria
 
-- **AC-1** Given seed `0x414C4E31`, when the generator runs twice, then the case files are byte-identical and `fid rdl check-suite --suite ors-aln --json` reports zero findings.
+- **AC-1** Given seed `0x414C4E31`, when the generator runs twice, then the case files are byte-identical and the checker of `rdl.check_suite@1` reports zero findings.
 - **AC-2** Given the generated suite, then it contains ≥ 3 cases per aim and every 3-2-1 and point-pair case is tagged `xfm_reference`.
 - **AC-3** Given each case, when its measured points are transformed by the expected transform with the 50-digit reference script, then they coincide with the nominal points within 1e-12 m; in a case tagged `unlocked_offset`, along the directions in which each point is held.
 - **AC-H1** Hypothesis: `ors_aln::exact` achieves agreement between each expected transform and the independent oracle (`fiducial-oracles`, Python and mpmath route) of at most 1e-12 m and 1e-12 rad on suite `ors-aln` generated at generator version 1.0.0 with seed `0x414C4E31`, measured by the `UNC.RDL.GEN.XCHECK` record of every case; falsified if any case exceeds either bound or has cross-check `pending`.
@@ -72,10 +72,10 @@ Generates the ORS-ALN cases whose alignment has an exact solution: classic 3-2-1
 ## Open questions
 
 - **AC-H1 holds** (2026-12-22, generator 1.0.0, seed `0x414C4E31`): the largest difference from the independent solver over the 19 cases is 5e-55 m or rad. It is a script in this repository without mpmath, because `fiducial-oracles` does not exist.
-- **AC-H2 holds** (2026-12-22): run through `UNC.ORS.RUN`, the cases find 24 of 24 mutants (`crates/fid-ors-gen/tests/run_exact.rs`, answers from `fixtures/ors/aln/make_mutants.py`). A mutant that stops with an error counts as found. "Ignored lock" is a solver that takes every point as held in all directions; only the `unlocked_offset` cases find it.
+- **AC-H2 holds** (2026-12-22): with the comparison and verdicts of `UNC.ORS.RUN`, the cases find 24 of 24 mutants. The answers of the mutants were worked out before and given to the runner, not to a command (`crates/fid-ors-gen/tests/run_exact.rs`, answers from `fixtures/ors/aln/make_mutants.py`). Five mutants are found by one of their four cases only. "Ignored lock" is a solver that takes every point as held in all directions; only the `unlocked_offset` cases find it.
 - **The solvers of the product** (`fid-align-solve`) were tried once by hand on 18 of the 19 cases, all but `run_321.unlocked_offset`, and agree to 2e-15. That is no test, and says nothing about the commands around them.
 - **For `UNC.ORS.RUN`:** the command is in the input, because the aim of a data set (`align.run_321.exact`) has no version. The review status of every case is `draft`.
-- The suite is `ors-aln@0.1.0` until `BEST` and `CONSTR` add their cases. No case cites a decision-table row, so its digest is that of a table without rows.
+- These cases alone are `ors-aln@0.1.0`. `BEST` adds its own to them in 0.2.0. `fid` has no suite installed, so `fid rdl check-suite` finds none; the test calls the checker. No case cites a decision-table row, so its digest is that of a table without rows.
 
 ## Children
 
