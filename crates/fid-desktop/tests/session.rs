@@ -497,7 +497,7 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
     assert_eq!(line("shown_as"), "Shown as: Deviation from Nominal");
     assert_eq!(line("command"), "Made by: compare.surface_actual@1");
-    assert_eq!(line("from"), "Made from: Surface, With oriented normals");
+    assert_eq!(line("from"), "Made from: Scan / Surface, Nominal / With oriented normals");
     assert_eq!(line("id"), format!("ID: {field}"));
     assert!(line("journal_head").starts_with("Journal: "));
     assert!(ax.get_str("shell.status_bar/journal_head").is_none());
@@ -820,6 +820,21 @@ fn keys_of_scans_with_one_name_say_which_scan() {
         commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec.clone())]);
         let (_, sprites) = session.scene().0.points.iter().find(|(id, _)| id.to_string() == cloud).unwrap();
         assert!(sprites.iter().all(|p| p.colour != [1.0, 0.62, 0.04]), "the selection covers the map");
+        // Before it has a map, a deviation says just as much, and what it cannot say.
+        if scans.is_empty() {
+            let other = commit(&mut session, "compare.surface_actual@1", &of);
+            session.activate(&format!("viz.tree/{other}"));
+            let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+            let ax = session.ax_tree(&shown.frame).unwrap();
+            let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).map(|n| n.name.clone());
+            for id in ["unit", "tolerance", "missing", "alignment", "decision"] {
+                assert!(line(id).is_some(), "{id}");
+            }
+            // What it was made from has the same label twice, so the whole path is given.
+            let from = "Made from: Line 1 / Scan / With oriented normals, Nominal / With oriented normals";
+            assert_eq!(line("from").as_deref(), Some(from));
+            commit(&mut session, "journal.undo@1", &[]);
+        }
         scans.push((cloud, field));
     }
     // The eye of a group acts on all in it, with what was made from its scan: it hides it all, and
@@ -854,9 +869,12 @@ fn keys_of_scans_with_one_name_say_which_scan() {
     assert_eq!(titles, ["Line 1 / Scan: Deviation from Nominal (mm)", "Line 2 / Scan: Deviation from Nominal (mm)"]);
 
     // The caveats of a deviation stand in the details without a click, for the field and its cloud.
-    for id in [&scans[0].0, &scans[0].1] {
+    for (id, size) in [(&scans[0].0, [1280, 800]), (&scans[0].1, [900, 600])] {
+        let last = still(&mut session, &mut View3d::cpu(), size);
+        let details = last.frame.panels.iter().find(|(p, _)| p.as_str() == "viz.details").unwrap().1.body;
+        session.scroll(&last.frame, details.x + 5., details.y + 5., [0., -50.], 1.);
         session.activate(&format!("viz.tree/{id}"));
-        let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+        let shown = still(&mut session, &mut View3d::cpu(), size);
         let ax = session.ax_tree(&shown.frame).unwrap();
         let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
         assert_eq!(line("unit"), "Unit: mm");
@@ -869,6 +887,7 @@ fn keys_of_scans_with_one_name_say_which_scan() {
         let body = details.expect("the details are seen");
         for id in ["unit", "tolerance", "missing", "alignment", "decision"] {
             let name = format!("viz.details/{id}");
+            // Each stands at the top again, however far the panel was scrolled for another element.
             let at = shown.frame.bounds.iter().find(|(w, _)| w.as_str() == name).unwrap().1;
             assert!(at.y >= body.y && at.bottom() <= body.bottom(), "{id}: {at:?} in {body:?}");
         }
@@ -940,4 +959,24 @@ fn the_key_leads_to_the_worst_places() {
     let after: Vec<u8> = middle(&shown);
     assert_eq!(after.chunks(4).filter(|p| **p == [0, 0, 0, 255]).count(), 0);
     assert_eq!(project.entries(), entries);
+}
+
+/// Details holds the whole of an answer, or says that it does not.
+#[test]
+fn an_answer_that_is_too_long_is_not_called_whole() {
+    let project = Project::new("long-answer");
+    let mut session = project.open(OpenMode::Write);
+    let said = |session: &mut fid_desktop::Session, more: i32| {
+        (0..more).for_each(|i| drop(points(session, &format!("Set {i}"), sheet(1, |_, _| 0.))));
+        session.submit("project.list_elements@1", obj(&[])).unwrap();
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let has = |t: &str| ax.iter().any(|n| n.name.contains(t));
+        let lines = ax.iter().filter(|n| n.id.as_str().starts_with("viz.details/answer_")).count();
+        (has("whole answer in Details"), has("the beginning of the answer is in Details"), lines)
+    };
+    let few = said(&mut session, 5);
+    assert_eq!((few.0, few.1), (true, false));
+    let many = said(&mut session, 55);
+    assert_eq!((many.1, many.2), (true, 501));
 }

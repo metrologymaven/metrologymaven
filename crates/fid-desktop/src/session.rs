@@ -16,9 +16,9 @@ use fid_compose::{
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
 use fid_shell::{
-    Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, EntityRef,
-    FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi,
-    ProblemSeverity, ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, Rgb8, ScriptFontTable,
+    Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementState, ElementTree,
+    EntityRef, FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext,
+    PanelUi, ProblemSeverity, ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, Rgb8, ScriptFontTable,
     SelectMode, ShellBus, SplitAxis, StatusBar, ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiNumber,
     UiStyleToken, UiText, WhyPanel, WidgetId, WindowRect, WorkflowRail, EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID,
     RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
@@ -488,6 +488,10 @@ impl Session {
                 let news = !chrome.stale;
                 self.unseen |= news;
                 chrome.stale = true;
+                drop(chrome);
+                if news {
+                    self.note(reply);
+                }
                 news
             }
         }
@@ -740,8 +744,15 @@ impl Session {
                 if short.len() < whole.len() {
                     short.push_str("...");
                 }
-                self.answer = reply.result.as_ref().map(|r| (name, details::written(r)));
-                ("desktop.done", args.with_text("result", short))
+                match reply.result.as_ref().map(details::written) {
+                    Some((text, left_out)) => {
+                        self.answer = Some((name, text));
+                        // What Details holds is said as it is.
+                        let id = if left_out { "desktop.done_part" } else { "desktop.done" };
+                        (id, args.with_text("result", short))
+                    }
+                    None => ("desktop.done_plain", args),
+                }
             }
         };
         self.tell(ProblemSeverity::Info, "result", &names::say(self.text.as_ref(), id, &args));
@@ -871,9 +882,13 @@ impl Session {
             let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
             self.tell(ProblemSeverity::Info, "cancelled", &said);
         }
-        if waited.cancelled && !stopped {
+        // Only what was written is news: a failure has its own row, and an answer changed nothing.
+        if waited.cancelled && reply.outcome == Outcome::Committed {
             let name = self.dialogs.title(&waited.command, self.text.as_ref());
-            let said = names::say(self.text.as_ref(), "desktop.view.too_late", &Args::new().with_text("name", name));
+            // Undo takes back what an undo did only as a redo, so it is not offered there.
+            let steps = ["journal.undo@1", "journal.redo@1"].contains(&waited.command.as_str());
+            let id = if steps { "desktop.view.too_late" } else { "desktop.view.too_late_undo" };
+            let said = names::say(self.text.as_ref(), id, &Args::new().with_text("name", name));
             self.tell(ProblemSeverity::Info, "cancelled", &said);
         }
         // What was typed is not lost: the form comes back, with what the bus says about it.
@@ -1080,7 +1095,12 @@ impl Session {
     /// whether a panel shows something else now.
     pub fn set_renderer(&mut self, view: &View3d, now_ms: u64) -> bool {
         let before = std::mem::replace(&mut lock(&self.chrome).cpu, view.is_cpu());
-        let counted = view.render_info().is_some_and(|info| lock(&self.status).apply_render_info(&info, now_ms));
+        let counted = view.render_info().is_some_and(|mut info| {
+            // The renderer leaves out only triangles that face away or lie outside the view. The bar
+            // would warn that the part is not shown whole.
+            info.triangles.displayed = info.triangles.total;
+            lock(&self.status).apply_render_info(&info, now_ms)
+        });
         counted || before != view.is_cpu()
     }
 
@@ -1122,16 +1142,27 @@ impl Session {
         Ok(frame)
     }
 
-    fn fill_details(&self) {
+    fn fill_details(&mut self) {
+        let id = |shown: &details::Shown| shown.selected.as_ref().map(|s| s.row.entity_id.clone());
+        let before = id(&lock(&self.details));
+        self.describe_selected();
+        // What must be read about another element is at the top.
+        if before != id(&lock(&self.details)) {
+            self.scroll.retain(|panel, _| panel.as_str() != DETAILS_PANEL_ID);
+        }
+    }
+    fn describe_selected(&self) {
         let tree = lock(&self.tree);
         let mut chosen = tree.selection().iter().filter_map(|id| tree.row(id));
         let row = chosen.next().filter(|_| chosen.next().is_none());
         let selected = row.map(|row| {
             let mut made = self.frame.iter().flat_map(|f| f.made.iter());
             let made = made.rfind(|m| m.element.to_string() == row.entity_id).cloned();
-            let name = |id: &Uuid| tree.label(&id.to_string()).unwrap_or_else(|| id.to_string());
+            let name = |id: &Uuid| names::path(&tree, &id.to_string()).unwrap_or_else(|| id.to_string());
             let from = made.iter().flat_map(|m| &m.from).map(name).collect();
-            let state = made.is_none().then_some(row.state).filter(|_| row.kind != "group");
+            // What a scan command made is known only to be old when its source is.
+            let known = made.is_none() || row.state != ElementState::Current;
+            let state = (known && row.kind != "group").then_some(row.state);
             let label = tree.label(&row.entity_id).unwrap_or_default();
             let caveats = self.caveats(&tree, row, made.as_ref());
             Selected { row: row.clone(), label, state, made, from, caveats }
@@ -1163,7 +1194,7 @@ impl Session {
                 let limits = match f.limits() {
                     Ok(Some([lower, upper])) => {
                         let or = |side: Option<String>| side.unwrap_or_else(|| "...".into());
-                        format!("{} to {}", or(lower), or(upper))
+                        say("desktop.key.between", &Args::new().with_text("from", or(lower)).with_text("to", or(upper)))
                     }
                     _ => say("desktop.details.no_tolerance", &Args::new()),
                 };
@@ -1173,11 +1204,13 @@ impl Session {
                     Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
                 lines.push(("missing", say("desktop.details.missing_of", &args)));
             }
-            None => lines.push(("unit", say("desktop.details.no_map", &Args::new()))),
+            None => {
+                lines.push(("unit", say("desktop.details.no_map", &Args::new())));
+                lines.push(("tolerance", say("desktop.details.no_tolerance", &Args::new())));
+                lines.push(("missing", say("desktop.details.no_map", &Args::new())));
+            }
         }
-        // A comparison names its alignment after the two bodies.
-        let alignment = made.and_then(|m| m.from.get(2)).map(ToString::to_string);
-        lines.push(match alignment {
+        lines.push(match made.and_then(|m| m.alignment.clone()) {
             Some(id) => {
                 // The tree lists no alignments yet; the line with the inputs has the identifier.
                 let name = tree.label(&id).unwrap_or_else(|| say("desktop.details.alignment_unnamed", &Args::new()));
@@ -2161,6 +2194,35 @@ mod tests {
     use super::*;
     use crate::still::compose;
     use fid_view::draw::{Mesh, Paint, Triangle, Vertex};
+
+    /// The project follows no scan results, so they take the state of what they were made from.
+    #[test]
+    fn what_is_made_from_an_old_element_is_not_done() {
+        let session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let id = Uuid::from_u128;
+        let row = |n: u128, state| TreeRowModel {
+            entity_id: id(n).to_string(),
+            parent: None,
+            kind: "geo.mesh".into(),
+            name: format!("Part {n}"),
+            status: fid_shell::ResultOutcome::NotEvaluated,
+            state,
+            within: Vec::new(),
+            visible: true,
+        };
+        let made = |n: u128, from: &[u128]| fid_compose::Made {
+            element: id(n),
+            kind: "scan.field",
+            command: "compare.surface_actual@1".into(),
+            from: from.iter().map(|n| id(*n)).collect(),
+            alignment: None,
+        };
+        let rows = vec![row(1, ElementState::Current), row(2, ElementState::Failed), row(3, ElementState::Current)];
+        let made = [made(4, &[1, 3]), made(5, &[1, 2]), made(6, &[5])];
+        let (rows, _) = names::with_made(rows, &made, session.text.as_ref());
+        let states: Vec<_> = rows.iter().skip(3).map(|r| r.state).collect();
+        assert_eq!(states, [ElementState::Current, ElementState::Outdated, ElementState::Outdated]);
+    }
 
     #[test]
     fn a_failed_look_marks_the_view_until_the_next_one() {

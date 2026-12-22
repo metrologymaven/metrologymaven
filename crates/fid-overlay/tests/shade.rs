@@ -199,7 +199,7 @@ fn no_palette_comes_near_the_colours_for_no_data_and_for_a_neighbour() {
 
 /// Behind a map: apart from the marks of no data, from the outline, from the band around zero and
 /// from a neighbour. Two palettes have colours nearer than the limit, above all in tritan vision, where
-/// no grey is further than 10 from all of them; the outline separates them.
+/// no light grey is further than 10.3 from all of them; the outline separates them.
 #[test]
 fn the_background_of_a_map_hides_nothing() {
     let back = decode(srgb(MAP_BACKGROUND));

@@ -459,7 +459,28 @@ fn closing_and_late_cancels_say_what_happened() {
     session.finish();
     assert_eq!(session.problems().len(), 1);
     let ax = panels(&mut session);
-    assert!(ax.iter().any(|n| n.name.contains("had finished before it could be cancelled")));
+    let said = ax.iter().filter(|n| n.name.contains("Undo takes it back")).count();
+    assert!(said > 0);
+
+    // A command that failed, or that only answers, left nothing that undo could take back: undoing would
+    // take the step before it.
+    let before = session.problems().len();
+    let missing = "00000000-0000-7000-8000-000000000000";
+    for (command, args) in [
+        ("cloud.estimate_normals@1", BTreeMap::from([("cloud".into(), s(missing)), ("k".into(), V::Num(6.))])),
+        ("project.list_elements@1", BTreeMap::new()),
+    ] {
+        session.open_form(&CommandId::parse(command).unwrap(), &args);
+        session.key(Key::Enter, Mods::default());
+        assert!(session.is_waiting(), "{command}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        session.cancel();
+        session.finish();
+        session.key(Key::Escape, Mods::default());
+    }
+    assert_eq!(session.problems().len(), before + 2);
+    let ax = panels(&mut session);
+    assert_eq!(ax.iter().filter(|n| n.name.contains("Undo takes it back")).count(), said, "only the first");
 
     run(&mut session, 30.);
     assert!(!session.begin_close());

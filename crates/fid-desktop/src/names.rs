@@ -3,7 +3,7 @@
 //! and its inputs. The tree puts each of them under the element it was made from, and says what it
 //! is in words.
 use fid_compose::Made;
-use fid_shell::{Args, ElementState, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
+use fid_shell::{Args, ElementState, ElementTree, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The message that says what a command makes.
@@ -66,6 +66,7 @@ pub(crate) fn with_made(
     // The element that a chain of commands started from.
     let mut start: BTreeMap<String, String> = labels.keys().map(|id| (id.clone(), id.clone())).collect();
     let mut extra = Vec::new();
+    let mut states: BTreeMap<String, ElementState> = rows.iter().map(|r| (r.entity_id.clone(), r.state)).collect();
     for m in made {
         let id = m.element.to_string();
         if labels.contains_key(&id) {
@@ -79,6 +80,10 @@ pub(crate) fn with_made(
             ("scan.alignment", Some(other)) => say(text, "desktop.made.aligned", &Args::new().with_text("name", other)),
             _ => say(text, what(m), &Args::new()),
         };
+        // The project does not follow it, but it is no better than what it was made from.
+        let sound = |f: &String| states.get(f).is_none_or(|s| *s == ElementState::Current);
+        let state = if from.iter().all(sound) { ElementState::Current } else { ElementState::Outdated };
+        states.insert(id.clone(), state);
         start.insert(id.clone(), parent.clone().unwrap_or_else(|| id.clone()));
         labels.insert(id.clone(), label);
         extra.push(TreeRowModel {
@@ -87,7 +92,7 @@ pub(crate) fn with_made(
             kind: m.kind.into(),
             name: String::new(),
             status: ResultOutcome::NotEvaluated,
-            state: ElementState::Current,
+            state,
             within: Vec::new(),
             visible: true,
         });
@@ -96,6 +101,18 @@ pub(crate) fn with_made(
     // Once more over all of them: a made element can stand beside a listed one.
     number(&rows, &mut labels, text);
     (rows, labels)
+}
+
+/// The label of an element after those of all that it stands in: the numbers in the tree tell rows of
+/// one place apart, and only the whole path tells it from every other row.
+pub(crate) fn path(tree: &ElementTree, id: &str) -> Option<String> {
+    let mut words = vec![tree.label(id)?];
+    let mut above = tree.row(id).and_then(|r| r.parent.clone());
+    while let Some(label) = above.as_deref().filter(|_| words.len() < 64).and_then(|p| tree.label(p)) {
+        words.insert(0, label);
+        above = above.and_then(|p| tree.row(&p)?.parent.clone());
+    }
+    Some(words.join(" / "))
 }
 
 /// Numbers the labels that are the same in one place. A number that would make a label another row

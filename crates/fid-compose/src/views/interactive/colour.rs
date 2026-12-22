@@ -101,8 +101,11 @@ pub struct Made {
     pub kind: &'static str,
     /// The command, for example `cloud.estimate_normals@1`.
     pub command: String,
-    /// What it was made from. The measured element of a field comes first.
+    /// What it was made from. For a field the measured element comes first, then the one it was
+    /// compared with.
     pub from: Vec<Uuid>,
+    /// The alignment that a comparison applied.
+    pub alignment: Option<String>,
 }
 
 /// The elements of the scan journal that still exist, in the order they were made.
@@ -112,18 +115,26 @@ pub(super) fn made(project: &fid_scan_cmd::Project) -> Vec<Made> {
         for (id, _) in &entry.outputs {
             let Some(element) = project.elements.get(id) else { continue };
             let mut from: Vec<Uuid> = entry.inputs.iter().map(|(id, _)| *id).collect();
+            let mut alignment = None;
             let kind = match element {
                 Element::Cloud(_) => "scan.cloud",
                 Element::Mesh(_) | Element::DerivedMesh(_) => "scan.mesh",
                 Element::Alignment { .. } => "scan.alignment",
                 Element::Cad { .. } => "scan.cad",
-                Element::Field { actual, .. } => {
-                    from.sort_by_key(|id| id != actual);
+                Element::Field { actual, field } => {
+                    // The inputs can hold selections too, so nothing is told from their number.
+                    let against = ["nominal", "reference"].iter().find_map(|k| match &entry.params {
+                        CValue::Obj(o) => o.get(*k).cloned(),
+                        _ => None,
+                    });
+                    let is_against = |id: &Uuid| against == Some(CValue::Str(id.to_string()));
+                    from.sort_by_key(|id| (id != actual, !is_against(id)));
+                    alignment = Some(field.provenance().alignment_id.clone()).filter(|a| a != "identity");
                     "scan.field"
                 }
             };
             out.retain(|m| m.element != *id);
-            out.push(Made { element: *id, kind, command: entry.command.to_string(), from });
+            out.push(Made { element: *id, kind, command: entry.command.to_string(), from, alignment });
         }
     }
     out

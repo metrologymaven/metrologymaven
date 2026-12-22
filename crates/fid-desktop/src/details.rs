@@ -39,10 +39,11 @@ pub(crate) struct Shown {
 /// The most lines of an answer that the panel holds.
 const MAX_ANSWER_LINES: usize = 500;
 
-/// A result as indented lines, for reading.
-pub(crate) fn written(v: &CValue) -> String {
+/// A result as indented lines, for reading, and whether some of it was left out.
+pub(crate) fn written(v: &CValue) -> (String, bool) {
     fn put(v: &CValue, name: &str, depth: usize, out: &mut Vec<String>) {
-        if out.len() >= MAX_ANSWER_LINES {
+        // One more than are shown says that there are more.
+        if out.len() > MAX_ANSWER_LINES {
             return;
         }
         let lead = format!("{}{name}", "    ".repeat(depth.min(16)));
@@ -67,10 +68,12 @@ pub(crate) fn written(v: &CValue) -> String {
         CValue::Obj(o) => o.iter().for_each(|(k, v)| put(v, k, 0, &mut out)),
         other => put(other, "result", 0, &mut out),
     }
-    if out.len() >= MAX_ANSWER_LINES {
+    let left_out = out.len() > MAX_ANSWER_LINES;
+    if left_out {
+        out.truncate(MAX_ANSWER_LINES);
         out.push("...".into());
     }
-    out.join("\n")
+    (out.join("\n"), left_out)
 }
 
 pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> Result<PanelDecl, DesktopError> {
@@ -115,6 +118,8 @@ fn element(ui: &mut PanelUi, selected: &Selected) {
     if selected.label != selected.row.name {
         lines.push(("shown_as", selected.label.clone()));
     }
+    // First what must be read before the colours are trusted.
+    lines.extend(selected.caveats.iter().cloned());
     lines.push(("type", type_name));
     let state = match selected.state {
         Some(ElementState::Current) => Some("current"),
@@ -126,7 +131,6 @@ fn element(ui: &mut PanelUi, selected: &Selected) {
     if let Some(state) = state {
         lines.push(("state", say(ui.ui_text(), &format!("desktop.state.{state}"), &Args::new())));
     }
-    lines.extend(selected.caveats.iter().cloned());
     if let Some(made) = &selected.made {
         lines.push(("command", made.command.clone()));
         if !selected.from.is_empty() {

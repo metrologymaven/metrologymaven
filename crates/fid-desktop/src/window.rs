@@ -214,6 +214,15 @@ impl App {
         Ok(())
     }
 
+    /// Ends the application. The thread of the project can need a moment to end the step it is in,
+    /// and a window that no longer answers must not stand there meanwhile.
+    fn leave(&self, events: &ActiveEventLoop) {
+        if let Some(shown) = &self.shown {
+            shown.window.set_visible(false);
+        }
+        events.exit();
+    }
+
     /// Goes on with the CPU after a fault of the graphics device or of its surface. What was typed
     /// and selected stays. Without a CPU surface nothing can be shown, and the window ends.
     fn leave_gpu(&mut self, why: &DesktopError) -> Result<(), DesktopError> {
@@ -222,7 +231,10 @@ impl App {
         if let Some(shown) = &mut self.shown {
             // The surface of the GPU must be gone before the window gets another one.
             shown.output = Output::None;
+            // Without a surface no later frame can be shown either, so this fault is the last.
+            self.faults = MAX_FAULTS;
             shown.output = Output::Cpu(Box::new(CpuPresenter::new(Arc::clone(&shown.window))?));
+            self.faults = 0;
         }
         self.touch();
         Ok(())
@@ -291,7 +303,7 @@ impl App {
                 // A command that still runs is asked to stop. Until it has, the window stays and says
                 // so; closing it once more leaves without waiting for the message.
                 if self.session.is_closing() || self.session.begin_close() {
-                    events.exit();
+                    self.leave(events);
                 } else {
                     self.touch();
                 }
@@ -405,7 +417,7 @@ impl ApplicationHandler<Wake> for App {
                     self.touch();
                 }
                 if self.session.is_closing() && self.session.begin_close() {
-                    events.exit();
+                    self.leave(events);
                 }
                 return;
             }
