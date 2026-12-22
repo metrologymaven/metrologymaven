@@ -94,7 +94,7 @@ pub struct ShowParams {
 pub struct ExplainParams {
     #[fid(description = RESULT_DOC, min_length = 1, max_length = MAX_ID_BYTES)]
     pub result: String,
-    #[fid(description = "How many contributors to show, 1 to 100. Without it, 5.", quantity = "dimensionless")]
+    #[fid(description = "How many contributors to show, 1 to 100. Without it, 5.")]
     pub top: Option<u32>,
 }
 
