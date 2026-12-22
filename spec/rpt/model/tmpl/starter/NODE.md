@@ -65,6 +65,7 @@ Three ready-made templates so a first report takes one command: a characteristic
 
 ## Open questions
 
+- **Deviation summary (2026-12-22).** The generator turns the slot `outcome_counts` into one row for each outcome, also with a count of 0, one row for each reason of "not decidable", and one column for each stage. A characteristic without a result is counted as such. The headings of the two tables are texts before them. Without a nonconforming result a sentence stands in place of the second table, because an empty table could be read as an acceptance.
 - The integration test runs the `fid` binary rather than linking the generator, which avoids a dependency cycle between TMPL and BIND.
 
 ## Children

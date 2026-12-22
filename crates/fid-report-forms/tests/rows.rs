@@ -103,7 +103,7 @@ fn ac1_cli_and_mcp_resolve_all_forms_without_appending_a_record() {
         let decision = match field(&obj(reading)["decision"], "outcome") {
             "CONFORMS" => "conforms",
             "NONCONFORMS" => "nonconforms",
-            "NOT_DECIDABLE" => "not decidable (label_only)",
+            "NOT_DECIDABLE" => "not decidable (taken over from another program and not decided here)",
             other => panic!("unexpected fixture outcome {other}"),
         };
         assert_eq!(field(&obj(proof)["decision"], "text"), decision);
@@ -208,7 +208,7 @@ fn ac5_tool_labels_preserve_gauge_software_and_algorithm_sources() {
     assert_eq!(field(&rows[2], "producing_tool"), "gauge G-17");
     assert_eq!(field(&rows[11], "basis"), "RESULTS_ONLY");
     assert_eq!(field(&rows[11], "producing_tool"), "transcribed: FixtureLab 4.2.1");
-    assert!(field(&rows[11], "result").contains("not evaluated"));
+    assert!(field(&rows[11], "result").contains("uncertainty not evaluated"));
     assert_eq!(field(&obj(&proof[11])["decision"], "rule"), "dr:as-reported-by-source@1");
 }
 
@@ -230,10 +230,10 @@ fn gdt_not_decidable_reasons_survive_the_formatter_mapping() {
     let source = Fixture::new(Case::GdtNoDecision);
     let draft = generate_fai(&source.params(None), &source).unwrap();
     let (rows, proof) = form3(&draft);
-    for (index, original, mapped) in [(0, "no_rule_bound", "rule_missing"), (9, "unc_no_decision", "u_missing")] {
+    for (index, original, mapped) in [(0, "no_rule_bound", "rule_missing"), (9, "unc_no_decision", "unc_no_decision")] {
         assert_eq!(field(&proof[index], "decision_source"), "gdt_not_decidable");
         assert_eq!(field(&proof[index], "decision_reason"), original);
-        let wording = format!("not decidable ({mapped})");
+        let wording = format!("not decidable ({})", fid_types::reason_text(mapped).unwrap());
         assert_eq!(field(&obj(&proof[index])["decision"], "text"), wording);
         assert!(field(&rows[index], "decision").starts_with(&wording));
         assert_ne!(field(&rows[index], "result"), "no result");

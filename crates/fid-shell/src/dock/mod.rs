@@ -2,6 +2,7 @@
 
 pub mod host;
 pub mod layout;
+pub mod rail;
 pub mod statbar;
 
 pub use host::{
@@ -17,6 +18,10 @@ pub use layout::{
     MAX_LAYOUT_JSON_DEPTH, MAX_LAYOUT_NAME_BYTES, MAX_LAYOUT_NAME_CHARS, MAX_LAYOUT_PANELS, MAX_MONITORS,
     MAX_MONITOR_DIM, MAX_MONITOR_SCALE_BPS, MAX_USER_LAYOUTS, MIN_FLOATING_FIT_HEIGHT, MIN_FLOATING_FIT_WIDTH,
     MIN_MONITOR_SCALE_BPS, VIEW_APPLY_LAYOUT_CMD, VIEW_LIST_LAYOUTS_CMD, VIEW_SAVE_LAYOUT_CMD,
+};
+pub use rail::{
+    evaluate as evaluate_rail, RailError, RailSpec, RailStep, StepState, StepStatus, WorkflowRail, MAX_RAIL_BYTES,
+    MAX_RAIL_STEPS, RAIL_FORMAT, RAIL_PANEL_ID,
 };
 pub use statbar::{
     clipboard_digest, is_unattested_kernel_digest, short_digest, wire_digest, AngleStyle, CapabilityTier,

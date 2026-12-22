@@ -1,0 +1,175 @@
+//! Names and places of the elements that no command lists (D-069). The bus lists imported and
+//! constructed elements; what scan commands make comes with the display frame, with the command
+//! and its inputs. The tree puts each of them under the element it was made from, and says what it
+//! is in words.
+use fid_compose::Made;
+use fid_shell::{Args, ElementState, ElementTree, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The message that says what a command makes.
+fn what(made: &Made) -> &'static str {
+    let name = made.command.split('@').next().unwrap_or_default();
+    match name {
+        "cloud.estimate_normals" => "desktop.made.normals",
+        "cloud.orient_normals" => "desktop.made.oriented",
+        "cloud.remove_outliers" => "desktop.made.cleaned",
+        "cloud.register_global" => "desktop.made.registered",
+        "mesh.polygonize_cloud" => "desktop.made.surface",
+        "mesh.smooth" => "desktop.made.smoothed",
+        "mesh.fill_hole" | "mesh.fill_holes" => "desktop.made.filled",
+        "mesh.remove_noise" | "mesh.remove_spikes" => "desktop.made.cleaned",
+        _ if name.starts_with("cloud.subsample") => "desktop.made.thinned",
+        _ => kind(made.kind),
+    }
+}
+
+/// The message for a doubt about an alignment. The code itself is never shown.
+pub(crate) fn doubt(code: &str) -> &'static str {
+    match code {
+        "coarse_alignment" => "desktop.doubt.coarse",
+        "poor_fit" => "desktop.doubt.poor_fit",
+        "actual_not_an_input" => "desktop.doubt.other_scan",
+        "alignment_without_inputs" => "desktop.doubt.no_scan",
+        _ => "desktop.doubt.other",
+    }
+}
+
+/// The message with the name of a type.
+pub(crate) fn kind(kind: &str) -> &'static str {
+    match kind {
+        "scan.cloud" => "desktop.kind.cloud",
+        "scan.mesh" | "geo.mesh" => "desktop.kind.mesh",
+        "scan.field" => "desktop.kind.field",
+        "scan.alignment" => "desktop.kind.alignment",
+        "scan.cad" => "desktop.kind.cad",
+        "element.point_set" => "desktop.kind.points",
+        _ => "desktop.kind.other",
+    }
+}
+
+pub(crate) fn say(text: &dyn UiText, id: &str, args: &Args) -> String {
+    MessageId::parse(id).map(|id| text.message(&id, args).into_owned()).unwrap_or_default()
+}
+
+/// Whether an importer made the name up from the numbers inside the file.
+fn made_up(row: &TreeRowModel) -> bool {
+    let numbers = row.name.strip_prefix("3mf-");
+    row.name.is_empty() || numbers.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+/// The rows of the project: those that are listed, and one for each element of `made`, which has
+/// no stored name. With them come the labels: the words for a name that is missing or made up, and
+/// numbers where rows in the same place would look alike.
+pub(crate) fn with_made(
+    mut rows: Vec<TreeRowModel>,
+    made: &[Made],
+    text: &dyn UiText,
+) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    for row in &rows {
+        let words = row.kind != "group" && made_up(row);
+        let own = if words { say(text, kind(&row.kind), &Args::new()) } else { row.name.clone() };
+        // Groups above that have no row of their own.
+        let label = row.within.iter().cloned().chain([own]).collect::<Vec<_>>().join(" / ");
+        labels.insert(row.entity_id.clone(), label);
+    }
+    number(&rows, &mut labels, text);
+    // The element that a chain of commands started from.
+    let mut start: BTreeMap<String, String> = labels.keys().map(|id| (id.clone(), id.clone())).collect();
+    let mut extra = Vec::new();
+    let mut states: BTreeMap<String, ElementState> = rows.iter().map(|r| (r.entity_id.clone(), r.state)).collect();
+    for m in made {
+        let id = m.element.to_string();
+        if labels.contains_key(&id) {
+            continue;
+        }
+        let from: Vec<String> = m.from.iter().map(ToString::to_string).collect();
+        let parent = from.first().and_then(|f| start.get(f)).cloned();
+        let other = from.get(1).and_then(|f| labels.get(start.get(f).unwrap_or(f)));
+        let label = match (m.kind, other) {
+            ("scan.field", Some(other)) => say(text, "desktop.made.field", &Args::new().with_text("name", other)),
+            ("scan.alignment", Some(other)) => say(text, "desktop.made.aligned", &Args::new().with_text("name", other)),
+            _ => say(text, what(m), &Args::new()),
+        };
+        // The project does not follow it, but it is no better than what it was made from.
+        let sound = |f: &String| states.get(f).is_none_or(|s| *s == ElementState::Current);
+        // Nor is a comparison whose alignment has changed since.
+        let placed = m.alignment.as_ref().is_none_or(|a| a.current != Some(false));
+        let state = if placed && from.iter().all(sound) { ElementState::Current } else { ElementState::Outdated };
+        states.insert(id.clone(), state);
+        start.insert(id.clone(), parent.clone().unwrap_or_else(|| id.clone()));
+        labels.insert(id.clone(), label);
+        extra.push(TreeRowModel {
+            entity_id: id,
+            parent,
+            kind: m.kind.into(),
+            name: String::new(),
+            status: ResultOutcome::NotEvaluated,
+            state,
+            within: Vec::new(),
+            visible: true,
+        });
+    }
+    rows.extend(extra);
+    // Once more over all of them: a made element can stand beside a listed one.
+    number(&rows, &mut labels, text);
+    (rows, labels)
+}
+
+/// The label of an element after those of all that it stands in: the numbers in the tree tell rows of
+/// one place apart, and only the whole path tells it from every other row.
+pub(crate) fn path(tree: &ElementTree, id: &str) -> Option<String> {
+    let mut words = vec![tree.label(id)?];
+    let mut above = tree.row(id).and_then(|r| r.parent.clone());
+    while let Some(label) = above.as_deref().filter(|_| words.len() < 64).and_then(|p| tree.label(p)) {
+        words.insert(0, label);
+        above = above.and_then(|p| tree.row(&p)?.parent.clone());
+    }
+    Some(words.join(" / "))
+}
+
+/// Numbers the labels that are the same in one place. A number that would make a label another row
+/// has already is left out.
+fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &dyn UiText) {
+    // Rows whose parent has no row stand together at the top.
+    let listed: BTreeSet<&String> = rows.iter().map(|r| &r.entity_id).collect();
+    let mut places: BTreeMap<Option<&String>, BTreeMap<String, Vec<&String>>> = BTreeMap::new();
+    for row in rows {
+        let label = labels.get(&row.entity_id).cloned().unwrap_or_default();
+        places
+            .entry(row.parent.as_ref().filter(|p| listed.contains(p)))
+            .or_default()
+            .entry(label)
+            .or_default()
+            .push(&row.entity_id);
+    }
+    for place in places.values() {
+        let taken: BTreeSet<&String> = place.keys().collect();
+        for (name, ids) in place.iter().filter(|(_, ids)| ids.len() > 1) {
+            let numbered = (1..).map(|n| {
+                let args = Args::new().with_text("name", name).with_ui_number("number", UiNumber::Count(n));
+                say(text, "desktop.made.numbered", &args)
+            });
+            for (id, label) in ids.iter().zip(numbered.filter(|label| !taken.contains(label))) {
+                labels.insert((*id).clone(), label);
+            }
+        }
+    }
+}
+
+/// What the elements with a colour map were made from and compared with, all the way back. Their
+/// shapes lie on or in the coloured surface and would cover its colours.
+pub(crate) fn behind(made: &[Made], coloured: &BTreeSet<String>, fields: &BTreeSet<String>) -> BTreeSet<String> {
+    let from: BTreeMap<String, &Made> = made.iter().map(|m| (m.element.to_string(), m)).collect();
+    let mut open: Vec<String> = coloured.iter().chain(fields).cloned().collect();
+    let mut out = BTreeSet::new();
+    while let Some(id) = open.pop() {
+        for source in from.get(&id).iter().flat_map(|m| &m.from).map(ToString::to_string) {
+            if out.insert(source.clone()) {
+                open.push(source);
+            }
+        }
+    }
+    out.retain(|id| !coloured.contains(id));
+    out
+}

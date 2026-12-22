@@ -19,6 +19,7 @@ pub mod ctrl;
 pub mod dispatch;
 pub mod exit;
 pub mod gate;
+mod help;
 pub mod output;
 mod scan_args;
 pub mod target;
@@ -136,7 +137,7 @@ pub fn render_outcome(
         ResolveOutcome::CommandHelp { domain, verb, major } => {
             if let Some(cmd) = tree.find(&domain, &verb) {
                 if let Some(maj) = cmd.major(major) {
-                    if stdout.write_all(tree.render_command_help(cmd, maj).as_bytes()).is_err() {
+                    if stdout.write_all(tree.render_command_help(cmd, maj, None).as_bytes()).is_err() {
                         return ExitCode::Internal;
                     }
                     return ExitCode::Success;

@@ -17,7 +17,7 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-30
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.TREE.ELTREE: Virtualised element tree with status chips and read-only provenance
@@ -68,6 +68,7 @@ The model/element tree panel: parts, features, characteristics, datums, alignmen
 
 ## Open questions
 
+- D-069 (proposed) reads REQ-004 as: a row shows a chip where the element has a status. An element without a decision has none, and one that is out of date always shows it.
 - Gated on `VIZ.SHELL.SPKGPUI` (D-055); rendered behind `PanelUi` so the panel remains toolkit-neutral.
 
 ## Children

@@ -22,6 +22,38 @@ pub enum MeshDisplayMode {
     Curvature,
 }
 
+/// How the colour of a triangle is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Paint {
+    /// A material: darker where the surface turns away from the viewer.
+    #[default]
+    Lit = 0,
+    /// Data: the colour of a legend, the same on every slope.
+    Flat = 1,
+    /// Data beyond the range of its colour map: hatched with a darker line.
+    Hatched = 3,
+    /// No data: a chequer of the colour and [`NO_DATA_SECOND`].
+    NoData = 5,
+    /// Data outside its tolerance limits: the colour under crossed lines, [`outside_mark`].
+    Outside = 9,
+}
+
+/// The crossed lines of [`Paint::Outside`] at a pixel of the picture, as linear grey; none where the
+/// colour of the band is seen. The lines are dark with a light edge, so that they are seen on every
+/// colour and in a grey print. They are fixed to the pixels: zooming neither thins nor merges them.
+pub fn outside_mark(x: u32, y: u32) -> Option<f32> {
+    let across = [(x % 12 + y % 12) % 12, (x % 12 + 12 - y % 12) % 12];
+    if across.iter().any(|a| *a < 2) {
+        Some(0.)
+    } else {
+        across.iter().any(|a| matches!(*a, 2 | 11)).then_some(1.)
+    }
+}
+
+/// The second colour of the chequer of [`Paint::NoData`], in each linear channel (sRGB `0x60`).
+pub const NO_DATA_SECOND: f32 = 0.116_970_67;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {
     pub position: Point,
@@ -38,6 +70,7 @@ pub struct Triangle {
     pub id: Id,
     pub corners: [u32; 3],
     pub colour: Rgb,
+    pub paint: Paint,
 }
 
 #[derive(Debug, Clone)]

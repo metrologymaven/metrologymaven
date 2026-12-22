@@ -275,7 +275,7 @@ impl Project {
             id: format!("r-{number}"),
             value: SiValue::new(value),
             basis: EvaluationBasis::Points,
-            decision: &decision,
+            decision: (&decision).into(),
             statement: &statement,
             acceptance: None,
             transcription: None,

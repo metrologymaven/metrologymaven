@@ -1,0 +1,17 @@
+# Spec card (UNC.MODEL.CONTRIB.LIN). Cite designators and clause numbers only; never paste standards text.
+id = "unc.op.linear@1.0.0"
+title = "Weighted sum of the values of a budget"
+method = "y = c_1 * x_1 + ... + c_n * x_n for 1 to 64 terms in the order of the parameters. Every product is rounded once, and the products are added by the fixed compensated rule of fid-num red::dot, without FMA. The parameters give for each term the input port, the unit of x_i and the factor c_i, which carries the unit of y over that unit, and the unit of y. The partial derivatives are the factors."
+applicability = "Joins a measured value and the deviations of a budget into the reported quantity. Whether terms go together is said by the correlation groups of the model and not by this operator. Where terms cancel, the relative error of y is not bounded; the bound is relative to the sum of the sizes of the terms."
+references = [
+  "JCGM 100:2008, clause 5.1 (functional relationship, uncorrelated inputs) [unverified: clause numbering]",
+  "JCGM 100:2008, clause 5.2 (correlated inputs) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "1..=64"
+failure_modes = [
+  "Parameters that are not an object of exactly the keys terms and unit, no term or more than 64, a port name that is empty or there twice, a unit that is not known, and a factor that is zero, not finite or not 16 lowercase hex digits return invalid_params with the reason.",
+  "Another number of values than of terms returns input_count: a missing value is never read as zero. A value that is not a finite number returns not_finite; an overflow returns numeric.",
+  "A node whose ports have other names, another order, more than one edge or other units than the parameters is refused before anything is evaluated (operator_ports). For the derivatives, a value in another unit returns unit.",
+]
+validation = "The seeded and boundary cases of fixtures/unc/model/contrib/linear_cases.json lie within 2.001 * 2^-53 * (|c_1 x_1| + ... + |c_n x_n|) of the exact value computed with rational arithmetic in Python. The derivatives agree with central differences."

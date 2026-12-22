@@ -95,6 +95,7 @@ impl Builder {
             id: [0, self.index],
             corners,
             colour: if self.ghost { GHOST } else { colour },
+            paint: Default::default(),
         });
     }
     fn join(&mut self, start: u32, colour: Rgb, skip_low: bool, skip_high: bool) {

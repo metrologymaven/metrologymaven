@@ -30,5 +30,9 @@ fid-solv = { path = "../fid-solv" }
 # `sha256:` digests (AGENTS.md rule 14). Layer num.
 fid-types = { path = "../fid-types" }
 
+[dev-dependencies]
+# The algorithm IDs of the commands against the table of the kernel (D-090).
+fid-kernel = { path = "../fid-kernel" }
+
 [lints]
 workspace = true

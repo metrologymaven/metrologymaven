@@ -1,0 +1,8 @@
+{
+  "format": "fid-rail@1",
+  "steps": [
+    {"id": "import", "title": "rail.step.import", "done_when": "type = element.point_set, geo.mesh, scan.cloud, scan.mesh", "start": "import.mesh_3mf@1"},
+    {"id": "surface", "title": "rail.step.surface", "done_when": "type = geo.mesh, scan.mesh", "start": "mesh.polygonize_cloud@1"},
+    {"id": "compare", "title": "rail.step.compare", "done_when": "type = scan.field", "start": "compare.surface_actual@1"}
+  ]
+}

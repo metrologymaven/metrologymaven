@@ -7,7 +7,7 @@
 pub mod cell;
 pub mod command;
 pub mod csv;
-mod registry;
+pub(crate) mod registry;
 pub mod xlsx;
 
 pub use registry::command_defs;
