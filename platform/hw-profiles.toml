@@ -11,7 +11,7 @@ schema_version = 1
 # The least a machine needs to run the apps [unverified].
 [profiles.minimum]
 cores = 4
-ram_gib = 16
+ram_gib = 16 # as sold; `fid doctor` accepts 15 GiB, because part of it is never reported
 gpu_class = "integrated"
 vram_gib = 2 # shared with system RAM on an integrated GPU
 storage_free_gib = 20

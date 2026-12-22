@@ -881,7 +881,6 @@ fn config_locations() {
     let env = |k: &str| -> Option<OsString> {
         match k {
             "APPDATA" => Some(r"C:\Users\u\AppData\Roaming".into()),
-            "ProgramData" => Some(r"C:\ProgramData".into()),
             "HOME" => Some("/home/u".into()),
             _ => None,
         }
@@ -896,10 +895,41 @@ fn config_locations() {
         s(user_config_dir("windows", env)).as_deref(),
         Some("C:/Users/u/AppData/Roaming/fiducial/settings.json")
     );
-    assert_eq!(s(machine_config_dir("linux", env)).as_deref(), Some("/etc/fiducial/settings.json"));
-    assert_eq!(s(machine_config_dir("windows", env)).as_deref(), Some("C:/ProgramData/fiducial/settings.json"));
     // A relative XDG_CONFIG_HOME is ignored.
     let rel = |k: &str| -> Option<OsString> { (k == "XDG_CONFIG_HOME").then(|| "rel".into()) };
     assert_eq!(user_config_dir("linux", rel), None);
     assert!(FileStore::new(Scope::Project, PathBuf::from("/x")).is_err());
+}
+
+/// The machine settings say what an administrator approves, so no variable of the process moves them.
+/// The test runs itself again with other values for every variable that names such a folder.
+#[test]
+fn no_variable_moves_the_machine_settings() {
+    const SHOW: &str = "FID_TEST_SHOW_MACHINE_SETTINGS";
+    let here = machine_config_dir().expect("this computer has a folder for machine settings");
+    if std::env::var_os(SHOW).is_some() {
+        println!("machine settings: {}", here.display());
+        return;
+    }
+    assert!(
+        here.is_absolute()
+            && here.ends_with(if cfg!(windows) { "Fiducial/settings.json" } else { "fiducial/settings.json" }),
+        "{}",
+        here.display()
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(here, PathBuf::from("/etc/fiducial/settings.json"));
+    let elsewhere = std::env::temp_dir().join("elsewhere");
+    let names = ["ProgramData", "ALLUSERSPROFILE", "PUBLIC", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "no_variable_moves_the_machine_settings", "--nocapture"])
+        .envs(names.map(|n| (n, elsewhere.as_os_str())))
+        .envs(["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"].map(|n| (n, elsewhere.as_os_str())))
+        .envs(["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].map(|n| (n, elsewhere.as_os_str())))
+        .env("SystemDrive", "Q:")
+        .env(SHOW, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains(&format!("machine settings: {}", here.display())), "{text}");
 }

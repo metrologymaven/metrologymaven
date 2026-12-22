@@ -12,7 +12,7 @@
 //!
 //! **Sign of the distance.** A positive distance moves the element along the *stored* direction:
 //! the sign-normalised one that `fid_fit::contract::normalize_direction` gives a plane normal, a
-//! circle normal or a line direction (first non-zero component positive). Every constructed
+//! circle normal or a line direction (D-098). Every constructed
 //! element carries that direction, and `ops_proj` measures along it, so offsets chain and agree
 //! with projected distances. The sign written in a raw input (`(0, 0, -1)`) has no effect.
 

@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # ALN.DATUM.ELEM.LEVELS: Priority-level element solve with DoF projectors
@@ -34,8 +34,8 @@ The pure R1 entry `solve_elements`: pairs of measured and nominal elements are g
 ## Requirements
 
 - **REQ-ALN.DATUM.ELEM.LEVELS-001** The solver shall group pairs by integer priority, process groups from priority 1 upward, and within a group minimise the weighted sum of squared pair deviations.
-- **REQ-ALN.DATUM.ELEM.LEVELS-002** For each level, the solver shall obtain from `ALN.DATUM.DOF` an orthonormal basis Q of the free subspace left by all higher levels, evaluated at the higher-level measured features in their solved positions, and restrict every step to twists Q y.
-- **REQ-ALN.DATUM.ELEM.LEVELS-003** The pose shall be updated by the exponential map of the restricted twist, so that after all levels every DoF fixed by a higher level differs from its value after that level by at most 1e-12 m or 1e-12 rad (measured as that level's deviation components).
+- **REQ-ALN.DATUM.ELEM.LEVELS-002** For each level, the solver shall obtain from `ALN.DATUM.DOF` an orthonormal basis Q of the free subspace left by all higher levels, evaluated at the higher-level nominal features ([D-085](../../../../../decisions/D-085-free-directions-from-nominal-features.md)), and restrict every step to twists Q y.
+- **REQ-ALN.DATUM.ELEM.LEVELS-003** The pose shall be updated by the exponential map of the restricted twist, so that after all levels every DoF fixed by a higher level differs from its value after that level by at most 1e-12 m or 1e-12 rad (measured as that level's deviation components, or for a free turn as the lengths of its angular and of its lateral deviation, [D-085](../../../../../decisions/D-085-free-directions-from-nominal-features.md)).
 - **REQ-ALN.DATUM.ELEM.LEVELS-004** Within a level whose system is rank deficient in the free subspace, the step shall be the minimum-norm solution, so no motion is taken in directions the level does not determine.
 - **REQ-ALN.DATUM.ELEM.LEVELS-005** The solver shall report for each pair its nominal and effective constrained DoF counts and any `redundant_pair` warning from `ALN.DATUM.DOF`.
 - **REQ-ALN.DATUM.ELEM.LEVELS-006** When DoF remain free after all levels, the solver shall apply the policy: `keep_parent` holds them at the start (parent) pose; `reject` fails with `underconstrained` listing them.

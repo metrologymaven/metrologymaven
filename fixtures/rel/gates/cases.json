@@ -93,7 +93,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -206,7 +206,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -319,7 +319,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -431,7 +431,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -543,7 +543,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -655,7 +655,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -767,7 +767,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -879,7 +879,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -994,7 +994,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.5.0-beta.1",
    "schema": "release-gates/1",
@@ -1108,7 +1108,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.5.1",
    "schema": "release-gates/1",
@@ -1220,7 +1220,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1332,7 +1332,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1444,7 +1444,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1556,7 +1556,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1671,7 +1671,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1786,7 +1786,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -1901,7 +1901,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2016,7 +2016,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2131,7 +2131,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2246,7 +2246,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2361,7 +2361,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2475,7 +2475,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2588,7 +2588,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -2702,7 +2702,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -2817,7 +2817,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -2933,7 +2933,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3045,7 +3045,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3160,7 +3160,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3272,7 +3272,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3483,7 +3483,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3694,7 +3694,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3806,7 +3806,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3922,7 +3922,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -3939,7 +3939,7 @@
  {
   "changes": {
    "packages/gate.json": "{\"blocked\":[],\"internal\":true,\"notes\":[],\"release\":\"v1.4.0-beta.1\",\"verdict\":\"pass\"}",
-   "signing/os-readiness.json": "{\"channel\":\"beta\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "beta",
   "exit": 0,
@@ -4019,7 +4019,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:1808f8b2bfee503b61828b05444581a15ec3c223e5794c7833a59f5b8f240cab",
+     "input_sha256": "sha256:6de76b045195d04e952ff86837367d4a0cc0769d85c16f371bb87ab2dc0cbb4e",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4039,7 +4039,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4151,7 +4151,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4263,7 +4263,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4375,7 +4375,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4487,7 +4487,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4599,7 +4599,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4615,7 +4615,7 @@
  },
  {
   "changes": {
-   "signing/os-readiness.json": "{\"channel\":\"beta\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "beta",
   "exit": 0,
@@ -4692,7 +4692,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:1808f8b2bfee503b61828b05444581a15ec3c223e5794c7833a59f5b8f240cab",
+     "input_sha256": "sha256:6de76b045195d04e952ff86837367d4a0cc0769d85c16f371bb87ab2dc0cbb4e",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -4712,7 +4712,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4822,7 +4822,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4838,7 +4838,7 @@
  },
  {
   "changes": {
-   "signing/os-readiness.json": "{\"channel\":\"beta\",\"mode\":\"test\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"test\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -4912,7 +4912,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:953ce46e785eff48a0d4398e583ef05526e5ca34b00d7aa9e73f20f4733437bb",
+     "input_sha256": "sha256:733168d03f6b01e744168e3a667ba93a0c854e2c4f330c604e618aca1f9c88ae",
      "notes": [],
      "reasons": [
       "mode is \"test\", not \"production\""
@@ -4934,7 +4934,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -4950,7 +4950,7 @@
  },
  {
   "changes": {
-   "signing/os-readiness.json": "{\"channel\":\"stable\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"present\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -5024,7 +5024,231 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:2bc901c9a3ace94b4263ae71e9b264d21909759b96bb33fedf2c9477c91d4fb7",
+     "input_sha256": "sha256:34e1b466e02a3e54508c85550a26da1ec4aa9c063569dcd50e08fd02464ae607",
+     "notes": [],
+     "reasons": [
+      "windows_signatures is \"present\", not \"verified\""
+     ],
+     "status": "block"
+    },
+    {
+     "id": "i18n",
+     "input_sha256": "sha256:7e8b02b222b1adf165cf6744bbae785719cc1b3e48d38f27aeb9616d14190476",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "lts",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "not_applicable"
+    }
+   ],
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
+   "pre_tag": false,
+   "release": "v1.4.0-beta.1",
+   "schema": "release-gates/1",
+   "stage": "publication",
+   "venues_sha256": "sha256:6febd5dfdfa2ec0a432f50d63882683933750b84c329e02f24bdc2f170881db4",
+   "verdict": "block"
+  },
+  "file": "release-gates-publication.json",
+  "name": "publication-with-signatures-nobody-verified",
+  "pre_tag": false,
+  "release": "v1.4.0-beta.1",
+  "stage": "publication"
+ },
+ {
+  "changes": {
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
+  },
+  "channel": "beta",
+  "exit": 1,
+  "expected": {
+   "channel": "beta",
+   "disabled_venues": [],
+   "enabled_venues": [],
+   "gates": [
+    {
+     "id": "qual-evid",
+     "input_sha256": "sha256:167cdffc341be708029b774814543466b1e9a03b8b69a1956f4c1b0454470ac0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-val",
+     "input_sha256": "sha256:a6baccc95af84545a572bd3deb26a2cf9484fe24f6ed49988a9c30e964e1726b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-xart",
+     "input_sha256": "sha256:5c62b8722e5cbc3a9aafcecb5e36f4e89ff237b8da666258f4c5d4cd7054045c",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-threat",
+     "input_sha256": "sha256:79ec0f3f5365e44b9a1b7eecc1bbc5bb3fd93e18fe83c389aae4c13af998e2d5",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-cra",
+     "input_sha256": "sha256:112aa98aa5311e8b553da0337990abf3ab0a60c84ad000b014396c60b8ca69b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "agent-redteam",
+     "input_sha256": "sha256:456954c10cd7f69e30c73fc54392fdb207876252ff07a0658cc13fd346769485",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-sbom",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "plat-matrix",
+     "input_sha256": "sha256:6760f734d10b73f6650d79569c652963ead657c3bb920567ae03e4ade860d1b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "pkg-plan",
+     "input_sha256": "sha256:1382e062a0cf049e6d4c4ecdb73511a0d103104a9a2104b6d1998531866ef91b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "os-sign",
+     "input_sha256": "sha256:192aca43ede51277fc2a57c066ac0282191ff854a8082ecbf247bdcb7ffed9e3",
+     "notes": [],
+     "reasons": [
+      "GATE-INPUT-PARSE: rpm_signatures is not there or no text"
+     ],
+     "status": "block"
+    },
+    {
+     "id": "i18n",
+     "input_sha256": "sha256:7e8b02b222b1adf165cf6744bbae785719cc1b3e48d38f27aeb9616d14190476",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "lts",
+     "input_sha256": null,
+     "notes": [],
+     "reasons": [],
+     "status": "not_applicable"
+    }
+   ],
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
+   "pre_tag": false,
+   "release": "v1.4.0-beta.1",
+   "schema": "release-gates/1",
+   "stage": "publication",
+   "venues_sha256": "sha256:6febd5dfdfa2ec0a432f50d63882683933750b84c329e02f24bdc2f170881db4",
+   "verdict": "block"
+  },
+  "file": "release-gates-publication.json",
+  "name": "publication-without-a-word-on-the-rpm",
+  "pre_tag": false,
+  "release": "v1.4.0-beta.1",
+  "stage": "publication"
+ },
+ {
+  "changes": {
+   "signing/os-readiness.json": "{\"channel\":\"stable\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
+  },
+  "channel": "beta",
+  "exit": 1,
+  "expected": {
+   "channel": "beta",
+   "disabled_venues": [],
+   "enabled_venues": [],
+   "gates": [
+    {
+     "id": "qual-evid",
+     "input_sha256": "sha256:167cdffc341be708029b774814543466b1e9a03b8b69a1956f4c1b0454470ac0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-val",
+     "input_sha256": "sha256:a6baccc95af84545a572bd3deb26a2cf9484fe24f6ed49988a9c30e964e1726b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "krn-xart",
+     "input_sha256": "sha256:5c62b8722e5cbc3a9aafcecb5e36f4e89ff237b8da666258f4c5d4cd7054045c",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-threat",
+     "input_sha256": "sha256:79ec0f3f5365e44b9a1b7eecc1bbc5bb3fd93e18fe83c389aae4c13af998e2d5",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-cra",
+     "input_sha256": "sha256:112aa98aa5311e8b553da0337990abf3ab0a60c84ad000b014396c60b8ca69b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "agent-redteam",
+     "input_sha256": "sha256:456954c10cd7f69e30c73fc54392fdb207876252ff07a0658cc13fd346769485",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "qual-sbom",
+     "input_sha256": "sha256:cb180ca0c52e4a99b9b6a0cc343fb74ccc43435c859949a889be899455d84d95",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "plat-matrix",
+     "input_sha256": "sha256:6760f734d10b73f6650d79569c652963ead657c3bb920567ae03e4ade860d1b0",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "pkg-plan",
+     "input_sha256": "sha256:1382e062a0cf049e6d4c4ecdb73511a0d103104a9a2104b6d1998531866ef91b",
+     "notes": [],
+     "reasons": [],
+     "status": "pass"
+    },
+    {
+     "id": "os-sign",
+     "input_sha256": "sha256:523c3dccfd790ba2fd48f1b7ebe5a368b66d91365c9540c743bffca3dd06ed58",
      "notes": [],
      "reasons": [
       "channel is \"stable\", not \"beta\""
@@ -5046,7 +5270,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -5063,7 +5287,7 @@
  {
   "changes": {
    "i18n/gate.json": "{\"reasons\":[\"de: 3 strings\"],\"verdict\":\"block\"}",
-   "signing/os-readiness.json": "{\"channel\":\"beta\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "beta",
   "exit": 1,
@@ -5137,7 +5361,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:1808f8b2bfee503b61828b05444581a15ec3c223e5794c7833a59f5b8f240cab",
+     "input_sha256": "sha256:6de76b045195d04e952ff86837367d4a0cc0769d85c16f371bb87ab2dc0cbb4e",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5160,7 +5384,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -5177,7 +5401,7 @@
  {
   "changes": {
    "cra/status.json": "{\"classification_status\":\"draft\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"schema\":\"qual-cra-status/1\",\"support_status\":\"counsel_reviewed\"}",
-   "signing/os-readiness.json": "{\"channel\":\"beta\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"beta\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "beta",
   "exit": 0,
@@ -5258,7 +5482,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:1808f8b2bfee503b61828b05444581a15ec3c223e5794c7833a59f5b8f240cab",
+     "input_sha256": "sha256:6de76b045195d04e952ff86837367d4a0cc0769d85c16f371bb87ab2dc0cbb4e",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5278,7 +5502,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -5299,7 +5523,7 @@
    "packages/gate.json": "{\"blocked\":[],\"internal\":false,\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"notes\":[],\"release\":\"v1.4.1\",\"verdict\":\"pass\"}",
    "redteam/verdict.json": "{\"missing_scripted\":[],\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"outcome\":\"pass\",\"rc\":\"1.4.1\",\"violations\":[]}",
    "sbom/vuln-gate.json": "{\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rc\":\"v1.4.1\",\"reasons\":[],\"unscanned\":[],\"verdict\":\"pass\"}",
-   "signing/os-readiness.json": "{\"channel\":\"stable\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"verdict\":\"pass\"}"
+   "signing/os-readiness.json": "{\"channel\":\"stable\",\"macos_signatures\":\"verified\",\"mode\":\"production\",\"note\":\"Synthetic fixture of ECO.REL.PROC.GATES\",\"rpm_signatures\":\"verified\",\"verdict\":\"pass\",\"windows_signatures\":\"verified\"}"
   },
   "channel": "stable",
   "exit": 0,
@@ -5376,7 +5600,7 @@
     },
     {
      "id": "os-sign",
-     "input_sha256": "sha256:2bc901c9a3ace94b4263ae71e9b264d21909759b96bb33fedf2c9477c91d4fb7",
+     "input_sha256": "sha256:523c3dccfd790ba2fd48f1b7ebe5a368b66d91365c9540c743bffca3dd06ed58",
      "notes": [],
      "reasons": [],
      "status": "pass"
@@ -5396,7 +5620,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.1",
    "schema": "release-gates/1",
@@ -5511,7 +5735,7 @@
      "status": "pass"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5627,7 +5851,7 @@
      "status": "block"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5744,7 +5968,7 @@
      "status": "block"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.2",
    "schema": "release-gates/1",
@@ -5857,7 +6081,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": false,
    "release": "v1.4.0-nightly.20261216",
    "schema": "release-gates/1",
@@ -5978,7 +6202,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": true,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",
@@ -6093,7 +6317,7 @@
      "status": "not_applicable"
     }
    ],
-   "gates_sha256": "sha256:476d5c942e5769bdfce74242f40c6841bcd465567a5661893f423a3c6c514236",
+   "gates_sha256": "sha256:61effbe42ce43aa03e02e0d692cc0c3215d31c54c959a5c1c00164bd263d03c7",
    "pre_tag": true,
    "release": "v1.4.0-beta.1",
    "schema": "release-gates/1",

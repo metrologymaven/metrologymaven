@@ -69,6 +69,7 @@ Deletes an alignment safely: by default it refuses while anything depends on it,
 
 ## Open questions
 
+- **Build note:** that an input has changed makes an alignment `outdated` without an event. The deletion therefore names in `outdated` those of the deleted alignments for which this was so, and a snapshot frame made from one stays unusable. The member is left out when there are none.
 - After `re_parent`, a child's next recompute re-runs its solver from the new parent; its composed transform is kept only until then. This matches the parent requirement's wording.
 
 ## Children

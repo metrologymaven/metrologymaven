@@ -1,0 +1,10 @@
+[
+  {
+    "number": 42,
+    "state": "open",
+    "labels": [
+      "release-blocker"
+    ],
+    "milestone": null
+  }
+]

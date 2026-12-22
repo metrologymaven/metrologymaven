@@ -395,7 +395,7 @@ fn the_payload_is_the_same_everywhere() {
     let digest = |r: &DerivedLinePayload| digest(&r.to_cvalue().unwrap()).unwrap().to_string();
     let points = surface(&bowed().0);
     let r = eval(&points, at_material(&[("actual_size_def", "envelope")]), &pin(0.009996)).unwrap();
-    assert_eq!(digest(&r), "sha256:c9bab17de3fd1f46f148803d8c2a4359c4ca028273fdbdc3c3b8598bc055d763");
+    assert_eq!(digest(&r), "sha256:8a61d55fa43c6fecdbf9894e94cb86e264268d2ea5b450c7a30858a9ceabcd6b");
 
     // With flags of the derivation and of the bonus, which is capped and so is not the departure.
     let mut tolerance = pin(0.0097);
@@ -406,7 +406,7 @@ fn the_payload_is_the_same_everywhere() {
     let r = eval(&points, steps, &tolerance).unwrap();
     let (_, bonus) = r.bonus.as_ref().unwrap();
     assert!(bonus.bonus_m < bonus.departure_m && bonus.flags.len() == 2, "{bonus:?}");
-    assert_eq!(digest(&r), "sha256:ae8b69386a1ea3bfc86e9ac78122df8fdea15fe6f9cd77ca4330abce25c87f05");
+    assert_eq!(digest(&r), "sha256:0baf5b9d359e36ea51e1d1adde70f109d2e32536b5e0844e86a590ec2f033dfa");
 }
 
 /// Two points are always straight, so they are refused also where the chain is content with them.

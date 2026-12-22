@@ -51,7 +51,7 @@ def main():
 
     for name in ["report-win11.json", "report-escape.json"]:
         expect(name, load(DOCTOR / name), True)
-    for name in ["identifying.json", "identifying.redacted.json"]:
+    for name in ["identifying.json", "identifying.redacted.json", "install.json", "install.redacted.json"]:
         expect(name, load(HERE / name), True)
     expect("report-schema99.json", load(DOCTOR / "report-schema99.json"), False)
     for case in load(HERE / "cases.json"):

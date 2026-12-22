@@ -79,8 +79,8 @@ def dec_norm(a):
 def dec_canon(a):
     n = dec_norm(a)
     u = (a[0] / n, a[1] / n, a[2] / n)
-    for c in u:
-        if c != 0:
+    for c in reversed(u):
+        if abs(c) >= 0.4375:
             if c < 0:
                 return (-u[0], -u[1], -u[2])
             break

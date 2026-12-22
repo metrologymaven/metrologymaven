@@ -8,9 +8,16 @@ use fid_kernel::{fits::FITS, table};
 use fid_kunc::contrib::operators::Operator;
 
 /// Cards of `fid-fit` whose algorithm is not registered, and why.
-const NOT_REGISTERED: [(&str, &str); 9] = [
+const NOT_REGISTERED: [(&str, &str); 16] = [
     ("fit.circle2.mi@1.0.0", "settings beside the fit parameters (trust region)"),
+    ("fit.cylinder.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.sphere.mi@1.0.0", "settings beside the fit parameters (trust region)"),
+    ("fit.cylinder.tan_l1@1.0.0", "settings beside the fit parameters (side)"),
+    ("fit.cylinder.tan_l2@1.0.0", "settings beside the fit parameters (side)"),
+    ("fit.cylinder.tan_minimax@1.0.0", "settings beside the fit parameters (side)"),
+    ("fit.line2.tan_l1@1.0.0", "settings beside the fit parameters (material side)"),
+    ("fit.line2.tan_l2@1.0.0", "settings beside the fit parameters (material side)"),
+    ("fit.line2.tan_minimax@1.0.0", "settings beside the fit parameters (material side)"),
     ("fit.plane.tan_l1@1.0.0", "settings beside the fit parameters (material side, normal)"),
     ("fit.plane.tan_l2@1.0.0", "settings beside the fit parameters (material side, normal)"),
     ("fit.plane.tan_minimax@1.0.0", "settings beside the fit parameters (material side, normal)"),
@@ -79,6 +86,7 @@ fn the_fits_that_take_a_seed() {
             "fit.circle2.mz@1.0.0",
             "fit.cylinder.mz@1.0.0",
             "fit.cylinder.mc@1.0.0",
+            "fit.sphere.mz@1.0.0",
         ]
     );
 }

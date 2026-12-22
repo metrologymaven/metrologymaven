@@ -1,0 +1,19 @@
+# Spec card (KRN.MZ.RND.SPH). Cite designators and clause numbers only; never paste standards text.
+id = "fit.sphere.mz@1.0.0"
+title = "Minimum-zone sphere"
+method = "Two concentric spheres that hold every point between them, with the smallest difference of radii. Sequential linear programs on centre and both radii from the least-squares sphere and seeded starts near it; the vertex of five critical points is recomputed and certified, and every point is checked against it. Clouds above 1024 points are solved on a growing working set. When no start is certified or the starts disagree, form-scaled linear programs and Newton steps on the optimality conditions find the centre. A proof over the centres within a radius of the least-squares one along each axis (a neighbourhood bound about the result and a branch and bound outside it) then shows that no zone is narrower by more than a millionth of the width."
+applicability = "At least 4 points that are not coplanar, with an angular coverage of at least thresholds.min_coverage: pi less the half-angle of the largest cap, seen from the least-squares centre, that holds no point."
+references = [
+  "ISO 1101:2017, Geometrical product specifications (GPS) - Geometrical tolerancing [unverified: no sphericity clause is relied on].",
+  "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few or coplanar points: TooFewPoints, Collinear, Coplanar.",
+  "Coverage below the threshold: InsufficientCoverage.",
+  "No start gives a certified vertex (more than five equally critical points) and the centre found without one cannot be proven: SeqFailed.",
+  "The certified starts disagree, or a start converged without a certificate, and that proof does not succeed: local_optimum_only, refused by the Fit trait (flagged_fit).",
+  "A single outlier is a critical point and sets the width: remove it before the fit.",
+]
+validation = "fixtures/fit/mz-sph-v1 (make_mz_sph_fixtures.py): full and half spheres of 60 to 100 000 points with five planted critical points, zone, centre and critical points against a 60-digit oracle; a 20 degree cap refused; nine seeded spheres with a form of 1e-9 to 1e-7 m, none beaten by a random descent. The TraCIM Chebyshev sets are not run [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."

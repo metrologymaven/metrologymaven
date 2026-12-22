@@ -7,13 +7,10 @@
 //! - [`cmp`] orders two values; [`orient`] gives the sign of
 //!   `(b - a) x (q - a) = (bx - ax)(qy - ay) - (by - ay)(qx - ax)` (`Greater`: `q` lies to the
 //!   left of the directed line `a -> b`; `Equal`: the three points are collinear).
-//! - **Filter.** When every `k` is zero, [`orient`] first evaluates the determinant in
-//!   binary64 and accepts its sign when `|det| > CCW_BOUND * (|detleft| + |detright|)` with
-//!   `CCW_BOUND = (3 + 16 eps) eps`, `eps = 2^-53` (Shewchuk's `ccwerrboundA`, "Adaptive
-//!   precision floating-point arithmetic and fast robust geometric predicates", 1997), and
-//!   only when `|detleft| + |detright|` is finite and at least `2^-960`, so no product can have
-//!   underflowed below the bound. [`cmp`] of shifted values first compares `x + k p` evaluated
-//!   in binary64 with a margin of `2^-50 (|x| + |k p|) + 2^-1070`, far above its rounding error.
+//! - **Plain values.** When every `k` is zero, [`orient`] is the exact `fid_num::pred::orient2d`, the
+//!   one implementation in the workspace; [`orient_f64`] and [`incircle_f64`] are only that.
+//! - **Filter.** [`cmp`] of shifted values first compares `x + k p` evaluated in binary64 with a margin
+//!   of `2^-50 (|x| + |k p|) + 2^-1070`, far above its rounding error.
 //! - **Exact.** Otherwise every value is turned into an integer multiple of `2^e0` (`e0` the
 //!   least binary exponent among the operands; a binary64 is `m 2^e` with `m < 2^53`,
 //!   `e >= -1074`), and the determinant or difference is evaluated with sign-magnitude
@@ -24,12 +21,9 @@
 
 use core::cmp::Ordering;
 
-/// `2^-53`.
-const EPS: f64 = 1.0 / 9_007_199_254_740_992.0;
-/// Shewchuk's `ccwerrboundA = (3 + 16 eps) eps`.
-pub const CCW_BOUND: f64 = (3.0 + 16.0 * EPS) * EPS;
-/// `2^-960`: below this the filter is not trusted (possible underflow).
-const FILTER_MIN: f64 = f64::from_bits(63 << 52);
+use fid_num::pred::{self, Sign};
+use fid_num::NumError;
+
 /// Largest `|k|` accepted.
 pub const MAX_K: i64 = 1 << 40;
 
@@ -99,9 +93,7 @@ pub fn orient(a: [Shifted; 2], b: [Shifted; 2], q: [Shifted; 2]) -> Option<Order
         return None;
     }
     if all.iter().all(|s| s.k == 0) {
-        if let Some(o) = filter([a[0].x, a[1].x], [b[0].x, b[1].x], [q[0].x, q[1].x]) {
-            return Some(o);
-        }
+        return orient_f64([a[0].x, a[1].x], [b[0].x, b[1].x], [q[0].x, q[1].x]);
     }
     let e0 = least_exponent(&all);
     let [ax, ay, bx, by, qx, qy] = all.map(|s| big(s, e0));
@@ -110,106 +102,22 @@ pub fn orient(a: [Shifted; 2], b: [Shifted; 2], q: [Shifted; 2]) -> Option<Order
     Some(left.sub(&right).sign())
 }
 
-/// [`orient`] of plain binary64 points.
+/// The order of an exact sign and 0; `None` for an input that is not finite.
+fn order(sign: Result<Sign, NumError>) -> Option<Ordering> {
+    sign.ok().map(|s| s.as_i8().cmp(&0))
+}
+
+/// [`orient`] of plain binary64 points: `fid_num::pred::orient2d` (`KRN.NUM.PRED`).
 pub fn orient_f64(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> Option<Ordering> {
-    let p = |v: [f64; 2]| [Shifted::plain(v[0]), Shifted::plain(v[1])];
-    orient(p(a), p(b), p(q))
+    order(pred::orient2d(a, b, q))
 }
 
-/// The floating-point filter; `None` when it cannot decide.
-fn filter(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> Option<Ordering> {
-    let left = (b[0] - a[0]) * (q[1] - a[1]);
-    let right = (b[1] - a[1]) * (q[0] - a[0]);
-    let det = left - right;
-    let sum = left.abs() + right.abs();
-    if !(sum.is_finite() && sum >= FILTER_MIN) {
-        return None;
-    }
-    let bound = CCW_BOUND * sum;
-    if det > bound {
-        Some(Ordering::Greater)
-    } else if 0.0 - det > bound {
-        Some(Ordering::Less)
-    } else {
-        None
-    }
-}
-
-/// Shewchuk's `iccerrboundA = (10 + 96 eps) eps`.
-pub const INCIRCLE_BOUND: f64 = (10.0 + 96.0 * EPS) * EPS;
-/// `2^-511`: a nonzero coordinate difference below this sends the in-circle test to the exact
-/// stage, so no product of two differences can be subnormal.
-const DIFF_MIN: f64 = f64::from_bits(512 << 52);
-
-/// Exact sign of the in-circle determinant of plain binary64 points (added for
-/// GEO.CAD.TESS.FACE): with `a`, `b`, `c` counterclockwise, `Greater` when `d` lies strictly
-/// inside their circumcircle, `Equal` when the four points are cocircular, `Less` outside
-/// (the sign flips for a clockwise `a`, `b`, `c`). The determinant is
-/// `| adx ady adx^2+ady^2 ; bdx bdy bdx^2+bdy^2 ; cdx cdy cdx^2+cdy^2 |` with `adx = ax - dx`
-/// and so on. Filter: the binary64 value is accepted when its magnitude exceeds
-/// [`INCIRCLE_BOUND`] times the permanent (Shewchuk's `incircle` stage A), the permanent is
-/// finite and at least `2^-960`, every nonzero coordinate difference is at least `2^-511` and
-/// no pairwise product or lift is subnormal (an underflowed product's absolute error could be
-/// amplified by a lift past the relative bound); otherwise the determinant is evaluated
-/// exactly with the sign-magnitude integers below. `None` for a non-finite input.
+/// Exact sign of the in-circle determinant of plain binary64 points (`fid_num::pred::incircle`): with
+/// `a`, `b`, `c` counterclockwise, `Greater` when `d` lies strictly inside their circumcircle, `Equal`
+/// when the four points are cocircular, `Less` outside (the sign flips for a clockwise `a`, `b`, `c`).
+/// `None` for a non-finite input.
 pub fn incircle_f64(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<Ordering> {
-    let all = [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]];
-    if !all.iter().all(|x| x.is_finite()) {
-        return None;
-    }
-    if let Some(o) = incircle_filter(a, b, c, d) {
-        return Some(o);
-    }
-    let plain = all.map(Shifted::plain);
-    let e0 = least_exponent(&plain);
-    let [ax, ay, bx, by, cx, cy, dx, dy] = plain.map(|s| big(s, e0));
-    let (adx, ady) = (ax.sub(&dx), ay.sub(&dy));
-    let (bdx, bdy) = (bx.sub(&dx), by.sub(&dy));
-    let (cdx, cdy) = (cx.sub(&dx), cy.sub(&dy));
-    let alift = adx.mul(&adx).add(&ady.mul(&ady));
-    let blift = bdx.mul(&bdx).add(&bdy.mul(&bdy));
-    let clift = cdx.mul(&cdx).add(&cdy.mul(&cdy));
-    let t1 = adx.mul(&bdy.mul(&clift).sub(&cdy.mul(&blift)));
-    let t2 = ady.mul(&bdx.mul(&clift).sub(&cdx.mul(&blift)));
-    let t3 = alift.mul(&bdx.mul(&cdy).sub(&cdx.mul(&bdy)));
-    Some(t1.sub(&t2).add(&t3).sign())
-}
-
-/// Stage A of the in-circle test; `None` when it cannot decide.
-fn incircle_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<Ordering> {
-    let (adx, ady) = (a[0] - d[0], a[1] - d[1]);
-    let (bdx, bdy) = (b[0] - d[0], b[1] - d[1]);
-    let (cdx, cdy) = (c[0] - d[0], c[1] - d[1]);
-    // A product that underflowed carries an absolute error the relative bound does not cover,
-    // and a lift can amplify it past the bound: no difference below 2^-511 (so no product of
-    // two differences is subnormal), and no subnormal product or lift, reaches the filter.
-    if [adx, ady, bdx, bdy, cdx, cdy].iter().any(|&x| x != 0.0 && x.abs() < DIFF_MIN) {
-        return None;
-    }
-    let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
-    let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
-    let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
-    let alift = adx * adx + ady * ady;
-    let blift = bdx * bdx + bdy * bdy;
-    let clift = cdx * cdx + cdy * cdy;
-    let inner = [bdxcdy, cdxbdy, cdxady, adxcdy, adxbdy, bdxady, alift, blift, clift];
-    if inner.iter().any(|&x| x != 0.0 && x.abs() < f64::MIN_POSITIVE) {
-        return None;
-    }
-    let det = (alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy)) + clift * (adxbdy - bdxady);
-    let permanent = ((bdxcdy.abs() + cdxbdy.abs()) * alift + (cdxady.abs() + adxcdy.abs()) * blift)
-        + (adxbdy.abs() + bdxady.abs()) * clift;
-    if !(permanent.is_finite() && permanent >= FILTER_MIN && det.is_finite()) {
-        return None;
-    }
-    let bound = INCIRCLE_BOUND * permanent;
-    if det > bound {
-        Some(Ordering::Greater)
-    } else if 0.0 - det > bound {
-        Some(Ordering::Less)
-    } else {
-        None
-    }
+    order(pred::incircle(a, b, c, d))
 }
 
 // ---------------------------------------------------------------- binary64 decomposition
@@ -411,11 +319,9 @@ mod tests {
 
     #[test]
     fn constants() {
-        assert_eq!(FILTER_MIN, 2f64.powi(-960));
         assert_eq!(TINY, f64::from_bits(16));
         assert_eq!(TINY * 2f64.powi(1000), 2f64.powi(-70));
         assert_eq!(MARGIN, 2f64.powi(-50));
-        assert_eq!(CCW_BOUND, (3.0 + 16.0 * 2f64.powi(-53)) * 2f64.powi(-53));
     }
 
     #[test]
@@ -458,7 +364,6 @@ mod tests {
 
     #[test]
     fn incircle_signs() {
-        assert_eq!(INCIRCLE_BOUND, (10.0 + 96.0 * 2f64.powi(-53)) * 2f64.powi(-53));
         let (a, b, c) = ([1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]);
         assert_eq!(incircle_f64(a, b, c, [0.0, 0.0]), Some(Ordering::Greater));
         assert_eq!(incircle_f64(a, b, c, [0.0, -1.0]), Some(Ordering::Equal));
@@ -478,13 +383,12 @@ mod tests {
         assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, f64::INFINITY]), None);
     }
 
-    /// Review of PR 702: a subnormal product amplified by a lift fooled stage A. With
+    /// Review of PR 702: a subnormal product amplified by a lift fooled an earlier filter. With
     /// `d = 0`, `ady = cdy = bdx = 0` the determinant factors as
     /// `bdy * adx * cdx * (cdx - adx)` (expand the three terms of the docs), so its exact sign
     /// is the product of the signs of those four binary64 values: `+ + + -`, Less.
     #[test]
     fn incircle_subnormal_products_go_exact() {
-        assert_eq!(DIFF_MIN, 2f64.powi(-511));
         let (ax, bx_y, cx) = (2f64.powi(40) + 0.625, f64::from_bits(1), 2f64.powi(40) + 0.375);
         let a = [ax, 0.0];
         let b = [0.0, bx_y];
@@ -495,7 +399,6 @@ mod tests {
         let negatives = factors.iter().filter(|&&pos| !pos).count();
         let want = if negatives % 2 == 1 { Ordering::Less } else { Ordering::Greater };
         assert_eq!(want, Ordering::Less);
-        assert_eq!(incircle_filter(a, b, c, d), None);
         assert_eq!(incircle_f64(a, b, c, d), Some(want));
     }
 

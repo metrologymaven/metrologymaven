@@ -865,3 +865,110 @@ fn full_run_writes_the_results_file() {
     let bytes = write_results(&target, &prov, &[r]).unwrap();
     read_results(&bytes).unwrap();
 }
+
+/// ALN.BFIT.ICP.LOOP AC-1: every noise-free case of the corpus, at tight and at the default stopping criteria.
+#[test]
+#[ignore = "20 s with optimisation; run explicitly"]
+fn every_case_is_recovered_point_to_plane() {
+    let corpus = generate(DEFAULT_SEED).unwrap();
+    for stop in [bestfit_solver().stop, StopCriteria::default()] {
+        let r = run_cases(&mut BestfitSolver { stop, threads: 4, ..bestfit_solver() }, corpus.cases(), None);
+        assert_eq!((r.gate.cases, r.gate.checks), (12, 24));
+        assert!(r.gate.passed(), "{:?}", r.gate.failures);
+    }
+}
+
+/// Every 50th point of the clean cloud: 1,000 points. The convergence factor changes little by that (0.788
+/// for 0.785 on prismatic-0).
+fn sparse(c: &BenchCase) -> Vec<[f64; 3]> {
+    c.measured().iter().step_by(50).copied().collect()
+}
+
+/// The error of a fit against the true pose, and what its own history says is left (D-092). An iteration
+/// that shrinks the error by the factor q leaves `d q / (1 - q)` after a step d.
+struct Left {
+    rotation: f64,
+    translation: f64,
+    rotation_left: f64,
+    translation_left: f64,
+}
+fn left(c: &BenchCase, out: &fid_align_solve::BestfitOutput) -> Left {
+    let pose = out.final_pose().or(out.not_converged_pose()).unwrap().pose();
+    let pose = Pose { r: pose.r(), t: pose.t() };
+    let (dr, dt) = (out.history().d_rotations(), out.history().d_translations());
+    let n = dr.len();
+    let q = dr[n - 1] / dr[n - 2];
+    Left {
+        rotation: rotation_error(&pose, c.true_pose()).unwrap().0,
+        translation: translation_error(&pose, c.true_pose(), &[0.0; 3]).unwrap().0,
+        rotation_left: dr[n - 1] * q / (1.0 - q),
+        translation_left: dt[n - 1] * q / (1.0 - q),
+    }
+}
+
+/// All 12 cases, point to plane: AC-1 on 1,000 points each, at the default criteria.
+#[test]
+fn every_case_is_recovered_point_to_plane_from_few_points() {
+    let solver = BestfitSolver { stop: StopCriteria::default(), ..bestfit_solver() };
+    for c in generate(DEFAULT_SEED).unwrap().cases() {
+        let out = solver.fit(c, &sparse(c)).unwrap();
+        assert!(out.final_pose().is_some(), "{}", c.id());
+        let e = left(c, &out);
+        assert!(e.translation <= TRANSLATION_TOL_M && e.rotation <= ROTATION_TOL_RAD, "{}", c.id());
+    }
+}
+
+/// ALN.BFIT.ICP.LOOP AC-2 is not met (D-092). All 12 cases, point to point, at the default criteria: a case
+/// says that it is not done, or its error is what its history says is left. That is more than the 1e-9 rad
+/// of AC-2, and no fixed number bounds it: it grows with q.
+#[test]
+fn what_point_to_point_leaves_follows_from_its_history() {
+    let corpus = generate(DEFAULT_SEED).unwrap();
+    let solver = |limit| BestfitSolver {
+        metric: Metric::PointToPoint,
+        stop: StopCriteria { max_iterations: limit, ..StopCriteria::default() },
+        threads: 4,
+    };
+    let near = |c: &BenchCase, out: &fid_align_solve::BestfitOutput| {
+        let e = left(c, out);
+        // 2 % for the q that still changes a little; 1e-14 is far above the rounding of the coordinates.
+        let says = |error: f64, left: f64| (error - left).abs() <= 0.02 * left + 1e-14;
+        assert!(says(e.rotation, e.rotation_left), "{}: {:e} {:e}", c.id(), e.rotation, e.rotation_left);
+        // The steps are of the origin of the scan, the error is at that of the part: the same size only.
+        assert!(e.translation <= 2.0 * e.translation_left + 1e-14, "{}: {:e}", c.id(), e.translation);
+        e.rotation
+    };
+    let mut done = Vec::new();
+    for c in corpus.cases() {
+        let out = solver(100).fit(c, &sparse(c)).unwrap();
+        if out.final_pose().is_some() {
+            done.push(c.id());
+            assert!(near(c, &out) > ROTATION_TOL_RAD, "{}: AC-2 is met here", c.id());
+        }
+    }
+    assert_eq!(done, ["prismatic-0", "prismatic-1", "prismatic-2", "prismatic-3"]);
+    // With a higher limit smooth parts end `ok` too, and are further off than 1e-8 rad.
+    for id in ["cylinder-0", "freeform-2"] {
+        let c = corpus.cases().iter().find(|c| c.id() == id).unwrap();
+        let out = solver(500).fit(c, &sparse(c)).unwrap();
+        assert!(out.final_pose().is_some(), "{id}");
+        assert!(near(c, &out) > 1e-8, "{id}");
+    }
+}
+
+/// ALN.BFIT.ICP.LOOP AC-5: a million points on a million triangles, with 1 and with 8 threads.
+#[test]
+#[ignore = "a minute with optimisation; run explicitly"]
+fn the_timing_case_does_not_depend_on_the_threads() {
+    let case = generate_timing(DEFAULT_SEED).unwrap();
+    let solve = |threads: usize| {
+        let mut solver = BestfitSolver { threads, ..bestfit_solver() };
+        let started = std::time::Instant::now();
+        let r = run_cases(&mut solver, std::slice::from_ref(&case), None);
+        eprintln!("{threads} threads: {:?}", started.elapsed());
+        (r.clean, r.noisy)
+    };
+    let (one, eight) = (solve(1), solve(8));
+    assert!(matches!(one.0[0].outcome, CaseOutcome::Solved(_)), "{:?}", one.0[0].outcome);
+    assert_eq!(format!("{one:?}"), format!("{eight:?}"));
+}

@@ -261,7 +261,7 @@ fn a_square_corner_is_halved_along_a_direction() {
     let half = on(Op::Bisect, &[FLOOR, WALL], &[into(1.0, 1.0)]).unwrap();
     let CValue::Arr(normal) = at(&half, &["value", "feature", "n"]) else { panic!() };
     let [CValue::Num(x), CValue::Num(y), CValue::Num(z)] = normal[..] else { panic!() };
-    assert!(x > 0.7 && y == 0.0 && z < -0.7, "{normal:?}");
+    assert!(x < -0.7 && y == 0.0 && z > 0.7, "{normal:?}");
     assert_eq!(at(&half, &["value", "params", "toward"]), into(1.0, 1.0).1);
     assert_eq!(at(&half, &["value", "params", "values"]), obj(&[]));
     let allowed = [("allow_intersecting", CValue::Bool(true))];
