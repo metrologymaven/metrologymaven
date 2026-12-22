@@ -539,6 +539,9 @@ impl Composition {
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
         });
+        for (id, _) in &self.unwired {
+            bus.no_requests_for(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?);
+        }
         if let Some(table) = branches {
             bus.register_hook(Arc::clone(&table) as Arc<dyn CommitHook>);
             bus.set_branch_state(table);

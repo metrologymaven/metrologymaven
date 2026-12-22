@@ -433,6 +433,9 @@ this program, which gives it no file, network, clock, random number or environme
 adds no protection. With a kernel from the package, agreement shows that the package agrees with itself,
 not who made the kernel.
 
+Beside the kernel this program needs memory for the records. A small file can hold very many: in the worst case
+found, a package of 37 kB took 3.7 GB.
+
 A package that is itself named `replay` is checked with: fid-verify ./replay
 
 Exit code: 0 the same results; 4 other results; 8 not all could be computed again. 64 damaged or malformed file, 65

@@ -138,7 +138,8 @@ use crate::handler::{
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
-    authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
+    authorise, authorise_projection, is_mcp_channel, Decision, EntryOrigin, Filing, Projected, RecordContext,
+    RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
 use crate::route::{
@@ -654,6 +655,8 @@ pub struct Bus {
     long_running: BTreeSet<CommandId>,
     /// See [`Bus::check_before_filing`].
     checked_before_filing: BTreeSet<CommandId>,
+    /// See [`Bus::no_requests_for`].
+    without_handler: BTreeSet<CommandId>,
     decision_state: Option<Arc<dyn DecisionState>>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
@@ -1638,6 +1641,7 @@ impl Bus {
             handle,
             long_running: BTreeSet::new(),
             checked_before_filing: BTreeSet::new(),
+            without_handler: BTreeSet::new(),
             decision_state: None,
             scheduler: None,
             snapshot_provider: None,
@@ -1708,6 +1712,12 @@ impl Bus {
     /// state of the call.
     pub fn set_decision_state(&mut self, state: Arc<dyn DecisionState>) {
         self.decision_state = Some(state);
+    }
+
+    /// Says that this program cannot run `command`. A person could not approve a request for it, so where a call would
+    /// file one, the command is unknown, in the words for one that does not exist.
+    pub fn no_requests_for(&mut self, command: CommandId) {
+        self.without_handler.insert(command);
     }
 
     /// Has a request for `command` refused whose parameters rule it out. For that its handler makes a dry run, for the
@@ -1809,6 +1819,12 @@ impl Bus {
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
         let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
         let def = resolved.def();
+        if self.without_handler.contains(&inv.command)
+            && (is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent)
+            && authorise_projection(ChannelKind::Mcp, def)? == Projected::PendingRequest
+        {
+            return Err(crate::validate::unknown_command(&def.id, def.major));
+        }
         // 2. validate
         self.enter(at, Stage::Validate)?;
         let validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
