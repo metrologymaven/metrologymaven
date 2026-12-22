@@ -323,7 +323,7 @@ fn make(aim: Aim, pose: Pose, seed: u64, stream: u64) -> Result<Case, GenError> 
         (true, _) => "The solution is the one next to the start.",
         (false, _) => "There is only one solution.",
     };
-    Ok(Case { name, tags, note: note.to_owned(), input, components: COMPONENTS, record })
+    Ok(Case { name, tags, note: note.to_owned(), input, components: COMPONENTS.to_vec(), record })
 }
 
 /// All cases for a seed.

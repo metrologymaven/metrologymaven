@@ -192,7 +192,7 @@ def build_large(draft):
             blob = (Path(draft) / "inputs" / digest).read_bytes()
             assert hashlib.sha256(blob).hexdigest() == digest
             doc = json.loads(blob)
-            row = {"gradient": format(gradient(case, doc), ".2e")}
+            row = {"input": "sha256:" + digest, "gradient": format(gradient(case, doc), ".2e")}
             if name in LARGE:
                 moved = oracle.outputs(rounded_otherwise(doc, random.Random(REROUND_SEED)))
                 wanted = [Decimal(o["value_dec"]) for o in case["dataset"]["reference"]["outputs"]]

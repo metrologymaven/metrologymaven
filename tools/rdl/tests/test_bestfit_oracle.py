@@ -39,7 +39,8 @@ class BestfitOracle(unittest.TestCase):
 
     def test_ac2_and_ach3_what_was_recorded_with_the_large_inputs(self):
         rows = json.loads((BEST / "large.json").read_text())
-        self.assertEqual(sorted(rows), [name for name, _, _ in mutants.cases()])
+        # The numbers are for the inputs that the cases name.
+        self.assertEqual({n: r["input"] for n, r in rows.items()}, {n: "sha256:" + d for n, _, d in mutants.cases()})
         for name, row in rows.items():
             self.assertLess(Decimal(row["gradient"]), Decimal("1e-20"), name)
             self.assertEqual("points" in row, name in mutants.LARGE)

@@ -8,8 +8,10 @@
 //! - [`rigid`]: rotations and the solution of alignment equations in 256-bit numbers.
 //! - [`aln_exact`]: alignments whose solution is known exactly (`UNC.ORS.ALN.EXACT`).
 //! - [`aln_best`]: best fits with residuals that do not move the solution (`UNC.ORS.ALN.BEST`).
+//! - [`aln_constr`]: best fits with locks or weights (`UNC.ORS.ALN.CONSTR`).
 
 pub mod aln_best;
+pub mod aln_constr;
 pub mod aln_exact;
 mod common;
 pub mod rigid;

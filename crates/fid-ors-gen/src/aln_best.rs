@@ -80,7 +80,7 @@ const COMPONENTS: &[Component] = &{
     let [a, b, c, d, e, f] = transform_components(TOLERANCE.0);
     [a, b, c, d, e, f, Component { name: "rms", kind: "length", unit: "m", tolerance: TOLERANCE.1 }]
 };
-const ORACLE: Oracle = Oracle {
+pub(crate) const ORACLE: Oracle = Oracle {
     id: ORACLE_ID,
     code: &[
         include_bytes!("../../../tools/rdl/bestfit_oracle.py"),
@@ -89,24 +89,24 @@ const ORACLE: Oracle = Oracle {
     max_deviation: MAX_DEVIATION,
 };
 /// The results of the oracle for the exact cases, which are in the suite as well.
-const EXACT_RESULTS: &[u8] = include_bytes!("../../../fixtures/ors/aln/exact/oracle.json");
+pub(crate) const EXACT_RESULTS: &[u8] = include_bytes!("../../../fixtures/ors/aln/exact/oracle.json");
 
 /// One residual and how it changes with a turn about the origin and a shift.
-type Row = (Hp, [Hp; 6]);
-type Mat6 = [[Hp; 6]; 6];
+pub(crate) type Row = (Hp, [Hp; 6]);
+pub(crate) type Mat6 = [[Hp; 6]; 6];
 
 // ------------------------------------------------------------------ surfaces
 
 /// A face of the nominal part.
 #[derive(Debug, Clone, Copy)]
-enum Shape {
+pub(crate) enum Shape {
     Plane { centre: V3, normal: V3, radius: Hp },
     Cylinder { centre: V3, axis: V3, radius: Hp, half_length: Hp },
     Sphere { centre: V3, radius: Hp },
     Polynomial { c: [Hp; 7], half_size: Hp },
 }
 
-fn unit(v: V3) -> Result<V3, HpError> {
+pub(crate) fn unit(v: V3) -> Result<V3, HpError> {
     Ok(scale(v, (Hp::ONE / norm(v)?)?))
 }
 
@@ -136,7 +136,7 @@ fn height(c: &[Hp; 7], x: Hp, y: Hp) -> (Hp, [Hp; 2], [Hp; 3]) {
 impl Shape {
     /// The signed distance of `p` from the surface without its bounds, the normal at the nearest point,
     /// and the nearest point.
-    fn nearest(&self, p: V3) -> Result<(Hp, V3, V3), SolveError> {
+    pub(crate) fn nearest(&self, p: V3) -> Result<(Hp, V3, V3), SolveError> {
         Ok(match self {
             Shape::Plane { centre, normal, .. } => {
                 let d = dot(sub(p, *centre), *normal);
@@ -180,7 +180,7 @@ impl Shape {
     }
 
     /// A random point inside the bounds, at least a tenth of the size away from them.
-    fn sample(&self, draw: &mut Draw) -> Result<V3, HpError> {
+    pub(crate) fn sample(&self, draw: &mut Draw) -> Result<V3, HpError> {
         let inner = dec("0.9")?;
         let mut within = |size: Hp| draw.between(-(size * inner), size * inner);
         Ok(match self {
@@ -239,7 +239,7 @@ impl Shape {
     }
 
     /// The shape as a file has it, and as a reader gets it from there.
-    fn rounded(&self) -> Result<(CValue, Shape), HpError> {
+    pub(crate) fn rounded(&self) -> Result<(CValue, Shape), HpError> {
         Ok(match self {
             Shape::Plane { centre, normal, radius } => {
                 let ((ct, centre), (nt, n), (rt, radius)) = (rounded(*centre)?, rounded(*normal)?, rounded1(*radius)?);
@@ -411,21 +411,21 @@ enum Data {
 }
 
 /// The sums over all residuals that a fit needs.
-struct Sums {
+pub(crate) struct Sums {
     /// `J^T r`.
-    gradient: [Hp; 6],
+    pub(crate) gradient: [Hp; 6],
     /// `J^T J`.
-    normal: Mat6,
-    squares: Hp,
+    pub(crate) normal: Mat6,
+    pub(crate) squares: Hp,
     residuals: usize,
 }
 
 impl Sums {
-    fn new() -> Sums {
+    pub(crate) fn new() -> Sums {
         Sums { gradient: [Hp::ZERO; 6], normal: [[Hp::ZERO; 6]; 6], squares: Hp::ZERO, residuals: 0 }
     }
 
-    fn add(&mut self, (r, row): &Row, normal: bool) {
+    pub(crate) fn add(&mut self, (r, row): &Row, normal: bool) {
         self.squares = self.squares + *r * *r;
         self.residuals += 1;
         for (g, x) in self.gradient.iter_mut().zip(row) {
@@ -449,12 +449,12 @@ impl Sums {
     }
 }
 
-fn largest(v: &[Hp]) -> Hp {
+pub(crate) fn largest(v: &[Hp]) -> Hp {
     v.iter().fold(Hp::ZERO, |a, x| if x.abs() > a { x.abs() } else { a })
 }
 
 /// The solution of `m x = b`.
-fn solved(m: &Mat6, b: &[Hp; 6]) -> Result<[Hp; 6], SolveError> {
+pub(crate) fn solved(m: &Mat6, b: &[Hp; 6]) -> Result<[Hp; 6], SolveError> {
     let mut a = [[Hp::ZERO; 7]; 6];
     for ((line, row), b) in a.iter_mut().zip(m).zip(b) {
         for (x, y) in line.iter_mut().zip(row.iter().chain([b])) {
@@ -801,7 +801,7 @@ fn pairs(plan: &Plan, truth: &Rigid, draw: &mut Draw) -> Result<(Data, CValue, H
 }
 
 /// Checks that each point is nearest to the inside of its own face, and far from all others.
-fn check_faces(faces: &[(Shape, Vec<V3>)], at: &Rigid) -> Result<bool, SolveError> {
+pub(crate) fn check_faces(faces: &[(Shape, Vec<V3>)], at: &Rigid) -> Result<bool, SolveError> {
     let far = dec("0.001")?;
     for (i, (shape, points)) in faces.iter().enumerate() {
         for m in points {
@@ -876,7 +876,7 @@ fn make(on_surface: bool, plan: &Plan, seed: u64, stream: u64) -> Result<Case, G
         tags.push("xfm_reference");
     }
     let note = "The points do not fit exactly. The solution is the smallest sum of squares next to the start.";
-    Ok(Case { name, tags, note: note.to_owned(), input, components: COMPONENTS, record })
+    Ok(Case { name, tags, note: note.to_owned(), input, components: COMPONENTS.to_vec(), record })
 }
 
 /// All cases for a seed.

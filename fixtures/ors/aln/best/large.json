@@ -1,36 +1,46 @@
 {
  "run_bestfit.block": {
-  "gradient": "1.48e-54"
+  "gradient": "1.48e-54",
+  "input": "sha256:fec90197486a7f77744f80ea5e80320448420d031f9dd0d5198efb80f7848d58"
  },
  "run_bestfit.cylinder": {
-  "gradient": "1.75e-54"
+  "gradient": "1.75e-54",
+  "input": "sha256:185161696b181ae48f3bb4495fc26fcc3bf3d80a60e75edbbca622d9144f190d"
  },
  "run_bestfit.freeform": {
-  "gradient": "7.57e-54"
+  "gradient": "7.57e-54",
+  "input": "sha256:92f3bf6b39696c359f4be1931c5c93963b7dbb90c6570fa1d71763ac8ba0b219"
  },
  "run_bestfit.large": {
   "gradient": "7.33e-51",
+  "input": "sha256:dd7d2b3ccead3b9e55e6fd8202c27e5c95bee4b015d7aee08f34e3c15bfde14f",
   "moved_per_tolerance": "1.02e-8",
   "points": 100001
  },
  "run_bestfit.spheres": {
-  "gradient": "1.61e-54"
+  "gradient": "1.61e-54",
+  "input": "sha256:fb429e9f6016885a67eab5ab83768774ede2e79b9210ece3c32d68e002c2a4e8"
  },
  "run_bestfit_features.holes": {
-  "gradient": "1.67e-55"
+  "gradient": "1.67e-55",
+  "input": "sha256:dd94db73d9de3ee6a8eb51fad8f4288ab56ab4e78ee06366ff9ea7ebcd04a7d2"
  },
  "run_bestfit_features.large": {
   "gradient": "2.33e-51",
+  "input": "sha256:7e814fa57fe5f3a04a9ab8ae32d70091aea06b4b44eff058abfc9d88487caccb",
   "moved_per_tolerance": "3.73e-10",
   "points": 100000
  },
  "run_bestfit_features.mixed": {
-  "gradient": "9.26e-55"
+  "gradient": "9.26e-55",
+  "input": "sha256:c22c97ffa213b761ee356d42a09d1d262d9805a56b71dd63135406c53cd88e7f"
  },
  "run_bestfit_features.points": {
-  "gradient": "1.21e-54"
+  "gradient": "1.21e-54",
+  "input": "sha256:0d41c7d5513da1fcb9764efdc4b58f4f37c45ba07c521676ad5337dbf8d95fe0"
  },
  "run_bestfit_features.vector_points": {
-  "gradient": "2.58e-55"
+  "gradient": "2.58e-55",
+  "input": "sha256:05c606c460f33952f515d69c296f37ac4001a7a45d6cf9b77a5dd823a2f5a1b2"
  }
 }

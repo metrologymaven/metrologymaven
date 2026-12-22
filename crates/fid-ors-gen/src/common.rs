@@ -228,7 +228,7 @@ pub struct Case {
     pub(crate) tags: Vec<&'static str>,
     pub(crate) note: String,
     pub(crate) input: Vec<u8>,
-    pub(crate) components: &'static [Component],
+    pub(crate) components: Vec<Component>,
     pub(crate) record: RdlDataset,
 }
 
@@ -273,7 +273,12 @@ pub(crate) fn record(
     for (component, (value, shift)) in components.iter().zip(values) {
         let nearest = value.to_f64();
         // And what rounding the value to a binary number does.
-        let uncertainty = (shift.to_f64() + (nearest.abs().next_up() - nearest.abs())).next_up();
+        let uncertainty = if value.is_zero() && shift.is_zero() {
+            // A value that is 0 because it is locked.
+            0.0
+        } else {
+            (shift.to_f64() + (nearest.abs().next_up() - nearest.abs())).next_up()
+        };
         outputs.push(obj([
             ("kind", text(component.kind)),
             ("name", text(component.name)),
@@ -402,10 +407,14 @@ impl Oracle {
 /// The name of the suite of alignment cases.
 pub(crate) const SUITE: &str = "ors-aln";
 /// Its versions, each with what it added.
-const VERSIONS: [(&str, &str); 2] = [
+const VERSIONS: [(&str, &str); 3] = [
     ("0.1.0", "First cases: alignments with an exact solution."),
     ("0.2.0", "Best-fit cases, with residuals that do not move the solution."),
+    ("0.3.0", "Best-fit cases with locked degrees of freedom or weights."),
 ];
+
+/// What the inputs mean, for whoever has only the suite. It came with version 0.2.0.
+const FORMATS: &str = include_str!("../../../fixtures/ors/aln/FORMATS.md");
 
 /// The files of version `version` of the suite: the cases, their inputs, and `suite.json`, by path.
 /// The suite has passed `check_suite` without a finding.
@@ -441,6 +450,9 @@ pub(crate) fn suite_files(version: &str, cases: &[(&Case, RdlDataset)]) -> Resul
         let one =
             |f: &fid_ors::check::Finding| format!("{} {} {}", f.case_id.as_deref().unwrap_or("suite"), f.code, f.field);
         return Err(GenError::Findings(report.findings.iter().map(one).collect()));
+    }
+    if last > 0 {
+        files.insert("FORMATS.md".to_owned(), FORMATS.as_bytes().to_vec());
     }
     files.insert("suite.json".to_owned(), canonical(&manifest)?);
     Ok(files)
