@@ -1,0 +1,56 @@
+{
+ "schema": "colmap@1",
+ "id": "example.fifty_parts",
+ "version": "1.0.0",
+ "layout": "long",
+ "dialect": {
+  "delimiter": "semicolon",
+  "decimal_mark": ".",
+  "header": true,
+  "quote": "rfc4180",
+  "encoding": "utf-8",
+  "line_ending": "lf"
+ },
+ "columns": [
+  {
+   "field": "part_id",
+   "header": "part",
+   "required": true
+  },
+  {
+   "field": "characteristic_id",
+   "header": "char",
+   "required": true
+  },
+  {
+   "field": "nominal",
+   "header": "nominal",
+   "required": false
+  },
+  {
+   "field": "lower_limit",
+   "header": "lower",
+   "required": false
+  },
+  {
+   "field": "upper_limit",
+   "header": "upper",
+   "required": false
+  },
+  {
+   "field": "actual",
+   "header": "value",
+   "required": true
+  },
+  {
+   "field": "unit",
+   "header": "unit",
+   "required": true
+  },
+  {
+   "field": "timestamp_text",
+   "header": "time",
+   "required": false
+  }
+ ]
+}
