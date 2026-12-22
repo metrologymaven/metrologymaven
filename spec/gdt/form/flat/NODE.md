@@ -18,7 +18,6 @@ cli: [fid check eval-flatness]
 mcp: [check_eval_flatness]
 journal: [check.eval_flatness@1]
 updated: 2026-12-12
-built_in: [fid-gps, fid-gdt]
 ---
 
 # GDT.FORM.FLAT: Flatness
