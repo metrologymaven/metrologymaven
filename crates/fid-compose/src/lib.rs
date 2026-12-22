@@ -45,8 +45,8 @@ pub use compose::{
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
 pub use host::{
-    port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
-    InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
+    HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;

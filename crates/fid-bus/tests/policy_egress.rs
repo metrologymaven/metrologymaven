@@ -1240,9 +1240,7 @@ fn destinations_come_from_the_machine_settings_file() {
 
     // On a CI runner there is no machine settings file: the result is empty or an error,
     // never a destination from anywhere else.
-    let real = Destinations::from_machine_settings();
-    assert!(!cfg!(windows) || real.is_err(), "on Windows the file is not read while its owner is unchecked");
-    if let Ok((d, _)) = real {
+    if let Ok((d, _)) = Destinations::from_machine_settings() {
         assert!(d.lookup("upload").map_or(true, |x| x.target() != UPLOAD_URL), "nothing from the test files");
     }
 }
@@ -1640,4 +1638,15 @@ fn m13c_ergonomics_send_sync_destinations_source_owned_transports_and_dry_run() 
     let EgressDecision::Send(cleared) = w.authorise(&alice, &get_p, None, Some(consent)).unwrap() else { panic!() };
     assert_err(sender.dry_run(*cleared, &w.destinations, &ctx), Code::Validation, "bad_artifact");
     assert_eq!(r.count(), 0);
+}
+
+/// If the machine settings are not used, a send is refused with the reason (D-101).
+#[test]
+fn refused_machine_settings_are_the_reason_of_a_refused_send() {
+    let why = Destinations::from_value(&CValue::Null).unwrap_err();
+    let none = Destinations::refused(&why);
+    assert!(none.is_empty());
+    let e = none.lookup("upload").unwrap_err();
+    assert_eq!(e.reason(), "bad_destination");
+    assert!(e.detail().as_untrusted_str().contains(&why.to_string()), "{e:?}");
 }

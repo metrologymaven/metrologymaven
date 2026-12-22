@@ -911,7 +911,12 @@ fn no_variable_moves_the_machine_settings() {
         println!("machine settings: {}", here.display());
         return;
     }
-    assert!(here.is_absolute() && here.ends_with("fiducial/settings.json"), "{}", here.display());
+    assert!(
+        here.is_absolute()
+            && here.ends_with(if cfg!(windows) { "Fiducial/settings.json" } else { "fiducial/settings.json" }),
+        "{}",
+        here.display()
+    );
     #[cfg(target_os = "linux")]
     assert_eq!(here, PathBuf::from("/etc/fiducial/settings.json"));
     let elsewhere = std::env::temp_dir().join("elsewhere");
@@ -920,7 +925,7 @@ fn no_variable_moves_the_machine_settings() {
         .args(["--exact", "no_variable_moves_the_machine_settings", "--nocapture"])
         .envs(names.map(|n| (n, elsewhere.as_os_str())))
         .envs(["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"].map(|n| (n, elsewhere.as_os_str())))
-        // Windows keeps the folder as `%SystemDrive%\\ProgramData`.
+        .envs(["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].map(|n| (n, elsewhere.as_os_str())))
         .env("SystemDrive", "Q:")
         .env(SHOW, "1")
         .output()

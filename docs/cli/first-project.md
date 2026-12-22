@@ -10,9 +10,7 @@ Choose the folder that will hold your projects, and create it. Then add it to th
 |---|---|
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
-| Windows | `C:\ProgramData\fiducial\settings.json`, or where Windows itself has its program data folder. The variable `ProgramData` does not change it. **Not used yet**, see below |
-
-**Windows:** `fid` does not read this file yet, so no folder can be approved there and no project can be made. An ordinary user can create that folder too, and `fid` cannot yet check who did.
+| Windows | not possible yet; it will be `C:\Program Files\Fiducial\settings.json` |
 
 ```json
 {
@@ -29,7 +27,20 @@ Choose the folder that will hold your projects, and create it. Then add it to th
 - `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder.
 - `path` is the full path of a folder that exists.
 
-If the file exists already, add your folder to its list. Only an administrator should be able to change the file. No `fid` command changes this setting, so a script or an agent cannot approve a folder for itself.
+If the file exists already, add your folder to its list.
+
+`fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
+
+The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
+
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. Files that `root` creates are like that as a rule. If they are not (on macOS write `/Library/Application Support` in place of `/etc`):
+
+```sh
+sudo chown root /etc/fiducial /etc/fiducial/settings.json
+sudo chmod go-w /etc/fiducial /etc/fiducial/settings.json
+```
+
+**Windows:** this version does not read the settings file on Windows, because it cannot check yet that only an administrator can change it. So `fid` cannot create or open a project there. A file in `C:\ProgramData` will not be used later either: ordinary users can put files there.
 
 ## 2. Create the project
 

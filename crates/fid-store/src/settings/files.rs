@@ -12,7 +12,10 @@
 //! as a whole is never overwritten by a command (`scope_not_writable`), so a person can repair
 //! it by hand without losing the other values.
 
-use super::{is_valid_key, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS, MAX_VALUE_BYTES};
+use super::{
+    is_valid_key, MachineSettingsRefused, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS,
+    MAX_VALUE_BYTES,
+};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -50,80 +53,6 @@ pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Opti
     Some(base.join(APP_DIR).join(SETTINGS_FILE))
 }
 
-/// The machine settings file of this computer: Windows, `fiducial/settings.json` in the folder that
-/// the system gives as its `ProgramData` folder; macOS, in `/Library/Application Support`; other
-/// Unix, in `/etc`. `None` if Windows does not name the folder, and then there are no machine
-/// settings and nothing that they would allow.
-///
-/// It takes no environment lookup, because the file holds what only an administrator may decide: the
-/// approved folders and the destinations that data may be sent to. A caller who can set a variable
-/// of the process must not be able to point it at a file of their own.
-///
-/// This only names the file. What reads it takes [`machine_settings_file`].
-pub fn machine_config_dir() -> Option<PathBuf> {
-    Some(machine_base()?.join(APP_DIR).join(SETTINGS_FILE))
-}
-
-/// Why the machine settings are not read. The text is for a person, and names the file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MachineSettingsRefused {
-    /// The system does not say where the folder is.
-    UnknownFolder,
-    /// Nothing here can tell who may write the file. On Windows a user who is no administrator may
-    /// create a folder in the `ProgramData` folder, so the file may be their own.
-    OwnerUnchecked(PathBuf),
-}
-
-impl std::fmt::Display for MachineSettingsRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MachineSettingsRefused::UnknownFolder => {
-                f.write_str("the system does not say where the machine settings are, so none are used")
-            }
-            MachineSettingsRefused::OwnerUnchecked(path) => write!(
-                f,
-                "the machine settings {} are not used on Windows yet: this version cannot check that only an \
-                 administrator can write them",
-                path.display()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for MachineSettingsRefused {}
-
-/// The machine settings file to read, if what it says can be trusted to come from an administrator.
-/// On Linux and macOS its folder is one that only an administrator can write. On Windows that has to
-/// be checked for each file, and until the check exists the answer is a refusal, also for a file that
-/// is in order.
-pub fn machine_settings_file() -> Result<PathBuf, MachineSettingsRefused> {
-    readable(std::env::consts::OS, machine_config_dir())
-}
-
-fn readable(os: &str, file: Option<PathBuf>) -> Result<PathBuf, MachineSettingsRefused> {
-    let file = file.ok_or(MachineSettingsRefused::UnknownFolder)?;
-    if os == "windows" {
-        return Err(MachineSettingsRefused::OwnerUnchecked(file));
-    }
-    Ok(file)
-}
-
-#[cfg(windows)]
-fn machine_base() -> Option<PathBuf> {
-    use known_folders::{get_known_folder_path, KnownFolder};
-    get_known_folder_path(KnownFolder::ProgramData).filter(|p| p.is_absolute())
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn machine_base() -> Option<PathBuf> {
-    Some(PathBuf::from("/Library/Application Support"))
-}
-
-#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
-fn machine_base() -> Option<PathBuf> {
-    Some(PathBuf::from("/etc"))
-}
-
 /// What reading a settings file gave.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Loaded {
@@ -140,6 +69,16 @@ pub(crate) struct Loaded {
 pub struct FileStore {
     scope: Scope,
     path: PathBuf,
+    origin: Origin,
+}
+
+/// Where the values of a [`FileStore`] come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    /// The file at the path, opened at each read.
+    Path,
+    /// These bytes, read already; `None` if there was no file. The path only names it.
+    Bytes(Option<Vec<u8>>),
 }
 
 impl FileStore {
@@ -149,7 +88,23 @@ impl FileStore {
         if scope == Scope::Project {
             return Err(SettingsError::Validation("project values are not stored in a settings file".into()));
         }
-        Ok(FileStore { scope, path })
+        Ok(FileStore { scope, path, origin: Origin::Path })
+    }
+
+    /// The machine settings of this computer, as they are now, if only an administrator can change them
+    /// ([`super::machine`]). The store keeps what was read: it does not open the file again, and no
+    /// command can write through it.
+    pub fn machine() -> Result<FileStore, MachineSettingsRefused> {
+        let (path, bytes) = super::machine::read()?;
+        let store = FileStore::read_already(path, bytes);
+        if store.load().unreadable {
+            return Err(MachineSettingsRefused::NotSettings(store.path));
+        }
+        Ok(store)
+    }
+
+    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> FileStore {
+        FileStore { scope: Scope::Machine, path, origin: Origin::Bytes(bytes) }
     }
 
     /// The scope this file holds.
@@ -164,7 +119,11 @@ impl FileStore {
 
     /// Reads the file. A missing file is empty; an unreadable one is reported, not an error.
     pub(crate) fn load(&self) -> Loaded {
-        let bytes = match read_bounded(&self.path) {
+        let bytes = match &self.origin {
+            Origin::Path => read_bounded(&self.path),
+            Origin::Bytes(bytes) => Ok(bytes.clone()),
+        };
+        let bytes = match bytes {
             Ok(Some(b)) => b,
             Ok(None) => return Loaded::default(),
             Err(()) => return Loaded { unreadable: true, ..Loaded::default() },
@@ -196,6 +155,9 @@ impl FileStore {
     /// they are removed here.
     pub(crate) fn check_writable(&self) -> Result<Vec<PathBuf>, SettingsError> {
         let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{} settings file: {why}", self.scope));
+        if self.origin != Origin::Path {
+            return Err(not_writable("only an administrator changes it, and by hand"));
+        }
         if self.load().unreadable {
             return Err(not_writable("the file is unreadable; repair or remove it by hand"));
         }
@@ -227,6 +189,9 @@ impl FileStore {
     /// rename. Only the settings commands call this, after the journal commit.
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
+        if self.origin != Origin::Path {
+            return Err(fault("only an administrator changes it, and by hand".into()));
+        }
         let mut loaded = self.load();
         if loaded.unreadable {
             return Err(fault("the file became unreadable".into()));
@@ -304,12 +269,17 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, ()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
+    read_at_most(file).map(Some).map_err(|_| ())
+}
+
+/// The bytes of `file`; an error if there are more than [`MAX_FILE_BYTES`].
+pub(super) fn read_at_most(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
-        return Err(());
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "larger than a settings file may be"));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 /// A new file `settings.json.tmp-<pid>-<n>` in `dir`, created exclusively.
@@ -345,28 +315,4 @@ pub(crate) fn value_bytes(v: &CValue) -> Result<Vec<u8>, String> {
         return Err(format!("value is larger than {MAX_VALUE_BYTES} bytes"));
     }
     Ok(b)
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn machine_settings_are_not_read_where_their_owner_is_unknown() {
-        let file = PathBuf::from("/base/fiducial/settings.json");
-        assert_eq!(readable("linux", Some(file.clone())), Ok(file.clone()));
-        assert_eq!(readable("macos", Some(file.clone())), Ok(file.clone()));
-        let refused = readable("windows", Some(file.clone())).unwrap_err();
-        assert_eq!(refused, MachineSettingsRefused::OwnerUnchecked(file));
-        assert!(refused.to_string().contains("/base/fiducial/settings.json are not used on Windows yet"));
-        assert_eq!(readable("linux", None), Err(MachineSettingsRefused::UnknownFolder));
-        assert_eq!(readable("windows", None), Err(MachineSettingsRefused::UnknownFolder));
-    }
-
-    /// The real answer on this system. On Windows this holds until the owner is checked.
-    #[test]
-    fn machine_settings_of_this_system() {
-        assert_eq!(machine_settings_file().is_ok(), !cfg!(windows));
-    }
 }
