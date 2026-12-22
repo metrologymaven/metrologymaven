@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use fid_align::{rps_run::*, workspace::Workspace, PrincipalKind, WITH_UNIT};
 use fid_canon::{parse, CValue as V};
-use fid_dep::{EdgesSet, ElementState};
 use fid_uuid::Uuid;
 
 fn json(s: &str) -> V {
@@ -79,10 +78,6 @@ fn a_length_with_a_unit_is_converted_once() {
         let run = |more: &[(&str, &str)]| {
             let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
             let mut w = Workspace::default();
-            for i in 0..HITS.len() {
-                w.edges.apply(&[EdgesSet::new(key(i), vec![]).unwrap()]).unwrap();
-                w.states.insert(key(i), ElementState::Current);
-            }
             let (before, call) = (w.clone(), with(&call, more));
             let id = key(200);
             let made = if command == "align.create_frame@1" {
