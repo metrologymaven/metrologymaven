@@ -105,7 +105,8 @@ fn a_name_stands_for_an_element_of_any_kind() {
     assert!(code == ErrorCode::ValidationError && all, "{why}");
     // Another kind: which it is and which is needed.
     let (code, why) = pc.no(&["fit", "ls-plane", "--name", "R", "--element", &group]);
-    let all = ["\"/element\"", &group, "of the kind project.group", "needs the kind element"].iter().all(|p| why.contains(p));
+    let all =
+        ["\"/element\"", &group, "of the kind project.group", "needs the kind element"].iter().all(|p| why.contains(p));
     assert!(code == ErrorCode::ValidationError && all, "{why}");
 }
 
