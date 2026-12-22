@@ -1,7 +1,7 @@
 //! Parameters and registry [`CommandDef`]s of the checks in a datum reference frame.
 //!
 //! `{"run", "char", "points"}` and, where they apply, `"true_position": {"mm": [x, y, z]}`,
-//! `"direction": [x, y, z]`, `"basic_angle": {"deg": a}`, `"side"`, `"variant"` and `"dry_run"`.
+//! `"direction": [x, y, z]`, `"basic_angle": {"deg": a}`, `"side"`, `"variant"`, `"ends": {"mm": [from, to]}` for an axis, and `"dry_run"`.
 
 use super::{
     bad, eval_for, text, Check, EvalError, EvalInputs, Evaluated, LocRequest, ORIENT_ALG, POSITION_ALG, RESULT_SCHEMA,
@@ -45,7 +45,7 @@ pub(super) fn read_request<'a>(check: Check, o: &'a BTreeMap<String, CValue>) ->
         Check::Angularity => &["basic_angle"],
         Check::Parallelism | Check::Perpendicularity => &[],
     };
-    let shared = ["char", "direction", "dry_run", "points", "run", "side", "variant"];
+    let shared = ["char", "direction", "dry_run", "ends", "points", "run", "side", "variant"];
     if !o.keys().all(|k| shared.contains(&k.as_str()) || own.contains(&k.as_str())) {
         return Err(bad("unknown parameter"));
     }
@@ -56,6 +56,13 @@ pub(super) fn read_request<'a>(check: Check, o: &'a BTreeMap<String, CValue>) ->
     };
     let required = |k: &str| string(k)?.ok_or(bad("missing required parameter"));
     let at = |v: &CValue| under(v, "mm").and_then(three).ok_or(bad("true_position is not three numbers under mm"));
+    let between = |v: &CValue| match under(v, "mm") {
+        Some(CValue::Arr(a)) => match a.as_slice() {
+            [CValue::Num(from), CValue::Num(to)] => Ok([*from, *to]),
+            _ => Err(bad("ends is not two numbers under mm")),
+        },
+        _ => Err(bad("ends is not two numbers under mm")),
+    };
     let degrees = |v: &CValue| match under(v, "deg") {
         Some(CValue::Num(x)) => Ok(*x),
         _ => Err(bad("basic_angle is not a number under deg")),
@@ -72,6 +79,7 @@ pub(super) fn read_request<'a>(check: Check, o: &'a BTreeMap<String, CValue>) ->
         true_position_mm: o.get("true_position").map(at).transpose()?,
         direction: o.get("direction").map(|v| three(v).ok_or(bad("direction is not three numbers"))).transpose()?,
         basic_angle_deg: o.get("basic_angle").map(degrees).transpose()?,
+        ends_mm: o.get("ends").map(between).transpose()?,
         side: string("side")?.map(side).transpose()?,
         variant: string("variant")?,
     })
@@ -84,6 +92,8 @@ pub(super) fn request_value(req: &LocRequest<'_>) -> CValue {
     o.extend(req.true_position_mm.map(|p| ("true_position", obj([("mm", numbers(p))]))));
     o.extend(req.direction.map(|d| ("direction", numbers(d))));
     o.extend(req.basic_angle_deg.map(|a| ("basic_angle", obj([("deg", CValue::Num(a))]))));
+    let ends = |e: [f64; 2]| ("ends", obj([("mm", CValue::Arr(e.map(CValue::Num).to_vec()))]));
+    o.extend(req.ends_mm.map(ends));
     o.extend(req.side.map(|s| ("side", text(s.as_str()))));
     o.extend(req.variant.map(|v| ("variant", text(v))));
     CValue::Obj(o.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -140,6 +150,20 @@ fn place(description: &str) -> CValue {
     ])
 }
 
+/// `{"mm": [from, to]}`.
+fn interval(description: &str) -> CValue {
+    let mut out = place(description);
+    if let CValue::Obj(o) = &mut out {
+        if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
+            if let Some(CValue::Obj(numbers)) = properties.get_mut("mm") {
+                numbers.insert("maxItems".to_owned(), CValue::Num(2.0));
+                numbers.insert("minItems".to_owned(), CValue::Num(2.0));
+            }
+        }
+    }
+    out
+}
+
 fn command_def(check: Check) -> Result<CommandDef, DefError> {
     let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
     let ty = |t: &str| obj([("type", text(t))]);
@@ -149,8 +173,9 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
         |fields: Vec<(&str, CValue)>| CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let mut params = vec![
         ("char", name("The characteristic. Its tolerance frame names the datums.")),
-        ("direction", vector("The nominal direction in the axes of the datum reference frame (gdt.build_drf shows them): the normal of a surface, or the direction of an axis. For an orientation it only says which way the feature leans; the basic angle is exact.", "dimensionless", "1")),
+        ("direction", vector("The nominal direction in the axes of the datum reference frame (gdt.build_drf shows them): the normal of a surface, or the direction of an axis. For an orientation the angle to the primary datum is the basic angle, exactly, and this says to which side the feature leans: its heading about the primary datum is used as given, so give it as precisely as the drawing does.", "dimensionless", "1")),
         ("dry_run", ty("boolean")),
+        ("ends", interval("Where the feature begins and ends, for an axis: two places in millimetres along the direction of the zone, counted from the origin of the datum reference frame. The axis is judged between them. Without them it is judged between the outermost measured points only, and a decision never says CONFORMS.")),
         ("points", name("The measured points of the toleranced feature: a point set, or a fitted feature with its points.")),
         ("run", name("The inspection run.")),
         ("side", obj([

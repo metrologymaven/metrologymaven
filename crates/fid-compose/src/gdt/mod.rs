@@ -10,7 +10,7 @@ mod elements;
 mod state;
 
 use crate::sources::ProjectParts;
-use check::Check;
+use check::{readable, Check};
 use elements::{flat, Element};
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{
@@ -26,10 +26,10 @@ use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
 use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND};
 use fid_gdt::drf::build::{self, BuildInputs, FeaturePoints, BUILD_COMMAND, GET_COMMAND};
 use fid_gdt::drf::datum::{self, active_label_pattern, FeatureType, DEFINE_COMMAND};
+use fid_gdt::evidence::Evidence;
 use fid_gdt::requirement;
 use fid_gdt::resolve::{self, CharacteristicRef, CHAR_SCHEMA, GET_DMT_ROW_COMMAND, RESOLVE_CHAIN_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
-use fid_gps::drf::cyl_sim::CylinderSide;
 use fid_gps::drf::nominal::square_nominals;
 use fid_io_reg::Principal;
 use fid_project::{Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
@@ -436,6 +436,9 @@ impl Call<'_> {
         let params = CValue::Obj(params);
         let (feature, feature_type, faces) =
             state::feature_type_of(&params).ok_or_else(|| refuse("bad_params", "feature, feature_type and faces"))?;
+        if feature_type == "cylinder" && !self.params.contains_key("side") {
+            return Err(refuse("side_missing", SIDE_MISSING));
+        }
         if Element::get(self.view, &self.stage()?, feature)?.points().is_none() {
             let m = format!("{feature} was built, not measured; a datum feature needs measured points");
             return Err(refuse("datum_feature_not_measured", &m));
@@ -540,7 +543,7 @@ impl Call<'_> {
     }
 
     /// Runs a journaled check again on the state it ran on. It has to give the event it gave then.
-    fn again(&self, run: &str, char: &str) -> Result<(CValue, record::ResultRecord), BusError> {
+    fn again(&self, run: &str, char: &str) -> Result<(CValue, Evidence, record::ResultRecord), BusError> {
         let missing = || refuse("result_not_found", &format!("run {run} has no result for {char}"));
         let (at, command, entry) = find_check(self.view, self.principal, run, char)?.ok_or_else(missing)?;
         let (_, event) = self.view.project_events().get(at).ok_or_else(missing)?;
@@ -557,14 +560,14 @@ impl Call<'_> {
             let m = "the elements or the program changed since; the check no longer gives the recorded result";
             return Err(refuse("result_not_reproduced", m));
         }
-        Ok((done.result, (done.record)(entry)?))
+        Ok((done.result, done.evidence, (done.record)(entry)?))
     }
 
     fn get_result(&self) -> Reply {
         if self.params.contains_key("stage") {
             return Err(refuse("result_not_found", "the results of this project are of whole runs"));
         }
-        let (_, record) = self.again(self.str("run")?, self.str("char")?)?;
+        let (_, _, record) = self.again(self.str("run")?, self.str("char")?)?;
         let mut store = ResultStore::new();
         store.commit(self.principal, record).map_err(|e| refuse(e.code(), &e))?;
         let bytes = record::invoke_mcp(&store, self.principal, GET_RESULT_MCP, &self.raw()?)
@@ -595,8 +598,12 @@ impl Call<'_> {
         let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
         let stored =
             state.gdt.get(Branch::for_principal(self.principal), &id).ok_or_else(|| refuse("not_found", char))?;
+        // What the characteristic asks for now has to be something that the check answers.
+        if let Some((_, command, _)) = find_check(self.view, self.principal, run, char)? {
+            readable(stored.characteristic(), &command)?;
+        }
         self.unchanged(&state, run, char, &id)?;
-        let (result, _) = self.again(run, char)?;
+        let (result, proof, _) = self.again(run, char)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
         let bonus = fid_gdt::loc::bonus_of(&result);
         let req = DecideRequest {
@@ -606,7 +613,8 @@ impl Call<'_> {
             basis: self.str("basis")?,
         };
         let person = self.principal == Principal::Human;
-        let mut out = decide(stored.characteristic(), value, bonus, person, &req).map_err(|e| refuse(e.code(), &e))?;
+        let mut out =
+            decide(stored.characteristic(), value, bonus, person, &req, &proof).map_err(|e| refuse(e.code(), &e))?;
         if let CValue::Obj(o) = &mut out {
             for k in ["char", "interpretation", "label", "run"] {
                 o.insert(k.to_owned(), text(text_of(&result, k).unwrap_or_default()));
@@ -615,6 +623,9 @@ impl Call<'_> {
         Ok((Vec::new(), out))
     }
 }
+
+const SIDE_MISSING: &str =
+    "a cylindrical datum needs `side`: external for a shaft or pin, internal for a bore; the datum is another one";
 
 /// The measured points of the datum features of `labels`, each with its nominal direction.
 fn datum_points(
@@ -644,7 +655,7 @@ fn datum_points(
         let points = element.points().ok_or_else(|| refuse("datum_feature_not_measured", feature))?;
         let put = match datum.feature_type() {
             FeatureType::Cylinder => {
-                let side = datum.side().unwrap_or(CylinderSide::External);
+                let side = datum.side().ok_or_else(|| refuse("side_missing", SIDE_MISSING))?;
                 out.insert_cylinder(feature, flat(points), direction, side)
             }
             _ => out.insert(feature, flat(points), direction),

@@ -62,6 +62,7 @@ pub mod dmt_flow;
 pub mod dmt_inventory;
 pub mod dmt_lint;
 pub mod drf;
+pub mod evidence;
 pub mod form;
 pub mod loc;
 pub mod requirement;
@@ -82,7 +83,7 @@ const CHAR_PATTERN: &str =
 /// and the nominal `direction` of its feature, and can go without `faces` where there is no CAD
 /// model. A characteristic can be given as `<plan>/<ID>`, which the host reads. None takes `dry_run`,
 /// which a call on the bus has for every command. Each check gives `measured`, its value as a decimal number under the key `mm`, `deg` or
-/// `number`, beside the exact one ([`with_measured`]).
+/// `number`, beside the exact one ([`with_measured`]), and what it does not prove ([`evidence`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = rules::command_defs()?;
     defs.extend(chars::spec::plan::command_defs()?);
@@ -146,6 +147,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         if def.id.starts_with("check.eval_") {
             let measured = decide::measured_schema(&["object"], &["deg", "mm", "number"]);
             add_member(&mut def.result_schema, "measured", measured, true);
+            for (name, schema) in evidence::schemas() {
+                add_member(&mut def.result_schema, name, schema, true);
+            }
         }
     }
     // Through the checks of a definition again.

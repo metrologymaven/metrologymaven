@@ -99,7 +99,9 @@ pub fn datum_labels(char: &Characteristic) -> Vec<String> {
 pub fn without_limits(char: &Characteristic) -> CValue {
     let mut v = char.to_value();
     if let CValue::Obj(o) = &mut v {
-        o.remove("dimension");
+        if let Some(CValue::Obj(dimension)) = o.get_mut("dimension") {
+            dimension.remove("limits");
+        }
         if let Some(CValue::Obj(fcf)) = o.get_mut("fcf") {
             if let Some(CValue::Arr(segments)) = fcf.get_mut("segments") {
                 for s in segments {
@@ -229,6 +231,18 @@ mod tests {
         assert_eq!((t.datums, t.size.as_deref()), (vec!["A(M)".to_owned(), "B".to_owned()], Some("c2")));
         let twice = POSITION.replace("SECONDARY", "PRIMARY");
         assert_eq!(located(&char(&twice)), Err("datum.precedence".to_owned()));
+    }
+
+    /// Other limits leave a value as it is, and another definition of the size does not.
+    #[test]
+    fn only_the_limits_do_not_matter_to_a_value() {
+        let bore = r#"{"definition":{},"dimension":{"limits":{"linear":{"as_limits":false,
+            "max":{"text":"0.10","unit":"mm"}}}},"id":"c32","kind":{"qif":"Diameter"}}"#;
+        let same =
+            |to: &str, from: &str| without_limits(&char(&bore.replacen(from, to, 1))) == without_limits(&char(bore));
+        assert!(same("0.20", "0.10"));
+        assert!(!same(r#""dimension":{"modifiers":{"significance":"SN"},"#, r#""dimension":{"#));
+        assert!(!same(r#""kind":{"qif":"SphericalDiameter"}"#, r#""kind":{"qif":"Diameter"}"#));
     }
 
     /// Whatever would change the value and is not evaluated is named, not left out.

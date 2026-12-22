@@ -11,9 +11,13 @@
 //! 3. The datum reference frame, built from the datums that the tolerance frame names, in their
 //!    order, by [`crate::drf::build`].
 //! 4. The toleranced element: the points of a surface, or the axis when the chain has a reduction.
+//!    A surface needs three places that are not on one line, and an axis six that are not in one
+//!    plane ([`crate::evidence`]).
 //! 5. The zone at its nominal place. The direction of an orientation zone is at the basic angle to
-//!    the primary datum; the caller only says which way it leans. A position zone stands at the
-//!    true position that the caller gives in the coordinates of the frame.
+//!    the primary datum; its heading about that datum is the one the caller gives. A position zone
+//!    stands at the true position that the caller gives in the coordinates of the frame. An axis is
+//!    judged between the ends of the feature when the caller gives them, and otherwise between the
+//!    outermost measured points, which `check.decide_result@1` never takes for a pass.
 //! 6. The value by `fid_gps::loc`, with the moves the datums leave free.
 //! 7. At a material condition, the bonus from the size of the feature, apart from the stated
 //!    tolerance.
@@ -44,6 +48,7 @@ use crate::decide::{readable, DecideError};
 use crate::dim::linear::{echo, hex, is_id, obj, LinearStore};
 use crate::dmt_flow::status::Purpose;
 use crate::drf::build::{build_for, BuildError, BuildInputs, BuildRequest, DrfStore};
+use crate::evidence::{enough, Spread, TooFew, SAME_PLACE};
 use crate::requirement::{located, material_sizes, Located, Zone};
 use crate::resolve::{resolve_chain, CharacteristicRef, CommandError, CHAR_SCHEMA};
 use fid_canon::CValue;
@@ -52,7 +57,7 @@ use fid_gps::drf::build::{Dof, DofSet};
 use fid_gps::drf::check::{datum_mobility, CheckError, Envelope, Frame};
 use fid_gps::loc::derive::axis::AXIS_REDUCTION_ALG;
 use fid_gps::loc::derive::{
-    DeriveError, DeriveFlag, DeriveRegistry, DeriveRequest, DerivedElement, FeatureKind as Shape,
+    Axis, DeriveError, DeriveFlag, DeriveRegistry, DeriveRequest, DerivedElement, FeatureKind as Shape,
 };
 use fid_gps::loc::orient::{orientation_value, FreeRotationPolicy, OrientZoneKind, Toleranced};
 use fid_gps::loc::payload::{direction_deviation, DrfView, LocElement, LocError, LocPayload, V3};
@@ -163,6 +168,13 @@ pub enum EvalError {
         /// Its name.
         point_set: String,
     },
+    /// The points fit the feature whatever the part is like.
+    TooFew(TooFew),
+    /// `ends_leave_out_points{..}`: measured points are beyond the ends given.
+    EndsLeaveOutPoints {
+        /// Where the measured points begin and end, in millimetres along the direction of the zone.
+        measured_mm: [f64; 2],
+    },
     /// The governing spec or the resolver.
     Chain(CommandError),
     /// `chain_not_resolved{outcome}`.
@@ -199,6 +211,8 @@ impl EvalError {
             EvalError::ZoneShape { .. } => "zone_shape_mismatch",
             EvalError::UnsupportedStep { .. } => "unsupported_step",
             EvalError::PointSetMissing { .. } => "point_set_missing",
+            EvalError::TooFew(e) => e.code,
+            EvalError::EndsLeaveOutPoints { .. } => "ends_leave_out_points",
             EvalError::Chain(e) => e.code(),
             EvalError::ChainNotResolved { .. } => "chain_not_resolved",
             EvalError::Frame(e) => e.code(),
@@ -224,6 +238,13 @@ impl fmt::Display for EvalError {
             EvalError::UnsupportedStep { alg } => write!(f, "{c}{{{alg}}}"),
             EvalError::PointSetMissing { point_set } => write!(f, "{c}{{{point_set}}}"),
             EvalError::ChainNotResolved { outcome } => write!(f, "{c}{{{outcome}}}"),
+            EvalError::TooFew(e) => e.fmt(f),
+            EvalError::EndsLeaveOutPoints { measured_mm: [from, to] } => {
+                write!(
+                    f,
+                    "{c}{{the measured points reach from {from:.4} to {to:.4} mm along the direction of the zone}}"
+                )
+            }
             EvalError::Chain(e) => e.fmt(f),
             EvalError::Frame(e) => e.fmt(f),
             EvalError::Derive(e) => e.fmt(f),
@@ -250,6 +271,7 @@ macro_rules! from {
     )*};
 }
 from!(
+    TooFew(TooFew),
     Chain(CommandError),
     Frame(BuildError),
     Derive(DeriveError),
@@ -295,6 +317,9 @@ pub struct LocRequest<'a> {
     pub direction: Option<V3>,
     /// The basic angle in degrees (angularity only).
     pub basic_angle_deg: Option<f64>,
+    /// Where the feature begins and ends, in millimetres along the direction of the zone from the
+    /// origin of the frame (an axis only).
+    pub ends_mm: Option<[f64; 2]>,
     /// Whether the material is outside or inside the feature (material condition only).
     pub side: Option<FeatureKind>,
     /// A variant of the row in place of its default.
@@ -460,6 +485,30 @@ fn at_angle(angle: f64, stated: Option<V3>, turns: bool) -> Result<V3, EvalError
         return Err(bad("direction is not at the basic angle to the primary datum"));
     }
     Ok(want)
+}
+
+/// `axis` between the planes across `direction` at the two places `ends`, in millimetres. It never
+/// gets shorter: ends that leave out a measured point are not those of the feature, but for as much
+/// as a machine scatters.
+fn between(axis: &Axis, ends: [f64; 2], direction: V3, drf: &DrfView) -> Result<Axis, EvalError> {
+    let dot = |a: V3, b: V3| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    let (p, d) = (axis.point(), axis.direction());
+    let along = dot(drf.direction(d), direction);
+    if along.abs() < 0.5 {
+        return Err(bad("the axis is more than 60 degrees off the direction that ends is given along"));
+    }
+    let middle = dot(drf.point(p), direction);
+    let half = 0.5 * axis.extent();
+    let [a, b] = ends.map(|e| (e * 1e-3 - middle) / along);
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    if !(from.is_finite() && to.is_finite()) || from > -half + SAME_PLACE || to < half - SAME_PLACE {
+        let [a, b] = [-half, half].map(|t| (middle + t * along) * 1e3);
+        return Err(EvalError::EndsLeaveOutPoints { measured_mm: if a <= b { [a, b] } else { [b, a] } });
+    }
+    let from = if from < -half { from } else { -half };
+    let to = if to > half { to } else { half };
+    let shift = 0.5 * (from + to);
+    Axis::new([0, 1, 2].map(|k| p[k] + shift * d[k]), d, to - from).map_err(|_| bad("ends"))
 }
 
 /// What the chain asks for.
@@ -735,6 +784,15 @@ fn compute(
         }
     };
 
+    let (least, spread) = if steps.axis { (6, Spread::Space) } else { (3, Spread::Plane) };
+    enough(points, least, spread)?;
+    if req.ends_mm.is_some() && !steps.axis {
+        return Err(bad("ends belongs to an axis; a surface is judged at its measured points"));
+    }
+    if req.ends_mm.is_some() && req.direction.is_none() && direction[2].abs() < 1.0 {
+        return Err(bad("ends is counted along the direction of the feature; give direction too"));
+    }
+
     let mut flags: Vec<&'static str> = Vec::new();
     let mut axis = None;
     if steps.axis {
@@ -745,7 +803,14 @@ fn compute(
         let DerivedElement::Axis(a) = derived.element() else {
             return Err(EvalError::UnsupportedStep { alg: AXIS_REDUCTION_ALG.to_owned() });
         };
-        axis = Some((derived.element().clone(), a.clone()));
+        axis = Some(match req.ends_mm {
+            Some(ends) => {
+                flags.push("ends_given_by_caller");
+                let whole = between(a, ends, direction, drf)?;
+                (DerivedElement::Axis(whole.clone()), whole)
+            }
+            None => (derived.element().clone(), a.clone()),
+        });
     }
 
     let mut payload = LocPayload {

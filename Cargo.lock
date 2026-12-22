@@ -1689,6 +1689,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-fit",
  "fid-geo-frame",
  "fid-gps",
  "fid-io-reg",

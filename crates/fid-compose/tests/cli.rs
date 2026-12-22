@@ -525,5 +525,7 @@ fn headless_a_position_as_typed() {
     let uncertainty = ["--expanded-uncertainty", r#"{"mm":0.004}"#, "--coverage-factor", "2", "--basis", "certificate"];
     let decide = ["check", "decide-result", "--rule", "dr:simple-acceptance@1"];
     let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
-    assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("NONCONFORMS"), "{decided:?}");
+    // Outside the tolerance by its value, but nothing says yet how far the fitted axis can be off.
+    assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("NOT_DECIDABLE"), "{decided:?}");
+    assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("least_squares_axis"), "{decided:?}");
 }

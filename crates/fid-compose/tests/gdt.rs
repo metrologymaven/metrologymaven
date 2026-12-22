@@ -6,6 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "gdt/counterexamples.rs"]
+mod counterexamples;
 
 use common::*;
 use fid_bus_api::PortKind;
@@ -290,7 +292,13 @@ fn every_check_gives_the_value_worked_out_by_hand() {
         } else {
             r#""nominal":{"#
         };
-        DIAMETER.replace("Diameter", kind).replace(r#""nominal":{"#, mode)
+        let body = DIAMETER.replace("Diameter", kind).replace(r#""nominal":{"#, mode);
+        // The nominal of a deviation is 0.
+        if kind == "DistanceFrom" {
+            body.replace(r#""text":"10""#, r#""text":"0""#)
+        } else {
+            body
+        }
     };
     let check = |t: &mut Track, kind: &str, command: &str, params: &[(&str, CValue)], value: f64, unit: &str| {
         let body = match kind {
@@ -432,17 +440,22 @@ fn define_faces(t: &mut Track, plan: &str) {
 }
 
 fn outcome(t: &mut Track, char: &str, run: &str) -> String {
+    id(&decision(t, char, run, "mm"), "outcome")
+}
+
+/// The decision with simple acceptance and an expanded uncertainty of 0.004 `unit` at k = 2.
+fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
     let params = [
         ("char", s(char)),
         ("run", s(run)),
         ("rule", s("dr:simple-acceptance@1")),
-        ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))])),
+        ("expanded_uncertainty", obj(&[(unit, CValue::Num(0.004))])),
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("certificate of the machine")),
     ];
     let d = ok(t, "check.decide_result@1", &params);
     assert_eq!(id(&d, "interpretation"), "provisional");
-    id(&d, "outcome")
+    d
 }
 
 /// Orientation and position in the frame of the datums A, B and C, from points to a decision. The
@@ -501,18 +514,26 @@ fn orientation_and_position_in_the_datum_frame() {
     measured(&ok(&mut t, "check.eval_angularity@1", &params), 0.010, "mm");
     assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
 
-    // A hole through the block whose axis leans 0.6 mrad: over 16 mm that is 9.6 um sideways,
-    // which is the diameter of the zone that holds the axis.
+    // A hole through the block of 20 mm whose axis leans 0.6 mrad: over the 16 mm between the probed
+    // sections that is 9.6 um sideways, and over the whole hole 12 um, which is the diameter of the
+    // zone that holds the axis. The frame looks down, so the hole reaches from -20 to 0 mm in it.
     let lean: f64 = 6e-4;
     let d = [0.6 * lean, 0.8 * lean, (1.0 - lean * lean).sqrt()];
     let hole = given(&mut t, "leaning", &tube([70.0, 30.0, 2.0], d, 16.0));
     let char =
         characteristic(&mut t, &plan, "leaning", &located("Perpendicularity", "0.010", "diametrical", "A", None));
     let axis = ("variant", s("axis_ls_cylinder"));
-    let params = [("char", s(&char)), run_p.clone(), ("points", s(&hole)), axis];
+    let ends = ("ends", obj(&[("mm", CValue::Arr(vec![CValue::Num(-20.0), CValue::Num(0.0)]))]));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&hole)), axis, ends.clone()];
     refused(&mut t, "check.eval_perpendicularity@1", &params[..3], "zone_shape_mismatch");
-    measured(&ok(&mut t, "check.eval_perpendicularity@1", &params), 16.0 * lean, "mm");
-    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+    measured(&ok(&mut t, "check.eval_perpendicularity@1", &params), 20.0 * lean / d[2], "mm");
+    // Nobody knows yet how far the axis of the largest pin is from this one, so nothing is decided.
+    let axis_open = |t: &mut Track, char: &str, limit: f64| {
+        let d = decision(t, char, &run, "mm");
+        assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", "least_squares_axis"));
+        assert!((number(&d, &["upper_limit", "mm"]) - limit).abs() < 1e-9, "{d:?}");
+    };
+    axis_open(&mut t, &char, 0.010);
 
     // A hole of diameter 10.020 mm that is off by (0.036, 0.048), so 0.060 mm: position 0.120 mm.
     let hole = given(&mut t, "hole", &tube([30.036, 20.048, 2.0], [0.0, 0.0, 1.0], 16.0));
@@ -520,7 +541,8 @@ fn orientation_and_position_in_the_datum_frame() {
     let size = characteristic(&mut t, &plan, "size", &size);
     let rfs = characteristic(&mut t, &plan, "rfs", &located("Position", "0.10", "diametrical", "ABC", None));
     let mmc = characteristic(&mut t, &plan, "mmc", &located("Position", "0.10", "diametrical", "ABC", Some(&size)));
-    let params = |char: &str| [("char", s(char)), run_p.clone(), ("points", s(&hole)), at([30.0, -20.0, 0.0])];
+    let params =
+        |char: &str| [("char", s(char)), run_p.clone(), ("points", s(&hole)), at([30.0, -20.0, 0.0]), ends.clone()];
     let result = ok(&mut t, "check.eval_position@1", &params(&rfs));
     measured(&result, 0.120, "mm");
     payload_is_valid(&result);
@@ -529,7 +551,7 @@ fn orientation_and_position_in_the_datum_frame() {
         let CValue::Num(got) = got else { panic!() };
         assert!((got - want).abs() < 1e-9, "{got} is not {want}");
     }
-    assert_eq!(outcome(&mut t, &rfs, &run), "NONCONFORMS");
+    axis_open(&mut t, &rfs, 0.100);
 
     // At maximum material the hole is 0.020 mm larger than its smallest size, which is the bonus:
     // the same deviation is now on the limit of 0.100 + 0.020 mm.
@@ -541,7 +563,7 @@ fn orientation_and_position_in_the_datum_frame() {
     for (k, want) in [("bonus", 0.020), ("tolerance", 0.120)] {
         assert!((number(&result, &[k, "mm"]) - want).abs() < 1e-9, "{result:?}");
     }
-    assert_eq!(outcome(&mut t, &mmc, &run), "CONFORMS");
+    axis_open(&mut t, &mmc, 0.120);
 
     // What no check evaluates is refused by name, and the true position is not optional.
     let projected = located("Position", "0.10", "diametrical", "ABC", None)
@@ -554,7 +576,7 @@ fn orientation_and_position_in_the_datum_frame() {
     drop(t);
     // The results are the same after the project was closed.
     let mut t = open(&base, true);
-    assert_eq!(outcome(&mut t, &mmc, &run), "CONFORMS");
+    axis_open(&mut t, &mmc, 0.120);
 }
 
 /// Two parts whose characteristics have the same name and whose datums have the same labels. What
@@ -632,7 +654,7 @@ fn two_parts_with_the_same_names_stay_apart() {
     refused(&mut t, "check.eval_position@1", &bore, "size_of_another_plan");
     let drf = id(&ok(&mut t, "gdt.build_drf@1", &[("char", s(&loose)), ("datums", json(r#"["A"]"#))]), "id");
     let mode = r#""nominal":{"analysis_mode":{"distance":"THREEDIMENSIONAL"},"#;
-    let off = DIAMETER.replace("Diameter", "DistanceFrom").replace(r#""nominal":{"#, mode);
+    let off = DIAMETER.replace("Diameter", "DistanceFrom").replace(r#""nominal":{"#, mode).replace("\"10\"", "\"0\"");
     let off = characteristic(&mut t, &one.plan, "off", &off);
     let plane = fit(&mut t, "plane", &level);
     let off = [&of(&off, &one.run)[..], &[("nominals", s(&plane)), ("frame", s(&drf))]].concat();
