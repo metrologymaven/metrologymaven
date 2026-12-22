@@ -275,6 +275,8 @@ pub struct Build {
     pub out: PathBuf,
     /// Commit time, seconds since 1970.
     pub time: u32,
+    /// `--toolset`.
+    pub toolset: Option<String>,
     /// One target only, so a flat `--bin` folder is unambiguous.
     single_target: bool,
 }
@@ -323,17 +325,34 @@ impl Build {
         }
     }
 
-    /// The files of `entry` below its install root: `bin/`, `licences/`, `docs/`, for `fid` also
-    /// `platform/`, and (except for the verifier, whose package holds only the program, licences
-    /// and documentation) `install-manifest.json`, which `fid doctor --check-install` reads.
-    pub fn payload(&self, entry: &Entry, kind: InstallKind) -> Result<Tree, String> {
-        let mut tree = Tree::new();
-        tree.insert(format!("bin/{}", entry.program()), Node::file(0o755, self.program(entry)?));
+    /// Licence texts, documentation and data files of `entry`.
+    pub fn assets(&self, entry: &Entry) -> Result<Tree, String> {
         let cli: &[(&str, &str)] = if entry.kind == Kind::Cli { &CLI_ASSETS } else { &[] };
+        let mut tree = Tree::new();
         for (from, to) in COMMON_ASSETS.iter().chain(cli) {
             let text = read_text(&self.workspace.join(from))?;
             tree.insert((*to).to_string(), Node::file(0o644, text.into_bytes()));
         }
+        Ok(tree)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(plan: Plan, workspace: PathBuf, bin: PathBuf) -> Build {
+        Build { plan, workspace, bin, out: PathBuf::new(), time: 951_827_696, toolset: None, single_target: true }
+    }
+
+    /// The files of `entry` below its install root: `bin/`, `licences/`, `docs/`, for `fid` also
+    /// `platform/`, and (except for the verifier, whose package holds only the program, licences
+    /// and documentation) `install-manifest.json`, which `fid doctor --check-install` reads.
+    pub fn payload(&self, entry: &Entry, kind: InstallKind) -> Result<Tree, String> {
+        self.payload_with(entry, kind, Tree::new())
+    }
+
+    /// [`Build::payload`] with `extra` files, which the install manifest lists too.
+    pub fn payload_with(&self, entry: &Entry, kind: InstallKind, extra: Tree) -> Result<Tree, String> {
+        let mut tree = extra;
+        tree.insert(format!("bin/{}", entry.program()), Node::file(0o755, self.program(entry)?));
+        tree.extend(self.assets(entry)?);
         if entry.kind != Kind::Verify {
             let files = tree.iter().filter_map(|(p, n)| match n {
                 Node::File { data, .. } => Some(FileEntry {
@@ -388,7 +407,7 @@ pub struct Registration {
 /// job; here every value must be usable as a name.
 pub fn registration(path: &Path, id: &str) -> Result<Registration, String> {
     let at = path.display();
-    let table: toml::Table = read_text(path)?.parse().map_err(|e| format!("{at}: {e}"))?;
+    let table = read_toml(path)?;
     let rows = table.get("app").and_then(toml::Value::as_array).ok_or_else(|| format!("{at}: no [[app]]"))?;
     let row = rows
         .iter()
@@ -411,6 +430,79 @@ pub fn registration(path: &Path, id: &str) -> Result<Registration, String> {
     })
 }
 
+/// `packaging/package.toml`, for one package kind.
+#[derive(Debug, Clone)]
+pub struct Meta {
+    pub vendor: String,
+    pub contact: String,
+    pub homepage: String,
+    pub licence: String,
+    /// Extension of the project files the apps open, without the dot.
+    pub project_extension: String,
+    pub summary: String,
+    pub description: String,
+    pub depends_deb: Vec<String>,
+    pub depends_rpm: Vec<String>,
+}
+
+/// Reads `packaging/package.toml`. Values are one line and hold no character that XML, a Debian
+/// control file or a desktop entry would read as markup (only `contact` may hold `<` and `>`).
+pub fn meta(ws: &Path, kind: Kind) -> Result<Meta, String> {
+    let path = ws.join("packaging/package.toml");
+    let table = read_toml(&path)?;
+    let bad = |key: &str| format!("{}: bad `{key}`", path.display());
+    let line = |t: Option<&toml::Value>, key: &str| match t.and_then(toml::Value::as_str) {
+        Some(s)
+            if !s.is_empty()
+                && !s.contains(|c: char| c.is_control() || matches!(c, '"' | '&'))
+                && (key == "contact" || !s.contains('<')) =>
+        {
+            Ok(s.to_string())
+        }
+        _ => Err(bad(key)),
+    };
+    let top = |key: &str| line(table.get(key), key);
+    let by_kind = |key: &str| line(table.get(key).and_then(|t| t.get(kind.name())), key);
+    let list = |key: &str| {
+        let items = table.get(key).and_then(toml::Value::as_array).ok_or_else(|| bad(key))?;
+        items.iter().map(|v| line(Some(v), key)).collect::<Result<Vec<_>, _>>()
+    };
+    let project_extension = top("project_extension")?;
+    if !project_extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(bad("project_extension"));
+    }
+    Ok(Meta {
+        vendor: top("vendor")?,
+        contact: top("contact")?,
+        homepage: top("homepage")?,
+        licence: top("licence")?,
+        project_extension,
+        summary: by_kind("summary")?,
+        description: by_kind("description")?,
+        depends_deb: list("depends_deb")?,
+        depends_rpm: list("depends_rpm")?,
+    })
+}
+
+/// Reads a TOML file.
+pub fn read_toml(path: &Path) -> Result<toml::Table, String> {
+    read_text(path)?.parse().map_err(|e: toml::de::Error| format!("{}: {e}", path.display()))
+}
+
+/// The per-user program folder of an OS (`platform/peruser-layout.toml`,
+/// `PLAT.DEPLOY.NOADMIN.LAYOUT`) below `base`.
+pub fn install_dir(ws: &Path, os: &str, base: &str) -> Result<String, String> {
+    let path = ws.join("platform/peruser-layout.toml");
+    let table = read_toml(&path)?;
+    let dir = table.get("os").and_then(|t| t.get(os)).and_then(|t| t.get("install_dir"));
+    let dir = dir.and_then(toml::Value::as_str).and_then(|d| d.strip_prefix(base));
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    match dir {
+        Some(d) if d.split('/').all(plain) => Ok(d.to_string()),
+        _ => Err(format!("{}: os.{os}.install_dir is not below {base}", path.display())),
+    }
+}
+
 /// The command line of one builder.
 pub struct Command<'a> {
     /// `pkg-linux`, `pkg-win` or `pkg-mac`.
@@ -422,7 +514,8 @@ pub struct Command<'a> {
 
 /// Runs a builder: `--plan <json> --bin <dir> --out <dir>`, optionally `--workspace <dir>`,
 /// `--registration <toml>`, `--results <dir>` (default `<out>/results`), `--commit-time <time>`,
-/// `--arch <arch>` and `--package <id>`. Writes one result record per package. Exit 0: all built;
+/// `--arch <arch>`, `--package <id>` and `--toolset <name>` (Windows: `wix3` or
+/// `wixl`). Writes one result record per package. Exit 0: all built;
 /// 1: a package failed; 2: bad usage or input.
 pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     match try_run(cmd, args) {
@@ -435,8 +528,18 @@ pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     }
 }
 
-const FLAGS: [&str; 9] =
-    ["--plan", "--bin", "--out", "--workspace", "--registration", "--results", "--commit-time", "--arch", "--package"];
+const FLAGS: [&str; 10] = [
+    "--plan",
+    "--bin",
+    "--out",
+    "--workspace",
+    "--registration",
+    "--results",
+    "--commit-time",
+    "--arch",
+    "--package",
+    "--toolset",
+];
 
 fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
     let mut opts: BTreeMap<&str, &str> = BTreeMap::new();
@@ -471,8 +574,9 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
     let results = opts.get("--results").map_or_else(|| out.join("results"), PathBuf::from);
     let registration =
         opts.get("--registration").map_or_else(|| workspace.join("packaging/registration.toml"), PathBuf::from);
+    let toolset = opts.get("--toolset").map(|s| (*s).to_string());
     let single_target = targets.len() == 1;
-    let build = Build { plan, workspace, bin: PathBuf::from(need("--bin")?), out, time, single_target };
+    let build = Build { plan, workspace, bin: PathBuf::from(need("--bin")?), out, time, toolset, single_target };
     let mut all = true;
     for e in &entries {
         let done = (cmd.build)(&build, e, &registration);

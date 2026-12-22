@@ -5,6 +5,8 @@ pub mod keys;
 pub mod notes;
 pub mod pkg;
 pub mod pkg_linux;
+pub mod pkg_mac;
+pub mod pkg_win;
 pub mod runbook;
 pub mod sbom;
 pub mod sums;
@@ -13,7 +15,7 @@ pub mod version;
 /// Every `cargo xtask rel <subcommand>` the binary dispatches. `runbook-check` requires the
 /// `tool` of every `available` runbook step to name one of these; a test checks that each
 /// appears in the binary's usage text.
-pub const SUBCOMMANDS: [&str; 10] = [
+pub const SUBCOMMANDS: [&str; 12] = [
     "version-check",
     "version-compare",
     "sums",
@@ -24,4 +26,6 @@ pub const SUBCOMMANDS: [&str; 10] = [
     "notes",
     "gate",
     "pkg-linux",
+    "pkg-win",
+    "pkg-mac",
 ];

@@ -2,6 +2,6 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-metrologymaven-project">
     <comment>Metrology Maven project</comment>
-    <glob pattern="@GLOB@"/>
+    <glob pattern="*.@EXTENSION@"/>
   </mime-type>
 </mime-info>

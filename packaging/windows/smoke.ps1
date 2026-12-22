@@ -1,0 +1,120 @@
+# Smoke test of built Windows packages (spec node ECO.REL.PKG.WIN AC-2, AC-3, AC-4). Run it as an
+# administrator on a throw-away machine: it creates a local user and firewall rules.
+#
+#   packaging/windows/smoke.ps1 -Dist <package dir> -Package <id> -Program <name> -Check <option>
+#
+# 1. A new standard user installs the MSI silently with no options, runs the program and removes
+#    it, while the firewall blocks and logs every outbound connection of the installer and the
+#    program.
+# 2. The administrator installs the same MSI for the machine, runs the program and removes it.
+param(
+    [Parameter(Mandatory)][string]$Dist,
+    [Parameter(Mandatory)][string]$Package,
+    [Parameter(Mandatory)][string]$Program,
+    [Parameter(Mandatory)][string]$Check
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Assert([bool]$Ok, [string]$What) { if (-not $Ok) { throw "smoke.ps1: $What" } }
+
+# Only files, registry values and PATH of the package may differ after the uninstall.
+$inner = @'
+param($Msi, $Package, $Program, $Check, $Result, $Scope)
+$ErrorActionPreference = 'Stop'
+$log = New-Object System.Collections.Generic.List[string]
+function Fail($m) { throw $m }
+try {
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+    if ($Scope -eq 'user') {
+        if ($admin) { Fail 'the test user is an administrator' }
+        $base = Join-Path $env:LOCALAPPDATA 'Programs\Fiducial'; $hive = 'HKCU:'; $target = 'User'; $options = @()
+    } else {
+        $base = Join-Path $env:ProgramFiles 'Fiducial'; $hive = 'HKLM:'; $target = 'Machine'
+        $options = @('ALLUSERS=1', 'MSIINSTALLPERUSER=""')
+    }
+    $project = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'fixture-project'
+    New-Item -ItemType Directory -Force $project | Out-Null
+    Set-Content (Join-Path $project 'format') 'a project'
+    $settings = Join-Path $env:APPDATA 'Fiducial'
+    New-Item -ItemType Directory -Force $settings | Out-Null
+    Set-Content (Join-Path $settings 'settings.json') '{}'
+    $before = [Environment]::GetEnvironmentVariable('PATH', $target)
+
+    function Msi($verb) {
+        $file = "$Result.$verb.log"
+        $a = @("/$verb", "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$file`"") + $options
+        $p = Start-Process msiexec.exe -ArgumentList $a -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Fail "msiexec /$verb exit code $($p.ExitCode)`n$((Get-Content $file -Tail 60) -join "`n")" }
+    }
+    Msi 'i'
+    $exe = Join-Path $base "$Package\bin\$Program.exe"
+    if (-not (Test-Path $exe)) { Fail "$exe was not installed`n$((Get-ChildItem -Recurse $env:LOCALAPPDATA\Programs -ErrorAction SilentlyContinue).FullName)" }
+    $out = & $exe $Check
+    if ($LASTEXITCODE -ne 0) { Fail "$Program $Check exit code $LASTEXITCODE" }
+    $log.Add("$Program $Check -> $out")
+    $keys = @("$hive\Software\Metrology Maven\Apps\$Package", "$hive\Software\Metrology Maven\Packages\$Package") | Where-Object { Test-Path $_ }
+    if (@($keys).Count -ne 1) { Fail 'no registration entry' }
+    $entry = Get-ItemProperty @($keys)[0]
+    if ($entry.exe -ne $exe -or $entry.scope -ne $Scope) { Fail "registration: $($entry.exe) $($entry.scope)" }
+    $path = [Environment]::GetEnvironmentVariable('PATH', $target)
+    if (@($keys)[0] -like '*Packages*' -and ($path -split ';') -notcontains (Split-Path $exe)) { Fail "PATH: $path" }
+    Msi 'x'
+    if (Test-Path $base) { Fail "left behind: $((Get-ChildItem -Recurse -Force $base).FullName)" }
+    if (Test-Path @($keys)[0]) { Fail 'the registration entry was left behind' }
+    $after = [Environment]::GetEnvironmentVariable('PATH', $target)
+    if ("$after".Trim(';') -ne "$before".Trim(';')) { Fail "PATH changed from $before to $after" }
+    if ((Get-Content (Join-Path $project 'format')) -ne 'a project') { Fail 'the project changed' }
+    if ((Get-Content (Join-Path $settings 'settings.json')) -ne '{}') { Fail 'the settings changed' }
+    $log.Add('passed')
+} catch { $log.Add("FAILED: $_") }
+Set-Content $Result $log
+'@
+
+$msi = @(Get-ChildItem $Dist -Filter "metrologymaven-$Package-*.msi" | Where-Object { $_.Name -match "^metrologymaven-$Package-\d" })
+Assert ($msi.Count -eq 1) "expected one MSI of $Package in $Dist"
+$work = Join-Path $env:SystemDrive "\mm-smoke-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+New-Item -ItemType Directory $work | Out-Null
+& icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+$local = Join-Path $work $msi[0].Name
+Copy-Item $msi[0].FullName $local
+Set-Content (Join-Path $work 'inner.ps1') $inner
+
+$user = 'mmsmoke'
+$password = [guid]::NewGuid().ToString() + 'aA1!'
+$secure = ConvertTo-SecureString $password -AsPlainText -Force
+Get-LocalUser $user -ErrorAction SilentlyContinue | Remove-LocalUser
+New-LocalUser $user -Password $secure | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
+$profileDir = Join-Path $env:SystemDrive "Users\$user"
+
+$fwlog = Join-Path $work 'firewall.log'
+Set-NetFirewallProfile -All -Enabled True -LogBlocked True -LogFileName $fwlog
+$blocked = @(
+    "$env:SystemRoot\System32\msiexec.exe",
+    "$profileDir\AppData\Local\Programs\Fiducial\$Package\bin\$Program.exe",
+    "$env:ProgramFiles\Fiducial\$Package\bin\$Program.exe"
+)
+foreach ($p in $blocked) { New-NetFirewallRule -DisplayName 'mm-smoke' -Direction Outbound -Program $p -Action Block | Out-Null }
+try {
+    foreach ($scope in 'user', 'machine') {
+        $result = Join-Path $work "$scope.txt"
+        $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$work\inner.ps1", '-Msi', $local, '-Package', $Package, '-Program', $Program, '-Check', $Check, '-Result', $result, '-Scope', $scope)
+        $options = @{ FilePath = 'powershell.exe'; ArgumentList = $a; WorkingDirectory = $work; PassThru = $true }
+        if ($scope -eq 'user') {
+            $options.Credential = New-Object System.Management.Automation.PSCredential($user, $secure)
+            $options.LoadUserProfile = $true
+        }
+        $run = Start-Process @options
+        if (-not $run.WaitForExit(300000)) { $run.Kill(); throw "smoke.ps1: the $scope install did not end within 5 minutes" }
+        Assert (Test-Path $result) "the $scope run wrote no result"
+        Get-Content $result | ForEach-Object { "$($scope): $_" }
+        Assert ((Get-Content $result -Tail 1) -eq 'passed') "the $scope install failed"
+    }
+    $drops = @(Get-Content $fwlog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' SEND' })
+    Assert ($drops.Count -eq 0) "outbound attempts were blocked:`n$($drops -join "`n")"
+} finally {
+    Get-NetFirewallRule -DisplayName 'mm-smoke' | Remove-NetFirewallRule
+    Remove-LocalUser $user
+}
+"smoke.ps1: $Package passed"

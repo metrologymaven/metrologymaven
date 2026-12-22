@@ -1,0 +1,51 @@
+#!/bin/sh
+# Smoke test of built macOS packages (spec node ECO.REL.PKG.MAC AC-2). Run it as a user who is not
+# an administrator:
+#
+#   packaging/macos/smoke.sh <package dir> <package> <program> <check option>
+#
+# Copying and running happen in a sandbox that refuses every network operation, so a program or
+# package that needs the network fails here. A .dmg is mounted, its app copied to ~/Applications,
+# run and removed; a .tar.gz is installed as its docs/INSTALL.md says, run and removed.
+set -eu
+[ $# -eq 4 ] || {
+    echo "usage: smoke.sh <package dir> <package> <program> <check option>" >&2
+    exit 2
+}
+dist=$1 package=$2 program=$3 check=$4
+if id -Gn | tr ' ' '\n' | grep -qx admin; then
+    echo "smoke.sh: run this as a user who is not an administrator" >&2
+    exit 2
+fi
+offline() { sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"; }
+# The sandbox really refuses the network: otherwise the test below would prove nothing.
+if offline /usr/bin/nc -z -w 2 127.0.0.1 22 2>/dev/null; then
+    echo "smoke.sh: the sandbox does not refuse the network" >&2
+    exit 1
+fi
+
+image=$(find "$dist" -name "metrologymaven-$package-[0-9]*.dmg")
+if [ -n "$image" ]; then
+    mount=$(mktemp -d)
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
+    trap 'hdiutil detach -quiet "$mount" || true' EXIT
+    [ "$(readlink "$mount/Applications")" = /Applications ]
+    app=$(basename "$mount"/*.app)
+    plutil -lint "$mount/$app/Contents/Info.plist"
+    mkdir -p "$HOME/Applications"
+    offline cp -R "$mount/$app" "$HOME/Applications/"
+    offline "$HOME/Applications/$app/Contents/MacOS/$program" "$check"
+    rm -r "$HOME/Applications/$app"
+else
+    archive=$(find "$dist" -name "metrologymaven-$package-[0-9]*.tar.gz")
+    work=$(mktemp -d)
+    tar -xzf "$archive" -C "$work"
+    cd "$work"/*
+    # The commands of the install note itself.
+    sed -n '/^```sh$/,/^```$/p' docs/INSTALL.md | sed '/^```/d' >"$work/install"
+    [ -s "$work/install" ]
+    offline sh -eu "$work/install"
+    offline "$HOME/.local/bin/$program" "$check"
+    rm -r "$HOME/.local/opt/$package" "$HOME/.local/bin/$program" "$work"
+fi
+echo "smoke.sh: $package passed"

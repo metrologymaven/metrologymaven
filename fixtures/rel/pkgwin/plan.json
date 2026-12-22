@@ -1,0 +1,71 @@
+{
+  "version": "1.4.0-beta.1",
+  "commit_time": "2026-11-17T09:30:00Z",
+  "branding_placeholder": false,
+  "artefacts": [
+    {
+      "package": "fid",
+      "kind": "cli",
+      "os": "ubuntu",
+      "arch": "x86_64",
+      "tier": "tier1",
+      "target": "x86_64-unknown-linux-gnu",
+      "contents": [
+        "fid"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-fid-1.4.0-beta.1-ubuntu-x86_64.tar.gz"
+    },
+    {
+      "package": "fid",
+      "kind": "cli",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": "tier1",
+      "target": "x86_64-pc-windows-msvc",
+      "contents": [
+        "fid"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-fid-1.4.0-beta.1-windows-x86_64.msi"
+    },
+    {
+      "package": "fid-verify",
+      "kind": "verify",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": "tier1",
+      "target": "x86_64-pc-windows-msvc",
+      "contents": [
+        "fid-verify"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-fid-verify-1.4.0-beta.1-windows-x86_64.msi"
+    },
+    {
+      "package": "report",
+      "kind": "app",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": "tier1",
+      "target": "x86_64-pc-windows-msvc",
+      "contents": [
+        "report"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-report-1.4.0-beta.1-windows-x86_64.msi"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# Installing @TITLE@ @VERSION@ on macOS
+
+There is nothing to run as an administrator and no install script. In Terminal, in the unpacked
+folder:
+
+```sh
+mkdir -p ~/.local/opt ~/.local/bin
+cp -R . ~/.local/opt/@PACKAGE@
+ln -sf ~/.local/opt/@PACKAGE@/bin/@BINARY@ ~/.local/bin/@BINARY@
+~/.local/bin/@BINARY@ --version
+```
+
+Add `~/.local/bin` to your `PATH` to use the short name. To remove the program, delete
+`~/.local/opt/@PACKAGE@` and `~/.local/bin/@BINARY@`. Your projects and settings are elsewhere and
+stay.
+
+See `VERIFY.md` for how to check the download.

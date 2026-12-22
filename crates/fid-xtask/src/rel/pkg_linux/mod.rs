@@ -12,7 +12,8 @@
 //!
 //! The per-user program folder comes from `platform/peruser-layout.toml`
 //! (`PLAT.DEPLOY.NOADMIN.LAYOUT`), the app registration from `packaging/registration.toml`
-//! (`ECO.REL.PKG.REG`), everything else from `packaging/linux/`. The `fid-verify` packages install
+//! (`ECO.REL.PKG.REG`), names and dependencies from `packaging/package.toml`, scripts and entries
+//! from `packaging/linux/`. The `fid-verify` packages install
 //! the program, licences and documentation only.
 //!
 //! The `.deb` and `.rpm` writers are part of this module: `dpkg-deb` and `rpmbuild` put build
@@ -21,14 +22,13 @@
 mod rpm;
 
 use crate::rel::pkg::archive::{ar, below, gzip, tar, with_folders, Node, Tree};
-use crate::rel::pkg::{self, fill, read_text, Build, Command, Entry, Kind, PRODUCT};
+use crate::rel::pkg::{self, fill, read_text, Build, Command, Entry, Kind, Meta, PRODUCT};
 use fid_install::install_manifest::InstallKind;
 use fid_platform_core::matrix::{Arch, OsFamily};
 use std::path::Path;
 use std::process::ExitCode;
 
 const TEMPLATES: &str = "packaging/linux";
-const LAYOUT: &str = "platform/peruser-layout.toml";
 
 /// `rel pkg-linux`.
 pub fn cli(args: &[String]) -> ExitCode {
@@ -39,58 +39,9 @@ fn is_linux(os: OsFamily) -> bool {
     !matches!(os, OsFamily::Windows | OsFamily::Macos)
 }
 
-/// `packaging/linux/package.toml`, for one package kind.
-struct Meta {
-    vendor: String,
-    contact: String,
-    homepage: String,
-    licence: String,
-    project_glob: String,
-    summary: String,
-    description: String,
-    depends_deb: Vec<String>,
-    depends_rpm: Vec<String>,
-}
-
-fn meta(ws: &Path, kind: Kind) -> Result<Meta, String> {
-    let path = ws.join(TEMPLATES).join("package.toml");
-    let table: toml::Table = read_text(&path)?.parse().map_err(|e| format!("{}: {e}", path.display()))?;
-    let bad = |key: &str| format!("{}: bad `{key}`", path.display());
-    let line = |t: Option<&toml::Value>, key: &str| match t.and_then(toml::Value::as_str) {
-        Some(s) if !s.is_empty() && !s.chars().any(char::is_control) && !s.contains(['<', '&']) => Ok(s.to_string()),
-        Some(s) if key == "contact" && !s.chars().any(char::is_control) => Ok(s.to_string()),
-        _ => Err(bad(key)),
-    };
-    let top = |key: &str| line(table.get(key), key);
-    let by_kind = |key: &str| line(table.get(key).and_then(|t| t.get(kind.name())), key);
-    let list = |key: &str| {
-        let items = table.get(key).and_then(toml::Value::as_array).ok_or_else(|| bad(key))?;
-        items.iter().map(|v| line(Some(v), key)).collect::<Result<Vec<_>, _>>()
-    };
-    Ok(Meta {
-        vendor: top("vendor")?,
-        contact: top("contact")?,
-        homepage: top("homepage")?,
-        licence: top("licence")?,
-        project_glob: top("project_glob")?,
-        summary: by_kind("summary")?,
-        description: by_kind("description")?,
-        depends_deb: list("depends_deb")?,
-        depends_rpm: list("depends_rpm")?,
-    })
-}
-
 /// The per-user program folder below the XDG data root, for example `fiducial/app`.
 fn app_dir(ws: &Path) -> Result<String, String> {
-    let path = ws.join(LAYOUT);
-    let table: toml::Table = read_text(&path)?.parse().map_err(|e| format!("{}: {e}", path.display()))?;
-    let dir = table.get("os").and_then(|t| t.get("ubuntu")).and_then(|t| t.get("install_dir"));
-    let dir = dir.and_then(toml::Value::as_str).and_then(|d| d.strip_prefix("{home}/.local/share/"));
-    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-    match dir {
-        Some(d) if d.split('/').all(plain) => Ok(d.to_string()),
-        _ => Err(format!("{}: os.ubuntu.install_dir is not below {{home}}/.local/share", path.display())),
-    }
+    pkg::install_dir(ws, "ubuntu", "{home}/.local/share/")
 }
 
 /// SemVer orders `1.4.0-beta.1` before `1.4.0`; both package managers write that `1.4.0~beta.1`.
@@ -113,7 +64,7 @@ fn integration(b: &Build, e: &Entry, m: &Meta, registration: &Path) -> Result<Op
     }
     let reg = pkg::registration(registration, &e.package)?;
     let dir = b.workspace.join(TEMPLATES);
-    let slots = [("TITLE", e.title()), ("SUMMARY", m.summary.clone()), ("GLOB", m.project_glob.clone())];
+    let slots = [("TITLE", e.title()), ("SUMMARY", m.summary.clone()), ("EXTENSION", m.project_extension.clone())];
     let slots: Vec<(&str, &str)> = slots.iter().map(|(k, v)| (*k, v.as_str())).collect();
     Ok(Some(Integration {
         mime_file: format!("{}.xml", reg.bundle_id),
@@ -124,7 +75,7 @@ fn integration(b: &Build, e: &Entry, m: &Meta, registration: &Path) -> Result<Op
 }
 
 fn build(b: &Build, e: &Entry, registration: &Path) -> Result<Vec<String>, String> {
-    let m = meta(&b.workspace, e.kind)?;
+    let m = pkg::meta(&b.workspace, e.kind)?;
     let desk = integration(b, e, &m, registration)?;
     let (deb_name, rpm_name) = (e.variant(".tar.gz", ".deb")?, e.variant(".tar.gz", ".rpm")?);
     b.write(&e.file_name, &portable(b, e, desk.as_ref())?)?;
