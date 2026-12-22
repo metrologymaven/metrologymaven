@@ -1,0 +1,324 @@
+{
+  "schema": "guide-topic/v1",
+  "slug": "trust-provenance",
+  "order": 10,
+  "title": "Cryptographic Provenance: DSSE Signatures, Hash Chains & Replay",
+  "subtitle": "How offline verifiers detect a 1-byte edit in a Result Package using DSSE v1.0 signatures, SHA-256 journal chains, and REP-1 replay bounds.",
+  "phase": "P0\u2013P1b",
+  "status": "live-kernel",
+  "provisional": false,
+  "workbench_tab": "dsse",
+  "crates": [
+    "fid-sign-core",
+    "fid-chain",
+    "fid-vreplay",
+    "fid-profile"
+  ],
+  "spec_nodes": [
+    "TRUST.SIGN",
+    "TRUST.CHAIN",
+    "TRUST.PKG",
+    "TRUST.REPLAY",
+    "TRUST.PROFILE"
+  ],
+  "standards": [
+    {
+      "designator": "in-toto DSSE v1.0",
+      "topic": "Pre-Authentication Encoding (PAE) and signed attestation envelopes"
+    },
+    {
+      "designator": "RFC 8032 / FIPS 186-5",
+      "topic": "Ed25519 and low-S canonical ECDSA P-256 digital signatures"
+    },
+    {
+      "designator": "21 CFR Part 11 / EU Annex 11",
+      "topic": "Tamper-evident audit trails and signed electronic records"
+    }
+  ],
+  "sections": [
+    {
+      "heading": "Tamper-evident records without vendor lock-in",
+      "paragraphs": [
+        "A PDF inspection report alone cannot show whether an operator quietly edited a failing bore diameter after export. Metrology Maven packages every inspection into an open ZIP Result Package carrying an RFC 8785 manifest, a SHA-256 hash-chained semantic journal (`fid-chain`), and optional DSSE v1.0 cryptographic signatures (`fid-sign-core`) that any offline tool can inspect."
+      ]
+    },
+    {
+      "heading": "Low-S malleability rejection & REP-1 replay tolerance",
+      "paragraphs": [
+        "`fid-sign-core` enforces strict Ed25519 verification and rejects non-canonical DER or high-S malleable ECDSA P-256 signatures. When replaying an archived inspection on different hardware, `fid-vreplay` checks `D0` bit-identity for deterministic CPU kernels and enforces explicit `REP-1` numeric and decision-invariance tolerances for `D1` workflows."
+      ]
+    }
+  ],
+  "lab": {
+    "widget_kind": "trust-lab",
+    "op": "workbench.dsse_verify",
+    "secondary_ops": [
+      "workbench.chain_audit",
+      "workbench.replay_compare"
+    ],
+    "instructions": "Inspect real Ed25519 DSSE signature verification, inject a single-entry hash-chain tamper attack, or adjust REP-1 replay drift in nanometres live in WebAssembly.",
+    "presets": [
+      {
+        "id": "trust-dsse-ed25519",
+        "label": "DSSE v1.0 Ed25519 Signature Verification (Valid)",
+        "op": "workbench.dsse_verify",
+        "description": "Verifies Pre-Authentication Encoding (PAE) bytes and an Ed25519 signature over a Result Package statement via fid-sign-core.",
+        "request": {
+          "op": "workbench.dsse_verify",
+          "params": {
+            "preset": "ed25519_valid"
+          }
+        },
+        "expected_digest": "sha256:f6d205bc0a5656cdf0dcb0f7ef0d004f34773368d877bf76705d15b6d0f1a924",
+        "expected_result": {
+          "envelope_json": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsibm90ZSI6IlRFU1QgRklYVFVSRTogc2lnbmVkIHdpdGggcHVibGlzaGVkIFJGQyB0ZXN0IGtleXMifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5pbnZhbGlkL2ZpZC9yZXN1bHQtcGFja2FnZS92MCIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiIwODllZTAwMjI1MjM4NGQwZmUxOGMyZjdhNWNiNjVlYzQ5NzRjNjc4OWY5NjIyYTY5NDRlNjFkZjEyNjAzNjhjIn0sIm5hbWUiOiJyZXN1bHQtcGFja2FnZS5maWRwa2cifV19\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9\",\"sig\":\"rkXnwtlEuJVuPFoO1+ewVsEoIrh9UszjgDfjYY3nSSQxYLRyI7EB7Udh/1f/76bPToYWvKyyO4Xab0VmmvjfCQ==\"}]}",
+          "error_code": null,
+          "error_message": null,
+          "key_algorithm": "ed25519",
+          "key_fingerprint": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
+          "note": "Valid Ed25519 DSSE v1.0 attestation over an in-toto Result Package statement.",
+          "pae_bytes_len": 355,
+          "pae_sha256": "sha256:5c0cbe6b120e5e1daa520f23a5d03d11b6293d92adb9cb2bfccdfe369da1b5e5",
+          "payload_bytes_len": 312,
+          "payload_preview": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"note\":\"TEST FIXTURE: signed with published RFC test keys\"},\"predicateType\":\"https://example.invalid/fid/result-package/v0\",\"subject\":[{\"digest\":{\"sha256\":\"089ee002252384d0fe18c2f7a5cb65ec4974c6789f9622a6944e61df1260368c\"},\"name\":\"result-package.fidpkg\"}]}",
+          "payload_sha256": "sha256:4c4bf0b1c98ba1270f138c8fdc7937abbc876c7291fb1e257df9265106f1f5f8",
+          "payload_type": "application/vnd.in-toto+json",
+          "preset": "ed25519_valid",
+          "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n",
+          "signature_count": 1,
+          "signatures": [
+            {
+              "keyid": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
+              "keyid_matches_key": true,
+              "sig_bytes": 64
+            }
+          ],
+          "status": "verified",
+          "tamper_payload": false,
+          "tamper_sig": false,
+          "verified_fingerprint": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9"
+        }
+      },
+      {
+        "id": "trust-chain-tamper",
+        "label": "Hash-Chain Tamper Audit (Modified Journal Entry)",
+        "op": "workbench.chain_audit",
+        "description": "Injects a 1-field payload modification into a SHA-256 hash-chained semantic journal and pinpoints the exact broken link via fid-chain.",
+        "request": {
+          "op": "workbench.chain_audit",
+          "params": {
+            "attack": "modify_entry"
+          }
+        },
+        "expected_digest": "sha256:889a3f03e7ea8acace38f175c6b08c1bd581bde0d6c8abed3438c2530f77e8d3",
+        "expected_result": {
+          "attack": "modify_entry",
+          "description": "Tampered header field (`class`: R1 -> R0) without recomputing entry hash (HASH_MISMATCH).",
+          "entries": [
+            {
+              "command_id": "session_header",
+              "hash_short": "sha256:2f552e87cabd",
+              "index": 0,
+              "kind": "session_header",
+              "prev_short": "sha256:000000000000",
+              "seq": 1,
+              "status": "VERIFIED"
+            },
+            {
+              "command_id": "io.points.import",
+              "hash_short": "sha256:b840c6d2baf1",
+              "index": 1,
+              "kind": "command",
+              "prev_short": "sha256:2f552e87cabd",
+              "seq": 2,
+              "status": "VERIFIED"
+            },
+            {
+              "command_id": "io.points.import",
+              "hash_short": "sha256:6e1895b8bdc5",
+              "index": 2,
+              "kind": "command",
+              "prev_short": "sha256:b840c6d2baf1",
+              "seq": 3,
+              "status": "VERIFIED"
+            },
+            {
+              "command_id": "aln.datum_321",
+              "hash_short": "sha256:37c4c5975f5b",
+              "index": 3,
+              "kind": "command",
+              "prev_short": "sha256:6e1895b8bdc5",
+              "seq": 4,
+              "status": "VERIFIED"
+            },
+            {
+              "command_id": "fit.cylinder.ls",
+              "hash_short": "sha256:00cdbbd7309d",
+              "index": 4,
+              "kind": "command",
+              "prev_short": "sha256:37c4c5975f5b",
+              "seq": 5,
+              "status": "BROKEN"
+            },
+            {
+              "command_id": "gdt.position.eval",
+              "hash_short": "sha256:d30a1bc03640",
+              "index": 5,
+              "kind": "command",
+              "prev_short": "sha256:00cdbbd7309d",
+              "seq": 6,
+              "status": "UNCHECKED"
+            },
+            {
+              "command_id": "dec.evaluate",
+              "hash_short": "sha256:2573a1cae4d6",
+              "index": 6,
+              "kind": "command",
+              "prev_short": "sha256:d30a1bc03640",
+              "seq": 7,
+              "status": "UNCHECKED"
+            },
+            {
+              "command_id": "pkg.export",
+              "hash_short": "sha256:47140ff0e68a",
+              "index": 7,
+              "kind": "command",
+              "prev_short": "sha256:2573a1cae4d6",
+              "seq": 8,
+              "status": "UNCHECKED"
+            }
+          ],
+          "entries_total": 8,
+          "entries_verified": 4,
+          "findings": [
+            {
+              "detail": "recomputed hash sha256:2909c0f2acc4371c3858669663189ec3005893b4aa7632aeb83079e652543aaa differs from stored hash sha256:00cdbbd7309d03a43ea7dc15126d7b31ad6726af9daaac8aa7c8e4df670ae6e8",
+              "index": 4,
+              "kind": "HASH_MISMATCH"
+            }
+          ],
+          "first_failing_index": 4,
+          "is_valid": false,
+          "segment_jsonl": "{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:2f552e87cabd1cbef99403c90009813ac1582c7b17dc3d2dbf5b43bed1e83b3d\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"session_id\":\"sess-aerospace-fai-001\"},\"stream\":\"main\",\"time\":{\"mono_ns\":\"1000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"import.datum_a.hits@1\"],\"args_commit\":\"sha256:de1b71716695ef8ef0e29de04e812ba3973f365305bf586dff59f95a7f6ef486\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:5f5e4cbc3cadc60a9014d2499d66fb07d91a8c111c9875c0f1cc6e1047b3d9f6\",\"id\":\"io.points.import\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:b840c6d2baf156377ca7894c6db24877d93f9441c9dfed141592f35b6883f851\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:2f552e87cabd1cbef99403c90009813ac1582c7b17dc3d2dbf5b43bed1e83b3d\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"2\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"2000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"import.datum_a.hits@1\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"import.bore_c.hits@1\"],\"args_commit\":\"sha256:b11a367e61abc892324912adfc0172a95d313f0d470aa99ef15c55fd57a44f2a\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:30c6c33a7655c0b83f6110e04a93ce78f9f98688b3bedc94e9807a6fb2432fb2\",\"id\":\"io.points.import\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:6e1895b8bdc5998fd5a815c8c9664efc8b0c2d6737d8332c7864a979c97327ed\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:b840c6d2baf156377ca7894c6db24877d93f9441c9dfed141592f35b6883f851\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"3\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"3000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"import.bore_c.hits@1\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"align.datum_321@1.0.0\"],\"args_commit\":\"sha256:daed2d4673722198c7ddba64ad0d06fa434251436c313388c3e8b34e8985055a\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:016a842e5099895f110dab37a490db624ec7b09056c5cb5bb038c3efbc24dab7\",\"id\":\"aln.datum_321\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:37c4c5975f5b43d962d2a4040704bfa27ec9dc831fee75e55cc971520f2ceb3c\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:6e1895b8bdc5998fd5a815c8c9664efc8b0c2d6737d8332c7864a979c97327ed\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"4\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"4000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"align.datum_321@1.0.0\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"fit.cylinder.ls@1.0.0\"],\"args_commit\":\"sha256:2949653d20cfaa12fb6c23b78988fff17a4749cf3090ecddfddffd4c02507d38\",\"class\":\"R0\",\"determinism\":\"D0\",\"events_commit\":\"sha256:7c89cf1590157685e2630dc8bae02278037d4c04cef63af52e1cfdd3057996a8\",\"id\":\"fit.cylinder.ls\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:00cdbbd7309d03a43ea7dc15126d7b31ad6726af9daaac8aa7c8e4df670ae6e8\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:37c4c5975f5b43d962d2a4040704bfa27ec9dc831fee75e55cc971520f2ceb3c\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"5\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"5000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"fit.cylinder.ls@1.0.0\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"gdt.position.cyl@1.0.0\"],\"args_commit\":\"sha256:c1dfc5de5f889e05d060c0abf4d4f2909c8f02dfd14f9e098d38a3e07060fbba\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:664205a1b72ec466d9446c030ab7eb14a5f15304d89e2eb6f4868becbdabda16\",\"id\":\"gdt.position.eval\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:d30a1bc03640b0a00e339f05d9f866d3a33212553ff0c2b5bec39af6f78da62e\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:00cdbbd7309d03a43ea7dc15126d7b31ad6726af9daaac8aa7c8e4df670ae6e8\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"6\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"6000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"gdt.position.cyl@1.0.0\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"dr:guard-band(r=1)@1\"],\"args_commit\":\"sha256:2f452e98f1db4899b581e1b628b351eb688532952eea5a103fd41341a9afaa13\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:4cba842b90f10540d465c2f0a1f4408c7cd32877d4873e7e92ddef3035107980\",\"id\":\"dec.evaluate\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:2573a1cae4d64c477056f41cd329467ff8cf24163e01cf0cb75654a24c7fa4e2\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:d30a1bc03640b0a00e339f05d9f866d3a33212553ff0c2b5bec39af6f78da62e\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"7\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"7000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"dr:guard-band(r=1)@1\"}}\n{\"header\":{\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[\"pkg.fidpkg@1\"],\"args_commit\":\"sha256:4e2ed0f3a1db2e1afb46698b3791fee9ec393ba4f32d1d54a87464082b474796\",\"class\":\"R1\",\"determinism\":\"D0\",\"events_commit\":\"sha256:1a8be80b76bc7ac06a73a7eaa4e71c7d5ea09d0bc8df929f9f9f46d629bfc688\",\"id\":\"pkg.export\",\"inputs\":[],\"major\":1,\"outputs\":[],\"seed\":\"0\"},\"hash\":\"sha256:47140ff0e68acdaed01563ced4ef79f8640b4f0b74b6a5b76765dcd4d80dd322\",\"kind\":\"command\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:f63885009c48f75ea4fa81d8759254efbaa49e2520ec36bdaeb5e08cdf80f5f9\",\"registry\":\"sha256:1caffd222d9ef3e3c7621dd8a13ba34f89039422da88370ee1f51ecd99bac584\"},\"prev\":\"sha256:2573a1cae4d64c477056f41cd329467ff8cf24163e01cf0cb75654a24c7fa4e2\",\"principal\":{\"commit\":\"sha256:ae94ae70151c1e85f4de5bc80b95278b92445e4d0b63c8568472bd9d1f5d3e1e\",\"kind\":\"script\"},\"schema_version\":1,\"seq\":\"8\",\"stream\":\"main\",\"time\":{\"mono_ns\":\"8000\",\"sync\":\"test\",\"utc\":\"2026-12-22T00:00:00Z\"}},\"payload\":{\"note\":\"pkg.fidpkg@1\"}}\n",
+          "segment_sha256": "sha256:308c63091ecba6ad4bf4adeaa488634832ac0479021f48519ebe3f9eb1dc6bab",
+          "target_index": 4,
+          "verdict": "BROKEN"
+        }
+      },
+      {
+        "id": "trust-replay-d1",
+        "label": "REP-1 Cross-Platform Replay Check (D1, 0.4 nm Drift)",
+        "op": "workbench.replay_compare",
+        "description": "Evaluates a cross-platform D1 replay with 0.4 nm numeric difference against REP-1 bounds and decision-invariance rules via fid-vreplay.",
+        "request": {
+          "op": "workbench.replay_compare",
+          "params": {
+            "determinism": "D1",
+            "same_manifest": false,
+            "same_platform_class": false,
+            "delta_nm": 0.4
+          }
+        },
+        "expected_digest": "sha256:1ecce4b16ff673f4ef2c1bbb893d967bbd6353d9298dbb27c03d65c0436068f5",
+        "expected_result": {
+          "canonical_report_json": "{\"algorithm\":\"rdl.rep.classify@1.0.0\",\"outcome\":\"EQUIVALENT\",\"rep1_digest\":\"sha256:4f79a3e5fb148c4f545d27ea974cc8cf21490bac35d933a7272191a72c00f40c\",\"rep1_production\":true,\"rep1_version\":\"rep-1@1.0.0\",\"results\":[{\"first_diff\":\"value\",\"marginal\":false,\"outcome\":\"EQUIVALENT\",\"reason\":null,\"record_id\":\"char-01-bore-dia\"},{\"first_diff\":null,\"marginal\":false,\"outcome\":\"IDENTICAL\",\"reason\":null,\"record_id\":\"char-02-datum-a-flat\"},{\"first_diff\":\"value\",\"marginal\":false,\"outcome\":\"EQUIVALENT\",\"reason\":null,\"record_id\":\"char-03-taper-angle\"},{\"first_diff\":null,\"marginal\":false,\"outcome\":\"IDENTICAL\",\"reason\":null,\"record_id\":\"char-04-true-pos\"}]}",
+          "determinism": "D1",
+          "package_outcome": "EQUIVALENT",
+          "rep1_bounds": [
+            {
+              "bound": "1e-9",
+              "kind": "length",
+              "mode": "abs",
+              "unit": "m"
+            },
+            {
+              "bound": "1e-9",
+              "kind": "angle",
+              "mode": "abs",
+              "unit": "rad"
+            },
+            {
+              "bound": "1e-9",
+              "kind": "dimensionless",
+              "mode": "rel",
+              "unit": "1"
+            },
+            {
+              "bound": "1e-6",
+              "kind": "expanded_uncertainty",
+              "mode": "rel",
+              "unit": "1"
+            },
+            {
+              "bound": "1e-6",
+              "kind": "p_conformance",
+              "mode": "abs",
+              "unit": "1"
+            },
+            {
+              "kind": "exact",
+              "mode": "exact"
+            }
+          ],
+          "rep1_digest": "sha256:4f79a3e5fb148c4f545d27ea974cc8cf21490bac35d933a7272191a72c00f40c",
+          "rep1_production": true,
+          "rep1_version": "rep-1@1.0.0",
+          "report_digest": "sha256:8ea5bf503ba77ff7870b04f529d02ae91482e273e49197db6f03fabbd6ca785a",
+          "results": [
+            {
+              "delta": "+0.40 nm",
+              "determinism": "D1",
+              "first_diff": "value",
+              "marginal": false,
+              "outcome": "EQUIVALENT",
+              "packaged": "25.011400 mm",
+              "quantity_kind": "length",
+              "reason": null,
+              "recomputed": "25.011400 mm",
+              "record_id": "char-01-bore-dia"
+            },
+            {
+              "delta": "0.00 nm",
+              "determinism": "D0",
+              "first_diff": null,
+              "marginal": false,
+              "outcome": "IDENTICAL",
+              "packaged": "6.4200 \u00b5m",
+              "quantity_kind": "length",
+              "reason": null,
+              "recomputed": "6.4200 \u00b5m",
+              "record_id": "char-02-datum-a-flat"
+            },
+            {
+              "delta": "+0.000 nrad",
+              "determinism": "D1",
+              "first_diff": "value",
+              "marginal": false,
+              "outcome": "EQUIVALENT",
+              "packaged": "18.000000\u00b0",
+              "quantity_kind": "angle",
+              "reason": null,
+              "recomputed": "18.000000\u00b0",
+              "record_id": "char-03-taper-angle"
+            },
+            {
+              "delta": "0.00 nm",
+              "determinism": "D0",
+              "first_diff": null,
+              "marginal": false,
+              "outcome": "IDENTICAL",
+              "packaged": "24.1000 \u00b5m",
+              "quantity_kind": "length",
+              "reason": null,
+              "recomputed": "24.1000 \u00b5m",
+              "record_id": "char-04-true-pos"
+            }
+          ],
+          "same_manifest": false,
+          "same_platform_class": false
+        }
+      }
+    ]
+  },
+  "cli_example": "echo '{\"op\":\"workbench.dsse_verify\",\"params\":{\"preset\":\"ed25519_valid\"}}' | cargo run -q -p fid-guide-wasm"
+}
