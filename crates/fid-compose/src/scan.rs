@@ -9,6 +9,7 @@ use fid_bus::handler::{
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_cmd::{
+    cad_topo::load_body,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
@@ -403,7 +404,12 @@ impl Projection<'_> {
                     Element::Cloud(Box::new(Cloud::new(cloud)))
                 }
                 GeometryElement::Mesh(mesh) => Element::Mesh(Box::new(mesh.clone())),
-                GeometryElement::CadBody(_) => continue,
+                GeometryElement::CadBody(_) => {
+                    let geometry = &self.host.geometry;
+                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), key)
+                        .map_err(|e| refused(&format!("{} {}", e.code, e.detail)))?;
+                    Element::Cad { body: Box::new(body), frame: reference.frame() }
+                }
             };
             self.project.elements.insert(key, element);
         }
