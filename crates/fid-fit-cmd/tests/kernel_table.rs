@@ -10,8 +10,9 @@ use fid_fit_cmd::command_defs;
 const TRUST: &str = "a setting beside the fit parameters: the trust region";
 const SIDE: &str = "settings beside the fit parameters: the side of the material and the tolerances";
 
-const NOT_IN_THE_TABLE: [(&str, &str); 12] = [
+const NOT_IN_THE_TABLE: [(&str, &str); 13] = [
     ("fit.circle2.mi@1.0.0", TRUST),
+    ("fit.curve2d.mz@1.0.0", "the nominal curve"),
     ("fit.cylinder.mi@1.0.0", TRUST),
     ("fit.cylinder.tan_l1@1.0.0", SIDE),
     ("fit.cylinder.tan_l2@1.0.0", SIDE),

@@ -19,6 +19,7 @@ const CONES: &str = include_str!("../../../fixtures/fit/mz-cone-v1/cases.txt");
 const OUTLINES: &str = include_str!("../../../fixtures/fit/mz-plan-v1/cases.txt");
 const ELLIPSES: &str = include_str!("../../../fixtures/fit/mz-ell-v1/cases.txt");
 const CURVES: &str = include_str!("../../../fixtures/fit/mz-curve-v1/cases.txt");
+const REVIEW: &str = include_str!("../../../fixtures/fit/mz-review-v1/points.txt");
 /// Largest difference of a width from the planted one, metres. The leaves ask for 1e-8 and 1e-9.
 const TOL: f64 = 2e-15;
 /// The same of a place, a length or an angle that the contacts fix.
@@ -483,25 +484,6 @@ fn refusals() {
         let e = fit_mz_curve(&some, &mz(), &given, &options, None).unwrap_err();
         assert_eq!(e, FitError::InvalidParams { field });
     }
-    // A circle turns in itself.
-    let round = Nominal {
-        corners: (0..720)
-            .map(|i| {
-                let a = TAU * f64::from(i) / 720.0;
-                [0.02 * a.cos(), 0.02 * a.sin()]
-            })
-            .collect(),
-        closed: true,
-    };
-    let ring: Vec<f64> = (0..100)
-        .flat_map(|i| {
-            let a = 0.0628 * f64::from(i);
-            [0.02 * a.cos(), 0.02 * a.sin() + 1e-3, 0.0]
-        })
-        .collect();
-    let e = fit_mz_curve(&PointsView::new(&ring, None).unwrap(), &mz(), &round, &CurveOptions::new(1e-3), None);
-    assert!(e.is_err() || e.is_ok_and(|m| m.width < 1e-6));
-
     // The parameters.
     let ls = FitParams::new(Method::LeastSquares);
     let mut weights = mz();
@@ -514,6 +496,145 @@ fn refusals() {
     }
     let many = MzConeOptions { starts: 1000, ..Default::default() };
     assert_eq!(fit_mz_cone(&pts, &mz(), &many, None).unwrap_err(), FitError::InvalidParams { field: "cone.starts" });
+}
+
+fn review(key: &str) -> Vec<f64> {
+    let line = REVIEW.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+    line.split_whitespace().map(|x| x.parse().unwrap()).collect()
+}
+
+/// Every contact is at the limit of the zone, on its side.
+fn touches(name: &str, m: &MzOutline) {
+    assert!(!m.critical_points.is_empty(), "{name}");
+    for l in &m.critical_points {
+        let e = m.residuals[l.point as usize] * if l.side == 0 { 1.0 } else { -1.0 };
+        assert!(e >= 0.5 * m.zone_width * (1.0 - 1.1e-6), "{name}: {l:?} {e} {}", m.zone_width);
+    }
+}
+
+/// Outlines of the review: one for which the conic solver fails, and two whose programs gave weight to points
+/// inside the zone.
+#[test]
+fn contacts_touch() {
+    for key in ["program", "contact"] {
+        let xyz = review(key);
+        let m = fit_mz_rectangle(&PointsView::new(&xyz, None).unwrap(), &mz(), Corner::Sharp).unwrap();
+        assert!(m.zone_width - m.lower_bound < 0.01 * m.zone_width || m.local_optimum_only, "{key}: {m:?}");
+        touches(key, &m);
+    }
+    let given = review("fixed");
+    let pts = PointsView::new(&given[1..], None).unwrap();
+    touches("fixed", &fit_mz_rectangle(&pts, &mz(), Corner::Fixed(given[0])).unwrap());
+    let mut u = random(26);
+    for k in 0..150 {
+        let p = around((0.02, 0.008, 0.0), 40 + k, 10f64.powf(-5.0 - 2.0 * u()), 3.0 * u(), &mut u);
+        let m = fit_mz_rectangle(&PointsView::new(&p, None).unwrap(), &mz(), Corner::Sharp).unwrap();
+        touches("random", &m);
+        assert!(m.zone_width - m.lower_bound < 0.01 * m.zone_width);
+    }
+}
+
+/// A nominal that is nearly the same after a quarter turn: the place of the least squares is not the one with
+/// the narrowest zone (review of e023eaa9), which every place has to be asked for.
+#[test]
+fn nearly_symmetric_curves() {
+    let square = |w: f64| Nominal { corners: vec![[-1.0, -w], [1.0, -w], [1.0, w], [-1.0, w]], closed: true };
+    let mut p = Vec::new();
+    for i in 0..80 {
+        let t = -0.95 + 1.9 * f64::from(i / 4) / 19.0;
+        let (x, y) = if (i / 4) % 10 == 5 { (0.999, 1.0) } else { (0.9996, 0.9994) };
+        p.extend(match i % 4 {
+            0 => [x, t, 0.0],
+            1 => [-x, t, 0.0],
+            2 => [t, y, 0.0],
+            _ => [t, -y, 0.0],
+        });
+    }
+    let pts = PointsView::new(&p, None).unwrap();
+    let options = CurveOptions::new(0.1);
+    let m = fit_mz_curve(&pts, &mz(), &square(0.999), &options, None).unwrap();
+    assert!((m.width - 1.2e-3).abs() < 1e-9 && m.places >= 2, "{m:?}");
+    assert!((m.turn.sin().abs() - 1.0).abs() < 1e-3, "{}", m.turn);
+    let c = review("corners");
+    let nominal = Nominal { corners: c.chunks_exact(2).map(|c| [c[0], c[1]]).collect(), closed: true };
+    let options = CurveOptions::new(0.4);
+    let xyz = review("square");
+    let m = fit_mz_curve(&PointsView::new(&xyz, None).unwrap(), &mz(), &nominal, &options, None).unwrap();
+    assert!(m.width < 8.4835e-4, "{}", m.width);
+
+    // Random ones: no walk from any of the four quarters finds less.
+    let mut u = random(27);
+    for k in 0..12 {
+        let (w, form) = (1.0 - 1e-3 * u(), 1e-3);
+        let turn = 6.0 * u();
+        let p = around((1.0, w, 0.0), 80, form, turn, &mut u);
+        let nominal = square(w);
+        let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &nominal, &options, None).unwrap();
+        let form_of = |x: &[f64]| outline_form(&p, &[x[0], x[1], x[2], 1.0, w, 0.0]);
+        let mut least = f64::INFINITY;
+        for quarter in 0..4 {
+            let x = [m.shift[0], m.shift[1], m.turn + FRAC_PI_2 * f64::from(quarter)];
+            least = least.min(2.0 * walk(&x, form, &mut u, form_of));
+        }
+        assert!(least > m.width * (1.0 - 1e-6), "{k}: {least} {}", m.width);
+    }
+}
+
+/// Curves that move along themselves, and a gate that is wide by mistake.
+#[test]
+fn curves_with_play() {
+    let mut u = random(28);
+    for corners in [180, 360, 720] {
+        let round = Nominal {
+            corners: (0..corners)
+                .map(|i| {
+                    let a = TAU * f64::from(i) / f64::from(corners);
+                    [a.cos(), a.sin()]
+                })
+                .collect(),
+            closed: true,
+        };
+        for (n, form) in [(90, 1e-3), (90, 1e-5), (900, 1e-4)] {
+            let p: Vec<f64> = (0..n)
+                .flat_map(|_| {
+                    let (a, r) = (TAU * u(), 1.0 + form * (u() - 0.5));
+                    [r * a.cos(), r * a.sin(), 0.0]
+                })
+                .collect();
+            let e = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &round, &CurveOptions::new(0.2), None);
+            let e = e.map(|m| m.turn).unwrap_err();
+            assert!(matches!(e, FitError::IllConditionedMeasure { measure: "play", .. }), "{corners} {n} {form}: {e}");
+        }
+    }
+    // A cam whose lift is a hundredth of its radius is held, by its form alone.
+    let cam = |a: f64| 1.0 + 0.01 * (0.5 + 0.5 * a.cos()).powi(3);
+    let at = |a: f64| [cam(a) * a.cos(), cam(a) * a.sin()];
+    let nominal = Nominal { corners: (0..720).map(|i| at(TAU * f64::from(i) / 720.0)).collect(), closed: true };
+    let p: Vec<f64> = (0..400)
+        .flat_map(|_| {
+            let (a, e) = (TAU * u(), 1.0 + 1e-5 * (u() - 0.5));
+            let [x, y] = at(a).map(|x| e * x);
+            [x * 0.3f64.cos() - y * 0.3f64.sin(), x * 0.3f64.sin() + y * 0.3f64.cos(), 0.0]
+        })
+        .collect();
+    let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &nominal, &CurveOptions::new(0.1), None).unwrap();
+    // The corners cut 1e-5 off the round.
+    assert!((m.turn - 0.3).abs() < 1e-3 && m.width < 4e-5, "{} {}", m.turn, m.width);
+    let line = Nominal { corners: vec![[0.0, 0.0], [1.0, 0.0]], closed: false };
+    let p: Vec<f64> = (0..50).flat_map(|i| [0.1 + 0.016 * f64::from(i), 1e-4 * u(), 0.0]).collect();
+    let e = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &line, &CurveOptions::new(0.1), None);
+    assert_eq!(e.unwrap_err().code(), "ill_conditioned");
+
+    let (sides, n) = (5000, 2000);
+    let oval = |a: f64| [a.cos(), 0.5 * a.sin()];
+    let corners = (0..sides).map(|i| oval(TAU * f64::from(i) / f64::from(sides))).collect();
+    let p: Vec<f64> = (0..n).flat_map(|_| oval(TAU * u())).collect::<Vec<_>>();
+    let p: Vec<f64> = p.chunks_exact(2).flat_map(|p| [p[0], p[1], 0.0]).collect();
+    let fixed = CurveOptions { placement: Placement::Fixed, ..CurveOptions::new(1000.0) };
+    let t = std::time::Instant::now();
+    let nominal = Nominal { corners, closed: true };
+    let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &nominal, &fixed, None).unwrap();
+    assert!((m.coverage - 1.0).abs() < 1e-12 && t.elapsed().as_secs() < 20, "{} {:?}", m.coverage, t.elapsed());
 }
 
 /// Exact shapes, for which the zone is a matter of rounding.

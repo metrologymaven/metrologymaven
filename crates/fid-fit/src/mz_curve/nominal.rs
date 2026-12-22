@@ -2,6 +2,7 @@
 //! documentation of [`super`], rule 2).
 
 use fid_num::f::{self, total_max, total_min};
+use fid_num::red;
 use fid_solv::cert::recomp::Interval;
 use fid_solv::cert::CertError;
 
@@ -10,6 +11,9 @@ use crate::contract::{FitError, V2};
 
 /// Segments that share a bounding box.
 const BLOCK: usize = 16;
+
+/// Cosine of the bend at a corner of a rounded curve, 6 degrees \[unverified\].
+const SMOOTH: f64 = 0.9945;
 
 /// One straight piece.
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +69,19 @@ fn from_box(b: &[f64; 4], p: V2) -> f64 {
     };
     let (u, v) = (out(p[0], b[0], b[1]), out(p[1], b[2], b[3]));
     u * u + v * v
+}
+
+/// Joins the intervals that touch, in ascending order.
+fn join(parts: &mut Vec<(f64, f64)>) {
+    parts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for &(a, b) in parts.iter() {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = if b > last.1 { b } else { last.1 },
+            _ => out.push((a, b)),
+        }
+    }
+    *parts = out;
 }
 
 impl Curve {
@@ -219,6 +236,25 @@ impl Curve {
         Ok(Near { d: side * d, n, at: s.from + t })
     }
 
+    /// The normal of the curve near `p` as if it were rounded: between the mean normals of the two corners of
+    /// the nearest piece, where the curve bends by less than [`SMOOTH`] there, else that of the piece. The
+    /// pieces that stand for a circle do not hold it against a turn; their own normals would seem to.
+    pub(super) fn rounded_normal(&self, p: V2) -> Result<V2, FitError> {
+        let (i, _, t) = self.nearest(p);
+        let s = self.pieces.get(i).ok_or(failed("nominal"))?;
+        let end = |corner: usize| -> Result<V2, FitError> {
+            let [Some(a), Some(b)] = self.corner(corner) else { return Ok(s.n) };
+            if dot(a.n, b.n) < SMOOTH {
+                return Ok(s.n);
+            }
+            let sum = [a.n[0] + b.n[0], a.n[1] + b.n[1]];
+            let len = f::hypot(sum[0], sum[1])?;
+            Ok([sum[0] / len, sum[1] / len])
+        };
+        let (a, b, t) = (end(i)?, end(i + 1)?, t / s.len);
+        Ok([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])
+    }
+
     /// The corner at the start or the end of piece `i`: its number and its place.
     fn end(&self, i: usize, last: bool) -> Result<(usize, V2), FitError> {
         let s = self.pieces.get(i).ok_or(failed("nominal"))?;
@@ -233,44 +269,48 @@ impl Curve {
     }
 
     /// The part of the length that is within `gate` of one of `points`.
+    ///
+    /// The parts of the pieces are joined whenever twice as many have come as were left the last time, and
+    /// pieces that are covered from end to end are not looked at again, so a wide gate costs neither memory
+    /// nor time.
     pub(super) fn covered(&self, points: &[V2], gate: f64) -> Result<f64, FitError> {
         let mut parts: Vec<(f64, f64)> = Vec::new();
+        let mut done = vec![false; self.pieces.len()];
+        // Pieces of each block that are not done.
+        let mut open: Vec<usize> = self.pieces.chunks(BLOCK).map(<[Piece]>::len).collect();
+        let mut room = 1024;
         for p in points {
-            let mut wrong = false;
-            self.visit(*p, gate * gate, |i| {
-                if let Some(s) = self.pieces.get(i) {
+            for ((k, b), open) in self.blocks().zip(&mut open) {
+                if *open == 0 || from_box(b, *p) > gate * gate {
+                    continue;
+                }
+                for (s, done) in self.pieces.iter().zip(&mut done).skip(k * BLOCK).take(BLOCK) {
                     let w = sub(*p, s.a);
                     let (along, across) = (dot(w, s.d), s.d[0] * w[1] - s.d[1] * w[0]);
                     let half = gate * gate - across * across;
-                    if half >= 0.0 {
-                        match f::sqrt(half) {
-                            Ok(h) => {
-                                let lo = if along - h > 0.0 { along - h } else { 0.0 };
-                                let hi = if along + h < s.len { along + h } else { s.len };
-                                if lo < hi {
-                                    parts.push((s.from + lo, s.from + hi));
-                                }
-                            }
-                            Err(_) => wrong = true,
-                        }
+                    if *done || half < 0.0 || half.is_nan() {
+                        continue;
+                    }
+                    let h = f::sqrt(half)?;
+                    let lo = if along - h > 0.0 { along - h } else { 0.0 };
+                    let hi = if along + h < s.len { along + h } else { s.len };
+                    if lo < hi {
+                        parts.push((s.from + lo, s.from + hi));
+                    }
+                    if lo <= 0.0 && hi >= s.len {
+                        *done = true;
+                        *open -= 1;
                     }
                 }
-                gate * gate
-            });
-            if wrong {
-                return Err(failed("coverage"));
+            }
+            if parts.len() > room {
+                join(&mut parts);
+                room = 1024 + 2 * parts.len();
             }
         }
-        parts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let (mut sum, mut end) = (0.0, 0.0);
-        for (a, b) in parts {
-            let a = if a > end { a } else { end };
-            if b > a {
-                sum += b - a;
-                end = b;
-            }
-        }
-        Ok(sum / self.length)
+        join(&mut parts);
+        let lengths: Vec<f64> = parts.iter().map(|(a, b)| b - a).collect();
+        Ok(red::sum(&lengths)? / self.length)
     }
 
     /// Bounds of the signed distance over a box of places, and of its gradient where one piece or one corner

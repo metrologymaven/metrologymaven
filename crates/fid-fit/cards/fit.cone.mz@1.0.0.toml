@@ -2,7 +2,7 @@
 id = "fit.cone.mz@1.0.0"
 title = "Minimum-zone cone"
 method = "The cone with the least maximum distance from the points along its normal: two coaxial cones of its half-angle, half the zone width inside and outside, have every point between them. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: tilt and offset of the axis, the distance of the generator from a point of the axis, and the half-angle unless it is given; there is no apex among them. Starts: the least-squares cone (fit.cone.ls) and seven seeded places about it. Seven contacts, or six for a given half-angle, are certified against every point (KRN.SOLV.CERT) as a strict local minimum."
-applicability = "At least 6 points whose least-squares cone is well posed (half-angle clear of 0 and 90 degrees, axis held to 1 mrad), covering min_coverage about the axis, none beyond the apex."
+applicability = "At least 7 points, 6 for a given half-angle, whose least-squares cone is well posed (half-angle clear of 0 and 90 degrees, axis held to 1 mrad), covering min_coverage about the axis, none beyond the apex."
 references = [
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
 ]

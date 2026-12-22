@@ -218,8 +218,13 @@ pub(crate) fn check(c: &FitCommand, f: &FittedFeature, o: &Members, params: &Mem
     let bad = || wrong("the options of the outline are not positive");
     if p == Primitive::Slot {
         let given = exactly(params.get("outline"), "params.outline", &["min_length_ratio", "width"])?;
-        let width = given.get("width") == Some(&CValue::Null) || number(given, "width")? > 0.0;
-        return if width && number(given, "min_length_ratio")? > 0.0 { Ok(()) } else { Err(bad()) };
+        let fitted = given.get("width") == Some(&CValue::Null);
+        if !fitted && number(given, "width")? != *width {
+            return Err(wrong("the width is not the given one"));
+        }
+        let least = number(given, "min_length_ratio")?;
+        // The fit compares them in units of its own.
+        return if least > 0.0 && *length >= least * width * (1.0 - 1e-12) { Ok(()) } else { Err(bad()) };
     }
     let given = exactly(params.get("outline"), "params.outline", &["corner", "corner_radius"])?;
     let null = given.get("corner_radius") == Some(&CValue::Null);

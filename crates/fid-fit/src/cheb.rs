@@ -15,7 +15,8 @@
 //!    reached it. The end is a promise below [`PROMISE`] of `t`, or a radius below [`LEAST_RADIUS`].
 //! 3. **Points.** The part starts with the extremes of every cell of the surface and grows by those of
 //!    the points that lie outside the band until there are none.
-//! 4. **Contacts.** The points with weight in the last program. As many as there are parameters and one
+//! 4. **Contacts.** The points with weight in the last program that are as far as [`TOUCH`] of `t`; where
+//!    there was no program, the farthest points. As many as there are parameters and one
 //!    more fix the answer alone: `fid_solv::cert::certify_set` computes it from them and proves, with
 //!    every point, that it is a strict local minimum. Fewer carry the minimum where the points are
 //!    symmetric or where the curvature of the surface holds it; there is no certificate then.
@@ -58,6 +59,8 @@ pub(crate) const AGREE: f64 = 1e-6;
 pub(crate) const SPREAD: f64 = 4.0;
 /// By what part the band of step 6 may be wider.
 pub(crate) const ROOM: f64 = 1e-9;
+/// By what part of `t` a contact may be nearer.
+pub(crate) const TOUCH: f64 = 1e-6;
 const MAX_STEPS: u32 = 200;
 const MAX_ROUNDS: u32 = 64;
 const MAX_SETTLE: u32 = 30;
@@ -327,6 +330,19 @@ pub(crate) struct Found {
     pub programs: u32,
 }
 
+/// Those of `contacts` that are at the distance `half` on their side, or else the farthest points.
+fn touching(e: &[f64], half: f64, mut contacts: Vec<RowLabel>) -> Result<Vec<RowLabel>, FitError> {
+    let at = |l: &RowLabel| e.get(l.point as usize).map_or(0.0, |e| if l.side == 0 { *e } else { -e });
+    contacts.retain(|l| at(l) >= half * (1.0 - TOUCH));
+    if contacts.is_empty() {
+        for (i, e) in e.iter().enumerate().filter(|(_, e)| e.abs() >= half * (1.0 - ROOM)) {
+            let point = u32::try_from(i).map_err(|_| failed("index"))?;
+            contacts.push(RowLabel { point, side: u8::from(*e < 0.0) });
+        }
+    }
+    Ok(contacts)
+}
+
 /// A point in a program: its distance over `k` and the gradient.
 type Row = (f64, [f64; MAXQ]);
 /// What a program gives: the step, by how much `t` falls, and the weights of the rows.
@@ -392,9 +408,7 @@ impl<S: Surface + ?Sized> Search<'_, S> {
             let more = self.extremes(&e, t)?;
             subset.extend(more);
         }
-        if contacts.is_empty() {
-            return Err(FitError::SeqFailed { cause: "program", starts: 1 });
-        }
+        let contacts = touching(&e, half, contacts)?;
         Ok(Band { x, e, half, contacts, certified: None, k })
     }
 
@@ -440,7 +454,15 @@ impl<S: Surface + ?Sized> Search<'_, S> {
         for _ in 0..MAX_STEPS {
             *programs += 1;
             let t = most / k;
-            let Some((step, tau, weights)) = self.program(&rows, t, radius, n)? else { break };
+            // The conic solver fails now and then where rows are nearly alike; another box is another problem.
+            let mut made = None;
+            for size in [1.0, 0.5, 2.0, 0.125] {
+                made = self.program(&rows, t, size * radius, n)?;
+                if made.is_some() {
+                    break;
+                }
+            }
+            let Some((step, tau, weights)) = made else { break };
             contacts = weights
                 .iter()
                 .enumerate()
@@ -644,7 +666,9 @@ impl<S: Surface + ?Sized> Search<'_, S> {
         } else {
             self.settle(best)?
         };
-        Ok(Found { ended, agreed, programs, band })
+        let contacts =
+            if band.certified.is_some() { band.contacts } else { touching(&band.e, band.half, band.contacts)? };
+        Ok(Found { ended, agreed, programs, band: Band { contacts, ..band } })
     }
 }
 

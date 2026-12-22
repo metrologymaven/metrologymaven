@@ -12,6 +12,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
 
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
@@ -122,7 +123,10 @@ pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<
     digest(nominal, "digest")?;
     Uuid::parse(text(nominal, "element")?).map_err(|_| wrong("the nominal is not a UUID"))?;
     let least = number(given, "min_covered")?;
-    if number(given, "gate")? <= 0.0 || !(0.0..=1.0).contains(&least) || number(place, "covered")? < least {
+    if number(given, "gate")? <= 0.0
+        || !(0.0..=1.0).contains(&least)
+        || !(least..=1.0 + 1e-9).contains(&number(place, "covered")?)
+    {
         return Err(wrong("the curve is not covered as asked for"));
     }
     match given.get("closed") {
@@ -131,7 +135,7 @@ pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<
         _ => return Err(wrong("the curve does not end where it begins")),
     }
     match text(given, "placement")? {
-        "free" => Ok(()),
+        "free" if (-PI..=PI).contains(&turn) => Ok(()),
         "fixed" if (shift, turn) == ([0.0; 2], 0.0) => Ok(()),
         _ => Err(wrong("the curve is not where it was given")),
     }

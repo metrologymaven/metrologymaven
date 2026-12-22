@@ -171,6 +171,12 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
             return Err(wrong(&format!("{key} is not positive")));
         }
     }
+    if kind == Primitive::Cone && number(o, "half_angle")? >= core::f64::consts::FRAC_PI_2 {
+        return Err(wrong("half_angle is not less than a right angle"));
+    }
+    if kind == Primitive::Ellipse && number(o, "a")? < number(o, "b")? {
+        return Err(wrong("a is not the longer half axis"));
+    }
     let (c3, r) = (|| vector::<3>(o, "c"), || number(o, "r"));
     Ok(match kind {
         Primitive::Point => FittedFeature::Point { c: c3()? },

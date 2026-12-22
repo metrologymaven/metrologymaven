@@ -187,7 +187,7 @@ validation = "Decimal (60-digit) Gauss-Newton reference of the same least-square
 id = "fit.cone.mz@1.0.0"
 title = "Minimum-zone cone"
 method = "The cone with the least maximum distance from the points along its normal: two coaxial cones of its half-angle, half the zone width inside and outside, have every point between them. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: tilt and offset of the axis, the distance of the generator from a point of the axis, and the half-angle unless it is given; there is no apex among them. Starts: the least-squares cone (fit.cone.ls) and seven seeded places about it. Seven contacts, or six for a given half-angle, are certified against every point (KRN.SOLV.CERT) as a strict local minimum."
-applicability = "At least 6 points whose least-squares cone is well posed (half-angle clear of 0 and 90 degrees, axis held to 1 mrad), covering min_coverage about the axis, none beyond the apex."
+applicability = "At least 7 points, 6 for a given half-angle, whose least-squares cone is well posed (half-angle clear of 0 and 90 degrees, axis held to 1 mrad), covering min_coverage about the axis, none beyond the apex."
 references = [
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
 ]
@@ -204,7 +204,7 @@ validation = "Planted zones of fixtures/fit/mz-cone-v1 (make_mz_ext_fixtures.py)
     r#"# Spec card (KRN.MZ.EXT.CURVE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.curve2d.mz@1.0.0"
 title = "Minimum zone of a planar profile about its nominal"
-method = "The place of a given curve (straight from corner to corner, open or closed) in its plane at which the largest distance of the points from it is least; the zone is the even band about the placed curve that holds every point, twice that distance wide. It is form alone, without datums. Each point belongs to the nearest piece, ties by the lower number. Start: the least-squares place, from the curve as it is given and from 24 directions with the centres on each other, chosen on 256 points. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: shift and turn. Seven more seeded starts about the first. Four contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum. With a fixed place nothing is searched and the zone about the curve as given is measured."
+method = "The place of a given curve (straight from corner to corner, open or closed) in its plane at which the largest distance of the points from it is least; the zone is the even band about the placed curve that holds every point, twice that distance wide. It is form alone, without datums. Each point belongs to the nearest piece, ties by the lower number. Start: least-squares places, from the curve as it is given and from 24 directions with the centres on each other; every place whose root mean square is within 4 times the least one is searched, at most 12, because the narrowest zone need not be at the least squares. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: shift and turn. Seven more seeded starts about each. Four contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum. With a fixed place nothing is searched and the zone about the curve as given is measured."
 applicability = "At least 4 points near a curve that does not cross itself and cannot move along itself, covering min_coverage of its length within the given gate. A smooth nominal has to be cut into pieces short enough for the tolerance."
 references = [
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
@@ -214,7 +214,7 @@ input_arity = "1"
 failure_modes = [
   "Another place can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
   "A symmetric curve has several places that are as good: the one with the least turn from the given place is preferred, and the points do not tell which is the right one.",
-  "A curve that can move along itself, such as a line or a circle: ill_conditioned.",
+  "A curve that can move along itself, such as a line or a circle, also when a circle is given by many corners: ill_conditioned (measure play).",
   "Points on a part of the curve only: insufficient_coverage.",
   "A curve that crosses itself has no sides: it is not looked for, and the signs are wrong there.",
 ]

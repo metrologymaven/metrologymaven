@@ -708,6 +708,12 @@ fn placed_curves() {
         let body = call(&[("placement", s(placement)), ("seed", n(3.0))]).unwrap();
         let (_, value) = value_of(&body).unwrap();
         assert_eq!(at(value, &["algorithm"]), s("fit.curve2d.mz@1.0.0"));
+        let words = if placement == "fixed" {
+            "measured where the curve was given, nothing was sought"
+        } else {
+            "proven to be the best one"
+        };
+        assert_eq!(at(value, &["optimum"]), s(words));
         let (width, covered) = (number(value, &["zone_width"]), number(value, &["place", "covered"]));
         // The corners are 2 to 3 mm apart, and 1 mm about each is covered.
         assert!(width < 1e-14 && (0.7..0.8).contains(&covered), "{width:e} {covered}");
@@ -717,7 +723,9 @@ fn placed_curves() {
         // Moved by hand, open, and hardly covered.
         for (path, x) in [
             (vec!["place", "covered"], n(0.1)),
+            (vec!["place", "covered"], n(7.0)),
             (vec!["place", "turn"], s("a bit")),
+            (vec!["place", "turn"], n(100.0)),
             (vec!["params", "curve", "placement"], s("somewhere")),
             (vec!["feature", "vertices"], CValue::Arr(corners[..60].to_vec())),
         ] {
@@ -743,4 +751,40 @@ fn placed_curves() {
         let e = call(std::slice::from_ref(&more)).unwrap_err();
         assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
     }
+}
+
+/// Values that claim a proof which they do not have, or a shape that is none (review of e023eaa9).
+#[test]
+fn proofs_and_shapes_that_are_none() {
+    let changed = |value: &CValue, path: &[&str], x: CValue| {
+        let mut v = value.clone();
+        let mut o = &mut v;
+        for k in path {
+            let CValue::Obj(m) = o else { panic!() };
+            o = m.get_mut(*k).unwrap();
+        }
+        *o = x;
+        v
+    };
+    for p in [Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle] {
+        let c = command(Method::MinimumZone, p);
+        let body = fit(c, &state(&near(p)), &required(c)).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        let bare = changed(value, &["certificate"], CValue::Null);
+        let forged = changed(&bare, &["optimum"], s("proven to be the best one"));
+        assert!(fid_fit_cmd::shape::check(&forged).is_err(), "{p:?}");
+        let bad = match p {
+            Primitive::Cone => changed(value, &["feature", "half_angle"], n(2.5)),
+            Primitive::Ellipse => changed(value, &["feature", "a"], n(0.001)),
+            Primitive::Slot => changed(value, &["params", "outline", "width"], n(0.001)),
+            _ => changed(value, &["params", "outline", "corner"], s("free")),
+        };
+        // For what it is, and not for the digest of the parameters, which comes last.
+        let e = fid_fit_cmd::shape::check(&bad).unwrap_err().to_string();
+        assert!(!e.contains("digest"), "{p:?}: {e}");
+    }
+    let slot = command(Method::MinimumZone, Primitive::Slot);
+    let body = fit(slot, &state(&near(Primitive::Slot)), &required(slot)).unwrap();
+    let round = changed(value_of(&body).unwrap().1, &["params", "outline", "min_length_ratio"], n(50.0));
+    assert!(fid_fit_cmd::shape::check(&round).unwrap_err().to_string().contains("outline"));
 }
