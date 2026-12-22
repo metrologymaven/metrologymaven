@@ -17,10 +17,13 @@ use fid_scan_cmd::trace::{named, unknown_history, Trace};
 use fid_scan_cmd::{Allowed, Displacement, Element, Excluded, Outside, Record};
 
 const UNIT: &str = "si:m";
+/// What the displacement of a point covers and what it does not.
+const DISPLACEMENT_IS: &str = "the most that steps of this project after the scan can have changed the value by; the \
+     noise and error of the scan itself are not in it and belong to the uncertainty";
 /// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
 const EDGE_ALGORITHM: &str = "scan.edge.edev@1.0.0";
-/// The part of the tolerance width that an earlier change of the shape, or the uncertainty of a pose,
-/// may be for a decision [unverified: provisional, `SCAN.CMP.CPT`].
+/// The part of the tolerance width that the uncertainty of a pose may be for a decision [unverified:
+/// provisional, `SCAN.CMP.CPT`].
 const SMALL: f64 = 0.1;
 
 pub(crate) struct Item {
@@ -160,6 +163,7 @@ impl Evaluated {
             ("share", CValue::Num(undecided / self.items.len() as f64)),
         ];
         report.insert("not_decidable_shape_changed".to_owned(), obj(row));
+        report.insert("displacement_is".to_owned(), text(DISPLACEMENT_IS));
         CValue::Obj(report)
     }
 }
@@ -489,10 +493,16 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                     let small = SMALL * (q.point.upper - q.point.lower);
                     let moved = displaced.metres;
                     let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
+                    let middle = 0.5 * (q.point.lower + q.point.upper);
+                    // The unchanged surface could give any value up to `moved` away. The outcome changes
+                    // only at the limits, so the two ends show it, and the middle of the tolerance when it
+                    // lies between them.
+                    let other = |v: f64| Ok::<_, Error>(at(v)?.outcome() != decision.outcome());
                     if moved > 0.
-                        && (moved > small
-                            || at(value - moved)?.outcome() != decision.outcome()
-                            || at(value + moved)?.outcome() != decision.outcome())
+                        && (!moved.is_finite()
+                            || other(value - moved)?
+                            || other(value + moved)?
+                            || ((value - middle).abs() < moved && other(middle)?))
                     {
                         doubt = Some(NotDecidableReason::ShapeChanged);
                     } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {

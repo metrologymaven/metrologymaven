@@ -4,7 +4,7 @@ use super::*;
 use fid_geo_frame::{Rigid, Transform, XformError};
 use fid_geo_index::PointIndex;
 use fid_geo_types::PointBuffer;
-use fid_scan_cmp::dev::{deviation, DevParams, DevResult};
+use fid_scan_cmp::dev::{deviation, DevParams, DevResult, NoMatchReason};
 use fid_scan_cmp::Method;
 
 type V3 = [f64; 3];
@@ -39,6 +39,28 @@ const NAMED: usize = 10;
 
 fn invalid() -> Error {
     Error::new("scan.cmp.invalid_parameter")
+}
+fn dot(a: V3, b: V3) -> f64 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+/// The normals of the triangles at every vertex, weighted with their areas.
+fn vertex_normals(mesh: &fid_geo_types::Mesh) -> Vec<Option<V3>> {
+    let mut sums = vec![[0.; 3]; mesh.vertex_count() as usize];
+    for t in mesh.triangles() {
+        let [a, b, c] = t.map(|v| mesh.vertex(v).unwrap_or_default());
+        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        for v in t {
+            if let Some(s) = sums.get_mut(v as usize) {
+                *s = [0, 1, 2].map(|k| s[k] + n[k]);
+            }
+        }
+    }
+    let unit = |s: V3| {
+        let len = fid_num::f::sqrt(dot(s, s)).ok().filter(|l| *l > 0.)?;
+        Some(s.map(|x| x / len))
+    };
+    sums.into_iter().map(unit).collect()
 }
 fn turn(_: XformError) -> Error {
     invalid()
@@ -126,13 +148,26 @@ impl Project {
                 };
                 let to = Transform::Rigid(placed).compose(&Transform::Rigid(*pose)).map_err(turn)?;
                 let back = to.inverse().map_err(turn)?;
+                let made;
+                let normal_at: &dyn Fn(u64) -> Option<V3> = match self.elements.get(root) {
+                    Some(Element::Cloud(c)) => &|i| match &c.sparse {
+                        Some(n) => n.vectors.get(i as usize).copied().flatten(),
+                        None => c.data.attributes().normal_at(i),
+                    },
+                    _ => {
+                        made = vertex_normals(self.mesh(*root)?.mesh());
+                        &|i| made.get(i as usize).copied().flatten()
+                    }
+                };
                 let index = PointIndex::build(points, 1).map_err(|e| Error::new(e.code()))?;
                 for ((probe, allowed), found) in probes.iter().zip(&mut out) {
                     if self.cancel.is_cancelled() {
                         return Err(Error::new("scan.cloud.cancelled"));
                     }
                     let centre = back.apply_point(&probe.position).map_err(turn)?;
-                    let share = (0..3).map(|k| probe.direction[k] * allowed.along[k]).sum::<f64>();
+                    let share = dot(probe.direction, allowed.along);
+                    let facing = back.apply_dir(&probe.direction).map_err(turn)?;
+                    let least = fid_num::f::cos(probe.max_angle).map_err(|_| invalid())?;
                     let params = DevParams {
                         method: Method::Normal,
                         max_distance: probe.search_radius,
@@ -143,7 +178,19 @@ impl Project {
                         let q = to.apply_point(&q).map_err(turn)?;
                         let value = deviation(q, Some(probe.direction), surface, &params)
                             .map_err(|e| Error::with(e.code(), e.to_string()))?;
-                        let DevResult::Valid(d) = value else { continue };
+                        let d = match value {
+                            DevResult::Valid(d) => d,
+                            // The nearest nominal faces another way. If the measured surface faces this
+                            // way all the same, it is that of this side, moved past the middle of a wall.
+                            DevResult::NoMatch(NoMatchReason::Angle) => {
+                                if normal_at(near.index).is_none_or(|n| dot(n, facing) < least) {
+                                    continue;
+                                }
+                                let offset = std::array::from_fn(|k| q[k] - probe.position[k]);
+                                dot(offset, probe.direction)
+                            }
+                            _ => continue,
+                        };
                         let d = d * share;
                         if (allowed.lower..=allowed.upper).contains(&d) {
                             continue;

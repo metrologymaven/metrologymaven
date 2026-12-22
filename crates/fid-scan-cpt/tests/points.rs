@@ -1077,7 +1077,8 @@ fn noise_leaves_so_many_points_decided() {
         decided.push(found.iter().filter(|v| v.0 == "CONFORMS").count());
     }
     println!("decided {decided:?}, clear of the limits {could:?}");
-    assert_eq!((decided[0], decided[3]), (0, 100));
+    assert!(decided[0] >= 80 && decided[1..] == [100; 3], "{decided:?}");
+    assert_eq!(decided, could);
 }
 
 /// AC-15: random parts with random peaks and dents, meshed with random cells and then smoothed, thinned
