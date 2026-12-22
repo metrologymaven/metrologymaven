@@ -273,6 +273,8 @@ impl Legend {
             ("colormap".into(), text(self.spec.as_str())),
             ("content".into(), text(self.content.as_str())),
             ("field".into(), text(self.field.as_str())),
+            // Of the largest deviation. The edges are the decimals of the colour map, moved to the unit.
+            ("formatter".into(), text(&FormatterId::LENGTH_V1.to_string())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
             ("no_data_colours".into(), V::Arr(NO_DATA_COLOURS.map(hex).to_vec())),
             ("palette".into(), text(&self.palette)),

@@ -1,6 +1,7 @@
 //! The drawn legend: its text is the committed edges and the kernel's counts, its colours are the
 //! palette's, and what lands on the screen is exactly those colours.
 #![allow(clippy::unwrap_used, clippy::panic)]
+use fid_canon::CValue;
 use fid_overlay::{
     cmap::{
         shade::{shade_field, Limits, NO_DATA_COLOURS},
@@ -72,6 +73,10 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
         ]
     );
     assert_eq!((l.unit.symbol(), l.no_data, l.palette.as_str()), ("mm", 5, "pal.step.cvd@1"));
+    // The IDs are not drawn; the manifest of a picture has them from here.
+    let CValue::Obj(object) = l.to_value() else { panic!() };
+    assert_eq!(object["palette"], CValue::Str("pal.step.cvd@1".into()));
+    assert_eq!(object["formatter"], CValue::Str("fmt.length@1".into()));
     // Exact in every decimal unit, whatever the notation of the edge.
     let um = FIVE.replace("\"0.0005\"", "\"5.0e-4\"").replace("\"mm\"", "\"um\"");
     assert_eq!(legend_of(&um, &um, FIELD).unwrap().rows[0].lower.as_deref(), Some("+500"));
