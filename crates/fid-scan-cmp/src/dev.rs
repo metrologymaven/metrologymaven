@@ -74,6 +74,7 @@
 //! Binary64 `+ - * /` one operation at a time, no FMA, `fid_num::f` for `sqrt`, `acos` and the
 //! clamp, no hash containers. Nothing panics.
 
+pub mod curve;
 pub mod stream;
 use core::f64::consts::PI;
 use core::fmt;
@@ -192,8 +193,7 @@ impl DevParams {
     }
 }
 
-/// The nominal surface. More kinds follow (an oriented cloud with SCAN.CMP.ACT, a planar curve
-/// with SCAN.SECT.WHISK).
+/// The nominal surface, or one station of a planar nominal curve (SCAN.SECT.WHISK).
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum NominalRef<'r, 'n> {
@@ -203,6 +203,8 @@ pub enum NominalRef<'r, 'n> {
     Mesh(&'r SignTarget<'n>),
     ActualMesh(&'r SignTarget<'n>),
     OrientedCloud(&'r stream::OrientedCloud),
+    /// One station of a planar curve cut from a nominal, for sections.
+    PlanarCurve(&'r curve::CurveStation),
 }
 
 impl NominalRef<'_, '_> {
@@ -218,6 +220,7 @@ impl NominalRef<'_, '_> {
         match self {
             NominalRef::Cad(c) => ProjectionTarget::frame(*c),
             NominalRef::OrientedCloud(c) => c.frame,
+            NominalRef::PlanarCurve(c) => c.frame(),
             NominalRef::Mesh(m) | NominalRef::ActualMesh(m) => ProjectionTarget::frame(*m),
         }
     }
@@ -225,7 +228,7 @@ impl NominalRef<'_, '_> {
     /// The element kind a field's provenance records for this nominal.
     pub fn kind(&self) -> ElementKind {
         match self {
-            NominalRef::Cad(_) => ElementKind::CadBodyRef,
+            NominalRef::Cad(_) | NominalRef::PlanarCurve(_) => ElementKind::CadBodyRef,
             NominalRef::OrientedCloud(_) => ElementKind::PointCloud,
             NominalRef::Mesh(_) | NominalRef::ActualMesh(_) => ElementKind::Mesh,
         }
@@ -431,6 +434,7 @@ fn evaluate(
     let beyond = DevResult::NoMatch(NoMatchReason::BeyondDistance);
     let result = match nominal {
         NominalRef::OrientedCloud(c) => c.compare(p, normal, params)?,
+        NominalRef::PlanarCurve(c) => c.compare(p, normal, params)?,
         NominalRef::Mesh(t) | NominalRef::ActualMesh(t) => {
             let query = MeshQuery { max_distance: Some(params.max_distance), subset: None };
             let hit = match t.target().closest(*p, &query).map_err(PointError::Dist)? {

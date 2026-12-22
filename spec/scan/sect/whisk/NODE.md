@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-sect, fid-scan-cmp, fid-scan-cmd]
 satisfies: [REQ-SCAN.SECT-005, REQ-SCAN.SECT-006]
 covers: [GOM.SRF.04, GOM.SRF.05]
 depends_on: [SCAN.SECT.CUT, SCAN.CMP.DEV]
@@ -79,7 +80,7 @@ Compares the actual section against the nominal section in each section plane an
 
 ## Open questions
 
-- None.
+- As built: the primitive form is `fid_scan_cmp::NominalRef::PlanarCurve`, one station with its in-plane normal. The tests use a fine mesh as nominal; CAD nominal curves come with SCAN.SECT.CUT.
 
 ## Children
 

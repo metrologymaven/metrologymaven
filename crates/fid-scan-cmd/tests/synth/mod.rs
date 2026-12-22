@@ -1,0 +1,282 @@
+//! Synthetic parts with known truth, generated from closed-form surfaces and a seed. Nothing here
+//! calls the code under test.
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use fid_canon::CValue as V;
+use fid_geo_cad::{Body, BodyBuilder, CurveDef, CurveParams, Frame, Sense, SurfaceDef, SurfaceParams};
+use fid_geo_types::{AttributeSet, FrameRef, Mesh, PointBuffer, PointCloud};
+use fid_scan_cmd::{Cloud, Element, Error, Project, Selection};
+use fid_uuid::Uuid;
+use std::f64::consts::TAU;
+
+pub const FRAME: FrameRef = FrameRef::from_bytes([1; 16]);
+
+/// SplitMix64, and a normal deviate from twelve uniforms.
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    pub fn uniform(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    pub fn normal(&mut self) -> f64 {
+        (0..12).map(|_| self.uniform()).sum::<f64>() - 6.
+    }
+}
+
+pub fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+/// An open tube along z, outward normals, `n` facets around and `rows` along. `radius(angle)` is
+/// the radius at a vertex; `None` leaves out the facets that start there. The heights of the inner
+/// rows are shifted by the seed so that no two triangles are alike; the vertices stay on the surface.
+pub fn tube(
+    n: usize,
+    rows: usize,
+    height: f64,
+    seed: u64,
+    scale: [f64; 3],
+    radius: impl Fn(f64) -> Option<f64>,
+) -> Mesh {
+    let mut rng = Rng(seed);
+    let mut points = Vec::new();
+    for j in 0..=rows {
+        for i in 0..n {
+            let a = TAU * i as f64 / n as f64;
+            let r = radius(a).unwrap_or(0.02);
+            let shift = if j == 0 || j == rows { 0. } else { 0.4 * (rng.uniform() - 0.5) };
+            let z = height * (j as f64 + shift) / rows as f64;
+            points.push([scale[0] * r * a.cos(), scale[1] * r * a.sin(), scale[2] * z]);
+        }
+    }
+    let at = |j: usize, i: usize| (j * n + i % n) as u64;
+    let mut triangles = Vec::new();
+    for j in 0..rows {
+        for i in 0..n {
+            if radius(TAU * i as f64 / n as f64).is_none() {
+                continue;
+            }
+            triangles.push([at(j, i), at(j, i + 1), at(j + 1, i + 1)]);
+            triangles.push([at(j, i), at(j + 1, i + 1), at(j + 1, i)]);
+        }
+    }
+    Mesh::from_points(FRAME, &points, &triangles).unwrap()
+}
+
+pub fn mesh(m: Mesh) -> Element {
+    Element::Mesh(Box::new(m))
+}
+pub fn cloud(points: &[[f64; 3]]) -> Element {
+    Element::Cloud(Box::new(Cloud::new(PointCloud::from_points(FRAME, points).unwrap())))
+}
+
+/// A command line: `command` is `compare section-create`, then flags; the outputs' IDs and report.
+pub fn cli(p: &mut Project, line: &str) -> Result<(Vec<Uuid>, V), Error> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let out = p.invoke_cli(words[0], words[1], &words[2..])?;
+    let V::Arr(rows) = field(&out, "outputs") else { panic!() };
+    let ids = rows.iter().map(|r| Uuid::parse(string(field(r, "element"))).unwrap()).collect();
+    Ok((ids, field(&out, "report").clone()))
+}
+pub fn field<'a>(v: &'a V, k: &str) -> &'a V {
+    let V::Obj(o) = v else { panic!("{k} of {v:?}") };
+    o.get(k).unwrap_or_else(|| panic!("no {k} in {v:?}"))
+}
+pub fn string(v: &V) -> &str {
+    let V::Str(s) = v else { panic!("{v:?}") };
+    s
+}
+pub fn num(v: &V) -> f64 {
+    let V::Num(x) = v else { panic!("{v:?}") };
+    *x
+}
+pub fn list(v: &V) -> &[V] {
+    let V::Arr(a) = v else { panic!("{v:?}") };
+    a
+}
+
+/// Replays the journal of `p` on a fresh project and compares every element digest.
+pub fn replays(p: &Project, mut fresh: Project) {
+    for e in &p.journal {
+        fresh.replay(e).unwrap();
+    }
+    assert_eq!(fresh.journal, p.journal);
+    for (id, el) in &p.elements {
+        assert_eq!(fresh.elements[id].digest(), el.digest());
+    }
+}
+
+pub fn oriented(points: &[[f64; 3]], normals: &[[f64; 3]]) -> Element {
+    let normal = std::array::from_fn(|k| normals.iter().map(|n| n[k]).collect());
+    let attrs = AttributeSet { normal: Some(normal), ..Default::default() };
+    Element::Cloud(Box::new(Cloud::new(PointCloud::new(FRAME, PointBuffer::from_points(points), attrs).unwrap())))
+}
+
+/// Selects rows of element `target` under the ID `key`.
+pub fn select(p: &mut Project, key: u128, target: Uuid, mask: Vec<bool>) -> Uuid {
+    let digest = p.elements[&target].digest();
+    p.selections.insert(id(key), Selection { target, digest, mask });
+    id(key)
+}
+
+// ------------------------------------------------------------------ the stepped plate
+
+/// Thickness of the three 20 mm wide regions along x in metres; the plate is 30 mm deep (y) and its
+/// bottom is z = 0.
+pub const STEPS: [f64; 3] = [0.002, 0.003, 0.004];
+pub const WIDTH: f64 = 0.02;
+pub const DEPTH: f64 = 0.03;
+
+/// The region of a point by x.
+pub fn region(x: f64) -> usize {
+    ((x / WIDTH) as usize).min(2)
+}
+/// Distance of `x` from the nearest step.
+pub fn from_step(x: f64) -> f64 {
+    (x - WIDTH).abs().min((x - 2. * WIDTH).abs())
+}
+
+/// The plate as a mesh with 1 mm cells whose inner vertices are shifted in their plane by the seed.
+/// Returns it with the number of leading vertices that lie on the top. `hole(x, y)` leaves out
+/// cells of the bottom.
+pub fn step_plate(seed: u64, steps: [f64; 3], hole: impl Fn(f64, f64) -> bool) -> (Mesh, usize) {
+    let mut rng = Rng(seed);
+    let (nx, ny) = (20, 30);
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    let mut triangles: Vec<[u64; 3]> = Vec::new();
+    let mut patch = |points: &mut Vec<[f64; 3]>, k: usize, z: f64, up: bool| {
+        let first = points.len();
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let inner = i > 0 && i < nx && j > 0 && j < ny;
+                let mut shift = || if inner { 0.3 * (rng.uniform() - 0.5) } else { 0. };
+                let x = WIDTH * (k as f64 + (i as f64 + shift()) / nx as f64);
+                points.push([x, DEPTH * (j as f64 + shift()) / ny as f64, z]);
+            }
+        }
+        for j in 0..ny {
+            for i in 0..nx {
+                let at = |i: usize, j: usize| (first + j * (nx + 1) + i) as u64;
+                let cell = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                if up {
+                    triangles.extend([[cell[0], cell[1], cell[2]], [cell[0], cell[2], cell[3]]]);
+                } else if !hole(WIDTH * (k as f64 + i as f64 / nx as f64), DEPTH * j as f64 / ny as f64) {
+                    triangles.extend([[cell[0], cell[2], cell[1]], [cell[0], cell[3], cell[2]]]);
+                }
+            }
+        }
+        first
+    };
+    let top = steps.iter().enumerate().map(|(k, z)| patch(&mut points, k, *z, true)).collect::<Vec<_>>();
+    let tops = points.len();
+    let bottom = (0..3).map(|k| patch(&mut points, k, 0., false)).collect::<Vec<_>>();
+    let wall = |a: usize, b: usize, c: usize, d: usize, triangles: &mut Vec<[u64; 3]>| {
+        let [a, b, c, d] = [a, b, c, d].map(|v| v as u64);
+        triangles.extend([[a, b, c], [a, c, d]]);
+    };
+    for k in 0..3 {
+        for i in 0..nx {
+            let far = ny * (nx + 1);
+            wall(bottom[k] + i, bottom[k] + i + 1, top[k] + i + 1, top[k] + i, &mut triangles);
+            wall(bottom[k] + far + i + 1, bottom[k] + far + i, top[k] + far + i, top[k] + far + i + 1, &mut triangles);
+        }
+    }
+    for j in 0..ny {
+        let (l, r) = (j * (nx + 1), j * (nx + 1) + nx);
+        let up = nx + 1;
+        wall(bottom[0] + l + up, bottom[0] + l, top[0] + l, top[0] + l + up, &mut triangles);
+        wall(bottom[2] + r, bottom[2] + r + up, top[2] + r + up, top[2] + r, &mut triangles);
+        for k in 0..2 {
+            if steps[k] != steps[k + 1] {
+                wall(top[k] + r + up, top[k] + r, top[k + 1] + l, top[k + 1] + l + up, &mut triangles);
+            }
+        }
+    }
+    (Mesh::from_points(FRAME, &points, &triangles).unwrap(), tops)
+}
+
+/// A body with straight edges and planar faces: each face lists its corners counter-clockwise seen
+/// from outside.
+pub fn planar_body(corners: &[[f64; 3]], faces: &[Vec<usize>]) -> Body {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (v.map(|x| x / l + 0.), l)
+    };
+    let mut b = BodyBuilder::new([0x51; 16]);
+    for c in corners {
+        b.add_vertex(*c, None);
+    }
+    let mut edges = std::collections::BTreeMap::new();
+    let mut made = Vec::new();
+    let mut coedges = 0;
+    for face in faces {
+        let [p, q, r] = [corners[face[0]], corners[face[1]], corners[face[2]]];
+        let (x, _) = unit(sub(q, p));
+        let y = sub(r, q);
+        let (axis, _) = unit([x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]);
+        let mut loop_edges = Vec::new();
+        for (i, &from) in face.iter().enumerate() {
+            let to = face[(i + 1) % face.len()];
+            let (lo, hi) = (from.min(to), from.max(to));
+            let next = edges.len();
+            let edge = *edges.entry((lo, hi)).or_insert_with(|| {
+                let (dir, length) = unit(sub(corners[hi], corners[lo]));
+                let line =
+                    CurveDef::analytic(CurveParams::Line { frame: Frame { origin: corners[lo], axis, ref_dir: dir } })
+                        .unwrap();
+                b.add_edge(Some(line), lo, hi, [0., length], None);
+                next
+            });
+            b.add_coedge(edge, if from == lo { Sense::Same } else { Sense::Reversed }, None, None);
+            loop_edges.push(coedges);
+            coedges += 1;
+        }
+        let l = b.add_loop(loop_edges, true, None);
+        let plane = SurfaceParams::Plane { frame: Frame { origin: p, axis, ref_dir: x } };
+        made.push(b.add_face(SurfaceDef::analytic(plane).unwrap(), Sense::Same, vec![l], None));
+    }
+    b.add_shell(made, true);
+    b.build().unwrap()
+}
+
+/// The stepped plate as a body. Faces 0, 1 and 2 are the bottom of its three regions.
+pub fn step_plate_body() -> Body {
+    let mut corners = Vec::new();
+    let mut at = |x: f64, y: f64, z: f64| {
+        let p = [x * WIDTH, y * DEPTH, z];
+        corners.iter().position(|c| *c == p).unwrap_or_else(|| {
+            corners.push(p);
+            corners.len() - 1
+        })
+    };
+    let [a, b, c] = STEPS;
+    let mut faces: Vec<Vec<usize>> = Vec::new();
+    for k in 0..3 {
+        let x = k as f64;
+        faces.push(vec![at(x, 0., 0.), at(x, 1., 0.), at(x + 1., 1., 0.), at(x + 1., 0., 0.)]);
+    }
+    for (k, z) in STEPS.into_iter().enumerate() {
+        let x = k as f64;
+        faces.push(vec![at(x, 0., z), at(x + 1., 0., z), at(x + 1., 1., z), at(x, 1., z)]);
+    }
+    let sides = [
+        vec![(0., 0.), (1., 0.), (1., a), (0., a)],
+        vec![(1., 0.), (2., 0.), (2., b), (1., b), (1., a)],
+        vec![(2., 0.), (3., 0.), (3., c), (2., c), (2., b)],
+    ];
+    for side in &sides {
+        faces.push(side.iter().map(|&(x, z)| at(x, 0., z)).collect());
+        faces.push(side.iter().rev().map(|&(x, z)| at(x, 1., z)).collect());
+    }
+    for (x, lo, hi) in [(0., 0., a), (1., a, b), (2., b, c)] {
+        faces.push(vec![at(x, 1., lo), at(x, 0., lo), at(x, 0., hi), at(x, 1., hi)]);
+    }
+    faces.push(vec![at(3., 0., 0.), at(3., 1., 0.), at(3., 1., c), at(3., 0., c)]);
+    planar_body(&corners, &faces)
+}

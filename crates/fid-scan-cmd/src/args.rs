@@ -133,6 +133,14 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             | "max_edge_length"
             | "overlap_distance"
             | "max_corr_distance"
+            | "thickness"
+            | "slab_thickness"
+            | "chordal_tolerance"
+            | "max_thickness"
+            | "epsilon"
+            | "corridor"
+            | "min"
+            | "max"
     ) {
         return Ok(AuthoredLength::parse_str(s).map_err(|_| bad())?.metres);
     }
@@ -153,6 +161,7 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
             "sensor_origin" => Some("origin"),
             "no_sharp_edges" => Some("sharp_edges"),
             "propagate" => Some("mode"),
+            "def" => Some("definition"),
             _ => None,
         };
         if let Some(k) = alias {

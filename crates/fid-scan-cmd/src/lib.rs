@@ -6,6 +6,10 @@ mod compare;
 pub use compare::SURFACE_BIN;
 mod mesh;
 mod poly;
+mod recompute;
+mod record;
+mod sect;
+mod thk;
 use args::{Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
@@ -19,6 +23,8 @@ pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
 pub use poly::reconstruct_chunks;
+pub use record::Record;
+pub use sect::Section;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +48,13 @@ fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
 fn specs() -> impl Iterator<Item = &'static Spec> {
-    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS).chain(compare::SPECS)
+    cloud::SPECS
+        .iter()
+        .chain([&poly::SPEC])
+        .chain(mesh::SPECS)
+        .chain(compare::SPECS)
+        .chain(sect::SPECS)
+        .chain(thk::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -106,6 +118,11 @@ pub enum Element {
     Cloud(Box<Cloud>),
     Mesh(Box<fid_geo_types::Mesh>),
     DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
+    Section(Box<Section>),
+    SectionComparison { section: Uuid, comparison: Box<fid_scan_sect::whisk::SectionComparison> },
+    Slice(Box<fid_scan_sect::slice::SliceElement>),
+    Thickness { source: Uuid, field: Box<fid_scan_thk::ThicknessField> },
+    Record(Box<Record>),
 }
 impl Element {
     fn same_output(&self, output: &Self, digest: Digest) -> bool {
@@ -115,7 +132,12 @@ impl Element {
             (Self::Field { actual: a, .. }, Self::Field { actual: b, .. }) => a == b,
             (Self::Cloud(a), Self::Cloud(b)) => a.registration == b.registration && a.sparse == b.sparse,
             (Self::DerivedMesh(a), Self::DerivedMesh(b)) => a.record_digest() == b.record_digest(),
-            (Self::Mesh(_), Self::Mesh(_)) => true,
+            (Self::Mesh(_), Self::Mesh(_))
+            | (Self::Section(_), Self::Section(_))
+            | (Self::Slice(_), Self::Slice(_))
+            | (Self::Record(_), Self::Record(_)) => true,
+            (Self::Thickness { source: a, .. }, Self::Thickness { source: b, .. }) => a == b,
+            (Self::SectionComparison { section: a, .. }, Self::SectionComparison { section: b, .. }) => a == b,
             _ => false,
         };
         same_metadata && self.digest() == digest
@@ -129,6 +151,11 @@ impl Element {
             Self::Field { field, .. } => field.digest(),
             Self::DerivedMesh(m) => m.output_digest(),
             Self::Mesh(m) => fid_geo_types::digest_mesh(m).into(),
+            Self::Section(s) => s.digest(),
+            Self::SectionComparison { comparison, .. } => comparison.digest(),
+            Self::Slice(s) => s.digest(),
+            Self::Thickness { field, .. } => field.digest(),
+            Self::Record(r) => r.digest(),
         }
     }
 }
@@ -200,16 +227,25 @@ impl Project {
     }
     fn execute(&mut self, spec: &Spec, params: CValue) -> Result<CValue> {
         let a = Args::new(spec, &params)?;
-        let pending = if spec.id == poly::SPEC.id {
-            poly::run(self, &a, None)?
-        } else if spec.id.starts_with("compare.") {
-            compare::run(self, spec.id, &a, None)?
-        } else if spec.id.starts_with("mesh.") {
-            mesh::run(self, spec.id, &a)?
-        } else {
-            cloud::run(self, spec.id, &a, None)?
-        };
+        let pending = self.compute(spec, &a, None)?;
         self.publish(spec, params, pending)
+    }
+    /// Resolves and computes a command without changing the project. `stream` replaces the points of
+    /// the cloud a comparison reads.
+    fn compute(&self, spec: &Spec, a: &Args, stream: Option<&mut dyn fid_geo_types::PointSource>) -> Result<Pending> {
+        if spec.id == poly::SPEC.id {
+            poly::run(self, a, None)
+        } else if spec.id.starts_with("compare.section_") {
+            sect::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("compare.thickness_") {
+            thk::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("compare.") {
+            compare::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("mesh.") {
+            mesh::run(self, spec.id, a)
+        } else {
+            cloud::run(self, spec.id, a, None)
+        }
     }
     fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
         if pending.outputs.is_empty() {

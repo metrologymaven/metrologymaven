@@ -3,11 +3,17 @@
 //! `fid-num`, no std `HashMap` or `HashSet`, NaN is an error).
 //!
 //! Implemented leaves: `SCAN.SECT.DEF` (the [`SectionDef`] type, its validation, its expansion
-//! into an ordered list of cutting planes and its canonical digest, see [`def`]). Cutting data
-//! and CAD with those planes (`SCAN.SECT.CUT`), section comparison (`SCAN.SECT.WHISK`) and cloud
-//! slicing (`SCAN.SECT.SLICE`) are not built yet.
+//! into an ordered list of cutting planes and its canonical digest, see [`def`]);
+//! `SCAN.SECT.SLICE` (cloud slabs and their 2D frames, see [`slice`]); the mesh and cloud part of
+//! `SCAN.SECT.CUT` and its stored element (see [`cut`]); `SCAN.SECT.WHISK` (section comparison,
+//! see [`whisk`]).
 
+mod bytes;
+pub mod cut;
 pub mod def;
+pub mod slice;
+mod vec3;
+pub mod whisk;
 
 pub use def::{
     canonical_json, digest, expand, validate, ElementRef, ElementResolver, FrameId, FromElement, ModelResolver,

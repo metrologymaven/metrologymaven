@@ -13,14 +13,18 @@ repository.workspace = true
 # fid-geo-cad (the B-rep body, its digest and GEO.CAD.NOMINAL.DIRECT `map_face`, so a
 # `FromElement` definition resolves the plane of a planar CAD face), fid-construct (the
 # constructed-element ID and output digest, KRN.CONS.DECL), fid-fit (the `FittedFeature`
-# plane a constructed element carries) and fid-geo-frame (the `FrameId` every definition is in).
+# plane a constructed element carries), fid-geo-frame (the `FrameId` every definition is in),
+# fid-geo-types (meshes and point sources to cut) and fid-scan-cmp (the one deviation primitive,
+# which gives every whisker its value).
 [dependencies]
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-types = { path = "../fid-geo-types" }
 fid-kci = { path = "../fid-kci" }
 fid-num = { path = "../fid-num" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]

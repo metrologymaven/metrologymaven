@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-thk, fid-scan-cmd]
 satisfies: [REQ-SCAN.THK-003, REQ-SCAN.THK-005, REQ-SCAN.THK-006, REQ-SCAN.THK-007]
 covers: [GOM.SRF.07]
 depends_on: [SCAN.THK.RAY, SCAN.THK.TFIELD, GEO.INDEX, GEO.DIST]
@@ -76,7 +77,7 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 
 ## Open questions
 
-- None.
+- As built: REQ-004 is read as leaving out every triangle that touches the start vertex: the facets of a curved surface cut into any ball at their common vertex, so with them no curved wall would have a thickness. A first ball that is already empty is `NO_MATCH`, as the thickness is not known to be within the maximum.
 
 ## Children
 

@@ -53,8 +53,34 @@ fn invalid() -> Error {
 fn selection_digest(s: Option<&[bool]>) -> Option<Digest> {
     s.map(|v| Digest::from_bytes(digest_bytes(&v.iter().copied().map(u8::from).collect::<Vec<_>>()).0))
 }
+/// A deviation or thickness field as plain columns, one row per point of `source`.
+#[derive(Clone, Copy)]
+pub struct Scalar<'a> {
+    /// The cloud or mesh whose points or vertices the rows are.
+    pub source: Uuid,
+    pub digest: Digest,
+    pub values: &'a [f64],
+    pub status: &'a [fid_scan_cmp::DevStatus],
+}
 pub const SURFACE_BIN: &str = "compare.surface_bin@1";
 impl Project {
+    pub fn scalar(&self, id: Uuid) -> Option<Scalar<'_>> {
+        match self.elements.get(&id)? {
+            Element::Field { actual, field } => Some(Scalar {
+                source: *actual,
+                digest: field.digest(),
+                values: field.values(),
+                status: field.statuses(),
+            }),
+            Element::Thickness { source, field } => Some(Scalar {
+                source: *source,
+                digest: field.digest(),
+                values: field.values(),
+                status: field.statuses(),
+            }),
+            _ => None,
+        }
+    }
     /// Typed command entry point shared by the viewer scheduler and the
     /// serialized CLI/MCP handler. Resolve the field and mesh weights here,
     /// so display jobs cannot substitute arbitrary scalar data.
@@ -69,18 +95,18 @@ impl Project {
         if cancel() {
             return Err(band::Error::Cancelled);
         }
-        let Some(Element::Field { actual, field }) = self.elements.get(&id) else {
+        let Some(scalar) = self.scalar(id) else {
             return Err(band::Error::InvalidField);
         };
-        if field.digest() != expected {
+        if scalar.digest != expected {
             return Err(band::Error::Stale);
         }
         let weights =
-            self.mesh(*actual).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
+            self.mesh(scalar.source).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
         let scalar = band::ScalarField {
             digest: expected,
-            values: field.values(),
-            status: field.statuses(),
+            values: scalar.values,
+            status: scalar.status,
             weights: weights.as_deref(),
         };
         band::surface_bin_cancellable(scalar, bands, selected, cancel)
@@ -95,14 +121,12 @@ impl Project {
 
 fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let id = a.id("field")?;
-    let Some(Element::Field { actual, field }) = p.elements.get(&id) else {
-        return Err(Error::new("scan.cmp.field_not_found"));
-    };
+    let scalar = p.scalar(id).ok_or_else(|| Error::new("scan.cmp.field_not_found"))?;
     let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
         .map_err(|e| Error::new(e.code()))?;
-    let selected = p.selection(a, "selection", *actual, "geo.selection.stale")?;
+    let selected = p.selection(a, "selection", scalar.source, "geo.selection.stale")?;
     let binned =
-        p.compare_surface_bin(id, field.digest(), &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
+        p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
     Ok(Pending { inputs: vec![], outputs: vec![], report })
@@ -175,6 +199,18 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
     if id == "compare.surface_bin" {
         return bin(p, a, &|| false);
     }
+    surface_field(p, id, a, stream, false)
+}
+
+/// `opposite` compares with the far side of a wall: the measured normals are turned round before the
+/// angle to the nominal normal is tested.
+pub(super) fn surface_field(
+    p: &Project,
+    id: &str,
+    a: &Args,
+    stream: Option<&mut dyn PointSource>,
+    opposite: bool,
+) -> Result<Pending> {
     let actual = a.id("actual")?;
     let is_actual = id == "compare.surface_actual";
     let nominal = a.id(if is_actual { "reference" } else { "nominal" })?;
@@ -218,6 +254,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
     }
     let normal =
         |i: u64| if let Some(n) = sparse { n.vectors.get(i as usize).copied().flatten() } else { attrs.normal_at(i) };
+    let normal = |i: u64| normal(i).map(|n| if opposite { n.map(|v| 0. - v) } else { n });
     let included = |i: u64| {
         selected.is_none_or(|s| s.get(i as usize) == Some(&true))
             && measured.as_ref().is_none_or(|s| s.get(i as usize) == Some(&true))

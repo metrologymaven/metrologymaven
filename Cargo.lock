@@ -2824,6 +2824,8 @@ name = "fid-scan-cmd"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-dep",
+ "fid-fit-cmd",
  "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-dist",
@@ -2838,6 +2840,8 @@ dependencies = [
  "fid-scan-cmp",
  "fid-scan-mesh",
  "fid-scan-poly",
+ "fid-scan-sect",
+ "fid-scan-thk",
  "fid-types",
  "fid-uuid",
  "tempfile",
@@ -2941,9 +2945,24 @@ dependencies = [
  "fid-fit",
  "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-types",
  "fid-kci",
  "fid-num",
+ "fid-scan-cmp",
  "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-scan-thk"
+version = "0.0.1"
+dependencies = [
+ "fid-geo-dist",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-scan-cmp",
  "fid-types",
 ]
 

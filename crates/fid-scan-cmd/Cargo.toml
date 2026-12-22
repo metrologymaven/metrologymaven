@@ -15,6 +15,8 @@ fid-types = { path = "../fid-types" }
 fid-canon = { path = "../fid-canon" }
 fid-registry = { path = "../fid-registry" }
 fid-uuid = { path = "../fid-uuid" }
+fid-dep = { path = "../fid-dep" }
+fid-fit-cmd = { path = "../fid-fit-cmd" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-types = { path = "../fid-geo-types" }
@@ -23,6 +25,8 @@ fid-scan-cloud = { path = "../fid-scan-cloud" }
 fid-scan-poly = { path = "../fid-scan-poly" }
 fid-scan-mesh = { path = "../fid-scan-mesh" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-scan-sect = { path = "../fid-scan-sect" }
+fid-scan-thk = { path = "../fid-scan-thk" }
 fid-num = { path = "../fid-num" }
 fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 

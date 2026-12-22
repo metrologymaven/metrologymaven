@@ -51,7 +51,11 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-geo-cad" = "kernel"
 # Section definitions (SCAN.SECT.DEF): KNP-1, only fid-construct, fid-fit, fid-geo-cad, fid-geo-frame,
 # fid-kci, fid-num and fid-types (plane of a CAD face or constructed plane for FromElement).
+# SCAN.SECT.CUT, SLICE and WHISK add fid-geo-types and fid-scan-cmp (the deviation primitive).
 "fid-scan-sect" = "kernel"
+# Wall and material thickness (SCAN.THK): KNP-1, only fid-geo-dist, fid-geo-index, fid-geo-types,
+# fid-kci, fid-num, fid-scan-cmp and fid-types.
+"fid-scan-thk" = "kernel"
 # Alignment kernel (ALN.QA.REPORT first): residual report, fixed-order statistics, digest;
 # ALN.BFIT.CONSTR locks and weights (adds fid-geo-frame, kernel); ALN.BFIT.ICP.LOOP adds
 # fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view);

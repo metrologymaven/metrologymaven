@@ -1,0 +1,329 @@
+//! Acceptance tests of SCAN.SECT.SLICE, SCAN.SECT.CUT and SCAN.SECT.WHISK through the commands.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod synth;
+use fid_canon::CValue as V;
+use fid_geo_ooc::{to_chunks, ChunkCache, LayoutParams, MemStore};
+use fid_geo_types::{FrameRef, Mesh};
+use fid_scan_cmd::{Element, Project};
+use fid_scan_sect::cut::Actual;
+use std::f64::consts::{PI, TAU};
+use synth::*;
+
+const ROUND: usize = 1000;
+
+fn cylinder(scale: [f64; 3]) -> Mesh {
+    tube(ROUND, 100, 0.1, 43, scale, |_| Some(0.02))
+}
+/// Radius 0.1 mm larger on the half with angle below pi.
+fn offset(gap: Option<(f64, f64)>) -> Mesh {
+    tube(ROUND, 100, 0.1, 43, [1.; 3], move |a| match gap {
+        Some((from, to)) if a >= from && a < to => None,
+        _ => Some(if a < PI { 0.0201 } else { 0.02 }),
+    })
+}
+fn sections() -> Project {
+    let mut p = Project::default();
+    p.elements.insert(id(1), mesh(cylinder([1.; 3])));
+    p.elements.insert(id(2), mesh(offset(None)));
+    // 10 mm of arc is 0.5 rad on the 20 mm radius.
+    p.elements.insert(id(3), mesh(offset(Some((4.0, 4.5)))));
+    p
+}
+const DEF: &str = "parallel:z0=0.01,step=0.02,count=4";
+
+#[test]
+fn a_cylinder_mesh_gives_one_closed_curve_per_plane() {
+    let mut p = sections();
+    let before = p.elements[&id(1)].digest();
+    let (made, report) =
+        cli(&mut p, &format!("compare section-create --def {DEF} --actual {} --nominal {} --json", id(1), id(1)))
+            .unwrap();
+    assert_eq!(p.elements[&id(1)].digest(), before);
+    let Element::Section(s) = &p.elements[&made[0]] else { panic!() };
+    assert_eq!(s.element.planes.len(), 4);
+    let chordal = 0.02 * (1. - (PI / ROUND as f64).cos());
+    for (k, plane) in s.element.planes.iter().enumerate() {
+        let z = 0.01 + 0.02 * k as f64;
+        let Some(Actual::Curves(curves)) = &plane.actual else { panic!() };
+        assert_eq!(curves.len(), 1);
+        assert!(curves[0].closed);
+        assert_eq!(curves[0].normals.len(), curves[0].points.len());
+        // Two triangles per facet, so at least two crossings each.
+        assert!(curves[0].points.len() >= 2 * ROUND);
+        for (q, n) in curves[0].points.iter().zip(&curves[0].normals) {
+            assert!((q[2] - z).abs() <= 1e-12);
+            let r = q[0].hypot(q[1]);
+            assert!(r <= 0.02 + 1e-15 && r >= 0.02 - chordal - 1e-15, "{r}");
+            assert!((n[0] * q[0] + n[1] * q[1]) / r > 0.999, "outward");
+        }
+        assert_eq!(plane.nominal.as_ref().unwrap().curves, *curves);
+    }
+    let rows = list(field(&report, "planes"));
+    let length = num(field(&list(field(&rows[0], "actual_curves"))[0], "length_m"));
+    assert!((length - 0.04 * PI).abs() < 1e-6);
+    replays(&p, sections());
+}
+
+#[test]
+fn cloud_sections_count_the_slab_points_and_frames_must_agree() {
+    let mut rng = Rng(5);
+    let points: Vec<[f64; 3]> = (0..20_000).map(|_| [rng.uniform(), rng.uniform(), 0.1 * rng.uniform()]).collect();
+    let mut p = sections();
+    p.elements.insert(id(9), cloud(&points));
+    let other = FrameRef::from_bytes([2; 16]);
+    let far = Mesh::from_points(other, &[[0.; 3], [1., 0., 0.], [0., 1., 0.]], &[[0, 1, 2]]).unwrap();
+    p.elements.insert(id(8), mesh(far));
+    let line = format!("compare section-create --def {DEF} --actual {}", id(9));
+    let (made, report) = cli(&mut p, &format!("{line} --slab-thickness 0.2mm")).unwrap();
+    for (k, row) in list(field(&report, "planes")).iter().enumerate() {
+        let z = 0.01 + k as f64 * 0.02;
+        let want = points.iter().filter(|q| (q[2] - z).abs() <= 1e-4).count();
+        assert!(want > 20);
+        assert_eq!(num(field(row, "actual_points")), want as f64);
+    }
+    assert!(matches!(&p.elements[&made[0]], Element::Section(s) if s.element.slab_thickness == Some(0.0002)));
+    let journal = p.journal.len();
+    let fail = |p: &mut Project, line: String| cli(p, &line).unwrap_err().code;
+    assert_eq!(fail(&mut p, format!("{line} --slab-thickness 0.2mm --nominal {}", id(8))), "geo.frame.mismatch");
+    assert_eq!(fail(&mut p, line.clone()), "scan.sect.bad_thickness");
+    assert_eq!(fail(&mut p, format!("compare section-create --def {DEF}")), "scan.sect.no_source");
+    for def in ["parallel:z0=0,step=0,count=4", "single:q=1", "single:z=0,z=0", "round:z=0", "single:z=0,frame=x"] {
+        let line = format!("compare section-create --def {def} --actual {}", id(1));
+        assert_eq!(fail(&mut p, line), "scan.sect.bad_definition", "{def}");
+    }
+    let frame = "single:z=0.05,frame=02020202-0202-0202-0202-020202020202";
+    let line = format!("compare section-create --def {frame} --actual {}", id(1));
+    assert_eq!(fail(&mut p, line), "geo.frame.mismatch");
+    assert_eq!(p.journal.len(), journal);
+}
+
+#[test]
+fn whiskers_on_a_half_offset_cylinder() {
+    let mut p = sections();
+    let create = format!("compare section-create --def {DEF} --actual {} --nominal {}", id(2), id(1));
+    let section = cli(&mut p, &create).unwrap().0[0];
+    for spacing in ["0.001", "0.0005"] {
+        let d: f64 = spacing.parse().unwrap();
+        let line = format!("compare section-compare --section {section} --spacing {spacing} --max-distance 0.002");
+        let (made, report) = cli(&mut p, &line).unwrap();
+        let Element::SectionComparison { comparison, .. } = &p.elements[&made[0]] else { panic!() };
+        let nominal: f64 = 2. * ROUND as f64 * 0.02 * (PI / ROUND as f64).sin();
+        for (plane, row) in comparison.planes.iter().zip(list(field(&report, "planes"))) {
+            assert_eq!(plane.stations.len(), (nominal / d).ceil() as usize);
+            assert!((num(field(row, "max")) - 1e-4).abs() < 1e-6);
+            assert!(num(field(row, "min")).abs() < 1e-6);
+            let mut enlarged = 0;
+            for s in &plane.stations {
+                let a = s.position[1].atan2(s.position[0]).rem_euclid(TAU);
+                // The step between the halves is one facet wide.
+                if [0., PI, TAU].iter().any(|e| (a - e).abs() < 0.02) {
+                    continue;
+                }
+                let want = if a < PI { 1e-4 } else { 0. };
+                enlarged += usize::from(a < PI);
+                assert!((s.value.unwrap() - want).abs() <= 1e-6, "{a} {:?}", s.value);
+            }
+            assert!(enlarged > plane.stations.len() / 3);
+            assert_eq!(plane.stats.valid + plane.stats.no_match, plane.stations.len() as u64);
+        }
+    }
+    replays(&p, sections());
+}
+
+#[test]
+fn stations_in_a_gap_have_no_value_and_are_counted() {
+    let mut p = sections();
+    let create = format!("compare section-create --def single:z=0.05 --actual {} --nominal {}", id(3), id(1));
+    let section = cli(&mut p, &create).unwrap().0[0];
+    let line = format!("compare section-compare --section {section} --spacing 1mm --max-distance 2mm");
+    let made = cli(&mut p, &line).unwrap().0[0];
+    let Element::SectionComparison { comparison, .. } = &p.elements[&made] else { panic!() };
+    let plane = &comparison.planes[0];
+    let facet = TAU / ROUND as f64;
+    let mut inside = 0;
+    for s in &plane.stations {
+        let a = s.position[1].atan2(s.position[0]).rem_euclid(TAU);
+        if a > 4. + facet && a < 4.5 - facet {
+            inside += 1;
+            assert_eq!(s.value, None);
+        } else if (a < 4. - facet || a > 4.5 + facet) && [0., PI, TAU].iter().all(|e| (a - e).abs() > 0.02) {
+            assert!(s.value.is_some());
+        }
+    }
+    assert!(inside >= 9);
+    assert!(plane.stats.no_match >= inside);
+    let values: Vec<f64> = plane.stations.iter().filter_map(|s| s.value).collect();
+    assert_eq!(plane.stats.valid as usize, values.len());
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let rms = (values.iter().map(|v| v * v).sum::<f64>() / values.len() as f64).sqrt();
+    assert!((plane.stats.mean.unwrap() - mean).abs() < 1e-15 && (plane.stats.rms.unwrap() - rms).abs() < 1e-15);
+    // The mean and RMS would be lower if the gap counted as zero.
+    assert!(mean > 1e-4 * 0.5);
+}
+
+#[test]
+fn a_section_without_both_sides_is_refused() {
+    let mut p = sections();
+    for (side, code) in [("actual", "scan.sect.missing_nominal"), ("nominal", "scan.sect.missing_actual")] {
+        let line = format!("compare section-create --def single:z=0.05 --{side} {}", id(1));
+        let section = cli(&mut p, &line).unwrap().0[0];
+        let n = p.journal.len();
+        let line = format!("compare section-compare --section {section} --spacing 1mm --max-distance 2mm");
+        assert_eq!(cli(&mut p, &line).unwrap_err().code, code);
+        assert_eq!(p.journal.len(), n);
+    }
+}
+
+#[test]
+fn a_cloud_section_is_compared_through_its_corridor() {
+    let mut p = sections();
+    let mut rng = Rng(7);
+    let points: Vec<[f64; 3]> = (0..40_000)
+        .map(|_| {
+            let a = TAU * rng.uniform();
+            [0.02005 * a.cos(), 0.02005 * a.sin(), 0.05 + 2e-4 * (rng.uniform() - 0.5)]
+        })
+        .collect();
+    p.elements.insert(id(9), cloud(&points));
+    let create = format!(
+        "compare section-create --def single:z=0.05 --actual {} --nominal {} --slab-thickness 0.2mm",
+        id(9),
+        id(1)
+    );
+    let section = cli(&mut p, &create).unwrap().0[0];
+    let line = format!("compare section-compare --section {section} --spacing 0.1mm --max-distance 2mm");
+    let (_, report) = cli(&mut p, &line).unwrap();
+    let row = &list(field(&report, "planes"))[0];
+    assert_eq!(num(field(row, "no_match")), 0.);
+    for k in ["min", "max", "mean", "rms"] {
+        assert!((num(field(row, k)) - 5e-5).abs() < 1e-6, "{k}");
+    }
+}
+
+#[test]
+fn replacing_the_mesh_recomputes_the_section_and_its_comparison() {
+    let mut p = sections();
+    let create = format!("compare section-create --def single:z=0.05 --actual {} --nominal {}", id(2), id(1));
+    let section = cli(&mut p, &create).unwrap().0[0];
+    let line = format!("compare section-compare --section {section} --spacing 1mm --max-distance 2mm");
+    let whiskers = cli(&mut p, &line).unwrap().0[0];
+    let old = p.elements[&section].digest();
+    let next = mesh(tube(ROUND, 100, 0.1, 43, [1.; 3], |_| Some(0.02003)));
+    let digest = next.digest();
+    let done = p.replace_input(id(2), next).unwrap();
+    assert_eq!(done.iter().map(|d| d.0).collect::<Vec<_>>(), [section, whiskers]);
+    let Element::Section(s) = &p.elements[&section] else { panic!() };
+    assert_eq!(s.element.sources[0].digest, digest);
+    assert_ne!(s.digest(), old);
+    let Element::SectionComparison { comparison, .. } = &p.elements[&whiskers] else { panic!() };
+    assert_eq!(comparison.section_digest, s.element.digest());
+    assert!((comparison.planes[0].stats.mean.unwrap() - 3e-5).abs() < 1e-6);
+    assert_eq!(p.journal.len(), 3);
+    assert_eq!(p.replace_input(section, p.elements[&section].clone()).unwrap_err().code, "scan.not_replaceable");
+}
+
+// ------------------------------------------------------------------ slices
+
+/// 10^6 points on a cylinder of 100 mm diameter with 0.01 mm radial noise, seed 47.
+fn noisy(scale: f64) -> Vec<[f64; 3]> {
+    let mut rng = Rng(47);
+    (0..1_000_000)
+        .map(|_| {
+            let a = TAU * rng.uniform();
+            let r = scale * (0.05 + 1e-5 * rng.normal());
+            [r * a.cos(), r * a.sin(), 0.12 * rng.uniform()]
+        })
+        .collect()
+}
+const SLICES: &str = "parallel:z0=0.05,step=0.01,count=3";
+
+fn diameter(p: &Project, fit: fid_uuid::Uuid) -> f64 {
+    let Element::Record(f) = &p.elements[&fit] else { panic!() };
+    2. * num(field(field(f.get("result").unwrap(), "feature"), "r"))
+}
+
+fn sliced() -> (Project, Vec<fid_uuid::Uuid>, V, fid_uuid::Uuid, V) {
+    let mut p = Project::default();
+    p.elements.insert(id(5), cloud(&noisy(1.)));
+    let line = format!("compare section-slice-cloud --cloud {} --def {SLICES} --thickness 0.0004 --json", id(5));
+    let (slices, report) = cli(&mut p, &line).unwrap();
+    let line = format!("compare section-fit-slice --slice {} --fit circle2d-ls", slices[1]);
+    let (fits, fitted) = cli(&mut p, &line).unwrap();
+    (p, slices, report, fits[0], fitted)
+}
+
+#[test]
+fn slices_of_a_noisy_cylinder_are_exact_and_fit_a_circle() {
+    let points = noisy(1.);
+    let (p, slices, report, fit, fitted) = sliced();
+    assert_eq!(slices.len(), 3);
+    for (k, row) in list(field(&report, "slices")).iter().enumerate() {
+        let z = 0.05 + 0.01 * k as f64;
+        let want: Vec<u64> =
+            (0..points.len()).filter(|&i| (points[i][2] - z).abs() <= 2e-4).map(|i| i as u64).collect();
+        assert!(want.len() > 1000);
+        assert_eq!(num(field(row, "points")), want.len() as f64);
+        let Element::Slice(s) = &p.elements[&slices[k]] else { panic!() };
+        assert_eq!(s.slab.indices, want);
+        for (i, q) in s.slab.indices.iter().zip(&s.slab.points) {
+            // x is the axis least along the normal, here X; y = z x x.
+            assert_eq!(*q, [points[*i as usize][0], points[*i as usize][1]]);
+        }
+    }
+    assert_eq!(p.elements[&id(5)].digest(), cloud(&points).digest());
+    assert!((diameter(&p, fit) - 0.1).abs() <= 5e-6);
+    assert_eq!(string(field(&fitted, "fit")), "fit.ls_circle2@1");
+    assert_eq!(string(field(&fitted, "slice")), slices[1].to_string());
+    assert!(string(field(&fitted, "algorithm")).starts_with("fit.circle2.ls@"));
+    assert_eq!(p.journal.last().unwrap().inputs[0].0, slices[1]);
+}
+
+#[test]
+fn slices_and_fits_replay_identically() {
+    let (p, ..) = sliced();
+    let mut fresh = Project::default();
+    fresh.elements.insert(id(5), p.elements[&id(5)].clone());
+    replays(&p, fresh);
+}
+
+#[test]
+fn a_chunked_cloud_gives_the_same_slices() {
+    let (p, ..) = sliced();
+    let mut other = Project::default();
+    other.elements.insert(id(5), p.elements[&id(5)].clone());
+    let store = MemStore::new();
+    let manifest =
+        to_chunks(&other.cloud(id(5)).unwrap().data, &store, &LayoutParams { max_chunk_points: 50_000 }).unwrap();
+    let raw = fid_canon::to_canonical_bytes(&p.journal[0].params).unwrap();
+    other.invoke_chunked("compare_section_slice_cloud", &raw, &manifest, &store, &ChunkCache::new(64 << 20)).unwrap();
+    assert_eq!(other.journal[0], p.journal[0]);
+}
+
+#[test]
+fn a_changed_cloud_recomputes_its_slices_and_then_the_fit() {
+    let (mut p, slices, _, fit, _) = sliced();
+    let old = p.elements[&slices[1]].digest();
+    let done: Vec<_> = p.replace_input(id(5), cloud(&noisy(1.001))).unwrap().iter().map(|d| d.0).collect();
+    assert_eq!(done.len(), 4);
+    let at = |id| done.iter().position(|d| *d == id).unwrap();
+    assert!(at(fit) > at(slices[1]));
+    assert_ne!(p.elements[&slices[1]].digest(), old);
+    assert!((diameter(&p, fit) - 0.1001).abs() <= 5e-6);
+}
+
+#[test]
+fn a_slice_with_too_few_points_gives_the_error_of_the_fit() {
+    let mut p = Project::default();
+    p.elements.insert(id(5), cloud(&[[0.05, 0., 0.05], [0., 0.05, 0.03]]));
+    for z in ["0.05", "0.04"] {
+        let line = format!("compare section-slice-cloud --cloud {} --def single:z={z} --thickness 1e-9", id(5));
+        let slice = cli(&mut p, &line).unwrap().0[0];
+        let n = (p.journal.len(), p.elements.len());
+        let err = cli(&mut p, &format!("compare section-fit-slice --slice {slice} --fit circle2d-ls")).unwrap_err();
+        assert_eq!(err.code, "too_few_points", "{err:?}");
+        assert_eq!((p.journal.len(), p.elements.len()), n);
+    }
+    let line = format!("compare section-slice-cloud --cloud {} --def single:z=0 --thickness 0", id(5));
+    assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.sect.bad_thickness");
+    assert!(matches!(field(p.journal.last().map(|e| &e.params).unwrap(), "thickness"), V::Num(_)));
+}

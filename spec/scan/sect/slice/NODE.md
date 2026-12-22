@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-sect, fid-scan-cmd]
 satisfies: [REQ-SCAN.SECT-004, REQ-SCAN.SECT-007]
 covers: [SA.SCN.03]
 depends_on: [SCAN.SECT.DEF, KRN.LSQ, GEO.INDEX, GEO.OOC]
@@ -82,6 +83,9 @@ The "slice and fit" workflow from large-volume metrology: take the points of a c
 ## Open questions
 
 - Which KRN fit command IDs exist for 2D curves is set by KRN.LSQ's leaves; this node only requires that the fit accepts 2D points in a stated frame.
+- As built: a bus handler cannot submit a second command, so `compare.section_fit_slice@1` calls the computation of the KRN fit command (`fid_fit_cmd::fit_points`, which `fit.ls_circle2@1` and `fit.ls_line2@1` call too) and records the fit command ID and algorithm ID in its own journal entry. There is no KRN fit command for 2D curves yet, so `fit` takes the line and the circle.
+- As built: the definition is given as text (`parallel:z0=0.05,step=0.01,count=3`, grammar in `fid-scan-cmd` module `sect`). The fixture is generated in the tests (seed 47), not stored.
+- As built: recompute runs through `fid-dep` in `fid_scan_cmd::Project::replace_input`. The composed project has no handler for `project.recompute_dependents@1` yet (CORE.DEP).
 
 ## Children
 

@@ -336,6 +336,42 @@ fn result_value(
 
 // ------------------------------------------------------------------ the command
 
+/// Why [`fit_points`] gave no value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PointsError {
+    /// The fit itself refused, for example too few points.
+    Fit(Box<FitError>),
+    /// A parameter of the call is wrong, or the result has no value form.
+    Call(BusError),
+}
+
+impl From<PointsError> for BusError {
+    fn from(e: PointsError) -> BusError {
+        match e {
+            PointsError::Fit(e) => fit_error(&e),
+            PointsError::Call(e) => e,
+        }
+    }
+}
+
+/// The computation of the command `c` on points another element holds, for example a cloud slice
+/// (SCAN.SECT.SLICE): the same parameters, fit and value as [`run_fit`], which calls it. `element`
+/// and `input` are recorded as what was fitted.
+pub fn fit_points(
+    c: &FitCommand,
+    points: &[[f64; 3]],
+    call: &CValue,
+    element: &Uuid,
+    input: &Digest,
+) -> Result<CValue, PointsError> {
+    let CValue::Obj(o) = call else { return Err(PointsError::Call(schema("parameters must be an object"))) };
+    let params = fit_params(c, o).map_err(PointsError::Call)?;
+    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+    let pts = PointsView::new(&xyz, None).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    let result = c.fit.fit(&pts, &params, None).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    result_value(c, &pts, &result, &params, element, input).map_err(PointsError::Call)
+}
+
 /// Runs one fit on the state `view`: the event of the new element (REQ-KRN.LSQ.CMD-001 to -004).
 pub fn run_fit(
     c: &FitCommand,
@@ -347,16 +383,14 @@ pub fn run_fit(
     let CValue::Obj(o) = call else { return Err(schema("parameters must be an object")) };
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
-    let params = fit_params(c, o)?;
+    // A bad parameter is reported before a missing element.
+    fit_params(c, o)?;
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
     let (input, value) = valued::current_value(view, &element, POINT_SET_TYPE, &stage)?;
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
-    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
-    let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
-    let result = c.fit.fit(&pts, &params, None).map_err(|e| fit_error(&e))?;
-    let value = result_value(c, &pts, &result, &params, &element, &input)?;
+    let value = fit_points(c, &points, call, &element, &input)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
     place.event(FEATURE_FITTED, value).map_err(tree_error)

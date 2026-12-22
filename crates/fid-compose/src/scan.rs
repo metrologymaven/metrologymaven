@@ -110,11 +110,9 @@ impl Snapshot {
         jobs: &Jobs<Binned>,
         opts: JobOpts,
     ) -> Result<Option<(JobId, rebin::Request)>, HandlerError> {
-        let Some(Element::Field { field: value, .. }) = self.project.elements.get(&field) else {
-            return Err(refused("unknown_field"));
-        };
+        let value = self.project.scalar(field).ok_or_else(|| refused("unknown_field"))?;
         let spec = self.color_maps.get(&field).ok_or_else(|| refused("unknown_color_map"))?;
-        let Some(token) = viewport.change(value.digest(), spec).map_err(|_| refused("scan.cmp.bad_band_set"))? else {
+        let Some(token) = viewport.change(value.digest, spec).map_err(|_| refused("scan.cmp.bad_band_set"))? else {
             return Ok(None);
         };
         let snapshot = self.clone();
@@ -296,8 +294,10 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> =
-            ["cloud", "element", "actual", "reference"].iter().filter_map(|key| member(params, key)).collect();
+        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "source"]
+            .iter()
+            .filter_map(|key| member(params, key))
+            .collect();
         if let Some(V::Arr(scans)) = member(params, "scans") {
             candidates.extend(scans);
         }
@@ -337,7 +337,7 @@ impl Projection<'_> {
     // Share the approved geometry importer's immutable base. Materialize
     // only assets referred to by the call or the replayed operation.
     fn imported(&mut self, params: &V) -> Result<(), HandlerError> {
-        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh"]
+        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh", "source"]
             .iter()
             .filter_map(|key| member(params, key))
             .collect();
@@ -656,7 +656,7 @@ impl Projection<'_> {
 
     fn colormap(&mut self, params: &V, raw: &[u8]) -> Result<V, HandlerError> {
         let key = id(params, "field")?;
-        if !matches!(self.project.elements.get(&key), Some(Element::Field { .. })) {
+        if self.project.scalar(key).is_none() {
             return Err(refused("unknown_field"));
         }
         let edges = member(params, "spec").and_then(|s| member(s, "edges_m"));
