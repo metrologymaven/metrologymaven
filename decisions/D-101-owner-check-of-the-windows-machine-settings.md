@@ -41,7 +41,7 @@ May the shim crate `fid-ctrl-acl` (D-048) also check who can write the machine s
 Option A.
 
 1. **`unsafe` code: none is added.** `mod ffi` stays as it is. The check uses `ffi::security`, which copies the owner and the access list of an open handle (`GetSecurityInfo`, `IsValidSid`, `GetLengthSid`, `GetAce`, `LocalFree`).
-2. **The file on Windows** is `Fiducial\settings.json` in the `Program Files` folder. The system names that folder (known folder API), and no variable of the process does. It is the folder of the 64-bit programs. A 32-bit `fid`, which the project does not ship, does not get that folder from the system `[unverified]` and then refuses.
+2. **The file on Windows** is `Fiducial\settings.json` in the `Program Files` folder. The system names that folder (known folder API), and no variable of the process does. It is the folder of the 64-bit programs. A 32-bit `fid`, which the project does not ship, does not get that folder from the system (Microsoft documents this for `FOLDERID_ProgramFilesX64`) and then refuses.
 3. **One new safe function** in `fid-ctrl-acl`, `(&File) -> io::Result<Access>`. It gives `Access::OwnerOnly` only if all of this holds:
    - The owner is BUILTIN\Administrators (S-1-5-32-544), LocalSystem (S-1-5-18) or TrustedInstaller (`NT SERVICE\TrustedInstaller`), which owns `Program Files`.
    - There is an access list, and every entry that applies to the object itself is a plain allow or deny entry.
@@ -64,6 +64,7 @@ Option A.
 5. **D-048, rule 1** then reads "the token file, and the check of the machine settings file and its folder". Its other rules and the gate stay. The reason in `lint-exceptions.toml` names both uses.
 6. **The installer** may create the folder. An upgrade has to keep the settings file, and removing the program must not delete it silently.
 7. **Linux and macOS** follow the same rule with the same function. `/etc` (macOS: `/Library/Application Support`), the folder `fiducial` and the file are opened one inside the other without following a link. Each has to belong to `root`, with no write permission for a group or for others. Until now the file was read by path and nothing was checked.
+   - Not covered, on Windows: a user can give a drive letter such as `C:` another meaning in their own session, so that `fid` there reads another folder. That gains them nothing, for the reason given below for a mount namespace.
    - Not covered: an access list of macOS, which the permission bits do not show.
    - Not covered, and not meant to be: a program that runs as the user can start `fid` where `/etc` is another folder, for example in a mount namespace. It gains nothing that it does not have, because it can read and write the files of that user itself. The setting limits a caller that has only the commands of `fid`, such as an agent on the MCP channel.
 

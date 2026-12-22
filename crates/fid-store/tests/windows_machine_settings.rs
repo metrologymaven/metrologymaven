@@ -9,17 +9,19 @@
 //! `no_variable_moves_the_machine_settings` and `the_real_folder_passes` need no rights.
 //!
 //! **An ordinary user:** `an_ordinary_user_cannot_put_a_folder_there` makes a local account (`fidt` and a
-//! number), runs a command file as that account, and deletes the account again. It does so only if `CI` or
-//! `FID_TEST_NEW_ACCOUNT` is set; otherwise it says that it was skipped.
+//! number), runs a command file as that account, and deletes the account again. The account expires after an
+//! hour in any case, and the next run deletes one that a killed run left, which it knows by the name and
+//! the description. It does so only on GitHub Actions or if `FID_TEST_NEW_ACCOUNT` is set; otherwise it
+//! counts as skipped.
 //!
 //! **The real `C:\Program Files`:** the tests read where it is, its owner and its access list. No test writes
 //! there as administrator. The ordinary user of the test just named tries to, which must fail, with a name of
-//! the test's own and never `Fiducial`. If it does not fail, the test removes the folder and fails.
+//! the test's own and never `Fiducial`. If it does not fail, the test removes what is there and fails.
 //! Everything else happens in new folders below the temporary folder, which are removed at the end.
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_ctrl_acl::{check_admin_only, current_user_sid_string, Access};
+use fid_ctrl_acl::{check_admin_only, current_user_sid_string, file_id, Access};
 use fid_store::settings::{machine_config_dir, read_in_folder, MachineSettingsRefused as Refused};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -107,10 +109,13 @@ fn icacls(path: &Path, args: &[&str]) -> bool {
     Command::new("icacls").arg(path).args(args).output().unwrap().status.success()
 }
 
+fn handle(path: &Path) -> File {
+    OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).unwrap()
+}
+
 /// Whether only administrators can change `path`.
 fn only(path: &Path) -> bool {
-    let handle = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path);
-    check_admin_only(&handle.unwrap()).unwrap() == Access::OwnerOnly
+    check_admin_only(&handle(path)).unwrap() == Access::OwnerOnly
 }
 
 // ------------------------------------------------- the real place, which is only read
@@ -254,12 +259,17 @@ fn what_cannot_be_read_is_not_empty() {
 // ------------------------------------------------- the attack, as an ordinary user
 
 /// Makes the account `FID_USER`, runs `cmd /c FID_SCRIPT` as it, waits, and deletes the account. An account
-/// can start a program only with a password; it is made here and lives as long as the test.
+/// can start a program only with a password; it is made here and lives as long as the test. `FID_NOTE` is the
+/// description that only this test writes.
 const AS_ORDINARY_USER: &str = r#"
 $ErrorActionPreference = 'Stop'
+Get-LocalUser |
+    Where-Object { $_.Name -match '^fidt[0-9]+$' -and $_.Description -ceq $env:FID_NOTE } |
+    Remove-LocalUser
 $password = New-Object System.Security.SecureString
 ('Fd!' + [guid]::NewGuid().ToString('N').Substring(0, 11)).ToCharArray() | ForEach-Object { $password.AppendChar($_) }
-New-LocalUser -Name $env:FID_USER -Password $password -Description 'temporary, test of fid' | Out-Null
+$new = @{ Name = $env:FID_USER; Description = $env:FID_NOTE; AccountExpires = (Get-Date).AddHours(1) }
+New-LocalUser @new -Password $password | Out-Null
 try {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $env:FID_USER
     $account = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$env:FID_USER", $password)
@@ -277,16 +287,19 @@ try {
 #[test]
 fn an_ordinary_user_cannot_put_a_folder_there() {
     let Some(open) = System::new() else { return };
-    if std::env::var_os("CI").is_none() && std::env::var_os("FID_TEST_NEW_ACCOUNT").is_none() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() && std::env::var_os("FID_TEST_NEW_ACCOUNT").is_none() {
         return skipped("makes a local account for a moment; set FID_TEST_NEW_ACCOUNT=1 to allow that");
     }
     let (Some(shut), Some(bait), Some(done)) = (System::new(), System::new(), System::as_the_guide_says()) else {
         panic!("the first one had the rights")
     };
-    // As `ProgramData`: users may create files and folders.
-    assert!(icacls(&open.0, &["/grant", &format!("{USERS}:(CI)(WD,AD)")]));
+    // As `ProgramData`: users may create files and folders. Not inherited, so that the folder that is moved
+    // there gets no rights from it.
+    assert!(icacls(&open.0, &["/grant", &format!("{USERS}:(WD,AD)")]));
     // The folders of some other program, one for each attempt.
     let programs = machine_config_dir().unwrap().ancestors().nth(2).unwrap().to_path_buf();
+    let volume = |path: &Path| file_id(&handle(path)).unwrap().volume;
+    assert_eq!(volume(&bait.0), volume(&programs), "a folder cannot be moved to another volume: set TEMP");
     let real = programs.join(format!("fid-test-{}", std::process::id()));
     let targets = [open.folder(), shut.folder(), real.clone()];
     let log = bait.0.join("log");
@@ -317,6 +330,7 @@ fn an_ordinary_user_cannot_put_a_folder_there() {
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", AS_ORDINARY_USER])
         .env("FID_USER", format!("fidt{}", std::process::id()))
+        .env("FID_NOTE", "fid-store test windows_machine_settings, temp")
         .env("FID_SCRIPT", &file)
         // If PowerShell 7 started this test, its modules do not load in Windows PowerShell.
         .env_remove("PSModulePath")
@@ -328,10 +342,12 @@ fn an_ordinary_user_cannot_put_a_folder_there() {
         .flat_map(|t| ["", "-new", ".txt"].map(|end| PathBuf::from(format!("{}{end}", t.display()))))
         .filter(|p| p.exists())
         .collect();
+    let mut left = vec![];
     for path in made.iter().filter(|p| p.starts_with(&programs)) {
-        let _ = std::fs::remove_dir_all(path);
-        let _ = std::fs::remove_file(path);
+        let removed = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        left.extend(removed.err().map(|e| format!("{}: {e}", path.display())));
     }
+    assert!(left.is_empty(), "the attack worked in the real folder, and this has to be removed by hand: {left:?}");
     let groups = String::from_utf8_lossy(&std::fs::read(log.join("groups.txt")).unwrap_or_default()).into_owned();
     assert!(out.status.success() && log.join("end.txt").exists(), "the attack did not run: {out:?}");
     assert!(groups.contains("S-1-5-32-545") && !groups.contains("S-1-5-32-544"), "not an ordinary user: {groups}");

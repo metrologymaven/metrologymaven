@@ -108,8 +108,8 @@ pub fn machine_config_dir() -> Option<PathBuf> {
 #[cfg(windows)]
 fn machine_base() -> Option<PathBuf> {
     use known_folders::{get_known_folder_path, KnownFolder};
-    // Not `ProgramFiles`, which is a different folder for a 32-bit program. That one gets no answer here
-    // [unverified], so it refuses.
+    // Not `ProgramFiles`, which is a different folder for a 32-bit program. Such a program gets no answer
+    // here, so it refuses.
     get_known_folder_path(KnownFolder::ProgramFilesX64).filter(|p| p.is_absolute())
 }
 
