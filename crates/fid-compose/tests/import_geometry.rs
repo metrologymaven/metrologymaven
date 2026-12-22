@@ -1000,3 +1000,31 @@ fn a_unit_that_the_file_says_in_words_is_not_passed_over() {
     commit(&base, "import.mesh_stl@1", &back("mm"));
     fs::remove_dir_all(base).unwrap();
 }
+
+/// What is most likely a mistake is said, and a refusal says what to do.
+#[test]
+fn a_doubtful_file_or_unit_is_answered_in_words() {
+    let base = start("import-doubt");
+    fs::write(base.join("in/none.stl"), [vec![b' '; 80], vec![0; 4]].concat()).unwrap();
+    fs::write(base.join("in/far.obj"), "v 0 0 0\nv 1e30 0 0\nv 0 1e30 0\nf 1 2 3\n").unwrap();
+    fs::write(base.join("in/table.csv"), "x,y,z\n0,0,0\n1,0,0\n").unwrap();
+    fs::copy("../../fixtures/io/mesh/tmf/cube_mm.3mf", base.join("in/cube.3mf")).unwrap();
+    fs::copy("../../fixtures/io/mesh/tmf/zip64.3mf", base.join("in/zip64.3mf")).unwrap();
+    let of = |file: &str, unit: &str| [("source", s(&format!("root:src/{file}"))), ("unit", s(unit))];
+    let said = format!("{:?}", commit(&base, "import.mesh_stl@1", &of("none.stl", "mm")));
+    assert!(said.contains("element_empty") && said.contains("has nothing in it"), "{said}");
+    let said = format!("{:?}", commit(&base, "import.mesh_obj@1", &of("far.obj", "mm")));
+    assert!(said.contains("size_unlikely") && said.contains("1.0e27 m long"), "{said}");
+    let said = refusal(call(&base, "import.mesh_obj@1", &of("far.obj", "inch")));
+    assert!(said.contains("\"in\"") && said.contains("\"mm\""), "{said}");
+    let said = refusal(call(&base, "import.mesh_3mf@1", &of("cube.3mf", "in")));
+    assert!(said.contains("unit_conflict: leave the unit out: the file says that it is in `mm`"), "{said}");
+    let said = refusal(call(&base, "import.cloud_ascii@1", &of("table.csv", "mm")));
+    assert!(said.contains("role"), "{said}");
+    let mut table = of("table.csv", "mm").to_vec();
+    table.push(("role", s("actual")));
+    let said = refusal(call(&base, "import.cloud_ascii@1", &table));
+    assert!(said.contains("nothing was imported yet") && said.contains("confirm_mapping"), "{said}");
+    commit(&base, "import.mesh_3mf@1", &[("source", s("root:src/zip64.3mf"))]);
+    fs::remove_dir_all(base).unwrap();
+}

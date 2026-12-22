@@ -29,8 +29,8 @@ use fid_io_reg::{
 };
 use fid_io_step::brep::{extent, Adjustment, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
 use fid_io_step::{
-    build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderError, HeaderOptions, P21File, ParseOptions,
-    ProductTree, StepError, StepHeaderInfo,
+    build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderError, HeaderOptions, P21File,
+    ParseOptions, ProductTree, StepError, StepHeaderInfo,
 };
 use fid_uuid::{uuid_v5, Uuid};
 use std::collections::{BTreeMap, BTreeSet};

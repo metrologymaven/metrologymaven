@@ -78,7 +78,14 @@ fn ac2_a_proposed_mapping_waits_for_confirmation() {
     let command = import_command().unwrap();
     let mut bench = Bench::new("ac2", &[&command]);
     bench.fixture("ascii/nominal_10.csv");
-    let plan = bench.prepare(&command, &params("nominal_10.csv", LengthUnit::Mm, [("role", text("nominal"))])).unwrap();
+    let mut p = params("nominal_10.csv", LengthUnit::Mm, [("role", text("nominal"))]);
+    // It does not look as if something was imported.
+    let e = bench.prepare(&command, &p).unwrap_err();
+    assert_eq!(e.code(), "mapping_not_confirmed");
+    let said = e.to_string();
+    assert!(said.contains("`label=0,x=1,y=2,z=3`") && said.contains("`confirm_mapping`: true"), "{said}");
+    p.dry_run = true;
+    let plan = bench.prepare(&command, &p).unwrap();
     assert!(plan.events().is_empty());
     assert!(plan.report().dry_run());
     let report = format!("{:?}", plan.report().to_cvalue());

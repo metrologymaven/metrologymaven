@@ -151,7 +151,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("mesh.smooth@1", r#"{"mesh":"$mesh","max_displacement":0.0001}"#),
 ];
 /// The imports that make a cloud, a mesh or a body. A cloud table has to state the role, a body is the
-/// design, and of the others the project knows only the files that it wrote itself.
+/// design, and the others can state it. Without that the project knows only the files that it wrote itself.
 const IMPORTS: &[&str] = &[
     "import.cad_step@1",
     "import.cloud_ascii@1",

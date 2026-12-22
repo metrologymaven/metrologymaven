@@ -293,7 +293,7 @@ const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `u
 
 /// What to do about a second import of the same thing into the same stage.
 pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
-                                        To keep both, import it into another stage";
+                                        To keep both, or when it can no longer be undone, import it into another stage";
 
 /// The most of an element's name that a sentence quotes.
 const MAX_NAME_IN_TEXT: usize = 80;
@@ -315,6 +315,11 @@ impl fmt::Display for ImportError {
         match self {
             ImportError::Io(IoError::UnitRequired) | ImportError::Reader(IoError::UnitRequired) => {
                 f.write_str(UNIT_HELP)
+            }
+            ImportError::Io(e @ IoError::LimitExceeded { limit, .. })
+                if matches!(limit, LimitKind::Bytes | LimitKind::Alloc | LimitKind::Elements) =>
+            {
+                write!(f, "{e}. Export the file again with fewer points or triangles, or in several parts")
             }
             ImportError::Io(e) => write!(f, "{e}"),
             ImportError::Reader(e) => write!(f, "{}: {e}", self.code()),
@@ -540,6 +545,32 @@ fn call_it(name: &str, entities: &mut [StagedEntity], report: &mut ReportBuilder
     }
     Ok(())
 }
+
+/// Names the elements that are empty, or larger than anything that is measured: the file was cut or damaged,
+/// or its unit is another one.
+fn doubt_sizes(
+    sizes: &BTreeMap<usize, (SizeIn, ElementSize)>,
+    entities: &[StagedEntity],
+    length: LengthUnit,
+    report: &mut ReportBuilder,
+) -> Result<(), ImportError> {
+    for (place, (unit, size)) in sizes {
+        let metres =
+            if *unit == SizeIn::File { f64::from(length.ratio().0) / f64::from(length.ratio().1) } else { 1.0 };
+        let long = size.extent.map_or(0.0, |e| e.into_iter().fold(0.0, f64::max)) * metres;
+        let (code, why) = match size.count {
+            0 => ("element_empty", "has nothing in it".to_string()),
+            _ if long > MAX_LIKELY_M => ("size_unlikely", format!("is {long:.1e} m long. Check the file and its unit")),
+            _ => continue,
+        };
+        let code = Code::new(code).map_err(|_| ImportError::Internal("warning code"))?;
+        let name = entities.get(*place).map_or("", |e| e.name.as_untrusted_str());
+        report.warn(&code, None, &UntrustedText::new(&format!("\"{name}\" {why}")));
+    }
+    Ok(())
+}
+/// The longest element that is not doubted, in metres.
+const MAX_LIKELY_M: f64 = 1e5;
 
 /// The sentence about a file that declares another unit than the caller gave.
 pub fn unit_differs(declared: LengthUnit, given: LengthUnit) -> String {
@@ -1060,11 +1091,14 @@ impl ImportParams {
             }
             Some(_) => return Err(ImportError::BadParams("format must be a string")),
         };
-        let unit = match o.get("unit") {
-            None => None,
-            Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: give one of `m`, `cm`, `mm`, `um`, `nm`, `in`, `ft`, `thou`"))?),
-            Some(_) => return Err(ImportError::BadParams("unit must be a string")),
-        };
+        let unit =
+            match o.get("unit") {
+                None => None,
+                Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams(
+                    "unit: give one of `m`, `cm`, `mm`, `um`, `nm`, `in`, `ft`, `thou`",
+                ))?),
+                Some(_) => return Err(ImportError::BadParams("unit must be a string")),
+            };
         let role = match o.get(ROLE) {
             None => None,
             Some(v) => Some(role_of(v).ok_or(ImportError::BadParams(BAD_ROLE))?),
@@ -1844,11 +1878,11 @@ fn prepare_with<R: Reader + ?Sized>(
     let unit =
         match (crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader)), &named_unit) {
             (Err(IoError::UnitConflict), _) => {
-            let why = declared_unit.zip(params.unit).map(|(declared, given)| unit_differs(declared, given));
-            let details = why.iter().map(|why| crate::ReportText::new(&UntrustedText::new(why))).collect();
-            return Err(ImportError::Diagnostic { code: "unit_conflict", at: None, details });
-        }
-        (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
+                let why = declared_unit.zip(params.unit).map(|(declared, given)| unit_differs(declared, given));
+                let details = why.iter().map(|why| crate::ReportText::new(&UntrustedText::new(why))).collect();
+                return Err(ImportError::Diagnostic { code: "unit_conflict", at: None, details });
+            }
+            (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
                 return Err(ImportError::UnitOnlyInText { said: said.clone(), unit: *unit })
             }
             (unit, _) => unit?,
@@ -1863,6 +1897,7 @@ fn prepare_with<R: Reader + ?Sized>(
         );
         report.warn(&code, None, &UntrustedText::new(&said));
     }
+    doubt_sizes(&sizes, &entities, length, &mut report)?;
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {
