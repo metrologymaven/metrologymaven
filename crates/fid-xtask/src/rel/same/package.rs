@@ -6,7 +6,7 @@ use super::{but_for_signature, msi, Differ};
 use crate::rel::pkg::archive::{self, Node, Tree};
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
 use flate2::read::{DeflateDecoder, GzDecoder};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 /// Largest package or file in it that is unpacked.
@@ -186,13 +186,17 @@ fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
             s.remove(&name.encode_utf16().collect::<Vec<_>>());
         }
     }
+    let hash_name = msi::stream_name("MsiFileHash", true);
+    if b.contains_key(&hash_name) != a.contains_key(&hash_name) {
+        return Err(Differ::Content);
+    }
     let mut take = |name: Vec<u16>| match (b.remove(&name), a.remove(&name)) {
         (Some(b), Some(a)) => Ok((b, a)),
         _ => Err(UNKNOWN),
     };
     let cabinet = take(msi::stream_name("files.cab", false))?;
     let table = take(msi::stream_name("File", true))?;
-    let hashes = take(msi::stream_name("MsiFileHash", true)).ok();
+    let hashes = take(hash_name).ok();
     let summary = take("\u{5}SummaryInformation".encode_utf16().collect())?;
     let pool = b.get(&msi::stream_name("_StringPool", true)).ok_or(UNKNOWN)?;
     // Every other table and stream.
@@ -203,13 +207,6 @@ fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     if pool.get(3).is_none_or(|flags| flags & 0x80 != 0) {
         return Err(UNKNOWN);
     }
-    if let Some((b, a)) = &hashes {
-        // File and options, then the hash of a file without a version, which Windows uses for repairs.
-        let rows = b.len() / 20;
-        if b.len() != a.len() || b.get(..rows * 4) != a.get(..rows * 4) {
-            return Err(Differ::Content);
-        }
-    }
     summaries(&summary.0, &summary.1)?;
 
     let files = |cab: &[u8]| msi::cabinet(cab).ok_or(UNKNOWN);
@@ -217,17 +214,47 @@ fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     if old.iter().map(|f| &f.0).ne(new.iter().map(|f| &f.0)) {
         return Err(Differ::Content);
     }
-    let rest = |table: &[u8], files: &[(String, Vec<u8>)]| file_table(table, files).ok_or(UNKNOWN);
-    if rest(&table.0, &old)? != rest(&table.1, &new)? {
+    let (old_table, old_by_name) = file_table(&table.0, &old).ok_or(UNKNOWN)?;
+    let (new_table, new_by_name) = file_table(&table.1, &new).ok_or(UNKNOWN)?;
+    if old_table != new_table {
         return Err(Differ::Content);
+    }
+    if let Some((b, a)) = &hashes {
+        // The same files have one, and each is right.
+        let named = |t: &[u8], files: &ByName| hash_table(t, files).ok_or(Differ::Content);
+        if named(b, &old_by_name)? != named(a, &new_by_name)? {
+            return Err(Differ::Content);
+        }
     }
     contents(old.iter().map(|f| f.1.as_slice()).zip(new.iter().map(|f| f.1.as_slice())).collect())
 }
 
-/// The table `File` without the sizes, which have to be those of the files. It is stored column by column:
+/// The files by the number of their name in the texts of the package.
+type ByName<'a> = BTreeMap<[u8; 2], &'a [u8]>;
+
+/// The table `MsiFileHash` without the hashes, which have to be those of the files. Column by column: File_,
+/// Options (2 bytes each), HashPart1 to 4 (4 each).
+fn hash_table(table: &[u8], files: &ByName) -> Option<Vec<u8>> {
+    let rows = table.len() / 20;
+    if table.len() != rows * 20 {
+        return None;
+    }
+    for (i, name) in table.get(..rows * 2)?.chunks_exact(2).enumerate() {
+        for (part, want) in msi::md5(files.get(name)?).iter().enumerate() {
+            let at = rows * (4 + part * 4) + i * 4;
+            // Numbers have their highest bit turned round.
+            if table.get(at..at + 4)? != (want ^ 0x8000_0000).to_le_bytes() {
+                return None;
+            }
+        }
+    }
+    Some(table.get(..rows * 4)?.to_vec())
+}
+
+/// The table `File` without the sizes, which have to be those of the files, and the files by name. It is stored column by column:
 /// File, Component_, FileName (2 bytes each), FileSize (4), Version, Language, Attributes (2 each), and
 /// Sequence, which has 2 bytes from WiX and 4 from wixl.
-fn file_table(table: &[u8], files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+fn file_table<'a>(table: &[u8], files: &'a [(String, Vec<u8>)]) -> Option<(Vec<u8>, ByName<'a>)> {
     let rows = files.len();
     let wide = match table.len().checked_sub(rows * 16)? {
         n if n == rows * 2 => 2,
@@ -242,15 +269,17 @@ fn file_table(table: &[u8], files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
     };
     let sizes = table.get(rows * 6..rows * 10)?;
     let order = table.get(rows * 16..)?;
-    let mut seen = BTreeSet::new();
-    for (size, place) in sizes.chunks_exact(4).zip(order.chunks_exact(wide)) {
+    let names = table.get(..rows * 2)?.chunks_exact(2);
+    let (mut seen, mut by_name) = (BTreeSet::new(), ByName::new());
+    for ((size, place), name) in sizes.chunks_exact(4).zip(order.chunks_exact(wide)).zip(names) {
         let place = usize::try_from(number(place)?).ok()?;
         let (_, data) = files.get(place.checked_sub(1)?)?;
         if usize::try_from(number(size)?).ok()? != data.len() || !seen.insert(place) {
             return None;
         }
+        by_name.insert(name.try_into().ok()?, data);
     }
-    Some([table.get(..rows * 6)?, table.get(rows * 10..)?].concat())
+    Some(([table.get(..rows * 6)?, table.get(rows * 10..)?].concat(), by_name))
 }
 
 /// The summaries of two `.msi` differ in the package code and the times only (*\[MS-OLEPS\]*).
@@ -377,19 +406,30 @@ mod tests {
             msi::cabinet(s.get(&msi::stream_name("files.cab", false))?)
         };
         let approved = content(&after).unwrap();
+        let mut accepted = 0;
         for i in 0..after.len() {
             let mut b = after.clone();
             b[i] ^= [1, 0x80][i % 2];
             if compare("a.msi", &before, &b).is_ok() {
                 let now = content(&b).unwrap();
                 assert!(now[0] == approved[0] && now.len() == approved.len(), "{i}");
+                // What is free lies in the cabinet, the summary, or the times of the file itself.
+                let (old, new) = (msi::streams(&after).unwrap(), msi::streams(&b).unwrap());
+                let summary: Vec<u16> = "\u{5}SummaryInformation".encode_utf16().collect();
+                let free = [msi::stream_name("files.cab", false), summary];
+                assert!(old.iter().all(|(name, s)| new.get(name) == Some(s) || free.contains(name)), "{i}");
+                accepted += 1;
                 // The program may have another signature, which the system judges.
                 assert_eq!(but_for_signature(&approved[1].1, &now[1].1), Ok(()), "{i}");
             }
         }
+        println!("{accepted} of {} bytes are free", after.len());
         for n in (0..after.len()).step_by(61) {
             let _ = compare("a.msi", &before, &after[..n]);
         }
+        // Behind the last sector, and in the empty end of one.
+        assert!(compare("a.msi", &before, &[&after[..], &[1]].concat()).is_err());
+        assert_eq!(compare("a.msi", &before, &[&after[..], &[0]].concat()), Ok(()));
     }
 
     #[test]

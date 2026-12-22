@@ -19,12 +19,11 @@
 //! | Package | What has to be the same | What may differ |
 //! |---|---|---|
 //! | `.zip`, `.tar.gz` | paths, rights, links, every file; the archive has to be the one that our builder makes of its content | programs in their signature; `install-manifest.json` in the digests and sizes of those |
-//! | `.msi` | every table and stream, every file | the same, and: its signature, the sizes and hashes of its files in the tables `File` (compared with the files) and `MsiFileHash` (not compared), the package code and two times |
+//! | `.msi` | every table and stream, every file | the same, and: its signature, the sizes and hashes in the tables `File` and `MsiFileHash`, which have to be those of its files, the package code and two times, the dates, attributes and checksums in its cabinet |
 //! | `.rpm` | lead, header, payload | the signature header |
 //! | `.dmg`, `.pkg` | **not proven**: these are refused | |
 //!
-//! An `.msi` may have bytes that belong to no stream. Windows Installer does not read them and this does not
-//! see them. The hashes in `MsiFileHash` decide whether a repair replaces a file, not what is installed.
+//! An `.msi` with a byte outside its streams that is not zero is refused.
 //!
 //! What this does not look into is the signature itself: that it is good is for the tools of the system.
 

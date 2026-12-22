@@ -21,15 +21,16 @@ fn size(n: u32) -> Option<usize> {
     usize::try_from(n).ok()
 }
 
-/// The sectors from `first` on, joined. `next` is the allocation table; a loop ends the reading.
-fn chain(first: u32, next: &[u32], sector: impl Fn(u32) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+/// The numbers of the sectors from `first` on. `next` is the allocation table; a loop ends the reading.
+fn chain(first: u32, next: &[u32]) -> Option<Vec<usize>> {
     let (mut at, mut out) = (first, Vec::new());
     for _ in 0..=next.len() {
         if at == END {
             return Some(out);
         }
-        out.extend(sector(at)?);
-        at = *next.get(size(at)?)?;
+        let n = size(at)?;
+        out.push(n);
+        at = *next.get(n)?;
     }
     None
 }
@@ -38,7 +39,46 @@ fn table(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks_exact(4).filter_map(|c| le32(c, 0)).collect()
 }
 
-/// The streams of a compound file by name. Folders in it are an error: a Windows Installer package has none.
+/// A file and which of its bytes have been read.
+struct Parts<'a> {
+    b: &'a [u8],
+    seen: Vec<bool>,
+    /// Length of a sector.
+    sector: usize,
+}
+
+impl Parts<'_> {
+    /// The first `bytes` of these places in the file, each of which has `length` bytes.
+    fn take(&mut self, places: &[usize], length: usize, bytes: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        for at in places {
+            let n = length.min(bytes - out.len());
+            let part = *at..at.checked_add(n)?;
+            out.extend(self.b.get(part.clone())?);
+            // No two things are at one place.
+            for seen in self.seen.get_mut(part)? {
+                if std::mem::replace(seen, true) {
+                    return None;
+                }
+            }
+        }
+        (out.len() == bytes).then_some(out)
+    }
+
+    /// Where sector `n` begins.
+    fn place(&self, n: usize) -> Option<usize> {
+        n.checked_add(1)?.checked_mul(self.sector)
+    }
+
+    /// Whole sectors.
+    fn sectors(&mut self, numbers: &[usize]) -> Option<Vec<u8>> {
+        let places: Vec<usize> = numbers.iter().map(|n| self.place(*n)).collect::<Option<_>>()?;
+        self.take(&places, self.sector, places.len().checked_mul(self.sector)?)
+    }
+}
+
+/// The streams of a compound file by name, and the class of the file under the empty name. Folders in it are
+/// an error: a Windows Installer package has none. So is any byte outside the streams that is not zero.
 pub fn streams(b: &[u8]) -> Option<BTreeMap<Vec<u16>, Vec<u8>>> {
     if b.get(..8)? != [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
         return None;
@@ -47,59 +87,111 @@ pub fn streams(b: &[u8]) -> Option<BTreeMap<Vec<u16>, Vec<u8>>> {
     if !matches!(shift, 9 | 12) || le16(b, 32)? != 6 {
         return None;
     }
-    let length = 1_usize << shift;
-    let sector = |n: u32| {
-        let at = size(n)?.checked_add(1)?.checked_mul(length)?;
-        // The last sector may be cut.
-        let mut s = b.get(at..at.checked_add(length)?.min(b.len()))?.to_vec();
-        s.resize(length, 0);
-        Some(s)
-    };
+    let mut parts = Parts { b, seen: vec![false; b.len()], sector: 1 << shift };
+    parts.take(&[0], 512, 512)?;
     // The list of the sectors with the allocation table: 109 in the header, the rest in a chain.
     let mut places = table(b.get(76..512)?);
     let mut more = le32(b, 68)?;
     for _ in 0..size(le32(b, 72)?)? {
-        let mut part = table(&sector(more)?);
+        let mut part = table(&parts.sectors(&[size(more)?])?);
         more = part.pop()?;
         places.extend(part);
     }
-    let mut fat = Vec::new();
-    for place in places.into_iter().filter(|p| *p != u32::MAX) {
-        fat.extend(table(&sector(place)?));
-    }
-    let read = |first: u32| chain(first, &fat, sector);
-    let directory = read(le32(b, 48)?)?;
-    let small_fat = table(&read(le32(b, 60)?).unwrap_or_default());
-    let mut small = Vec::new();
+    let places: Vec<usize> = places.into_iter().filter(|p| *p != u32::MAX).map(size).collect::<Option<_>>()?;
+    let fat = table(&parts.sectors(&places)?);
+    let directory = parts.sectors(&chain(le32(b, 48)?, &fat)?)?;
+    let small_fat = table(&parts.sectors(&chain(le32(b, 60)?, &fat)?)?);
+    let mut small: Vec<usize> = Vec::new();
     let mut out = BTreeMap::new();
     for (i, e) in directory.chunks_exact(128).enumerate() {
-        let kind = *e.get(66)?;
+        let zero = |from: usize, to: usize| e.get(from..to).is_some_and(|b| b.iter().all(|b| *b == 0));
+        let (kind, name_length) = (*e.get(66)?, le16(e, 64)?);
+        if kind == 0 {
+            // Not used: nothing but the marks for "no neighbour".
+            let marks = e.get(68..80)?;
+            if !zero(0, 68) || !zero(80, 128) || !(zero(68, 80) || marks.iter().all(|b| *b == 0xff)) {
+                return None;
+            }
+            continue;
+        }
         let (first, bytes) = (le32(e, 116)?, size(le32(e, 120)?)?);
         let name: Vec<u16> = e.get(..64)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let name = name.get(..(le16(e, 64)? / 2).saturating_sub(1))?.to_vec();
-        let mut content = match kind {
-            0 => continue,
-            5 if i == 0 => {
-                small = read(first).unwrap_or_default();
-                continue;
-            }
-            2 if bytes == 0 => Vec::new(),
-            2 if bytes < 4096 => chain(first, &small_fat, |n| {
-                let at = size(n)?.checked_mul(64)?;
-                small.get(at..at.checked_add(64)?).map(<[u8]>::to_vec)
-            })?,
-            2 => read(first)?,
-            _ => return None,
-        };
-        if content.len() < bytes {
+        let name = name.get(..(name_length / 2).checked_sub(1)?)?.to_vec();
+        if !zero(name_length, 64) || !zero(124, 128) {
             return None;
         }
-        content.truncate(bytes);
+        let content = match kind {
+            5 if i == 0 => {
+                let sectors = if bytes == 0 { Vec::new() } else { chain(first, &fat)? };
+                for n in sectors {
+                    let at = parts.place(n)?;
+                    small.extend((0..parts.sector / 64).map(|k| at + k * 64));
+                }
+                out.insert(Vec::new(), e.get(80..96)?.to_vec());
+                continue;
+            }
+            // A stream has no class, no flags and no times.
+            2 if !zero(80, 116) || name.is_empty() => return None,
+            2 if bytes == 0 => Vec::new(),
+            2 if bytes < 4096 => {
+                let numbers = chain(first, &small_fat)?;
+                let places: Vec<usize> = numbers.iter().map(|n| small.get(*n).copied()).collect::<Option<_>>()?;
+                parts.take(&places, 64, bytes)?
+            }
+            2 => {
+                let numbers = chain(first, &fat)?;
+                let places: Vec<usize> = numbers.iter().map(|n| parts.place(*n)).collect::<Option<_>>()?;
+                parts.take(&places, parts.sector, bytes)?
+            }
+            _ => return None,
+        };
         if out.insert(name, content).is_some() {
             return None;
         }
     }
-    Some(out)
+    let hidden = b.iter().zip(&parts.seen).any(|(b, seen)| !seen && *b != 0);
+    (!hidden).then_some(out)
+}
+
+/// MD5 (RFC 1321) as the four numbers of the table `MsiFileHash`. Not for security: Windows Installer
+/// compares files with it when it repairs.
+pub fn md5(data: &[u8]) -> [u32; 4] {
+    const TURNS: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+    #[rustfmt::skip]
+    const SINES: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    let mut state = [0x6745_2301_u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let mut message = data.to_vec();
+    message.push(0x80);
+    message.resize((message.len() + 8).next_multiple_of(64) - 8, 0);
+    message.extend((data.len() as u64).wrapping_mul(8).to_le_bytes());
+    for block in message.chunks_exact(64) {
+        let words = table(block);
+        let [mut a, mut b, mut c, mut d] = state;
+        for (i, sine) in SINES.iter().enumerate() {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let sum = a.wrapping_add(f).wrapping_add(*sine).wrapping_add(words.get(g).copied().unwrap_or(0));
+            let next = b.wrapping_add(sum.rotate_left(TURNS[i / 16][i % 4]));
+            (a, d, c, b) = (d, c, b, next);
+        }
+        for (s, n) in state.iter_mut().zip([a, b, c, d]) {
+            *s = s.wrapping_add(n);
+        }
+    }
+    state
 }
 
 /// The name of a stream as Windows Installer writes it: two letters in one character.
@@ -188,4 +280,24 @@ fn inflate(data: &[u8], before: &[u8], plain: usize) -> Option<Vec<u8>> {
     let status = d.decompress_vec(&input, &mut out, FlushDecompress::Finish).ok()?;
     let whole = status == Status::StreamEnd && d.total_in() == input.len() as u64 && out.len() == before.len() + plain;
     whole.then(|| out.split_off(before.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The examples of RFC 1321, appendix A.5, and one of two blocks.
+    #[test]
+    fn md5_of_the_examples() {
+        let hex = |data: &str| {
+            md5(data.as_bytes()).iter().flat_map(|n| n.to_le_bytes()).fold(String::new(), |s, b| format!("{s}{b:02x}"))
+        };
+        assert_eq!(hex(""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(hex("abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(hex("message digest"), "f96b697d7cb7938d525a2f31aaf161d0");
+        assert_eq!(
+            hex("12345678901234567890123456789012345678901234567890123456789012345678901234567890"),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
+    }
 }
