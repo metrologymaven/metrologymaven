@@ -3728,7 +3728,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 103] = [
+const ARGUMENTS: [(&str, &str); 104] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3859,6 +3859,7 @@ const ARGUMENTS: [(&str, &str); 103] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
     ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
     ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),
@@ -3922,10 +3923,14 @@ const NOT_SENT: [(&str, &str); 2] =
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 6] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 7] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    (
+        "unc.derive_circle_model",
+        "not_least_squares: the circle comes from construct.build_circle.centre_axis_radius@1.0.0; only the diameter of a least-squares circle follows from its points in a straight line",
+    ),
     ("unc.show_contributor", "no such contributor"),
     ("unc.show_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.show_model", "model_not_found: um:x@1.0.0"),

@@ -164,6 +164,16 @@ crate = "fid-kunc"
 card = "../../fid-kunc/cards/unc.contrib.thermal@1.0.0.toml"
 
 [[algorithm]]
+id = "unc.op.fit_circle@1.0.0"
+crate = "fid-kunc"
+card = "../../fid-kunc/cards/unc.op.fit_circle@1.0.0.toml"
+
+[[algorithm]]
 id = "unc.op.linear@1.0.0"
 crate = "fid-kunc"
 card = "../../fid-kunc/cards/unc.op.linear@1.0.0.toml"
+
+[[algorithm]]
+id = "unc.op.product@1.0.0"
+crate = "fid-kunc"
+card = "../../fid-kunc/cards/unc.op.product@1.0.0.toml"

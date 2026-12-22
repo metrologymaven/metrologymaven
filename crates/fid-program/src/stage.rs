@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 60] = [
+const NEVER: [&str; 63] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -66,10 +66,13 @@ const NEVER: [&str; 60] = [
     "stats.save_query_catalog",
     "stats.unregister_catalog",
     "unc.adopt_model",
+    "unc.compare_methods",
     "unc.create_model",
     "unc.derive_instrument_model",
     "unc.explain_result",
     "unc.import_instrument_model",
+    "unc.propagate_auto",
+    "unc.propagate_commit",
     "unc.propagate_lpu",
     "unc.propagate_mcm",
     "unc.show_statement",
@@ -110,7 +113,7 @@ pub const CONDITIONAL: [&str; 17] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 159] = [
+pub const ALLOWED: [&str; 160] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -260,6 +263,7 @@ pub const ALLOWED: [&str; 159] = [
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
     "unc.declare_uncertainty@1",
+    "unc.derive_circle_model@1",
     "unc.list_contributor@1",
     "unc.show_contributor@1",
     "unc.show_instrument_model@1",

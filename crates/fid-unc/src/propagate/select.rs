@@ -59,9 +59,9 @@ pub const SELECTION_RULE: &str = "unc-select@2";
 /// The rule for the reported value.
 pub const ESTIMATE_POLICY: &str = "est-policy@1";
 /// The version of [`NONSMOOTH_OPS`].
-pub const NONSMOOTH_VERSION: &str = "nonsmooth-ops@1";
+pub const NONSMOOTH_VERSION: &str = "nonsmooth-ops@2";
 /// The algorithms whose value has kinks.
-pub const NONSMOOTH_OPS: &str = include_str!("../../data/nonsmooth-ops-1.txt");
+pub const NONSMOOTH_OPS: &str = include_str!("../../data/nonsmooth-ops-2.txt");
 /// How many standard uncertainties a value has to be above zero without a disclosed bias [unverified].
 const CLEAR_OF_ZERO: f64 = 3.0;
 /// Most trials. The least stable case is a standard uncertainty just below a power of ten, such as 0.99: half a unit
