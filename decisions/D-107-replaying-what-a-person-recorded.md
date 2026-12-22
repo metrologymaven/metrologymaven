@@ -1,16 +1,16 @@
 ---
 id: D-107
 title: Replaying what a person recorded
-status: proposed
+status: accepted
 raised_by: CORE.RPL.EXEC.REPORT (open question)
 blocks: []
-decide_by:
+decide_by: 2026-12-22
 updated: 2026-12-22
 ---
 
 # D-107: Replaying what a person recorded
 
-**Status: PROPOSED. Nothing of it is implemented.**
+**Status: ACCEPTED 2026-12-22, autonomous under D-052.**
 
 ## Question
 
@@ -20,50 +20,50 @@ A replay runs every recorded command again. A project that a person made in the 
 
 A replay checks the calculation: from the recorded inputs, the recorded command gives the recorded entry. It does not check who made the entry, nor that a person confirmed it. The entry says so, and whoever can write the file can write that. Only a signature can show it (`TRUST.ESIG`).
 
-## Recommendation
+## Decision
 
-1. **A bus of its own.** `fid_bus::replay::ReplayBus` is another type than `Bus`. It has a command table, handlers and a state, and **no journal to append to**: no field, parameter or method of it takes one. It cannot be attached to a port, so no surface can call it.
-2. **One operation.** `replay(&VerifiedEntry, &ScratchState) -> Replayed`. The entry has been read from a journal and checked against its hash and commitments; `fid_journal::VerifiedEntry` cannot be made in another way. The bus takes the kind and the identity from it and makes the context of the handler itself. The context is never handed out, and neither is a principal.
-3. **The name.** The context says `recorded human`, not `human`: `HandlerCtx::principal` gives the recorded kind, because a handler may put it in an event, and `HandlerCtx::is_replay` is true.
-4. **The result is no entry.** `Replayed` holds the events, the outputs, the decisions and the hash that the entry would have. It holds no draft and no salts, and nothing turns it into an `AppendRequest`. The scratch project goes with the replay.
-5. **Rights are checked, not granted.** The bus asks the policy what this kind may do with this command. If a person could not have run it that way, or would have had to file a request, the entry is `DIVERGENT`: it cannot have come about as it says. The same holds for every other kind.
-6. **What is never run.** W3, S1, A0, X1, I1, D1 and M1, for every kind. For an entry of a person also every command that writes to an approved root. Each is `NOT_REPLAYABLE` with the reason. An import is run, because it reads the recorded copy and nothing outside the scratch project (REQ-CORE.RPL.EXEC.REPORT-012). If the copy is missing or has another digest, the entry says so; the original place is never read.
-7. **The report says it.** Next to `signature` and `trusted_head` comes `recorded_by`: the kinds of principal in the replayed entries, with the text that the replay did not check them. No surface shows the outcome without it.
+1. **A type of its own.** `fid_bus::recorded_run::RecordedRun` is another type than `Bus` (and than `fid_replay::ReplayBus`, the interface of the replay loop). It takes no journal and no permit for a network, and keeps none that a caller could reach. It cannot be attached to a port, so no surface can call it.
+2. **Two operations**, for a recorded command and for a recorded undo or redo. Each takes a `fid_journal::VerifiedEntry`: a header with its canonical hash and a payload that opens its commitments. Its fields are private. It comes from a journal that was read or from a function that makes the same checks. It proves that the parts belong together, not that anybody did what it says.
+3. **The context.** The command, its parameters, the kind and the identity come from the entry. The handler gets a context with the recorded kind, because it may put it in an event. Only the handlers of the shipped composition run, and only those that have been audited (D-076, 9). No context and no principal goes to the caller.
+4. **The result is no entry.** The caller gets the events, the outputs, the decisions and the names of the parts of the header in which the entry would differ. It gets no draft and no salts. Files that a command has prepared are discarded, never placed. The scratch project goes with the replay.
+5. **Rights are checked, not granted.** The policy is asked whether this kind may run this command. If not, or if it could only have filed a request, the entry cannot have come about as it says: `DIVERGENT`. That holds only if the entry names the registry of this program. Under another registry the rules may have been others, and the entry is `NOT_REPLAYABLE`, so that a later change of rules accuses nobody.
+6. **What is never run.** Every class but W1 and W2, for every kind. For an entry of a person also every command that writes to an approved root. Each is `NOT_REPLAYABLE` with the reason. `journal.protect_branch@1` is W3, so a project with a protected branch is "not everything checked", with that entry named.
+7. **Files.** An import is run, because it gets the recorded copy. Every file that is not recorded is refused before it is looked at, for a person too, who could otherwise name any path of the computer. If the copy is missing or has another digest, the entry says so.
+8. **The report says it.** `recorded_by` lists the kinds of principal in the replayed entries. For a person it adds: "The file says a person made these entries. This was not checked. IDENTICAL confirms the calculation, not an approval." No surface shows the outcome without it.
 
-## Who can call it
+## What this protects against, and what not
 
-Rust cannot allow one crate and refuse the others. Two things take the place of that:
+It keeps our own program from passing a replay off as a person by mistake: the type can commit nothing, and nothing that comes out of it can be committed as it is. It does **not** stop an agent or a program that has these crates. `Journal::append` accepts a draft that says `human` from whoever calls it, with or without this type. A journal that somebody made up without a signature can therefore replay as `IDENTICAL`, if its calculations are right.
 
-- The type gives nothing to a caller who has it: no context, no principal, no entry.
-- A test searches the sources of the workspace for the path `fid_bus::replay`. It may stand in `fid-replay` and in the replay module of `fid-compose` only. Any other crate fails it, also one that is added later: the test lists who may use the type and searches all the rest. It has a fixture that it must find.
+## Who can use it
 
-The list of presence providers and its test stay as they are. `ReplayBus` implements no `HumanPresence`.
+Rust cannot allow one crate and refuse the others. The type gives nothing usable to a caller who has it, and a test searches the sources of the workspace for its name. Only the replay module of `fid-compose` may use it. Any other file fails the test, also in a crate that is added later, and also with a renamed or grouped import, because the module and the types have names that occur nowhere else. The test has examples that it must find.
+
+The list of presence providers and its test stay as they are. `RecordedRun` implements no `HumanPresence`.
 
 ## Options
 
 | Option | For | Against |
 |---|---|---|
-| A. **A bus type that cannot commit** (proposed) | Separated by types. Rights are checked, so an entry that no person could have made is found | A second way through the pipeline, which has to share its stages with `Bus` or the two will drift apart |
+| A. **A bus type that cannot commit** (chosen) | Separated by types. Rights are checked, so an entry that no person could have made is found | A second way through the pipeline, which has to share its stages with `Bus` or the two will drift apart |
 | B. A presence provider that says yes on a scratch bus | Little code | It is a program that confirms a person to itself. One mistake in what it is attached to is a forged approval |
 | C. Run as a script and put the kind back in the events | Built today for new containers | Has to know every event that names a principal, and cannot run what only a person may |
 | D. As today | Nothing new | "Not everything checked" for nearly every project |
 
 ## Consequences
 
-- `CORE.BUS.PRIN` REQ-002 and REQ-006 get an exception for this bus: the kind comes from a verified entry, and a replay does not run as `system`.
-- The stages of `Bus::run` that both need become functions of their own: resolve, validate, authorise, precondition, handler, effects, and the build of the entry.
+- The stages of a commit are those of `Bus`: `RecordedRun` has one inside, over a journal that keeps the finished entry and appends nothing. So the two cannot drift apart.
+- `CORE.BUS.PRIN` REQ-006 gets an exception: a replay does not run as `system`, but with the kind that the entry names.
+- The rule that put the kind of a person back into the event of a new container is not needed any more.
 - Changes of agents can be replayed in the same way, once `fid-compose` has agent branches.
 - An export by a person stays unchecked. It writes nothing into the project, so no later entry depends on it.
 
 ## Acceptance
 
-- A project made by a person with containers, an import, a form map and a protected branch replays as `IDENTICAL`, and the report lists `human` under `recorded_by` as not checked.
-- An entry with the kind `human` for a command that a person cannot run that way, and an entry of an agent for a human-only command, are `DIVERGENT`.
-- An entry of each class in 6 is `NOT_REPLAYABLE` with its reason, and its handler does not run.
-- A `compile_fail` test: `ReplayBus` cannot be given to a port, takes no journal, and `Replayed` cannot be appended.
-- The source test finds a use of `fid_bus::replay` in another crate.
+- A project that a person made, with containers, an import and a form map, replays as `IDENTICAL`, and the report has the text of 8. With a protected branch the aggregate is `NOT_REPLAYABLE` and names `journal.protect_branch@1`.
+- An entry of a script for a command that only a person may run is `DIVERGENT` under the registry of this program and `NOT_REPLAYABLE` under another one. Its handler does not run.
+- An entry of W3 and an export of a person are `NOT_REPLAYABLE` with their reason, and their handlers do not run.
+- A replay for a person opens no file of the computer that the entry names.
+- A `compile_fail` test: a `RecordedRun` cannot be given to a port.
+- The source test finds a use of the type in another crate, also a renamed and a grouped one.
 - `ac6_the_workspace_ships_no_unlisted_presence_provider` passes unchanged.
-
-## Decision
-
-_Open._ Until it is accepted, such entries stay `NOT_REPLAYABLE` and the exit code stays 10.
