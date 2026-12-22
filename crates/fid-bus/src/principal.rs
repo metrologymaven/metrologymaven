@@ -359,7 +359,8 @@ impl ChannelKind {
             ChannelKind::Gui => PrincipalKind::Human,
             ChannelKind::Cli => PrincipalKind::Script,
             ChannelKind::Python => PrincipalKind::Script,
-            ChannelKind::Control => PrincipalKind::Script,
+            // A program or an agent may drive the app through it, and the bus cannot tell which.
+            ChannelKind::Control => PrincipalKind::Agent,
             ChannelKind::Mcp => PrincipalKind::Agent,
             ChannelKind::ServerMcp => PrincipalKind::Agent,
             ChannelKind::ServerSession => PrincipalKind::Script,

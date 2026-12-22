@@ -268,7 +268,7 @@ impl SessionHost {
 
     /// Opens a port of `kind` on `bus`: a new session from [`SessionTable::open_session`]
     /// labelled `label`, whose channel presents this host's OS user (REQ-002). The port starts
-    /// as `script` (`cli`, `python`, `control`) or `agent` (`mcp`).
+    /// as `script` (`cli`, `python`) or `agent` (`control`, `mcp`).
     pub fn open(self: &Arc<Self>, kind: PortKind, label: SessionId, bus: Arc<LocalBus>) -> Result<LocalPort, ApiError> {
         let key = self
             .write()

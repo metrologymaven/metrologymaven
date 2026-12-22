@@ -400,7 +400,7 @@ fn run_scripted_session_for_locale(
     locale_str: &str,
 ) -> SessionRunArtifacts {
     let harness = BusHarness::new(&format!("ac1-{locale_str}"));
-    let mut gui = harness.open_shell_bus(PortKind::Control, &format!("gui-session-{locale_str}"));
+    let mut gui = harness.open_shell_bus(PortKind::Cli, &format!("gui-session-{locale_str}"));
     let mut cli = harness.open_shell_bus(PortKind::Cli, &format!("cli-session-{locale_str}"));
     let mut mcp = harness.open_shell_bus(PortKind::Mcp, &format!("mcp-session-{locale_str}"));
 

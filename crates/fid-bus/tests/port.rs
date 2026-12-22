@@ -553,7 +553,7 @@ fn expected_kind(kind: PortKind) -> PrincipalKind {
     match kind {
         PortKind::Cli => PrincipalKind::Script,
         PortKind::Python => PrincipalKind::Script,
-        PortKind::Control => PrincipalKind::Script,
+        PortKind::Control => PrincipalKind::Agent,
         PortKind::Mcp => PrincipalKind::Agent,
     }
 }
@@ -890,7 +890,7 @@ fn ac10_control_and_mcp_ports_cannot_be_upgraded() {
     let without = host(None);
     let (store, bus) = project();
     for h in [&with, &without] {
-        for (kind, base) in [(PortKind::Mcp, PrincipalKind::Agent), (PortKind::Control, PrincipalKind::Script)] {
+        for (kind, base) in [(PortKind::Mcp, PrincipalKind::Agent), (PortKind::Control, PrincipalKind::Agent)] {
             let mut port = open(h, kind, &format!("{kind}-1"), &bus);
             let e = port.confirm_human().unwrap_err();
             assert_eq!(parts(&e), ("upgrade_refused", "channel", ApiStage::Session), "{kind}");
