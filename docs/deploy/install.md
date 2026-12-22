@@ -18,6 +18,9 @@ Check a download first: see [VERIFY.md](../../VERIFY.md).
 Automatic tests install and run the packages on Windows Server (standing in for Windows 10 and 11), on both
 Ubuntu versions and on macOS 15. Windows 10, Windows 11 and macOS 26 themselves have not been tried yet.
 
+You need no administrator rights: the `.msi` on Windows and the `.tar.gz` on Linux and macOS install for you
+alone.
+
 There is also an `.rpm`. It is tested on Fedora 43, which is not a supported system. No installer uses the
 network.
 
@@ -28,7 +31,8 @@ your `PATH`; open a new terminal to use it. Remove it under Settings, Apps.
 
 **Linux.** Unpack the `.tar.gz` and run `./install.sh` in the new folder. The program goes to
 `~/.local/share/fiducial/app`, with a link in `~/.local/bin`. Run the script of a newer version to upgrade; an
-older one stops unless you add `--downgrade`. If an upgrade fails, the old version stays. The last line it prints names the script that removes the program again.
+older one stops unless you add `--downgrade`. If an upgrade fails, for example because the disk is full, the
+old version stays. The last line it prints names the script that removes the program again.
 
 **macOS.** Unpack the `.tar.gz` and follow `docs/INSTALL.md` in it: its commands copy the program to
 `~/.local/opt` and link it in `~/.local/bin`. To upgrade, remove the old version first.
