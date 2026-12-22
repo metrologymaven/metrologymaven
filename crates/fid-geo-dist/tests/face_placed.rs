@@ -132,3 +132,79 @@ fn no_sign_beyond_an_apex() {
         assert_eq!((s.hits, s.sign_undefined, s.min_signed, s.max_signed, s.mean_signed), (4, 4, None, None, None));
     }
 }
+
+/// Lead-in cones down to a hundredth of a degree: a query above the apex is as near to the other
+/// nappe as to the apex, but that nappe is no part of the face. It never answers, so the sign is
+/// refused there and right everywhere else.
+#[test]
+fn above_the_apex_of_a_flat_cone() {
+    let r = 10.0;
+    let mut rng = Rng::new("flat-cone");
+    let mut out = Vec::new();
+    for angle in [0.01_f64, 0.1, 1.0, 5.0, 31.0] {
+        let slope = angle.to_radians().tan();
+        let h = r * slope;
+        let shape = Shape::Cone(r, 0.0, h);
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+            let body = shape.body(at).unwrap().body;
+            let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+            for i in 0..60 {
+                // From 0.1 nm to 100 mm above the apex, on the axis and out to three times the
+                // cone of normals.
+                let up = 10f64.powf(rng.within(-7.0, 2.0));
+                let ratio = if i % 3 == 0 { 0.0 } else { rng.within(0.0, 3.0) };
+                let turn = rng.within(0.0, 6.0);
+                let rho = ratio * up * slope;
+                let l = [rho * turn.cos(), rho * turn.sin(), h + up];
+                // The placed query is rounded by about 1e-14 mm.
+                if (ratio - 1.0).abs() * up * slope < 1e-10 {
+                    continue;
+                }
+                let hit = match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
+                    Ok(Projection::Hit(hit)) => hit,
+                    // At some placements the seam into the apex has no pcurve: refused, not wrong.
+                    Err(e) if format!("{e:?}").contains("PcurveFailed") => continue,
+                    got => panic!("{got:?}"),
+                };
+                let off = hit.distance * 1e3 - shape.sdf(l);
+                // Outside the cone of normals the foot is on the face. GEO.DIST.FACE.INCID still
+                // refuses the sign where the foot is within a millionth of the base radius of the axis.
+                let foot = at.local(hit.foot.map(|x| x * 1e3));
+                let near = foot[0].hypot(foot[1]) < 1.001e-6 * r;
+                let refused = HitSign::Cad(SignStatus::Undefined(SignUndefined::Degenerate));
+                let sign = match hit.sign {
+                    HitSign::Cad(SignStatus::Outside) => ratio > 1.0,
+                    s => s == refused && (ratio < 1.0 || near),
+                };
+                if off.abs() > TOL_MM || !sign {
+                    out.push(format!("{angle} deg {at:?} at {l:?} ({up:e} mm up, {ratio}): {off:e} mm, {hit:?}"));
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{} faults, first {}", out.len(), out[0]);
+}
+
+/// A line that passes 5 nm over the apex of a flat cone meets the other nappe tens of micrometres
+/// away, but not the cone; a line through the apex meets it there.
+#[test]
+fn a_line_over_the_apex_of_a_flat_cone_misses_it() {
+    let h = 10.0 * 0.01_f64.to_radians().tan();
+    let shape = Shape::Cone(10.0, 0.0, h);
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+        let body = shape.body(at).unwrap().body;
+        let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+        let line = |up: f64| {
+            let from = metres(at.point([-20.0, 0.0, h + up]));
+            t.project_along(from, at.dir([1.0, 0.0, 0.0]), &ProjectionOptions::default())
+        };
+        // At some placements the seam into the apex has no pcurve: refused, not wrong.
+        if format!("{:?}", (line(0.0), line(5e-6))).contains("PcurveFailed") {
+            continue;
+        }
+        let along = |up: f64| line(up).unwrap();
+        assert_eq!(along(5e-6), Projection::NoHit, "{at:?}");
+        let Projection::Hit(hit) = along(0.0) else { panic!("{at:?}: no hit at the apex") };
+        assert!((hit.distance * 1e3 - 20.0).abs() < 1e-4, "{at:?}: {}", hit.distance * 1e3);
+    }
+}

@@ -59,8 +59,11 @@
 //! **Cone nappes** (added by GEO.DIST.FACE.BODY): GEO.CAD.TOPO.TRIM does not treat a cone's
 //! apex line `v = v_apex` (`r0 + v tan a = 0`) as boundary, so a candidate on the other nappe
 //! of a face whose trim lies on one nappe could classify Inside. When every trimming segment
-//! end lies on one side of `v_apex` (beyond [`DEFAULT_TOL_M`]), a candidate more than
-//! `topo_tol_m` (in `v`) on the other side is dropped before classification ([`cone_nappe`]).
+//! end lies on one side of `v_apex` (farther than [`DEFAULT_TOL_M`] along the generators), a
+//! candidate on the other side is dropped before classification ([`cone_nappe`]), without any
+//! tolerance: the normal of the other nappe points the opposite way, and on a flat cone a foot
+//! `h` past the apex along the axis lies `h / tan(base angle)` from it. The apex is a candidate of
+//! its own, so what rounding drops there costs no distance.
 //!
 //! # Choice
 //!
@@ -706,7 +709,7 @@ impl<'a> FaceProjector<'a> {
     /// (the band then meets only a boundary that is not an edge, a pole) keep it.
     fn inside(&self, uv: [f64; 2], x: [f64; 3], tol: f64) -> Result<bool, FaceError> {
         if let Some((va, side)) = self.nappe {
-            if (uv[1] - va) * side < -tol {
+            if (uv[1] - va) * side < 0.0 {
                 return Ok(false);
             }
         }
@@ -1073,21 +1076,23 @@ impl<'a> FaceProjector<'a> {
 }
 
 /// The nappe of a cone face with radius `r0` at `v = 0` and half-angle `a`: `(v_apex, +1)`
-/// when every trimming segment end of `trim` lies at `v >= v_apex - DEFAULT_TOL_M` and some
-/// beyond `v_apex + DEFAULT_TOL_M`, `(v_apex, -1)` for the mirror case, else `None` (no
-/// segments, or segments on both nappes). `v_apex = -(r0 / tan a)`.
+/// when no trimming segment end of `trim` lies more than [`DEFAULT_TOL_M`] below `v_apex` along
+/// the generators and some lies that far above, `(v_apex, -1)` for the mirror case, else `None`
+/// (no segments, or segments on both nappes). `v_apex = -(r0 / tan a)`.
 pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
     let ta = fid_num::f::tan(half_angle).ok()?;
     let va = -(r0 / ta);
-    if !va.is_finite() {
+    let slant = fid_num::f::hypot(1.0, ta).ok()?;
+    if !(va.is_finite() && slant.is_finite()) {
         return None;
     }
     let (mut pos, mut neg) = (false, false);
     for s in trim.segments() {
         for v in [s.a[1], s.b[1]] {
-            if v > va + DEFAULT_TOL_M {
+            let along = (v - va) * slant;
+            if along > DEFAULT_TOL_M {
                 pos = true;
-            } else if v < va - DEFAULT_TOL_M {
+            } else if along < -DEFAULT_TOL_M {
                 neg = true;
             }
         }
