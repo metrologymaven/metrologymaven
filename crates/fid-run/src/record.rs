@@ -137,6 +137,9 @@ pub struct RunRecord {
     /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
     /// member of the record.
     pub(crate) unrecorded: BTreeSet<String>,
+    /// The last row with an entry in the list of steps that the outcome has ([`crate::steps`]); it is no
+    /// member of the record either.
+    pub(crate) last_row: Option<CValue>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -204,6 +207,11 @@ impl RunRecord {
     /// The files that steps name with a placeholder, under the names of this run.
     pub fn step_files(&self) -> &BTreeMap<String, Digest> {
         &self.step_files
+    }
+
+    /// The row of the last step that wrote an entry, once the run has ended.
+    pub fn last_row(&self) -> Option<&CValue> {
+        self.last_row.as_ref()
     }
 
     /// The files that steps read and that the record does not name, once the run has ended.
@@ -378,6 +386,7 @@ impl RunRecord {
             shared_files: read_files(o, "shared_files")?,
             step_files: read_files(o, "step_files")?,
             unrecorded: BTreeSet::new(),
+            last_row: None,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,

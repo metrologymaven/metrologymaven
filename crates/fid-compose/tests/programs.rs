@@ -2960,6 +2960,117 @@ fn the_outcome_of_a_run_lists_its_steps() {
     assert_eq!(rows, expected);
 }
 
+/// A desk that copies the project at the start of step 3, as if the process ended there.
+struct CutOff {
+    from: std::path::PathBuf,
+    to: std::path::PathBuf,
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(|e| e.unwrap()) {
+        if e.file_type().unwrap().is_dir() {
+            copy_folder(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+impl RunHost for CutOff {
+    fn event(&mut self, _: &RunEvent, p: Option<Progress>) {
+        if p.is_some_and(|p| p.index == 3) {
+            copy_folder(&self.from, &self.to);
+        }
+    }
+    fn wait(&mut self, _: &str) {}
+}
+
+impl RunDesk for CutOff {
+    fn control(&mut self) -> RunControl {
+        RunControl::new()
+    }
+}
+
+/// AUTO.RUN.PLAY.STATE, REQ-006, and the lists of runs and batches: what the journal says of them after
+/// the end, after the process was cut off, and to another process.
+#[test]
+fn runs_and_batches_can_be_looked_up() {
+    let base = two_parts("programs-look-up");
+    let mut t = open(&base, true);
+    let group = format!(
+        r#"{{"args":{{"name":{{"literal":"G"}}}},"command":"project.create_group","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(2)
+    );
+    let main = [importing(1, INPUT_1), group, exporting_to(3, OUT)].join(",");
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let list = |t: &mut Track, args: &[(&str, CValue)]| done(send(t, "program.list_runs@1", obj(args)));
+    let show = |t: &mut Track, args: &[(&str, CValue)]| send(t, "program.show_batch@1", obj(args));
+    let state = |t: &mut Track, run: &str| send(t, "program.get_run_state@1", obj(&[("run", s(run))]));
+    assert_eq!(field(&list(&mut t, &[]), "total"), Some(CValue::Num(0.0)));
+    assert!(refused(show(&mut t, &[])).1.contains("batch_not_found"));
+    assert!(refused(state(&mut t, WRITTEN)).1.contains("run_not_found"));
+
+    let single = done(send(&mut t, "program.run@1", obj(&[("program", s(WRITTEN)), input("part1")])));
+    let row = |file: &str, serial: &str| obj(&[input(file), ("serial", s(serial))]);
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    let rows = CValue::Arr(vec![row("part1", "A"), row("bad", "B")]);
+    let ran = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))])));
+    assert_eq!(states(&ran), ["succeeded", "failed"]);
+    assert_eq!(done(show(&mut t, &[])), ran);
+    let batch = [("batch", s(&text(&ran, "batch_id")))];
+    assert_eq!(done(show(&mut t, &batch)), ran);
+
+    // Newest first, with the row of the batch.
+    let shown = list(&mut t, &[]);
+    let line =
+        |r: &CValue| (text(r, "state"), text_at(r, &["serial"]), field(r, "batch").and_then(|b| field(&b, "row")));
+    let lines = |v: &CValue| {
+        let Some(CValue::Arr(runs)) = field(v, "runs") else { panic!() };
+        runs.iter().map(line).collect::<Vec<_>>()
+    };
+    let (a, b) = (
+        ("succeeded".to_string(), Some("A".into()), Some(CValue::Num(1.0))),
+        ("failed".to_string(), Some("B".into()), Some(CValue::Num(2.0))),
+    );
+    let all = lines(&shown);
+    assert_eq!((&all[0], &all[1], all[2].0.as_str(), all.len()), (&b, &a, "succeeded", 3));
+    assert_eq!(lines(&list(&mut t, &batch)), [b, a]);
+    let limited = list(&mut t, &[("limit", CValue::Num(1.0))]);
+    assert_eq!((lines(&limited).len(), field(&limited, "total")), (1, Some(CValue::Num(3.0))));
+    assert!(lines(&list(&mut t, &[("program", s(READING))])).is_empty());
+
+    // The last entry of an ended run is that of its export, with the step.
+    let ended = done(state(&mut t, &text(&single, "run_id")));
+    assert_eq!((text(&ended, "state"), text(&ended, "stage")), ("succeeded".into(), text(&single, "stage")));
+    assert_eq!(text_at(&ended, &["last_committed", "command"]).unwrap(), "export.results_aqdef@1");
+    assert_eq!(text_at(&ended, &["last_committed", "step"]), Some(written_step(3)));
+    drop(t);
+
+    let desk = CutOff { from: base.join("p"), to: base.join("cut/p") };
+    let mut h = host(confirming_host(), PortKind::Cli, both_roots(&base)).with_run_desk(Box::new(desk));
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let ran =
+        done(send(&mut tracker(h.into_transport()), "program.run@1", obj(&[("program", s(WRITTEN)), input("part2")])));
+    for (mode, expected) in
+        [(OpenMode::Read, ("running", "no_outcome_yet")), (OpenMode::Write, ("failed", "interrupted"))]
+    {
+        let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
+        h.open_project(ProjectRef::Handle("root:work/cut/p".to_string()), mode).unwrap();
+        let mut t = tracker(h.into_transport());
+        let cut = done(state(&mut t, &text(&ran, "run_id")));
+        assert_eq!((text(&cut, "state").as_str(), text(&cut, "reason").as_str()), expected);
+        // It got as far as the group. Which step wrote it, only an outcome says.
+        assert_eq!(text_at(&cut, &["last_committed", "command"]).unwrap(), "project.create_group@1");
+        assert_eq!(text_at(&cut, &["last_committed", "step"]), None);
+    }
+}
+
 /// A desk that keeps the summary of a cycle, as the kiosk does.
 struct Tally(Arc<Mutex<fid_kiosk::cycle::Summary>>);
 

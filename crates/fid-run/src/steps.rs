@@ -48,6 +48,14 @@ impl SentStep {
     }
 }
 
+/// `steps`, if they are not too many for a list; else why there is none.
+pub(crate) fn listable(steps: &[SentStep]) -> Result<&[SentStep], String> {
+    if steps.len() <= MAX_STEPS {
+        return Ok(steps);
+    }
+    Err(format!("the run sent {} steps, and a list has at most {MAX_STEPS}", steps.len()))
+}
+
 /// The command (`name@major`) of every step of `program` that sends one, by step ID.
 pub(crate) fn commands(program: &Program) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -123,6 +131,30 @@ mod tests {
         let id = Uuid7::parse(&format!("0190d000-0000-7000-8000-0000000000{step:02}")).unwrap();
         let key = StepKey { step_id: id, iteration_path: vec![entry.unwrap_or_default().into()] };
         SentStep { key, entry: entry.map(hash), result: result.map(hash) }.to_value()
+    }
+
+    /// The longest list there may be passes the check, and one step more gives no list but the reason.
+    #[test]
+    fn a_list_has_a_limit_and_says_so() {
+        let id = Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();
+        let digest = |i: u32| Digest::from_bytes(fid_canon::digest_bytes(&i.to_be_bytes()).0);
+        let sent = |i: u32| {
+            let key = StepKey { step_id: id, iteration_path: vec![i] };
+            SentStep { key, entry: Some(digest(i)), result: None }
+        };
+        let most = u32::try_from(MAX_STEPS).unwrap();
+        let mut steps: Vec<SentStep> = (0..most).map(sent).collect();
+        let rows: Vec<CValue> = listable(&steps).unwrap().iter().map(SentStep::to_value).collect();
+        let entries: Vec<_> = (0..most).map(|i| (digest(i), "a.make@1")).collect();
+        let program = BTreeMap::from([(id.to_string(), "a.make@1".to_owned())]);
+        check(&rows, &entries, &program, true).unwrap();
+        // The entry has the list twice, and a payload has 8 MiB.
+        let bytes = fid_canon::to_canonical_bytes(&CValue::Arr(rows)).unwrap().len();
+        assert!(2 * bytes < 8 * 1024 * 1024, "{bytes}");
+
+        steps.push(sent(most));
+        let why = listable(&steps).unwrap_err();
+        assert_eq!(why, "the run sent 20001 steps, and a list has at most 20000");
     }
 
     /// D-109, 5: nothing that the journal does not bear out.

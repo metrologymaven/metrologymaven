@@ -59,11 +59,17 @@ pub struct Seen {
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
     read: Mutex<Read>,
+    /// Whether the project is open for writing here.
+    writable: bool,
 }
 
 impl Seen {
-    pub(crate) fn new(store: Arc<Store>, undoable: BTreeSet<String>) -> Seen {
-        Seen { store, undoable, read: Mutex::new(Read::nothing()) }
+    pub(crate) fn new(store: Arc<Store>, undoable: BTreeSet<String>, writable: bool) -> Seen {
+        Seen { store, undoable, read: Mutex::new(Read::nothing()), writable }
+    }
+
+    pub(crate) fn is_writable(&self) -> bool {
+        self.writable
     }
 
     /// Reads what is new and answers from all of it.
@@ -240,7 +246,7 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
     let store = Arc::new(store);
     let text = |e: BusError| e.to_string();
     let undoable = BTreeSet::from(["project.create_group@1".to_owned()]);
-    let steps = Seen::new(Arc::clone(&store), undoable.clone());
+    let steps = Seen::new(Arc::clone(&store), undoable.clone(), false);
     let mut count = 0usize;
     loop {
         let more = steps.with_limit(Some(1), |r| (r.at.map(|a| a.0), r.tree.clone())).map_err(text)?;
@@ -255,7 +261,7 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
             steps.with_limit(Some(0), |r| r.identities(head)).map_err(text)?;
         }
     }
-    let whole = Seen::new(Arc::clone(&store), undoable.clone());
+    let whole = Seen::new(Arc::clone(&store), undoable.clone(), false);
     let table = fid_journal::replay_branches_store(&store, RECORD_STREAM).map_err(|e| e.to_string())?;
     let tree = undo_store(&store, RECORD_STREAM, |id, major| undoable.contains(&format!("{id}@{major}")));
     let tree = tree.map_err(|e| format!("{e:?}"))?;

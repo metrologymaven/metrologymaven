@@ -53,7 +53,7 @@ pub const MAX_ENTRIES: usize = 1_000;
 pub const MAX_TABLE_BYTES: usize = 4 * 1024 * 1024;
 
 const ID: &str = r#""type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$""#;
-const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{
+pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{
   "batch_id":{"type":"string"},
   "results_table":{"type":"object","additionalProperties":false,"required":["header","rows"],"properties":{"header":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{

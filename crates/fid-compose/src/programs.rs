@@ -285,6 +285,10 @@ impl RunProject for Host {
         crate::run_stage::open(view, self.namespace, record, shared)
     }
 
+    fn is_writable(&self) -> bool {
+        self.seen.as_ref().is_some_and(|s| s.is_writable())
+    }
+
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
         self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
     }

@@ -42,7 +42,7 @@ use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, 
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
 use crate::record::RunRecord;
-use crate::steps::{SentStep, MAX_STEPS};
+use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
@@ -604,12 +604,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     host.sent(&port.sent);
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
-    let listed = match port.sent.as_slice() {
-        steps if steps.len() <= MAX_STEPS => finalise_with(bus, target, outcome, Some(Ok(steps))),
-        steps => Err(ExecError::Bus(BusError::Precondition(
-            PreconditionReason::False,
-            Detail::new(&format!("the run sent {} steps, and a list has at most {MAX_STEPS}", steps.len())),
-        ))),
+    let listed = match listable(&port.sent) {
+        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps))),
+        Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
     let steps_missing = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {

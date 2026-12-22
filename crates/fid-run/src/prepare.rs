@@ -350,6 +350,7 @@ pub fn prepare_run(
         shared_files: BTreeMap::new(),
         step_files: BTreeMap::new(),
         unrecorded: BTreeSet::new(),
+        last_row: None,
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

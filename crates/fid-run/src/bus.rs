@@ -108,6 +108,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
+    defs.extend(crate::play::state::command_defs()?);
     Ok(defs)
 }
 
@@ -132,6 +133,8 @@ pub trait RunProject: ProgramHost {
     fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String>;
     /// The namespace of the project's derived IDs.
     fn namespace(&self) -> fid_project::Uuid;
+    /// Whether this process has the project open for writing, which only one can have.
+    fn is_writable(&self) -> bool;
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
@@ -589,6 +592,10 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         record.unrecorded =
             files.iter().map(handle).collect::<Option<_>>().ok_or_else(|| refuse("a file has no handle"))?;
     }
+    if let Some(CValue::Arr(rows)) = body.get("steps") {
+        let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
+        record.last_row = rows.iter().rfind(wrote).cloned();
+    }
     runs.insert(id, record);
     Ok(())
 }
@@ -602,7 +609,7 @@ fn run_of(branch: &str) -> Option<Uuid7> {
 
 /// The commands of a run's branch that are no step of its program: its start, an operator's answer, and a
 /// request that the bus files in place of a step.
-const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
+pub(crate) const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
 
 struct Start(Arc<dyn RunProject>);
 
@@ -734,6 +741,7 @@ impl Handler for Finalise {
 /// Registers the handlers of this crate for the branch of `project`.
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
     crate::batch::register(set, project)?;
+    crate::play::state::register(set, project)?;
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
     set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
     set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;

@@ -562,7 +562,10 @@ impl Composition {
         let history = Arc::new(History {
             store: Arc::clone(&scan),
             seen: Mutex::new(None),
-            folds: Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone())),
+            folds: {
+                let writable = matches!(project.inner, Inner::Writable { .. });
+                Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone(), writable))
+            },
             undoable,
         });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
