@@ -27,8 +27,10 @@
 //! approximates offset surfaces by NURBS with a recorded sampled error.
 //!
 //! The [`brep`] module (spec node `IO.CAD.STEP.BREP`) builds GEO CAD bodies from the topology,
-//! lists what it had to omit and every defect it found, and repairs nothing.
+//! lists what it had to omit and every defect it found, and repairs nothing. The [`asm`] module
+//! (spec node `IO.CAD.STEP.ASM`) reads the parts, their occurrences and the placement of each.
 
+pub mod asm;
 pub mod brep;
 mod error;
 pub mod geom;
@@ -38,6 +40,7 @@ mod print;
 mod real;
 mod text;
 
+pub use asm::{read_products, AsmError, ProductTree};
 pub use brep::{build_brep, BrepBuild, BrepError, BrepOptions};
 pub use error::{Bound, StepError};
 pub use geom::{map_geometry, GeomError, GeomMap, GeomOptions};
