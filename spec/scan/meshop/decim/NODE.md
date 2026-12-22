@@ -43,12 +43,13 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 ## Requirements
 
 - **REQ-SCAN.MESHOP.DECIM-001** When `mesh.thin@1` or `mesh.refine@1` runs, the system shall create a new mesh version through the `MeshOp` contract and shall leave the input mesh bit-identical.
-- **REQ-SCAN.MESHOP.DECIM-002** When thinning runs with a maximum chordal deviation d in metres, no output vertex shall lie further than d from the input mesh surface, and the result shall report the largest such distance.
+- **REQ-SCAN.MESHOP.DECIM-002** When thinning runs with a maximum chordal deviation d in metres, no output vertex shall lie further than d from the input mesh surface, no input vertex shall lie further than d from the output surface, and the result shall report both largest distances. Both hold at vertices: between them the surfaces can be further apart, which the names of the reported values say.
 - **REQ-SCAN.MESHOP.DECIM-003** When thinning runs with a target triangle count N, the output shall have at most N triangles unless the deviation bound, boundary preservation or manifoldness prevents further collapse, in which case the result shall report the reason and the achieved count.
 - **REQ-SCAN.MESHOP.DECIM-004** Thinning shall not create non-manifold edges or flip any triangle normal by more than 90° relative to its pre-collapse orientation.
 - **REQ-SCAN.MESHOP.DECIM-005** When refining runs with a target edge length L in metres, no output edge shall be longer than L, and every new vertex shall lie on the input surface (planar subdivision of input triangles).
 - **REQ-SCAN.MESHOP.DECIM-006** Thinning and refining shall be determinism class D0.
 - **REQ-SCAN.MESHOP.DECIM-007** Thinning a 10⁸-triangle mesh to 10⁷ triangles shall complete within a published time and memory budget on reference hardware, initially 300 s and 24 GiB [unverified].
+- **REQ-SCAN.MESHOP.DECIM-008** Thinning shall report the two distances of REQ-002 also when only a target count is given, and shall record the larger one with the new mesh version. When a comparison, section or thickness command reads a mesh that comes from a thinned one, its report shall name that mesh and the distance.
 
 ## Acceptance criteria
 
@@ -58,6 +59,7 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 - **AC-4** Given `fixtures/scan/mesh_closed_cube`, when `fid mesh refine --max-edge 0.01` runs on a 100 mm cube, then every edge is ≤ 10 mm and every vertex lies on a cube face within 1e-12 m.
 - **AC-5** (error path) Given `--max-deviation -1` or `--target 0`, the command fails with `scan.mesh.invalid_parameter` and journals nothing.
 - **AC-6** (replay) Given the journal from AC-1, exact-mode replay on a different thread count yields `IDENTICAL`.
+- **AC-7** Given a plate with a 0.5 mm high bump that is thinned to a target of 1 triangle, the reported distance from the input to the output is at least 0.4 mm if the bump is gone, and a comparison with the thinned mesh names it.
 
 ## Design
 
