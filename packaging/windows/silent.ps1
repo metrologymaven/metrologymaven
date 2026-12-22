@@ -176,8 +176,13 @@ try {
 
     'the same folder for two programs, and one of them removed'
     $shared = Join-Path $env:SystemDrive '\MM shared'
-    foreach ($p in $fid, $verify) { Invoke-Step install $p.Path $p.Number @("INSTALLDIR=`"$shared`"") }
-    foreach ($p in $fid, $verify) { Assert-Runs $p $shared }
+    foreach ($dist in $Old, $New) {
+        $both = $programs | ForEach-Object { Find-Msi $dist $_ }
+        foreach ($p in $both) { Invoke-Step install $p.Path $p.Number @("INSTALLDIR=`"$shared`"") }
+        foreach ($p in $both) { Assert-Runs $p $shared }
+        # Nothing of the version before.
+        if (@(Get-PathEntry).Count -ne 2) { throw "PathWrong: $(Get-PathEntry)" }
+    }
     foreach ($p in $programs) { Assert-Gone (Join-Path $base $p) }
     # The removals do not need to be told where it is.
     Invoke-Step uninstall $verify.Path $verify.Number
