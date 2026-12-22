@@ -610,6 +610,31 @@ impl Reader for FlipReader<'_> {
     }
 }
 
+/// A reader with a defect.
+struct Panics(TestPoints);
+impl Reader for Panics {
+    fn format(&self) -> &FormatId {
+        self.0.format()
+    }
+    fn info(&self) -> &ReaderInfo {
+        self.0.info()
+    }
+    fn read(&self, _: &CValue, _: &mut StageSink<'_, '_>, _: &mut ReportBuilder) -> Result<(), IoError> {
+        panic!("a defect of this reader")
+    }
+}
+
+/// A panic of a reader fails its import and not the program.
+#[test]
+fn a_reader_that_panics_fails_its_import() {
+    let tmp = Tmp::new("panics");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = ImportCommand::new(Panics(test_points()), &[]).unwrap();
+    let e = env(&reg, &roots, &tree, Principal::Agent);
+    let err = cmd.prepare(&e, &ImportParams::new("root://in/ok.ftp"), None).unwrap_err();
+    assert_eq!((err.code(), err.bus_code()), ("reader_crashed", ("internal", "handler_failed")));
+}
+
 /// Cancellation inside the bounded source: the real flag, flipped mid-read, fails the very
 /// next read of the file and the import is `cancelled` with nothing to commit.
 #[test]

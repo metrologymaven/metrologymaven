@@ -209,7 +209,7 @@ impl ImportError {
             ImportError::Reader(e) => match e {
                 IoError::Malformed { .. } | IoError::TruncatedFile { .. } | IoError::LimitExceeded { .. } => e.code(),
                 // A reader that needs the unit to read at all finds this before the stage does.
-                IoError::UnitRequired | IoError::UnitConflict => e.code(),
+                IoError::UnitRequired | IoError::UnitConflict | IoError::ReaderCrashed => e.code(),
                 _ => "reader_failed",
             },
             ImportError::Diagnostic { code, .. } => code,
@@ -659,6 +659,11 @@ impl<'s> StageSink<'s, '_> {
         self.refusal = Some(ImportError::Diagnostic { code, at, details });
         IoError::Malformed { at: at.unwrap_or_default(), reason: code }
     }
+    /// The flag that cancels the import, for work that reads no file and stages nothing.
+    pub fn cancel_flag(&self) -> Option<&'s AtomicBool> {
+        self.cancel
+    }
+
     /// The file, through the cancellable, hashing, bounded source. Its budget
     /// ([`HashingSource::budget_mut`]) is the one budget of the import.
     pub fn source(&mut self) -> &mut ImportSource<'s> {
@@ -1602,7 +1607,10 @@ fn prepare_with<R: Reader + ?Sized>(
         cancelled: false,
         file_label: file_label(&params.source),
     };
-    let r = reader.read(&options, &mut sink, &mut report);
+    // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
+    // not the program that has the project open.
+    let work = std::panic::AssertUnwindSafe(|| reader.read(&options, &mut sink, &mut report));
+    let r = std::panic::catch_unwind(work).unwrap_or(Err(IoError::ReaderCrashed));
     if sink.cancelled || is_set(env.cancel) {
         return Err(ImportError::Cancelled);
     }
