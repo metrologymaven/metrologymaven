@@ -644,10 +644,10 @@ fn plan(
     // 2. Admin flag (REQ-005, REQ-006).
     let admin_command = command == SET_ADMIN_VALUE;
     if decl.admin() && !admin_command {
-        if let Some(v) = value {
-            // Whoever follows the answer must not write a value that stops every command.
-            validate_value(decl.schema(), v)
-                .map_err(|e| SettingsError::Validation(format!("value fails the schema of {key} {e}")))?;
+        // Whoever follows the answer must not write a value that stops every command.
+        if let Some(Err(e)) = value.map(|v| validate_value(decl.schema(), v)) {
+            let why = format!("{key} is an admin setting, and this value fails its schema {e}; nothing was changed");
+            return Err(SettingsError::AdminSetting(why));
         }
         return Err(SettingsError::AdminSetting(format!(
             "{key} is an admin setting: {}",

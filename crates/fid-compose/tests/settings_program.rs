@@ -73,7 +73,8 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     // A value that would stop every command is not one to write.
     for bad in ["5", r#"[{"id":"work","kind":"export","path":"work"}]"#] {
         let (code, message) = no(&["set-value", "--key", "bus.fs_roots", "--scope", "machine", "--value", bad]);
-        assert!(code == ErrorCode::ValidationError && !message.contains("by hand"), "{message}");
+        assert!(matches!(code, ErrorCode::ValidationError | ErrorCode::PolicyRefused), "{message}");
+        assert!(!message.contains("goes into") && message.contains("bus.fs_roots"), "{message}");
     }
     assert!(!journal(&pc).exists());
 
