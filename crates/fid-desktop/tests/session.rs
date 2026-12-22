@@ -28,7 +28,25 @@ fn ac1_a_project_with_two_point_sets_is_shown_and_not_changed() {
     for (id, name) in [(&flat, "Reference sheet"), (&wave, "Measured sheet")] {
         assert_eq!(ax.get_str(&format!("viz.tree/{id}")).unwrap().name, name);
     }
+    // The selection colour shows which pixels of the 3D view belong to which set.
+    let slot = pixels_of(&still);
+    let [a, b] = [&flat, &wave].map(|id| {
+        session.activate(&format!("viz.tree/{id}"));
+        let marked = common::still(&mut session, &mut view, [1280, 800]);
+        let marked = pixels_of(&marked);
+        (0..slot.len()).filter(|i| slot[*i] != marked[*i]).collect::<std::collections::BTreeSet<_>>()
+    });
+    let (only_a, only_b) = (a.difference(&b).count(), b.difference(&a).count());
+    assert!(only_a > 200 && only_b > 200, "{only_a} and {only_b} pixels");
     assert_eq!(project.entries(), before);
+}
+
+/// The pixels of the 3D view.
+fn pixels_of(still: &fid_desktop::still::Still) -> Vec<[u8; 4]> {
+    let slot = still.frame.viewports[0].rect;
+    let row = |y: usize| (slot.x as usize..slot.right() as usize).map(move |x| (y * 1280 + x) * 4);
+    let at = (slot.y as usize..slot.bottom() as usize).flat_map(row);
+    at.map(|i| still.rgba[i..i + 4].try_into().unwrap()).collect()
 }
 
 #[test]

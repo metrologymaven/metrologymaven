@@ -1,5 +1,6 @@
 //! `VIZ.SHELL.DOCK.WINDOW` AC-3: the real window on a virtual display, against the headless
-//! image. Runs where `Xvfb` is installed and says so where it is not.
+//! image. It fails where `Xvfb` is missing: a test that did not run is not a pass.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::Project;
@@ -40,10 +41,8 @@ fn png(file: &Path) -> Vec<[u8; 3]> {
 #[test]
 fn ac3_the_window_shows_the_panels_and_the_view() {
     let demo = Path::new(env!("CARGO_BIN_EXE_fid-desktop")).with_file_name("examples").join("demo");
-    if !cfg!(target_os = "linux") || !demo.exists() || Command::new("Xvfb").arg("-help").output().is_err() {
-        println!("skipped: needs Linux, Xvfb and the `demo` example of this crate");
-        return;
-    }
+    assert!(demo.exists(), "build the example first: cargo build -p fid-desktop --example demo");
+    assert!(Command::new("Xvfb").arg("-help").output().is_ok(), "AC-3 needs a virtual display: install Xvfb");
     let project = Project::new("window");
     let folder = &project.0;
     let expected = folder.join("expected.png");

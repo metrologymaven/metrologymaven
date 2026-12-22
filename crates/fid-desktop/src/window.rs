@@ -1,14 +1,14 @@
 //! The OS window and its event loop (REQ-VIZ.SHELL.DOCK.WINDOW-002, -004 .. -006, -008).
 use crate::input::{Key, Mods};
-use crate::paint::{Fonts, Frame, Target};
+use crate::paint::{Fonts, Frame};
+use crate::pointer::{Button, Pointer, Redraw};
 use crate::present::{CpuPresenter, GpuPresenter};
-use crate::session::{pixels, Drag, Session};
+use crate::session::{pixels, Session};
 use crate::still;
 use crate::view3d::View3d;
 use crate::DesktopError;
 use accesskit_winit::{Adapter, Event as AxEvent, WindowEvent as AxWindowEvent};
 use fid_render::frame::graph::WgpuSource;
-use fid_shell::SelectMode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -29,21 +29,14 @@ pub struct Options {
     pub cpu: bool,
 }
 
-/// A pointer that moved less than this between press and release did not drag, in pixels.
-const CLICK_SLOP: f64 = 3.;
 /// The time between two frames of a moving camera.
 const TICK: Duration = Duration::from_millis(16);
 
 enum Output {
     Gpu(Box<GpuPresenter>),
     Cpu(Box<CpuPresenter>),
-}
-
-struct Press {
-    button: MouseButton,
-    at: [f64; 2],
-    last: [f64; 2],
-    in_view: bool,
+    /// Between two outputs.
+    None,
 }
 
 struct Shown {
@@ -64,9 +57,8 @@ struct App {
     painted: u64,
     /// The panels must be painted again.
     dirty: bool,
-    cursor: [f64; 2],
     mods: Mods,
-    press: Option<Press>,
+    pointer: Pointer,
     ticked: Instant,
     started: Instant,
     proxy: EventLoopProxy<AxEvent>,
@@ -90,9 +82,8 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         frame: None,
         painted: 0,
         dirty: true,
-        cursor: [0.; 2],
         mods: Mods::default(),
-        press: None,
+        pointer: Pointer::default(),
         ticked: now,
         started: now,
         proxy: events.create_proxy(),
@@ -157,11 +148,18 @@ impl App {
                 let slot = frame.viewports.first().map(|v| v.rect);
                 if let Some(rect) = slot {
                     let state = self.session.view_state(pixels(rect));
-                    self.view.texture(self.session.scene(), &state, pixels(rect), clear)?;
+                    match self.view.texture(self.session.scene(), &state, pixels(rect), clear) {
+                        Ok(_) => self.dirty |= self.session.view_failed(None),
+                        Err(DesktopError::Scene(why)) => self.dirty |= self.session.view_failed(Some(why)),
+                        // The device failed, not the scene: go on without it.
+                        Err(e) => return self.leave_gpu(&e),
+                    }
                 }
                 if let Some(graph) = self.view.graph() {
                     let targets = self.view.targets().zip(slot);
-                    gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets)?;
+                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets) {
+                        return self.leave_gpu(&e);
+                    }
                 }
                 self.frame = Some(frame);
             }
@@ -170,6 +168,7 @@ impl App {
                 cpu.show(&still)?;
                 self.frame = Some(still.frame);
             }
+            Output::None => {}
         }
         if std::mem::take(&mut self.dirty) {
             if let Some(frame) = &self.frame {
@@ -181,6 +180,20 @@ impl App {
         if self.view.metrics().passes != passes || self.session.camera().anim.is_some() {
             shown.window.request_redraw();
         }
+        Ok(())
+    }
+
+    /// Goes on with the CPU after a fault of the graphics device or of its surface. What was typed
+    /// and selected stays. Without a CPU surface nothing can be shown, and the window ends.
+    fn leave_gpu(&mut self, why: &DesktopError) -> Result<(), DesktopError> {
+        self.session.report(why.code(), &why.to_string());
+        self.view = View3d::cpu();
+        if let Some(shown) = &mut self.shown {
+            // The surface of the GPU must be gone before the window gets another one.
+            shown.output = Output::None;
+            shown.output = Output::Cpu(Box::new(CpuPresenter::new(Arc::clone(&shown.window))?));
+        }
+        self.touch();
         Ok(())
     }
 
@@ -199,82 +212,46 @@ impl App {
         }
     }
 
-    /// The pointer in the viewport slot, in its pixels.
-    fn in_view(&self) -> Option<[f64; 2]> {
-        let slot = self.frame.as_ref()?.viewports.first()?.rect;
-        let [x, y] = self.cursor;
-        slot.contains(x as f32, y as f32).then(|| [x - f64::from(slot.x), y - f64::from(slot.y)])
+    /// Draws again what an input changed.
+    fn follow(&mut self, what: Redraw) {
+        match what {
+            Redraw::Nothing => {}
+            Redraw::View => self.ask(),
+            Redraw::All => self.touch(),
+        }
     }
 
     fn moved(&mut self, to: [f64; 2]) {
-        self.cursor = to;
-        if let Some(press) = &mut self.press {
-            if press.in_view {
-                let [dx, dy] = [to[0] - press.last[0], to[1] - press.last[1]];
-                press.last = to;
-                let pan = press.button != MouseButton::Left || self.mods.shift;
-                self.session.drag(if pan { Drag::Pan } else { Drag::Orbit }, dx, dy);
-                return self.ask();
-            }
-        }
         let Some(frame) = &self.frame else { return };
-        let hit = frame.hit(to[0] as f32, to[1] as f32);
+        let what = self.pointer.moved(to, self.mods, &mut self.session, frame);
         if let Some(shown) = &self.shown {
-            shown.window.set_cursor(if hit.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
+            let icon = if self.pointer.over_widget(frame) { CursorIcon::Pointer } else { CursorIcon::Default };
+            shown.window.set_cursor(icon);
         }
-        if self.session.set_hover(hit) {
-            self.touch();
-        }
+        self.follow(what);
     }
 
     fn button(&mut self, button: MouseButton, state: ElementState) -> Result<(), DesktopError> {
+        let Some(frame) = &self.frame else { return Ok(()) };
+        let button = if button == MouseButton::Left { Button::Left } else { Button::Other };
         if state == ElementState::Pressed {
-            let at = self.cursor;
-            self.press = Some(Press { button, at, last: at, in_view: self.in_view().is_some() });
+            self.pointer.pressed(button, &self.session, frame);
             return Ok(());
         }
-        let Some(press) = self.press.take().filter(|p| p.button == button) else { return Ok(()) };
-        let far = (press.at[0] - self.cursor[0]).hypot(press.at[1] - self.cursor[1]) > CLICK_SLOP;
-        if far || button != MouseButton::Left {
-            return Ok(());
-        }
-        let extra = match self.mods {
-            Mods { command: true, .. } => SelectMode::Toggle,
-            Mods { shift: true, .. } => SelectMode::Extend,
-            _ => SelectMode::Replace,
-        };
-        if press.in_view {
-            if let Some(at) = self.in_view() {
-                self.session.pick(&mut self.view, at, extra)?;
-                self.touch();
-            }
-            return Ok(());
-        }
-        let hit = self.frame.as_ref().and_then(|f| f.hit(self.cursor[0] as f32, self.cursor[1] as f32)).cloned();
-        if let Some(hit) = hit {
-            let mode = if matches!(hit.target, Target::Widget { .. }) { extra } else { SelectMode::Replace };
-            self.session.press(&hit, mode)?;
-            self.touch();
-        }
+        let what = self.pointer.released(button, self.mods, &mut self.session, &mut self.view, frame)?;
+        self.follow(what);
         Ok(())
     }
 
     fn wheel(&mut self, delta: MouseScrollDelta) {
+        let scale = self.scale();
         let lines = match delta {
             MouseScrollDelta::LineDelta(x, y) => [x, y],
-            MouseScrollDelta::PixelDelta(p) => [p.x, p.y].map(|v| v as f32 / (24. * self.scale())),
+            MouseScrollDelta::PixelDelta(p) => [p.x, p.y].map(|v| v as f32 / (24. * scale)),
         };
-        if let Some(at) = self.in_view() {
-            self.session.zoom(f64::from(lines[1]), Some(at));
-            return self.ask();
-        }
-        let scale = self.scale();
-        if let Some(frame) = &self.frame {
-            let [x, y] = self.cursor.map(|v| v as f32);
-            let lines = if self.mods.shift { [lines[1], 0.] } else { lines.map(|v| v * 3.) };
-            self.session.scroll(frame, x, y, lines, scale);
-        }
-        self.touch();
+        let Some(frame) = &self.frame else { return };
+        let what = self.pointer.wheel(lines, self.mods, scale, &mut self.session, frame);
+        self.follow(what);
     }
 
     fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<(), DesktopError> {
@@ -288,7 +265,13 @@ impl App {
                     self.touch();
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => return self.button(button, state),
+            WindowEvent::MouseInput { state, button, .. } => {
+                // A fault of one action is shown and the application goes on.
+                if let Err(e) = self.button(button, state) {
+                    self.session.report(e.code(), &e.to_string());
+                    self.touch();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::ModifiersChanged(m) => self.mods = modifiers(&m),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -373,8 +356,12 @@ impl ApplicationHandler<AxEvent> for App {
                     let id = fid_shell::AxNodeId::new(request.target_node.0).ok()?;
                     tree.get_by_accesskit_id(id).map(|n| n.id.as_str().to_string())
                 });
-                if let (Some(widget), accesskit::Action::Click) = (widget, request.action) {
-                    self.session.activate(&widget);
+                if let Some(widget) = widget {
+                    let value = match &request.data {
+                        Some(accesskit::ActionData::Value(text)) => Some(text.as_ref()),
+                        _ => None,
+                    };
+                    self.session.accessible_action(&widget, request.action, value);
                 }
             }
             AxWindowEvent::AccessibilityDeactivated => return,

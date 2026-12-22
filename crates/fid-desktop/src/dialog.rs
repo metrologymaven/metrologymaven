@@ -292,6 +292,18 @@ impl Dialogs {
         Ok(Step::Stay)
     }
 
+    /// Replaces the text of a field of the open dialog. Returns whether the field took it.
+    pub fn set_text(&mut self, widget: &str, value: &str) -> bool {
+        if widget == format!("{PALETTE}/query") {
+            lock(&self.palette).set_query(value);
+            return true;
+        }
+        let mut form = lock(&self.form);
+        let Some(form) = form.as_mut() else { return false };
+        let path = widget.strip_prefix(&format!("{FORM}/{}/", form.command()));
+        path.is_some_and(|path| typed(form, path).is_some() && form.set_text(path, value).is_ok())
+    }
+
     /// The form, for tests.
     pub fn form(&self) -> Option<CommandForm> {
         lock(&self.form).clone()

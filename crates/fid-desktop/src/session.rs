@@ -54,6 +54,10 @@ struct ViewportChrome {
     mode: MeshDisplayMode,
     cpu: bool,
     empty: bool,
+    /// Why the scene cannot be drawn.
+    fault: Option<String>,
+    /// The last refresh failed: the panels show the project as it was before.
+    stale: bool,
     /// The deviation field whose colours are shown.
     key: Option<Key3d>,
 }
@@ -80,6 +84,8 @@ struct ViewportText {
     canvas: MessageId,
     cpu: MessageId,
     empty: MessageId,
+    fault: MessageId,
+    stale: MessageId,
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
     /// Title, above, at, below, between, with a count, no value.
@@ -103,6 +109,8 @@ pub struct Session {
     frame: Option<Arc<DisplayFrame>>,
     scene: Scene,
     revision: u64,
+    /// The bounds of the scene, measured once for each scene.
+    extent: Option<BoundingSphere>,
     camera: CameraController,
     /// The size of the viewport in the last painted frame, in physical pixels.
     viewport: [u32; 2],
@@ -213,6 +221,7 @@ impl Session {
             frame: None,
             scene: Scene::default(),
             revision: 0,
+            extent: None,
             camera: CameraController::new(camera),
             viewport: [1280, 720],
             scroll: BTreeMap::new(),
@@ -248,6 +257,7 @@ impl Session {
             return;
         }
         self.read_head();
+        lock(&self.chrome).stale = false;
         match ElementTree::read(&mut self.bus) {
             Ok(rows) => {
                 self.publish();
@@ -255,11 +265,17 @@ impl Session {
                 let rows = self.with_view(rows);
                 self.follow_steps(&rows);
                 if let Err(e) = lock(&self.tree).set_rows(rows) {
-                    self.report(e.code(), &e.to_string());
+                    self.out_of_date(e.code(), &e.to_string());
                 }
             }
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.out_of_date(e.code(), &e.to_string()),
         }
+    }
+
+    /// A read failed: what is shown may not be the project any more.
+    fn out_of_date(&self, code: &str, detail: &str) {
+        lock(&self.chrome).stale = true;
+        self.report(code, detail);
     }
 
     /// The journal head at the start, before this session commits anything.
@@ -335,6 +351,7 @@ impl Session {
         let Ok(command) = CommandId::parse(HIGHLIGHT_CMD) else { return };
         let reply = self.bus.submit(command, args);
         if reply.outcome != Outcome::Computed {
+            lock(&self.chrome).stale = true;
             self.note(&reply);
             return;
         }
@@ -345,7 +362,7 @@ impl Session {
                 self.restyle();
             }
             Ok(None) => {}
-            Err(e) => self.report(&e.code().to_string(), &e.to_string()),
+            Err(e) => self.out_of_date(&e.code().to_string(), &e.to_string()),
         }
     }
 
@@ -365,6 +382,8 @@ impl Session {
         });
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
+        drop(chrome);
+        self.extent = self.measure();
     }
 
     /// Shows a failed reply in the problems panel.
@@ -374,7 +393,7 @@ impl Session {
             self.report("problems", &e.to_string());
         }
     }
-    fn report(&self, code: &str, detail: &str) {
+    pub(crate) fn report(&self, code: &str, detail: &str) {
         let diagnostic = fid_shell::ProblemDiagnostic::new(code, "fid-desktop", detail);
         // The panel holds a bounded number of rows; a full one already asks for attention.
         let _ = lock(&self.problems).push_diagnostic(ProblemSeverity::Error, None, diagnostic);
@@ -406,6 +425,9 @@ impl Session {
 
     /// The bounding sphere of what is shown.
     fn bounds(&self) -> Option<BoundingSphere> {
+        self.extent
+    }
+    fn measure(&self) -> Option<BoundingSphere> {
         let meshes = self.scene.meshes.iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
         let points = self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position));
         BoundingSphere::from_points(&meshes.chain(points).collect::<Vec<_>>())
@@ -501,6 +523,14 @@ impl Session {
             None => {}
         }
         Ok(())
+    }
+
+    /// Notes that the scene cannot be drawn, or that it can. Returns whether that is news.
+    pub(crate) fn view_failed(&self, why: Option<String>) -> bool {
+        let mut chrome = lock(&self.chrome);
+        let news = chrome.fault != why;
+        chrome.fault = why;
+        news
     }
 
     // ------------------------------------------------------------------ painting
@@ -1015,6 +1045,41 @@ impl Session {
         self.press(&Hit { panel, target, rect: Rect::default() }, SelectMode::Replace).is_ok()
     }
 
+    /// Does what assistive technology asks of a widget. Every action that the accessibility tree
+    /// offers is here. Returns whether anything was done.
+    pub fn accessible_action(&mut self, widget: &str, action: accesskit::Action, value: Option<&str>) -> bool {
+        use accesskit::Action;
+        match action {
+            Action::Click => self.activate(widget),
+            Action::Focus => {
+                self.focus = WidgetId::parse(widget).ok();
+                if let Some(entity) = tree_entity(widget) {
+                    let _ = lock(&self.tree).select(entity, SelectMode::Replace);
+                    self.publish();
+                }
+                self.focus.is_some()
+            }
+            Action::Expand | Action::Collapse => match tree_entity(widget) {
+                Some(entity) => lock(&self.tree).set_open(entity, action == Action::Expand).is_ok(),
+                // A choice has no list to open: opening it takes the next option.
+                None => action == Action::Expand && self.activate(widget),
+            },
+            Action::SetValue => {
+                let Some(value) = value else { return false };
+                self.focus = WidgetId::parse(widget).ok();
+                if widget == "viz.tree/filter" {
+                    lock(&self.tree).set_filter(value).is_ok()
+                } else if widget.starts_with("viz.tree/") && widget.ends_with("/rename") {
+                    lock(&self.tree).set_rename_text(value);
+                    true
+                } else {
+                    self.dialogs.set_text(widget, value)
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn begin_rename(&mut self) {
         let mut tree = lock(&self.tree);
         if let Some(id) = tree.focused().map(str::to_string) {
@@ -1110,6 +1175,8 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         canvas: msg("desktop.view.canvas")?,
         cpu: msg("desktop.view.cpu")?,
         empty: msg("desktop.view.empty")?,
+        fault: msg("desktop.view.fault")?,
+        stale: msg("desktop.view.stale")?,
         buttons,
         key: [
             msg("desktop.key.title")?,
@@ -1155,6 +1222,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         }
         if chrome.cpu {
             ui.text("cpu", text.cpu.clone(), UiStyleToken::StatusIndeterminate, raised);
+        }
+        if chrome.stale {
+            ui.text("stale", text.stale.clone(), UiStyleToken::StatusStale, raised);
+        }
+        if let Some(why) = &chrome.fault {
+            let why = ui.message(&text.fault, &Args::new().with_text("why", why));
+            ui.text("fault", why, UiStyleToken::StatusNonconforms, raised);
         }
         if chrome.empty {
             ui.text("empty", text.empty.clone(), UiStyleToken::TextSecondary, raised);
@@ -1207,4 +1281,43 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
             line(ui, "no_data", label);
         }
     });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::still::compose;
+    use fid_view::draw::{Mesh, Paint, Triangle, Vertex};
+
+    #[test]
+    fn a_scene_that_cannot_be_drawn_and_a_failed_refresh_are_said_and_nothing_ends() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let at = |x: f64, y: f64| Vertex::at([x, y, 0.], [0., 0., 1.]);
+        let good = Mesh {
+            entity: Uuid::from_u128(1),
+            vertices: vec![at(0., 0.), at(1., 0.), at(0., 1.)],
+            triangles: vec![Triangle { id: [1, 0], corners: [0, 1, 2], colour: [1.; 3], paint: Paint::Lit }],
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        };
+        let mut bad = good.clone();
+        bad.triangles[0].corners = [0, 1, 9];
+        let mut fonts = Fonts::bundled().unwrap();
+        let source = fid_render::frame::graph::WgpuSource::new();
+        for mut view in [View3d::cpu(), View3d::new(&source)] {
+            let mut said = |session: &mut Session, mesh: &Mesh| {
+                session.scene.meshes = vec![mesh.clone()];
+                session.restyle();
+                let still = compose(session, &mut view, &mut fonts, [900, 600], 1.).unwrap();
+                let ax = session.ax_tree(&still.frame).unwrap();
+                ["fault", "stale"].map(|id| ax.get_str(&format!("viz.viewport/{id}")).is_some())
+            };
+            assert_eq!(said(&mut session, &bad), [true, false]);
+            session.out_of_date("test", "the read failed");
+            assert_eq!(said(&mut session, &good), [false, true]);
+            lock(&session.chrome).stale = false;
+        }
+    }
 }

@@ -35,7 +35,8 @@ impl GpuPresenter {
     pub fn new(source: &WgpuSource, view: &View3d, window: Arc<Window>) -> Result<Option<Self>, DesktopError> {
         let (Some(graph), Some(instance)) = (view.graph(), source.instance()) else { return Ok(None) };
         let size = window.inner_size();
-        let surface = instance.create_surface(window).map_err(fault)?;
+        // No surface here means the same as an adapter that cannot present: the CPU does it.
+        let Ok(surface) = instance.create_surface(window) else { return Ok(None) };
         let wanted = graph.adapter_info();
         let adapters = instance.enumerate_adapters(source.backends());
         let Some(adapter) = adapters.iter().find(|a| {

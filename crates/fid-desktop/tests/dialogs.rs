@@ -203,3 +203,61 @@ fn a_view_command_needs_only_what_the_window_does_not_know() {
     assert_eq!(view.transparency.len(), 1);
     assert_eq!((view.transparency[0].entity.to_string(), view.transparency[0].alpha), (cloud, 0.4));
 }
+
+/// The path of the window itself: what the mouse does, through `Pointer`.
+#[test]
+fn a_click_on_a_dialog_over_the_view_reaches_the_dialog() {
+    use fid_desktop::pointer::{Button, Pointer, Redraw};
+    let project = Project::new("covered");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Cloud", sheet(6, |_, _| 0.));
+    session.activate(&format!("viz.tree/{cloud}"));
+    let command = CommandId::parse("cloud.estimate_normals@1").unwrap();
+    session.open_form(&command, &BTreeMap::from([("k".into(), V::Num(8.)), ("cloud".into(), s(&cloud))]));
+    let mut view = View3d::cpu();
+    let frame = still(&mut session, &mut view, [1280, 800]).frame;
+    let run = frame.bounds[&format!("{FORM}/action/submit")];
+    let at = [f64::from(run.x + run.w / 2.), f64::from(run.y + run.h / 2.)];
+    assert!(frame.viewports[0].rect.contains(at[0] as f32, at[1] as f32), "the button lies over the 3D view");
+    let (mut pointer, none) = (Pointer::default(), Mods::default());
+    let camera = session.camera().live;
+    // A drag and the wheel over the dialog leave the camera alone.
+    pointer.moved(at, none, &mut session, &frame);
+    pointer.pressed(Button::Left, &session, &frame);
+    pointer.moved([at[0] + 40., at[1]], none, &mut session, &frame);
+    pointer.released(Button::Left, none, &mut session, &mut view, &frame).unwrap();
+    pointer.wheel([0., 1.], none, 1., &mut session, &frame);
+    assert_eq!(session.camera().live, camera);
+    let entries = project.entries();
+    pointer.moved(at, none, &mut session, &frame);
+    pointer.pressed(Button::Left, &session, &frame);
+    let what = pointer.released(Button::Left, none, &mut session, &mut view, &frame).unwrap();
+    assert_eq!((what, session.dialog(), project.entries()), (Redraw::All, None, entries + 1));
+    // With the dialog gone the same place is the view: a drag turns it, a click picks.
+    let frame = still(&mut session, &mut view, [1280, 800]).frame;
+    pointer.pressed(Button::Left, &session, &frame);
+    assert_eq!(pointer.moved([at[0] + 40., at[1]], none, &mut session, &frame), Redraw::View);
+    assert_ne!(session.camera().live, camera);
+}
+
+#[test]
+fn every_offered_accessibility_action_does_something() {
+    use accesskit::Action;
+    let project = Project::new("actions");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Cloud", sheet(4, |_, _| 0.));
+    see(&mut session, "actions");
+    assert!(session.accessible_action(&format!("viz.tree/{cloud}"), Action::Focus, None));
+    assert_eq!(session.selection().into_iter().collect::<Vec<_>>(), [cloud]);
+    assert!(session.accessible_action("viz.tree/filter", Action::SetValue, Some("zzz")));
+    assert_eq!(session.tree().filter(), "zzz");
+    session.key(Key::Char('k'), COMMAND);
+    assert!(session.accessible_action("viz.palette/query", Action::SetValue, Some("create_point_set")));
+    session.key(Key::Enter, Mods::default());
+    let field = |name: &str| format!("{FORM}/geo.create_point_set@1/{name}");
+    assert!(session.accessible_action(&field("name"), Action::SetValue, Some("Spoken")));
+    assert!(session.accessible_action(&field("unit"), Action::Expand, None));
+    assert!(!session.accessible_action(&field("nothing"), Action::SetValue, Some("x")));
+    let form = session.form().unwrap();
+    assert_eq!(form.value_at("name"), Some(&fid_shell::FieldValue::Text("Spoken".into())));
+}

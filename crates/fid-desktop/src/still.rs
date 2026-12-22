@@ -28,7 +28,19 @@ pub fn compose(
     for slot in &frame.viewports {
         let [w, h] = pixels(slot.rect);
         let state = session.view_state([w, h]);
-        let under = view.pixels(session.scene(), &state, [w, h], clear)?;
+        let drawn = view.pixels(session.scene(), &state, [w, h], clear).map(<[u8]>::to_vec);
+        let (under, fault) = match drawn {
+            Ok(under) => (under, None),
+            // The panels stay usable, and one of them says why there is no picture.
+            Err(DesktopError::Scene(why)) => {
+                let [r, g, b] = clear.to_array();
+                ([r, g, b, 255].repeat(w as usize * h as usize), Some(why))
+            }
+            Err(e) => return Err(e),
+        };
+        if session.view_failed(fault) {
+            return compose(session, view, fonts, size, scale);
+        }
         let [x0, y0] = [slot.rect.x, slot.rect.y].map(|v| v.round() as usize);
         let stride = size[0] as usize * 4;
         for (row, line) in under.chunks_exact(w as usize * 4).enumerate() {

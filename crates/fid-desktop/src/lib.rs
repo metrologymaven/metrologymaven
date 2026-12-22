@@ -5,6 +5,7 @@
 //!   the headless image use the same code, so a tested frame is the shown frame.
 //! - [`session`]: one open project, reached only through its bus: panels, scene, camera, input.
 //! - [`dialog`]: the command palette and the argument forms over the window.
+//! - [`pointer`]: what the mouse does to the panels, the dialogs and the view.
 //! - [`still`]: one frame as an image, with no window; [`window`] and [`present`]: the OS window.
 //! - [`a11y`]: the accessibility tree for the platform.
 //! - [`view3d`]: the 3D view, drawn again only when what it shows changes.
@@ -16,6 +17,7 @@ pub mod dialog;
 pub mod error;
 pub mod input;
 pub mod paint;
+pub mod pointer;
 pub mod present;
 pub mod session;
 pub mod still;

@@ -192,7 +192,7 @@ impl View3d {
                 }
                 Engine::Cpu => {
                     let image = raster::render_over(scene, view, size, raster::Path::Mesh, key.clear)
-                        .map_err(|e| DesktopError::Render(format!("{e:?}")))?;
+                        .map_err(|e| DesktopError::Scene(format!("{e:?}")))?;
                     self.ids = Some((key.clone(), image.ids));
                     image.rgba.concat()
                 }
@@ -205,5 +205,11 @@ impl View3d {
 }
 
 fn render(e: HeadlessError) -> DesktopError {
-    DesktopError::Render(format!("{e:?}"))
+    let why = format!("{e:?}");
+    match e {
+        HeadlessError::MeshTooLarge | HeadlessError::InvalidGeometry | HeadlessError::NonFiniteVertex => {
+            DesktopError::Scene(why)
+        }
+        _ => DesktopError::Render(why),
+    }
 }
