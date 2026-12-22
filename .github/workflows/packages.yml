@@ -21,6 +21,9 @@ on:
       - "fixtures/plat/deploy/silent/**"
       - "docs/cli/first-report.md"
       - "crates/fid-install/**"
+      - "crates/fid-desktop/src/main.rs"
+      - "crates/fid-desktop/src/window.rs"
+      - "crates/fid-desktop/Cargo.toml"
       - "Cargo.lock"
       - "fixtures/rel/pkg*/**"
       - "platform/peruser-layout.toml"
@@ -63,7 +66,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -79,7 +82,7 @@ jobs:
           cargo fetch --locked
           # The C runtime goes into the Windows programs: a new computer does not have it.
           [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
-          cargo build --release --locked -p fid-compose -p fid-verify
+          cargo build --release --locked -p fid-compose -p fid-verify -p fid-desktop
           unset RUSTFLAGS
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
@@ -103,6 +106,16 @@ jobs:
             packaging/linux/unattended.sh "$image" stub target/debug/fid-xtask report
             packaging/linux/unattended.sh "$image" dist target/debug/fid-xtask fid fid-verify
           done
+      - name: Install the app and open its window
+        run: |
+          set -euo pipefail
+          ls -l dist
+          for image in $IMAGES; do packaging/linux/window.sh "$image" dist inspect fid-desktop; done
+      - name: Signatures of the packaging key
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq rpm gnupg > /dev/null
+          FID_NEEDS_RPM=1 cargo test --locked -p fid-xtask --test rel_ossign
       - name: Follow the page for the first report with the installed program
         run: |
           set -euo pipefail
@@ -239,6 +252,9 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Install the app and open its window
+        shell: pwsh
+        run: ./packaging/windows/window.ps1 -Dist dist -Package inspect -Program fid-desktop
       - name: Follow the page for the first report with the installed program
         shell: pwsh
         run: ./packaging/windows/page.ps1 -Dist dist -Xtask target/debug/fid-xtask.exe
@@ -325,9 +341,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir signed other
-          cp target/release/fid target/release/fid-verify signed
-          codesign --force --options runtime --sign - signed/fid signed/fid-verify
-          for p in fid fid-verify; do
+          cp target/release/fid target/release/fid-verify target/release/fid-desktop signed
+          codesign --force --options runtime --sign - signed/fid signed/fid-verify signed/fid-desktop
+          for p in fid fid-verify fid-desktop; do
             ! cmp -s "target/release/$p" "signed/$p"
             cargo xtask rel same "target/release/$p" "signed/$p"
           done
@@ -366,6 +382,8 @@ jobs:
           smoke "$share/stub" fid-verify fid-verify --self-check
           smoke "$share/dist" fid fid --version
           smoke "$share/dist" fid-verify fid-verify --version
+      - name: Install the app and open its window
+        run: &window packaging/macos/window.sh dist inspect fid-desktop
       - name: Follow the page for the first report with the installed program
         run: |
           set -euo pipefail
@@ -384,7 +402,7 @@ jobs:
           cp -R stub dist packaging platform target/debug/fid-xtask "$share/work"
           chmod -R a+rX "$share"
           cd "$share/work"
-          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
           tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -431,4 +449,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK"
-          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
+      - name: Install the app and open its window
+        run: |
+          cd "$WORK"
+          packaging/macos/window.sh dist inspect fid-desktop

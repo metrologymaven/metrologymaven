@@ -1,0 +1,45 @@
+# Who can change the settings of a Windows computer (decisions/D-101), on real Windows with administrator
+# rights. One of the tests makes a local account and deletes it again, so this runs on throw-away machines
+# only. With `CI` set, which GitHub does, nothing may be skipped.
+name: machine-settings
+on:
+  pull_request:
+    paths: &paths
+      - "crates/fid-store/src/settings/**"
+      - "crates/fid-store/tests/windows_machine_settings.rs"
+      - "crates/fid-ctrl-acl/**"
+      - ".github/workflows/machine-settings.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows:
+    name: machine settings (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "machine-settings"
+      - name: Owner, access list and reading of the settings
+        run: cargo test --locked -p fid-store --test windows_machine_settings -- --nocapture --test-threads=1
+      - name: The settings of this computer
+        if: always()
+        run: cargo test --locked -p fid-store --lib the_settings_of_this_computer -- --nocapture
