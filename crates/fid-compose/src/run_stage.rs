@@ -92,6 +92,26 @@ pub(crate) fn run_of(namespace: Uuid, id: &Uuid, label: &str) -> Option<String> 
     (run_stage(namespace, run) == id.to_string()).then(|| run.to_string())
 }
 
+/// The element types whose value a run may take over from another stage, because a person or the caller
+/// said so: geometry, which may be nominal. A result never is one, so any other type is refused, also
+/// one that is new.
+pub(crate) const SHAREABLE: &[&str] = &[
+    "element.point_set",
+    "feature.circle2",
+    "feature.circle3",
+    "feature.cone",
+    "feature.cylinder",
+    "feature.ellipse",
+    "feature.line2",
+    "feature.line3",
+    "feature.plane",
+    "feature.point",
+    "feature.rectangle",
+    "feature.slot",
+    "feature.sphere",
+    "geo.mesh",
+];
+
 /// The event that opens the stage of `record`'s run at the state `view`.
 pub(crate) fn open(
     view: &dyn StateView,
@@ -112,11 +132,14 @@ pub(crate) fn open(
     for id in shared.iter().filter(|s| s.parse::<Uuid>().is_ok()) {
         // What has no slots, such as a cloud, a frame or a layer, is in no stage and needs none.
         let Some(entity) = view.entity(&EntityId::new(id)?) else { continue };
-        if entity.kind.starts_with("results.") || entity.kind.starts_with("qif.") {
-            let what = format!("not_shareable: {id} is a recorded result, and an export would show it as this part's");
+        let Some(slots) = member(entity.body, "slots") else { continue };
+        if !SHAREABLE.contains(&entity.kind) {
+            let what = format!(
+                "not_shareable: {id} is a {}, and as a recorded result it would be shown as this part's",
+                entity.kind
+            );
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
         }
-        let Some(slots) = member(entity.body, "slots") else { continue };
         let Some(slot) = member(slots, active) else { continue };
         if member(slot, "state") == Some(&text("current")) {
             let digest = member(slot, "digest").cloned().unwrap_or(CValue::Null);

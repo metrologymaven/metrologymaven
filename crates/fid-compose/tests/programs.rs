@@ -1980,21 +1980,15 @@ fn every_free_text_parameter_is_known() {
     assert!(unknown.is_empty(), "look at the handlers of {}", unknown.join(" "));
 }
 
-/// D-099: whoever wires a command says whether it keeps to the active stage. It is in the tables of
-/// `fid_program::stage`, or here because somebody read its handler: it reads the active stage, or
-/// only what its arguments name.
+/// D-099: whoever wires a command says whether it keeps to the active stage. It is in one of the lists of
+/// `fid_program::stage`, because somebody read its handler; the host refuses any other.
 #[test]
 fn every_wired_command_is_known_to_keep_to_the_stage() {
-    const READ: &str = "accept.check_fixes accept.import_timing align.create_frame align.create_group align.edit_group align.run_321_iterative align.run_rps_vector cloud.estimate_normals cloud.orient_normals cloud.register_global cloud.remove_outliers cloud.subsample_count cloud.subsample_curvature cloud.subsample_grid cloud.subsample_random compare.surface_actual compare.surface_bin compare.surface_cad compare.surface_preview construct.auto_from_cad construct.bisect_elements construct.build_circle construct.build_cone construct.build_cylinder construct.build_line construct.build_plane construct.build_point construct.build_rectangle construct.build_slot construct.build_sphere construct.create_system_element construct.fit_centres construct.intersect_elements construct.make_set construct.midpoint_elements construct.offset_element construct.project_element construct.relate_elements construct.symmetry_elements correlate.declare_study decide.bind_rule decide.list_rule export.cad_step export.mesh_3mf export.qif_json expr.evaluate_formula fit.ls_circle2 fit.ls_circle3 fit.ls_line2 fit.ls_line3 fit.ls_plane fit.ls_point fit.ls_sphere geo.assign_group geo.assign_layer geo.build_lod geo.convert_chunks geo.create_group geo.create_layer geo.create_point_set geo.delete_group geo.delete_layer geo.describe_body geo.evaluate_curve geo.evaluate_surface geo.extract_nominal geo.hide_layer geo.invert_point geo.project_points geo.rename_group geo.rename_layer geo.show_layer geo.validate_body geo.verify_chunks import.mesh_3mf import.qif_json import.results_aqdef import.results_csv import.score_fidelity mesh.fill_hole mesh.fill_holes mesh.polygonize_cloud mesh.remove_noise mesh.remove_spikes mesh.smooth migrate.adopt_form_map migrate.check_source migrate.import_form migrate.list_sources project.create_group project.create_part project.create_plan project.create_revision project.move_element project.rename_element project.set_visibility project.show_value rdl.check_suite rdl.list_dataset rdl.list_suite rdl.run_selftest rdl.show_dataset rdl.show_release registry.describe_command registry.list_commands registry.show_manifest report.add_block report.add_page report.apply_style report.apply_template report.create_ppap report.create_report report.list_template report.remove_block report.remove_page report.save_template report.set_header_ppap report.set_style report.show_report report.show_style report.show_template stats.register_catalog stats.reindex_catalog stats.save_query_catalog stats.unregister_catalog unc.bind_instrument_model unc.bind_model unc.declare_uncertainty unc.list_contributor unc.show_contributor unc.show_instrument_model unc.show_model view.delete_view view.reject_proposal view.rename_view view.restore_view view.save_view view.set_colormap view.set_viewports";
-    let read: std::collections::BTreeSet<&str> = READ.split_whitespace().collect();
     let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
-    let missing = |_: &str| fid_program::stage::Given::Missing;
     let unknown: Vec<&str> = wired
         .iter()
         .filter_map(|c| c.split('@').next())
-        .filter(|c| fid_program::check::run_may_issue(c))
-        .filter(|c| fid_program::stage::unbound(c, &missing).is_none())
-        .filter(|c| !fid_program::stage::CONDITIONAL.contains(c) && !read.contains(c))
+        .filter(|c| fid_program::check::run_may_issue(c) && !fid_program::stage::is_known(c))
         .collect();
     assert!(unknown.is_empty(), "read the handlers of {}", unknown.join(" "));
 }
@@ -2885,4 +2879,401 @@ fn batch_speed() {
             part(rows - 6, rows - 1)
         );
     }
+}
+
+// ------------------------------------------------------------------ every command inside a run
+
+/// A value for `param` by its schema, or a known one of this project.
+fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections::BTreeMap<String, CValue>) -> CValue {
+    if let Some(v) = known.get(&format!("{command}.{param}")).or_else(|| known.get(param)) {
+        return v.clone();
+    }
+    if let Some(CValue::Arr(all)) = field(schema, "enum") {
+        return all[0].clone();
+    }
+    let number = |k: &str| match field(schema, k) {
+        Some(CValue::Num(n)) => Some(n),
+        _ => None,
+    };
+    let kind = match field(schema, "type") {
+        Some(CValue::Arr(kinds)) => text(&obj(&[("k", kinds[0].clone())]), "k"),
+        Some(CValue::Str(kind)) => kind,
+        _ => String::new(),
+    };
+    match kind.as_str() {
+        "boolean" => CValue::Bool(false),
+        "integer" | "number" => CValue::Num(number("minimum").unwrap_or(1.0).max(1.0)),
+        "array" => {
+            let item = field(schema, "items").map(|i| sample(command, "item", &i, known));
+            CValue::Arr(item.into_iter().collect())
+        }
+        "object" => {
+            let props = field(schema, "properties");
+            let Some(CValue::Arr(required)) = field(schema, "required") else { return obj(&[]) };
+            let of = |name: &CValue| {
+                let CValue::Str(name) = name else { panic!() };
+                let own = props.as_ref().and_then(|p| field(p, name)).unwrap_or(CValue::Null);
+                (name.clone(), sample(command, name, &own, known))
+            };
+            CValue::Obj(required.iter().map(of).collect())
+        }
+        _ => {
+            let pattern = text_at(schema, &["pattern"]).unwrap_or_default();
+            if pattern.contains("sha256:") {
+                s(&format!("sha256:{}", "a".repeat(64)))
+            } else if pattern.contains("[0-9a-f]{12}") {
+                known["element"].clone()
+            } else {
+                s("x")
+            }
+        }
+    }
+}
+
+/// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
+/// thing of [`shared_things`].
+const ARGUMENTS: [(&str, &str); 79] = [
+    ("align.create_frame", r#"{"mode":"nested","name":"F"}"#),
+    ("align.create_group", r#"{"members":[],"name":"AG"}"#),
+    ("cloud.estimate_normals", r#"{"cloud":"$E","k":4}"#),
+    ("cloud.register_global", r#"{"scans":["$E","$E2"]}"#),
+    ("cloud.remove_outliers", r#"{"cloud":"$E","k":3,"method":"statistical","multiplier":3}"#),
+    ("cloud.subsample_random", r#"{"cloud":"$E","seed":1,"target":3}"#),
+    ("construct.bisect_elements", r#"{"inputs":["$PL","$PM"],"branch":"acute","name":"N"}"#),
+    ("construct.build_circle", r#"{"inputs":["$P1","$P2","$P3"],"name":"N","variant":"three_points"}"#),
+    (
+        "construct.build_cone",
+        r#"{"half_angle":0.5,"inputs":["$L1","$P1"],"name":"N","toward":[1,0,0],"variant":"axis_apex_angle"}"#,
+    ),
+    ("construct.build_cylinder", r#"{"inputs":["$L1"],"name":"N","radius":0.01,"variant":"axis_radius"}"#),
+    ("construct.build_line", r#"{"inputs":["$P1","$P2"],"name":"N","variant":"two_points"}"#),
+    ("construct.build_plane", r#"{"inputs":["$P1","$P2","$P3"],"name":"N","variant":"three_points"}"#),
+    ("construct.build_point", r#"{"name":"N","variant":"coords","x":1,"y":2,"z":3}"#),
+    (
+        "construct.build_rectangle",
+        r#"{"inputs":["$P1","$PL","$L1"],"length":0.02,"name":"N","variant":"centre_dir_sizes","width":0.01}"#,
+    ),
+    ("construct.build_slot", r#"{"inputs":["$C1","$C2"],"name":"N","variant":"two_circles"}"#),
+    ("construct.build_sphere", r#"{"inputs":["$P1"],"name":"N","radius":0.01,"variant":"centre_radius"}"#),
+    ("construct.fit_centres", r#"{"inputs":["$P1","$P2","$P3"],"name":"N","primitive":"plane"}"#),
+    ("construct.intersect_elements", r#"{"inputs":["$PL","$PM"],"name":"N"}"#),
+    ("construct.midpoint_elements", r#"{"inputs":["$P1","$P2"],"name":"N"}"#),
+    ("construct.offset_element", r#"{"distance":0.01,"inputs":["$PL"],"name":"N","toward":[0,0,1]}"#),
+    ("construct.project_element", r#"{"inputs":["$P4","$PL"],"name":"N"}"#),
+    ("construct.relate_elements", r#"{"inputs":["$P1","$P2"],"name":"N","variant":"point_point"}"#),
+    ("construct.symmetry_elements", r#"{"allow_intersecting":true,"inputs":["$PL","$PM"],"name":"N"}"#),
+    ("export.cad_step", r#"{"elements":["$P1"],"target":"root:work/{run}.step","unit":"mm"}"#),
+    ("export.mesh_3mf", r#"{"meshes":"$M","target":"root:work/{run}.3mf"}"#),
+    ("export.qif_json", r#"{"source":"$E","target":"root:work/{run}.json"}"#),
+    ("export.results_aqdef", r#"{"stages":"active","target":"root:work/{run}.dfq"}"#),
+    ("export.results_piweb", r#"{"stages":"active","target_dir":"root:work/{run}"}"#),
+    ("fit.ls_circle2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
+    ("fit.ls_line2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
+    ("geo.assign_group", r#"{"group":"$G"}"#),
+    ("geo.assign_layer", r#"{"layer":"$LY"}"#),
+    ("geo.build_lod", r#"{"element":"$M"}"#),
+    ("geo.create_point_set", r#"{"coordinates":"0 0 0; 1 0 0","name":"N","unit":"mm"}"#),
+    ("geo.delete_group", r#"{"group":"$G"}"#),
+    ("geo.delete_layer", r#"{"layer":"$LY"}"#),
+    ("geo.describe_body", r#"{"body":"$B"}"#),
+    ("geo.evaluate_curve", r#"{"def":{"params":{"radius":1},"type":"circle"},"order":0,"params":[0]}"#),
+    ("geo.evaluate_surface", r#"{"def":{"params":{},"type":"plane"},"order":0,"params":[[0,0]]}"#),
+    ("geo.extract_nominal", r#"{"body":"$B"}"#),
+    ("geo.hide_layer", r#"{"layer":"$LY"}"#),
+    ("geo.invert_point", r#"{"def":{"params":{},"type":"plane"},"points":[[0,0,0]]}"#),
+    ("geo.project_points", r#"{"points":[[0,0,0]],"target":"$B"}"#),
+    ("geo.rename_group", r#"{"group":"$G","name":"N"}"#),
+    ("geo.rename_layer", r#"{"layer":"$LY","name":"N"}"#),
+    ("geo.show_layer", r#"{"layer":"$LY"}"#),
+    ("geo.validate_body", r#"{"body":"$B"}"#),
+    ("geo.verify_chunks", r#"{"element":"$M"}"#),
+    ("import.mesh_3mf", r#"{"source":"root:in/cube.3mf"}"#),
+    (
+        "import.results_csv",
+        r#"{"create_missing":true,"map":"root:in/map.json","source":"root:in/part1.csv","source_software":"C"}"#,
+    ),
+    ("mesh.fill_hole", r#"{"loop_id":0,"mesh":"$M"}"#),
+    ("mesh.fill_holes", r#"{"max_perimeter":1,"mesh":"$M"}"#),
+    ("mesh.polygonize_cloud", r#"{"cloud":"$E","max_gap":0.001,"resolution":0.0005}"#),
+    ("mesh.remove_noise", r#"{"mesh":"$M","min_triangles":2}"#),
+    ("mesh.remove_spikes", r#"{"mesh":"$M","threshold":1}"#),
+    ("mesh.smooth", r#"{"max_displacement":0.001,"mesh":"$M"}"#),
+    ("project.create_plan", r#"{"revision":"$REV"}"#),
+    ("project.create_revision", r#"{"label":"N","part":"$PART"}"#),
+    ("project.list_elements", r#"{"state":"current"}"#),
+    ("registry.describe_command", r#"{"id":"geo.create_point_set"}"#),
+    ("report.add_block", r#"{"kind":"text","page":"$PAGE","payload":{"text":"T"},"report":"$REP"}"#),
+    ("report.add_page", r#"{"report":"$REP"}"#),
+    ("report.create_report", r#"{"project":"$PROJ","title":"T"}"#),
+    ("report.remove_page", r#"{"page":"$PAGE","report":"$REP"}"#),
+    ("report.save_template", r#"{"from_report":"$REP","template":"$E"}"#),
+    ("report.set_block_style", r#"{"block":"$E","report":"$REP"}"#),
+    ("report.show_template", r#"{"template":"$E","version":"1"}"#),
+    ("report.save_style", r#"{"report":"$REP","template":"$TPL"}"#),
+    ("report.show_report", r#"{"report":"$REP"}"#),
+    ("report.show_style", r#"{"report":"$REP"}"#),
+    ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
+    ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
+    ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.show_contributor", r#"{"id":"$UC"}"#),
+    ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
+    ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),
+    ("view.restore_view", r#"{"view_id":"x"}"#),
+    ("view.set_viewports", r#"{"layout":"single"}"#),
+    ("geo.create_group", r#"{"name":"N"}"#),
+];
+
+/// The things of a project that programs may name, each by its `$` name.
+fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = revision.to_vec();
+    let mut make = |out: &mut Vec<(String, String)>, name: &str, command: &str, args: &str| {
+        let made = send(t, command, given(args, out));
+        let made = done(made);
+        let id = ["element", "id", "group", "page_id", "report_id"].iter().find_map(|k| text_at(&made, &[k]));
+        out.push((format!("${name}"), id.unwrap()));
+    };
+    let points = r#"{"coordinates":"0 0 0; 1 0 0; 0 1 0; 1 1 0; 2 1 0; 0 0 1","name":"A","unit":"mm"}"#;
+    make(&mut out, "E", "geo.create_point_set@1", points);
+    make(&mut out, "E2", "geo.create_point_set@1", &points.replace("\"A\"", "\"B\""));
+    for (name, x, y, z) in [("P1", 0, 0, 0), ("P2", 1, 0, 0), ("P3", 0, 1, 0), ("P4", 0, 0, 1)] {
+        let at = format!(r#"{{"name":"{name}","variant":"coords","x":{x},"y":{y},"z":{z}}}"#);
+        make(&mut out, name, "construct.build_point@1", &at);
+    }
+    for (name, command, inputs, variant) in [
+        ("L1", "construct.build_line@1", r#""$P1","$P2""#, r#""variant":"two_points""#),
+        ("L4", "construct.build_line@1", r#""$P1","$P4""#, r#""variant":"two_points""#),
+        ("PL", "construct.build_plane@1", r#""$P1","$P2","$P3""#, r#""variant":"three_points""#),
+        ("PM", "construct.build_plane@1", r#""$P1","$P2","$P4""#, r#""variant":"three_points""#),
+        ("C1", "construct.build_circle@1", r#""$P1","$L4""#, r#""radius":0.1,"variant":"centre_axis_radius""#),
+        ("C2", "construct.build_circle@1", r#""$P2","$L4""#, r#""radius":0.1,"variant":"centre_axis_radius""#),
+    ] {
+        make(&mut out, name, command, &format!(r#"{{"inputs":[{inputs}],"name":"{name}",{variant}}}"#));
+    }
+    make(&mut out, "G", "geo.create_group@1", r#"{"name":"Shared"}"#);
+    make(&mut out, "LY", "geo.create_layer@1", r#"{"name":"Layer"}"#);
+    make(&mut out, "REP", "report.create_report@1", r#"{"project":"$PROJ","title":"T"}"#);
+    make(&mut out, "PAGE", "report.add_page@1", r#"{"report":"$REP"}"#);
+    done(send(t, "import.mesh_3mf@1", given(r#"{"source":"root:in/cube.3mf"}"#, &out)));
+    out.push(("$M".into(), meshes(t)[0].clone()));
+    out
+}
+
+/// `args` with every `$` name replaced.
+fn given(args: &str, things: &[(String, String)]) -> CValue {
+    let mut args = args.to_owned();
+    for (name, value) in things {
+        args = args.replace(&format!("\"{name}\""), &format!("\"{value}\""));
+    }
+    fid_canon::parse(args.as_bytes()).unwrap()
+}
+
+/// Those the check refuses with the arguments they get here, so that they never reach a run: they name a
+/// file, a study or a thing that this project does not have.
+const NOT_SENT: [&str; 8] = [
+    "accept.import_timing",
+    "align.edit_group",
+    "correlate.declare_study",
+    "migrate.check_form_map",
+    "migrate.check_source",
+    "migrate.fill_form",
+    "report.apply_template",
+    "view.reject_proposal",
+];
+
+/// Every command a program may hold is sent once inside a run, in a project whose stages are explicit
+/// and in one that has only its first. It may refuse what it is given here, but it never breaks: a
+/// handler that does not know the stage or the branch of a run says `internal`. And what the run
+/// refuses, the working branch refuses too, for the same reason.
+#[test]
+fn no_allowed_command_breaks_inside_a_run() {
+    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
+    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
+    let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
+    let later = |_: &str| fid_program::stage::Given::Later;
+    for explicit in [false, true] {
+        let base = two_parts(if explicit { "programs-all-staged" } else { "programs-all-plain" });
+        let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+        std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+        let mut t = open(&base, true);
+        let first = if explicit { stages(&mut t) } else { Vec::new() };
+        let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+        let first = [first, vec![("$PROJ".to_string(), project)]].concat();
+        let things = shared_things(&mut t, &first);
+        let element = &things.iter().find(|(name, _)| name == "$E").unwrap().1;
+        let form = ("migrate.fill_form.target", s("root:work/{run}.xlsx"));
+        let known = [("element", s(element)), form].map(|(k, v)| (k.to_string(), v)).into();
+        let shared: Vec<String> = things.iter().map(|(_, id)| format!("\"{id}\"")).collect();
+        let (mut fine, mut broken, mut not_sent) = (0, Vec::new(), Vec::new());
+        for command in &wired {
+            let (name, major) = command.split_once('@').unwrap();
+            if !fid_program::check::run_may_issue(name) || fid_program::stage::unbound(name, &later).is_some() {
+                continue;
+            }
+            let key = fid_registry::CommandRef { id: name.to_string(), major: major.parse().unwrap() };
+            let args = match ARGUMENTS.iter().find(|(c, _)| *c == name) {
+                Some((_, args)) => given(args, &things),
+                None => sample(name, "", &manifest.commands[&key].params_schema, &known),
+            };
+            let CValue::Obj(args) = args else { panic!("{name}") };
+            let same = CValue::Obj(args.clone());
+            let literal: Vec<String> = args
+                .iter()
+                .map(|(k, v)| {
+                    let v = String::from_utf8(fid_canon::to_canonical_bytes(v).unwrap()).unwrap();
+                    format!(r#""{k}":{{"literal":{v}}}"#)
+                })
+                .collect();
+            let step = format!(
+                r#"{{"args":{{{}}},"command":"{name}","kind":"invoke","major":{major},"step_id":"{}"}}"#,
+                literal.join(","),
+                written_step(9)
+            );
+            // What decides or states an uncertainty needs a result, and the run has its own.
+            let before = importing(1, r#"{"literal":"root:in/part1.csv"}"#);
+            let own = ["decide.", "export.results", "unc."].iter().any(|d| name.starts_with(d));
+            let step = if own { format!("{before},{step}") } else { step };
+            let files = format!(r#""shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
+            let doc = format!(
+                r#""meta":{{"shared_elements":["root:in/map.json",{}],{files},"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{step}]"#,
+                shared.join(",")
+            );
+            let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+            std::fs::write(base.join("in/prog.json"), file).unwrap();
+            let shown = send(&mut t, "program.show@1", obj(&[("program", s(WRITTEN)), ("view", s("summary"))]));
+            let mut ask = vec![("source", s("root:in/prog.json"))];
+            if shown.outcome != Outcome::Failed {
+                ask.push(("expected_digest", s(&text(&done(shown), "program_digest"))));
+            }
+            let digest = text(&go(&mut t, "program.import_draft@1", &ask).1, "draft_digest");
+            let ran = try_out(&mut t, &digest, &[RECORDED]);
+            if ran.outcome == Outcome::Failed {
+                broken.push(format!("{name}: {}", refused(ran).1));
+                continue;
+            }
+            let ran = done(ran);
+            if text(&ran, "outcome") == "succeeded" {
+                fine += 1;
+                continue;
+            }
+            let why = text_at(&ran, &["error", "detail", "detail"]);
+            match failure(&ran) {
+                code if code == "program_check_failed" => not_sent.push(name),
+                code if code.starts_with("internal") => broken.push(format!("{name}: {why:?}")),
+                _ if own => {}
+                _ => {
+                    let direct = send(&mut t, command, same);
+                    let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
+                    if direct != why {
+                        broken.push(format!("{name}: {why:?} in the run, {direct:?} without one"));
+                    }
+                }
+            }
+        }
+        assert!(broken.is_empty(), "explicit {explicit}: {broken:#?}");
+        let revision = ["project.create_plan", "project.create_revision"].into_iter().filter(|_| !explicit);
+        let mut expected: Vec<&str> = NOT_SENT.into_iter().chain(revision).collect();
+        expected.sort_unstable();
+        assert_eq!(not_sent, expected, "explicit {explicit}");
+        // Of the others, most do their work and are not only refused for what they were given.
+        assert!(fine >= 70, "explicit {explicit}: {fine}");
+        println!("explicit {explicit}: {fine} succeeded");
+    }
+}
+
+/// A file read by a command is the file of a part unless it is listed as one that only says how to read
+/// others: also a new parameter of a new command.
+#[test]
+fn every_file_a_command_reads_is_a_parts_unless_listed() {
+    use fid_program::output::{is_part_file, AUXILIARY_FILES};
+    const PARTS: [&str; 7] = [
+        "accept.import_timing.source",
+        "import.mesh_3mf.source",
+        "import.qif_json.source",
+        "import.results_aqdef.source",
+        "import.results_csv.source",
+        "import.score_fidelity.source",
+        "migrate.check_source.file",
+    ];
+    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
+    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
+    let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
+    let later = |_: &str| fid_program::stage::Given::Later;
+    let (mut parts, mut listed) = (Vec::new(), Vec::new());
+    for d in manifest.commands.values().filter(|d| fid_program::check::run_may_issue(&d.id)) {
+        if fid_program::stage::unbound(&d.id, &later).is_some() {
+            continue; // no program holds it
+        }
+        let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
+        for (name, p) in params.iter().filter(|(_, p)| field(p, "path_like") == Some(CValue::Bool(true))) {
+            if AUXILIARY_FILES.contains(&(d.id.as_str(), name.as_str())) {
+                listed.push((d.id.clone(), name.clone()));
+            } else {
+                assert!(is_part_file(&d.id, name), "{p:?}");
+                let reads = !["target", "target_dir", "output", "out"].contains(&name.as_str());
+                if reads && wired.contains(&format!("{}@{}", d.id, d.major)) {
+                    parts.push(format!("{}.{name}", d.id));
+                }
+            }
+        }
+    }
+    assert_eq!(parts, PARTS);
+    let listed: Vec<(&str, &str)> = listed.iter().map(|(c, p)| (c.as_str(), p.as_str())).collect();
+    assert_eq!(listed, AUXILIARY_FILES, "a listed file is one that a command reads");
+    assert!(is_part_file("import.anything_new", "scan"));
+}
+
+/// A row of a batch is a part with its files as they were when the batch started, and two rows that
+/// measure one file are pointed out.
+#[test]
+fn a_batch_keeps_to_the_files_it_started_with() {
+    let base = two_parts("programs-batch-files");
+    std::fs::copy(base.join("in/part2.csv"), base.join("in/copy.csv")).unwrap();
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+    let row = |(file, serial): (&str, &str)| obj(&[input(file), ("serial", s(serial))]);
+    let rows = [("part1", "A"), ("part2", "B"), ("part2", "C"), ("copy", "D")].map(row);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let ask = obj(&[("bindings", CValue::Arr(rows.to_vec())), ("program", s(WRITTEN))]);
+    let cut = done(send(&mut t, "program.run_batch@1", ask));
+    assert_eq!(states(&cut), ["cancelled", "pending", "pending", "pending"]);
+    let Some(CValue::Arr(warned)) = field(&cut, "warnings") else { panic!("{cut:?}") };
+    let warned = String::from_utf8(fid_canon::to_canonical_bytes(&CValue::Arr(warned)).unwrap()).unwrap();
+    let expected = r#"[{"code":"same_content","files":["root:in/copy.csv","root:in/part2.csv"],"rows":[2,3,4]}]"#;
+    assert_eq!(warned, expected);
+    drop(t);
+
+    // Somebody measures another part into the file before the batch goes on.
+    let was = std::fs::read(base.join("in/part2.csv")).unwrap();
+    std::fs::write(base.join("in/part2.csv"), "characteristic_id;actual;unit\nC01;0,0999;mm\n").unwrap();
+    let mut t = open(&base, false);
+    let resume = |t: &mut Track| done(send(t, "program.resume_batch@1", obj(&[])));
+    let ended = resume(&mut t);
+    assert_eq!(states(&ended), ["succeeded", "failed", "failed", "succeeded"]);
+    let Some(CValue::Arr(runs)) = field(&ended, "runs") else { panic!() };
+    let why = text(&runs[1], "error");
+    assert!(why.starts_with("input_changed: root:in/part2.csv"), "{why}");
+    assert!(!base.join("B.dfq").exists(), "nothing was measured under the serial of the other part");
+    // With the file of the part back, the rows run.
+    std::fs::write(base.join("in/part2.csv"), was).unwrap();
+    assert_eq!(states(&resume(&mut t)), vec!["succeeded"; 4]);
+    let file = String::from_utf8_lossy(&std::fs::read(base.join("B.dfq")).unwrap()).into_owned();
+    assert!(file.contains("0.0345"), "{file}");
+}
+
+/// A part, a revision, a plan, a run and its stage.
+fn stages(t: &mut Track) -> Vec<(String, String)> {
+    let part = text(&go(t, "project.create_part@1", &[("label", s("P"))]).1, "part");
+    let revision = [("label", s("A")), ("part", s(&part))];
+    let revision = text(&go(t, "project.create_revision@1", &revision).1, "revision");
+    let plan = text(&go(t, "project.create_plan@1", &[("revision", s(&revision))]).1, "plan");
+    let run = [("plan", s(&plan)), ("revision", s(&revision))];
+    let run = text(&go(t, "project.create_run@1", &run).1, "run");
+    go(t, "project.add_stage@1", &[("label", s("S")), ("run", s(&run))]);
+    vec![("$PART".into(), part), ("$REV".into(), revision)]
 }

@@ -28,7 +28,8 @@ use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::principal::{Principal, PrincipalKind};
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_program::stage::RecordedStage;
+use fid_program::check::{run_may_issue, StepClass};
+use fid_program::stage::{is_known, RecordedStage, NOT_STAGE_BOUND};
 use fid_program::{check_in_force, CheckDiag, CheckResult, Module, Program, Uuid7};
 use fid_registry::query::Audience;
 use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
@@ -281,24 +282,37 @@ pub const COMMAND_UNAVAILABLE: &str = "command_unavailable";
 /// Largest shared file, in bytes.
 const MAX_SHARED_FILE_BYTES: usize = 64 * 1024 * 1024;
 
-/// `program.check@1`, and an error for every command this build has no handler for.
+/// Why no run sends the resolved command of a step: this build has no handler for it, or nobody has
+/// looked yet where that handler reads and writes. The second is refused too, not let through.
+fn unusable(step: &StepClass, wired: bool) -> Option<CheckDiag> {
+    step.class?;
+    let name = step.command.split('@').next().unwrap_or_default();
+    let (code, message) = if !wired {
+        (COMMAND_UNAVAILABLE, format!("{COMMAND_UNAVAILABLE}: {}", step.command))
+    } else if run_may_issue(name) && !is_known(name) {
+        let what = format!("nobody has said whether {} keeps to the run's stage", step.command);
+        (NOT_STAGE_BOUND, format!("{NOT_STAGE_BOUND}: {what}"))
+    } else {
+        return None;
+    };
+    Some(CheckDiag {
+        step_id: Some(step.step_id),
+        slot: None,
+        span: None,
+        module: Module::Check,
+        code,
+        severity: fid_program::Severity::Error,
+        names: vec![step.command.clone()],
+        message,
+    })
+}
+
+/// `program.check@1`, and an error for every command no run sends.
 fn check(host: &dyn ProgramHost, bytes: &[u8], audience: Audience) -> Result<CheckResult, String> {
     let mut r = check_in_force(bytes, host.manifest(), audience).map_err(|e| e.to_string())?;
-    let missing = r.steps.iter().filter(|s| s.class.is_some() && !host.wired(&s.command));
-    let missing: Vec<CheckDiag> = missing
-        .map(|s| CheckDiag {
-            step_id: Some(s.step_id),
-            slot: None,
-            span: None,
-            module: Module::Check,
-            code: COMMAND_UNAVAILABLE,
-            severity: fid_program::Severity::Error,
-            names: vec![s.command.clone()],
-            message: format!("{COMMAND_UNAVAILABLE}: {}", s.command),
-        })
-        .collect();
-    r.passed &= missing.is_empty();
-    r.diagnostics.extend(missing);
+    let unusable: Vec<CheckDiag> = r.steps.iter().filter_map(|s| unusable(s, host.wired(&s.command))).collect();
+    r.passed &= unusable.is_empty();
+    r.diagnostics.extend(unusable);
     // In document order, as the checker gives them; what concerns no step comes first.
     if let Ok(p) = Program::parse(bytes) {
         let place: BTreeMap<Uuid7, usize> = p.step_ids().into_iter().enumerate().map(|(i, s)| (s, i)).collect();
@@ -638,4 +652,26 @@ pub fn register_check(set: &mut HandlerSet, host: &Arc<dyn ProgramHost>) -> Resu
         add(set, host, def, run_check)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// D-099, 9: a command that is wired, but in no list of `fid_program::stage`, is refused.
+    #[test]
+    fn a_command_nobody_has_looked_at_is_refused() {
+        let code = |command: &str, wired| {
+            let step_id = Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();
+            let class = Some(fid_types::SideEffect::R1);
+            let step =
+                StepClass { step_id, command: command.to_owned(), class, human_only: Some(false), reachable: true };
+            unusable(&step, wired).map(|d| d.code)
+        };
+        assert_eq!(code("geo.brand_new@1", true), Some(NOT_STAGE_BOUND));
+        assert_eq!(code("geo.brand_new@1", false), Some(COMMAND_UNAVAILABLE));
+        assert_eq!(code("geo.create_group@1", true), None);
+        assert_eq!(code("export.results_aqdef@1", true), None, "the check looks at its arguments");
+    }
 }

@@ -191,11 +191,12 @@ pub const FIXED_OUTPUT: &str = "fixed_output";
 pub const RECORDED_DATA: &str = "recorded_data";
 
 /// The parameters that take coordinates as they are, by command.
-const DATA: [(&str, &[&str]); 4] = [
+const DATA: [(&str, &[&str]); 5] = [
     ("construct.build_point", &["x", "y", "z"]),
     ("geo.create_point_set", &["coordinates", "points"]),
     ("report.enter_reading", &["value"]),
     ("report.enter_series_reading", &["values"]),
+    ("unc.declare_uncertainty", &["U"]),
 ];
 
 /// Whether a step of a run may issue the command `name`: never one of the domains `journal`,

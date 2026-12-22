@@ -23,10 +23,11 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 35] = [
+const NEVER: [&str; 36] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "decide.adopt_rule",
+    "decide.bind_rule",
     "decide.change_rule",
     "decide.evaluate_rule",
     "decide.explain_decision",
@@ -75,6 +76,150 @@ pub const CONDITIONAL: [&str; 10] = [
     "report.show_template",
 ];
 
+/// Commands that work in the active stage, or only on what their arguments name: somebody has read the
+/// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
+/// says first where it belongs.
+pub const ALLOWED: [&str; 132] = [
+    "accept.check_fixes",
+    "accept.import_timing",
+    "align.create_frame",
+    "align.create_group",
+    "align.edit_group",
+    "align.run_321_iterative",
+    "align.run_rps_vector",
+    "cloud.estimate_normals",
+    "cloud.orient_normals",
+    "cloud.register_global",
+    "cloud.remove_outliers",
+    "cloud.subsample_count",
+    "cloud.subsample_curvature",
+    "cloud.subsample_grid",
+    "cloud.subsample_random",
+    "compare.surface_actual",
+    "compare.surface_bin",
+    "compare.surface_cad",
+    "compare.surface_preview",
+    "construct.auto_from_cad",
+    "construct.bisect_elements",
+    "construct.build_circle",
+    "construct.build_cone",
+    "construct.build_cylinder",
+    "construct.build_line",
+    "construct.build_plane",
+    "construct.build_point",
+    "construct.build_rectangle",
+    "construct.build_slot",
+    "construct.build_sphere",
+    "construct.create_system_element",
+    "construct.fit_centres",
+    "construct.intersect_elements",
+    "construct.make_set",
+    "construct.midpoint_elements",
+    "construct.offset_element",
+    "construct.project_element",
+    "construct.relate_elements",
+    "construct.symmetry_elements",
+    "correlate.declare_study",
+    "decide.list_rule",
+    "export.cad_step",
+    "export.mesh_3mf",
+    "export.qif_json",
+    "expr.evaluate_formula",
+    "fit.ls_circle2",
+    "fit.ls_circle3",
+    "fit.ls_line2",
+    "fit.ls_line3",
+    "fit.ls_plane",
+    "fit.ls_point",
+    "fit.ls_sphere",
+    "geo.assign_group",
+    "geo.assign_layer",
+    "geo.build_lod",
+    "geo.convert_chunks",
+    "geo.create_group",
+    "geo.create_layer",
+    "geo.create_point_set",
+    "geo.delete_group",
+    "geo.delete_layer",
+    "geo.describe_body",
+    "geo.evaluate_curve",
+    "geo.evaluate_surface",
+    "geo.extract_nominal",
+    "geo.hide_layer",
+    "geo.invert_point",
+    "geo.project_points",
+    "geo.rename_group",
+    "geo.rename_layer",
+    "geo.show_layer",
+    "geo.validate_body",
+    "geo.verify_chunks",
+    "import.mesh_3mf",
+    "import.qif_json",
+    "import.results_aqdef",
+    "import.results_csv",
+    "import.score_fidelity",
+    "mesh.fill_hole",
+    "mesh.fill_holes",
+    "mesh.polygonize_cloud",
+    "mesh.remove_noise",
+    "mesh.remove_spikes",
+    "mesh.smooth",
+    "migrate.adopt_form_map",
+    "migrate.check_source",
+    "migrate.import_form",
+    "migrate.list_sources",
+    "project.create_group",
+    "project.create_part",
+    "project.create_plan",
+    "project.create_revision",
+    "project.move_element",
+    "project.rename_element",
+    "project.set_visibility",
+    "project.show_value",
+    "rdl.check_suite",
+    "rdl.list_dataset",
+    "rdl.list_suite",
+    "rdl.run_selftest",
+    "rdl.show_dataset",
+    "rdl.show_release",
+    "registry.describe_command",
+    "registry.list_commands",
+    "registry.show_manifest",
+    "report.add_block",
+    "report.add_page",
+    "report.apply_style",
+    "report.create_ppap",
+    "report.create_report",
+    "report.list_template",
+    "report.remove_block",
+    "report.remove_page",
+    "report.save_template",
+    "report.set_header_ppap",
+    "report.set_style",
+    "report.show_report",
+    "report.show_style",
+    "unc.bind_instrument_model",
+    "unc.bind_model",
+    "unc.declare_uncertainty",
+    "unc.list_contributor",
+    "unc.show_contributor",
+    "unc.show_instrument_model",
+    "unc.show_model",
+    "view.delete_view",
+    "view.reject_proposal",
+    "view.rename_view",
+    "view.restore_view",
+    "view.save_view",
+    "view.set_colormap",
+    "view.set_viewports",
+];
+
+/// Whether somebody has looked at `command` and put it into one of the lists here. The check of a host
+/// and the host of a run refuse any other command.
+pub fn is_known(command: &str) -> bool {
+    [&STAGE_COMMANDS[..], &NEVER, &CONDITIONAL, &ALLOWED].iter().any(|list| list.contains(&command))
+}
+
 /// An argument as far as it is known.
 #[derive(Debug, Clone, Copy)]
 pub enum Given<'a> {
@@ -85,7 +230,8 @@ pub enum Given<'a> {
 }
 
 /// Why `command` with these arguments does not keep to the active stage; `None` when it does, or
-/// when an expression decides it.
+/// when an expression decides it. Of a command that nobody has looked at it knows nothing
+/// ([`is_known`]).
 pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'static str> {
     if STAGE_COMMANDS.contains(&command) {
         return Some("a run does not change the stages");

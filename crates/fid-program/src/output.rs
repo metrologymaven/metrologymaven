@@ -106,14 +106,26 @@ pub fn reads(program: &Program, manifest: &Manifest) -> Vec<Read> {
     out
 }
 
+/// The files that say how to read or judge others: a column map, a form, a list of cases. Only these
+/// may be shared by every run. Every other file a command reads counts as the file of a part, also that
+/// of a command nobody has thought of yet.
+pub const AUXILIARY_FILES: [(&str, &str); 10] = [
+    ("correlate.declare_study", "declaration"),
+    ("import.results_csv", "map"),
+    ("import.score_fidelity", "manifest"),
+    ("migrate.generate_coverage", "corpus"),
+    ("migrate.generate_coverage", "taxonomy"),
+    ("migrate.import_form", "bindings"),
+    ("migrate.import_form", "form"),
+    ("rdl.run_selftest", "subset"),
+    ("report.save_template", "file"),
+    ("sign.set_profile", "params"),
+];
+
 /// Whether `param` of `command` is the file of a part: what was scanned, measured or timed. No two
-/// runs share one. The other files of a command only say how to read it, as a column map does.
+/// runs share one.
 pub fn is_part_file(command: &str, param: &str) -> bool {
-    match command {
-        "accept.import_timing" => param == "source",
-        "migrate.check_source" => param == "file",
-        _ => command.starts_with("import.") && param == "source",
-    }
+    !AUXILIARY_FILES.contains(&(command, param))
 }
 
 /// The files that `program` shares and a step reads, with the digest each must have.

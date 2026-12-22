@@ -17,6 +17,7 @@
 //! again ([`Batch::entries`]).
 
 use crate::bus::{invariant, plan, schema, text, Known, Request, RunProject};
+use crate::exec::cmd::INPUT_CHANGED;
 use crate::record::{Outcome, RunRecord};
 use crate::table::{bindings_with_catalogue, results_table, take_serials, CellError, ResultRow, Table};
 use fid_bus::error::ValidationReason;
@@ -57,7 +58,8 @@ const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required"
   "results_table":{"type":"object","additionalProperties":false,"required":["header","rows"],"properties":{"header":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
-   "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}}}}"#;
+   "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials.","items":{"type":"object","additionalProperties":false,"required":["code","files","rows"],"properties":{"code":{"enum":["same_content","same_file"]},"files":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -142,6 +144,9 @@ pub struct Bound {
     pub binding: Binding,
     pub variant: Option<String>,
     pub serial: Option<String>,
+    /// The files of the part with the digest each had when the batch started; none in a batch of an
+    /// older build.
+    pub files: Option<BTreeMap<String, Digest>>,
 }
 
 /// A try to run an entry: the run it was given, or why it did not start.
@@ -266,6 +271,37 @@ impl Batch {
         Some(CValue::Obj(o))
     }
 
+    /// Why the prepared run `record` is not the one that entry `index` stands for: a file of the part
+    /// holds something else than when the batch started. Under the old row, and its serial, that would
+    /// be another part.
+    pub fn changed(&self, index: usize, record: &RunRecord) -> Option<String> {
+        let then = self.bindings.get(index)?.files.as_ref()?;
+        let now = files_of(record);
+        let file = now.iter().find(|(f, d)| then.get(*f) != Some(*d)).map(|(f, _)| f);
+        let file = file.or_else(|| then.keys().find(|f| !now.contains_key(*f)))?;
+        Some(format!("{INPUT_CHANGED}: {file} is not the file it was when the batch started"))
+    }
+
+    /// Rows that measure one file: by mistake one part is then in the results under two serials.
+    fn twice(&self) -> Vec<CValue> {
+        let mut rows: BTreeMap<Digest, (BTreeSet<&String>, BTreeSet<usize>)> = BTreeMap::new();
+        for (i, b) in self.bindings.iter().enumerate() {
+            for (file, digest) in b.files.iter().flatten() {
+                let (files, at) = rows.entry(*digest).or_default();
+                files.insert(file);
+                at.insert(i.saturating_add(1));
+            }
+        }
+        let one = |(files, at): (BTreeSet<&String>, BTreeSet<usize>)| {
+            obj([
+                ("code", s(if files.len() == 1 { "same_file" } else { "same_content" })),
+                ("files", CValue::Arr(files.into_iter().map(|f| s(f)).collect())),
+                ("rows", CValue::Arr(at.into_iter().map(|r| CValue::Num(r as f64)).collect())),
+            ])
+        };
+        rows.into_values().filter(|(_, at)| at.len() > 1).map(one).collect()
+    }
+
     /// The result of the batch commands: the entries, and the results table over their runs.
     pub fn to_value(&self, runs: &Runs) -> CValue {
         let entries = self.entries(runs);
@@ -308,6 +344,7 @@ impl Batch {
                 ]),
             ),
             ("runs", CValue::Arr(entries.iter().map(entry).collect())),
+            ("warnings", CValue::Arr(self.twice())),
         ])
     }
 
@@ -409,7 +446,15 @@ fn read_bound(v: &CValue) -> Option<Bound> {
         Some(CValue::Str(v)) if is_serial(v) => Some(v.clone()),
         Some(_) => return None,
     };
-    Some(Bound { binding, variant: text(o.get("variant")).map(str::to_owned), serial })
+    let files = match o.get("files") {
+        None => None,
+        Some(CValue::Obj(files)) => {
+            let one = |(f, d): (&String, &CValue)| Some((f.clone(), Digest::parse(text(Some(d))?).ok()?));
+            Some(files.iter().map(one).collect::<Option<_>>()?)
+        }
+        Some(_) => return None,
+    };
+    Some(Bound { binding, variant: text(o.get("variant")).map(str::to_owned), serial, files })
 }
 
 // ------------------------------------------------------------------ handlers
@@ -578,6 +623,7 @@ fn start(
     let bound = |r: &RunRecord| {
         obj([
             ("binding", binding_to_value(r.binding())),
+            ("files", CValue::Obj(files_of(r).into_iter().map(|(f, d)| (f, s(d.as_str()))).collect())),
             ("serial", r.serial().map_or(CValue::Null, s)),
             ("variant", r.variant().map_or(CValue::Null, s)),
         ])
@@ -592,6 +638,12 @@ fn start(
         ("use_recorded_inputs", CValue::Bool(o.get("use_recorded_inputs") == Some(&CValue::Bool(true)))),
     ]);
     answered(STARTED, body, batch)
+}
+
+/// The files of the part that `record` reads, by handle.
+fn files_of(record: &RunRecord) -> BTreeMap<String, Digest> {
+    let inputs = record.inputs().values().map(|i| (i.handle.clone(), i.sha256));
+    inputs.chain(record.step_files().iter().map(|(f, d)| (f.clone(), *d))).collect()
 }
 
 /// The batch `id` of the project and its runs; every run must be one of its entry's binding.

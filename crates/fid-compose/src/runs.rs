@@ -24,7 +24,9 @@
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
 use crate::pins::Pins;
-use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
+use fid_bus::error::{
+    BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+};
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -32,7 +34,9 @@ use fid_bus::{CommandResult, Invocation};
 use fid_bus_api::{ApiReply, BusCall, BusPort};
 use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::GENESIS_PREV;
+use fid_program::check::run_may_issue;
 use fid_program::interp::RunEvent;
+use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
@@ -108,6 +112,11 @@ impl RunBus for Session<'_> {
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
+        let name = inv.command.name();
+        if branch != WORKING_BRANCH && run_may_issue(name) && !is_known(name) {
+            let what = format!("{NOT_STAGE_BOUND}: nobody has said whether {name} keeps to the run's stage");
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+        }
         self.attach(branch)?;
         let mut port = self.port.borrow_mut();
         let now = port.principal().map_err(|e| wire(&e))?;
@@ -277,11 +286,15 @@ fn batch(
     for e in batch.entries(&runs).into_iter().filter(|e| !e.is_final()) {
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
         let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
+        let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         let mut note = BTreeMap::from([
             ("batch".to_owned(), CValue::Str(id.to_string())),
             ("index".to_owned(), CValue::Num(e.index as f64)),
         ]);
         match &prepared {
+            Ok(_) if changed.is_some() => {
+                note.insert("error".to_owned(), CValue::Str(changed.clone().unwrap_or_default()))
+            }
             Ok(record) => note.insert("run".to_owned(), CValue::Str(record.run_id().to_string())),
             Err(ApiReply::Failed(e)) => {
                 let why: String = e.detail().chars().take(120).collect();
@@ -296,7 +309,8 @@ fn batch(
             _ => return Err(invariant("the batch record took no note")),
         }
         let outcome = match prepared {
-            Ok(record) => one(place, port, desk, record)?.2.outcome,
+            Ok(record) if changed.is_none() => one(place, port, desk, record)?.2.outcome,
+            Ok(_) => FinalOutcome::Failed,
             Err(_) => FinalOutcome::Failed,
         };
         if outcome == FinalOutcome::Cancelled || (outcome == FinalOutcome::Failed && batch.stop_on_failure) {

@@ -1190,15 +1190,21 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
     Ok(out)
 }
 
+/// Every element type of a project, with the events that make and change them.
+fn element_types() -> Result<ElementTypeRegistry, fid_project::TreeError> {
+    let mut types = ElementTypeRegistry::new();
+    crate::interop::register_types(&mut types)?;
+    crate::run_stage::register_types(&mut types)?;
+    given::register_types(&mut types)?;
+    fid_fit_cmd::register_types(&mut types)?;
+    fid_construct_cmd::register_types(&mut types)?;
+    Ok(types)
+}
+
 /// The element tree after `commits`, each applied whole or not at all.
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
     let bad = |e| invariant(&format!("element tree: {e}"));
-    let mut types = ElementTypeRegistry::new();
-    crate::interop::register_types(&mut types).map_err(bad)?;
-    crate::run_stage::register_types(&mut types).map_err(bad)?;
-    given::register_types(&mut types).map_err(bad)?;
-    fid_fit_cmd::register_types(&mut types).map_err(bad)?;
-    fid_construct_cmd::register_types(&mut types).map_err(bad)?;
+    let types = element_types().map_err(bad)?;
     let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
@@ -1905,6 +1911,25 @@ mod tests {
             assert!(PROJECT_OPERATIONS.contains(&kind), "{kind}");
         }
         assert!(fid_run::bus::RUN_EVENTS.iter().all(|kind| PROJECT_OPERATIONS.contains(kind)));
+    }
+
+    /// D-099, 4: whoever adds an element type says whether a run may take over its value. Until then it
+    /// may not.
+    #[test]
+    fn every_element_type_is_shareable_or_a_result() {
+        const RESULTS: [&str; 6] = [
+            "qif.document",
+            "qif.entity",
+            "relation.angle",
+            "relation.length",
+            "results.transcribed_result",
+            "results.transcription_record",
+        ];
+        let types = element_types().unwrap();
+        let all: Vec<&str> = types.types().map(|t| t.type_id()).collect();
+        let mut listed: Vec<&str> = crate::run_stage::SHAREABLE.iter().chain(&RESULTS).copied().collect();
+        listed.sort_unstable();
+        assert_eq!(all, listed);
     }
 
     fn state() -> ProjectState {
