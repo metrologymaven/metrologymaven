@@ -246,6 +246,8 @@ pub enum NotConvergedReason {
     TrialsExhausted,
     /// The degeneracy checks' Jacobi iteration used all its sweeps.
     JacobiSweeps,
+    /// The duality gap of a convex envelope fit is above its limit (`mcc_cvx`).
+    DualityGap,
 }
 
 impl NotConvergedReason {
@@ -255,6 +257,7 @@ impl NotConvergedReason {
             NotConvergedReason::MaxIter => "max_iter",
             NotConvergedReason::TrialsExhausted => "trials_exhausted",
             NotConvergedReason::JacobiSweeps => "jacobi_sweeps",
+            NotConvergedReason::DualityGap => "duality_gap",
         }
     }
 }

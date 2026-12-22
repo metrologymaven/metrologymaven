@@ -121,6 +121,8 @@ CASES = [
     ("circle2-mz", "fit.circle2.mz@1.0.0", circle, IN_PLANE, 18446744073709551615),
     ("cylinder-mz", "fit.cylinder.mz@1.0.0", cylinder, {}, 2),
     ("cylinder-mc", "fit.cylinder.mc@1.0.0", cylinder, {}, 3),
+    ("circle2-mc", "fit.circle2.mc@1.0.0", circle, IN_PLANE, None),
+    ("sphere-mc", "fit.sphere.mc@1.0.0", sphere, {}, None),
     # Refused, see REFUSED.
     ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
     ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),

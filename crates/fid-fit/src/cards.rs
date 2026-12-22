@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 25] = [
+pub const CARDS: [&str; 27] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -26,6 +26,25 @@ failure_modes = [
   "The Kasa start is biased towards small radii on short noisy arcs; the iteration corrects it, but convergence slows as coverage falls.",
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/rnd-partial-v1 (make_rnd_fixtures.py), checked on x86-64, ARM64 and wasm32. Pending: NIST ATS circle sets through UNC.RDL (D-038)."
+"#,
+    r#"# Spec card (KRN.ENV.MCC.CVX). Cite designators and clause numbers only; never paste standards text.
+id = "fit.circle2.mc@1.0.0"
+title = "Minimum circumscribed circle in a plane"
+method = "The smallest radius r with every point within r of the centre, a convex second-order cone program. An interior-point solve gives the first contact set (a far pair of points when it ends without a solution, as on an exact ring); an exchange over all points finishes it: the farthest point enters and the smallest ball of at most dim + 2 points is found by enumeration. The radius is recomputed from the contacts, and a duality gap from the contacts' barycentric weights bounds it above the global minimum."
+applicability = "At least 3 points that are not collinear, projected into the given plane. Any angular coverage: the problem is well posed on an arc or a cap, where the contacts lie on a diameter. No probe or form correction."
+references = [
+  "Boyd, S. and Vandenberghe, L. (2004). Convex Optimization, section 8.7 (centering) [unverified section].",
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (minimum circumscribed associated size) [unverified].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few points, or points of too low a rank: TooFewPoints, Collinear, Coplanar.",
+  "The duality gap is above 1e-12 m, as with coordinates so large that rounding exceeds it: NotConverged, reason duality_gap.",
+  "A point is outside the recomputed radius by more than 1e-12 m: SideViolation.",
+  "An outlier outside the surface is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mcc-cvx-v1 (make_mcc_cvx_fixtures.py): circles and spheres of 4 to 100 000 points, full and partial, up to 2.7 km from the origin, with 2, 3 and 4 contacts, against an exact rational oracle, and against the Welzl ball of KRN.ENV.XCHK within 1e-9 m. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.MIC.CIRSPH). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.mi@1.0.0"
@@ -443,6 +462,25 @@ failure_modes = [
   "Coplanar points: Coplanar; fewer than 4 points: TooFewPoints; a degenerate algebraic start: IllConditioned.",
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/rnd-partial-v1 (make_rnd_fixtures.py), including centres 1 km from the origin, checked on x86-64, ARM64 and wasm32. Pending: PTB TraCIM Gaussian and NIST ATS sphere sets through UNC.RDL (D-038)."
+"#,
+    r#"# Spec card (KRN.ENV.MCC.CVX). Cite designators and clause numbers only; never paste standards text.
+id = "fit.sphere.mc@1.0.0"
+title = "Minimum circumscribed sphere"
+method = "The smallest radius r with every point within r of the centre, a convex second-order cone program. An interior-point solve gives the first contact set (a far pair of points when it ends without a solution, as on an exact ring); an exchange over all points finishes it: the farthest point enters and the smallest ball of at most dim + 2 points is found by enumeration. The radius is recomputed from the contacts, and a duality gap from the contacts' barycentric weights bounds it above the global minimum."
+applicability = "At least 4 points that are not coplanar. Any angular coverage: the problem is well posed on an arc or a cap, where the contacts lie on a diameter. No probe or form correction."
+references = [
+  "Boyd, S. and Vandenberghe, L. (2004). Convex Optimization, section 8.7 (centering) [unverified section].",
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (minimum circumscribed associated size) [unverified].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few points, or points of too low a rank: TooFewPoints, Collinear, Coplanar.",
+  "The duality gap is above 1e-12 m, as with coordinates so large that rounding exceeds it: NotConverged, reason duality_gap.",
+  "A point is outside the recomputed radius by more than 1e-12 m: SideViolation.",
+  "An outlier outside the surface is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mcc-cvx-v1 (make_mcc_cvx_fixtures.py): circles and spheres of 4 to 100 000 points, full and partial, up to 2.7 km from the origin, with 2, 3 and 4 contacts, against an exact rational oracle, and against the Welzl ball of KRN.ENV.XCHK within 1e-9 m. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.XCHK). Cite designators and clause numbers only; never paste standards text.
 id = "fit.sphere.mcc_welzl@1.0.0"

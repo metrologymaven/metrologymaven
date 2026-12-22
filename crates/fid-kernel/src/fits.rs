@@ -6,7 +6,7 @@
 use core::fmt;
 
 use fid_fit::contract::{encode, Fit, FitError, FitParams, Method, PointsView};
-use fid_fit::{ls_cone, ls_cyl, ls_ell, ls_lin, ls_rnd, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3};
+use fid_fit::{ls_cone, ls_cyl, ls_ell, ls_lin, ls_rnd, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3};
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{AlgorithmId, InputArity, KernelAlgorithm, KernelCall, KernelError};
 
@@ -40,7 +40,7 @@ const fn seeded(fit: &'static dyn Fit, method: Method) -> FitAlgorithm {
 }
 
 /// The registered fits. [`seeded`](FitAlgorithm::seeded) are those that draw random starts.
-pub const FITS: [FitAlgorithm; 16] = [
+pub const FITS: [FitAlgorithm; 18] = [
     plain(&ls_lin::PointLs, Method::LeastSquares),
     plain(&ls_lin::Line2Ls, Method::LeastSquares),
     plain(&ls_lin::Line3Ls, Method::LeastSquares),
@@ -57,6 +57,8 @@ pub const FITS: [FitAlgorithm; 16] = [
     seeded(&mz_circ::Circle2Mz, Method::MinimumZone),
     seeded(&mz_cyl::CylinderMz, Method::MinimumZone),
     seeded(&mcc_cyl::MccCylinderFit, Method::MinimumCircumscribed),
+    plain(&mcc_cvx::MccCircle2Fit, Method::MinimumCircumscribed),
+    plain(&mcc_cvx::MccSphereFit, Method::MinimumCircumscribed),
 ];
 
 impl FitAlgorithm {
