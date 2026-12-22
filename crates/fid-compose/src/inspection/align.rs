@@ -193,6 +193,14 @@ impl Command {
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;
+                // Nothing could be compared in it. A person has to hear that now and not at the comparison.
+                let named = text(&params, "alignment").and_then(|s| Uuid::parse(s).ok());
+                let open = |s| matches!(s, AlignmentStatus::Ambiguous | AlignmentStatus::NotConverged);
+                if let Some(id) = named.filter(|id| ws.model.get(id).is_some_and(|a| open(a.status()))) {
+                    let why = ws.why_unusable(id).unwrap_or_default();
+                    let why = format!("alignment_not_usable: {id} cannot be the active alignment: {why}");
+                    return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&why)).into());
+                }
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
@@ -318,14 +326,17 @@ impl Poses {
         self.0.outdated(view, &mut ws)?;
         let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
         let usable = |status: AlignmentStatus, of: Option<Uuid>| {
-            let again = match (status, of.and_then(|id| ws.typed_command(id))) {
-                (AlignmentStatus::Ok, _) => return Ok(()),
-                (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
-                (_, Some(command)) => format!("; run `{command}` again"),
-                _ => String::new(),
+            if status == AlignmentStatus::Ok {
+                return Ok(());
+            }
+            // A frame can stand on several, and the first that is not usable says what to do.
+            let behind = of.is_none().then(|| ws.behind_frame(id).into_iter().find_map(|k| ws.why_unusable(k)));
+            let why = match behind {
+                None => ws.why_unusable(id),
+                Some(why) => why.map(|w| format!("of an alignment behind it: {w}")),
             };
-            let what = if of.is_some() { "it" } else { "an alignment behind it" };
-            Err(no(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
+            let why = why.unwrap_or_else(|| format!("an alignment behind it is {}", status.as_str()));
+            Err(no(&format!("alignment_not_usable: {id}: {why}")))
         };
         let (placed, stamp, mut warnings) = if let Some(alignment) = ws.model.get(&id) {
             usable(alignment.status(), Some(id))?;

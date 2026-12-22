@@ -463,7 +463,11 @@ fn the_options_of_a_surface_best_fit() {
     assert_eq!(at(&short, &["estimated_rest"]), &V::Null, "one step says nothing about the next");
     assert!(text_at(&short, &["advice"]).unwrap().contains("raise max_iterations"));
     let id = text_at(&short, &["alignment"]).unwrap();
-    refused(&base, run, &with(&[("parent", s(&id))]), "parent_unusable");
+    // Whoever goes on from it hears what to do, and hears it at once.
+    for (command, call) in [(run, with(&[("parent", s(&id))])), ("align.set_active@1", vec![("alignment", s(&id))])] {
+        refused(&base, command, &call, "the fit did not settle");
+        refused(&base, command, &call, "--translation-tol 0.0001mm");
+    }
     let history = done(&base, "align.get_diagnostics@1", &[("alignment", s(&id))]);
     assert!(format!("{history:?}").contains("max_iterations"));
 

@@ -242,6 +242,10 @@ impl Workspace {
         }
         seen
     }
+    /// The alignments and frames that the frame `key` stands on now, by ID.
+    pub fn behind_frame(&self, key: Uuid) -> BTreeSet<Uuid> {
+        self.behind(key)
+    }
     /// What is doubtful about the place of a frame: of every alignment it stands on now, and of those that
     /// are deleted since.
     pub fn frame_doubt(&self, key: Uuid) -> Doubt {

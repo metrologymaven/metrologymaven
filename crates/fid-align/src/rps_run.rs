@@ -436,7 +436,7 @@ impl Workspace {
     pub fn run_rps(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
         if let V::Obj(p) = v {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
-            parent.transpose().map_err(|e| EditError::new(e.code()))?;
+            parent.transpose().map_err(|e| self.no_parent(e))?;
         }
         let mut result = self.run_recorded(cmd, key, v, sources, actor, false)?;
         // Not in the event, which older projects have without it.

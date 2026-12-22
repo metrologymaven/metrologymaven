@@ -360,7 +360,8 @@ impl Workspace {
     ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
-        let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
+        let parent =
+            above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(|e| self.no_parent(e))?;
         let lock = self.lock_frame_of(p)?;
         let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
         let lock = lock.map(|l| l.0);
@@ -550,6 +551,49 @@ impl Workspace {
         let (command, ..) = self.runs.get(&key)?;
         let name = command.split('@').next()?;
         Some(format!("fid {}", name.replace('.', " ").replace('_', "-")))
+    }
+
+    /// Why nothing can be placed in or below the alignment `key`, and what a person can do about it, in words. `None`
+    /// when it is `ok`, or not there.
+    pub fn why_unusable(&self, key: Uuid) -> Option<String> {
+        let status = self.model.get(&key)?.status();
+        let (command, _, result) =
+            self.runs.get(&key).map_or((None, None, None), |(c, p, r)| (Some(c), Some(p), Some(r)));
+        let typed = self.typed_command(key).unwrap_or_default();
+        let advice = match result {
+            Some(V::Obj(r)) => r.get("advice").and_then(|a| string(a).ok()),
+            _ => None,
+        };
+        let said = advice.map_or_else(String::new, |a| format!(" ({a})"));
+        let fit = command.is_some_and(|c| c == BESTFIT_CMD || c == FEATURES_CMD);
+        Some(match status {
+            AlignmentStatus::Ok => return None,
+            AlignmentStatus::Ambiguous => format!(
+                "it is ambiguous: the search found several positions that fit equally well. Run `{typed}` again with \
+                 `--candidate-index 0` for the best one, or with the number of another one in `candidates`, or tell \
+                 it which way is up with `--up` and `--up-tolerance`"
+            ),
+            AlignmentStatus::NotConverged if fit => format!(
+                "it is not_converged: the fit did not settle{said}. Run `{typed}` with larger tolerances, for example \
+                 `--translation-tol 0.0001mm --rotation-tol 0.0001deg`, which is far below what a scan can tell"
+            ),
+            AlignmentStatus::NotConverged => format!("it is not_converged: the calculation did not settle{said}"),
+            AlignmentStatus::Outdated => {
+                format!("it is outdated; run `{typed}` again, because something it was made from has changed")
+            }
+            other => format!("it is {}; run `{typed}` again", other.as_str()),
+        })
+    }
+
+    /// The refusal of a parent, in words where the parent is there and not usable.
+    pub(crate) fn no_parent(&self, e: AlignError) -> EditError {
+        match e {
+            AlignError::ParentUnusable(id) => {
+                let why = self.why_unusable(id).unwrap_or_default();
+                EditError::with(e.code(), text(&format!("the parent {id} cannot be used: {why}")))
+            }
+            e => aligned(e),
+        }
     }
 
     /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.

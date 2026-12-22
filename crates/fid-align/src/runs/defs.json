@@ -193,7 +193,7 @@
     },
     "metric": {
      "type": "string",
-     "description": "point_to_plane (the default) or point_to_point. Both have the same solution on smooth faces."
+     "description": "What the fit makes smallest: point_to_plane (the default) the distance of each point along the normal of the surface, point_to_point its distance to the nearest place on the surface. On closed parts both end at the same place, and point_to_plane is faster. They differ where the scan reaches beyond the border of the reference: point_to_point pulls those points in."
     },
     "scope": {
      "type": "string",
