@@ -141,6 +141,11 @@ pub struct Fail {
     pub bus: Option<BusError>,
 }
 
+/// An ID as somebody sent it, for a message: any text without control characters passes as one.
+fn shown(id: &str) -> String {
+    id.chars().take(64).flat_map(char::escape_debug).collect()
+}
+
 impl Fail {
     pub(crate) fn new(pointer: &JsonPointer, keyword: &'static str, reason: ValidationReason, message: &str) -> Fail {
         Fail { pointer: pointer.clone(), keyword, reason, message: message.to_string(), bus: None }
@@ -1081,13 +1086,21 @@ impl Eval<'_> {
         let check = |e: &mut Self, id: &str, at: &JsonPointer| -> Result<Option<Fail>, Abort> {
             e.charge(at, 1)?;
             let bad = |m: &str| Some(Fail::new(at, kw, ValidationReason::BadReference, m));
+            let any = want.is_none_or(|kind| kind == EntityType::Entity.as_str());
             Ok(match e.hooks.entity(id) {
                 RefLookup::BadId => bad("value is not a valid entity ID"),
                 RefLookup::Missing if !e.check_refs_exist => None,
-                RefLookup::Missing => bad("no entity with this ID exists"),
+                RefLookup::Missing => {
+                    let what = want.filter(|_| !any);
+                    // Parts, stages and the like are not in that list.
+                    let listed = what.is_none_or(|kind| kind == "element" || kind == "feature");
+                    let list = if listed { "; project.list_elements shows what there is" } else { "" };
+                    let what = what.map_or("nothing".to_string(), |kind| format!("no {kind}"));
+                    bad(&format!("the project has {what} with the ID {}{list}", shown(id)))
+                }
                 RefLookup::Kind(k) => match want {
-                    Some(t) if !(k == t || k.strip_prefix(t).is_some_and(|r| r.starts_with('.'))) => {
-                        bad("the entity is of another kind")
+                    Some(t) if !any && !(k == t || k.strip_prefix(t).is_some_and(|r| r.starts_with('.'))) => {
+                        bad(&format!("{} is of the kind {k}, and this needs the kind {t}", shown(id)))
                     }
                     _ => None,
                 },
