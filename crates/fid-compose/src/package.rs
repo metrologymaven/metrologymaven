@@ -196,9 +196,9 @@ impl Host {
                 BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("there is no element {id}")))
             })?;
             let now = element.slots().get(&stage).and_then(|s| s.digest);
-            let made = places.fitted.get(id).into_iter().flatten();
-            let found = now
-                .and_then(|now| made.filter(|f| f.stage == stage.to_string() && f.digest == now.as_str()).next_back());
+            let made = places.fitted.get(id).map(Vec::as_slice).unwrap_or_default();
+            let found =
+                now.and_then(|now| made.iter().rfind(|f| f.stage == stage.to_string() && f.digest == now.as_str()));
             let Some(found) = found else {
                 return Err(refused(format!(
                     "pkg.no_fitted_value: element {id} has no value in the active stage that a fit made. Name a fitted \
