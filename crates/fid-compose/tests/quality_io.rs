@@ -141,6 +141,14 @@ fn step_from_fitted_plane_checks_support_and_unsupported_ids() {
 }
 
 fn cli(base: &Path) -> CValue {
+    let reply = fid(base, &["import", "score-fidelity", "--manifest", "root:src/stl.toml"]);
+    assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
+    reply.result.unwrap()
+}
+
+/// `fid` and `argv` as the program runs them, up to the roots, which the program takes from the
+/// settings of the machine.
+fn fid(base: &Path, argv: &[&str]) -> fid_surface::Envelope {
     use fid_cli::{
         args::{Args, HandleReader},
         dispatch::Dispatch,
@@ -157,7 +165,7 @@ fn cli(base: &Path) -> CValue {
             Err("the command reads root handles".into())
         }
     }
-    let argv = ["import", "score-fidelity", "--manifest", "root:src/stl.toml", "--json"].map(str::to_string);
+    let argv: Vec<String> = argv.iter().chain(&["--json"]).map(|a| (*a).to_string()).collect();
     let tree = workspace_tree().unwrap();
     let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
     let d = Dispatch {
@@ -180,10 +188,71 @@ fn cli(base: &Path) -> CValue {
         &mut out,
         &mut err,
     );
-    let reply = Envelope::decode(out.strip_suffix(b"\n").unwrap_or(&out))
-        .unwrap_or_else(|_| panic!("{exit:?} {:?} {:?}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)));
-    assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
-    reply.result.unwrap()
+    Envelope::decode(out.strip_suffix(b"\n").unwrap_or(&out))
+        .unwrap_or_else(|_| panic!("{exit:?} {:?} {:?}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)))
+}
+
+/// The two sides of the one plane in a file that is written in millimetres.
+fn sides(file: &Path) -> [f64; 2] {
+    let doc = fs::read_to_string(file).unwrap();
+    assert!(doc.contains("SI_UNIT(.MILLI.,.METRE.)"), "{doc}");
+    let (_, rest) = doc.split_once("RECTANGULAR_TRIMMED_SURFACE(").unwrap();
+    assert!(!rest.contains("RECTANGULAR_TRIMMED_SURFACE("), "{doc}");
+    let at: Vec<f64> = rest.split(')').next().unwrap().split(',').filter_map(|x| x.parse().ok()).collect();
+    let [a, b, c, d] = at[..] else { panic!("{doc}") };
+    [b - a, d - c]
+}
+
+/// The bounds and the margin are lengths: each with its unit, whatever `unit` says of the file, and
+/// a plain number is refused, by the command line and on the bus.
+#[test]
+fn step_extents_and_margin_are_lengths_with_a_unit() {
+    let base = start("quality-step-lengths");
+    let points = fid_canon::parse(b"[[0,0,0],[0.1,0,0],[0.1,0.05,0],[0,0.05,0]]").unwrap();
+    let made = send(&mut project(&base), "geo.create_point_set@1", obj(&[("name", s("points")), ("points", points)]));
+    let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+    let fit = send(&mut project(&base), "fit.ls_plane@1", obj(&[("name", s("top")), ("element", s(&id))]));
+    let plane = text_at(&fit.result.unwrap(), &["element"]).unwrap();
+    let export = |to: &str, more: &[&str]| {
+        let target = format!("root:work/{to}");
+        let argv = ["export", "cad-step", "--project", "root:work/p", "--elements", &plane, "--unit", "mm"];
+        fid(&base, &[&argv[..], &["--target", &target], more].concat())
+    };
+    let near = |got: [f64; 2], want: [f64; 2]| (0..2).all(|i| (got[i] - want[i]).abs() < 1e-9);
+    let bounds = |values: &str| format!("{{\"{plane}\":[{values}]}}");
+
+    let mm = |v: &str| format!("{{\"unit\":\"mm\",\"value\":\"{v}\"}}");
+    let with_unit = bounds(&["-5", "105", "-5", "55"].map(mm).join(","));
+    let ok = export("bounds.step", &["--extents", &with_unit]);
+    assert_eq!(ok.outcome, Outcome::Committed, "{ok:?}");
+    let got = sides(&base.join("bounds.step"));
+    assert!(near(got, [110.0, 60.0]), "{got:?}");
+
+    let ok = export("margin.step", &["--margin", "5mm"]);
+    assert_eq!(ok.outcome, Outcome::Committed, "{ok:?}");
+    let got = sides(&base.join("margin.step"));
+    assert!(near(got, [110.0, 60.0]) || near(got, [60.0, 110.0]), "{got:?}");
+
+    let plain = bounds("-5,105,-5,55");
+    let one_plain = bounds(&format!("{},105", mm("-5")));
+    for (more, at) in [(["--extents", &plain], "/extents/"), (["--extents", &one_plain], "/extents/")] {
+        let no = export("no.step", &more);
+        assert!(no.error.is_some(), "{no:?}");
+        assert!(format!("{no:?}").contains(at), "{no:?}");
+    }
+    assert!(export("no.step", &["--margin", "5"]).error.is_some());
+    // The same on the bus, where a script or another program sends JSON.
+    for (key, value) in [("margin", "5".to_string()), ("extents", plain)] {
+        let value = fid_canon::parse(value.as_bytes()).unwrap();
+        let elements = Arr(vec![s(&plane)]);
+        let params =
+            obj(&[("elements", elements), ("target", s("root:work/no.step")), ("unit", s("mm")), (key, value)]);
+        let no = send(&mut project(&base), "export.cad_step@1", params);
+        assert!(no.error.is_some(), "{no:?}");
+        assert!(format!("{no:?}").contains(&format!("/{key}")), "{no:?}");
+    }
+    assert!(!base.join("no.step").exists());
+    fs::remove_dir_all(base).unwrap();
 }
 #[test]
 fn score_from_cli_matches_the_project_bus_without_moving_its_head() {
