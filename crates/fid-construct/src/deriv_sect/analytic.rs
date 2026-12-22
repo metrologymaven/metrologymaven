@@ -36,8 +36,6 @@ const SAME_POINT_M: f64 = 1e-9;
 /// A cylinder axis this parallel to the cutting plane is parallel: over 10 m it leaves the plane by
 /// 1e-11 m.
 const PARALLEL: f64 = 1e-12;
-/// Intervals per knot span of a spline edge that are searched for a crossing.
-const PER_SPAN: usize = 8;
 
 fn unsupported() -> ConstructError {
     ConstructError::InvalidFeature { index: Some(0), code: "surface_not_supported" }
@@ -100,7 +98,11 @@ fn harmonic(h: f64, a: f64, b: f64, [t0, t1]: [f64; 2]) -> Result<Vec<f64>, Cons
 }
 
 /// Halves `[lo, hi]`, over which `g` changes sign, down to two neighbouring numbers.
-fn bisect(mut lo: f64, mut hi: f64, g: impl Fn(f64) -> Result<f64, ConstructError>) -> Result<f64, ConstructError> {
+pub(super) fn bisect(
+    mut lo: f64,
+    mut hi: f64,
+    g: impl Fn(f64) -> Result<f64, ConstructError>,
+) -> Result<f64, ConstructError> {
     let below = g(lo)? < 0.0;
     for _ in 0..1100 {
         let mid = lo + 0.5 * (hi - lo);
@@ -147,35 +149,7 @@ fn crossings(ix: EdgeIx, edge: &Edge, plane: &SectionPlane) -> Result<Vec<Crossi
             found.extend(harmonic(plane.distance(p.origin())?, a, b, [t0, t1])?);
         }
         (_, Some(c)) => {
-            let rate = |t: f64| -> Result<f64, ConstructError> {
-                let d1 = c.eval(t, 1).map_err(eval_error)?.d1.unwrap_or([0.0; 3]);
-                Ok(red::dot(&n, &d1)?)
-            };
-            let mut knots: Vec<f64> = c.knots().as_slice().iter().copied().filter(|k| *k > t0 && *k < t1).collect();
-            knots.dedup();
-            knots.insert(0, t0);
-            knots.push(t1);
-            let steps = PER_SPAN * (c.degree() + 1);
-            for span in knots.windows(2) {
-                let &[a, b] = span else { continue };
-                let at = |i: usize| if i == steps { b } else { a + (b - a) * (i as f64 / steps as f64) };
-                for i in 0..steps {
-                    let (lo, hi) = (at(i), at(i + 1));
-                    let (h0, h1) = (height(lo)?, height(hi)?);
-                    if h0 == 0.0 {
-                        found.push(lo);
-                    } else if opposite(h0, h1) {
-                        found.push(bisect(lo, hi, height)?);
-                    } else if opposite(rate(lo)?, rate(hi)?) {
-                        // A turn between them may reach the plane and come back.
-                        let turn = bisect(lo, hi, rate)?;
-                        if opposite(h0, height(turn)?) {
-                            found.push(bisect(lo, turn, height)?);
-                            found.push(bisect(turn, hi, height)?);
-                        }
-                    }
-                }
-            }
+            found.extend(spline::crossings(c, plane, [t0, t1], &height, &|t| point(curve, t))?);
         }
         _ => return Err(ConstructError::InvalidFeature { index: None, code: "edge_curve" }),
     }

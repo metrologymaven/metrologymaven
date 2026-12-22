@@ -7,6 +7,7 @@
 
 pub mod analytic;
 pub mod model;
+mod spline;
 pub mod stitch;
 
 pub use analytic::{cut_analytic_face, cut_single_analytic_face};
