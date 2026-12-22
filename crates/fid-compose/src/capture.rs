@@ -8,6 +8,7 @@
 mod export;
 mod placed;
 pub(crate) mod session;
+mod shape;
 mod still;
 use crate::{
     inspection::align::Poses,
@@ -62,6 +63,7 @@ use fid_view_defs::capture::{
     STOP_RECORDING, TAKE_SCREENSHOT, VERIFY_MEDIA,
 };
 use placed::{Placed, CHANGED, DELETED};
+use shape::Shape;
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -255,7 +257,7 @@ fn field_subject(
     with_legend: bool,
     state: &Snapshot,
     placed: Placed,
-    ctx: &HandlerCtx,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Subject, Refusal> {
     let refuse = |s: &str| Refusal(missing(s));
     let Some(Element::Field { actual, field }) = state.project.elements.get(&id) else {
@@ -269,23 +271,17 @@ fn field_subject(
     let resolution = if input.edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
     let catalogue = Catalogue::shipped(resolution).map_err(|_| refuse("unknown_palette"))?;
     let bands = spec::to_band_set(map).map_err(|_| refuse("scan.cmp.bad_band_set"))?;
-    let binned = state
-        .project
-        .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
-        .map_err(|e| refuse(e.code()))?;
+    let binned =
+        state.project.compare_surface_bin(id, field.digest(), &bands, None, cancelled).map_err(|e| refuse(e.code()))?;
     let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
-    // Taken once: making this view of a mesh takes as long as reading all of it.
-    let mesh = state.project.mesh(*actual);
-    let cloud = if mesh.is_err() { Some(state.project.cloud(*actual).map_err(|e| refuse(e.code))?) } else { None };
-    let samples = field.values().iter().zip(field.statuses()).enumerate().map(|(i, (&value, &status))| {
-        let at = match (&mesh, &cloud) {
-            (Ok(m), _) => m.mesh().vertex(i as u64),
-            (Err(_), cloud) => cloud.and_then(|c| c.data.point(i as u64)),
-        };
-        Ok::<_, Refusal>((place(at.ok_or_else(|| refuse("InvalidGeometry"))?)?, value, status))
-    });
-    let triangles = mesh.iter().flat_map(|m| m.mesh().triangles());
-    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples, triangles)?)?;
+    let Shape { points, triangles } = Shape::read(&state.project, *actual, place)?;
+    if points.len() != binned.bins.len() {
+        return Err(refuse("geo.selection.stale"));
+    }
+    let samples = points.iter().zip(field.values()).zip(field.statuses());
+    let samples = samples.map(|((&at, &value), &status)| Ok::<_, Refusal>((at, value, status)));
+    let corners = triangles.iter().flatten().map(|t| t.map(u64::from));
+    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples, corners)?)?;
     let colours = BandColours::of(&legend);
     let colour = |bin| colours.at(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"));
 
@@ -293,18 +289,7 @@ fn field_subject(
     let rid = ids.register(Some(Identity::Entity(*actual))).map_err(|_| refuse("TooManyEntities"))?.get();
     let mut scene = Scene::default();
     let narrow = |n: u64| u32::try_from(n).map_err(|_| refuse("MeshTooLarge"));
-    if let Ok(view) = state.project.mesh(*actual) {
-        let source = view.mesh();
-        let points = (0..source.vertex_count())
-            .map(|i| place(source.vertex(i).ok_or_else(|| refuse("InvalidGeometry"))?))
-            .collect::<Result<Vec<_>, Refusal>>()?;
-        if points.len() != binned.bins.len() {
-            return Err(refuse("geo.selection.stale"));
-        }
-        let corners = source
-            .triangles()
-            .map(|[a, b, c]| Ok([narrow(a)?, narrow(b)?, narrow(c)?]))
-            .collect::<Result<Vec<_>, Refusal>>()?;
+    if let Some(corners) = triangles {
         // The normals of the viewport: one display vertex per corner, so creases stay sharp.
         let normals = views::interactive::colour::corner_normals(&points, &corners);
         let mut vertices = Vec::with_capacity(corners.len() * 3);
@@ -345,15 +330,9 @@ fn field_subject(
             exaggeration: 1,
         });
     } else {
-        let cloud = state.project.cloud(*actual).map_err(|e| refuse(e.code))?;
-        let mut sprites = Vec::with_capacity(binned.bins.len());
-        for (i, &bin) in binned.bins.iter().enumerate() {
-            sprites.push(Sprite {
-                id: [rid, narrow(i as u64)?],
-                position: place(cloud.data.point(i as u64).ok_or_else(|| refuse("InvalidGeometry"))?)?,
-                colour: colour(bin)?,
-                size_px: 5,
-            });
+        let mut sprites = Vec::with_capacity(points.len());
+        for (i, (&position, &bin)) in points.iter().zip(&binned.bins).enumerate() {
+            sprites.push(Sprite { id: [rid, narrow(i as u64)?], position, colour: colour(bin)?, size_px: 5 });
         }
         scene.points.push((*actual, sprites));
     }
@@ -448,7 +427,7 @@ impl Shared {
             if !placed::is_current(field, snapshot, state)? {
                 return Err(missing(CHANGED).into());
             }
-            return Ok(field_subject(field, with_legend, snapshot, placed, ctx)?);
+            return Ok(field_subject(field, with_legend, snapshot, placed, &|| ctx.cancel().is_cancelled())?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
@@ -899,4 +878,50 @@ pub(crate) fn attachments(call: &BusCall, reply: &ApiReply) -> Vec<BusCall> {
             Some(BusCall { command: command.clone(), params: V::Obj(params), dry_run: false })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use fid_geo_frame::Rigid;
+    use fid_geo_types::{FrameRef, Mesh};
+
+    /// A flat square of `side * side` points, compared with itself.
+    fn compared(side: usize) -> (Snapshot, Uuid) {
+        let at = |i: usize| i as f64 * 0.01 / (side - 1) as f64;
+        let points: Vec<Point> = (0..side * side).map(|i| [at(i % side), at(i / side), 0.]).collect();
+        let cells = (0..side - 1).flat_map(|y| (0..side - 1).map(move |x| (y * side + x) as u64));
+        let faces: Vec<_> =
+            cells.flat_map(|a| [[a, a + 1, a + 1 + side as u64], [a, a + 1 + side as u64, a + side as u64]]).collect();
+        let sheet = Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap();
+        let mut project = fid_scan_cmd::Project::default();
+        let [nominal, scan] = [1, 2].map(Uuid::from_u128);
+        for id in [nominal, scan] {
+            project.elements.insert(id, Element::Mesh(Box::new(sheet.clone())));
+        }
+        let raw = format!(
+            r#"{{"actual":"{scan}","nominal":"{nominal}","alignment":"none","method":"shortest","max_distance":0.001,"max_angle":1}}"#
+        );
+        project.invoke_mcp("compare_surface_cad", raw.as_bytes()).unwrap();
+        let field = project.journal.last().unwrap().outputs[0].0;
+        let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
+        let mut maps = spec::Maps::new(Uuid::from_u128(3), [field.to_string()].into(), catalogue);
+        let map = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
+        maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
+        let map = maps.get(&field.to_string()).unwrap().clone();
+        (Snapshot { project, color_maps: [(field, map)].into(), chunks: BTreeMap::new() }, field)
+    }
+
+    #[test]
+    fn a_drawing_reads_the_scan_once_whatever_its_size() {
+        for side in [3, 40] {
+            let (state, field) = compared(side);
+            let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
+            shape::READS.set(0);
+            let shown = field_subject(field, true, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+            assert_eq!(shape::READS.get(), 1, "{} points", side * side);
+            assert_eq!(shown.scene.meshes[0].triangles.len(), 2 * (side - 1) * (side - 1));
+        }
+    }
 }
