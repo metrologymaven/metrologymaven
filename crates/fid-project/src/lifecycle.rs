@@ -66,9 +66,10 @@
 //!     this journal's, neither as an identity nor as a copy a save-as entry named
 //!     (`source_mismatch`) (d);
 //! 11. a source-side save-as: an identity exists and is the record's `project`
-//!     (`wrong_project`); the record's `head` is the entry's own `prev`, the head it was decided
-//!     against under the commit lock (`stale_head`, which also refuses a replayed
-//!     `ProjectSavedAs`) (d); its `copy` is new to this journal (`duplicate_copy`).
+//!     (`wrong_project`); the record's `head` is the head it was decided against under the commit
+//!     lock: the entry's own `prev`, or, if that is the `session_header` on `main` that the entry
+//!     follows as the first of its session (D-077), the `prev` of that header (`stale_head`, which
+//!     also refuses a replayed `ProjectSavedAs`) (d); its `copy` is new to this journal (`duplicate_copy`).
 //!
 //! The identity is the latest valid genesis; every earlier one is the identity the next names
 //! as its source. Only append order on `main` counts: head moves (undo) and other branches never
@@ -1028,8 +1029,12 @@ impl<B: RecordBlobs> IdentityReader<B> {
         if r.project != cur.genesis.record.project {
             return Err(refuse(Refusal::WrongProject, "the save-as record names another project"));
         }
-        if r.head != h.prev {
-            return Err(refuse(Refusal::StaleHead, "the save-as was not decided against the entry's own prev"));
+        let opened_on = self.last.as_ref().filter(|s| s.session.is_some() && s.branch == MAIN).map(|s| s.prev);
+        if r.head != h.prev && Some(r.head) != opened_on {
+            return Err(refuse(
+                Refusal::StaleHead,
+                "the save-as was not decided against the entry before it or before its session header",
+            ));
         }
         if self.copies.contains(r.copy.as_bytes()) || self.projects.contains(r.copy.as_bytes()) {
             return Err(refuse(Refusal::DuplicateCopy, "the copy's project ID was already named"));

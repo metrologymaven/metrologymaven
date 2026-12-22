@@ -4,14 +4,13 @@
 
 use super::*;
 use fid_bus::handler::CancelToken;
-use fid_bus::recorded_run::{differs, NotRun};
 use fid_journal::replay::{does_not_show, NotShown};
 use fid_journal::verify::{verify_store_with, Walked, AGENT_MAX_ENTRIES, DEFAULT_MAX_BLOBS};
 use fid_journal::{
     AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, PrincipalDraft, VerifiedEntry,
 };
 use fid_journal_cmd::ReplayQuery;
-use fid_project::lifecycle::{Genesis, IdentityReader, JournalEntry};
+use fid_project::lifecycle::{Genesis, IdentityReader, JournalEntry, PROJECT_SAVED_AS};
 use fid_project_cmd::lifecycle::StoreRecordBlobs;
 use fid_replay::run::Span;
 use fid_types::{Determinism, SideEffect};
@@ -361,9 +360,24 @@ pub(super) fn refused_parameters(entry: &VerifiedEntry) -> Option<String> {
     (!named).then(|| "the target is no handle of a folder below an approved root".to_string())
 }
 
+/// The head that the entry of a save-as in its source names. The check of the journal has compared it with
+/// what is before the entry: between the two is at most the header of the session (D-077, 6).
+pub(super) fn copied_at(entry: &VerifiedEntry) -> Option<Digest> {
+    let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return None };
+    let [CValue::Obj(event)] = events.as_slice() else { return None };
+    let (Some(CValue::Str(kind)), Some(CValue::Obj(body))) = (event.get("type"), event.get("body")) else {
+        return None;
+    };
+    match body.get("head") {
+        Some(CValue::Str(head)) if kind == PROJECT_SAVED_AS => parse_digest(head),
+        _ => None,
+    }
+}
+
 /// The members of the header of `entry` that its command does not write so. [`Proof`] has compared the
 /// parameters, the event, the output and the record; here the whole entry is built again from them.
-/// `before` is the last entry of its branch before it.
+/// `before` is the last entry of its branch before it, or for the entry of a save-as in its source the last
+/// one up to the head that [`copied_at`] names.
 pub(super) fn not_as_written(entry: &VerifiedEntry, before: Digest) -> Result<Vec<String>, String> {
     let header = entry.header();
     let HeaderBody::Command(recorded) = &header.body else { return Err("the entry holds no command".to_string()) };
@@ -401,9 +415,5 @@ pub(super) fn not_as_written(entry: &VerifiedEntry, before: Digest) -> Result<Ve
             replay: None,
         }),
     };
-    differs(draft, entry).map_err(|e| match e {
-        NotRun::Never(why) | NotRun::Refused(why) | NotRun::NotAllowed(why) => why,
-        NotRun::Failed(e) => e.to_string(),
-        NotRun::Cancelled | NotRun::NoEntry => "the entry cannot be built again".to_string(),
-    })
+    super::replay::fields_that_differ(draft, entry)
 }

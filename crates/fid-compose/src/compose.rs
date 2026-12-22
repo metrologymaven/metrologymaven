@@ -611,32 +611,36 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
-        let mut opening = None;
+        let opening = match &project.inner {
+            Inner::Writable { journal, .. } => Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests)?)),
+            Inner::ReadOnly { .. } => None,
+        };
         let life = LifeParts {
-            open: Some(match &project.inner {
-                Inner::Writable { journal, scan } => {
-                    Open::Writable { journal: Arc::clone(journal), store: Arc::clone(scan) }
-                }
-                Inner::ReadOnly { .. } => Open::ReadOnly,
+            open: Some(match (&project.inner, &opening) {
+                (Inner::Writable { journal, scan }, Some(session)) => Open::Writable {
+                    journal: Arc::clone(journal),
+                    store: Arc::clone(scan),
+                    session: Arc::clone(session),
+                },
+                _ => Open::ReadOnly,
             }),
             ..self.free.life.clone()
         };
         let (record, upgrades, hold): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
-            match project.inner {
-                Inner::Writable { journal, .. } => {
+            match (project.inner, &opening) {
+                (Inner::Writable { journal, .. }, Some(start)) => {
                     let ctx = UpgradeContext {
                         stream: RECORD_STREAM.to_string(),
                         branch: WORKING_BRANCH.to_string(),
                         manifests: self.manifests,
                     };
-                    let start = Arc::new(Opening::new(Arc::clone(&journal), self.manifests)?);
                     let upgrades =
-                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(&start))), ctx);
-                    opening = Some(start);
+                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(start))), ctx);
                     let record: Arc<dyn RecordJournal> = journal.clone();
                     (record, Some(upgrades), ProjectHold::Writable(journal))
                 }
-                Inner::ReadOnly { store } => {
+                (Inner::Writable { .. }, None) => return Err(invariant("a project open for writing has no session")),
+                (Inner::ReadOnly { store }, _) => {
                     let record: Arc<dyn RecordJournal> = Arc::new(ReadOnlyJournal(Arc::clone(&store)));
                     (record, None, ProjectHold::ReadOnly(store))
                 }

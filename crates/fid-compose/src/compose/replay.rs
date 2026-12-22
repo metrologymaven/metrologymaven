@@ -26,7 +26,7 @@
 //! A command that is not [audited](crate::observe::AUDITED) in this program, whatever its entry says
 //! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
 
-use super::proof::{makes_a_project, not_as_written, refused_parameters, Proof};
+use super::proof::{copied_at, makes_a_project, not_as_written, refused_parameters, Proof};
 use super::*;
 use crate::observe::Outside;
 use fid_bus::error::{NotFoundReason, ValidationReason};
@@ -34,7 +34,7 @@ use fid_bus::handler::CancelToken;
 use fid_bus::recorded_run::{NotRun, RecordedRun, RecordedRunParts, RecordedState};
 use fid_bus::route::BranchState;
 use fid_journal::replay::REPORT_SCHEMA;
-use fid_journal::{EntryHeader, EntryKind, EntryPayload, Field, HeaderBody, ReplayRecord, VerifiedEntry};
+use fid_journal::{EntryDraft, EntryHeader, EntryKind, EntryPayload, Field, HeaderBody, ReplayRecord, VerifiedEntry};
 use fid_journal_cmd::{ReplayQuery, ReplaySource as ReplayHost};
 use fid_registry::lifecycle::LifecycleDecl;
 use fid_replay::run::{
@@ -285,6 +285,16 @@ fn limit(why: &str) -> BusStepError {
 
 fn differs(what: &str, why: impl fmt::Display) -> BusStepError {
     BusStepError::new(what, why.to_string())
+}
+
+/// The members of the header that differ between `entry` and `draft` in its place, or why that entry
+/// cannot be built.
+pub(super) fn fields_that_differ(draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<String>, String> {
+    fid_bus::recorded_run::differs(draft, entry).map_err(|e| match e {
+        NotRun::Never(why) | NotRun::Refused(why) | NotRun::NotAllowed(why) => why,
+        NotRun::Failed(e) => e.to_string(),
+        NotRun::Cancelled | NotRun::NoEntry => "the entry cannot be built again".to_string(),
+    })
 }
 
 fn text(s: &str) -> CValue {
@@ -1163,8 +1173,13 @@ impl Replayer {
         }
         let entry = entry.ok_or_else(|| not("the entry is not in the span".to_string()))?;
         let payload = entry.payload.as_ref().ok_or_else(|| not("the payload is not in the project".to_string()))?;
-        let before = self.before(entry.header.seq).map_err(|e| not(e.to_string()))?;
+        let seq = entry.header.seq;
         let entry = verified(entry, payload).map_err(|e| not(e.message))?;
+        let before = match copied_at(&entry) {
+            Some(head) => self.main_at(&head),
+            None => self.before(seq),
+        };
+        let before = before.map_err(|e| not(e.to_string()))?;
         if let Some(why) = refused_parameters(&entry) {
             return Err(not(why));
         }
@@ -1200,6 +1215,14 @@ impl Replayer {
         });
         let hash = read.map_err(storage)?;
         Ok(hash.and_then(|h| parse_digest(&h)).unwrap_or(GENESIS_PREV))
+    }
+
+    /// The last entry of the working branch up to `head`, which can be on another one.
+    fn main_at(&self, head: &Digest) -> Result<Digest, BusError> {
+        let sql = "SELECT seq FROM entries WHERE hash = ?1";
+        let seq: i64 =
+            self.past.store.read(|conn| conn.query_row(sql, [head.to_string()], |r| r.get(0))).map_err(storage)?;
+        self.before(u64::try_from(seq).map_err(|_| invariant("a sequence is out of range"))?.saturating_add(1))
     }
 
     /// Reads every blob that the entries of `part` name from the project itself and says which entries have

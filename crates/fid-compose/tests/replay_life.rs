@@ -137,6 +137,26 @@ fn projects_of_the_program_and_their_copies_replay() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// D-077, 6: with one program per command a save-as begins its session. Its entry follows the header of
+/// that session, and the copy and the source replay all the same.
+#[test]
+fn a_save_as_that_begins_its_session_replays() {
+    let base = lab("replay-life-first");
+    run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+    cloud(&mut session(&base, Some(("p", OpenMode::Write))), "ring", 0.0);
+    for to in ["root:work/q", "root:work/r"] {
+        run(&mut session(&base, Some(("p", OpenMode::Write))), "project.save_project_as@1", &[("target", s(to))]);
+    }
+    let kinds: Vec<_> = all_headers(&base.join("p")).iter().map(|h| at(h, &["kind"])).collect();
+    assert_eq!(kinds, ["session_header", "command"].repeat(4));
+    for (project, made) in [("p", "3"), ("q", "2"), ("r", "3")] {
+        let report = replay(&base, project, &[]);
+        assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{project}: {report:?}");
+        assert_eq!(at(&report, &["counts", "checked"]), made, "{project}: {report:?}");
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 fn entries(dir: &Path) -> Vec<ReplayEntry> {
     let store = Store::open(dir, OpenMode::Read).unwrap();
     let last = all_headers(dir).len() as u64;

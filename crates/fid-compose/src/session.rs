@@ -60,10 +60,11 @@ impl Opening {
     }
 }
 
-impl SessionStart for Opening {
-    fn pending(&self, tail: Digest) -> Result<Option<EntryDraft>, BusError> {
+impl Opening {
+    /// The header entry, if `tail` is still the one that the opening found.
+    fn header(&self, tail: Digest) -> Option<EntryDraft> {
         if tail != self.found {
-            return Ok(None);
+            return None;
         }
         let session =
             SessionInfo { session_id: self.session_id.clone(), app_version: env!("CARGO_PKG_VERSION").to_string() };
@@ -76,7 +77,33 @@ impl SessionStart for Opening {
             identity: CValue::Str("fid".to_string()),
             on_behalf_of: None,
         };
-        Ok(Some(session_start(RECORD_STREAM, WORKING_BRANCH, time, program, ai, self.manifests, session)))
+        Some(session_start(RECORD_STREAM, WORKING_BRANCH, time, program, ai, self.manifests, session))
+    }
+
+    /// Appends an entry that the commit stage does not append itself, with the header of this session
+    /// directly before it if it is the first one, in the same transaction.
+    pub(crate) fn append(&self, request: AppendRequest) -> Result<Digest, JournalError> {
+        if let Some(mut header) = self.header(tail(&self.journal)?) {
+            header.time = request.draft.time.clone();
+            let mut opening = AppendRequest::new(header);
+            opening.expected_prev = request.expected_prev.or(Some(self.found));
+            let mut first = request.clone();
+            // It follows the header, and the header what it was to follow.
+            first.expected_prev = None;
+            first.opening = Some(Box::new(opening));
+            match self.journal.append(first) {
+                // A commit of this session has written the header in the meantime.
+                Err(JournalError::HeadMoved { .. }) => {}
+                done => return done,
+            }
+        }
+        self.journal.append(request)
+    }
+}
+
+impl SessionStart for Opening {
+    fn pending(&self, tail: Digest) -> Result<Option<EntryDraft>, BusError> {
+        Ok(self.header(tail))
     }
 }
 
@@ -85,21 +112,6 @@ pub(crate) struct UpgradeAppend(pub(crate) Arc<Opening>);
 
 impl JournalAppend for UpgradeAppend {
     fn append(&mut self, draft: &EntryDraft) -> Result<(), BusError> {
-        let Opening { journal, found, .. } = self.0.as_ref();
-        let failed = |e: JournalError| journal_error(&e);
-        if let Some(mut header) = self.0.pending(tail(journal).map_err(failed)?)? {
-            header.time = draft.time.clone();
-            let mut opening = AppendRequest::new(header);
-            opening.expected_prev = Some(*found);
-            let mut req = AppendRequest::new(draft.clone());
-            req.opening = Some(Box::new(opening));
-            match journal.append(req) {
-                Ok(_) => return Ok(()),
-                // A commit of this session has written the header in the meantime.
-                Err(JournalError::HeadMoved { .. }) => {}
-                Err(e) => return Err(failed(e)),
-            }
-        }
-        journal.append(AppendRequest::new(draft.clone())).map(|_| ()).map_err(failed)
+        self.0.append(AppendRequest::new(draft.clone())).map(|_| ()).map_err(|e| journal_error(&e))
     }
 }

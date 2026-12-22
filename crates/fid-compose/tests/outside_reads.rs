@@ -58,6 +58,11 @@ const CATALOG: &str = "the user's catalog of projects, which its commands name a
 const TYPES: &str = "defines or passes on the source that the composition replaces by `observe`";
 const STUDY: &str =
     "the store of the acceptance tests, read by commands that commit nothing; what they import is observed";
+const LIFECYCLE: &str =
+    "the list of recent projects, which is no part of a project; the IDs of a new project, which its entry has";
+const NOT_AUDITED: &str = "files that commands name which are not on the audited list; their entries name that gap";
+const DOCTOR: &str = "looks at the computer for `doctor.*`, which needs no project and commits nothing";
+const SUITES: &str = "a program for the reference suites, not a handler";
 
 /// `(path under crates/, reason)`. A path that ends in `/` stands for all below it.
 const KNOWN: &[(&str, &str)] = &[
@@ -71,18 +76,25 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),
     ("fid-compose/src/host.rs", SURFACE),
+    ("fid-compose/src/lifecycle.rs", LIFECYCLE),
     ("fid-compose/src/observe.rs", OBSERVED),
     ("fid-compose/src/presence.rs", NOT_CALLED),
     ("fid-compose/src/quality.rs", STUDY),
+    ("fid-compose/src/refdata.rs", NOT_AUDITED),
     ("fid-compose/src/session.rs", OBSERVED),
+    ("fid-compose/src/suites.rs", SUITES),
+    ("fid-compose/src/uncertainty.rs", NOT_AUDITED),
     ("fid-compose/src/views/interactive/display.rs", READS),
     ("fid-ctrl-acl/src/", SURFACE),
     ("fid-ctrl/src/", SURFACE),
     ("fid-design-pkg/src/", NOT_CALLED),
+    ("fid-doctor/src/", DOCTOR),
     ("fid-fixes/src/", NOT_CALLED),
     ("fid-geo-cmd/src/", RAW_ARGS),
     ("fid-geo-ooc/src/", SCRATCH),
+    ("fid-gpu-select/src/", DOCTOR),
     ("fid-inbox/src/panel.rs", SURFACE),
+    ("fid-install/src/", DOCTOR),
     ("fid-io-reg/src/budget.rs", LIMIT),
     ("fid-io-reg/src/env/export/", WRITES),
     ("fid-io-reg/src/prov/", TYPES),
@@ -100,7 +112,9 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-qif/src/", NOT_CALLED),
     ("fid-qual/src/", NOT_CALLED),
     ("fid-registry-build/src/", NOT_CALLED),
+    ("fid-rdl/src/bin/", SUITES),
     ("fid-render/src/", SURFACE),
+    ("fid-report-out/src/", WRITES),
     ("fid-scan-cmd/src/poly/scratch.rs", SCRATCH),
     ("fid-compose/src/reads.rs", READS),
     ("fid-gdt/src/chars/dprof/", NOT_CALLED),

@@ -49,6 +49,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::compose::{invariant, WORKING_BRANCH};
+use crate::session::Opening;
 use crate::sources::{FreeParts, ProjectParts};
 
 /// The file of the recent projects, beside the user's settings file.
@@ -61,8 +62,8 @@ const MAX_RECENT_WAIT: Duration = Duration::from_secs(2);
 /// The project a bus is composed for, as close and save-as need it.
 #[derive(Clone)]
 pub(crate) enum Open {
-    /// Open for writing: the journal owns the lock, the store reads.
-    Writable { journal: Arc<Journal>, store: Arc<Store> },
+    /// Open for writing: the journal owns the lock, the store reads, the session has the entry that opens it.
+    Writable { journal: Arc<Journal>, store: Arc<Store>, session: Arc<Opening> },
     /// Open for reading, without the lock.
     ReadOnly,
 }
@@ -293,8 +294,8 @@ impl Lifecycle {
     }
 
     fn save_as(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
-        let (journal, store) = match &self.parts.open {
-            Some(Open::Writable { journal, store }) => (journal, store),
+        let (journal, store, session) = match &self.parts.open {
+            Some(Open::Writable { journal, store, session }) => (journal, store, session),
             Some(Open::ReadOnly) => {
                 let d = "the project is open for reading; saving it under another name records that in the project";
                 return Err(BusError::Policy(PolicyReason::BadRoot, Detail::new(d)));
@@ -305,7 +306,7 @@ impl Lifecycle {
             self.check_target(params, ctx)?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
-        let append = |req| journal.append(req);
+        let append = |req| session.append(req);
         let source = SaveSource {
             store,
             blobs: journal.blobs(),

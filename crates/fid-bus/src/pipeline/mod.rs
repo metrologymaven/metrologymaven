@@ -1819,7 +1819,7 @@ impl Bus {
         self.scheduler = Some(scheduler);
     }
 
-    /// Makes this the bus of a [`crate::recorded_run::RecordedRun`].
+    /// Makes this the bus on which a replay runs one recorded command again.
     pub(crate) fn set_recorded(&mut self) {
         self.recorded = true;
     }
