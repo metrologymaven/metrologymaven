@@ -21,7 +21,7 @@
 use crate::rel::pkg::archive::{below, zip, Node, Tree};
 use crate::rel::pkg::{self, fill, read_text, Build, Entry, Kind, Meta};
 use crate::rel::sbom::NAMESPACE_URL;
-use crate::rel::version::parse_version;
+use crate::rel::version::{parse_version, Pre};
 use fid_install::install_manifest::InstallKind;
 use fid_platform_core::matrix::{Arch, OsFamily};
 use fid_uuid::{uuid_v5, Uuid};
@@ -111,7 +111,7 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     let mut writer = Writer { key: &key, out: String::new(), refs: Vec::new(), folders: 0 };
     writer.folder(&root, 6);
     for (scope, condition) in SCOPES {
-        writer.scope(b, e, m, win_key, scope, condition);
+        writer.scope(b, e, m, win_key, scope, condition)?;
     }
     let refs: String = writer.refs.iter().map(|r| format!("      <ComponentRef Id=\"{r}\"/>\n")).collect();
 
@@ -142,29 +142,52 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     fill(&read_text(&ws.join("packaging/windows/product.wxs.in"))?, &slots)
 }
 
+/// Where a version stands among those with the same `MAJOR.MINOR.PATCH`: the betas in their order, the
+/// nightlies by date, the release. Fits the signed 32-bit numbers of Windows Installer.
+fn order(version: &str) -> Result<u32, String> {
+    const RELEASE: u32 = 100_000_000;
+    match parse_version(version).map_err(|e| e.to_string())?.pre {
+        None => Ok(RELEASE),
+        Some(Pre::Beta(n)) if n < 10_000_000 => Ok(n),
+        Some(Pre::Beta(n)) => Err(format!("{version}: beta {n} is too high for a Windows package")),
+        // An eight-digit date, so it lies between the two.
+        Some(Pre::Nightly(_)) => {
+            let date = version.rsplit('.').next().and_then(|d| d.parse().ok());
+            date.filter(|d| (10_000_000..RELEASE).contains(d)).ok_or_else(|| format!("{version}: bad date"))
+        }
+    }
+}
+
 /// Windows Installer compares `MAJOR.MINOR.PATCH` only, so to it a beta and its release are the same
-/// version. A pre-release package therefore looks for the release and refuses to replace it.
+/// version. A pre-release package therefore looks at what the installed package wrote to the registry
+/// and refuses to replace a later one of the same number.
 fn guard(b: &Build, e: &Entry, win_key: Option<&str>) -> Result<String, String> {
     let release = msi_version(&b.plan.version)?;
     if release == b.plan.version {
         return Ok("    <!-- A release may replace its own betas. -->".into());
     }
     let mut out = String::new();
-    for (id, root) in [("USERVERSION", "HKCU"), ("MACHINEVERSION", "HKLM")] {
-        let _ = writeln!(
-            out,
-            "    <Property Id=\"{id}\"><RegistrySearch Id=\"find_{}\" Root=\"{root}\" Key=\"{}\" Name=\"version\" \
-             Type=\"raw\" Win64=\"yes\"/></Property>",
-            root.to_lowercase(),
-            registry_key(e, win_key),
-        );
+    let own = order(&b.plan.version)?;
+    let mut later = Vec::new();
+    for (scope, root) in [("USER", "HKCU"), ("MACHINE", "HKLM")] {
+        for (id, name) in [("NUMBER", "number"), ("ORDER", "order")] {
+            let _ = writeln!(
+                out,
+                "    <Property Id=\"{scope}{id}\"><RegistrySearch Id=\"find_{}_{name}\" Root=\"{root}\" Key=\"{}\" \
+                 Name=\"{name}\" Type=\"raw\" Win64=\"yes\"/></Property>",
+                root.to_lowercase(),
+                registry_key(e, win_key),
+            );
+        }
+        later.push(format!("({scope}NUMBER = &quot;{release}&quot; AND {scope}ORDER &gt; {own})"));
     }
     let _ = write!(
         out,
-        "    <Condition Message=\"{} {release} is installed, which is newer than this {}.\">Installed OR \
-         (USERVERSION &lt;&gt; &quot;{release}&quot; AND MACHINEVERSION &lt;&gt; &quot;{release}&quot;)</Condition>",
+        "    <Condition Message=\"A version of {} newer than this {} is installed.\">Installed OR NOT \
+         ({})</Condition>",
         xml(&e.title()),
         b.plan.version,
+        later.join(" OR "),
     );
     Ok(out)
 }
@@ -208,7 +231,15 @@ impl Writer<'_> {
 
     /// What depends on the scope: the registration (`HKMU` is the user's hive in a per-user
     /// install and the machine's otherwise) and the entry in `PATH`.
-    fn scope(&mut self, b: &Build, e: &Entry, m: &Meta, win_key: Option<&str>, scope: &str, condition: &str) {
+    fn scope(
+        &mut self,
+        b: &Build,
+        e: &Entry,
+        m: &Meta,
+        win_key: Option<&str>,
+        scope: &str,
+        condition: &str,
+    ) -> Result<(), String> {
         let exe = format!("[INSTALLDIR]bin\\{}", e.program());
         let version = &b.plan.version;
         let mut body = format!("              <Condition>{condition}</Condition>\n");
@@ -223,6 +254,9 @@ impl Writer<'_> {
         };
         let key = &registry_key(e, win_key);
         value(key, Some("version"), version, true);
+        // For `guard` of a later package: the version as Windows Installer sees it, and its place there.
+        value(key, Some("number"), &msi_version(version)?, false);
+        value(key, Some("order"), &order(version)?.to_string(), false);
         value(key, Some("exe"), &exe, false);
         value(key, Some("scope"), scope, false);
         if win_key.is_some() {
@@ -245,6 +279,7 @@ impl Writer<'_> {
             "              <RemoveFolder Id=\"product_{scope}\" Directory=\"PRODUCTDIR\" On=\"uninstall\"/>"
         );
         self.component(6, format!("scope_{scope}"), &format!("scope/{scope}"), &body);
+        Ok(())
     }
 }
 
@@ -367,6 +402,10 @@ mod tests {
     fn versions_fit_windows_installer() {
         assert_eq!(msi_version("1.4.0-beta.1").as_deref(), Ok("1.4.0"));
         assert!(msi_version("256.0.0").is_err());
+        let order = |pre: &str| order(&format!("1.4.0{pre}"));
+        let sorted = ["-beta.1", "-beta.2", "-beta.10", "-nightly.20261101", "-nightly.20261102", ""].map(order);
+        assert!(sorted.iter().all(Result::is_ok) && sorted.is_sorted(), "{sorted:?}");
+        assert!(order("-beta.10000000").is_err());
     }
 
     /// AC-5: the verifier's files are the program, licences and documentation.
@@ -399,9 +438,9 @@ mod tests {
             assert!(text.contains(want), "{want}\n{text}");
         }
         assert!(!text.contains("CustomAction"));
-        // A beta refuses to replace its release; a release has nothing to refuse.
-        assert_eq!(text.matches("<RegistrySearch ").count(), 2);
-        assert!(text.contains("USERVERSION &lt;&gt; &quot;1.4.0&quot;"), "{text}");
+        // A beta refuses to replace its release or a later beta; a release has nothing to refuse.
+        assert_eq!(text.matches("<RegistrySearch ").count(), 4);
+        assert!(text.contains("(USERNUMBER = &quot;1.4.0&quot; AND USERORDER &gt; 1)"), "{text}");
         assert_eq!(text.matches("<File ").count(), tree.len());
         assert_eq!(text.matches("<Component ").count(), text.matches("<ComponentRef ").count());
         Ok(())
