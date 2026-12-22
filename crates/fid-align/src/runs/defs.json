@@ -1305,6 +1305,124 @@
    ]
   },
   {
+   "id": "align.recall_alignment",
+   "title": "Align again by a saved method",
+   "description": "Runs a saved method on the elements that have the saved names and types now, and makes a new alignment that names the definition. An element that is missing or not unique is refused, unless a binding says which one to take.",
+   "algorithms": [],
+   "params": {
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The name of the saved definition."
+    },
+    "bindings": {
+     "type": "array",
+     "description": "Elements to take in place of the saved names, by the role they have, such as primary or pairs[0].measured.",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "element",
+       "role"
+      ],
+      "properties": {
+       "role": {
+        "type": "string"
+       },
+       "element": {
+        "type": "string",
+        "description": "The element, by ID or by its unique name."
+       }
+      }
+     }
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID (default: the one that stands for the saved parent)."
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "result": {
+    "alignment": {
+     "type": "string"
+    },
+    "recalled_from": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "digest",
+      "name"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "digest": {
+       "type": "string"
+      }
+     }
+    },
+    "status": {
+     "type": "string"
+    },
+    "run": {
+     "type": "object",
+     "description": "What the command of the method gives."
+    }
+   },
+   "gives": [
+    "alignment",
+    "recalled_from",
+    "run",
+    "status"
+   ]
+  },
+  {
+   "id": "align.save_alignment",
+   "title": "Save how an alignment was made",
+   "description": "Keeps the method of an alignment under a name in the project: its command and algorithm version, its parameters and the names of its elements, but no measured data. Recall it to align the next part in the same way.",
+   "algorithms": [],
+   "params": {
+    "alignment": {
+     "type": "string",
+     "x-ref": "alignment",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+     "description": "The alignment whose method to save."
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "1 to 128 letters, digits, _, . and -."
+    },
+    "replace": {
+     "type": "boolean",
+     "description": "Overwrite a definition that has this name (default false)."
+    }
+   },
+   "required": [
+    "alignment",
+    "name"
+   ],
+   "result": {
+    "name": {
+     "type": "string"
+    },
+    "digest": {
+     "type": "string"
+    },
+    "inputs": {
+     "type": "integer"
+    }
+   },
+   "gives": [
+    "digest",
+    "inputs",
+    "name"
+   ]
+  },
+  {
    "id": "align.set_active",
    "title": "Set the active alignment",
    "description": "Makes an alignment the one that results are evaluated in, or none. Results that were evaluated before keep the alignment they have.",

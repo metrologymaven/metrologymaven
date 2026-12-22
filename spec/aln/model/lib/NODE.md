@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align save-alignment, fid align recall-alignment]
 mcp: [align_save_alignment, align_recall_alignment]
 journal: [align.save_alignment@1, align.recall_alignment@1]
-updated: 2026-11-16
+built_in: [fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.MODEL.LIB: Alignment save and recall library

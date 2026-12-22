@@ -11,6 +11,7 @@
 use super::{elements::Elements, event, history, invalid, text, wire, Event, Inputs, V};
 use crate::sources::ProjectParts;
 use fid_align::{
+    library::{RECALL_ALIGNMENT, SAVE_ALIGNMENT},
     rps_run::{Actor, Sources, ITERATIVE, VECTOR},
     runs,
     workspace::{EditError, Workspace},
@@ -145,6 +146,14 @@ impl Command {
         } else if matches!(command, ITERATIVE | VECTOR) {
             self.outdated(view, &mut ws)?;
             ws.run_rps(command, Some(draw()?), &params, &sources, actor).map_err(refused)?
+        } else if command == SAVE_ALIGNMENT {
+            ws.save_alignment(&params, &|id| self.elements.describe(view, id)).map_err(refused)?
+        } else if command == RECALL_ALIGNMENT {
+            self.outdated(view, &mut ws)?;
+            let host = &self.inputs.measurements;
+            let plan = ws.plan_recall(&params, &|s| self.elements.fitting(view, s, host)).map_err(refused)?;
+            self.elements.resolve(view, ctx, &plan.params, &mut sources)?;
+            ws.recall(&plan, Some(draw()?), &sources, actor).map_err(refused)?
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;

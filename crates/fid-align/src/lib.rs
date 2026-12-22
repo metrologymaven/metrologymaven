@@ -22,6 +22,8 @@
 //!   [`workspace::Workspace`]: solving, journaling, replay, restoring and recompute.
 //! - [`active`]: the active alignment, `align.set_active@1` (W2, `ALN.MODEL.ACTIVE`) and the stamp an
 //!   evaluation takes from it.
+//! - [`library`]: saved ways to align, `align.save_alignment@1` and `align.recall_alignment@1` (W2,
+//!   `ALN.MODEL.LIB`).
 //! - [`compare`]: `align.compare_alignments@1` (R1, `ALN.QA.CMP`).
 //! - [`scope`]: best-fit scope resolution, [`resolve_scope`] (R1, spec node `ALN.BFIT.LOCAL`):
 //!   global or local selectors to the measured index set and reference patch set the ICP loop
@@ -38,6 +40,7 @@ pub mod diagnostics;
 pub mod element;
 mod error;
 pub mod hier;
+pub mod library;
 pub mod matrix;
 pub mod model;
 pub mod pairs;

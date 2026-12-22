@@ -415,6 +415,7 @@ impl Workspace {
         }
         o.insert("coarse".into(), V::Bool(self.is_coarse(key)));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
+        o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
     }
 
@@ -583,7 +584,8 @@ impl AlignmentSolver for Recipes {
 
 // ------------------------------------------------------------------ registry definitions
 
-/// The definitions of [`COMMANDS`] and of the commands of [`crate::active`] and [`crate::compare`].
+/// The definitions of [`COMMANDS`] and of the commands of [`crate::active`], [`crate::compare`] and
+/// [`crate::library`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = || DefError::Json("align");
     let V::Obj(mut o) = fid_canon::parse(include_bytes!("defs.json")).map_err(|_| bad())? else { return Err(bad()) };

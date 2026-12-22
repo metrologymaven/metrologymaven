@@ -135,6 +135,9 @@ pub struct Workspace {
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
+    pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
+    /// The definition an alignment was recalled from, `{name, digest}`.
+    pub(crate) recalled: BTreeMap<Uuid, V>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -215,6 +218,9 @@ impl Workspace {
     }
     pub fn replay(&mut self, event: &[u8]) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
+        if matches!(string(field(&o, "command")?)?, crate::library::SAVE_ALIGNMENT | crate::library::RECALL_ALIGNMENT) {
+            return self.replay_library(event, &o);
+        }
         let mut stage = self.clone();
         let result = stage.execute(string(field(&o, "command")?)?, optional(o.get("entity"))?, field(&o, "params")?)?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
@@ -512,6 +518,7 @@ impl Workspace {
                 self.model.remove(&d);
                 self.runs.remove(&d);
                 self.recipes.remove(&d);
+                self.recalled.remove(&d);
                 if self.active == Some(d) {
                     self.active = None;
                 }

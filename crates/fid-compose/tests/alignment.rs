@@ -611,3 +611,70 @@ fn reference_points_with_locks_from_the_command_line() {
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// ALN.MODEL.LIB AC-1 to AC-4 as typed: the first part of a run is aligned and the method saved; the second
+/// part, in its own stage and with features of the same names, is aligned by that name alone.
+#[test]
+fn a_saved_method_aligns_the_next_part() {
+    let base = temp_dir("align-library");
+    new_project(&base);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/model/recall-block/block.json");
+    let doc = fid_canon::parse(&std::fs::read(file).unwrap()).unwrap();
+    let runs = arr(at(&doc, &["runs"]));
+    let rows_of = |v: &V| -> Vec<P3> { arr(v).iter().map(|p| std::array::from_fn(|k| num(&arr(p)[k]))).collect() };
+    let new = |command: &str, field: &str, params: &[(&str, V)]| -> String {
+        text_at(&done(&base, command, params), &[field]).unwrap()
+    };
+    let part = new("project.create_part@1", "part", &[("label", s("Block"))]);
+    let revision = new("project.create_revision@1", "revision", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = new("project.create_plan@1", "plan", &[("revision", s(&revision))]);
+    let run = new("project.create_run@1", "run", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    let stage = |label: &str| new("project.add_stage@1", "stage", &[("run", s(&run)), ("label", s(label))]);
+    let stages = [stage("1"), stage("2")];
+    let activate = |n: usize| done(&base, "project.set_active_stage@1", &[("stage", s(&stages[n]))]);
+    // The planes of one part; `names` says which ones were measured.
+    let measure = |n: usize, names: &[&str]| {
+        activate(n);
+        for name in names {
+            let id = given(&base, &format!("{name} points"), &rows_of(at(&runs[n], &["faces", name])));
+            done(&base, "fit.ls_plane@1", &[("element", s(&id)), ("name", s(name))]);
+        }
+    };
+    measure(0, &["top", "side", "end"]);
+    let first = ran(&base, &["align", "run-321", "--primary", "top", "--secondary", "side", "--tertiary", "end"]);
+    let first_id = text_at(&first, &["alignment"]).unwrap();
+    let save = ["align", "save-alignment", "--alignment", &first_id, "--name", "block321"];
+    let saved = ran(&base, &save);
+    let headers = || journal_headers(&base.join("p")).len();
+    let before = headers();
+    assert!(format!("{:?}", typed(&base, &save).1).contains("name_exists"));
+
+    // The second part without its end plane: its name is not taken from the first part.
+    measure(1, &["top", "side"]);
+    let measured = headers();
+    let recall = ["align", "recall-alignment", "--name", "block321"];
+    let (exit, env) = typed(&base, &recall);
+    let shown = format!("{env:?}");
+    assert!(exit != ExitCode::Success && shown.contains("selector_unresolved") && shown.contains("end"), "{shown}");
+    assert_eq!(headers(), measured);
+    assert!(measured > before);
+
+    measure(1, &["end"]);
+    let second = ran(&base, &recall);
+    assert_eq!(at(&second, &["recalled_from", "digest"]), at(&saved, &["digest"]));
+    let (a, b) = (Pose::of(&first), Pose::of(at(&second, &["run"])));
+    for (p, q) in rows_of(at(&runs[0], &["corners"])).into_iter().zip(rows_of(at(&runs[1], &["corners"]))) {
+        let (p, q) = (a.apply(p), b.apply(q));
+        assert!((0..3).all(|k| (p[k] - q[k]).abs() <= 1e-13), "{p:?} {q:?}");
+    }
+    let id = text_at(&second, &["alignment"]).unwrap();
+    let kept = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
+    assert_eq!(text_at(&kept, &["recalled_from", "name"]).as_deref(), Some("block321"));
+
+    // Back on the first part every bit is the same.
+    activate(0);
+    let again = ran(&base, &recall);
+    assert_eq!(at(&again, &["run", "transform"]), at(&first, &["transform"]));
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}

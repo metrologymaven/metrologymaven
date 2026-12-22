@@ -8,6 +8,7 @@
 use super::{text, V};
 use crate::{interop::imports::mesh_blob, sources::ProjectParts, TreeSnapshot};
 use fid_align::{
+    library::{Selector, ELEMENT_PARAMS},
     rps_run::{CadSource, Cloud, Feature, Sources, Surface},
     workspace::{MeasuredCloud, Workspace},
     ElementLookup,
@@ -32,9 +33,6 @@ use fid_scan_cmd::Element;
 use fid_types::Digest;
 use std::sync::Arc;
 
-/// The parameters that name an element of the project.
-const NAMES: [&str; 10] =
-    ["at_element", "element", "measured", "mesh", "nominal", "point", "primary", "reference", "secondary", "tertiary"];
 /// The parameters with a list of element names.
 const LISTS: [&str; 3] = ["add", "members", "remove"];
 
@@ -285,7 +283,7 @@ impl Elements {
                 let mut out = std::collections::BTreeMap::new();
                 for (key, v) in o {
                     let v = match v {
-                        V::Str(name) if NAMES.contains(&key.as_str()) => {
+                        V::Str(name) if ELEMENT_PARAMS.contains(&key.as_str()) => {
                             let id = self.named(view, name)?;
                             self.load(view, ctx, id, None, sources)?;
                             V::Str(id.to_string())
@@ -323,6 +321,28 @@ impl Elements {
             _ => {
                 let why = "ambiguous_name: more than one element has this name; give the ID";
                 Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
+            }
+        }
+    }
+
+    /// How a definition finds `id` again: by name and type, or by its ID when it is not in the tree.
+    pub(super) fn describe(&self, view: &dyn StateView, id: &Uuid) -> Option<Selector> {
+        let tree = self.tree(view).ok()?;
+        Some(match tree.tree().element(id) {
+            Some(e) => Selector::Named { name: e.name().as_untrusted_str().into(), kind: e.type_id().into() },
+            None => Selector::Id(*id),
+        })
+    }
+
+    /// The elements that fit `selector` and have a value in the active stage.
+    pub(super) fn fitting(&self, view: &dyn StateView, selector: &Selector, host: &Sources) -> Vec<Uuid> {
+        match selector {
+            Selector::Id(id) => self.digest(view, id, host).map(|_| *id).into_iter().collect(),
+            Selector::Named { name, kind } => {
+                let Ok(tree) = self.tree(view) else { return Vec::new() };
+                let fits = |e: &&fid_project::Element| e.name().as_untrusted_str() == name && e.type_id() == kind;
+                let elements = tree.tree().elements().filter(fits).map(|e| e.id());
+                elements.filter(|id| current(tree.tree(), id).is_some()).collect()
             }
         }
     }
