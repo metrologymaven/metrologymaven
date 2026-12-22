@@ -5,6 +5,7 @@ level: 3
 parent: AGENT.PROPOSE
 kind: feature
 status: leaf
+built_in: [fid-agent]
 phase: P0
 size: S
 owners: []
@@ -76,6 +77,8 @@ Project-authored synthetic projects `show-complete`, `show-stale`, `show-missing
 ## Open questions
 
 - The verdict is the completeness contract consumed by `VIZ.INBOX` and by `AGENT.HARNESS.SCORE` (via `fid agent show-brief --json`).
+- **Build choices (2026-12-22).** `fields_missing` comes before `stale`; the brief is `null` then and `fields` names what is wrong. A brief whose content was removed from the journal is `fields_missing` with `brief`. Without a readable brief no mismatches are listed. A command that is taken back after the brief makes it stale too, and so does a filed request, since REQ-002 says "any entry": an agent has to attach its brief last.
+- **What is marked over MCP.** The names of a branch and of a characteristic and the unit are marked as untrusted beside the texts of the agent, because somebody chose them (REQ-AUTO.MCP.TAINT-004). Heads, counts, classes, outcomes and the verdict are plain.
 
 ## Children
 
