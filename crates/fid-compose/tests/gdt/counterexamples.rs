@@ -238,15 +238,30 @@ fn a_mean_size_does_not_hide_an_oval() {
     let command = "check.eval_diameter@1";
     b.decided(&bore, command, &wall, 10.01, ("NOT_DECIDABLE", Some("part_of_circle_only")));
     wall.push(("waves_per_turn", CValue::Num(2.0)));
-    b.decided(&bore, command, &wall, 10.01, ("NOT_DECIDABLE", Some("range_not_within")));
-    b.decided(
-        &size("Diameter", "10", "-0.1", "0.11"),
-        command,
-        &wall,
-        10.01,
-        ("NOT_DECIDABLE", Some("range_not_within")),
-    );
-    b.decided(&size("Diameter", "10", "-0.2", "0.2"), command, &wall, 10.01, ("CONFORMS", None));
+    // So much on a radius of 5 mm turns the section as well, and eight points do not say how far.
+    for limits in [("0", "0.030"), ("-0.2", "0.2")] {
+        let bore = size("Diameter", "10", limits.0, limits.1);
+        b.decided(&bore, command, &wall, 10.01, ("NOT_DECIDABLE", Some("shape_too_large")));
+    }
+    // The same oval with a point every 15 degrees is 9.92 to 10.10 mm, and the ends are 1 mm further.
+    let section = |z: f64| {
+        (0..24).map(move |i| {
+            let a = f64::from(i) * std::f64::consts::PI / 12.0;
+            let r = 5.005 + 0.045 * (2.0 * a).cos();
+            [r * a.cos(), r * a.sin(), z]
+        })
+    };
+    let close: Vec<[f64; 3]> = [1.0, 10.0, 19.0].into_iter().flat_map(section).collect();
+    let close = b.points(&close);
+    wall[0] = ("feature", s(&close));
+    for (min, max, outcome) in [
+        ("0", "0.030", ("NOT_DECIDABLE", Some("range_not_within"))),
+        ("-0.1", "0.11", ("NOT_DECIDABLE", Some("range_not_within"))),
+        // The oval can lie the other way in the middle, so by the ends it can be 0.13 mm of the radius.
+        ("-0.3", "0.3", ("CONFORMS", None)),
+    ] {
+        b.decided(&size("Diameter", "10", min, max), command, &wall, 10.01, outcome);
+    }
     // Three points are always on a circle, and those of a section beside the middle of a sphere are
     // on a smaller one.
     let three = b.points(&oval[..3]);
@@ -465,12 +480,30 @@ fn a_value_does_not_answer_a_question_that_came_later() {
     ];
     let (char, _) = b.check(DIAMETER, "check.eval_diameter@1", &of);
     assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "CONFORMS");
+    // The diameter is a mean. Without a word about the error of one point there is no decision.
+    let mean = [
+        ("char", s(&char)),
+        ("run", s(&b.run)),
+        ("rule", s("dr:simple-acceptance@1")),
+        ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))])),
+        ("coverage_factor", CValue::Num(2.0)),
+        ("basis", s("certificate of the machine")),
+        ("uncertainty_of", s("this_value")),
+    ];
+    let d = ok(&mut b.t, "check.decide_result@1", &mean);
+    assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", "point_error_unknown"));
+    let in_degrees = [&mean[..], &[("point_error", obj(&[("deg", CValue::Num(0.1))]))]].concat();
+    refused(&mut b.t, "check.decide_result@1", &in_degrees, "point_error");
     // Other limits are a question that the same value answers.
     let edit = |path: &str, value: &str| {
         [("char", s(&char)), ("set", json(&format!(r#"[{{"path":"{path}","value":{value}}}]"#)))]
     };
     ok(&mut b.t, "gdt.edit_characteristic@1", &edit("dimension/limits/linear/max", r#"{"text":"0.010","unit":"mm"}"#));
-    assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "NONCONFORMS");
+    let d = b.decide(&char, "mm");
+    assert_eq!(id(&d, "outcome"), "NONCONFORMS");
+    // Before the part is rejected: where the worst point is, and to measure it again.
+    let advice = id(&d, "advice");
+    assert!(advice.contains("measure it again") && advice.contains(" mm.") && advice.contains(" z "), "{advice}");
     ok(&mut b.t, "gdt.edit_characteristic@1", &edit("dimension/modifiers", r#"{"significance":"SN"}"#));
     let params = [
         ("char", s(&char)),

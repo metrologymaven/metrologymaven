@@ -615,6 +615,10 @@ impl Call<'_> {
                 None => None,
                 Some(_) => Some(self.str("uncertainty_of")?),
             },
+            point_error: match self.params.get("point_error") {
+                None => None,
+                Some(_) => Some(self.quantity("point_error")?),
+            },
         };
         let person = self.principal == Principal::Human;
         let mut out =

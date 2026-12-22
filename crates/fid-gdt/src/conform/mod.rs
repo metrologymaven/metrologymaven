@@ -10,16 +10,19 @@
 //! | datum | A surface other than the feature. When the points of the feature lie in the datum, somebody has to declare that these are two faces. |
 //! | extent | The size of each surface, stated; at least 9 points that reach 90 % of it, or to 2 mm from its edges, with one in each ninth that is not stated as empty. For a cylinder at least 3 sections, of which the outer ones reach 80 % of its length. |
 //! | kind | A size needs two faces or a whole cylinder. |
-//! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. |
+//! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. For a diameter and a distance, which are means, also the greatest error of a single point. |
 //! | shape | The points say how the surface leans, bends and twists, or how a section is lobed, and with that the value is worked out for the whole surface. The worst of that has to be within the limits. |
 //!
 //! What this can prove: flatness, the orientation of a face to one plane, the distance of two faces,
 //! and the diameter, roundness and cylindricity of a whole cylinder. Every other check gives no
 //! [`Proof`], and so never CONFORMS nor NONCONFORMS.
 //!
-//! Three assumptions stay, and every result names them ([`Proof::judged_on`]): between its points a
-//! face is of the second degree but for what the points themselves are off it; a section has no more
-//! than [`WAVES`] waves in a turn, or as many as the caller states; and the stated size is right.
+//! Four assumptions stay, and every result names them ([`Proof::judged_on`]): between its points a face
+//! is of the second degree but for what the points themselves are off it; a section has no more than
+//! [`WAVES`] waves in a turn, or as many as the caller states, and it changes along the axis by the
+//! second degree; the stated size is right; and no point is further from the surface than half of U, or
+//! than the error that is stated for one. Under these the bounds are worked out exactly or with what the
+//! steps can miss added, so none of them is below what is true ([`face`], [`round`]).
 //! Every number here is provisional: nobody has reviewed these rules.
 
 mod face;
@@ -121,6 +124,11 @@ pub struct Proof {
     judged_on: Vec<String>,
     /// The value at each point: from the middle of the zone, or a size.
     points: Vec<f64>,
+    /// Where these points are.
+    at: Vec<V3>,
+    /// The value of the check is a mean over the points, so its uncertainty can be smaller than the
+    /// error of one point.
+    mean: bool,
     /// The value of the check.
     value: f64,
 }
@@ -134,8 +142,18 @@ pub struct Question<'a> {
     pub u: f64,
     /// Whether it was stated for this value, and not for a point, a size or the machine.
     pub of_this_value: bool,
+    /// No measured point is further than this from the surface of the part, in metres, when somebody
+    /// states that.
+    pub point_error: Option<f64>,
     /// What the check itself leaves open.
     pub open: &'a [Gap],
+}
+
+impl Question<'_> {
+    /// What the bounds grow with. A point that is off by e moves a zone and a size by up to 2 e.
+    fn error(&self) -> f64 {
+        self.point_error.map_or(self.u, |e| self.u.max(2.0 * e))
+    }
 }
 
 /// That a part conforms. Only [`prove`] makes one.
@@ -151,9 +169,20 @@ impl ConformEvidence {
 
 /// That a part does not conform. Only [`refute`] makes one.
 #[derive(Debug)]
-pub struct NonconformEvidence(());
+pub struct NonconformEvidence {
+    worst: Option<V3>,
+}
 
 impl NonconformEvidence {
+    /// What to do before the part is rejected.
+    pub fn advice(&self) -> String {
+        let at = self.worst.map_or_else(String::new, |[x, y, z]| {
+            let mm = |v: f64| format!("{:.3}", v * 1e3 + 0.0);
+            format!(" The point that is the furthest out is at x {}, y {}, z {} mm.", mm(x), mm(y), mm(z))
+        });
+        format!("Clean the place and measure it again before the part is rejected: a burr, dirt or one bad point looks the same.{at}")
+    }
+
     /// The outcome that this is the evidence for.
     pub fn outcome(&self) -> &'static str {
         "NONCONFORMS"
@@ -183,6 +212,19 @@ fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
     let mut gaps = q.open.to_vec();
     if !q.of_this_value {
         gaps.push(not_of_this_value());
+    }
+    match q.point_error {
+        None if proof.mean => gaps.push(Gap::of(
+            "point_error_unknown",
+            "The value is a mean over many points, and a mean is known better than one point. How far a single point can be off is not stated, and the size at one place depends on that.",
+            "State point_error: no measured point is further than this from the surface of the part. The probing error of the machine, from its test certificate, is such a number when the setup is as in the test.",
+        )),
+        Some(e) if !(e.is_finite() && e >= 0.0) => gaps.push(Gap::of(
+            "point_error_unknown",
+            "The stated error of a point makes no sense.",
+            "State it as a length.",
+        )),
+        _ => {}
     }
     if proof.beyond > q.u {
         let text = format!("The points reach {} mm beyond the size that was stated for the surface.", mm(proof.beyond));
@@ -236,7 +278,7 @@ pub fn prove(
         )),
         None => {}
         Some((low, high)) => {
-            let ends = [low.with(q.u), high.with(q.u)];
+            let ends = proof.ends((low, high), q);
             let ok = |v: f64, accept: &mut dyn FnMut(f64) -> bool| v.is_finite() && accept(v) && one_sided(v, spare);
             // The value of the check is within what holds for the whole, but nothing rests on that.
             let all = [proof.value, ends[0], ends[1]];
@@ -260,7 +302,7 @@ fn cause(
     spare: f64,
     accept: &mut dyn FnMut(f64) -> bool,
 ) -> Gap {
-    let (a, b) = (low.with(q.u), high.with(q.u));
+    let [a, b] = proof.ends((low, high), q);
     let within = |v: f64| q.limits.0.is_none_or(|l| v >= l - ROUNDING) && q.limits.1.is_none_or(|h| v <= h + ROUNDING);
     if !(a.is_finite() && b.is_finite()) {
         return Gap::of(
@@ -274,7 +316,7 @@ fn cause(
         let text = if [proof.value, a, b].iter().all(|v| accept(*v)) {
             format!("The value is within the limits, but the uncertainty of {} mm does not fit in between. With only one limit, or with a tolerance zone, the value has to keep the whole uncertainty away from the limit.", mm(spare))
         } else {
-            format!("With the uncertainty of {} mm the value can be between {} and {} mm over the whole surface, and not all of that is accepted. Between the points and beyond them the uncertainty counts more than once.", mm(q.u), mm(a), mm(b))
+            format!("With an uncertainty of {} mm the value can be between {} and {} mm over the whole surface, and not all of that is accepted. Between the points and beyond them the uncertainty counts more than once.", mm(q.error()), mm(a), mm(b))
         };
         return Gap::of(
             "uncertainty_too_large",
@@ -303,9 +345,20 @@ pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
         return None;
     }
     let (small, large) = proof.places;
-    let too_small = small.zip(q.limits.0).is_some_and(|(p, l)| p.with(q.u) < l);
-    let too_large = large.zip(q.limits.1).is_some_and(|(p, h)| p.with(q.u) > h);
-    (too_small || too_large).then_some(NonconformEvidence(()))
+    let too_small = small.zip(q.limits.0).is_some_and(|(p, l)| p.with(q.error()) < l);
+    let too_large = large.zip(q.limits.1).is_some_and(|(p, h)| p.with(q.error()) > h);
+    // The point that is the furthest from where most of them are, or beyond the limit that is broken.
+    // From the middle of a zone a burr is no further than the points on the other side.
+    let mut sorted = proof.points.clone();
+    sorted.sort_by(f64::total_cmp);
+    let usual = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    let far = |x: f64| match (proof.zone, too_large) {
+        (true, _) => (x - usual).abs(),
+        (false, true) => x,
+        (false, false) => -x,
+    };
+    let worst = proof.points.iter().zip(&proof.at).max_by(|a, b| far(*a.0).total_cmp(&far(*b.0)));
+    (too_small || too_large).then(|| NonconformEvidence { worst: worst.map(|(_, at)| *at) })
 }
 
 impl Proof {
@@ -322,6 +375,13 @@ impl Proof {
     /// Adds who stated the sizes, or another sentence that every reader has to see.
     pub fn note(&mut self, sentence: String) {
         self.judged_on.push(sentence);
+    }
+
+    /// The least and the greatest value over the whole feature. U is in them as often as it grows but
+    /// once, and that once is left to the rule; what the error of a point is beyond U is in them.
+    fn ends(&self, (low, high): (Lin, Lin), q: &Question<'_>) -> [f64; 2] {
+        let e = q.error();
+        [low.with(e) - (e - q.u), high.with(e) + (e - q.u)]
     }
 
     /// The least and the greatest value over the whole feature with this uncertainty.
@@ -448,7 +508,7 @@ pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> P
 
 /// The sentence that every result has.
 pub(crate) fn between_points(n: usize) -> String {
-    format!("Nothing is known about the surface between the {n} measured points.")
+    format!("Nothing is known about the surface between the {n} measured points. No point is taken to be further from the surface than half of the uncertainty, or than point_error.")
 }
 
 // ------------------------------------------------------------------ vectors
@@ -565,17 +625,12 @@ pub(crate) fn principal(points: &[V3]) -> Option<(V3, [V3; 3])> {
     axes.iter().flatten().chain(&o).all(|x| x.is_finite()).then_some((o, axes))
 }
 
-/// The extrapolation of `values` at the heights `z` by a curve of the second degree: for each of
-/// `at` the weight of every value.
-pub(crate) fn parabola(z: &[f64], at: &[f64]) -> Option<Vec<Vec<f64>>> {
-    let (lo, hi) = z.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(*x), h.max(*x)));
-    let (mid, half) = ((lo + hi) / 2.0, (hi - lo) / 2.0);
-    let phi = |x: f64| {
-        let t = (x - mid) / half;
-        [1.0, t, t * t]
-    };
+/// The curve of the second degree through values at the places `t`, by least squares: for each of them
+/// the curve `[a, b, c]`, `a + b t + c t^2`, by which its value counts at any other place.
+pub(crate) fn parabolas(t: &[f64]) -> Option<Vec<[f64; 3]>> {
+    let phi = |x: f64| [1.0, x, x * x];
     let mut m = [[0.0; 3]; 3];
-    for x in z {
+    for x in t {
         let p = phi(*x);
         for i in 0..3 {
             for j in 0..3 {
@@ -584,9 +639,5 @@ pub(crate) fn parabola(z: &[f64], at: &[f64]) -> Option<Vec<Vec<f64>>> {
         }
     }
     let inv = inverse(m)?;
-    let weights = |x: &f64| {
-        let w = inv.map(|row| dot(row, phi(*x)));
-        z.iter().map(|zi| dot(w, phi(*zi))).collect()
-    };
-    Some(at.iter().map(weights).collect())
+    Some(t.iter().map(|x| inv.map(|row| dot(row, phi(*x)))).collect())
 }

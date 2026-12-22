@@ -137,7 +137,7 @@ pub fn gap(code: &'static str) -> Gap {
         ),
         "least_squares_axis" => (
             "The axis is not known well enough: no bound yet. It is the least-squares axis or centre, and that of the largest pin that goes into a hole, or of the smallest ring that goes around a shaft, can lie elsewhere, for example when there is a dent or only a few points. How far, this version cannot say.",
-            "Look at the value and at the points; this version gives no decision here.",
+            "Check it another way: with a functional gauge, or put the largest pin that goes into the hole, or the smallest ring that goes around the shaft, on the gauge or the machine and measure that.",
         ),
         "line_ends_unknown" => (
             "The distance is that of two endless elements at the place where the check takes it. Where the feature ends it can be another.",
@@ -165,11 +165,11 @@ pub fn gap(code: &'static str) -> Gap {
         ),
         "alignment_unknown" => (
             "A deviation from a nominal place depends on how the part was laid into the frame. After a best fit to the same points it is smaller than it is, and this version does not see how that was done.",
-            "Look at the value and at the points; this version gives no decision here.",
+            "Check it another way: set the part up on its datums, on a surface plate or in a fixture, and measure the place from there with an indicator or a height gauge.",
         ),
         "several_datums" => (
             "More than one datum holds the zone, and how far their errors turn it this version cannot say.",
-            "Look at the value and at the points; this version gives no decision here.",
+            "Check it another way: with a functional gauge that holds the part on all of its datums, or set up on them in a fixture and with an indicator.",
         ),
         "angle_not_in_characteristic" => (
             "The basic angle of the call is not that of the characteristic, or the characteristic has none.",
@@ -181,7 +181,7 @@ pub fn gap(code: &'static str) -> Gap {
         ),
         _ => (
             "This version cannot prove for such a characteristic that the whole part is within its limits.",
-            "Look at the value and at the points; this version gives no decision here.",
+            "Check it another way: with a gauge made for this characteristic, or on a surface plate with an indicator.",
         ),
     };
     Gap::of(code, text, next)

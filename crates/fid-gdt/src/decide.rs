@@ -205,6 +205,9 @@ pub struct DecideRequest<'a> {
     pub basis: &'a str,
     /// What the uncertainty is that of: [`THIS_VALUE`], or something else that is not enough.
     pub uncertainty_of: Option<&'a str>,
+    /// No measured point is further than this from the surface of the part: a number and a unit of
+    /// length.
+    pub point_error: Option<(f64, &'a str)>,
 }
 
 /// The uncertainty is that of the value that is decided on.
@@ -299,17 +302,27 @@ pub fn decide(
     if req.uncertainty_of.is_some_and(|of| !UNCERTAINTY_OF.contains(&of)) {
         return Err(bad("uncertainty_of"));
     }
+    let point_error = match req.point_error {
+        None => None,
+        Some((e, unit)) => {
+            let scale = factor(unit).filter(|_| matches!(Unit::from_symbol(unit), Some(Unit::Length(_))));
+            let scale = Decimal::parse(scale.ok_or(bad("point_error"))?).and_then(|d| d.to_f64()).map_err(numeric)?;
+            Some(e * scale).filter(|e| e.is_finite() && *e >= 0.0).ok_or(bad("point_error")).map(Some)?
+        }
+    };
     let bits = |d: &Option<Decimal>| d.as_ref().map(Decimal::to_f64).transpose().map_err(numeric);
     let numbers = (bits(&tolerance.lsl)?, bits(&tolerance.usl)?);
     let question = Question {
         limits: numbers,
         u: expanded,
         of_this_value: req.uncertainty_of == Some(THIS_VALUE),
+        point_error,
         open: &proof.gaps,
     };
     let kernel = record.outcome();
     let mut accept = |v: f64| at(v).is_ok_and(|r| r.outcome().accepts());
     // The words for the outcome come from the evidence, so there is no other way to them.
+    let mut advice = None;
     let (outcome, gaps) = match (&proof.proof, kernel.reason()) {
         // What the kernel cannot decide by itself keeps its own reason.
         (_, Some(_)) => (NOT_DECIDABLE, proof.open()),
@@ -317,7 +330,10 @@ pub fn decide(
         (Some(p), None) => match conform::prove(p, &question, &mut accept) {
             Ok(evidence) => (evidence.outcome(), Vec::new()),
             Err(gaps) => match conform::refute(p, &question) {
-                Some(evidence) => (evidence.outcome(), Vec::new()),
+                Some(evidence) => {
+                    advice = Some(evidence.advice());
+                    (evidence.outcome(), Vec::new())
+                }
                 None => (NOT_DECIDABLE, gaps),
             },
         },
@@ -342,6 +358,7 @@ pub fn decide(
     };
     let [judged_on, points] = proof.facts(Some(numbers));
     Ok(obj([
+        ("advice", advice.map_or(CValue::Null, |a| text(&a))),
         ("basis", text(req.basis)),
         ("claimed", CValue::Bool(record.decision().is_claimed())),
         ("coverage_factor", CValue::Num(req.coverage_factor)),
@@ -353,6 +370,7 @@ pub fn decide(
         ("not_proven", evidence::gaps_value(&gaps)),
         ("outcome", text(outcome)),
         points,
+        ("point_error", point_error.map_or(CValue::Null, |e| readable(e, "si:m"))),
         ("probability_conforming", probability),
         ("reason", reason),
         ("rule", text(&rule.rule_ref().to_string())),
@@ -402,7 +420,8 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 }
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 21] = [
+const RESULT: [(&str, &[&str]); 23] = [
+    ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
     ("claimed", &["boolean"]),
@@ -416,6 +435,7 @@ const RESULT: [(&str, &[&str]); 21] = [
     ("lower_limit", &["object", "null"]),
     ("not_proven", &["array"]),
     ("outcome", &["string"]),
+    ("point_error", &["object", "null"]),
     ("points_in_limits", &["object", "null"]),
     ("probability_conforming", &["number", "null"]),
     ("reason", &["string", "null"]),
@@ -440,6 +460,13 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             described(&["number"], "dimensionless", "1", "The coverage factor that the expanded uncertainty was stated with, often 2. A guard band is r times the expanded uncertainty as stated, so one stated with a smaller factor holds back less."),
         ),
         ("expanded_uncertainty", measured_schema(&["object"], &["deg", "mm"])),
+        ("point_error", {
+            let mut schema = measured_schema(&["object"], &["mm"]);
+            if let CValue::Obj(o) = &mut schema {
+                o.insert("description".to_owned(), text("No measured point is farther than this from the surface of the part. A diameter and a distance are means over many points and need it for a decision; elsewhere half of the expanded uncertainty is taken when it is not given."));
+            }
+            schema
+        }),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
         (
@@ -502,6 +529,7 @@ mod tests {
             coverage_factor: 2.0,
             basis: "test",
             uncertainty_of: Some(THIS_VALUE),
+            point_error: None,
         }
     }
 

@@ -16,13 +16,36 @@
 //!
 //! # Between the sections
 //!
-//! From section to section, and out to the ends, both bounds follow a curve of the second degree: a
-//! taper or a barrel.
+//! Along the axis everything changes by the second degree: the radius, where the middle of a section
+//! is, and each wave. So at every angle the radius is such a curve, and at the height t it is the sum
+//! of what it is in the sections, each with its weight `w_k(t)` ([`parabolas`]). In the section k it is
+//! no further from the middle value `m_k` than `F_k h_k`, half of what is between its nearest and its
+//! furthest point times the factor above. A weight can be less than 0, and then what is furthest in
+//! in that section is furthest out here. Whichever way each of them goes,
+//!
+//! `r(t) <= sum w_k(t) m_k + sum |w_k(t)| F_k h_k`,
+//!
+//! and the other way round for the least. Between two places where a weight is 0 the right side is of
+//! the second degree, so its greatest value is at one of these, at an end or at a vertex, and is found
+//! there without steps ([`Carried::most`]).
+//!
+//! Four things are added to that ([`Carried::beside`]). M is half of what is between the least and the
+//! greatest radius over the length L, all of the additions included, R the radius, N the waves:
+//!
+//! - Points of a section that are up to d from its height: a curve of the second degree that stays
+//!   within M over L rises by no more than `8 M / L` (Markov's inequality `[unverified]`), which makes
+//!   `8 M d / L` for each point, and that grows like the error of a point.
+//! - A section whose middle is c off the axis is a circle about that middle and not quite a sum of waves
+//!   about the axis: it is off by `c^2 / 2R`, and as its shape turns with it by `N M c / R`. One wave of
+//!   a sum that stays within M is no higher than `4 M / pi`, so c is no more than that.
+//! - What the sections are off the curves, when there are more than three.
+//!
+//! With U to 0 and sections at one height only the second is left, about a thousandth of M.
 
 use super::face::{empty, lean};
-use super::{across, dot, mm, parabola, principal, root, sub, Gap, Lin, Proof, MAX_WAVES, V3};
-use crate::evidence::{enough, Spread};
-use fid_num::f::{atan2, cos};
+use super::{across, dot, mm, parabolas, principal, root, sub, Gap, Lin, Proof, MAX_WAVES, V3};
+use crate::evidence::{enough, Spread, SAME_PLACE};
+use fid_num::f::{atan2, cos, sin};
 use std::f64::consts::{PI, TAU};
 
 /// The least sections.
@@ -37,8 +60,8 @@ const NEAR: f64 = 0.05;
 const MAX_FACTOR: f64 = 4.0;
 /// The greatest sum of the weights of the sections at the ends.
 const MAX_REACH: f64 = 5.0;
-/// Heights that are looked at.
-const STEPS: usize = 16;
+/// By how much what is added beside the bounds can make them wider.
+const MAX_BESIDE: f64 = 2.0;
 
 /// A cylinder as the caller states it.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +75,8 @@ pub struct Tube {
 /// The points of a section: how far from the axis they are, and how they stand around it.
 struct Section {
     z: f64,
+    /// How far a point is from that height.
+    level: f64,
     /// The middle between the nearest and the furthest point, and half of what is between them.
     mid: f64,
     half: f64,
@@ -68,19 +93,21 @@ impl Section {
         cos(a).ok().map(|c| 1.0 / c).filter(|f| *f <= MAX_FACTOR)
     }
 
-    /// From points `[x, y]` about the centre.
-    fn about(z: f64, points: &[[f64; 2]]) -> Option<Section> {
+    /// From points across and along the axis, seen from the centre `c`.
+    fn about(points: &[V3], c: [f64; 2]) -> Option<Section> {
         let mut angles = Vec::with_capacity(points.len());
         let mut r = (f64::INFINITY, f64::NEG_INFINITY);
-        for [x, y] in points {
-            angles.push(atan2(*y, *x).ok()?);
+        let z = points.iter().map(|p| p[2]).sum::<f64>() / points.len() as f64;
+        let level = points.iter().map(|p| (p[2] - z).abs()).fold(0.0, f64::max);
+        for [x, y] in points.iter().map(|p| [p[0] - c[0], p[1] - c[1]]) {
+            angles.push(atan2(y, x).ok()?);
             let d = root(x * x + y * y);
             r = (r.0.min(d), r.1.max(d));
         }
         angles.sort_by(f64::total_cmp);
         let around = angles.first()? + TAU - angles.last()?;
         let gap = angles.windows(2).map(|w| w[1] - w[0]).fold(around, f64::max);
-        Some(Section { z, mid: (r.0 + r.1) / 2.0, half: (r.1 - r.0) / 2.0, gap })
+        Some(Section { z, level, mid: (r.0 + r.1) / 2.0, half: (r.1 - r.0) / 2.0, gap })
     }
 }
 
@@ -103,11 +130,6 @@ fn centre(points: &[[f64; 2]]) -> Option<[f64; 2]> {
     c.iter().all(|x| x.is_finite()).then_some(c)
 }
 
-fn centred(points: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
-    let c = centre(points)?;
-    Some(points.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect())
-}
-
 /// Points along an axis in groups of the same height.
 fn grouped(mut points: Vec<V3>, length: f64) -> Vec<Vec<V3>> {
     points.sort_by(|a, b| a[2].total_cmp(&b[2]));
@@ -121,31 +143,142 @@ fn grouped(mut points: Vec<V3>, length: f64) -> Vec<Vec<V3>> {
     out
 }
 
-fn mean_z(points: &[V3]) -> f64 {
-    points.iter().map(|p| p[2]).sum::<f64>() / points.len() as f64
+/// The sections carried over the whole length.
+struct Carried {
+    /// For each section the curve of its weight, over places where the outer sections are at -1 and 1.
+    weights: Vec<[f64; 3]>,
+    places: Vec<f64>,
+    /// The length goes from `-end` to `end`, wherever between them the cylinder is.
+    end: f64,
+    /// That length in metres.
+    long: f64,
+    factors: Vec<f64>,
+    /// The furthest that a point is from the height of its section.
+    level: f64,
+    waves: usize,
 }
 
-/// The bounds of the sections carried over the whole length.
-struct Carried {
-    /// For each height the weights of the sections.
-    weights: Vec<Vec<f64>>,
-    factors: Vec<f64>,
+fn at(c: &[f64; 3], t: f64) -> f64 {
+    c[0] + t * (c[1] + t * c[2])
 }
 
 impl Carried {
-    /// The greatest of `values` over the whole length, with what they are off the curve.
-    fn most(&self, z: &[f64], values: &[f64]) -> Option<f64> {
-        let sum = |w: &Vec<f64>| w.iter().zip(values).map(|(a, b)| a * b).sum::<f64>();
-        let own = parabola(z, z)?;
-        let off = own.iter().zip(values).map(|(w, v)| (v - sum(w)).abs()).fold(0.0, f64::max);
-        Some(self.weights.iter().map(sum).fold(f64::NEG_INFINITY, f64::max) + off)
+    /// The greatest value of `sum w_k(t) values_k + sum |w_k(t)| spans_k` over the whole length.
+    fn most(&self, values: &[f64], spans: &[f64]) -> f64 {
+        let sum = |t: f64| {
+            let one = |((w, v), s): ((&[f64; 3], &f64), &f64)| at(w, t) * v + at(w, t).abs() * s;
+            self.weights.iter().zip(values).zip(spans).map(one).sum::<f64>()
+        };
+        // Where a weight is 0.
+        let mut cuts = vec![-self.end, self.end];
+        for [a, b, c] in &self.weights {
+            let square = b * b - 4.0 * a * c;
+            if square >= 0.0 {
+                let q = -0.5 * (b + if *b < 0.0 { -root(square) } else { root(square) });
+                cuts.extend([q / c, a / q].into_iter().filter(|t| t.abs() < self.end));
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        let mut best = cuts.iter().map(|t| sum(*t)).fold(f64::NEG_INFINITY, f64::max);
+        for (l, h) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let half = (l + h) / 2.0;
+            let mut whole = [0.0; 3];
+            for ((w, v), s) in self.weights.iter().zip(values).zip(spans) {
+                let by = v + if at(w, half) < 0.0 { -s } else { *s };
+                whole.iter_mut().zip(w).for_each(|(x, w)| *x += by * w);
+            }
+            let vertex = -whole[1] / (2.0 * whole[2]);
+            if vertex > *l && vertex < *h {
+                best = best.max(sum(vertex));
+            }
+        }
+        best
     }
 
     /// By what the error of a point grows.
     fn gain(&self) -> f64 {
-        let one = |w: &Vec<f64>| w.iter().zip(&self.factors).map(|(a, f)| a.abs() * f).sum::<f64>();
-        self.weights.iter().map(one).fold(1.0, f64::max)
+        self.most(&vec![0.0; self.factors.len()], &self.factors).max(1.0)
     }
+
+    /// The most that the sections allow anywhere for `values` that are up to `spans` more, with what the
+    /// sections are off the curves. Where a section was measured it is not less than that says.
+    fn over(&self, values: &[f64], spans: &[f64]) -> f64 {
+        let (mut off, mut own) = (0.0_f64, 0.0_f64);
+        for ((t, v), s) in self.places.iter().zip(values).zip(spans) {
+            let sum = |of: &[f64]| self.weights.iter().zip(of).map(|(w, v)| at(w, *t) * v).sum::<f64>();
+            let wide = self.weights.iter().zip(spans).map(|(w, s)| at(w, *t).abs() * s).sum::<f64>();
+            off = off.max((v - sum(values)).abs());
+            own = own.max(s - wide);
+        }
+        self.most(values, spans) + off + own
+    }
+
+    /// The least and the greatest that the sections allow, before anything is added.
+    fn ends(&self, sections: &[Section]) -> (f64, f64) {
+        let spans: Vec<f64> = sections.iter().zip(&self.factors).map(|(s, f)| f * s.half).collect();
+        let mids = |sign: f64| sections.iter().map(|s| sign * s.mid).collect::<Vec<f64>>();
+        (-self.over(&mids(-1.0), &spans), self.over(&mids(1.0), &spans))
+    }
+
+    /// What has to be added on either side of these ends of the radius (see the module), or `None` when
+    /// that is so much that the ends say nothing.
+    fn beside(&self, (low, high): (f64, f64)) -> Option<f64> {
+        let first = (high - low) / 2.0;
+        let gain = self.gain();
+        let most = MAX_BESIDE * first;
+        let added = |m: f64| {
+            let c = 4.0 / PI * m;
+            let r = low - (m - first) - c;
+            // With less than an oval, what a cylinder that leans looks like is not one of the waves.
+            let lean = if self.waves < 2 { 8.0 * c / self.long } else { 0.0 };
+            let bent = c * c / (2.0 * r) + self.waves as f64 * m * c / r + r * lean * lean / 2.0;
+            if r > 0.0 {
+                gain * 8.0 * m * self.level / self.long + (1.0 + gain) * bent
+            } else {
+                f64::INFINITY
+            }
+        };
+        // The additions depend on M, which has them in it.
+        let mut m = first;
+        for _ in 0..200 {
+            let next = first + added(m);
+            if next.is_nan() || next > most {
+                return None;
+            }
+            if next <= m * (1.0 + 1e-9) {
+                return Some(added(m * (1.0 + 1e-9)));
+            }
+            m = next;
+        }
+        None
+    }
+
+    /// The steepest that the line of the middles `c` leans to the axis, when each is known to `spans`.
+    fn lean(&self, c: &[[f64; 2]], spans: &[f64]) -> f64 {
+        let steepest = [-self.end, self.end].map(|t| {
+            let rise = |w: &[f64; 3]| w[1] + 2.0 * w[2] * t;
+            let of = |k: usize| self.weights.iter().zip(c).map(|(w, c)| rise(w) * c[k]).sum::<f64>();
+            let loose = self.weights.iter().zip(spans).map(|(w, s)| rise(w).abs() * s).sum::<f64>();
+            root(of(0) * of(0) + of(1) * of(1)) + loose
+        });
+        steepest[0].max(steepest[1]) * 2.0 * self.end / self.long
+    }
+}
+
+/// Why there is no bound ([`Carried::beside`]).
+fn no_bound(level: f64) -> Gap {
+    if level > SAME_PLACE {
+        return Gap::of(
+            "sections_not_level",
+            "The points of a section are at different heights, so they do not say how round one place is.",
+            "Measure each section at one height, square to the axis.",
+        );
+    }
+    Gap::of(
+        "shape_too_large",
+        "For its radius the cylinder is so far from round, or its sections are so far from one axis, that the points say little about what is between them.",
+        "Measure more points in each section. If the shape is really like that, use a gauge.",
+    )
 }
 
 /// Checks the rows of a cylinder, and carries its sections to its ends.
@@ -192,12 +325,23 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
         proof.missing.push(Gap::of("part_of_circle_only", text, next));
         return None;
     };
+    // The middle of the points need not be that of the cylinder.
     let past = (length - span).max(0.0);
-    let heights: Vec<f64> = (0..=STEPS).map(|i| first - past + (span + 2.0 * past) * i as f64 / STEPS as f64).collect();
-    let z: Vec<f64> = sections.iter().map(|s| s.z).collect();
-    let weights = parabola(&z, &heights)?;
-    let reach = weights.iter().map(|w| w.iter().map(|x| x.abs()).sum::<f64>()).fold(0.0, f64::max);
-    if reach.is_nan() || reach > MAX_REACH {
+    let half = span / 2.0;
+    let places: Vec<f64> = sections.iter().map(|s| (s.z - first) / half - 1.0).collect();
+    let level = sections.iter().map(|s| s.level).fold(0.0, f64::max);
+    let weights = parabolas(&places);
+    let carried = weights.map(|weights| Carried {
+        weights,
+        places,
+        end: 1.0 + past / half,
+        long: span + 2.0 * past,
+        factors,
+        level,
+        waves,
+    });
+    let reach = carried.as_ref().map(|c| c.most(&vec![0.0; sections.len()], &vec![1.0; sections.len()]));
+    if !reach.is_some_and(|r| r <= MAX_REACH) {
         let text = "The sections stand so that the ends do not follow from them.";
         proof.missing.push(Gap::of(
             "ends_not_measured",
@@ -206,7 +350,7 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
         ));
         return None;
     }
-    Some(Carried { weights, factors })
+    carried
 }
 
 /// The points in coordinates across and along an axis, by section.
@@ -220,38 +364,58 @@ fn seen(points: &[V3], p: V3, d: V3, length: Option<f64>) -> Option<Vec<Vec<V3>>
     Some(grouped(local, length))
 }
 
-fn flat(points: &[V3]) -> Vec<[f64; 2]> {
-    points.iter().map(|p| [p[0], p[1]]).collect()
+fn own_centre(points: &[V3]) -> Option<[f64; 2]> {
+    centre(&points.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>())
 }
 
-/// The diameter of a whole cylinder about the axis through `p` along the unit vector `d`.
+/// The least and the greatest radius over the whole length, or what is missing for them.
+fn radii(proof: &mut Proof, c: &Carried, sections: &[Section]) -> Option<(f64, f64)> {
+    let (low, high) = c.ends(sections);
+    let Some(more) = c.beside((low, high)) else {
+        proof.missing.push(no_bound(c.level));
+        return None;
+    };
+    Some((low - more, high + more))
+}
+
+/// The diameter of a whole cylinder about the axis through `p` along the unit vector `d`. Every radius
+/// about this one axis counts, so a hole that is bent is not within the limits only because each of its
+/// sections is.
 pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proof {
     let mut proof = empty(false, value, points.len());
+    proof.mean = true;
     let Some(groups) = seen(points, p, d, tube.length) else { return proof };
-    let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::about(mean_z(g), &flat(g))).collect();
+    let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::about(g, [0.0; 2])).collect();
     let Some(sections) = sections else { return proof };
-    proof.points = groups.iter().flatten().map(|q| 2.0 * root(q[0] * q[0] + q[1] * q[1])).collect();
+    proof.points = distances(points, p, d).map(|r| 2.0 * r).collect();
+    proof.at = points.to_vec();
     if let Some(c) = carry(&mut proof, &sections, tube) {
-        let z: Vec<f64> = sections.iter().map(|s| s.z).collect();
-        let side = |sign: f64| {
-            let of = |(s, f): (&Section, &f64)| 2.0 * (sign * s.mid + f * s.half);
-            c.most(&z, &sections.iter().zip(&c.factors).map(of).collect::<Vec<_>>())
-        };
-        if let (Some(high), Some(low)) = (side(1.0), side(-1.0)) {
+        if let Some((low, high)) = radii(&mut proof, &c, &sections) {
             // An error of a point moves a diameter twice, and U is that of the diameter.
             let per_u = c.gain() - 1.0;
-            proof.whole = Some((Lin { at: value.min(-low), per_u: -per_u }, Lin { at: value.max(high), per_u }));
+            let (low, high) = (value.min(2.0 * low), value.max(2.0 * high));
+            proof.whole = Some((Lin { at: low, per_u: -per_u }, Lin { at: high, per_u }));
         }
     }
     // The mean diameter of a section is that of some direction or less, and that of another or more.
-    for g in &groups {
-        let own = centred(&flat(g)).and_then(|p| Section::about(0.0, &p));
+    // Points at different heights say that of no section.
+    for g in groups.iter().zip(&sections).filter(|(_, s)| s.level <= SAME_PLACE).map(|(g, _)| g) {
+        let own = own_centre(g).and_then(|c| Section::about(g, c));
         let Some((s, f)) = own.and_then(|s| s.factor(tube.waves.clamp(1, MAX_WAVES)).map(|f| (s, f))) else { continue };
         let (l, h) = (2.0 * (s.mid - f * s.half), 2.0 * (s.mid + f * s.half));
         proof.places.0 = Some(proof.places.0.map_or(h, |x| x.at.min(h))).map(|at| Lin { at, per_u: 1.0 });
         proof.places.1 = Some(proof.places.1.map_or(l, |x| x.at.max(l))).map(|at| Lin { at, per_u: -1.0 });
     }
     proof
+}
+
+/// How far each point is from the axis.
+fn distances(points: &[V3], p: V3, d: V3) -> impl Iterator<Item = f64> + '_ {
+    points.iter().map(move |q| {
+        let w = sub(*q, p);
+        let along = dot(w, d);
+        root(dot(w, w) - along * along)
+    })
 }
 
 /// Which value the points alone need at least.
@@ -269,28 +433,24 @@ pub enum Reference {
 pub fn cylindricity(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64, by: Reference) -> Proof {
     let mut proof = empty(true, value, points.len());
     let Some(groups) = seen(points, p, d, tube.length) else { return proof };
-    let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::about(mean_z(g), &flat(g))).collect();
+    let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::about(g, [0.0; 2])).collect();
     let Some(sections) = sections else { return proof };
-    let radii: Vec<f64> = groups.iter().flatten().map(|q| root(q[0] * q[0] + q[1] * q[1])).collect();
-    let (l, h) = radii.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), r| (l.min(*r), h.max(*r)));
-    proof.points = radii.iter().map(|r| r - (l + h) / 2.0).collect();
+    let off: Vec<f64> = distances(points, p, d).collect();
+    let (l, h) = off.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), r| (l.min(*r), h.max(*r)));
+    proof.points = off.iter().map(|r| r - (l + h) / 2.0).collect();
+    proof.at = points.to_vec();
     if let Some(c) = carry(&mut proof, &sections, tube) {
-        let z: Vec<f64> = sections.iter().map(|s| s.z).collect();
-        let side = |sign: f64| {
-            let of = |(s, f): (&Section, &f64)| sign * s.mid + f * s.half;
-            c.most(&z, &sections.iter().zip(&c.factors).map(of).collect::<Vec<_>>())
-        };
-        if let (Some(high), Some(low)) = (side(1.0), side(-1.0)) {
-            let high = Lin { at: value.max(high + low), per_u: c.gain() - 1.0 };
+        if let Some((low, high)) = radii(&mut proof, &c, &sections) {
+            let high = Lin { at: value.max(high - low), per_u: c.gain() - 1.0 };
             proof.whole = Some((Lin { at: 0.0, per_u: 0.0 }, high));
         }
     }
-    let mean = radii.iter().sum::<f64>() / radii.len() as f64;
+    let mean = off.iter().sum::<f64>() / off.len() as f64;
     let at = match by {
         Reference::Least => Some(value),
         // As for a plane: no cylinder has a smaller sum of squares.
         Reference::LeastSquares => {
-            Some(2.0 * root(radii.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / radii.len() as f64))
+            Some(2.0 * root(off.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / off.len() as f64))
         }
         Reference::Unknown => None,
     };
@@ -329,29 +489,45 @@ pub fn roundness(sections: &[Vec<V3>], tube: Tube, value: f64, least: bool) -> P
         return proof;
     };
     let Some((u, v)) = across(d) else { return proof };
-    let mut seen: Vec<Section> = Vec::with_capacity(sections.len());
-    // By how much a section can look out of round only because it was cut at an angle.
+    // Each section about its own centre, that centre, and the section about the axis.
+    let mut seen: Vec<(Section, [f64; 2], Section)> = Vec::with_capacity(sections.len());
+    // By how much a section can look out of round only because it was cut at an angle. The value was
+    // taken in the plane of the points, where a point that is `h` out of this plane is moved by
+    // `h tan` of that angle.
     let mut slant = 0.0_f64;
-    for (s, (_, n)) in sections.iter().zip(&middles) {
+    for (s, (m, n)) in sections.iter().zip(&middles) {
         let local: Vec<V3> = s.iter().map(|q| sub(*q, p)).map(|w| [dot(w, u), dot(w, v), dot(w, d)]).collect();
-        let Some(one) = centred(&flat(&local)).and_then(|c| {
-            let one = Section::about(mean_z(&local), &c)?;
-            proof.points.extend(c.iter().map(|[x, y]| root(x * x + y * y) - one.mid));
-            Some(one)
-        }) else {
-            return proof;
-        };
-        let c = cos(lean(*n, d)).unwrap_or(0.0);
-        slant = slant.max(2.0 * (one.mid + one.half) * (1.0 / c - 1.0));
-        seen.push(one);
+        let own = own_centre(&local);
+        let both = own.and_then(|c| Some((Section::about(&local, c)?, c, Section::about(&local, [0.0; 2])?)));
+        let Some((one, c, about)) = both else { return proof };
+        proof.points.extend(local.iter().map(|q| {
+            let (x, y) = (q[0] - c[0], q[1] - c[1]);
+            root(x * x + y * y) - one.mid
+        }));
+        proof.at.extend(s);
+        let turn = lean(*n, d);
+        let (cosine, sine) = (cos(turn).unwrap_or(0.0), sin(turn).unwrap_or(1.0));
+        let out = s.iter().map(|q| dot(sub(*q, *m), *n).abs()).fold(0.0, f64::max);
+        slant = slant.max(2.0 * (one.mid + one.half) * (1.0 / cosine - 1.0) + 2.0 * out * sine / cosine);
+        seen.push((one, c, about));
     }
-    seen.sort_by(|a, b| a.z.total_cmp(&b.z));
-    if let Some(c) = carry(&mut proof, &seen, tube) {
-        let z: Vec<f64> = seen.iter().map(|s| s.z).collect();
-        let values: Vec<f64> = seen.iter().zip(&c.factors).map(|(s, f)| 2.0 * f * s.half).collect();
-        if let Some(most) = c.most(&z, &values) {
-            let high = Lin { at: value.max(most), per_u: c.gain() - 1.0 };
-            proof.whole = Some((Lin { at: 0.0, per_u: 0.0 }, high));
+    seen.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+    let (own, rest): (Vec<Section>, Vec<([f64; 2], Section)>) = seen.into_iter().map(|(o, c, a)| (o, (c, a))).unzip();
+    let (centres, about): (Vec<[f64; 2]>, Vec<Section>) = rest.into_iter().unzip();
+    if let Some(c) = carry(&mut proof, &own, tube) {
+        let ends = c.ends(&about);
+        match c.beside(ends) {
+            None => proof.missing.push(no_bound(c.level)),
+            Some(more) => {
+                let spans: Vec<f64> = own.iter().zip(&c.factors).map(|(s, f)| f * s.half).collect();
+                let most = 2.0 * c.over(&vec![0.0; spans.len()], &spans);
+                // Seen along the axis, a round section that is square to a line that leans is an oval.
+                let loose: Vec<f64> = spans.iter().map(|s| 4.0 / PI * s).collect();
+                let lean = c.lean(&centres, &loose);
+                let oval = ends.1 * lean * lean;
+                let high = Lin { at: value.max(most + 2.0 * more + oval), per_u: c.gain() - 1.0 };
+                proof.whole = Some((Lin { at: 0.0, per_u: 0.0 }, high));
+            }
         }
     }
     if least && slant.is_finite() {

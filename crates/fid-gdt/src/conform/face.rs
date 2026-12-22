@@ -4,6 +4,20 @@
 //! degree: how it leans, bends and twists. That surface is followed to the edges of the stated size.
 //! What the points are off it is added on top. The weights of the points at the edges say how much an
 //! error of a point grows on the way.
+//!
+//! The greatest value of such a surface over a rectangle is at a corner, at the vertex of an edge or at
+//! its own vertex, and is taken there and not on a grid. On the edge of a circle it is looked for in
+//! steps, and what lies between two steps of the angle s can be higher by no more than `K s^2 / 8`,
+//! where K is the greatest second derivative along the circle; that is added ([`highest`]).
+//!
+//! The middle of the points need not be that of the face. How much two places of the face differ along
+//! a direction changes linearly with where the face is, because what is of the second degree cancels,
+//! so the corners of the area that it can be in are enough.
+//!
+//! Which way a rectangle lies is not stated either. The points show it well when they go into the
+//! corners, but eight points at the corners of an octagon fit into a square both ways, and its corners
+//! are then somewhere else. So every direction in which the points fit into the size counts, in steps
+//! of an angle with the size made larger by what lies between two steps ([`frames`]).
 
 use super::{
     across, between_points, cross, dot, inverse, mm, principal, root, sub, unit, Extent, Gap, Lin, Proof, MAX_EMPTY,
@@ -21,8 +35,15 @@ const LEFT_OUT: f64 = 0.1;
 const MARGIN: f64 = 4e-3;
 /// The least part of a rectangle that lies between its points when none of it is stated as empty.
 const FILLED: f64 = 0.7;
-/// Steps across a face.
-const STEPS: usize = 8;
+/// Steps around a circle, whose misses are added.
+const STEPS: usize = 128;
+/// Steps across a face for the growth of an error, whose misses are added.
+const FIELDS: usize = 12;
+/// The step of the direction of a rectangle as a part of its width over its length, and the most steps.
+const TURN: f64 = 0.01;
+const MOST_TURNS: f64 = 20_000.0;
+/// The widest angle without points at the edge of a round face, a little under half a turn.
+const OPEN: f64 = 2.8;
 
 /// The points of a face and its size as somebody stated it.
 #[derive(Debug, Clone, Copy)]
@@ -52,9 +73,124 @@ struct Surface {
     beyond: f64,
 }
 
+/// One way in which the face can lie about its points.
+struct Frame {
+    /// The direction of the length along and across.
+    turn: [f64; 2],
+    /// The middle of the points, seen that way.
+    mid: [f64; 2],
+    /// Half the size.
+    size: [f64; 2],
+    /// The corners of an area that its middle is in, along and across from that of the points.
+    mids: Vec<[f64; 2]>,
+}
+
+impl Frame {
+    /// The surface `c` over places from -1 to 1 along and across this frame; `size` is what its places
+    /// are parts of.
+    fn seen(&self, c: [f64; 6], size: [f64; 2]) -> [f64; 6] {
+        let [x, y] = [0, 1].map(|k| self.mid[k] / size[k]);
+        let (a, b) = (self.turn[0] * self.size[0] / size[0], -self.turn[1] * self.size[1] / size[0]);
+        let (d, e) = (self.turn[1] * self.size[0] / size[1], self.turn[0] * self.size[1] / size[1]);
+        let gx = c[1] + 2.0 * c[3] * x + c[4] * y;
+        let gy = c[2] + 2.0 * c[5] * y + c[4] * x;
+        [
+            six(c, phi(x, y)),
+            gx * a + gy * d,
+            gx * b + gy * e,
+            c[3] * a * a + c[4] * a * d + c[5] * d * d,
+            2.0 * c[3] * a * b + c[4] * (a * e + b * d) + 2.0 * c[5] * d * e,
+            c[3] * b * b + c[4] * b * e + c[5] * e * e,
+        ]
+    }
+
+    /// Where the middle can be, as parts of the size.
+    fn middles(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.mids.iter().map(|m| [0, 1].map(|k| m[k] / self.size[k]))
+    }
+
+    /// How far over the size the face can reach from the middle of the points, along and across.
+    fn far(&self, round: bool) -> [f64; 2] {
+        if round {
+            [1.0 + self.middles().map(|m| root(m[0] * m[0] + m[1] * m[1])).fold(0.0, f64::max); 2]
+        } else {
+            [0, 1].map(|k| 1.0 + self.middles().map(|m| m[k].abs()).fold(0.0, f64::max))
+        }
+    }
+
+    /// The directions along and across in space.
+    fn axes(&self, of: &Surface) -> [V3; 2] {
+        let [c, s] = self.turn;
+        let way = |x: f64, y: f64| [0, 1, 2].map(|k| x * of.axes[0][k] + y * of.axes[1][k]);
+        [way(c, s), way(-s, c)]
+    }
+}
+
+/// Every way in which a rectangle of twice `size` can lie about points with these corners. Each of them
+/// is inside one of the frames about the same middle.
+fn frames(corners: &[[f64; 2]], size: [f64; 2]) -> Vec<Frame> {
+    let steps = (PI * size[0] / (TURN * size[1])).ceil().clamp(1.0, MOST_TURNS);
+    let step = PI / steps;
+    let (c, s) = (cos(step / 2.0).unwrap_or(1.0), sin(step / 2.0).unwrap_or(1.0));
+    let larger = [size[0] * c + size[1] * s, size[1] * c + size[0] * s];
+    let one = |i: usize| {
+        let a = step * i as f64;
+        let turn = [cos(a).ok()?, sin(a).ok()?];
+        let (l0, h0) = range(corners.iter().map(|p| p[0] * turn[0] + p[1] * turn[1]));
+        let (l1, h1) = range(corners.iter().map(|p| p[1] * turn[0] - p[0] * turn[1]));
+        let half = [(h0 - l0) / 2.0, (h1 - l1) / 2.0];
+        let past = [0, 1].map(|k| larger[k] - half[k]);
+        // The first is the smallest rectangle around the points, and is always one.
+        if i > 0 && past.iter().any(|p| *p < 0.0) {
+            return None;
+        }
+        let mid = [(l0 + h0) / 2.0, (l1 + h1) / 2.0];
+        let mid = [mid[0] * turn[0] - mid[1] * turn[1], mid[0] * turn[1] + mid[1] * turn[0]];
+        let [x, y] = past.map(|p| p.max(0.0));
+        Some(Frame { turn, mid, size: larger, mids: vec![[x, y], [x, -y], [-x, y], [-x, -y]] })
+    };
+    (0..steps as usize).filter_map(one).collect()
+}
+
+/// The corners of an area that the middle of a round face with this radius is in, when these places are
+/// on it. From each of them it is no further than the radius, so on the line through the middle of the
+/// places it is no further the other way than what the place lacks to the radius. `None` when that
+/// leaves one side open. `out` are the places that are the furthest out, each in its direction.
+fn middles(out: &[[f64; 2]], radius: f64) -> Option<Vec<[f64; 2]>> {
+    // `n . c <= by` for each of them.
+    let sides: Vec<([f64; 2], f64)> = out
+        .iter()
+        .map(|p| (p, root(p[0] * p[0] + p[1] * p[1])))
+        .filter(|(_, r)| *r > 0.0)
+        .map(|(p, r)| (p.map(|x| -x / r), (radius - r).max(0.0)))
+        .collect();
+    let mut angles: Vec<f64> = sides.iter().filter_map(|(n, _)| atan2(n[1], n[0]).ok()).collect();
+    angles.sort_by(f64::total_cmp);
+    let first = *angles.first()?;
+    let next = angles.iter().skip(1).copied().chain([first + TAU]);
+    if angles.iter().zip(next).any(|(a, b)| b - a > OPEN) {
+        return None;
+    }
+    let mut corners = Vec::new();
+    for (i, (a, x)) in sides.iter().enumerate() {
+        for (b, y) in sides.iter().skip(i + 1) {
+            let det = a[0] * b[1] - a[1] * b[0];
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            let c = [(x * b[1] - y * a[1]) / det, (y * a[0] - x * b[0]) / det];
+            if sides.iter().all(|(n, by)| n[0] * c[0] + n[1] * c[1] <= by + 1e-9 * radius) {
+                corners.push(c);
+            }
+        }
+    }
+    (!corners.is_empty()).then_some(corners)
+}
+
 /// The second degree, and where it is looked at.
 struct Model {
     coef: [f64; 6],
+    frames: Vec<Frame>,
     /// Half the size, at least that of the points.
     size: [f64; 2],
     round: bool,
@@ -74,6 +210,78 @@ fn phi(x: f64, y: f64) -> [f64; 6] {
 fn eighth(p: &V3) -> usize {
     let a = atan2(p[1], p[0]).unwrap_or(0.0);
     (((a + TAU + PI / 8.0) / (PI / 4.0)).floor() as usize) % 8
+}
+
+/// The greatest value of the surface `c`, as [`phi`] has it, over a rectangle about `mid` with these
+/// halves, or over a circle with the first of them as its radius. Never less than it is.
+fn highest(c: [f64; 6], mid: [f64; 2], half: [f64; 2], round: bool) -> f64 {
+    let f = |u: f64, v: f64| six(c, phi(mid[0] + u, mid[1] + v));
+    // About the middle.
+    let (a, b) = (c[1] + 2.0 * c[3] * mid[0] + c[4] * mid[1], c[2] + 2.0 * c[5] * mid[1] + c[4] * mid[0]);
+    let det = 4.0 * c[3] * c[5] - c[4] * c[4];
+    let own = [(c[4] * b - 2.0 * c[5] * a) / det, (c[4] * a - 2.0 * c[3] * b) / det];
+    let within = if round {
+        root(own[0] * own[0] + own[1] * own[1]) <= half[0]
+    } else {
+        own[0].abs() <= half[0] && own[1].abs() <= half[1]
+    };
+    let mut best = if within { f(own[0], own[1]) } else { f64::NEG_INFINITY };
+    if round {
+        let r = half[0];
+        let step = TAU / STEPS as f64;
+        for i in 0..STEPS {
+            let t = step * i as f64;
+            best = best.max(f(r * cos(t).unwrap_or(1.0), r * sin(t).unwrap_or(0.0)));
+        }
+        let bend = (c[3] - c[5]) / 2.0;
+        let twist = c[4] / 2.0;
+        let second = r * root(a * a + b * b) + 4.0 * r * r * root(bend * bend + twist * twist);
+        return best + second * step * step / 8.0;
+    }
+    for s in [-1.0, 1.0] {
+        let (u, v) = (s * half[0], s * half[1]);
+        // The vertex of each edge, and its ends.
+        let (y, x) = (-(b + c[4] * u) / (2.0 * c[5]), -(a + c[4] * v) / (2.0 * c[3]));
+        for y in [y, half[1], -half[1]].into_iter().filter(|y| y.abs() <= half[1]) {
+            best = best.max(f(u, y));
+        }
+        if x.abs() <= half[0] {
+            best = best.max(f(x, v));
+        }
+    }
+    best
+}
+
+/// The most that the error of a point can grow by over a rectangle with these halves, or over a circle
+/// with the first of them. Each of `weights` is a surface as [`phi`] has it, by which a point counts.
+fn growth(weights: &[[f64; 6]], half: [f64; 2], round: bool) -> f64 {
+    // Between places whose sums of the absolute weights are known, a weight is no further from zero than
+    // straight lines between them say, and what it bends beyond these.
+    let (places, beyond): (Vec<[f64; 2]>, f64) = if round {
+        let (rings, turn) = (FIELDS / 2, 4 * FIELDS);
+        let (s, t) = (half[0] / rings as f64, TAU / turn as f64);
+        let places = (0..=rings).flat_map(|i| (0..turn).map(move |j| (s * i as f64, t * j as f64)));
+        let bend = |w: &[f64; 6]| {
+            let (bend, twist) = ((w[3] - w[5]) / 2.0, w[4] / 2.0);
+            let around = root(bend * bend + twist * twist);
+            let along = 2.0 * ((w[3] + w[5]).abs() / 2.0 + around);
+            let turned = half[0] * root(w[1] * w[1] + w[2] * w[2]) + 4.0 * half[0] * half[0] * around;
+            (along * s * s + turned * t * t) / 8.0
+        };
+        let on = |(r, a): (f64, f64)| [r * cos(a).unwrap_or(1.0), r * sin(a).unwrap_or(0.0)];
+        (places.map(on).collect(), weights.iter().map(bend).sum())
+    } else {
+        let s = half.map(|h| 2.0 * h / FIELDS as f64);
+        let at = move |i: usize, k: usize| s[k] * i as f64 - half[k];
+        let places = (0..=FIELDS).flat_map(|i| (0..=FIELDS).map(move |j| [at(i, 0), at(j, 1)])).collect();
+        let bend = |w: &[f64; 6]| (w[3].abs() * s[0] * s[0] + w[5].abs() * s[1] * s[1]) / 4.0;
+        (places, weights.iter().map(bend).sum())
+    };
+    let sum = |[x, y]: [f64; 2]| {
+        let f = phi(x, y);
+        weights.iter().map(|w| six(*w, f).abs()).sum::<f64>()
+    };
+    places.into_iter().map(sum).fold(0.0, f64::max) + beyond
 }
 
 fn six(a: [f64; 6], b: [f64; 6]) -> f64 {
@@ -187,15 +395,18 @@ impl Surface {
             ));
             return;
         }
+        let mut outmost = Vec::new();
         if round {
             // How far out the points are in each of eight directions, and the least of that.
-            let mut out = [0.0_f64; 8];
+            let mut out = [(0.0_f64, [0.0; 2]); 8];
             for p in &self.local {
-                if let Some(o) = out.get_mut(eighth(p)) {
-                    *o = o.max(root(p[0] * p[0] + p[1] * p[1]));
+                let r = root(p[0] * p[0] + p[1] * p[1]);
+                if let Some(o) = out.get_mut(eighth(p)).filter(|o| r > o.0) {
+                    *o = (r, [p[0], p[1]]);
                 }
             }
-            let (least, most) = range(out.into_iter().filter(|r| *r > 0.0));
+            let (least, most) = range(out.iter().map(|o| o.0).filter(|r| *r > 0.0));
+            outmost = out.map(|o| o.1).to_vec();
             self.half = [least; 2];
             self.beyond = 2.0 * (most - size[0]).max(0.0);
         } else {
@@ -301,59 +512,66 @@ impl Surface {
         };
         let coef = inv.map(|row| six(row, b));
         let off = range(self.local.iter().map(|p| p[2] - six(coef, phi(p[0] / size[0], p[1] / size[1]))));
-        // The worst edge that the face can have when its middle is not that of the points.
-        let far = [0, 1].map(|k| (2.0 * size[k] - self.half[k]) / size[k]);
-        let gain = (0..16)
-            .map(|i| f64::from(i) * PI / 8.0)
-            .map(|a| [cos(a).unwrap_or(1.0), sin(a).unwrap_or(0.0)])
-            .map(|c| {
-                // Around the circle, or around the rectangle through its corners.
-                let s = if round { 1.0 } else { 1.0 / c[0].abs().max(c[1].abs()) };
-                let edge = phi(c[0] * s * far[0], c[1] * s * far[1]);
-                let w = inv.map(|row| six(row, edge));
-                self.local.iter().map(|p| six(w, phi(p[0] / size[0], p[1] / size[1])).abs()).sum::<f64>()
-            })
-            .fold(1.0, f64::max);
+        let frames = if round {
+            let Some(mids) = middles(&outmost, size[0]) else {
+                self.missing.push(Gap::of(
+                    "surface_not_covered",
+                    format!(
+                        "The points of {name} leave one side of its edge out, so nobody knows where its middle is."
+                    ),
+                    "Add points all around near the edge.",
+                ));
+                return;
+            };
+            vec![Frame { turn: [1.0, 0.0], mid: [0.0; 2], size, mids }]
+        } else {
+            frames(&hull(self.local.iter().map(|p| [p[0], p[1]]).collect()), size)
+        };
+        let weights: Vec<[f64; 6]> =
+            self.local.iter().map(|p| inv.map(|row| six(row, phi(p[0] / size[0], p[1] / size[1])))).collect();
+        let gain = frames.iter().map(|f| {
+            let weights: Vec<[f64; 6]> = weights.iter().map(|w| f.seen(*w, size)).collect();
+            growth(&weights, f.far(round), round)
+        });
+        let gain = gain.fold(1.0, |a: f64, b| if b > a || b.is_nan() { b } else { a });
         if gain.is_nan() || gain > MAX_GAIN {
             self.missing.push(too_near(format!("{gain:.0} times")));
         }
-        self.model = Some(Model { coef, size, round, whole: !round && empty == 0, off, gain });
+        self.model = Some(Model { coef, frames, size, round, whole: !round && empty == 0, off, gain });
     }
 
-    /// The least and the greatest place along `m` over the whole face, for each place that the face
-    /// can have about its points.
-    fn along(&self, m: V3) -> Option<[(f64, f64); 4]> {
-        let q = self.model.as_ref()?;
+    /// The surface of places along `m`, over places of which one is the end of the size, and what the
+    /// points are off it at the least and at the most.
+    fn seen(&self, q: &Model, m: V3) -> ([f64; 6], (f64, f64)) {
         let [x, y, z] = self.axes.map(|a| dot(a, m));
-        let base = dot(self.o, m);
-        let step = |i: usize| 2.0 * i as f64 / STEPS as f64 - 1.0;
-        let mut out = [(0.0, 0.0); 4];
-        for (i, (sx, sy)) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].into_iter().enumerate() {
-            let mid = [sx * (q.size[0] - self.half[0]), sy * (q.size[1] - self.half[1])];
-            let mut r = (f64::INFINITY, f64::NEG_INFINITY);
-            for (i, j) in (0..=STEPS).flat_map(|i| (0..=STEPS).map(move |j| (i, j))) {
-                let (mut a, mut b) = (step(i), step(j));
-                if q.round {
-                    // The square becomes the circle: each ring of the one a ring of the other.
-                    let (ring, long) = (a.abs().max(b.abs()), root(a * a + b * b));
-                    if long > 0.0 {
-                        (a, b) = (a * ring / long, b * ring / long);
-                    }
-                }
-                let (a, b) = (mid[0] + a * q.size[0], mid[1] + b * q.size[1]);
-                let h = six(q.coef, phi(a / q.size[0], b / q.size[1]));
-                let p = base + a * x + b * y + h * z;
-                let (l, h) = if z >= 0.0 { q.off } else { (q.off.1, q.off.0) };
-                r = (r.0.min(p + l * z), r.1.max(p + h * z));
-            }
-            out[i] = r;
-        }
-        Some(out)
+        let mut c = q.coef.map(|c| c * z);
+        c[0] += dot(self.o, m);
+        c[1] += x * q.size[0];
+        c[2] += y * q.size[1];
+        (c, if z >= 0.0 { (q.off.0 * z, q.off.1 * z) } else { (q.off.1 * z, q.off.0 * z) })
+    }
+
+    /// The least and the greatest place along `m` over the whole face, wherever it is about its points.
+    fn along(&self, m: V3) -> Option<(f64, f64)> {
+        let q = self.model.as_ref()?;
+        let (c, off) = self.seen(q, m);
+        let ends = [c.map(|x| -x), c].map(|c| {
+            let one = |f: &Frame| highest(f.seen(c, q.size), [0.0; 2], f.far(q.round), q.round);
+            q.frames.iter().map(one).fold(f64::NEG_INFINITY, f64::max)
+        });
+        Some((off.0 - ends[0], off.1 + ends[1]))
     }
 
     /// The most that one face needs along `m`.
     fn spread(&self, m: V3) -> Option<f64> {
-        self.along(m).map(|r| r.iter().map(|(l, h)| h - l).fold(0.0, f64::max))
+        let q = self.model.as_ref()?;
+        let (c, off) = self.seen(q, m);
+        let wide = |f: &Frame| {
+            let c = f.seen(c, q.size);
+            let wide = |mid| highest(c, mid, [1.0; 2], q.round) + highest(c.map(|x| -x), mid, [1.0; 2], q.round);
+            f.middles().map(wide).fold(0.0, f64::max)
+        };
+        Some(q.frames.iter().map(wide).fold(0.0, f64::max) + (off.1 - off.0))
     }
 
     fn gain(&self) -> f64 {
@@ -384,6 +602,8 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         off_datum: None,
         judged_on: vec![between_points(points)],
         points: Vec::new(),
+        at: Vec::new(),
+        mean: false,
         value,
     }
 }
@@ -419,6 +639,7 @@ pub fn flatness(face: &Face<'_>, value: f64, least: bool) -> Proof {
         proof.whole = Some((low, Lin { at: whole.max(value), per_u: s.gain() - 1.0 }));
     }
     let (l, h) = s.heights();
+    proof.at = face.points.to_vec();
     proof.points = s.local.iter().map(|p| p[2] - (l + h) / 2.0).collect();
     // In a zone of width w no point is more than w/2 from its middle, and no plane has a smaller sum
     // of squares than this one: w is at least twice the root of the mean square.
@@ -466,36 +687,48 @@ pub fn orientation(face: &Face<'_>, datum: &Face<'_>, to: Orientation, value: f6
     if to.angle.abs() < 0.17 && !to.separate {
         proof.off_datum = Some(face.points.iter().map(|p| dot(sub(*p, d.o), normal).abs()).fold(0.0, f64::max));
     }
+    // The datum can be the plane of least squares, the one with the narrowest zone, or a table that
+    // the part lies on. A table touches the highest places around the middle, so at the middle it is no
+    // higher than the highest place, and nowhere below the face: from one corner to the opposite one it
+    // leans by no more than twice the form to any plane that lies in it, as planes within the form do.
     // Two planes that both lie on the datum within its form differ by no more than twice the form over
     // the whole of it: `|a| L + |b| W <= 2 form` for a rectangle with the leans a and b. So over the
     // face, which reaches R and S the same ways, they differ by `|a| R + |b| S`, which is no more than
     // twice the form times the greater one of R/L and S/W. Where corners are missing it is the sum.
-    let reach = |k: usize, half: [f64; 2]| {
-        2.0 * (half[0] * dot(d.axes[k], s.axes[0]).abs() + half[1] * dot(d.axes[k], s.axes[1]).abs())
-    };
-    // Where the face stands up from the datum, its height counts for either way.
-    let up = |half: [f64; 2]| 2.0 * (half[0] * dot(normal, s.axes[0]).abs() + half[1] * dot(normal, s.axes[1]).abs());
-    let lever = |half: [f64; 2], g: &Model| {
-        let [a, b] = [0, 1].map(|k| (reach(k, half) + up(half)) / g.size[k]);
-        if g.whole {
-            a.max(b)
-        } else {
-            a + b
-        }
+    // Each face lies in any of its frames.
+    let lever = |faces: &[([V3; 2], [f64; 2])], g: &Model| {
+        let over = |way: V3, (axes, half): &([V3; 2], [f64; 2])| {
+            2.0 * (half[0] * dot(way, axes[0]).abs() + half[1] * dot(way, axes[1]).abs())
+        };
+        let one = |f: &Frame, face: &([V3; 2], [f64; 2])| {
+            let axes = f.axes(&d);
+            // Where the face stands up from the datum, its height counts for either way.
+            let [a, b] = [0, 1].map(|k| (over(axes[k], face) + over(normal, face)) / f.size[k]);
+            if g.whole {
+                a.max(b)
+            } else {
+                a + b
+            }
+        };
+        g.frames.iter().flat_map(|f| faces.iter().map(move |face| one(f, face))).fold(0.0, f64::max)
     };
     if let (true, Some(form), Some(g)) = (d.known, d.spread(normal), &d.model) {
-        let far = lever(s.half, g);
+        // The places that were measured, all of them.
+        let half = [0, 1].map(|k| s.local.iter().map(|p| p[k].abs()).fold(0.0, f64::max));
+        let far = lever(&[([s.axes[0], s.axes[1]], half)], g);
         let per_u = -(far / 4.0).max(1.0) - far * (g.gain - 1.0);
         proof.places.1 = Some(Lin { at: value - far * form, per_u });
     }
     if let (Some(whole), Some(form), Some(f), Some(g)) = (s.spread(zone), d.spread(normal), &s.model, &d.model) {
-        let far = lever(f.size, g);
+        let faces: Vec<_> = f.frames.iter().map(|f| (f.axes(&s), f.size)).collect();
+        let far = lever(&faces, g);
         let per_u = (f.gain - 1.0) + far * (g.gain - 1.0);
         let high = Lin { at: whole.max(value) + far * form, per_u };
         proof.whole = Some((Lin { at: 0.0, per_u: 0.0 }, high));
     }
     let along: Vec<f64> = face.points.iter().map(|p| dot(*p, zone)).collect();
     let (l, h) = range(along.iter().copied());
+    proof.at = face.points.to_vec();
     proof.points = along.iter().map(|x| x - (l + h) / 2.0).collect();
     proof
 }
@@ -504,7 +737,9 @@ pub fn orientation(face: &Face<'_>, datum: &Face<'_>, to: Orientation, value: f6
 /// have to stand over each other, as for a thickness.
 pub fn between(a: &Face<'_>, b: &Face<'_>, opposite: bool, value: f64) -> Proof {
     let mut proof = empty(false, value, a.points.len() + b.points.len());
+    proof.mean = true;
     as_given(&mut proof);
+    proof.at = a.points.iter().chain(b.points).copied().collect();
     let (Some(a), Some(b)) = (take(&mut proof, a), take(&mut proof, b)) else { return proof };
     let away = sub(b.o, a.o);
     let up = |n: V3| if dot(n, away) < 0.0 { n.map(|x| -x) } else { n };
@@ -536,10 +771,8 @@ pub fn between(a: &Face<'_>, b: &Face<'_>, opposite: bool, value: f64) -> Proof 
     let mut whole: Option<(f64, f64)> = None;
     for n in [na, nb, mid] {
         let (Some(p), Some(q)) = (a.along(n), b.along(n)) else { continue };
-        let (al, ah) = (range(p.iter().map(|r| r.0)).0, range(p.iter().map(|r| r.1)).1);
-        let (bl, bh) = (range(q.iter().map(|r| r.0)).0, range(q.iter().map(|r| r.1)).1);
         let (l, h) = whole.unwrap_or((value, value));
-        whole = Some((l.min(bl - ah), h.max(bh - al)));
+        whole = Some((l.min(q.0 - p.1), h.max(q.1 - p.0)));
     }
     if let Some((l, h)) = whole {
         let per_u = (a.gain() + b.gain()) / 2.0 - 1.0;
@@ -551,10 +784,7 @@ pub fn between(a: &Face<'_>, b: &Face<'_>, opposite: bool, value: f64) -> Proof 
     let mut large: Option<f64> = None;
     for (of, to) in [(&a, &b), (&b, &a)] {
         let level = dot(to.o, to.axes[2]);
-        let form = to.along(to.axes[2]).filter(|_| to.known).map(|r| {
-            let (l, h) = (range(r.iter().map(|r| r.0)).0, range(r.iter().map(|r| r.1)).1);
-            (h - level).max(level - l)
-        });
+        let form = to.along(to.axes[2]).filter(|_| to.known).map(|(l, h)| (h - level).max(level - l));
         for p in &of.local {
             let w = sub([0, 1, 2].map(|k| of.o[k] + (0..3).map(|i| p[i] * of.axes[i][k]).sum::<f64>()), to.o);
             let d = dot(w, to.axes[2]).abs();

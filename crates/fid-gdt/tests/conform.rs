@@ -2,11 +2,11 @@
 //!
 //! Three kinds of test: good parts that get their CONFORMS, and lose it as soon as one row of the
 //! proof is missing; the parts of the reviews, by name; and a random search over parts whose true
-//! shape is known on a dense grid.
+//! shape is known.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use fid_gdt::conform::{self, Extent, Face, Orientation, Proof, Question, Reference, Tube};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 #[path = "conform/search.rs"]
 mod search;
@@ -26,9 +26,20 @@ enum Verdict {
 }
 
 /// The verdict under simple acceptance, and why there is none.
+/// With no point further off than half of U.
 fn verdict(proof: &Proof, limits: Limits, u: f64, of_this_value: bool) -> (Verdict, Vec<&'static str>) {
+    judged(proof, limits, u, of_this_value, Some(u / 2.0))
+}
+
+fn judged(
+    proof: &Proof,
+    limits: Limits,
+    u: f64,
+    of_this_value: bool,
+    point: Option<f64>,
+) -> (Verdict, Vec<&'static str>) {
     let limits = (limits.0.map(|x| x * MM), limits.1.map(|x| x * MM));
-    let q = Question { limits, u: u * MM, of_this_value, open: &[] };
+    let q = Question { limits, u: u * MM, of_this_value, point_error: point.map(|e| e * MM), open: &[] };
     let mut accept = |v: f64| limits.0.is_none_or(|l| v >= l - 1e-12) && limits.1.is_none_or(|h| v <= h + 1e-12);
     let good = conform::prove(proof, &q, &mut accept);
     let bad = conform::refute(proof, &q);
@@ -314,6 +325,104 @@ fn bad_parts_that_once_passed() {
     let p = conform::roundness(&sections, tube(50.0), 0.0, true);
     assert!(p.range(0.0).unwrap().1 > 0.0099 * MM, "{:?}", p.range(0.0));
     assert_eq!(verdict(&p, (None, Some(0.008)), 0.001, true).0, Verdict::Open);
+}
+
+/// The parts of the review of the bounds between the places that were measured. The limits are below
+/// what is true of each of these parts.
+#[test]
+fn a_bound_is_not_below_what_is_true() {
+    let bent = |a: f64, z: f64| 10.0 + 0.009375 * (z / 50.0).powi(2) * a.cos();
+    let at = [-40.0, 0.0, 40.0];
+    let hundred = Tube { length: Some(0.1), waves: conform::WAVES };
+    let zone = |points: &[V3], x: f64| {
+        let (l, h) = points
+            .iter()
+            .map(|p| (p[0] - x).hypot(p[1]))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), r| (l.min(r), h.max(r)));
+        h - l
+    };
+    // A bow of 9.375 um, seen at 0.8 of its length: the axis with the narrowest zone of the points is
+    // halfway, and that of least squares at two thirds.
+    let seen = 0.64 * 9.375e-6;
+    for (n, x, tolerance, u, by) in [
+        (72, seen / 2.0, 0.007, 0.0001, Reference::Least),
+        (36, seen / 2.0, 0.008, 0.0003, Reference::Least),
+        (72, seen * 2.0 / 3.0, 0.008, 0.0001, Reference::LeastSquares),
+    ] {
+        let points = rings(&at, n, bent).concat();
+        let p = conform::cylindricity(&points, ([x, 0.0, 0.0], AXIS.1), hundred, zone(&points, x), by);
+        assert_eq!(verdict(&p, (None, Some(tolerance)), u, true).0, Verdict::Open, "{n} {tolerance}");
+        let whole = zone(&rings(&[-50.0, 0.0, 50.0], 360, bent).concat(), x);
+        assert!(p.range(0.0).unwrap().1 >= whole, "{:?} {whole}", p.range(0.0));
+    }
+    // An oval that is one way in the middle and the other way at the ends.
+    let oval = |a: f64, z: f64| 10.0 + 0.002 * (2.0 * (z / 40.0).powi(2) - 1.0) * (2.0 * a).cos();
+    let part = rings(&at, 72, oval);
+    let ends = 2.0 * 0.002 * (2.0 * 1.25_f64.powi(2) - 1.0);
+    assert!(ends > 0.0084);
+    let p = conform::diameter(&part.concat(), AXIS, hundred, 0.02);
+    assert_eq!(verdict(&p, (Some(19.995), Some(20.005)), 0.0001, true).0, Verdict::Open);
+    assert!(p.range(0.0).unwrap().1 >= 0.02 + ends * MM);
+    let p = conform::roundness(&part, hundred, 0.004 * MM, true);
+    assert!(p.range(0.0).unwrap().1 >= ends * MM, "{:?}", p.range(0.0));
+
+    // A face with a bow of 40 um whose top is at 1/8 of its half: between the steps of a grid.
+    let size = [100.0, 50.0];
+    let bow = |x: f64, _: f64| 30.0 - 0.080 * (x / 50.0).powi(2) + 0.020 * (x / 50.0);
+    let (top, low) = (grid(size, [5, 5], 1.0, bow), grid(size, [5, 5], 1.0, |_, _| 0.0));
+    let (feature, datum) = (face("the face", &top, rect(100.0, 50.0)), face("datum A", &low, rect(100.0, 50.0)));
+    let to = Orientation { angle: 0.0, separate: false };
+    let p = conform::orientation(&feature, &datum, to, span(&top, 2));
+    let true_value: f64 = 0.080 + 0.020 + 0.020 * 0.020 / (4.0 * 0.080);
+    assert!((true_value - 0.10125).abs() < 1e-12);
+    assert!(p.range(0.0).unwrap().1 >= true_value * MM - 1e-12, "{:?}", p.range(0.0));
+    assert_eq!(verdict(&p, (None, Some(0.101)), 0.0002, true).0, Verdict::Open);
+}
+
+/// The uncertainty of a mean can be far below the error of one point, and the size at one place depends
+/// on that error.
+#[test]
+fn a_mean_needs_the_error_of_a_point() {
+    let points = rings(&[-49.0, 0.0, 49.0], 36, |_, _| 10.0).concat();
+    let tube = Tube { length: Some(0.1), waves: conform::WAVES };
+    let p = conform::diameter(&points, AXIS, tube, 0.02);
+    let limits = (Some(19.990), Some(20.010));
+    assert_eq!(judged(&p, limits, 0.001, true, Some(0.0005)).0, Verdict::Conforms);
+    assert_eq!(judged(&p, limits, 0.001, true, None), (Verdict::Open, vec!["point_error_unknown"]));
+    for wrong in [-0.001, f64::NAN, f64::INFINITY] {
+        assert_eq!(judged(&p, limits, 0.001, true, Some(wrong)).0, Verdict::Open, "{wrong}");
+    }
+    // Two points that are 6 um off can hide a place that is 12 um too large.
+    assert_eq!(judged(&p, limits, 0.001, true, Some(0.006)).0, Verdict::Open);
+    // Neither is a part bad when only points with such an error say so.
+    let narrow = (Some(20.004), Some(20.010));
+    assert_eq!(judged(&p, narrow, 0.001, true, Some(0.0005)).0, Verdict::Nonconforms);
+    assert_eq!(judged(&p, narrow, 0.001, true, Some(0.006)).0, Verdict::Open);
+    // Before a part is rejected, the worst place is named and measured again.
+    let burr = |a: f64, z: f64| if z == 0.0 && a.cos() > 0.999 { 10.03 } else { 10.0 };
+    let points = rings(&[-49.0, 0.0, 49.0], 36, burr).concat();
+    let p = conform::cylindricity(&points, AXIS, tube, 0.03 * MM, Reference::Least);
+    let q =
+        Question { limits: (None, Some(0.010 * MM)), u: 0.001 * MM, of_this_value: true, point_error: None, open: &[] };
+    let advice = conform::refute(&p, &q).unwrap().advice();
+    assert!(advice.contains("measure it again") && advice.contains("burr"), "{advice}");
+    assert!(advice.contains("x 10.030, y 0.000, z 0.000 mm"), "{advice}");
+}
+
+/// Eight points of an octagon fit into a square two ways, and only one of them has the corners where the
+/// part has them.
+#[test]
+fn a_face_can_lie_another_way_than_its_points() {
+    let h = |x: f64, y: f64| 0.020 * ((x + y) / 50.0).powi(2);
+    let mut at = vec![[0.0, 0.0]];
+    for r in [50.0 / (PI / 8.0).cos(), 25.0] {
+        at.extend((0..8).map(|i| (f64::from(i) + 0.5) * PI / 4.0).map(|a: f64| [r * a.cos(), r * a.sin()]));
+    }
+    let points: Vec<V3> = at.iter().map(|[x, y]| [x * MM, y * MM, h(*x, *y) * MM]).collect();
+    let p = conform::flatness(&face("the face", &points, rect(100.0, 100.0)), span(&points, 2), false);
+    // From the middle to a corner it is 80 um.
+    assert_eq!(p.missing(), &[], "{p:?}");
+    assert!(p.range(0.0).unwrap().1 >= 0.080 * MM, "{:?}", p.range(0.0));
 }
 
 /// The fact about the points stands beside the decision and is none.

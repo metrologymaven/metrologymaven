@@ -296,6 +296,7 @@ fn points_to_datums_to_results_to_decisions() {
             ("coverage_factor", CValue::Num(2.0)),
             ("basis", s("certificate of the machine")),
             ("uncertainty_of", s("this_value")),
+            ("point_error", obj(&[("mm", CValue::Num(0.0015))])),
         ];
         let d = ok(t, "check.decide_result@1", &params);
         assert_eq!(id(&d, "interpretation"), "provisional");
@@ -499,7 +500,8 @@ fn open_because(t: &mut Track, char: &str, run: &str, code: &str) {
     assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", code), "{d:?}");
 }
 
-/// The decision with simple acceptance and an expanded uncertainty of 0.004 `unit` at k = 2.
+/// The decision with simple acceptance, an expanded uncertainty of 0.004 `unit` at k = 2 and no point
+/// further than 0.002 mm from the surface.
 fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
     let params = [
         ("char", s(char)),
@@ -509,6 +511,7 @@ fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("certificate of the machine")),
         ("uncertainty_of", s("this_value")),
+        ("point_error", obj(&[("mm", CValue::Num(0.002))])),
     ];
     let d = ok(t, "check.decide_result@1", &params);
     assert_eq!(id(&d, "interpretation"), "provisional");
