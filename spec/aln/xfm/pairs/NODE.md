@@ -76,14 +76,11 @@ The rigid transform that best maps N >= 3 measured points onto their correspondi
 
 `fixtures/aln/xfm/pairs_known.json` (known transforms including 179-degree rotations, sets of 3 to 1,000 points within 10 m of the origin, and a noisy locked set) and `pairs_hard.tsv` (AC-7). `make_pairs_fixtures.py` (seeds 10 and 1010) writes both and computes the expected solutions at 100 digits: Horn's quaternion method without locks, the planar closed form for {rx, ry}, and planted poses for the other lock combinations. Project-generated, CC-BY-4.0.
 
-## Partial build (PR #771, not marked built)
+## Known limits
 
-The solver and the command's run and replay functions are built in `fid-align-solve` and `fid-align`. Open before this node counts as built:
+The solver is in `fid-align-solve`, the command in `fid-align`, and `fid align run-point-pairs` runs it on a project. Pairs may name points of the project. The replay criterion was checked on x86-64 and on emulated aarch64.
 
-- The command is not in the registry list (`fid_align::command_defs`), so the CLI and MCP do not offer it. Its parameters are limited to 64 KiB, about 400 to 800 pairs.
-- `PointRef` inputs (pairs that name document points) and a start pose from the CLI or MCP are not implemented. The engine call takes a start pose and records it.
-- A named `lock_frame` together with a `parent` alignment is refused, because the parent's frame is not in the frame tree.
-- Replay on another platform (AC-6) is not tested; the tests replay on the platform that recorded.
+- A start pose for the locks is that of the parent alignment; it cannot be given by itself.
 - The search is not proven to find the global minimum. Evidence on the present code: 110,000 random problems with parts of 10 mm to 3 m up to 50 m away, under all lock sets, against a different solver: no worse fit, 4 refused without need.
 - Before the last change to the search (steps limited per direction, and no escape for a gain within rounding), about 476,000 cases of the fourth review and 180,000 of the third review's programs gave no worse fit either. Of those with extreme sizes, distances and weights about 4 % were refused with `not_converged`, mostly parts of 1 mm or less. The programs for these have not been run on the present code.
 - Bars and shafts lying on a coordinate axis: a few in 10,000 are refused without need when a translation is locked (1 of 24,000 in one sample, 9 of 24,000 in another that also had rectangular sections and turned targets; about 1 in 60 before the last change). The refusal is `not_converged`, never a wrong pose.

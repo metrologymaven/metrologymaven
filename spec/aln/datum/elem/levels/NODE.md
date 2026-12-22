@@ -17,7 +17,6 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-built_in: [fid-align-solve]
 updated: 2026-12-22
 ---
 

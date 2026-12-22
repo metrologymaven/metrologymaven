@@ -17,7 +17,6 @@ determinism: D0
 cli: [fid align run-elements]
 mcp: [align_run_elements]
 journal: [align.run_elements@1]
-built_in: [fid-align]
 updated: 2026-12-22
 ---
 
