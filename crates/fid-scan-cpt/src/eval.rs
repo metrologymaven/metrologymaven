@@ -28,6 +28,14 @@ const SMALL: f64 = 0.1;
 /// So many measured points must be left at a place where some were left out, and as many as those
 /// [unverified: provisional, `SCAN.CMP.CPT`].
 const ENOUGH: u64 = 3;
+/// What helps where data was changed that cannot be followed.
+const HELP_WHOLE: &str =
+    "a thickness and an edge are decided only on data that no step of this project moved, removed \
+     or cut: use a mesh that was imported, or compare the original cloud at places on the surface";
+/// What helps where points far from the nominal cannot be attributed.
+const HELP_FAR: &str =
+    "points below the part, such as those of a table, have to be excluded by name, or use a nominal \
+     with two sides";
 
 pub(crate) struct Item {
     pub char: CharId,
@@ -47,6 +55,8 @@ pub(crate) struct Item {
     pub outside: Option<Outside>,
     /// Those of them that were left out by name.
     pub left_out: Option<LeftOut>,
+    /// What a user can do about a refusal.
+    pub help: Option<&'static str>,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -110,6 +120,7 @@ impl Item {
         let mut row: BTreeMap<String, CValue> = [
             ("char", text(self.char.as_str())),
             ("decision", text(&self.outcome)),
+            ("help", self.help.map_or(CValue::Null, text)),
             ("reason", reason),
             ("value", optional(self.value)),
         ]
@@ -448,6 +459,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             displaced: displaced.unwrap_or_default(),
             outside,
             left_out,
+            help: None,
         };
         let Some(value) = value else {
             items.push(item);
@@ -558,6 +570,16 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .input_digests(InputDigests::new(digests)?)
             .resolved(&chain)
             .interpretation(&[row], Some(profile.doc()), env.register);
+        let radius = if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. };
+        item.help = match doubt {
+            Some(NotDecidableReason::PointsNotChecked | NotDecidableReason::ShapeChanged) if !followed => {
+                Some(HELP_WHOLE)
+            }
+            Some(NotDecidableReason::PointsOutsideTolerance) => {
+                beside.and_then(|o| o.worst.first()).filter(|w| w.2.abs() > radius).map(|_| HELP_FAR)
+            }
+            _ => None,
+        };
         let record = match left_out {
             Some(l) => record.points_left_out(l),
             None => record,

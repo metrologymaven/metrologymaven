@@ -169,6 +169,7 @@ fn a_thickness_after_points_were_removed_decides_nothing() {
         assert!((num(field(row(&report, &point), "value")) - 0.001).abs() < 1e-5);
         assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "points_not_checked"));
         assert_eq!(w.record(&report, &point).decision().reason(), Some("points_not_checked"));
+        assert!(string(field(row(&report, &point), "help")).contains("a mesh that was imported"));
     }
 }
 
@@ -225,14 +226,23 @@ fn a_smoothed_wedge_decides_no_thickness() {
     let made = cli(&mut p, &format!("compare thickness-wall --source {smooth} --max-thickness 20mm")).unwrap().0[0];
     let mut w = World::new(p);
     let line = format!("compare thickness-create-points --plan plan-1 --field {made} {RULE} --snap 0.2mm");
+    let mut read = 0;
     for k in 0..12 {
         let (x, y) = (0.004 + 0.0007 * f64::from(k), 0.009);
         let point =
             w.create(&format!("{line} --lower 0.0001 --upper 0.02 --at {x},{y},{}", 0.002 + slope * x)).remove(0);
         w.declare(&point, 1e-6);
         let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
-        assert_ne!(verdict(&report, &point).0, "CONFORMS", "{:?}", row(&report, &point));
+        // Noise can take the value of a vertex away.
+        if *field(row(&report, &point), "value") == V::Null {
+            assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "no_match"));
+            continue;
+        }
+        read += 1;
+        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
+        assert!(string(field(row(&report, &point), "help")).contains("a mesh that was imported"));
     }
+    assert!(read > 3, "{read}");
 }
 
 /// AC-24: what was left out is said, and leaving out everything proves nothing.
@@ -322,6 +332,8 @@ fn a_table_behind_the_part_is_named_and_a_lone_point_is_not_a_table() {
         w.declare(&open, 1e-6);
         let rows = never_good(&mut w, &open, &[id(2)]);
         assert_eq!(string(field(&rows[0], "reason")), "points_outside_tolerance");
+        let help = string(field(&rows[0], "help"));
+        assert!(help.contains("excluded by name") && help.contains("nominal with two sides"), "{help}");
     }
 }
 
