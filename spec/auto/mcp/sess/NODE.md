@@ -25,21 +25,21 @@ updated: 2026-12-22
 
 ## Purpose
 
-The MCP server runtime: the stdio transport, the session handshake, binding exactly one agent principal per session from the channel, mapping long-running tool calls onto CORE jobs with MCP progress and cancellation notifications, and returning honest `not_run` / `no_reply` outcomes. Other transports come later and reuse the same session layer.
+The MCP server runtime: the stdio transport, revision 2026-07-28 per request and the handshake of older clients, binding exactly one agent principal to the process, mapping long-running tool calls onto CORE jobs with MCP progress and cancellation notifications, and returning honest `not_run` / `no_reply` outcomes. Binding the principal to the process is right only for stdio, where one client starts the process and is the only one on its pipes. Any other transport has to authenticate each request and bind the principal to that, and needs a decision of its own (D-070).
 
 ## Scope
 
 **In:**
-- JSON-RPC over stdio framing and the MCP initialise handshake
+- JSON-RPC over stdio framing, revision 2026-07-28 per request, and the MCP initialise handshake
 - Session object: agent principal, profile, enabled-tool list, agent branch
-- Principal binding from the channel; ignoring principal, role or approval claims in arguments
+- Principal binding from the process (stdio only); ignoring principal, role or approval claims in arguments
 - Long-running tools: job handle in the result, progress notifications, cancellation notification → job cancel
 - Bounded message sizes
 
 **Out:**
 - Tool definitions and invocation mapping (`AUTO.MCP.PROJ`)
 - Modes (`AUTO.MCP.MODES`)
-- Other transports (later)
+- Other transports: they need a decision and must not reuse the binding to the process
 
 ## Requirements
 
@@ -50,13 +50,14 @@ The MCP server runtime: the stdio transport, the session handshake, binding exac
 - **REQ-AUTO.MCP.SESS-005** If the server stops waiting for a bus reply, then it shall return the `not_run` or `no_reply` outcome from `AUTO.SURF.JOBS` and never a success.
 - **REQ-AUTO.MCP.SESS-006** If an incoming message exceeds 4 MiB [unverified] or is not valid JSON-RPC, then the server shall answer with a JSON-RPC error and keep the session alive.
 - **REQ-AUTO.MCP.SESS-007** When a request states a protocol version in its `_meta`, the server shall answer it by the rules of revision 2026-07-28 and shall take no part of the answer from an earlier request, other than what commands changed in the project.
-- **REQ-AUTO.MCP.SESS-008** If a request without a handshake lacks the protocol version or the client capabilities, then the server shall answer -32602 naming the revisions it speaks; if it states another version, then the server shall answer -32022 with the supported and the requested version.
+- **REQ-AUTO.MCP.SESS-008** If a request states only one of the protocol version and the client capabilities, or states neither and no handshake came before it, then the server shall answer -32602 naming the revisions it speaks; if it states another version, then the server shall answer -32022 with the supported and the requested version.
 - **REQ-AUTO.MCP.SESS-009** The server shall answer `server/discover`, and every result by revision 2026-07-28 shall carry `resultType`; `server/discover` and `tools/list` shall also carry `ttlMs` and `cacheScope`.
 - **REQ-AUTO.MCP.SESS-010** If a request carries `inputResponses` or `requestState`, then the server shall refuse it with -32602 and run nothing.
 - **REQ-AUTO.MCP.SESS-011** While a command runs, the server shall keep reading and shall answer requests that do not need the bus.
 - **REQ-AUTO.MCP.SESS-012** When the client cancels a call that has not begun, the server shall not run it; when it cancels any call by revision 2026-07-28, the server shall send no response to it.
-- **REQ-AUTO.MCP.SESS-013** When a long-running command is called by revision 2026-07-28 and no extension says otherwise, the server shall report progress while it runs and answer the request with its final result.
-- **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none, and shall hold at most 16 open subscriptions.
+- **REQ-AUTO.MCP.SESS-013** When a long-running command is called by revision 2026-07-28 and no extension says otherwise, the server shall answer the request with its final result, after progress notifications if the client supplied a progress token.
+- **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none; if 16 are open, then it shall answer a further one with -32602.
+- **REQ-AUTO.MCP.SESS-015** When a client cancels a call by revision 2026-07-28 whose command the bus runs as a job, the server shall request cancellation of that job.
 
 ## Acceptance criteria
 
@@ -87,7 +88,7 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 
 ## Build prompt
 
-> In crate `fid-mcp`, implement the MCP server session over stdio (line-delimited JSON-RPC, MCP initialise handshake, pinned spec revision). Bind one agent principal per session (configured agent name plus a UUIDv7 session ID). Strip any argument field that claims a principal, role, approval or branch override, and add a warning. For long-running commands, return `accepted` with the job ID within 1 s, send progress notifications when a progress token is supplied, and map MCP cancellation to `job.cancel_job@1`. Use the `fid-surface` invocation tracker so timeouts yield `not_run` or `no_reply`, never success. Reject messages over 4 MiB or invalid JSON-RPC with a JSON-RPC error and keep serving. Acceptance: the five cases with the fake bus and recorded transcripts. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; bounded reads; the principal comes only from the session, never from arguments (C5, REQ-CORE.BUS-001).
+> In crate `fid-mcp`, implement the MCP server over stdio (line-delimited JSON-RPC) by D-070. A request whose `_meta` states version 2026-07-28 and the client capabilities is served by that revision, from the request and the process configuration alone: `server/discover`, `tools/list`, `tools/call`, `subscriptions/listen`, with `resultType` on every result and `ttlMs` and `cacheScope` on the first two. A client that opens with `initialize` gets 2025-11-25 or 2025-06-18. Incomplete `_meta` is -32602, another version -32022, and `inputResponses` or `requestState` -32602 with nothing run. Bind one agent principal to the process (configured agent name plus a UUIDv7). Strip any argument field that claims a principal, role, approval or branch override, and add a warning. Run the bus on a thread of its own, so that reading and answering go on; a cancelled call that has not begun does not run. Long-running commands: to a handshake client `accepted` with the job ID within 1 s; by 2026-07-28 the final result; progress only for a supplied token; cancellation as `job.cancel_job@1`. Use the `fid-surface` invocation tracker so timeouts yield `not_run` or `no_reply`, never success. Answer messages over 4 MiB or invalid JSON-RPC with a JSON-RPC error and keep serving. Acceptance: AC-1 to AC-10. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; bounded reads; the principal comes only from the process, never from a request (C5, REQ-CORE.BUS-001).
 
 ## Open questions
 

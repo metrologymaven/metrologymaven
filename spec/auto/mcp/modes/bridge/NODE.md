@@ -47,6 +47,7 @@ updated: 2026-11-17
 - **REQ-AUTO.MCP.MODES.BRIDGE-003** If the app's manifest digest differs from the digest embedded in `fid mcp`, then bridge mode shall fail with `manifest_mismatch` naming both digests before answering `tools/list`.
 - **REQ-AUTO.MCP.MODES.BRIDGE-004** When the control channel drops, the bridge shall return `not_run` or `no_reply` (with job ID) for each in-flight tool call as the client classifies it, and shall end the MCP session.
 - **REQ-AUTO.MCP.MODES.BRIDGE-005** The bridge tool list shall be computed from the embedded projection and profile only and shall contain no M1, S1 or A0 tool.
+- **REQ-AUTO.MCP.MODES.BRIDGE-006** Before an app closes or changes its open project, it shall end the control-channel connections that work on it, so that the bridge ends as in REQ-004.
 
 ## Acceptance criteria
 
@@ -76,6 +77,7 @@ updated: 2026-11-17
 
 ## Open questions
 
+- **REQ-006 is for whoever starts the server in an app.** `fid_compose::app::AppSessions` belongs to one open project and has no way to change it, so the app has to stop the server before it switches. No app starts one yet, so there is nothing to test.
 - REQ-003 needs the control-channel `hello` reply to carry the app's manifest digest; `AUTO.CTRL.WIRE` lists protocol versions only. If WIRE does not add it, the bridge can call `registry.get_manifest_digest`-style R0 query instead (owner `CORE.REG`).
 
 - **Built 2026-12-22.** REQ-003 uses the `manifest_digest` the app tells after authentication (`AUTO.CTRL.EXEC`). AC-3 is tested with `fixtures/manifest/human-only.json` as the other manifest. The app names the agent branch (`agent/ctrl/<n>`), so the client is not told one. A bridge looks at its connection four times a second while the client is silent, so it ends soon after the app does, and says something every minute, because the server closes a connection that is silent for five. The runtime directory and token file come from `FID_CTRL_RUNTIME_DIR` and `FID_CTRL_TOKEN_FILE` until `PLAT` fixes their places. The overhead per call is not measured.

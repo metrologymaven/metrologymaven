@@ -53,9 +53,9 @@ updated: 2026-12-22
 - **REQ-AUTO.MCP-006** `fid mcp --bridge` shall drive a running app through the authenticated control channel, and shall fail with a typed error within 5 s [unverified] if no authenticated app is reachable.
 - **REQ-AUTO.MCP-007** `fid mcp --headless` shall run an in-process session with no window, with the same tool list as bridge mode for the same manifest digest.
 - **REQ-AUTO.MCP-008** When `fid mcp` starts with no mode flag, it shall use bridge mode if an app is running and otherwise follow the user's "app closed" setting (headless, launch the app, or refuse).
-- **REQ-AUTO.MCP-009** The server shall bind the agent principal from the operator's configuration of the server process, and any principal, role or approval claim inside a tool argument shall be ignored.
+- **REQ-AUTO.MCP-009** The server shall bind the agent principal from the operator's configuration of the server process or, in bridge mode, from the app's session for the connection, and any principal, role or approval claim inside a tool argument shall be ignored.
 - **REQ-AUTO.MCP-010** Tool descriptions and Skills shall be generated from the registry manifest, and shall contain no standards text.
-- **REQ-AUTO.MCP-011** Long-running tools shall return a job handle with progress and support cancellation, using the shared `NOT_RUN` / `NO_REPLY` timeout outcomes.
+- **REQ-AUTO.MCP-011** Long-running tools shall return a job handle, or to a client of revision 2026-07-28 their final result as the answer to the request ([D-070](../../../decisions/D-070-mcp-2026-07-28-stateless-server.md) point 7), with progress where the client asked for it, and shall support cancellation, using the shared `NOT_RUN` / `NO_REPLY` timeout outcomes.
 - **REQ-AUTO.MCP-013** The server shall never treat an answer of the client, including an answer to an elicitation, as the approval of a person.
 - **REQ-AUTO.MCP-012** Strings returned to the agent that originate from document content shall be marked as untrusted data in the tool result (C6).
 
