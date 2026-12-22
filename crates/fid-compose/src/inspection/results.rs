@@ -50,7 +50,8 @@ fn settings<'v>(
                 let id =
                     Uuid::parse(text(response, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 let handle = text(params, "project").ok_or_else(|| bad("handle"))?;
-                registered.entry(id).or_insert_with(|| CatalogText::new(handle));
+                let handle = fid_catalog::register::long_handle(handle);
+                registered.entry(id).or_insert_with(|| CatalogText::new(&handle));
             }
             Some(UNREGISTER) => {
                 let id = Uuid::parse(text(params, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;

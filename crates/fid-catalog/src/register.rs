@@ -7,6 +7,7 @@ use crate::{
 };
 use fid_io_reg::{Principal, RootHandle};
 use fid_project::{ObservationSource, Uuid};
+use std::borrow::Cow;
 pub const REGISTER: &str = "stats.register_catalog@1";
 pub const UNREGISTER: &str = "stats.unregister_catalog@1";
 pub const COMMANDS: [(&str, &str, &str); 2] = [
@@ -71,12 +72,22 @@ pub struct Commands<'a> {
     pub sources: &'a dyn Sources,
     pub settings: &'a mut UserSettings,
 }
+/// `root:work/p`, as every other command takes it, is the folder `root://work/p`.
+pub fn long_handle(handle: &str) -> Cow<'_, str> {
+    match handle.strip_prefix("root:").filter(|rest| !rest.starts_with("//")) {
+        Some(rest) => format!("root://{rest}").into(),
+        None => handle.into(),
+    }
+}
+
 impl Commands<'_> {
     fn refresh(&mut self) -> Result<(), Error> {
         index::catch_up(self.catalog, self.sources)?;
         Ok(())
     }
     pub fn register(&mut self, principal: Principal, handle: &str) -> Result<Registration, Error> {
+        let handle = long_handle(handle);
+        let handle = handle.as_ref();
         if handle.starts_with("root://") {
             let h = RootHandle::parse(handle).map_err(|_| Error::Forbidden)?;
             if h.rel.is_empty() {
