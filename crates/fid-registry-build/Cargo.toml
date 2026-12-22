@@ -22,6 +22,7 @@ fid-registry = { path = "../fid-registry" }
 # (AGENT.PROPOSE.IMPACT), read through `fid_agent::command_defs()`. Layer services, as this crate.
 fid-agent = { path = "../fid-agent" }
 fid-align = { path = "../fid-align" }
+fid-dec = { path = "../fid-dec" }
 fid-dep = { path = "../fid-dep" }
 # `sign.list_meanings@1` (TRUST.ESIG.MEANING), read through `fid_esig::command_defs()`. Layer engine.
 fid-esig = { path = "../fid-esig" }
@@ -59,6 +60,7 @@ fid-program-rec = { path = "../fid-program-rec" }
 fid-store = { path = "../fid-store" }
 # The model commands of UNC.MODEL.GRAPH.STORE (unc.create_model@1, unc.validate_model@1,
 # unc.show_model@1), read through `fid_unc::model_store::declarations()`. Layer engine.
+fid-rdl = { path = "../fid-rdl" }
 fid-unc = { path = "../fid-unc" }
 # The instrument-model commands of UNC.INST.SCHEMA (unc.import_instrument_model@1,
 # unc.show_instrument_model@1, unc.bind_instrument_model@1), `fid_unc_inst::command_defs`.
@@ -87,7 +89,7 @@ fid-ors = { path = "../fid-ors" }
 fid-qual = { path = "../fid-qual" }
 
 # `test_support::all_defs` (feature `test-support`) also lists the command definitions of
-# crates not yet in SOURCES: GDT (record, status, datum), RDL, the package reader, the
+# crates not yet in SOURCES: GDT (record, status, datum), the package reader, the
 # signature check (fid-sign-core, TRUST.SIGN.TROOT), the verifier (fid-verify,
 # TRUST.VERIFY.CLI) and the export commands. Layers services and model; already in the lock. Only for tests: the
 # bus-validation compile test (CORE.BUS.PIPE.VALID) and fid-mcp's registry walk.
@@ -96,12 +98,11 @@ fid-io-reg = { path = "../fid-io-reg", optional = true }
 fid-pkg = { path = "../fid-pkg", optional = true }
 fid-sign-core = { path = "../fid-sign-core", optional = true }
 fid-verify = { path = "../fid-verify", optional = true }
-fid-rdl = { path = "../fid-rdl", optional = true }
 
 [features]
 # `test_support::all_defs`: every declared command of the workspace. Only `[dev-dependencies]`
 # enable it.
-test-support = ["dep:fid-gdt", "dep:fid-io-reg", "dep:fid-pkg", "dep:fid-rdl", "dep:fid-sign-core", "dep:fid-verify"]
+test-support = ["dep:fid-gdt", "dep:fid-io-reg", "dep:fid-pkg", "dep:fid-sign-core", "dep:fid-verify"]
 
 [dev-dependencies]
 # Error values for the bus-catalogue mapping test of fid-geo-cmd's errors.

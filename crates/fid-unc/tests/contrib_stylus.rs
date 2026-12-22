@@ -201,7 +201,12 @@ fn ac2_internal_diameter_sensitivity_is_minus_two() {
     let [input] = model.inputs() else { panic!("one input") };
     assert_eq!(input.id, "probe1.tip_radius");
     assert_eq!(input.unit, UnitCode::Metre);
-    assert_eq!(input.source.as_ref().unwrap().kind, InputSourceKind::Qualification);
+    // Every supplied source is attached: that of the tip radius to its node, those of the
+    // operator's parameters beside the model (REQ-UNC.MODEL.CONTRIB.CONTRACT-002).
+    let mut others = sources();
+    assert_eq!(input.source, others.remove(TIP_RADIUS));
+    assert_eq!(others.len(), 5);
+    assert_eq!(sub.parameter_sources(), &others);
     let u_r = stylus_radius(&AC1).unwrap();
     assert!(matches!(input.distribution.params(),
         DistParams::Normal { mu, sigma } if mu == 0.0 && sigma.to_bits() == u_r.to_bits()));

@@ -1,0 +1,49 @@
+{
+  "schema": "rdl-dataset/v1",
+  "id": "rdl:O/fit.sphere.ls/case/0001",
+  "tier": "O",
+  "aim": "fit.sphere.ls",
+  "inputs": [
+    {
+      "digest": "sha256:0f58b78bc54e0c3e55568ec522fb67be295f3bf726a0d53cef872b7a4272196e",
+      "unit": "m",
+      "role": "points"
+    }
+  ],
+  "reference": {
+    "outputs": [
+      {
+        "name": "radius",
+        "kind": "length",
+        "value_hex": "0x3ff0000000000000",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "centre_x",
+        "kind": "length",
+        "value_hex": "0xbfe0000000000000",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "centre_y",
+        "kind": "length",
+        "value_hex": "0x3f50624dd2f1a9fc",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "centre_z",
+        "kind": "length",
+        "value_hex": "0x40934a4584fd0fdf",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      }
+    ],
+    "precision_digits": 30
+  },
+  "cross_check": [],
+  "provenance": {
+    "source": "synthetic",
+    "method": "invented for the lint"
+  },
+  "licence": "CC-BY-4.0",
+  "visibility": "public"
+}

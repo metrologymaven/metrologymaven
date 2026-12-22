@@ -42,6 +42,8 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
+    /// The kernel, its release manifest, the devices and the reference suites.
+    pub uncertainty: crate::uncertainty::Inputs,
 }
 impl fmt::Debug for Inputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

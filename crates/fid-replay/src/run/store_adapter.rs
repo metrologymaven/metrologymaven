@@ -190,6 +190,7 @@ impl SpanSource for StoreSpanSource<'_> {
     fn entries(&self, span: &Span) -> Result<Vec<ReplayEntry>, RunError> {
         span.validate()?;
         let Ok(from_i64) = i64::try_from(span.from_seq) else {
+            span.verify_coverage(None, None)?;
             return Ok(Vec::new());
         };
         let to_i64 = i64::try_from(span.to_seq).unwrap_or(i64::MAX);
@@ -207,6 +208,7 @@ impl SpanSource for StoreSpanSource<'_> {
                 let mut expected_stream: Option<String> = None;
                 let mut branch_count: usize = 0;
                 let mut other_count: usize = 0;
+                let mut first_seq: Option<u64> = None;
 
                 // Stream physical rows one-by-one in strictly ascending `seq` order with O(1)
                 // extra memory (never filtering on the unauthenticated SQLite `branch` column
@@ -294,6 +296,7 @@ impl SpanSource for StoreSpanSource<'_> {
                         }
                     }
 
+                    first_seq.get_or_insert(seq);
                     if header.branch == span.branch {
                         branch_count = branch_count.saturating_add(1);
                         if branch_count > self.max_steps {
@@ -346,6 +349,9 @@ impl SpanSource for StoreSpanSource<'_> {
                     }
                 }
 
+                if let Err(e) = span.verify_coverage(first_seq, prev.map(|(seq, _)| seq)) {
+                    return Ok(Err(e));
+                }
                 Ok(Ok(loaded))
             })
             .map_err(|e| RunError::Storage(format!("read span entries: {e}")))??;

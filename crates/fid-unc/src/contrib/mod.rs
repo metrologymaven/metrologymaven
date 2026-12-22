@@ -499,6 +499,7 @@ pub struct SubGraph {
     contributor_digest: Digest,
     instance_id: String,
     valid_model: ValidModel,
+    parameter_sources: BTreeMap<String, SourceRef>,
 }
 
 impl SubGraph {
@@ -525,6 +526,15 @@ impl SubGraph {
     /// The expanded canonical [`UncertaintyModel`].
     pub fn model(&self) -> &UncertaintyModel {
         self.valid_model.model()
+    }
+
+    /// The supplied source of every parameter that has no input node, by parameter name
+    /// (REQ-002: no supplied source is dropped). These are the parameters that became part of an
+    /// operator's parameters, and any that the contributor declares but its template does not
+    /// use. The other sources are on their input nodes. `model/v1` has no place for these, so
+    /// they travel beside the model and are not covered by [`Self::digest`].
+    pub fn parameter_sources(&self) -> &BTreeMap<String, SourceRef> {
+        &self.parameter_sources
     }
 
     /// SHA-256 digest of the expanded canonical sub-graph.
@@ -642,6 +652,8 @@ pub(crate) fn expand_inner(
     }
 
     let mut parts = contributor.template.parts().clone();
+    let mut parameter_sources = sources.clone();
+    parameter_sources.retain(|name, _| !parts.inputs.iter().any(|i| i.id == *name));
 
     for input_node in &mut parts.inputs {
         if let Some(spec) = spec_map.get(input_node.id.as_str()) {
@@ -694,6 +706,7 @@ pub(crate) fn expand_inner(
         contributor_digest: contributor.digest,
         instance_id: instance_id.to_owned(),
         valid_model,
+        parameter_sources,
     })
 }
 
