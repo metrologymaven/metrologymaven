@@ -83,6 +83,7 @@ Hand-written and seeded synthetic text files under `fixtures/io/cloud/ascii/` (C
 - Not marked `built_in`, although `import.cloud_ascii@1` and `export.cloud_ascii@1` work in `fid-io-cloud`:
   - AC-1, AC-2, AC-4, AC-5 and AC-6 name flags (`--role`, `--map`, `--confirm-mapping`, `--skip-bad-rows`, `--digits`) that the CLI does not have. The generated command takes them in the `options` object. Either the CLI derives flags from the options of a format, or these criteria name the parameters.
   - AC-7 (10^7 rows) has a test that is ignored by default and is a dry run: it does not measure the storing of the points.
+- A PTS file begins with the number of its points alone in a line. That line is not a row. A number that differs from the rows is reported (`point_count_differs`), and a second such line, as of a file with several scans, is refused (`several_scans`).
 
 ## Children
 

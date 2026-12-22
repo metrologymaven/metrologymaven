@@ -84,6 +84,7 @@ Test-only format `fid-test-points` (shared with `IO.REG.ENV.IMPORT`) and a faili
 - Follow-ups for sibling nodes, proposed in a separate spec PR (this leaf does not edit them): CORE.BUS.PIPE.STAGE needs a requirement that handlers with `fs_effect` run prepare, journal commit, then place or discard, and that a bus `dry_run` maps to the handler's own dry run while still returning the would-be events; IO.REG.DETECT should state the narrowed format-ID alphabet (no `_`), which also governs IO.REG.PROV's `ReaderId`.
 - `overwrite` is not a parameter of the registry commands: CORE.BUS.POL.FS-005 refuses every existing `write_root` target (`would_overwrite`), so the flag could never work through the bus. `ExportParams` and the record keep it for a caller without a bus. Offering it to users needs a decision that changes that policy.
 - The bus catalogue v3 has no reason finer than `internal/storage` for an OS permission error while writing; a dedicated reason would need catalogue v4.
+- The record and the report hold a human's raw path as `file:<name>`, without its folders (D-110, proposed).
 
 ## Children
 
