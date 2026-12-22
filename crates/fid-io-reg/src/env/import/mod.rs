@@ -208,6 +208,8 @@ impl ImportError {
             ImportError::Io(e) => e.code(),
             ImportError::Reader(e) => match e {
                 IoError::Malformed { .. } | IoError::TruncatedFile { .. } | IoError::LimitExceeded { .. } => e.code(),
+                // A reader that needs the unit to read at all finds this before the stage does.
+                IoError::UnitRequired | IoError::UnitConflict => e.code(),
                 _ => "reader_failed",
             },
             ImportError::Diagnostic { code, .. } => code,

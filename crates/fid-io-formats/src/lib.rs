@@ -28,7 +28,7 @@ fn failed(family: &'static str) -> impl Fn(&str) -> FormatsError {
 pub fn registry() -> Result<Registry, FormatsError> {
     let mut reg = Registry::new();
     fid_io_mesh::register(&mut reg).map_err(|e| failed("mesh")(e.code()))?;
-    fid_io_cad_export::stepw::register(&mut reg).map_err(|e| failed("cad")(&e.code))?;
+    fid_io_cad_export::stepw::register(&mut reg).map_err(|e| failed("cad")(e.code))?;
     fid_qif::json::cmd::register(&mut reg).map_err(|e| failed("qif")(e.code()))?;
     fid_io_res::exchange::register(&mut reg, fid_io_res::aqdef::kset::TABLE).map_err(|e| failed("results")(e.code))?;
     Ok(reg)

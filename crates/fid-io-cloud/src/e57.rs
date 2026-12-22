@@ -335,7 +335,7 @@ impl Fields {
         if has(AttributeId::Timestamp) {
             let ns =
                 (unless("isTimeStampInvalid", get("timeStamp").ok_or("record_too_short")?) * 1e9).round_ties_even();
-            if !(ns.abs() < 9.2e18) {
+            if ns.is_nan() || ns.abs() >= 9.2e18 {
                 return Err("timestamp_out_of_range");
             }
             a.timestamp_ns = Some(ns as i64);

@@ -227,7 +227,7 @@ fn points_of(
         if has(AttributeId::Timestamp) {
             let seconds = raw.attrs.gps_time.as_ref().and_then(|c| c.get(i)).ok_or(short)?;
             let ns = (seconds * 1e9).round_ties_even();
-            if !(ns.abs() < 9.2e18) {
+            if ns.is_nan() || ns.abs() >= 9.2e18 {
                 return Err("timestamp_out_of_range");
             }
             a.timestamp_ns = Some(ns as i64);
