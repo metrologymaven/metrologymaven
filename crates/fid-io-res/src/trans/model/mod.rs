@@ -292,6 +292,9 @@ pub struct SourceRow {
     pub measured_at: Option<String>,
     /// The source has a time that may be that of this value, but does not say so for certain.
     pub time_unplaced: bool,
+    /// Line of the value in the file as an editor counts it, from 1, or its row in a workbook. The place among
+    /// the rows given here says less: an importer can have left some out.
+    pub source_line: Option<u32>,
     /// The source also holds this value's measured points.
     pub has_points: bool,
     /// The source also holds this value's fitted features.
@@ -458,6 +461,7 @@ pub struct TranscribedResult {
     record: Uuid,
     record_digest: Digest,
     source_row: usize,
+    source_line: Option<u32>,
     characteristic: SourceText,
     part: Option<SourceText>,
     source_occurrence: Option<u32>,
@@ -799,6 +803,7 @@ pub fn transcribe_with_fields(
             record: record.id,
             record_digest,
             source_row: n,
+            source_line: row.source_line,
             characteristic: SourceText::new(characteristic),
             part: part.map(SourceText::new),
             source_occurrence: row.source_occurrence,

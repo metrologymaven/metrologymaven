@@ -1,4 +1,5 @@
 //! CSV, TSV and XLSX imports via a versioned column map.
+use crate::trans::model::SourceRow;
 use crate::{
     csv::{
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
@@ -190,7 +191,7 @@ pub fn import(
                 }
                 software = Some(name.clone())
             }
-            Ok(source_row(&fields, char_id))
+            Ok(SourceRow { source_line: u32::try_from(row.line).ok(), ..source_row(&fields, char_id) })
         };
         match parse() {
             Ok(r) => {

@@ -54,6 +54,10 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$"
     },
+    "source_line": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
     "characteristic": {
       "$ref": "#/$defs/text"
     },

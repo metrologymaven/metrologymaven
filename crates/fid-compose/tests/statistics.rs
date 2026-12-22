@@ -445,6 +445,37 @@ fn both_line_ends_are_read_unless_the_map_insists() {
     assert!(why.contains("builtin_map"), "{why}");
 }
 
+/// A result knows its line in the file, also behind a bad row that was left out.
+#[test]
+fn a_result_knows_its_line_in_the_file() {
+    let lab = Lab::new("stats-source-line");
+    let text = table(["P1;A;1;mm;;;", "P2;A;bad;mm;;;", "P3;A;3;mm;;;"].map(str::to_owned));
+    fs::write(lab.0.join("in/map.json"), MAP).unwrap();
+    fs::write(lab.0.join("in/r.csv"), text).unwrap();
+    let yes = CValue::Bool(true);
+    let files = [("source", s("root:src/r.csv")), ("map", s("root:src/map.json")), ("source_software", s("G"))];
+    let done = lab
+        .ok("import.results_csv@1", &[&files[..], &[("create_missing", yes.clone()), ("skip_bad_rows", yes)]].concat());
+    assert_eq!(list(&done, &["dropped"]).len(), 1, "{done:?}");
+    let stored = every_file(&lab.0.join("p"));
+    let lines = |n: u32| stored.contains(&format!(r#""source_line":"{n}""#));
+    assert!(lines(2) && lines(4) && !lines(3));
+}
+
+/// All files of a project as text.
+fn every_file(folder: &std::path::Path) -> String {
+    let mut all = String::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.push_str(&every_file(&path));
+        } else {
+            all.push_str(&String::from_utf8_lossy(&fs::read(path).unwrap()));
+        }
+    }
+    all
+}
+
 /// In the tree a result is called like its characteristic and its part, and the import like its file. A name
 /// that hides something does not get there.
 #[test]

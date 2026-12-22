@@ -180,6 +180,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             r.part = part.clone();
             let n = stage.unwrap_or(*n);
             r.source_occurrence = Some(n);
+            r.source_line = u32::try_from(line + 1).ok();
             places.push((i, n));
             rows.push(r)
         } else if row.level == "char" {

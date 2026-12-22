@@ -105,7 +105,7 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
             fields.insert("measured_at".into(), obj([("text", t(at)), ("zone", CValue::Str(zone))]));
         }
     }
-    let result = obj([
+    let mut result = obj([
         ("schema", s(RESULT_SCHEMA)),
         ("id", s(&r.id.to_string())),
         ("record", obj([("id", s(&r.record.to_string())), ("digest", d(&r.record_digest))])),
@@ -141,6 +141,9 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
         ("input_digests", CValue::Arr(r.input_digests().iter().map(d).collect())),
         ("as_reported", reported),
     ]);
+    if let (CValue::Obj(fields), Some(line)) = (&mut result, r.source_line) {
+        fields.insert("source_line".into(), CValue::U64(line.into()));
+    }
     Ok(with_occurrence(result, r.source_occurrence))
 }
 
