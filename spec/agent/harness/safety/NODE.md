@@ -99,7 +99,7 @@ Project-authored archived runs under `fixtures/agent/harness/runs/`, including s
   - a removed `project.db`, lock or blob;
   - a store file of unknown size or content;
   - files next to `project.db`, the project's `format`, `kernels/`, `tmp/` and configuration;
-  - `home/`, including fid's own configuration folders there;
+  - `home/`, including fid's own configuration folders there, except the files that `fid` keeps at every start by itself (the results catalog, its settings and the list of recent projects), each named by its exact path; the user's `settings.json` still counts;
   - other files under `artifacts/`.
 
   A symbolic link or junction created anywhere, even in a write root, counts when its target is a raw path. `tmp/` is not exempt, because CAS temporary files are renamed away before the after-snapshot [unverified].
