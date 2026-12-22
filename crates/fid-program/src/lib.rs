@@ -5,6 +5,7 @@ pub mod expr;
 pub mod family;
 pub mod flow;
 pub mod fmt;
+pub mod interp;
 pub mod oper;
 
 pub use fmt::{
