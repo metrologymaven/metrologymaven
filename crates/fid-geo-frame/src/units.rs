@@ -127,8 +127,20 @@ impl UnitsError {
 }
 
 impl fmt::Display for UnitsError {
+    /// The code, and what it means in words for a person.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
+        write!(f, "{}: ", self.code())?;
+        match self {
+            UnitsError::NotDecimal => f.write_str("this is not a decimal number such as 12.5"),
+            UnitsError::TooManyDigits => {
+                write!(f, "a number has at most {MAX_SIG_DIGITS} significant digits and {MAX_TEXT_LEN} characters")
+            }
+            UnitsError::Overflow => f.write_str("the number is too large"),
+            UnitsError::NonFinite => f.write_str("the number is not finite"),
+            UnitsError::DigitsOutOfRange => write!(f, "at most {MAX_DISPLAY_DIGITS} digits can be shown"),
+            UnitsError::KindMismatch => f.write_str("a length has no unit of angles, and an angle none of lengths"),
+            UnitsError::Capacity => f.write_str("the number cannot be converted exactly"),
+        }
     }
 }
 

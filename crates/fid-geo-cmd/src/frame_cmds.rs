@@ -1494,7 +1494,13 @@ fn map_frame_err(e: FrameError) -> GeoCmdError {
     match e {
         FrameError::UnknownFrame { id } => GeoCmdError::UnknownFrame(frame_uuid(id).to_string()),
         FrameError::Cycle { frames } => GeoCmdError::Cycle(frames.into_iter().map(frame_uuid).collect()),
-        FrameError::BadTransform { .. } | FrameError::Handedness { .. } => GeoCmdError::NotOrthonormal(e.to_string()),
+        FrameError::Handedness { id, det } => GeoCmdError::NotOrthonormal(format!(
+            "the axes of frame {} are mirrored (determinant {det}); a frame has right-handed axes",
+            frame_uuid(id)
+        )),
+        FrameError::BadTransform { id, error } => {
+            GeoCmdError::NotOrthonormal(format!("the transform of frame {} cannot be used: {error}", frame_uuid(id)))
+        }
         FrameError::HasChildren { id, .. } => GeoCmdError::FrameInUse { frame: frame_uuid(id), refs: Vec::new() },
         FrameError::DuplicateName { .. } => GeoCmdError::BadParams("duplicate frame name"),
         FrameError::DuplicateId { id } => GeoCmdError::IdCollision(frame_uuid(id)),
