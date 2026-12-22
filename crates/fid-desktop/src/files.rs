@@ -20,20 +20,45 @@ pub type Lister = Box<dyn FnMut(&str) -> Result<CValue, String> + Send>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct File {
     name: String,
-    handle: String,
-    /// The format, as `import.list_formats@1` calls it; none when nothing knows the file.
-    kind: Option<String>,
+    /// None for a file that nothing here can read.
+    handle: Option<String>,
+    /// The formats that a file of this kind can have, as `import.list_formats@1` calls them.
+    kinds: Vec<String>,
+    /// Why it cannot be read, as a sentence.
+    reason: Option<String>,
     bytes: Option<u64>,
     changed: String,
-    /// The command that brings it in; none when this version has none.
-    command: Option<CommandId>,
+    /// The commands that bring it in, each for one of its formats, as far as this version has them.
+    commands: Vec<(String, CommandId)>,
+}
+
+/// A folder below the one on show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Below {
+    name: String,
+    /// What the command takes to list it; none with a reason.
+    folder: Option<String>,
+    reason: Option<String>,
+}
+
+/// An answer of the command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Listing {
+    files: Vec<File>,
+    below: Vec<Below>,
+    /// Sentences to show: that the folder is empty, or that there are more files.
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Files {
     folders: Vec<String>,
+    /// The folder on show, with those below the approved one that lead to it.
     folder: Option<usize>,
-    files: Vec<File>,
+    path: Vec<String>,
+    listing: Listing,
+    /// A file whose format only the person knows.
+    asking: Option<usize>,
     first: usize,
     problem: Option<String>,
 }
@@ -59,36 +84,67 @@ fn command_for(kind: &str) -> Option<CommandId> {
     CommandId::parse(&format!("import.{}@1", kind.replace('-', "_"))).ok()
 }
 
-/// The files of an answer, in its order. A row without a name or a handle is left out.
-fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Vec<File>> {
+/// The files and folders of an answer, in its order. What it says beyond that is not needed here.
+fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> {
     let CValue::Obj(o) = answer else { return None };
-    let Some(CValue::Arr(rows)) = o.get("files") else { return None };
+    let list = |key: &str| match o.get(key) {
+        Some(CValue::Arr(rows)) => Some(rows.as_slice()),
+        _ => None,
+    };
+    let handle = |row: &CValue, key: &str| string(row, key).filter(|h| h.starts_with("root:"));
     let file = |row: &CValue| {
-        let kind = string(row, "kind");
-        let bytes = match row {
-            CValue::Obj(o) => match o.get("size") {
-                Some(CValue::Num(n)) if *n >= 0. => Some(*n as u64),
-                Some(CValue::Str(n)) => n.parse().ok(),
-                _ => None,
-            },
+        let member = |key: &str| match row {
+            CValue::Obj(o) => o.get(key),
             _ => None,
         };
+        let bytes = match member("size") {
+            Some(CValue::Num(n)) if *n >= 0. => Some(*n as u64),
+            Some(CValue::Str(n)) => n.parse().ok(),
+            _ => None,
+        };
+        let mut kinds: Vec<String> = string(row, "kind").filter(|k| k != "not_readable").into_iter().collect();
+        if let Some(CValue::Arr(others)) = member("other_kinds") {
+            kinds.extend(others.iter().filter_map(|k| if let CValue::Str(k) = k { Some(k.clone()) } else { None }));
+        }
+        let handle = handle(row, "handle");
+        let command = |k: &String| Some((k.clone(), command_for(k).filter(|c| known(c))?));
         Some(File {
             name: string(row, "name")?,
-            handle: string(row, "handle").filter(|h| h.starts_with("root:"))?,
-            command: kind.as_deref().and_then(command_for).filter(|c| known(c)),
-            kind,
+            commands: if handle.is_some() { kinds.iter().filter_map(command).collect() } else { Vec::new() },
+            handle,
+            kinds,
+            reason: string(row, "reason"),
             bytes,
             changed: string(row, "modified").unwrap_or_default(),
         })
     };
-    Some(rows.iter().filter_map(file).collect())
+    let below = |row: &CValue| {
+        Some(Below { name: string(row, "name")?, folder: handle(row, "folder"), reason: string(row, "reason") })
+    };
+    let note = |n: &CValue| if let CValue::Str(n) = n { Some(n.clone()) } else { None };
+    Some(Listing {
+        files: list("files")?.iter().filter_map(file).collect(),
+        below: list("folders").unwrap_or_default().iter().filter_map(below).collect(),
+        notes: list("notes").unwrap_or_default().iter().filter_map(note).collect(),
+    })
+}
+
+/// What a format holds, in words: a name such as `cloud-ascii` tells a person nothing.
+fn holds(kind: &str) -> &'static str {
+    match kind.split('-').next().unwrap_or_default() {
+        "cloud" => "desktop.files.holds_points",
+        "mesh" => "desktop.files.holds_surface",
+        "cad" | "step" | "iges" => "desktop.files.holds_cad",
+        "results" | "qif" => "desktop.files.holds_values",
+        _ => "desktop.files.holds_other",
+    }
 }
 
 pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError> {
     let id = |id: &str| MessageId::parse(&format!("desktop.files.{id}"));
     let (title, choose) = (id("title")?, id("choose")?);
     let (empty, next, back, close) = (id("empty")?, id("next")?, id("back")?, id("close")?);
+    let (up, not_now) = (id("up")?, id("not_now")?);
     Ok(PanelDecl {
         id: PanelId::parse(FILES_PANEL_ID)?,
         owning_crate: "fid-desktop".into(),
@@ -116,30 +172,64 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 let line = say(ui, id, &Args::new().with_text("folder", folder));
                 ui.button(&format!("folder_{i}"), line, None, "enabled");
             }
-            if files.folder.is_some() && files.files.is_empty() && files.problem.is_none() {
+            if let Some(file) = files.asking.and_then(|i| files.listing.files.get(i)) {
+                // Nothing is chosen beforehand: a table of results that is read as points would be wrong
+                // without a word.
+                let line = say(ui, "which", &Args::new().with_text("name", &file.name));
+                ui.text("which", line, ink, ground);
+                for (k, (kind, _)) in file.commands.iter().enumerate() {
+                    let words = names::say(ui.ui_text(), holds(kind), &Args::new().with_text("kind", kind));
+                    ui.button(&format!("as_{k}"), UntrustedText::from_content(words), None, "enabled");
+                }
+                ui.button("not_now", not_now.clone(), None, "enabled");
+                return;
+            }
+            let listing = &files.listing;
+            if files.folder.is_some() && listing.files.is_empty() && files.problem.is_none() && listing.notes.is_empty()
+            {
                 ui.text("empty", empty.clone(), ink, ground);
             }
-            for (i, file) in files.files.iter().enumerate().skip(files.first).take(PAGE) {
+            for (i, note) in listing.notes.iter().enumerate() {
+                ui.text(&format!("note_{i}"), UntrustedText::from_content(note), ink, ground);
+            }
+            if !files.path.is_empty() {
+                ui.button("up", up.clone(), None, "enabled");
+            }
+            // Folders and files are one list for the pages.
+            let folders = listing.below.len();
+            let page = files.first..files.first + PAGE;
+            for (i, below) in listing.below.iter().enumerate().filter(|(i, _)| page.contains(i)) {
+                let args = Args::new().with_text("folder", &below.name);
+                if below.folder.is_some() {
+                    let line = say(ui, "below", &args);
+                    ui.button(&format!("below_{i}"), line, None, "enabled");
+                } else {
+                    let reason = below.reason.as_deref().unwrap_or_default();
+                    let line = say(ui, "below_closed", &args.with_text("reason", reason));
+                    ui.text(&format!("below_{i}"), line, soft, ground);
+                }
+            }
+            for (i, file) in listing.files.iter().enumerate().filter(|(i, _)| page.contains(&(i + folders))) {
                 let size = names::say(ui.ui_text(), size_words(file.bytes), &size_args(file.bytes));
                 let day = file.changed.get(..10).unwrap_or_default();
                 let args = Args::new().with_text("name", &file.name).with_text("size", size).with_text("day", day);
-                match (&file.command, &file.kind) {
-                    (Some(_), _) => {
-                        let line = say(ui, "file", &args);
-                        ui.button(&format!("file_{i}"), line, None, "enabled");
-                    }
-                    // What cannot be read is in the list, so that nobody looks for it in vain.
-                    (None, kind) => {
-                        let id = if kind.is_some() { "file_not_read" } else { "file_unknown" };
-                        let line = say(ui, id, &args.with_text("kind", kind.as_deref().unwrap_or_default()));
-                        ui.text(&format!("file_{i}"), line, soft, ground);
-                    }
+                if !file.commands.is_empty() {
+                    let line = say(ui, "file", &args);
+                    ui.button(&format!("file_{i}"), line, None, "enabled");
+                    continue;
                 }
+                // What cannot be read is in the list, so that nobody looks for it in vain.
+                let line = match (&file.reason, file.kinds.first()) {
+                    (Some(reason), _) => say(ui, "file_closed", &args.with_text("reason", reason)),
+                    (None, Some(kind)) => say(ui, "file_not_read", &args.with_text("kind", kind)),
+                    (None, None) => say(ui, "file_unknown", &args),
+                };
+                ui.text(&format!("file_{i}"), line, soft, ground);
             }
             if files.first > 0 {
                 ui.button("back", back.clone(), None, "enabled");
             }
-            if files.first + PAGE < files.files.len() {
+            if files.first + PAGE < listing.files.len() + folders {
                 ui.button("next", next.clone(), None, "enabled");
             }
             ui.button("close", close.clone(), None, "enabled");
@@ -200,8 +290,20 @@ impl Session {
     }
 
     fn show_folder(&mut self, at: usize) {
-        let Some(name) = lock(&self.files).folders.get(at).cloned() else { return };
-        let handle = format!("root:{name}");
+        let mut files = lock(&self.files);
+        (files.folder, files.path) = (Some(at), Vec::new());
+        drop(files);
+        self.list_folder();
+    }
+
+    /// Lists the folder on show.
+    fn list_folder(&mut self) {
+        let (name, handle) = {
+            let files = lock(&self.files);
+            let Some(name) = files.folder.and_then(|at| files.folders.get(at)).cloned() else { return };
+            let handle = files.path.last().cloned().unwrap_or_else(|| format!("root:{name}"));
+            (name, handle)
+        };
         let answer = match self.lister.as_mut() {
             Some(lister) => lister(&handle),
             None => {
@@ -217,28 +319,44 @@ impl Session {
             let known = |c: &CommandId| self.dialogs.knows(c);
             read(&a, known).ok_or_else(|| "the answer has no list of files".to_string())
         });
-        let (files, problem) = match read {
-            Ok(files) => (files, None),
+        let (listing, problem) = match read {
+            Ok(listing) => (listing, None),
             Err(why) => {
                 let args = Args::new().with_text("folder", &name).with_text("why", why);
-                (Vec::new(), Some(names::say(self.words(), "desktop.files.cannot_list", &args)))
+                (Listing::default(), Some(names::say(self.words(), "desktop.files.cannot_list", &args)))
             }
         };
         let mut shown = lock(&self.files);
-        (shown.folder, shown.files, shown.first, shown.problem) = (Some(at), files, 0, problem);
+        (shown.listing, shown.first, shown.problem, shown.asking) = (listing, 0, problem, None);
     }
 
     pub(crate) fn press_files(&mut self, widget: &str) {
         let number = |prefix: &str| widget.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
         if let Some(at) = number("folder_") {
             self.show_folder(at);
-        } else if let Some(at) = number("file_") {
-            let file = lock(&self.files).files.get(at).cloned();
-            if let Some((command, handle)) = file.and_then(|f| Some((f.command?, f.handle))) {
-                // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
-                self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
-                self.key(crate::input::Key::Enter, Default::default());
+        } else if let Some(at) = number("below_") {
+            let below = lock(&self.files).listing.below.get(at).and_then(|b| b.folder.clone());
+            if let Some(below) = below {
+                lock(&self.files).path.push(below);
+                self.list_folder();
             }
+        } else if widget == "up" {
+            lock(&self.files).path.pop();
+            self.list_folder();
+        } else if let Some(at) = number("file_") {
+            let ways = lock(&self.files).listing.files.get(at).map_or(0, |f| f.kinds.len().min(f.commands.len() + 1));
+            match ways {
+                0 => {}
+                1 => self.import_file(at, 0),
+                _ => lock(&self.files).asking = Some(at),
+            }
+        } else if let Some(way) = number("as_") {
+            let asking = lock(&self.files).asking;
+            if let Some(at) = asking {
+                self.import_file(at, way);
+            }
+        } else if widget == "not_now" {
+            lock(&self.files).asking = None;
         } else if widget == "next" {
             lock(&self.files).first += PAGE;
         } else if widget == "back" {
@@ -248,6 +366,18 @@ impl Session {
             self.close_dialog();
         }
     }
+
+    fn import_file(&mut self, at: usize, way: usize) {
+        let chosen = {
+            let files = lock(&self.files);
+            let file = files.listing.files.get(at);
+            file.and_then(|f| Some((f.commands.get(way)?.1.clone(), f.handle.clone()?)))
+        };
+        let Some((command, handle)) = chosen else { return };
+        // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
+        self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
+        self.key(crate::input::Key::Enter, Default::default());
+    }
 }
 
 #[cfg(test)]
@@ -256,19 +386,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_are_read_as_they_come_and_an_odd_one_is_left_out() {
+    fn an_answer_is_read_as_it_comes() {
         let answer = br#"{"files":[
-            {"name":"scan2.3mf","handle":"root:in/scan2.3mf","kind":"mesh-3mf","size":2048,"modified":"2026-12-22T10:00:00Z"},
-            {"name":"scan10.stl","handle":"root:in/scan10.stl","kind":"mesh-stl","size":"12"},
-            {"name":"notes.txt","handle":"root:in/notes.txt","kind":null},
+            {"name":"scan2.3mf","handle":"root:in/scan2.3mf","kind":"mesh-3mf","size":"2048","modified":"2026-12-22T10:00:00Z"},
+            {"name":"part.csv","handle":"root:in/part.csv","kind":"cloud-ascii","other_kinds":["results-csv","qif-json"]},
+            {"name":"notes.txt","kind":"not_readable","reason":"Nothing here reads text files."},
             {"name":"out","handle":"/etc/passwd","kind":"mesh-3mf"},
-            {"handle":"root:in/unnamed"}]}"#;
-        let files = read(&fid_canon::parse(answer).unwrap(), |c| c.as_str() == "import.mesh_3mf@1").unwrap();
-        let seen: Vec<_> = files.iter().map(|f| (f.name.as_str(), f.bytes, f.command.is_some())).collect();
-        assert_eq!(
-            seen,
-            [("scan2.3mf", Some(2048), true), ("scan10.stl", Some(12), false), ("notes.txt", None, false)]
-        );
+            {"handle":"root:in/unnamed"}],
+            "folders":[{"name":"today","folder":"root:in/today"},{"name":"away","reason":"It leads out of the folder."}],
+            "notes":["There are more files."],"complete":false,"kinds_from":"extension","files_total":5}"#;
+        let known = |c: &CommandId| c.as_str() != "import.cloud_ascii@1";
+        let list = read(&fid_canon::parse(answer).unwrap(), known).unwrap();
+        let seen: Vec<_> = list.files.iter().map(|f| (f.name.as_str(), f.bytes, f.commands.len())).collect();
+        // A path is no handle, so what has one cannot be chosen.
+        let expected = [("scan2.3mf", Some(2048), 1), ("part.csv", None, 2), ("notes.txt", None, 0), ("out", None, 0)];
+        assert_eq!(seen, expected);
+        assert_eq!(list.files[1].kinds.len(), 3);
+        assert_eq!(list.below.iter().map(|b| b.folder.is_some()).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(list.notes, ["There are more files."]);
         assert!(read(&CValue::Null, |_| true).is_none());
     }
 }

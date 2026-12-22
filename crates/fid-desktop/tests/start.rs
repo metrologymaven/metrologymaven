@@ -286,6 +286,41 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     session.activate("viz.files/file_2");
     assert_eq!((session.dialog(), session.tree().len()), (None, 1));
 
+    // A file whose name does not tell what it holds: the person says so, and nothing is chosen before.
+    let mut table = row("part.csv", "mesh-3mf", 9.);
+    if let fid_canon::CValue::Obj(o) = &mut table {
+        o.insert("other_kinds".into(), fid_canon::CValue::Arr(vec![s("results-csv")]));
+    }
+    let below = obj(&[("name", s("today")), ("folder", s("root:part/today"))]);
+    let list = |v: Vec<fid_canon::CValue>| fid_canon::CValue::Arr(v);
+    let mut answers = vec![
+        ("root:part", obj(&[("files", list(vec![]))])),
+        ("root:part/today", obj(&[("files", list(vec![])), ("notes", list(vec![s("Nothing is in today.")]))])),
+        ("root:part", obj(&[("files", list(vec![table])), ("folders", list(vec![below]))])),
+    ];
+    session.set_file_lister(Box::new(move |folder| {
+        let (asked, answer) = answers.pop().unwrap();
+        assert_eq!(folder, asked);
+        Ok(answer)
+    }));
+    session.open_files();
+    let line = |session: &mut Session, id: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1000, 700]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.get_str(&format!("viz.files/{id}")).map(|n| n.name.clone()).unwrap_or_default()
+    };
+    session.activate("viz.files/file_0");
+    assert_eq!(session.tree().len(), 1, "nothing is imported before the answer");
+    assert!(line(&mut session, "which").starts_with("What is in part.csv?"));
+    assert_eq!(line(&mut session, "as_0"), "A scanned surface");
+    assert_eq!(line(&mut session, "as_1"), "Measured values, such as a table of results");
+    session.activate("viz.files/not_now");
+    session.activate("viz.files/below_0");
+    assert_eq!(line(&mut session, "note_0"), "Nothing is in today.");
+    session.activate("viz.files/up");
+    assert_eq!(line(&mut session, "note_0"), "");
+    session.close_dialog();
+
     // An empty folder says how files get there, and a refusal is said.
     let mut answers = vec![Err("refused".to_string()), Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))]))];
     session.set_file_lister(Box::new(move |_| answers.pop().unwrap()));
