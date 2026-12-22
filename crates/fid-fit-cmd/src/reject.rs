@@ -44,9 +44,9 @@ pub const COMMAND: &str = "fit.reject_outliers";
 pub const POLICIES: [PolicyKind; 3] = [PolicyKind::NSigma, PolicyKind::RobustScale, PolicyKind::Ransac];
 
 /// The fits that can run under a policy: those with the parameters of the contract, other options at their
-/// defaults. `fid-filter` has no distance from a torus.
+/// defaults. `fid-filter` has no distance from a torus or a paraboloid.
 pub fn fits() -> impl Iterator<Item = &'static FitCommand> {
-    commands().filter(|c| matches!(c.fit, Runner::Plain(_)) && !c.torus())
+    commands().filter(|c| matches!(c.fit, Runner::Plain(_)) && !c.torus() && !c.dish())
 }
 
 /// The algorithm IDs of the policies.

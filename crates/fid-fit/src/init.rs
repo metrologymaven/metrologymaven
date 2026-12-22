@@ -1678,6 +1678,11 @@ fn radial_rms_soa(c: &mut CentredRef<'_>, soa: Soa<'_>, k: &Circle, d: V3) -> Re
     }
 }
 
+/// The 13 directions of [`LATTICE`], unit.
+pub(crate) fn lattice() -> [V3; 13] {
+    LATTICE_UNIT
+}
+
 fn spec(primary: Vec<f64>, rms: f64, seed: u64, stream: u64, angle_params: &[usize]) -> Result<StartSpec, FitError> {
     let t15 = f::tan(core::f64::consts::PI / 12.0)?;
     let n = primary.len();

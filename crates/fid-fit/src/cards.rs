@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 45] = [
+pub const CARDS: [&str; 46] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -564,6 +564,25 @@ failure_modes = [
   "Short parts, and axes measured only at their two ends: without that flag the diameter can be up to 1 % above the least one. The lower bound says how far; in 1,200 such sets 3 were above the best known, by at most 1.1e-6.",
 ]
 validation = "Exact rational 5-contact twisted-axis fixtures fixtures/fit/mz-line3-v1 (make_mz_line3_fixtures.py) including 1 km from origin, cross-check against fit.cylinder.mc@1.0.0 (KRN.ENV.MCC.CYL) within 1e-9 m, a planar bow and triangles with a known diameter, points on an exact cylinder, a straight line with rounded coordinates, the disc refusal, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.LSQ.CURVE.PARAB). Cite designators and clause numbers only; never paste standards text.
+id = "fit.paraboloid.ls@1.0.0"
+title = "Least-squares paraboloid of revolution"
+method = "Minimises the sum of squared distances from the surface on centred, scaled data by Levenberg-Marquardt (fid_solv::nlls) with an analytic Jacobian over two tilts of the axis, the vertex and the curvature. The nearest point of the surface is the one root of a convex cubic in the meridian, by Newton steps from above. Starts: a linear fit of a bowl along 16 directions, and seeded tilts and shifts of the best one."
+applicability = "At least 7 points, 8 for the uncertainties, not coplanar. The relative standard uncertainty of the focal length must be at most focal_cond_limit (0.05 by default [unverified]) and that of the axis at most 5 mrad [unverified] for a result without a mark. The focal length, the direction of the axis, or both can be given."
+references = [
+  "Forbes, A. B. (1989). Least-squares best-fit geometric elements. NPL Report DITC 140/89. [unverified citation]",
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A small or shallow part of the dish: the focal length is noise: ill_conditioned (measure focal_length).",
+  "A shallow dish hardly shows its axis: a tilt with a shift of the vertex moves the surface only in the third order; see the uncertainties and weak_axis.",
+  "Nothing proves that the least sum is found; the starts that agree are evidence.",
+  "Points that are explained no better than by a plane: implausible_fit.",
+]
+validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/parab-v1 (make_parab_fixtures.py), apertures 0.2 to 5 m, focal length 0.25 to 1.5 apertures, 10 um noise, up to 100 m from the origin; sectors and rings of random dishes (tests/ls_parab.rs)."
 "#,
     r#"# Spec card (KRN.LSQ.LIN). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.ls@1.0.0"

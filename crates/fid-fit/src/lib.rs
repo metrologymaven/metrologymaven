@@ -52,6 +52,7 @@ pub mod ls_cone;
 pub mod ls_cyl;
 pub mod ls_ell;
 pub mod ls_lin;
+pub mod ls_parab;
 mod ls_prof;
 pub mod ls_rect;
 pub mod ls_rnd;

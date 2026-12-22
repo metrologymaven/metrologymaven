@@ -78,6 +78,7 @@ fn the_fits_that_take_a_seed() {
             "fit.cone.mz@1.0.0",
             "fit.ellipse.mz@1.0.0",
             "fit.torus.ls@1.0.0",
+            "fit.paraboloid.ls@1.0.0",
         ]
     );
 }

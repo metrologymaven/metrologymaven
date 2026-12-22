@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::{
-    init, ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_cyl, mz_ell,
-    mz_flat, mz_line3, mz_plan, mz_sph,
+    init, ls_cone, ls_cyl, ls_ell, ls_parab, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_cyl,
+    mz_ell, mz_flat, mz_line3, mz_plan, mz_sph,
 };
 use fid_solv::cert::CertKind;
 use fid_solv::nlls::NllsConfig;
@@ -30,6 +30,7 @@ fn settings_outside_the_call() {
         format!("{:?}", ls_slot::SlotOptions::default()),
         format!("{:?}", ls_rect::RectangleLs::default()),
         format!("{:?}", ls_torus::TorusOptions::default()),
+        format!("{:?}", ls_parab::ParabOptions::default()),
         format!("{:?}", mz_circ::MzCircle2Params::default()),
         format!("{:?}", mz_line3::MzLine3Params::default()),
         format!("{:?}", mz_cone::MzConeOptions::default()),
@@ -47,6 +48,7 @@ fn settings_outside_the_call() {
         ls_cyl: REPARAM_ROUNDS SUSPECT_RATIO CERT_MARGIN SEARCH_POINTS SEARCH_FAR SEARCH_MARGIN SEARCH_EXACT;
         ls_ell: FOOT_MAX_ITER FOOT_TOL_M;
         ls_torus: START_POINTS REPARAM_ROUNDS RIVAL;
+        ls_parab: START_POINTS REPARAM_ROUNDS FOOT_STEPS RIVAL STREAM;
         mcc_cyl: DEFAULT_COUNT STREAM AGREE_TOL DISC_RATIO INSIDE_TOL CERT_MARGIN SUSPECT_ZONE_RATIO CROSS_TOL FORM_TOL NEAR_AXIS;
         mcc_cvx: CONE_MAX OUTSIDE_REL MAX_EXCHANGES GAP_TOL INSIDE_TOL;
         mz_circ: STREAM AGREE_TOL SIDE_TOL VORONOI_AGREE_TOL;
@@ -64,6 +66,7 @@ fn settings_outside_the_call() {
         "SlotOptions { width: None, min_length_ratio: 0.05 }",
         "RectangleLs { corner: Sharp }",
         "TorusOptions { major_r: None, minor_r: None, max_axis_u_rad: 0.001 }",
+        "ParabOptions { focal: None, axis: None, focal_cond_limit: 0.05, max_axis_u_rad: 0.005 }",
         "MzCircle2Params { starts: 4, seq: None }",
         "MzLine3Params { aspect_min: 2.0 }",
         "MzConeOptions { fixed_half_angle: None, starts: 7 }",
@@ -75,6 +78,7 @@ fn settings_outside_the_call() {
         "ls_cyl: REPARAM_ROUNDS=8 SUSPECT_RATIO=0.3 CERT_MARGIN=1e-9 SEARCH_POINTS=64 SEARCH_FAR=16 SEARCH_MARGIN=1e-9 SEARCH_EXACT=1e-14",
         "ls_ell: FOOT_MAX_ITER=50 FOOT_TOL_M=1e-12",
         "ls_torus: START_POINTS=256 REPARAM_ROUNDS=8 RIVAL=2.0",
+        "ls_parab: START_POINTS=4096 REPARAM_ROUNDS=8 FOOT_STEPS=50 RIVAL=2.0 STREAM=20",
         "mcc_cyl: DEFAULT_COUNT=8 STREAM=4 AGREE_TOL=1e-9 DISC_RATIO=0.01 INSIDE_TOL=1e-12 CERT_MARGIN=1e-9 SUSPECT_ZONE_RATIO=3.0 CROSS_TOL=1e-9 FORM_TOL=0.01 NEAR_AXIS=0.1",
         "mcc_cvx: CONE_MAX=256 OUTSIDE_REL=3.552713678800501e-15 MAX_EXCHANGES=10000 GAP_TOL=1e-12 INSIDE_TOL=1e-12",
         "mz_circ: STREAM=5 AGREE_TOL=1e-9 SIDE_TOL=1e-11 VORONOI_AGREE_TOL=1e-9",

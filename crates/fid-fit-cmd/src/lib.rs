@@ -47,6 +47,7 @@ pub mod more;
 mod outline;
 pub mod proof;
 pub mod reject;
+mod search;
 pub mod select;
 pub mod shape;
 mod tangent;
@@ -501,6 +502,7 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
         Primitive::Rectangle,
         Primitive::Polyline,
         Primitive::Torus,
+        Primitive::Paraboloid,
     ];
     for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
@@ -543,6 +545,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         "off_plane",
         "outline",
         "place",
+        "search",
         "tangent",
         "zone_width",
     ] {

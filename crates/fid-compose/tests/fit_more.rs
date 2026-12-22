@@ -435,6 +435,51 @@ fn tori_are_those_of_the_reference() {
     assert_eq!((good, bad), (13, 4));
 }
 
+/// KRN.LSQ.CURVE.PARAB AC-1 and AC-3 on a project: the dishes of the reference (`make_parab_fixtures.py`), one
+/// event each and the same bits again, and nothing for a patch that shows no focal length.
+#[test]
+fn dishes_are_those_of_the_reference() {
+    let base = temp_dir("fit-dish");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit/parab-v1/cases.txt");
+    let (mut good, mut bad) = (0, 0);
+    for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+        let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+        let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        let name = case.lines().next().unwrap();
+        let points: Vec<[f64; 3]> = hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let id = given(&mut t, name, &points);
+        let mut more = vec![("seed", CValue::Num(9.0))];
+        more.extend(of("focal").map(|r| ("focal", CValue::Num(hex(r)[0]))));
+        more.extend(of("axis").map(|r| ("axis", nums(&hex(r)))));
+        let before = journal_headers(&dir).len();
+        let envelope = fit(&mut t, "ls_paraboloid", &id, &more);
+        if of("expect") != Some("ok") {
+            let (code, shown) = refused(envelope);
+            assert!(code == ErrorCode::PreconditionFailed && shown.contains("focal_length"), "{name}: {shown}");
+            assert_eq!(journal_headers(&dir).len(), before, "{name}");
+            bad += 1;
+            continue;
+        }
+        let result = fitted(envelope);
+        assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
+        let (want, sigma) = (hex(of("ref").unwrap()), hex(of("sigma").unwrap()));
+        let got = numbers(&member(&result, &["feature", "focal"]))[0];
+        assert!((got - want[6]).abs() <= 1e-4 * sigma[3] + 1e-11, "{name}: {got} {}", want[6]);
+        let apex = numbers(&member(&result, &["feature", "apex"]));
+        let off = apex.iter().zip(&want).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+        assert!(off <= 1e-4 * (sigma[1] + sigma[2]) + 1e-11, "{name}: {off}");
+        let again = fitted(fit(&mut t, "ls_paraboloid", &id, &more));
+        assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
+        good += 1;
+    }
+    assert_eq!((good, bad), (11, 3));
+}
+
 /// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
 /// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
 /// nothing without a variant.

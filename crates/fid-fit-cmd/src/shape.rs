@@ -93,6 +93,7 @@ fn parts(p: Primitive) -> Option<Parts> {
         Primitive::Ellipse => (&[("c", 3), ("d", 3), ("n", 3)], &["a", "b"]),
         Primitive::Cylinder => (&[("d", 3), ("p", 3)], &["r"]),
         Primitive::Cone => (&[("apex", 3), ("d", 3)], &["half_angle"]),
+        Primitive::Paraboloid => (&[("apex", 3), ("d", 3)], &["focal"]),
         Primitive::Torus => (&[("c", 3), ("n", 3)], &["major_r", "minor_r"]),
         Primitive::Slot | Primitive::Rectangle => (&[("c", 3), ("d", 3), ("n", 3)], &["length", "width"]),
         _ => return None,
@@ -125,6 +126,9 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Cylinder { p, d, r } => vec![("d", nums(d)), ("p", nums(p)), ("r", num(*r))],
         FittedFeature::Cone { apex, d, half_angle } => {
             vec![("apex", nums(apex)), ("d", nums(d)), ("half_angle", num(*half_angle))]
+        }
+        FittedFeature::Paraboloid { apex, d, focal } => {
+            vec![("apex", nums(apex)), ("d", nums(d)), ("focal", num(*focal))]
         }
         FittedFeature::Torus { c, n, major_r, minor_r } => {
             vec![("c", nums(c)), ("major_r", num(*major_r)), ("minor_r", num(*minor_r)), ("n", nums(n))]
@@ -200,6 +204,9 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         Primitive::Cylinder => FittedFeature::Cylinder { p: vector(o, "p")?, d: vector(o, "d")?, r: r()? },
         Primitive::Cone => {
             FittedFeature::Cone { apex: vector(o, "apex")?, d: vector(o, "d")?, half_angle: number(o, "half_angle")? }
+        }
+        Primitive::Paraboloid => {
+            FittedFeature::Paraboloid { apex: vector(o, "apex")?, d: vector(o, "d")?, focal: number(o, "focal")? }
         }
         Primitive::Torus => FittedFeature::Torus {
             c: c3()?,
@@ -308,6 +315,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.torus() {
         keys.push("radii");
     }
+    if command.dish() {
+        keys.push("dish");
+    }
     if command.tangent() {
         keys.push("tangent");
     }
@@ -316,6 +326,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let params = exactly(o.get("params"), "params", &keys)?;
     crate::axis::check(command, o, params)?;
+    crate::search::check(command, o, params)?;
     if command.trust() {
         more::check_trust(params)?;
     }
@@ -335,6 +346,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         if minor_r >= major_r {
             return Err(wrong("the minor radius is not the smaller one"));
         }
+    }
+    if command.dish() {
+        more::check_dish(&feature, params)?;
     }
     if command.curve() {
         crate::curve::check(&feature, o, params)?;

@@ -134,6 +134,10 @@ fn near(p: Primitive) -> Vec<[f64; 3]> {
                     let q = (1.0 - h * h).sqrt();
                     [r * q * a.cos(), r * q * a.sin(), r * h]
                 }
+                Primitive::Paraboloid => {
+                    let r = 0.01 + 0.03 * (k * 0.618).fract();
+                    [r * a.cos(), r * a.sin(), r * r / 0.16 + form]
+                }
                 Primitive::Torus => {
                     let (b, r) = (k * 0.7, 0.008 + form);
                     [(0.02 + r * b.cos()) * a.cos(), (0.02 + r * b.cos()) * a.sin(), r * b.sin()]
@@ -143,6 +147,18 @@ fn near(p: Primitive) -> Vec<[f64; 3]> {
             }
         })
         .collect()
+}
+
+/// The value with another member at `path`.
+fn changed(value: &CValue, path: &[&str], x: CValue) -> CValue {
+    let mut v = value.clone();
+    let mut o = &mut v;
+    for k in path {
+        let CValue::Obj(m) = o else { panic!() };
+        o = m.get_mut(*k).unwrap();
+    }
+    *o = x;
+    v
 }
 
 /// The parameters that `c` requires, and a seed where it has one.
@@ -473,6 +489,7 @@ fn the_definitions_follow_the_rows() {
             "fit.ls_cylinder",
             "fit.ls_cone",
             "fit.ls_torus",
+            "fit.ls_paraboloid",
             "fit.ls_ellipse",
             "fit.ls_slot",
             "fit.ls_rectangle",
@@ -761,16 +778,6 @@ fn placed_curves() {
 /// Values that claim a proof which they do not have, or a shape that is none (review of e023eaa9).
 #[test]
 fn proofs_and_shapes_that_are_none() {
-    let changed = |value: &CValue, path: &[&str], x: CValue| {
-        let mut v = value.clone();
-        let mut o = &mut v;
-        for k in path {
-            let CValue::Obj(m) = o else { panic!() };
-            o = m.get_mut(*k).unwrap();
-        }
-        *o = x;
-        v
-    };
     for p in [Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle] {
         let c = command(Method::MinimumZone, p);
         let body = fit(c, &state(&near(p)), &required(c)).unwrap();
@@ -821,5 +828,95 @@ fn tori() {
     ] {
         let e = fit(c, &st, &more).unwrap_err();
         assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
+}
+
+/// KRN.LSQ.CURVE.PARAB: given values, and the refusals of a call.
+#[test]
+fn dishes() {
+    let c = command(Method::LeastSquares, Primitive::Paraboloid);
+    let st = state(&near(Primitive::Paraboloid));
+    let v3 = |v: [f64; 3]| CValue::Arr(v.map(n).to_vec());
+    let (focal, axis) = (("focal", n(0.040_001)), ("axis", v3([0.0, 0.002, -2.0])));
+    let body = fit(c, &st, &[focal.clone(), axis.clone()]).unwrap();
+    let (_, value) = value_of(&body).unwrap();
+    assert_eq!(number(value, &["feature", "focal"]), 0.040_001);
+    assert_eq!(at(value, &["params", "dish", "axis"]), axis.1);
+    let CValue::Arr(d) = at(value, &["feature", "d"]) else { panic!() };
+    assert!(matches!(d.as_slice(), [_, CValue::Num(y), CValue::Num(z)] if *y < 0.0 && *z > 0.0), "into the dish");
+    assert_eq!(at(value, &["search", "uncertainty", "focal_ratio"]), CValue::Null);
+    assert_eq!(number(value, &["search", "uncertainty", "axis"]), 0.0);
+    for (path, x) in [
+        (vec!["feature", "focal"], n(0.04)),
+        (vec!["feature", "d"], v3([0.0, 0.0, 1.0])),
+        (vec!["params", "dish", "focal"], n(0.05)),
+        (vec!["params", "dish", "axis"], v3([0.0, 0.0, 1.0])),
+        (vec!["params", "dish", "focal_cond_limit"], n(0.0)),
+    ] {
+        let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
+        assert!(e.contains("given one") || e.contains("greater than 0"), "{path:?}: {e}");
+    }
+    for (more, says) in [
+        (vec![("focal", n(-1.0))], "focal"),
+        (vec![("axis", v3([0.0; 3]))], "axis"),
+        (vec![("focal_cond_limit", n(0.0))], "focal_cond_limit"),
+        (vec![focal, ("focal_cond_limit", n(0.1))], "not for a given one"),
+        // A limit that no measurement meets: the refusal names what is not known.
+        (vec![("focal_cond_limit", n(1e-9))], "focal_length"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
+}
+
+/// REQ-KRN.LSQ.AXIS.TORUS-004: the starts, what each gave, and how well the points hold the result; and no
+/// value that says something else.
+#[test]
+fn a_search_is_on_record() {
+    for (p, sizes, pair, extra) in [
+        (Primitive::Torus, ["major_r", "minor_r"].as_slice(), "centre", "minor_r"),
+        (Primitive::Paraboloid, ["focal"].as_slice(), "vertex", "focal_ratio"),
+    ] {
+        let c = command(Method::LeastSquares, p);
+        let body = fit(c, &state(&near(p)), &[("seed", n(3.0))]).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        let names: Vec<&str> = ["a", "b"].iter().chain(sizes).chain(&["u", "v", "w"]).copied().collect();
+        let CValue::Arr(starts) = at(value, &["search", "starts"]) else { panic!() };
+        assert_eq!(starts.len(), 8);
+        let best = number(value, &["search", "best"]) as usize;
+        assert_eq!(at(&starts[best], &["rms_ratio"]), n(1.0));
+        for start in &starts {
+            let CValue::Obj(x) = at(start, &["start"]) else { panic!() };
+            assert!(x.keys().eq(&names), "{x:?}");
+            assert!((at(start, &["error"]) == CValue::Null) == (at(start, &["rms_ratio"]) != CValue::Null));
+        }
+        // The form that the points were given is of the size of the noise that the uncertainty is made from.
+        let (sigma, rms) = (number(value, &["search", "uncertainty", "sigma"]), number(value, &["stats", "rms"]));
+        assert!(sigma > rms && sigma < 1.5 * rms, "{sigma} {rms}");
+        assert!(number(value, &["search", "plane_rms"]) > 10.0 * rms);
+        let with_start = |change: &dyn Fn(&mut BTreeMap<String, CValue>)| {
+            let mut starts = starts.clone();
+            let CValue::Obj(o) = &mut starts[best] else { panic!() };
+            change(o);
+            CValue::Arr(starts)
+        };
+        for (path, x) in [
+            (vec!["best"], n(8.0)),
+            (vec!["best"], n(0.5)),
+            (vec!["best"], n(-1.0)),
+            (vec!["plane_rms"], n(-1.0)),
+            (vec!["starts"], CValue::Arr(vec![])),
+            (vec!["starts"], with_start(&|o| drop(o.insert("error".into(), s("not_converged"))))),
+            (vec!["starts"], with_start(&|o| drop(o.insert("start".into(), obj(&[("r", n(1.0))]))))),
+            (vec!["starts"], with_start(&|o| drop(o.insert("rms_ratio".into(), n(-1.0))))),
+            (vec!["uncertainty", "sigma"], n(-1.0)),
+            (vec!["uncertainty", pair], CValue::Arr(vec![n(1.0), n(-1.0)])),
+            (vec!["uncertainty", extra], CValue::Null),
+            (vec!["uncertainty", extra], n(-1.0)),
+        ] {
+            let path = [vec!["search"], path].concat();
+            let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
+            assert!(!e.contains("digest"), "{path:?}: {e}");
+        }
     }
 }

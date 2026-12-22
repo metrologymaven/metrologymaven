@@ -124,6 +124,11 @@ crate = "fid-fit"
 card = "../../fid-fit/cards/fit.line3.mz@1.0.0.toml"
 
 [[algorithm]]
+id = "fit.paraboloid.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.paraboloid.ls@1.0.0.toml"
+
+[[algorithm]]
 id = "fit.plane.ls@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.plane.ls@1.0.0.toml"

@@ -118,6 +118,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_rnd.rs::sphere_coverage", "sphere coverage of a Centred set, returns a fraction"),
     ("fid-fit/src/ls_rect.rs::fit_rectangle", "least-squares rectangle: every point is a row, and its segment is told"),
     ("fid-fit/src/ls_slot.rs::fit_slot", "least-squares slot: every point is a row, and its segment is told"),
+    ("fid-fit/src/ls_parab.rs::fit_paraboloid", "least-squares paraboloid: every point is a row"),
     ("fid-fit/src/ls_torus.rs::fit_torus", "least-squares torus: every point is a row"),
     ("fid-fit/src/mcc_cvx/mod.rs::fit_mcc_circle2d", "MCC circle fit: the exchange looks at every point"),
     ("fid-fit/src/mcc_cvx/mod.rs::fit_mcc_sphere", "MCC sphere fit: the exchange looks at every point"),

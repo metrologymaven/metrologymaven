@@ -114,6 +114,12 @@ def cone(k):
     return at(r * c, r * s, h)
 
 
+def paraboloid(k):
+    """A dish of 40 mm focal length, radii of 10 to 40 mm."""
+    (c, s), r = around(k), Q(1, 100) + Q(3, 100) * Q((7 * k) % N, N)
+    return at(r * c, r * s, r * r / Q(16, 100) + off(k))
+
+
 def torus(k):
     """A tube of 3 mm about a circle of 12 mm."""
     c, sn = around(k)
@@ -151,6 +157,7 @@ CASES = [
     ("cone-mz", "fit.cone.mz@1.0.0", cone, {}, 1),
     ("ellipse-mz", "fit.ellipse.mz@1.0.0", ellipse, IN_PLANE, 1),
     ("torus", "fit.torus.ls@1.0.0", torus, {}, 1),
+    ("paraboloid", "fit.paraboloid.ls@1.0.0", paraboloid, {}, 1),
     ("slot-mz", "fit.slot.mz@1.0.0", slot, IN_PLANE, None),
     ("rectangle-mz", "fit.rectangle.mz@1.0.0", rectangle, IN_PLANE, None),
     # Refused, see REFUSED.

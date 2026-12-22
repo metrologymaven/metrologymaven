@@ -8,6 +8,8 @@
 //! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
 //! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
+//! | `search` | of a torus and a paraboloid: starts, coverage and uncertainties ([`crate::search`]) |
+//! | `params.dish` | of a paraboloid: the given `focal` and `axis`, or null, and `focal_cond_limit` |
 //! | `params.radii` | of a torus: the given `major_r` and `minor_r`, or null |
 //! | `params.half_angle` | of a minimum-zone cone: the given half-angle, or null |
 //! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
@@ -16,7 +18,7 @@
 //! [`crate::curve`], the tangential plane and
 //! line what stands in [`crate::tangent`], and an envelope cylinder, when asked, what stands in [`crate::axis`].
 //!
-//! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `.TORUS`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
+//! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `.TORUS`, `KRN.LSQ.CURVE.PARAB`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
 //! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.MZ.EXT.CONE`, `.ELL`, `.PLAN`, `.CURVE`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
 
 // `FitError` is returned at most once per call, as in `fid-fit`.
@@ -30,21 +32,23 @@ use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{
     CommandRow, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, ResidualStats, CURVE2D, TWO_PI,
 };
+use fid_fit::ls_parab::{ParabOptions, DEFAULT_FOCAL_COND_LIMIT};
 use fid_fit::ls_torus::TorusOptions;
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
 use fid_fit::mz_cone::MzConeOptions;
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_curve, mz_cyl, mz_ell,
-    mz_flat, mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
+    ls_cone, ls_cyl, ls_ell, ls_parab, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_curve,
+    mz_cyl, mz_ell, mz_flat, mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
 };
 use fid_project::TreeError;
 
 use crate::axis::{self, AxisBound};
 use crate::curve::{self, Profile};
-use crate::defs::{angle, described, length, limited, object, ratio, saying};
+use crate::defs::{angle, described, length, limited, object, ratio, saying, three};
 use crate::outline::{self, Outline};
-use crate::shape::{exactly, number, wrong, Members};
+use crate::search::{self, Search};
+use crate::shape::{exactly, number, vector, wrong, Members};
 use crate::tangent::{self, Tangent};
 use crate::{num, nums, obj, schema, FitCommand, Runner};
 
@@ -116,10 +120,11 @@ const fn tan(primitive: Primitive) -> FitCommand {
 }
 
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 26] = [
+pub const MORE: [FitCommand; 27] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
     FitCommand { seeded: true, coverage: true, ..ls(Primitive::Torus, &ls_torus::TorusLs) },
+    FitCommand { seeded: true, ..ls(Primitive::Paraboloid, &ls_parab::ParaboloidLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Slot, &ls_cyl::CylinderLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Rectangle, &ls_cyl::CylinderLs) },
@@ -151,6 +156,7 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
         ls_cyl::cylinder_command_row()?,
         ls_cone::cone_command_row()?,
         ls_torus::torus_command_row()?,
+        ls_parab::paraboloid_command_row()?,
         ls_ell::ellipse_command_row()?,
         ls_slot::slot_command_row()?,
         ls_rect::rectangle_command_row()?,
@@ -185,6 +191,8 @@ pub(crate) struct Extra {
     pub axis: Option<AxisBound>,
     /// The given half-angle of a minimum-zone cone.
     pub half_angle: Option<f64>,
+    /// The options of a paraboloid.
+    pub dish: Option<ParabOptions>,
     /// The given major and minor radius of a torus.
     pub radii: [Option<f64>; 2],
     /// The curve of a call, which stands in the project.
@@ -217,6 +225,22 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
     };
     let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
     let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
+    let dish = if c.dish() {
+        let focal_cond_limit = given(o, "focal_cond_limit")?.unwrap_or(DEFAULT_FOCAL_COND_LIMIT);
+        if given(o, "focal")?.is_some() && given(o, "focal_cond_limit")?.is_some() {
+            return Err(schema("focal_cond_limit is for a focal length that is fitted, not for a given one"));
+        }
+        let options = ParabOptions {
+            focal: given(o, "focal")?,
+            axis: crate::vector(o, "axis")?,
+            focal_cond_limit,
+            ..ParabOptions::default()
+        };
+        options.validate().map_err(|e| crate::fit_error(&e))?;
+        Some(options)
+    } else {
+        None
+    };
     let radii = if c.torus() { [given(o, "major_r")?, given(o, "minor_r")?] } else { [None; 2] };
     let half_angle = if c.half_angle() { given(o, "half_angle")? } else { None };
     Ok(Extra {
@@ -226,6 +250,7 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
         tangent,
         axis: AxisBound::read(c, o)?,
         half_angle,
+        dish,
         radii,
         curve: None,
     })
@@ -244,6 +269,9 @@ impl Extra {
         }
         if c.half_angle() {
             o.insert("half_angle".to_string(), self.half_angle.map_or(CValue::Null, num));
+        }
+        if let Some(d) = &self.dish {
+            o.insert("dish".to_string(), dish_value(d));
         }
         if c.torus() {
             let [major, minor] = self.radii.map(|r| r.map_or(CValue::Null, num));
@@ -274,12 +302,13 @@ pub(crate) struct Found {
     pub tangent: Option<tangent::Touch>,
     pub axis: Option<AxisSpan>,
     pub place: Option<curve::Place>,
+    pub search: Option<Search>,
 }
 
 impl Found {
     /// Nothing but the result.
     pub(crate) fn of(result: FitResult) -> Found {
-        Found { result, flag: false, outline: None, tangent: None, axis: None, place: None }
+        Found { result, flag: false, outline: None, tangent: None, axis: None, place: None, search: None }
     }
 }
 
@@ -287,7 +316,10 @@ impl FitCommand {
     /// The value has the members of this module: every fit but the seven of `KRN.LSQ.CMD`.
     pub(crate) fn says_more(&self) -> bool {
         self.method != Method::LeastSquares
-            || matches!(self.primitive, Primitive::Cylinder | Primitive::Cone | Primitive::Torus | Primitive::Ellipse)
+            || matches!(
+                self.primitive,
+                Primitive::Cylinder | Primitive::Cone | Primitive::Torus | Primitive::Paraboloid | Primitive::Ellipse
+            )
             || self.outline()
     }
 
@@ -315,6 +347,11 @@ impl FitCommand {
         }
     }
 
+    /// `focal`, `axis` and `focal_cond_limit` are parameters.
+    pub fn dish(&self) -> bool {
+        self.primitive == Primitive::Paraboloid
+    }
+
     /// `major_r` and `minor_r` are parameters.
     pub fn torus(&self) -> bool {
         self.primitive == Primitive::Torus
@@ -335,11 +372,19 @@ impl FitCommand {
             let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
             return Ok(Found { axis: Some(span), ..Found::of(result) });
         }
+        if let Some(options) = &extra.dish {
+            let made = ls_parab::fit_paraboloid(pts, params, options, extra.seed)?;
+            let search = Some(Search::of_dish(&made));
+            let (result, flag) = ls_parab::with_flag(made)?;
+            return Ok(Found { flag, search, ..Found::of(result) });
+        }
         if self.torus() {
             let [major_r, minor_r] = extra.radii;
             let options = TorusOptions { major_r, minor_r, ..TorusOptions::default() };
-            let (result, flag) = ls_torus::with_flag(ls_torus::fit_torus(pts, params, &options, extra.seed)?)?;
-            return Ok(Found { flag, ..Found::of(result) });
+            let made = ls_torus::fit_torus(pts, params, &options, extra.seed)?;
+            let search = Some(Search::of_torus(&made));
+            let (result, flag) = ls_torus::with_flag(made)?;
+            return Ok(Found { flag, search, ..Found::of(result) });
         }
         if self.half_angle() {
             let options = MzConeOptions { fixed_half_angle: extra.half_angle, ..MzConeOptions::default() };
@@ -381,6 +426,7 @@ pub(crate) fn keys(c: &FitCommand) -> Vec<&'static str> {
         }
         (true, Method::MinimumZone) => vec!["certificate", "local_optimum_only", "zone_width"],
         (true, _) if c.outline() => vec!["certificate", "local_optimum_only", "outline", "segment_of"],
+        (true, _) if search::has(c) => vec!["certificate", "local_optimum_only", search::KEY],
         (true, _) => vec!["certificate", "local_optimum_only"],
     }
 }
@@ -407,6 +453,9 @@ pub(crate) fn members(c: &FitCommand, found: &Found) -> Option<Vec<(&'static str
     }
     if let Some(t) = &found.tangent {
         out.push(("tangent", tangent::member(t)));
+    }
+    if let Some(s) = &found.search {
+        out.push((search::KEY, s.value()));
     }
     if let Some(a) = &found.axis {
         out.push(("axis_bound", axis::member(a)));
@@ -469,6 +518,10 @@ pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
         (Method::LeastSquares, P::Cone) => {
             ("Fit cone", "Fits a cone to a point set by least squares of the distances from its surface.")
         }
+        (Method::LeastSquares, P::Paraboloid) => (
+            "Fit paraboloid",
+            "Fits a paraboloid of revolution, such as an antenna dish or a mirror, to a point set by least squares of the distances from its surface.",
+        ),
         (Method::LeastSquares, P::Torus) => (
             "Fit torus",
             "Fits a torus, such as the fillet of a shaft or the groove of an O-ring, to a point set by least squares of the distances from its surface.",
@@ -552,6 +605,35 @@ pub(crate) fn within(schema: CValue, lo: f64, hi: f64) -> CValue {
     }
 }
 
+fn dish_value(d: &ParabOptions) -> CValue {
+    obj([
+        ("axis", d.axis.map_or(CValue::Null, |a| crate::nums(&a))),
+        ("focal", d.focal.map_or(CValue::Null, num)),
+        ("focal_cond_limit", num(d.focal_cond_limit)),
+    ])
+}
+
+/// Whether what the call gave of a paraboloid is in the feature.
+pub(crate) fn check_dish(feature: &fid_fit::contract::FittedFeature, params: &Members) -> Result<(), TreeError> {
+    let fid_fit::contract::FittedFeature::Paraboloid { d, focal, .. } = feature else {
+        return Err(wrong("it is no paraboloid"));
+    };
+    let given = exactly(params.get("dish"), "params.dish", &["axis", "focal", "focal_cond_limit"])?;
+    if number(given, "focal_cond_limit")? <= 0.0 {
+        return Err(wrong("focal_cond_limit is not greater than 0"));
+    }
+    if given.get("focal") != Some(&CValue::Null) && number(given, "focal")? != *focal {
+        return Err(wrong("the focal length is not the given one"));
+    }
+    if given.get("axis") != Some(&CValue::Null) {
+        let axis = fid_fit::contract::unit_direction(vector(given, "axis")?).map_err(|_| wrong("no direction"))?;
+        if axis != *d && axis.map(|x| -x) != *d {
+            return Err(wrong("the axis is not the given one"));
+        }
+    }
+    Ok(())
+}
+
 /// The parameters of this module, and whether they are required.
 pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     let mut out = Vec::new();
@@ -575,6 +657,13 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     }
     if c.curve() {
         out.extend(curve::params());
+    }
+    if c.dish() {
+        out.extend([
+            ("focal", saying(limited(length()), "Given focal length; fitted too if omitted."), false),
+            ("axis", three(ratio(), "Given direction of the axis, of any length and either sign; fitted too if omitted."), false),
+            ("focal_cond_limit", saying(within(ratio(), 0.0, 1.0), "Largest standard uncertainty of a fitted focal length relative to itself, from the noise of the points; 0.05 if omitted. Above it the fit is refused (ill_conditioned): a small or shallow part of a dish says little of its focal length."), false),
+        ]);
     }
     if c.torus() {
         for (key, d) in [
@@ -621,5 +710,12 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     let tangent = c.tangent().then(|| tangent::result(c.primitive));
     let place = c.curve().then(curve::result);
     let axis = axis::has(c).then(axis::result);
-    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(place).chain(tangent).chain(axis).collect()
+    all.into_iter()
+        .filter(|(k, _)| keys.contains(k))
+        .chain(outline)
+        .chain(place)
+        .chain(tangent)
+        .chain(axis)
+        .chain(search::has(c).then(|| search::result(c)))
+        .collect()
 }

@@ -76,6 +76,7 @@ fn fits_without_a_reference_are_named() {
             "fit.line2.ls",
             "fit.line2.mz",
             "fit.line3.mz",
+            "fit.paraboloid.ls",
             "fit.plane.mz",
             "fit.point.ls",
             "fit.rectangle.ls",

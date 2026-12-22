@@ -149,6 +149,7 @@ pub fn residual(p: Primitive) -> &'static str {
         Primitive::Rectangle => "the distance of a point from the rectangle in the plane, positive outside of it",
         Primitive::Cylinder => "the distance of a point from the cylinder, positive outside of it",
         Primitive::Cone => "the distance of a point from the cone, positive outside of it",
+        Primitive::Paraboloid => "the distance of a point from the paraboloid, positive on its convex side",
         Primitive::Torus => "the distance of a point from the torus, positive outside of the tube",
         Primitive::Polyline => "the distance of a point from the placed curve in the plane, positive outside of a closed one and to the left of an open one (u to the right, v up)",
         _ => "the distance of a point from the sphere, positive outside of it",
@@ -218,7 +219,9 @@ fn result_schema(c: &FitCommand) -> CValue {
     let part = |key: &'static str| match key {
         "c" => coordinates(n, length(), &format!("Centre.{place}")),
         "a" | "b" => saying(length(), "Half the longer (a) or the shorter (b) axis."),
+        "apex" if p == Primitive::Paraboloid => three(length(), "The vertex."),
         "apex" => three(length(), "The apex."),
+        "focal" => saying(length(), "Distance of the focus from the vertex."),
         "half_angle" => saying(angle(), "Angle between the axis and the surface."),
         "d" if p == Primitive::Cone => three(ratio(), "Unit direction from the apex into the cone."),
         "d" if p == Primitive::Ellipse => three(ratio(), &format!("Unit direction of the longer axis. {sign}")),
