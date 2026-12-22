@@ -72,6 +72,10 @@ Fixture packages built in CI from test sources (one blocking on stdin, one delet
 
 ## Open questions
 
+- As built: no package of the plan is an "admin tools" package, so `fid-unattended.sh` is in `docs/` of every `fid` package for Linux and macOS (and in the repository as `packaging/fid-unattended.sh`).
+- As built: standard input is a pipe that stays open and says nothing, not a closed one. A script that reads a closed input goes on with an empty answer, and the question would stay unseen.
+- As built: `plat-deploy silent-jobs --phase <P>` prints the jobs in the form of `plat-matrix jobs`, so `plat-matrix gate` can block a release on them. The release workflow that collects job results does not exist yet.
+- As built: an `.rpm` is tested on Fedora 43, which is not in the support matrix. Unsigned ones need `%_pkgverify_level digest` there.
 - Package formats are ECO.REL's choice; this node tests what the plan lists.
 
 ## Children
