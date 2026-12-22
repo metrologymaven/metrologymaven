@@ -64,17 +64,22 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
 ## Design
 
 - **Registry command(s):** `unc.propagate_auto@1` (R1; `result_id`, `seed: u64`, `profile`; returns scratch statement plus engine outputs), `unc.compare_methods@1` (R1; same params; returns both results and validation), `unc.propagate_commit@1` (W2; `result`, `seed`, `kind`, `statement`; returns the digest of the committed statement).
-- **Data structures:** `nonsmooth-ops@1` as a versioned data file of algorithm-ID glob patterns; `EstPolicy { version, nonneg_kinds: Vec<QuantityKind>, disclosure_ratio: Decimal = 3 }`.
+- **Data structures:** `nonsmooth-ops@1` as a versioned data file of algorithm-ID glob patterns (`crates/fid-unc/data/nonsmooth-ops-1.txt`). The kinds that cannot be negative are those of `fid_kunc::prop::estimates`; the ratio is 3 [unverified].
 - **Algorithm:** resolve bound model; walk operator path (sorted) against patterns; consult NLIN when LPU is a candidate; run the selected engine through the kernel; build the statement with class from `uec::assign` and contributors from RANK; a commit calculates again and compares the digest.
 - **Errors:** `stale_statement`, `result_not_found`, engine errors passed through typed.
 - **Pinned before the build (2026-12-22):**
   - **Nothing is kept between the calls.** A scratch statement is not cached. `unc.propagate_commit@1` gets the result, the seed, the kind (`auto` or `compared`) and the digest of the scratch statement. It calculates again with what is there now, and commits only if the digest is the same; otherwise `stale_statement`. So whatever has changed since is found: value, model, binding, declaration of another value, kernel.
   - **Who answers.** The scratch statement names no principal, so that a person can commit what an agent calculated and the digests agree. The committed one names who committed it, and is a proposal if that was an agent or a script. Its digest is another one, and the answer gives both.
-  - **What is committed** is one event with the result by its project-wide ID and digest, the statement, the seed and the binding. The host shows the statement as that of the result while the stored result still has that digest. It goes before a declaration, except with the mark `kernel_unreleased` (D-108).
+  - **What is committed** is one event with the result by its project-wide ID and digest, the statement, the seed and the binding. The host shows the statement as that of the result while the stored result, and every other result whose value the model took, still has the digest it had. It goes before a declaration, except with the mark `kernel_unreleased` (D-108).
   - **The reported value of a result from a file stays that of the file.** REQ-003 holds for results that are evaluated here. The event records the value of the model. If the two differ, the statement has the mark `value_differs` and cannot be released (D-089 rule 10).
-  - **Choice of the method.** `MCM` if an operator matches `nonsmooth-ops@1`, if linear propagation gives no derivative, if the verdict is not `linear_adequate`, or if REQ-004 needs the bias; otherwise `LPU`. The answer says which of these it was. A Monte Carlo run that has not converged gives no statement.
+  - **Choice of the method.** `MCM` if an operator matches `nonsmooth-ops@1`, if linear propagation gives no derivative, if the verdict is not `linear_adequate`, or if REQ-004 needs the bias; otherwise `LPU`. The answer says which of these it was. A Monte Carlo run that has not converged gives no statement (`not_converged`). It may take 4 million trials, because the 1 million of `unc.propagate_mcm@1` are not enough for a standard uncertainty whose first digits are about 95 to 99.
   - **What a decision can do with it.** With an `LPU` statement of this rule and the verdict `linear_adequate` the decision kernel may use a normal distribution, so the probability rule and the guard band both work. An `MCM` statement has intervals and `u_std` and no `U` with a `k`, because no `k` belongs to it. Without its samples the probability rule answers `pdf_unavailable`, and a guard band has nothing to work with. Giving the samples to the decision is the next step and not part of this leaf.
   - **Class.** The sources that a model names are claims. A project holds no records that confirm them, so every statement is UEC-1 with sources marked `unverified`, until such records exist.
+  - **Comparison.** The two intervals are compared at the same probability, so linear propagation counts with its `k` for 0.95 there and not with 2. The statement is that of linear propagation, with `lpu_validated_by_mc`, if they agree and nothing else speaks for Monte Carlo; otherwise that of the trials (`not_validated`). The run ends as soon as its ends are stable to the tolerance that they are compared with, so in a few of a hundred seeds a good straight line fails as well [unverified]. That costs a method and no truth. A finer run would need 25 times the trials.
+  - **A later binding** leaves an attached statement as it is, as `UNC.MODEL.BIND` says for all existing results.
+  - **Contributors** are stated for linear propagation. Not stated, and shown as that, are those of a Monte Carlo run, of which only approximations are known, of correlated inputs with a negative share, and of more than 1000 inputs.
+  - **Sources.** A certificate on paper is cited as `declared`, because somebody typed it in.
+  - **Attaching the same again** is refused (`already_attached`), except by a person who takes over a proposal.
   - **Bias.** `UNC.UEC.STMT` gets an optional member for the bias of REQ-004, for `MCM` only.
 - **Determinism:** D2 (MCM seeded); LPU paths are D0.
 - **Performance budget:** dispatch overhead under 1 ms beyond the engine's time [unverified until measured].
@@ -93,9 +98,8 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
 
 ## Open questions
 
+- **Built and tested (2026-12-22),** but not flagged as built: AC-3 to AC-7 hold for models of the shipped operators, and AC-1 and AC-2 with a test operator in the place of a minimum-zone fit, because no fit is an operator of a model yet. Open are `ring.fidproj`, the three hypotheses and a program with a released manifest. Replay recalculates each event (`propagate::replay`); a whole project is not replayed by any command yet.
 - **What a mapped measured value does** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional).
-- **Prepared:** `fid_unc::inputs::inputs_for` gathers the measured value of each input for one result and refuses or marks by rules 1 and 3 to 7 of D-089, as `unc.propagate_lpu@1` uses it. The statement has members for the binding and the marks (`UNC.UEC.STMT`).
-- **Before a number is attached** this node has to say what happens if `y` of the model is not the measured value. REQ-003 reports the kernel value at the measured inputs, while a result from a file has a value of its own that a decision uses.
 - The disclosure threshold (value < 3u) is a placeholder for review by an uncertainty expert [unverified].
 - Bias correction methods (rather than disclosure) are future `est-policy` versions; GUM-11 Bayesian estimation is the tracked option.
 
