@@ -289,6 +289,15 @@ impl EmbeddedSurface {
         self.index.select(server).cloned().map_err(|e| ModeFailure::usage(e.code(), &e.to_string()))
     }
 
+    /// Leaves `commands` out of every profile. For commands that this program knows and cannot carry out: an
+    /// agent is not offered them, and a call by name is one of an unknown tool.
+    pub fn leave_out(&mut self, commands: &std::collections::BTreeSet<CommandId>) {
+        for profile in &mut self.index.profiles {
+            profile.served.retain(|c| !commands.contains(c));
+            profile.front_door.retain(|c| !commands.contains(c));
+        }
+    }
+
     /// Marks `command` as one that runs as a job. False if there is no such tool.
     pub fn mark_long_running(&mut self, command: &CommandId) -> bool {
         self.catalog.mark_long_running(command)

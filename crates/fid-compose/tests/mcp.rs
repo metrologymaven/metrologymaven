@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
-use fid_compose::mcp::{workspace_surface, AgentHost};
+use fid_compose::mcp::{served_surface, workspace_surface, AgentHost};
 use fid_compose::{Composition, InProcessHost, OpenedProject, ProjectRef};
 use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::check_all_served;
@@ -60,7 +60,7 @@ impl Client {
         let (from, mut output) = std::io::pipe().unwrap();
         let (input, stop) = stoppable(input).unwrap();
         let session = std::thread::spawn(move || {
-            let surface = workspace_surface()?;
+            let surface = served_surface()?;
             headless::run(AgentHost::new(host), &surface, &options, "flag", input, &mut output)
         });
         let from = BufReader::new(from);
@@ -208,7 +208,14 @@ fn ac4_a_locked_project_is_read_only() {
     let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
     let shown = c.run("project.list_elements@1", "{}");
     assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
-    for (command, args) in [("project.create_group@1", r#"{"name":"mine"}"#), ("program.release@1", "{}")] {
+    // Refused before a request is filed, too.
+    const PROMOTE: &str = "journal.promote_branch@1";
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let sides = format!(
+        r#"{{"source":"agent/x/1","target":"main","source_head":"{zero}","target_head":"{zero}","diff":"{zero}"}}"#
+    );
+    let sides = sides.as_str();
+    for (command, args) in [("project.create_group@1", r#"{"name":"mine"}"#), (PROMOTE, sides)] {
         let refused = c.run(command, args);
         assert_eq!(refused.outcome, Outcome::Failed, "{command}");
         assert_eq!(refused.error.as_ref().unwrap().code, fid_surface::ErrorCode::Conflict, "{command}: {refused:?}");
@@ -246,7 +253,7 @@ fn child_that_serves_until_a_signal() {
     })
     .unwrap();
     let mut out = std::fs::File::create(base.join("out")).unwrap();
-    headless::run(AgentHost::new(agent(&base, "x")), &workspace_surface().unwrap(), &options, "flag", input, &mut out)
+    headless::run(AgentHost::new(agent(&base, "x")), &served_surface().unwrap(), &options, "flag", input, &mut out)
         .unwrap();
     std::fs::write(base.join("done"), "").unwrap();
 }
@@ -307,6 +314,38 @@ fn the_shipped_profiles_serve_every_command() {
     let projection = fid_surface::project(&manifest.bytes).unwrap();
     check_all_served(&projection, surface.profiles()).unwrap();
     assert_eq!(surface.profiles().known_names(), ["core", "inspect"]);
+}
+
+/// A command without a handler is not offered: not in the list, not by search, and a call by name is one of
+/// an unknown tool. Every other command of the profile is there.
+#[test]
+fn a_command_that_cannot_work_is_not_offered() {
+    let unwired: Vec<String> = fid_compose::unwired_list().into_iter().map(|(id, _)| id).collect();
+    let (all, served) = (workspace_surface().unwrap(), served_surface().unwrap());
+    for name in ["core", "inspect"] {
+        let ids = |s| ids_in(s, name);
+        let want: Vec<String> = ids(&all).into_iter().filter(|c| !unwired.contains(c)).collect();
+        assert_eq!(ids(&served), want);
+        assert!(!want.is_empty());
+    }
+    let Some(tool) = ids_in(&all, "inspect").into_iter().find(|c| unwired.contains(c)) else { return };
+    let tool = tool.split('@').next().unwrap().replace('.', "_");
+    let base = temp_dir("mcp-unwired");
+    new_project(&base);
+    let args = ["--headless", "--project", "root:projects/p", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let search = format!(
+        r#"{{"name":"tools_search_tools","arguments":{{"keyword":"{}"}},{meta}}}"#,
+        tool.split_once('_').unwrap().1
+    );
+    assert!(!format!("{:?}", c.ask("tools/call", &search)).contains(&tool), "{tool}");
+    assert!(!format!("{:?}", c.ask("tools/list", &format!("{{{meta}}}"))).contains(&format!("{tool:?}")), "{tool}");
+    c.end().unwrap();
+}
+
+fn ids_in(s: &fid_mcp::modes::EmbeddedSurface, profile: &str) -> Vec<String> {
+    s.profile(Some(profile)).unwrap().served.iter().map(|c| c.to_string()).collect()
 }
 
 // ------------------------------------------------------------------ the agent branch

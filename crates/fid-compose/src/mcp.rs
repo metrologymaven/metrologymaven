@@ -153,6 +153,16 @@ pub(crate) fn app_target() -> Option<Target> {
     })
 }
 
+/// [`workspace_surface`] without the commands that have no handler yet ([`crate::UNWIRED`]).
+pub fn served_surface() -> Result<EmbeddedSurface, ModeFailure> {
+    let mut surface = workspace_surface()?;
+    let unwired = crate::unwired_list().into_iter().map(|(id, _)| fid_types::CommandId::parse(&id));
+    let unwired =
+        unwired.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
+    surface.leave_out(&unwired);
+    Ok(surface)
+}
+
 /// Finds the app of [`app_target`] that runs the manifest of this program.
 struct AppProbe<'a>(Option<Target>, &'a EmbeddedSurface);
 
@@ -201,7 +211,7 @@ fn configured_action() -> AppClosedAction {
 
 fn serve(args: &[String]) -> Result<(), ModeFailure> {
     let options = Options::parse(args)?;
-    let surface = workspace_surface()?;
+    let surface = served_surface()?;
     // A usage error is reported before an app or a project is looked for.
     surface.profile(options.server.as_deref())?;
     let mut probe = AppProbe(app_target(), &surface);
