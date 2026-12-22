@@ -94,7 +94,9 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
             match &shown.selected {
                 // One list, so that Tab leads here and the arrow keys then scroll the panel.
                 Some(selected) => ui.ax_list("element", title.clone(), LINES, |ui| element(ui, selected)),
-                None => ui.text("none", none.clone(), UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised),
+                None => ui.ax_list("element", title.clone(), LINES, |ui| {
+                    ui.text("none", none.clone(), UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
+                }),
             }
             if let Some((name, whole)) = &shown.answer {
                 let title = say(ui.ui_text(), "desktop.details.answer", &Args::new().with_text("name", name));

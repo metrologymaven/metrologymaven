@@ -48,8 +48,8 @@ pub use compose::{
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{
-    port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostPort,
-    HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    is_folder_name, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
+    HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;

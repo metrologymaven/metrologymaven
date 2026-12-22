@@ -4,6 +4,7 @@ use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::input::{Key, Mods};
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
+use crate::start::START_PANEL_ID;
 use crate::view3d::View3d;
 use crate::worker::{Worker, WorkerPort};
 use crate::DesktopError;
@@ -70,8 +71,10 @@ struct ViewportChrome {
     reference: Option<bool>,
     /// Why the scene cannot be drawn.
     fault: Option<String>,
-    /// The deviation whose place cannot be seen from any direction.
+    /// The deviation whose place cannot be seen from any direction that was tried.
     hidden: Option<String>,
+    /// A search for a direction runs.
+    searching: bool,
     /// The last refresh failed: the panels show the project as it was before.
     stale: bool,
     /// The deviation fields whose colours are shown.
@@ -108,6 +111,14 @@ struct Key3d {
     doubtful: bool,
     /// The highest and the lowest deviation as text, and their places.
     extremes: Vec<(String, Extreme)>,
+}
+
+/// A search for a direction from which a place can be seen.
+struct Search {
+    /// The deviation as text.
+    value: String,
+    place: Extreme,
+    answer: std::sync::mpsc::Receiver<Option<Point>>,
 }
 
 /// The buttons of a key that show an extreme, after the ID of the key.
@@ -186,8 +197,9 @@ struct ViewportText {
     key: [MessageId; 8],
     /// No tolerance, a tolerance, and how a triangle is coloured.
     limits: [MessageId; 3],
-    /// A place that nothing shows.
+    /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
+    searching: MessageId,
     /// A comparison that is out of date, and one in a doubtful alignment.
     doubt: [MessageId; 2],
     /// The count outside the limits, the highest and the lowest deviation.
@@ -218,7 +230,8 @@ pub struct Session {
     status: Arc<Mutex<StatusBar>>,
     chrome: Arc<Mutex<ViewportChrome>>,
     frame: Option<Arc<DisplayFrame>>,
-    scene: Scene,
+    /// Shared with a search that runs beside the window.
+    scene: Arc<Scene>,
     revision: u64,
     /// The bounds of the scene, measured once for each scene.
     extent: Option<BoundingSphere>,
@@ -237,6 +250,10 @@ pub struct Session {
     dialogs: Dialogs,
     /// The dialog over the window, which takes every key and press while it is open.
     dialog: Option<PanelId>,
+    pub(crate) theme_id: ThemeId,
+    /// The start screen, and how what is chosen there is opened.
+    pub(crate) start: Arc<Mutex<crate::start::Start>>,
+    pub(crate) opener: Option<crate::start::Opener>,
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
     read_only: bool,
@@ -259,6 +276,9 @@ pub struct Session {
     looked: Instant,
     /// The view is marked as old only because that look failed.
     unseen: bool,
+    /// The search for a direction to an extreme; dropping it lets its answer go.
+    search: Option<Search>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The place in the 3D view that has a ring.
     mark: Option<Point>,
     /// The mapped elements that were left out of the last highlight.
@@ -286,11 +306,16 @@ fn open_error(e: &HostError) -> DesktopError {
     DesktopError::Open { code, detail }
 }
 
+/// The host of this process, without a project.
+pub(crate) fn process_host() -> Result<InProcessHost, DesktopError> {
+    InProcessHost::for_process(PortKind::Cli).map_err(|e| open_error(&e))
+}
+
 impl Session {
     /// Opens a project below an approved root of this machine, as the user of this process. The
     /// session is a `script` one: no code can start it as `human` (REQ-CORE.BUS.PORT-001).
     pub fn open(handle: &str, write: bool) -> Result<Self, DesktopError> {
-        let mut host = InProcessHost::for_process(PortKind::Cli).map_err(|e| open_error(&e))?;
+        let mut host = process_host()?;
         let mode = if write { OpenMode::Write } else { OpenMode::Read };
         host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
         let mut session = Self::over(host)?;
@@ -331,6 +356,8 @@ impl Session {
         why.set_branch(Some(fid_compose::WORKING_BRANCH.into()));
         let why = Arc::new(Mutex::new(why));
         dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
+        let start = Arc::new(Mutex::new(crate::start::Start::default()));
+        dock.register(crate::start::panel(Arc::clone(&start))?)?;
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
@@ -365,7 +392,7 @@ impl Session {
             status,
             chrome,
             frame: None,
-            scene: Scene::default(),
+            scene: Arc::default(),
             revision: 0,
             extent: None,
             camera: CameraController::new(camera),
@@ -377,7 +404,10 @@ impl Session {
             commands: BTreeMap::new(),
             hover: None,
             dialogs,
+            theme_id: ThemeId::Light,
             dialog: None,
+            start,
+            opener: None,
             why,
             rail,
             read_only: false,
@@ -392,6 +422,8 @@ impl Session {
             looked: Instant::now(),
             unseen: false,
             mark: None,
+            search: None,
+            wake: None,
             unlit: BTreeSet::new(),
             answer: None,
         };
@@ -643,7 +675,7 @@ impl Session {
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
         lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
-        self.scene = scene;
+        self.scene = Arc::new(scene);
         self.restyle();
     }
 
@@ -663,7 +695,7 @@ impl Session {
     /// Applies the display mode to the scene, which makes it a new one.
     fn restyle(&mut self) {
         let mut chrome = lock(&self.chrome);
-        for mesh in &mut self.scene.meshes {
+        for mesh in &mut Arc::make_mut(&mut self.scene).meshes {
             mesh.mode = chrome.mode;
         }
         // Every field whose colours are in the view has a key of its own.
@@ -699,7 +731,8 @@ impl Session {
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
         self.mark = self.mark.filter(named);
         if chrome.keys != keys {
-            chrome.hidden = None;
+            // What was looked for may be gone, or hidden by something else.
+            (chrome.hidden, chrome.searching, self.search) = (None, false, None);
         }
         chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
@@ -782,9 +815,11 @@ impl Session {
 
     /// From now on commands run while the window goes on. `wake` is called, on another thread,
     /// when [`Session::poll`] has something to take.
-    pub fn run_in_background(&mut self, wake: impl Fn() + Send + 'static) {
+    pub fn run_in_background(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.background = true;
-        self.worker.on_done(Box::new(wake));
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        self.wake = Some(Arc::clone(&wake));
+        self.worker.on_done(Box::new(move || wake()));
     }
 
     fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
@@ -861,7 +896,7 @@ impl Session {
 
     /// Takes the replies that have come. Returns whether there were any.
     pub fn poll(&mut self) -> bool {
-        let mut any = false;
+        let mut any = self.found_direction();
         while let Some((ticket, reply)) = self.worker.done() {
             let Some(at) = self.waiting.iter().position(|w| w.ticket == ticket) else { continue };
             let Some(waited) = self.waiting.remove(at) else { continue };
@@ -887,7 +922,7 @@ impl Session {
 
     /// Takes every reply, for tests and still images.
     pub fn finish(&mut self) {
-        while self.is_waiting() {
+        while self.is_waiting() || self.search.is_some() {
             if !self.poll() {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -960,15 +995,55 @@ impl Session {
             chrome.keys.iter().enumerate().find_map(of)
         };
         let (Some((value, place)), Some(bounds)) = (place, self.bounds()) else { return };
+        self.unmark();
+        let towards = unit(sub(self.camera.live.eye_m, self.camera.live.target_m));
+        let (scene, at, facing, reach) = (Arc::clone(&self.scene), place.at, place.facing, bounds.radius_m);
+        let look = move || worst::eye_direction(&scene, at, facing, towards, reach);
+        let Some(wake) = self.wake.clone() else {
+            let from = look();
+            return self.see_extreme(&value, &place, from);
+        };
+        // A large mesh takes seconds, so the window goes on meanwhile.
+        let (tell, answer) = std::sync::mpsc::channel();
+        let search = std::thread::Builder::new().name("free view".into()).spawn(move || {
+            // Nobody waits any more when the search was given up.
+            if tell.send(look()).is_ok() {
+                wake();
+            }
+        });
+        match search {
+            Ok(_) => {
+                self.search = Some(Search { value, place, answer });
+                lock(&self.chrome).searching = true;
+            }
+            Err(e) => self.report("thread", &e.to_string()),
+        }
+    }
+
+    /// Takes the direction that a search has found. Returns whether there is something new to show.
+    fn found_direction(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let from = match self.search.as_ref().map(|s| s.answer.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return false,
+            Some(Ok(from)) => from,
+            // The search ended with a fault: nothing was found.
+            Some(Err(TryRecvError::Disconnected)) => None,
+        };
+        if let Some(Search { value, place, .. }) = self.search.take() {
+            lock(&self.chrome).searching = false;
+            self.see_extreme(&value, &place, from);
+        }
+        true
+    }
+
+    /// Turns the view to a place from a direction that shows it, or says that there is none.
+    fn see_extreme(&mut self, value: &str, place: &Extreme, from: Option<Point>) {
+        let Some(bounds) = self.bounds() else { return };
         let (now, view_port) = (self.camera.live, self.view_port());
         let towards = unit(sub(now.eye_m, now.target_m));
-        let from = worst::eye_direction(&self.scene, place.at, place.facing, towards, bounds.radius_m);
         // A ring on what lies before the place would name the wrong one.
-        lock(&self.chrome).hidden = from.is_none().then_some(value);
-        let Some(from) = from else {
-            self.mark = None;
-            return;
-        };
+        lock(&self.chrome).hidden = from.is_none().then(|| value.to_string());
+        let Some(from) = from else { return };
         // The present view, seen from there: the up direction is Z, or Y when the eye looks along Z.
         let up = if from == towards {
             now.up
@@ -989,8 +1064,9 @@ impl Session {
     }
 
     fn unmark(&mut self) {
-        self.mark = None;
-        lock(&self.chrome).hidden = None;
+        (self.mark, self.search) = (None, None);
+        let mut chrome = lock(&self.chrome);
+        (chrome.hidden, chrome.searching) = (None, false);
     }
     pub fn fit(&mut self) {
         self.unmark();
@@ -1118,6 +1194,7 @@ impl Session {
         &self.theme
     }
     pub fn set_theme(&mut self, theme: ThemeId) {
+        self.theme_id = theme;
         self.theme = ThemeRuntime::load_or_fallback(None, setting(theme), theme);
         lock(&self.status).sync_layout_mode_from_theme(theme);
     }
@@ -1265,7 +1342,9 @@ impl Session {
             }
             None => lines.push(("alignment", say("desktop.details.no_alignment", &Args::new()))),
         }
-        lines.push(("decision", say("desktop.details.no_decision", &Args::new())));
+        let limits = mapped.is_some_and(|f| f.limits.are_known());
+        let id = if limits { "desktop.details.no_decision_limits" } else { "desktop.details.no_decision" };
+        lines.push(("decision", say(id, &Args::new())));
         lines
     }
 
@@ -1479,6 +1558,9 @@ impl Session {
             }
             let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
             self.dialog_step(done);
+        } else if let Some(part) = id.strip_prefix("viz.start/") {
+            let part = part.to_string();
+            self.press_start(&part);
         } else if id.starts_with(dialog::PALETTE) {
             if let Some(command) = command {
                 if self.is_busy() {
@@ -1724,7 +1806,17 @@ impl Session {
         let rows = tree.selection().iter().filter_map(|id| tree.row(id));
         rows.filter(|r| r.kind != "group").map(|r| EntityRef::new(r.entity_id.clone(), "element")).collect()
     }
-    fn show_dialog(&mut self, id: &str) {
+    /// The words of the application.
+    pub(crate) fn words(&self) -> &dyn UiText {
+        self.text.as_ref()
+    }
+    /// Sends a command and waits for its answer, whatever is shown of it.
+    pub(crate) fn ask(&mut self, command: &str, args: BTreeMap<String, CValue>) -> Result<Envelope, DesktopError> {
+        let command = CommandId::parse(command).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        Ok(self.bus.submit(command, CValue::Obj(args)))
+    }
+
+    pub(crate) fn show_dialog(&mut self, id: &str) {
         let shown = panel(id).and_then(|id| {
             let rect = WindowRect { x: 0, y: 0, width: 640, height: 480 };
             self.dock.float_panel(&id, 0, rect)?;
@@ -1792,6 +1884,9 @@ impl Session {
         if key == Key::Enter && self.is_busy() {
             return;
         }
+        if self.dialog() == Some(START_PANEL_ID) {
+            return self.start_key(key);
+        }
         let in_palette = self.dialog() == Some(dialog::PALETTE);
         let done = self.later(|s| {
             if in_palette {
@@ -1843,6 +1938,9 @@ impl Session {
     }
     pub(crate) fn focused_panel(&self) -> Option<String> {
         self.focus.as_ref().map(|f| f.panel_id().to_string())
+    }
+    pub(crate) fn focus_on(&mut self, widget: &str) {
+        self.focus = WidgetId::parse(widget).ok();
     }
     pub(crate) fn clear_focus(&mut self) {
         self.focus = None;
@@ -1901,7 +1999,10 @@ impl Session {
             Action::SetValue => {
                 let Some(value) = value else { return false };
                 self.focus = WidgetId::parse(widget).ok();
-                if widget == "viz.tree/filter" {
+                if widget == "viz.start/name" {
+                    self.set_start_name(value);
+                    true
+                } else if widget == "viz.tree/filter" {
                     lock(&self.tree).set_filter(value).is_ok()
                 } else if widget.starts_with("viz.tree/") && widget.ends_with("/rename") {
                     lock(&self.tree).set_rename_text(value);
@@ -2110,6 +2211,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
         hidden: msg("desktop.key.hidden")?,
+        searching: msg("desktop.view.searching")?,
         doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
         modes: [
@@ -2171,6 +2273,9 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         if let Some(why) = &chrome.fault {
             let why = ui.message(&text.fault, &Args::new().with_text("why", why));
             ui.text("fault", why, UiStyleToken::StatusNonconforms, raised);
+        }
+        if chrome.searching {
+            ui.text("searching", text.searching.clone(), UiStyleToken::TextPrimary, raised);
         }
         if let Some(value) = &chrome.hidden {
             let line = ui.message(&text.hidden, &Args::new().with_text("value", value));
@@ -2320,7 +2425,7 @@ mod tests {
         let still = compose(&mut session, &mut View3d::cpu(), &mut fonts, [900, 700], 1.).unwrap();
         let ax = session.ax_tree(&still.frame).unwrap();
         let line = ax.get_str("viz.viewport/key_outside").unwrap();
-        assert_eq!(line.name, "Outside the tolerance: 3 of 40 points");
+        assert_eq!(line.name, "Beyond the limits: 3 of 40 measured points, no decision");
         for (id, text) in [("outdated", "Out of date: compare again"), ("doubtful", "Doubtful alignment, see Details")]
         {
             assert_eq!(ax.get_str(&format!("viz.viewport/key_{id}")).unwrap().name, text);
@@ -2377,7 +2482,7 @@ mod tests {
         let source = fid_render::frame::graph::WgpuSource::new();
         for mut view in [View3d::cpu(), View3d::new(&source)] {
             let mut said = |session: &mut Session, mesh: &Mesh| {
-                session.scene.meshes = vec![mesh.clone()];
+                Arc::make_mut(&mut session.scene).meshes = vec![mesh.clone()];
                 session.restyle();
                 let still = compose(session, &mut view, &mut fonts, [900, 600], 1.).unwrap();
                 let ax = session.ax_tree(&still.frame).unwrap();

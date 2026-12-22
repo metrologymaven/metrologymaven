@@ -202,9 +202,11 @@ pub(super) fn paint(shade: Shade) -> Paint {
 /// The colour of a point. A point is too small for a pattern and takes one colour for it.
 pub(super) fn point(shade: Shade) -> Rgb {
     match shade.pattern {
-        // The key counts the points outside the limits and leads to the worst.
-        Pattern::Plain | Pattern::Outside => rgb(shade.colour),
-        Pattern::Beyond => rgb(shade.colour).map(|c| c * 0.2),
+        // The key counts the points outside the limits and leads to the worst. One beyond the scale is
+        // dark, inside the limits and outside.
+        Pattern::Plain | Pattern::Beyond | Pattern::Outside => {
+            rgb(shade.colour).map(|c| if shade.clamped { c * 0.2 } else { c })
+        }
         Pattern::NoData => rgb(NO_DATA_POINT),
     }
 }
@@ -300,6 +302,17 @@ pub(super) fn corner_normals(points: &[Point], triangles: &[[u32; 3]]) -> Vec<[P
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_beyond_the_scale_is_dark_whatever_the_limits_say() {
+        let of = |pattern, clamped| {
+            let class = fid_overlay::cmap::shade::Class::OutsideLimits;
+            point(Shade { colour: [200, 100, 50], pattern, class, distance: 1., clamped })
+        };
+        assert_eq!(of(Pattern::Outside, true), of(Pattern::Beyond, true));
+        assert_eq!(of(Pattern::Outside, false), rgb([200, 100, 50]));
+        assert!(of(Pattern::Outside, true)[0] < of(Pattern::Outside, false)[0] / 4.);
+    }
 
     #[test]
     fn a_cube_corner_keeps_three_normals_and_a_flat_sheet_one() {

@@ -100,7 +100,7 @@ fn ac2_a_project_that_is_not_there_is_an_error_with_its_code() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(said.starts_with("fid-desktop: bad_"), "{said}");
     assert!(!image.exists());
-    for wrong in [&[][..], &["root:a/b", "--size", "0x0"], &["root:a/b", "--wat"], &["root:a/b", "--scale", "20"]] {
+    for wrong in [&["root:a/b", "--size", "0x0"][..], &["root:a/b", "--wat"], &["root:a/b", "--scale", "20"]] {
         assert_eq!(run(wrong).status.code(), Some(2), "{wrong:?}");
     }
 }
@@ -1028,6 +1028,33 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     // Undone, it holds again.
     commit(&mut session, "journal.undo@1", &[]);
     assert_eq!(said(&mut session).0, ElementState::Current);
+}
+
+/// In a window the search for a free view runs beside it, and what it finds is shown when it comes.
+#[test]
+fn the_search_for_a_free_view_does_not_stop_the_window() {
+    let (_project, mut session) = project_with_map("search");
+    session.run_in_background(|| {});
+    session.finish();
+    // The first picture sets the camera.
+    still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let before = session.camera().live;
+    session.activate("viz.viewport/key_highest");
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/searching").is_some());
+    assert_eq!(session.camera().live, before, "nothing moves until something is found");
+    session.finish();
+    session.settle();
+    assert_ne!(session.camera().live, before);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&shown.frame).unwrap().get_str("viz.viewport/searching").is_none());
+    // Another look at the whole part gives the search up.
+    session.activate("viz.viewport/key_lowest");
+    session.activate("viz.viewport/fit");
+    session.finish();
+    let ax = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&ax.frame).unwrap().get_str("viz.viewport/searching").is_none());
 }
 
 /// What does not fit into a panel is read with the keys.

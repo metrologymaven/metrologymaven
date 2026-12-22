@@ -147,6 +147,16 @@ impl App {
         self.shown.as_ref().map_or(1., |s| s.window.scale_factor() as f32) * self.options.scale
     }
 
+    /// Puts the project that was chosen on the start screen into this window.
+    fn take_chosen(&mut self) {
+        let Some(mut next) = self.session.open_chosen() else { return };
+        let proxy = self.proxy.clone();
+        next.run_in_background(move || drop(proxy.send_event(Wake::Answered)));
+        self.session = next;
+        (self.frame, self.pointer) = (None, Pointer::default());
+        self.touch();
+    }
+
     fn redraw(&mut self) -> Result<(), DesktopError> {
         let Some(shown) = &self.shown else { return Ok(()) };
         let size = shown.window.inner_size();
@@ -444,6 +454,7 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.take_chosen();
         let moving = self.session.camera().anim.is_some();
         self.session.look_for_changes();
         let waiting = self.session.is_waiting();

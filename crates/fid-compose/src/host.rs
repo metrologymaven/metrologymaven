@@ -238,6 +238,11 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
+/// Whether a project folder can have this name on every system (`CORE.BUS.POL.FS`).
+pub fn is_folder_name(name: &str) -> bool {
+    fid_bus::policy::fs::plain_segment(name)
+}
+
 /// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
 /// unreadable setting gives no roots, so every handle is refused (fail closed).
 pub fn roots_from_settings() -> Roots {
@@ -412,6 +417,12 @@ impl InProcessHost {
     /// Whether the port is still open.
     pub fn is_port_open(&self) -> bool {
         self.port.is_some()
+    }
+
+    /// The names of the folders in which projects can be made, as they were approved.
+    pub fn export_roots(&self) -> Vec<String> {
+        let made_in = |r: &&fid_bus::policy::fs::Root| r.kind() == fid_bus::policy::fs::RootKind::Export;
+        self.roots.iter().filter(made_in).map(|r| r.id().as_str().to_string()).collect()
     }
 
     /// Whether a project is open.

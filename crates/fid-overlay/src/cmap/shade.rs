@@ -53,6 +53,8 @@ pub struct Shade {
     pub class: Class,
     /// Distance from nominal in metres, zero without data.
     pub distance: f64,
+    /// Beyond the range of a continuous map, whose end colour alone would look like a value within it.
+    pub clamped: bool,
 }
 impl Shade {
     /// The sample that stands for several: the highest class, and within it the largest distance.
@@ -140,7 +142,13 @@ pub fn shade_field(
     for (&bin, &v) in binned.bins.iter().zip(values) {
         if bin == NO_DATA {
             let colour = NO_DATA_COLOURS[0];
-            samples.push(Shade { colour, pattern: Pattern::NoData, class: Class::NoData, distance: 0. });
+            samples.push(Shade {
+                colour,
+                pattern: Pattern::NoData,
+                class: Class::NoData,
+                distance: 0.,
+                clamped: false,
+            });
             continue;
         }
         if !v.is_finite() {
@@ -165,6 +173,7 @@ pub fn shade_field(
             },
             class,
             distance: v.abs(),
+            clamped: beyond && !stepped,
         });
     }
     let mut key = Vec::new();

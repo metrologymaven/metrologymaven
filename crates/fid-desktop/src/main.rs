@@ -9,8 +9,9 @@ use fid_shell::ThemeId;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: fid-desktop <root:ID/PROJECT> [--write] [--theme light|dark|hc|floor] \
+const USAGE: &str = "usage: fid-desktop [root:ID/PROJECT] [--write] [--theme light|dark|hc|floor] \
 [--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png]\n\
+Without a project it shows the start screen: a new project and the recent ones.\n\
 On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
 
 struct Args {
@@ -58,14 +59,23 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
             _ => return Err(wrong("one project only")),
         }
     }
-    if out.project.is_empty() {
-        return Err(wrong("no project"));
-    }
     Ok(out)
 }
 
 fn run(args: Args) -> Result<(), DesktopError> {
-    let mut session = Session::open(&args.project, args.write)?;
+    let mut session = match args.project.as_str() {
+        "" => Session::start()?,
+        handle => match Session::open(handle, args.write) {
+            Ok(session) => session,
+            // Who starts the program by a click sees no terminal, so the window says why.
+            Err(e) if args.headless.is_none() => {
+                let mut start = Session::start()?;
+                start.could_not_open(handle, &e);
+                start
+            }
+            Err(e) => return Err(e),
+        },
+    };
     session.set_theme(args.theme);
     let scale = f32::from(args.scale) / 100.;
     let Some(path) = args.headless else {
