@@ -286,7 +286,8 @@ struct WrittenByTheBus;
 
 impl Handler for WrittenByTheBus {
     fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        let d = "a request is filed by calling the command that needs a person, not by this one";
+        let d = "a request is filed by calling the command that needs a person, not by this one; approving one is not \
+                 possible in this program yet";
         Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(d)).into())
     }
 }

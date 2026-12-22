@@ -313,6 +313,10 @@ fn indexes_are_kept_and_large_answers_are_refused() {
     let refusal = no(&mut t, "geo.query_radius", &far(41));
     assert!(refusal.contains("205000 neighbours are more than the 200000"), "{refusal}");
 
+    let many = CValue::Arr(vec![CValue::Arr(vec![CValue::Num(0.0); 3]); 10_001]);
+    let refusal = no(&mut t, "geo.query_knn", &[("element", s(&element)), ("k", CValue::Num(1.0)), ("points", many)]);
+    assert!(refusal.contains("too_many_queries"), "{refusal}");
+
     // A selection on what was placed in a frame that has moved gives no points.
     let part = frame(&mut t, "part", "world", "1");
     let placed = id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s("part"))]), "id");

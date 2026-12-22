@@ -23,6 +23,8 @@ use fid_bus::handler::{
     ValidParams,
 };
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
+use fid_bus::policy::fs::ROOTS_KEY;
+use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind;
 use fid_bus_api::{BusCall, PortKind};
 use fid_canon::CValue;
@@ -33,8 +35,8 @@ use fid_store::privacy::{
 };
 use fid_store::settings::{
     self, encode_record, list_to_value, list_values, plan_change, ActivityLog, Caller, ChangeEntry, FileStore,
-    JournalTarget, ListValuesParams, ProjectScope, ProjectValues, Scope, SettingWarning, SettingsCtx, SettingsError,
-    SettingsJournal, SettingsRegistry, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
+    JournalTarget, ListValuesParams, ListedValue, ProjectScope, ProjectValues, Scope, SettingWarning, SettingsCtx,
+    SettingsError, SettingsJournal, SettingsRegistry, Source, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
 
 use crate::compose::{host_time, invariant, WORKING_BRANCH};
@@ -56,6 +58,11 @@ impl SettingsFiles {
     pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
         let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
         Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)? })
+    }
+
+    /// What a reader of a setting outside a project reads from.
+    pub fn sources(&self) -> settings::Sources<'_> {
+        settings::Sources { project: None, user: &self.user, machine: &self.machine }
     }
 
     /// The files on a computer with this policy.
@@ -150,6 +157,31 @@ impl ProjectValues for ViewValues<'_> {
 
 // ------------------------------------------------------------------ handlers
 
+/// An agent, or whoever acts for one, is not told where the folders of the user are: a path often
+/// holds the name of a person. It works with `root:` handles.
+fn sees_no_paths(who: &Principal) -> bool {
+    who.kind() == PrincipalKind::Agent || who.on_behalf_of().is_some_and(|p| p.kind == PrincipalKind::Agent)
+}
+
+/// Replaces the folders in a row: an approved folder by its name, what it is for and whether it is
+/// there; the place of the results catalog by whether one is set.
+fn without_paths(row: &mut ListedValue) {
+    let text = |s: &str| CValue::Str(s.to_string());
+    if row.key == ROOTS_KEY {
+        let CValue::Arr(roots) = &mut row.value.0 else { return };
+        for root in roots {
+            let CValue::Obj(o) = root else { continue };
+            let there = match o.remove("path") {
+                Some(CValue::Str(path)) => std::path::Path::new(&path).is_dir(),
+                _ => false,
+            };
+            o.insert("usable".to_string(), CValue::Bool(there));
+        }
+    } else if row.key == fid_catalog::CATALOG_PATH_KEY && row.source_scope != Source::Default {
+        row.value.0 = text("(set; the folder is not shown to an agent)");
+    }
+}
+
 /// The bus appends the entry, so nothing may come here.
 struct BusCommits;
 
@@ -208,6 +240,7 @@ impl Command {
             BusError::Precondition(PreconditionReason::False, Detail::new(d))
         })?;
         let caller = self.caller(ctx)?;
+        let who = ctx.principal();
         let command = self.id.as_str();
         let (entry, result) = if [SHOW_PRIVACY, SET_TELEMETRY_CONSENT].contains(&command) {
             let description = TelemetryDescription::shipped().map_err(refusal)?;
@@ -246,7 +279,11 @@ impl Command {
             };
             if command == LIST_VALUES {
                 let params = ListValuesParams::from_value(params).map_err(refusal)?;
-                return Ok((Vec::new(), list_to_value(&list_values(&ctx, params).map_err(refusal)?)));
+                let mut rows = list_values(&ctx, params).map_err(refusal)?;
+                if sees_no_paths(who) {
+                    rows.iter_mut().for_each(without_paths);
+                }
+                return Ok((Vec::new(), list_to_value(&rows)));
             }
             plan_change(&ctx, command, params).map_err(refusal)?
         };

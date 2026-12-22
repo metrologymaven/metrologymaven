@@ -350,11 +350,11 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
-        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_under(&policy), composition)?;
-        if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
-            session.composition.set_catalog_path(path);
+        let mut composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        if kind == PortKind::Cli {
+            composition.set_one_command();
         }
+        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_under(&policy), composition)?;
         // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
         let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
@@ -364,6 +364,10 @@ impl InProcessHost {
         let machine = machine_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let (Some(user), Some(machine)) = (user, machine) {
             let files = SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?.with_policy(&policy);
+            // With a setting that names no file there is no catalog, rather than another one.
+            if let Ok((path, _)) = fid_catalog::configured_catalog_path(&files.sources()) {
+                session.composition.set_catalog_path(path);
+            }
             session = session.with_settings_files(files)?;
         }
         session.policy = policy;
@@ -646,7 +650,9 @@ fn make_journal(root: &Path) -> Result<(), HostError> {
     static N: AtomicU64 = AtomicU64::new(0);
     let failed = |e: &dyn fmt::Display| HostError::Internal(format!("the user's journal cannot be made: {e}"));
     let parent = root.parent().ok_or_else(|| failed(&"it has no folder"))?;
-    let name = format!(".journal-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    // Not the process alone: in a container it has the same number every time.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let name = format!(".journal-{}-{now}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     let new = parent.join(name);
     // A process that only looks whether it can write there removes an empty folder again.
     let mut made = Err(failed(&"no attempt"));
@@ -657,6 +663,9 @@ fn make_journal(root: &Path) -> Result<(), HostError> {
             break;
         }
     }
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+    }
     made?;
     // An empty folder in its place is what a first start that was cut off has left.
     let _ = std::fs::remove_dir(root);
@@ -665,7 +674,8 @@ fn make_journal(root: &Path) -> Result<(), HostError> {
         let _ = std::fs::remove_dir_all(&new);
         // Another process was first, and its journal is as good.
         if !root.join(fid_store::layout::FORMAT_FILE).is_file() {
-            return moved.map_err(|e| failed(&e));
+            let why = "the folder in its place holds something that is no journal; look at it and move it away";
+            return moved.map_err(|e| failed(&format!("{}: {why} ({e})", root.display())));
         }
     }
     Ok(())

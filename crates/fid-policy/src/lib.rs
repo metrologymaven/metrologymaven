@@ -184,27 +184,28 @@ impl ManagedPolicy {
         while let Some((group, table)) = tables.pop() {
             for (name, _) in table.iter() {
                 let Some((name, item)) = table.get_key_value(name) else { continue };
-                let line = line(name.span().or_else(|| item.span()));
+                // Counting lines takes as long as the file is, so only for an error.
+                let line = || line(name.span().or_else(|| item.span()));
                 let name = name.get();
                 // A dot inside a quoted name would make the name of another setting.
                 let key = if group.is_empty() { name.to_string() } else { format!("{group}.{name}") };
                 if name.contains('.') {
-                    return Err(PolicyFault::UnknownKey { key, line });
+                    return Err(PolicyFault::UnknownKey { key, line: line() });
                 }
                 if group.is_empty() && name == META {
                     meta(item, &line)?;
                 } else if schema.knows(&key) {
-                    let bad = |why| PolicyFault::BadValue { key: key.clone(), line, why };
+                    let bad = |why| PolicyFault::BadValue { key: key.clone(), line: line(), why };
                     let value = json(item).map_err(|why| bad(why.to_string()))?;
                     let value = schema.validate(&key, &value).map_err(|e| match e {
-                        SchemaError::UnknownKey => PolicyFault::UnknownKey { key: key.clone(), line },
+                        SchemaError::UnknownKey => PolicyFault::UnknownKey { key: key.clone(), line: line() },
                         SchemaError::BadValue(why) => bad(why),
                     })?;
                     locked.insert(key, value);
                 } else {
                     match item.as_table_like() {
                         Some(group) if !group.is_empty() => tables.push((key, group)),
-                        _ => return Err(PolicyFault::UnknownKey { key, line }),
+                        _ => return Err(PolicyFault::UnknownKey { key, line: line() }),
                     }
                 }
             }
@@ -277,13 +278,28 @@ pub fn effective<'v>(
 
 // ------------------------------------------------------------------ reading
 
+/// Whether there is a policy file at `path`, usable or not. A folder that is a link leading nowhere,
+/// such as a share that is not there now, is an error: nobody knows what it holds.
+pub fn present(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    for folder in path.ancestors().skip(1).filter(|f| !f.as_os_str().is_empty()) {
+        if std::fs::symlink_metadata(folder).is_ok() {
+            // Fails for a link that leads nowhere.
+            return std::fs::metadata(folder).map(|_| false);
+        }
+    }
+    Ok(false)
+}
+
 /// The bytes of the file, up to one more than allowed; `None` when nothing is there.
 fn read(path: &Path) -> Result<Option<Vec<u8>>, PolicyFault> {
     let io = |e: std::io::Error| PolicyFault::Io { kind: e.kind() };
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io(e)),
-        Ok(_) => {}
+    if !present(path).map_err(io)? {
+        return Ok(None);
     }
     // From here on something is there: also a link that leads nowhere is an error. Something that
     // is no file could make the program wait for ever.
@@ -319,17 +335,17 @@ fn line_at(bytes: &[u8], offset: usize) -> usize {
 }
 
 /// `[meta]` holds a description and nothing else.
-fn meta(item: &Item, line: &usize) -> Result<(), PolicyFault> {
+fn meta(item: &Item, line: &dyn Fn() -> usize) -> Result<(), PolicyFault> {
     let Some(table) = item.as_table_like() else {
-        return Err(PolicyFault::UnknownKey { key: META.to_string(), line: *line });
+        return Err(PolicyFault::UnknownKey { key: META.to_string(), line: line() });
     };
     for (name, item) in table.iter() {
         let key = format!("{META}.{name}");
         if name != "description" {
-            return Err(PolicyFault::UnknownKey { key, line: *line });
+            return Err(PolicyFault::UnknownKey { key, line: line() });
         }
         if !item.is_str() {
-            return Err(PolicyFault::BadValue { key, line: *line, why: "the description is a text".to_string() });
+            return Err(PolicyFault::BadValue { key, line: line(), why: "the description is a text".to_string() });
         }
     }
     Ok(())

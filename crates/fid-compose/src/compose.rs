@@ -408,6 +408,10 @@ impl Composition {
         self.free.settings.port = Some(port);
     }
 
+    pub(crate) fn set_one_command(&mut self) {
+        self.free.jobs.one_command = true;
+    }
+
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
         self.free.catalog_path = Some(path);
     }

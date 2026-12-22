@@ -38,7 +38,11 @@ const WAIT_SLICE: Duration = Duration::from_millis(50);
 
 /// The jobs of a process. The scheduler starts with the first job or question.
 #[derive(Clone, Default)]
-pub struct JobPool(Arc<OnceLock<Service>>);
+pub struct JobPool {
+    service: Arc<OnceLock<Service>>,
+    /// Whether the program ends with the command, as `fid` does.
+    pub(crate) one_command: bool,
+}
 
 #[derive(Clone)]
 struct Service {
@@ -48,20 +52,20 @@ struct Service {
 
 impl std::fmt::Debug for JobPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JobPool").field("started", &self.0.get().is_some()).finish()
+        f.debug_struct("JobPool").field("started", &self.service.get().is_some()).finish()
     }
 }
 
 impl JobPool {
     fn started(&self) -> Result<&Service, BusError> {
-        if let Some(service) = self.0.get() {
+        if let Some(service) = self.service.get() {
             return Ok(service);
         }
         let jobs = Jobs::new(JobsConfig::default(), Arc::new(NullLifecycleSink));
         let jobs = Arc::new(jobs.map_err(|e| invariant(&format!("the job scheduler did not start: {e}")))?);
         let service = Arc::new(JobService::new(Arc::clone(&jobs))?);
         // Another thread may have been first; its scheduler is the one that counts then.
-        Ok(self.0.get_or_init(|| Service { jobs, service }))
+        Ok(self.service.get_or_init(|| Service { jobs, service }))
     }
 
     /// The scheduler itself, for waiting on a job and taking its result.
@@ -109,7 +113,18 @@ pub(crate) fn roots_of(
     }
     // Parameters that cannot be read are refused by the bus before the precondition.
     let Ok(JobParams { job }) = JobParams::from_value(&call.params) else { return Ok(None) };
-    pool.service()?.cancel_context(&job_owner(principal)?, job).map(Some)
+    let context = pool.service()?.cancel_context(&job_owner(principal)?, job);
+    context.map(Some).map_err(|e| explained(pool, e))
+}
+
+/// A job that is not there, explained where none can be.
+fn explained(pool: &JobPool, e: BusError) -> BusError {
+    match e {
+        BusError::NotFound(reason, detail) if pool.one_command => {
+            BusError::NotFound(reason, Detail::new(&format!("{}; {NO_JOBS}", detail.as_untrusted_str())))
+        }
+        e => e,
+    }
 }
 
 struct Command {
@@ -118,6 +133,9 @@ struct Command {
     /// Whether an entry can be committed.
     journaled: bool,
 }
+
+/// What a program that ends with its command says about jobs.
+const NO_JOBS: &str = "this program keeps no jobs after it ends; a job runs within the command that started it";
 
 impl Command {
     fn wait(
@@ -143,6 +161,19 @@ impl Command {
         }
     }
 
+    /// [`Command::answer`]; a job that is not there is explained where none can be.
+    fn answered(
+        &self,
+        params: &CValue,
+        ctx: &HandlerCtx,
+        dry_run: bool,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        match self.answer(params, ctx, dry_run) {
+            Err(HandlerError::Refused(e)) => Err(explained(&self.pool, e).into()),
+            answer => answer,
+        }
+    }
+
     fn answer(
         &self,
         params: &CValue,
@@ -165,7 +196,12 @@ impl Command {
                 return Err(BusError::Precondition(PreconditionReason::False, Detail::new(d)).into());
             }
         }
-        let done = service.invoke(&caller, &self.id, params, &never)?;
+        let mut done = service.invoke(&caller, &self.id, params, &never)?;
+        if let CValue::Obj(o) = &mut done.result {
+            if self.pool.one_command && matches!(o.get("jobs"), Some(CValue::Arr(jobs)) if jobs.is_empty()) {
+                o.insert("note".to_string(), CValue::Str(NO_JOBS.to_string()));
+            }
+        }
         let event = |effect: commands::JournalEffect| -> Result<Event, BusError> {
             let body = [("job".to_string(), CValue::Str(effect.job.to_string()))].into();
             Ok(Event::new(EventType::new(effect.event_type)?, CValue::Obj(body)))
@@ -181,7 +217,7 @@ impl Handler for Command {
     }
 
     fn run(&self, _: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        self.answer(params.value(), ctx, false).map(|(events, _)| events)
+        self.answered(params.value(), ctx, false).map(|(events, _)| events)
     }
 
     fn run_extended(
@@ -191,22 +227,22 @@ impl Handler for Command {
         ctx: &HandlerCtx,
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
-        self.answer(params.value(), ctx, caps.dry_run()).map(|(e, r)| HandlerOutcome::with_result(e, r))
+        self.answered(params.value(), ctx, caps.dry_run()).map(|(e, r)| HandlerOutcome::with_result(e, r))
     }
 }
 
-fn register(set: &mut HandlerSet, pool: &JobPool, journaled: bool) -> Result<(), BusError> {
+fn register(set: &mut HandlerSet, parts: &FreeParts, journaled: bool) -> Result<(), BusError> {
     for def in commands::command_defs().map_err(|e| invariant(&format!("{SHOW_STATUS}: {e}")))? {
         let id = format!("{}@{}", def.id, def.major);
-        set.register(def, Box::new(Command { id, pool: pool.clone(), journaled }))?;
+        set.register(def, Box::new(Command { id, pool: parts.jobs.clone(), journaled }))?;
     }
     Ok(())
 }
 
 pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
-    register(set, &parts.jobs, false)
+    register(set, parts, false)
 }
 
 pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    register(set, &parts.free.jobs, matches!(parts.free.life.open, Some(Open::Writable { .. })))
+    register(set, &parts.free, matches!(parts.free.life.open, Some(Open::Writable { .. })))
 }

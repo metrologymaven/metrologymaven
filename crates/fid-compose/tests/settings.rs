@@ -204,3 +204,68 @@ fn the_journal_of_the_user_is_made_once() {
         assert_eq!(left.len(), 2, "{left:?}");
     }
 }
+
+/// An agent never learns where the approved folders are, from no answer and no refusal; a person does.
+#[test]
+fn an_agent_sees_no_folder() {
+    let base = temp_dir("settings-paths").join("home-of-jane.doe");
+    let project = new_project(&base);
+    std::fs::create_dir_all(base.join("machine")).unwrap();
+    let root =
+        |id: &str, path: &Path| obj(&[("id", s(id)), ("kind", s("export")), ("path", s(path.to_str().unwrap()))]);
+    let list = CValue::Arr(vec![root("work", &base), root("gone", &base.join("gone"))]);
+    let values = obj(&[("bus.fs_roots", list.clone())]);
+    let write = |file: &str, values: CValue| {
+        std::fs::create_dir_all(base.join(file).parent().unwrap()).unwrap();
+        let file_value = obj(&[("format", s("fid-settings/1")), ("values", values)]);
+        std::fs::write(base.join(file), fid_canon::to_canonical_bytes(&file_value).unwrap()).unwrap();
+    };
+    write("machine/settings.json", values);
+    write("user/settings.json", obj(&[("stats.catalog_path", s(base.join("catalog.db").to_str().unwrap()))]));
+    let open = |kind| {
+        let files = SettingsFiles::new(base.join("user/settings.json"), base.join("machine/settings.json")).unwrap();
+        let roots = fid_bus::policy::fs::Roots::from_value(&list).unwrap();
+        let mut h = host(plain_host(), kind, roots).with_settings_files(files).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let mut agent = open(PortKind::Mcp);
+    let listed = send(&mut agent, "settings.list_values@1", obj(&[]));
+    let shown = format!("{listed:?}");
+    assert!(shown.contains("\"work\"") && !shown.contains("jane.doe"), "{shown}");
+    let CValue::Arr(rows) = listed.result.unwrap() else { panic!() };
+    let row = rows.iter().find(|r| text_at(r, &["key"]).as_deref() == Some("bus.fs_roots")).unwrap();
+    let CValue::Obj(row) = row else { panic!() };
+    let seen = |id: &str, usable| obj(&[("id", s(id)), ("kind", s("export")), ("usable", CValue::Bool(usable))]);
+    assert_eq!(row["value"], CValue::Arr(vec![seen("work", true), seen("gone", false)]));
+
+    let handle = |h: &str| obj(&[("source", s(h))]);
+    let nowhere = s("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    let raw = base.join("in.3mf");
+    for (command, params) in [
+        ("project.open_project@1", handle("root:gone/p")),
+        ("project.open_project@1", handle("root:work/none")),
+        ("project.open_project@1", handle("root:work/p")),
+        ("project.open_project@1", handle("root:work/../x")),
+        ("import.mesh_3mf@1", handle("root:work/in.3mf")),
+        ("import.mesh_3mf@1", handle("root:gone/in.3mf")),
+        ("registry.diff_manifests@1", obj(&[("a", s("root:work/a.json")), ("b", s("root:gone/b.json"))])),
+        ("geo.describe_element@1", obj(&[("element", nowhere.clone())])),
+        ("project.describe_element@1", obj(&[("id", nowhere)])),
+        ("project.list_projects@1", obj(&[])),
+        ("project.create_group@1", obj(&[("name", s("g"))])),
+        ("settings.show_privacy@1", obj(&[])),
+        ("journal.list_entries@1", obj(&[])),
+        ("stats.query_results@1", obj(&[])),
+    ] {
+        let shown = format!("{:?}", send(&mut agent, command, params));
+        assert!(!shown.contains("jane.doe"), "{command}: {shown}");
+    }
+    // The refusal of a raw path does not say more than what was sent.
+    let refused = send(&mut agent, "import.mesh_3mf@1", handle(raw.to_str().unwrap()));
+    assert!(!refused.error.unwrap().message.contains("jane.doe"));
+    drop(agent);
+    let shown = format!("{:?}", send(&mut open(PortKind::Cli), "settings.list_values@1", obj(&[])));
+    assert!(shown.contains("jane.doe"));
+    assert!(project.exists());
+}

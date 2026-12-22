@@ -156,7 +156,8 @@ fn two_manifests_are_compared() {
 fn an_ordinary_project_says_what_it_has() {
     let pc = Computer::with_project("facts-empty");
     let before = pc.entries();
-    assert!(list(&pc.run(&["device", "show-devices"]), "sources").is_empty());
+    let devices = pc.run(&["device", "show-devices"]);
+    assert!(list(&devices, "sources").is_empty() && text(&devices, "note").contains("connects to no device"));
     assert!(list(&pc.done(None, &["device", "show-devices"]).1, "sources").is_empty());
     let profile = pc.run(&["sign", "show-profile"]);
     assert_eq!((text(&profile, "name"), text(&profile, "origin")), ("lean".into(), "default".into()));

@@ -1126,7 +1126,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let points_array = obj([
         ("type", text("array")),
         ("items", point3_schema()),
-        ("maxItems", CValue::Num(MAX_INLINE_QUERIES as f64)),
+        // The command refuses more with a code of its own, `too_many_queries`.
+        ("description", text("Query points in metres, at most 10000.")),
     ]);
 
     let knn_params = obj([

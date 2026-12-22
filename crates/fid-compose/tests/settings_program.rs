@@ -130,10 +130,12 @@ fn a_new_process_has_no_jobs() {
     let pc = Computer::with_project("jobs-program");
     for project in [None, Some("root:work/p")] {
         let listed = pc.done(project, &["job", "list-jobs"]).1;
-        assert_eq!(listed, common::obj(&[("jobs", CValue::Arr(Vec::new()))]));
+        let CValue::Obj(listed) = listed else { panic!("{listed:?}") };
+        assert_eq!(listed["jobs"], CValue::Arr(Vec::new()));
+        assert!(matches!(&listed["note"], CValue::Str(why) if why.contains("keeps no jobs after it ends")));
         for command in ["show-status", "wait-job", "cancel-job"] {
-            let (code, _) = pc.refused(project, &["job", command, "--job", "0190a3b2-0000-7000-8000-000000000001"]);
-            assert_eq!(code, ErrorCode::NotFound, "{command}");
+            let (code, why) = pc.refused(project, &["job", command, "--job", "0190a3b2-0000-7000-8000-000000000001"]);
+            assert!(code == ErrorCode::NotFound && why.contains("keeps no jobs"), "{command}: {code:?} {why}");
         }
     }
 }
@@ -193,6 +195,8 @@ fn a_policy_file_that_cannot_be_used_stops_the_program() {
         ("[report]\ngrid_pitch = 'wide'", "line 2: report.grid_pitch: "),
         ("[privacy]\ntelemetry_consent = { consent = true }", "a policy can switch telemetry off and not on"),
         ("[report", "line 1: "),
+        ("[bus]\nfs_roots = [{ id = 'work', kind = 'export', path = 'work' }]", "line 2: bus.fs_roots: "),
+        ("[stats]\ncatalog_path = 'here.sqlite'", "line 2: stats.catalog_path: "),
     ] {
         std::fs::write(&policy, text).unwrap();
         for command in [&["project", "create-group", "--name", "g"][..], &["settings", "list-values"]] {
@@ -203,4 +207,19 @@ fn a_policy_file_that_cannot_be_used_stops_the_program() {
     }
     std::fs::remove_file(&policy).unwrap();
     assert_eq!(pc.entries(), entries);
+}
+
+/// The results catalog is where the setting says, or the policy, and nowhere else.
+#[test]
+fn the_catalog_is_where_the_setting_says() {
+    let pc = Computer::new("catalog-place");
+    let (own, shared) = (pc.base.join("home/own.sqlite"), pc.base.join("home/shared.sqlite"));
+    let set = ["settings", "set-value", "--key", "stats.catalog_path", "--scope", "user", "--value"];
+    pc.done(None, &[&set[..], &[&format!("\"{}\"", own.display())]].concat());
+    pc.done(None, &["stats", "query-results"]);
+    assert!(own.is_file() && !pc.base.join("home/.local/share/fiducial").exists());
+    let policy = format!("[stats]\ncatalog_path = '{}'\n", shared.display());
+    std::fs::write(pc.base.join("etc/fiducial/policy.toml"), policy).unwrap();
+    pc.done(None, &["stats", "query-results"]);
+    assert!(shared.is_file());
 }

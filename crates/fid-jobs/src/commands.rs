@@ -627,7 +627,19 @@ fn list_result_schema() -> CValue {
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
         ("required", strs(&["jobs"])),
-        ("properties", obj([("jobs", obj([("type", text("array")), ("items", status_body(None))]))])),
+        (
+            "properties",
+            obj([
+                ("jobs", obj([("type", text("array")), ("items", status_body(None))])),
+                (
+                    "note",
+                    obj([
+                        ("type", text("string")),
+                        ("description", text("Why the list is empty, in a program that keeps no jobs.")),
+                    ]),
+                ),
+            ]),
+        ),
     ])
 }
 

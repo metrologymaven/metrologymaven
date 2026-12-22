@@ -110,6 +110,8 @@ fn ac3_to_ac5_a_file_that_cannot_be_used_is_an_error() {
         let link = dir.0.join("link.toml");
         std::os::unix::fs::symlink(dir.0.join("nowhere"), &link).unwrap();
         assert_eq!(ManagedPolicy::load(&link, &Settings, true).unwrap_err().fault.code(), "io");
+        // Neither is a folder that is a link leading nowhere the same as none.
+        assert_eq!(ManagedPolicy::load(&link.join("policy.toml"), &Settings, true).unwrap_err().fault.code(), "io");
     }
 }
 

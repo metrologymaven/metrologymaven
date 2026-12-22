@@ -2,11 +2,14 @@
 //!
 //! [`managed_policy`] reads it against the settings that this program declares. A file that cannot be
 //! used stops the program before anything is run ([`crate::InProcessHost::for_process`]). The values
-//! are given to the settings files ([`fid_store::settings::FileStore::with_managed`]), so every
-//! reader of a setting gets them and nobody can change them.
+//! are given to the settings files ([`fid_store::settings::FileStore::with_managed`]), so whatever
+//! reads a setting in this program gets them, and nobody can change them. A setting that nothing
+//! here reads yet, such as those of the viewer, is locked for the programs that do.
 
+use fid_bus::policy::fs::{Roots, ROOTS_KEY};
 use fid_canon::CValue;
-use fid_policy::{policy_path, ManagedPolicy, SchemaError, SettingsSchema};
+use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
+use fid_policy::{policy_path, present, ManagedPolicy, SchemaError, SettingsSchema};
 use fid_store::privacy::TELEMETRY_CONSENT_KEY;
 use fid_store::settings::{validate_value, SettingsRegistry};
 
@@ -30,6 +33,14 @@ impl SettingsSchema for Declared {
         if key == TELEMETRY_CONSENT_KEY && !off(value) {
             return Err(SchemaError::BadValue("a policy can switch telemetry off and not on".to_string()));
         }
+        // What the schema of a setting does not say; the reader of it would refuse the value later.
+        if key == ROOTS_KEY {
+            Roots::from_value(value).map_err(|e| SchemaError::BadValue(e.to_string()))?;
+        }
+        if key == CATALOG_PATH_KEY {
+            catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k))
+                .map_err(|e| SchemaError::BadValue(e.to_string()))?;
+        }
         Ok(value.clone())
     }
 }
@@ -47,10 +58,11 @@ fn administrator() -> bool {
 pub fn managed_policy() -> Result<ManagedPolicy, HostError> {
     let failed = |detail: String| HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail, holder: None };
     let Some(path) = policy_path(std::env::consts::OS, |k| std::env::var_os(k)) else {
-        return Ok(ManagedPolicy::default());
+        return Err(failed("the folder of the policy file is unknown: ProgramData is not set".to_string()));
     };
     // Without a file there is nothing to check, and the settings need not be collected.
-    if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    let unread = |e: std::io::Error| failed(format!("the policy file {} cannot be read: {e}", path.display()));
+    if !present(&path).map_err(unread)? {
         return Ok(ManagedPolicy::default());
     }
     let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
