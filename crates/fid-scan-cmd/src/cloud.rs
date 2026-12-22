@@ -243,7 +243,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 (false, true) => Neighbourhood::Radius(a.num("radius")?),
                 _ => return Err(bad()),
             };
-            normals::estimate_into(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask, cloud.sparse.as_deref())?
+            normals::estimate_into(c, q, hood, a.num_or_default(id, "rank_threshold")?, mask, cloud.sparse.as_deref())?
         } else {
             let mode = if a.string("mode") == Ok("propagate") {
                 Orientation::Propagate {
@@ -252,7 +252,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                         "y" => 1,
                         _ => 2,
                     },
-                    k: a.size("k").unwrap_or(12),
+                    k: a.num_or_default(id, "k")? as usize,
                 }
             } else {
                 Orientation::Sensor {
@@ -312,7 +312,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             "cloud.subsample_curvature" => Method::Curvature {
                 min_spacing: a.num("min_spacing")?,
                 max_spacing: a.num("max_spacing")?,
-                k: a.size("k").unwrap_or(16),
+                k: a.num_or_default(id, "k")? as usize,
             },
             _ => return Err(bad()),
         };

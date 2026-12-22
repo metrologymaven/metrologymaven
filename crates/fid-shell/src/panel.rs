@@ -971,6 +971,14 @@ impl PanelUi {
         });
     }
 
+    /// Runs `body` with the widget-ID prefix of the panel alone: for controls that stand beside a widget
+    /// and have an ID of their own kind.
+    pub fn at_top(&mut self, body: impl FnOnce(&mut PanelUi)) {
+        let scopes = std::mem::take(&mut self.scopes);
+        body(self);
+        self.scopes = scopes;
+    }
+
     /// Runs `body` with `segment` pushed as a stable widget-ID prefix scope (`<panel_id>/<scope...>/<key>`).
     pub fn with_scope(&mut self, segment: &str, body: impl FnOnce(&mut PanelUi)) {
         self.push_scope(segment);

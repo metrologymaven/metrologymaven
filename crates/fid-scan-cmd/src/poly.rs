@@ -109,7 +109,7 @@ pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Querie
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
     let c = &cloud.data;
-    let max_invalid = a.num("max_invalid_normal_fraction").unwrap_or(0.05);
+    let max_invalid = a.num_or_default("mesh.polygonize_cloud", "max_invalid_normal_fraction")?;
     let h = a.num("resolution")?;
     let g = a.num("max_gap")?;
     let limit = a.num("max_deviation").unwrap_or(h / 2.);

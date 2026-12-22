@@ -122,9 +122,9 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         let action = match id {
             "mesh.smooth" => Action::Smooth {
                 max_displacement: a.num("max_displacement")?,
-                iterations: u32::try_from(a.int("iterations").unwrap_or(10)).map_err(|_| invalid())?,
-                lambda: a.num("lambda").unwrap_or(0.5),
-                mu: a.num("mu").unwrap_or(-0.53),
+                iterations: a.num_or_default(id, "iterations")? as u32,
+                lambda: a.num_or_default(id, "lambda")?,
+                mu: a.num_or_default(id, "mu")?,
             },
             "mesh.remove_spikes" => Action::Spikes { threshold: a.num("threshold")? },
             "mesh.remove_noise" => Action::Noise {

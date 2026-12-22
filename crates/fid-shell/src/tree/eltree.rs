@@ -542,6 +542,10 @@ impl ElementTree {
     pub fn row(&self, id: &str) -> Option<&TreeRowModel> {
         self.node(id).ok().map(|n| &n.row)
     }
+    /// All rows, also those that are not shown now.
+    pub fn rows(&self) -> impl Iterator<Item = &TreeRowModel> {
+        self.nodes.iter().map(|n| &n.row)
+    }
     /// How many rows the tree holds, shown or not.
     pub fn len(&self) -> usize {
         self.nodes.len()

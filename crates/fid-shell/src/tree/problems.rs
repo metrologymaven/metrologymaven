@@ -950,6 +950,15 @@ fn prefill_scalar_field(
     const MAX_EXACT_F64_UINT: u64 = crate::palette::MAX_SAFE_JSON_INT as u64;
 
     let active_spec = unwrap_nullable_spec_local(field_spec);
+    // A number without a unit is in the unit of the schema, whatever unit an empty field starts with.
+    if let (FieldKind::Quantity { default_unit, si_unit, .. }, false) =
+        (&active_spec.kind, matches!(value, CValue::Obj(_)))
+    {
+        let unit = if default_unit.is_empty() { si_unit } else { default_unit };
+        if !unit.is_empty() && form.set_unit(path, unit.clone()).is_err() {
+            return false;
+        }
+    }
     let ok = match value {
         CValue::Str(text) => match &active_spec.kind {
             FieldKind::EntityRef { target } => {

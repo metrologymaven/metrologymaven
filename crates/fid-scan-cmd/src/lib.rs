@@ -3,7 +3,9 @@
 mod args;
 mod cloud;
 mod compare;
+mod defaults;
 pub use compare::SURFACE_BIN;
+pub use defaults::default_number;
 mod mesh;
 mod overlap_view;
 pub use overlap_view::ChunkedScan;

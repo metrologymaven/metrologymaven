@@ -27,6 +27,9 @@
 //! - **Reusable generator:** [`FormSpec::from_field_schema`] and [`CommandForm::render_ui`] power
 //!   both the Command Palette form panel (`viz.palette.form`) and `VIZ.SHELL.TREE.INSPECT` editors.
 
+mod help;
+pub use help::{FormChoice, FormHelp};
+
 use crate::a11y::{CheckedState, LiveRegion, ReasonCode, MAX_KEY_SEGMENT_BYTES, MAX_WIDGET_ID_SEGMENTS};
 use crate::bus::ShellBus;
 use crate::error::{DockError, FormError, L10nError, PaletteError};
@@ -105,6 +108,13 @@ const MSG_FORM_NULL_TOGGLE: &str = "form.field.null_toggle";
 const MSG_FORM_VARIANT_LABEL: &str = "form.field.variant_label";
 const MSG_FORM_READONLY_BADGE: &str = "form.field.readonly_badge";
 
+const MSG_FORM_MORE: &str = "form.more.open";
+const MSG_FORM_LESS: &str = "form.more.close";
+const MSG_FORM_DEFAULT: &str = "form.field.default";
+const MSG_FORM_MISSING: &str = "form.field.missing";
+const MSG_FORM_CLEAR: &str = "form.field.clear";
+const MSG_FORM_NO_CHOICE: &str = "form.field.no_choice";
+const MSG_FORM_WRONG: &str = "form.field.wrong";
 const MSG_ERR_REQUIRED: &str = "form.error.required";
 const MSG_ERR_UNIT_MISMATCH: &str = "form.error.unit_kind_mismatch";
 const MSG_ERR_AMBIGUOUS_NUM: &str = "form.error.ambiguous_number";
@@ -4413,6 +4423,7 @@ pub struct CommandForm {
     form_errors: Vec<FormValidationError>,
     last_validated_valid: bool,
     last_envelope: Option<Envelope>,
+    shown: help::Shown,
 }
 
 /// What [`CommandForm::validate_node`] hands on to every value.
@@ -4500,6 +4511,7 @@ impl CommandForm {
             form_errors: Vec::new(),
             last_validated_valid: false,
             last_envelope: None,
+            shown: help::Shown::default(),
         };
         // Pre-populate validation errors if schema had unsupported constructs.
         if !form.spec.unsupported.is_empty() {
@@ -5653,6 +5665,9 @@ impl CommandForm {
         ui.with_scope(cmd_scope, |ui| {
             self.render_node_fields(ui, &self.spec.root, &self.values, &[], "", &mut aux);
         });
+        if !self.shown.folded.is_empty() {
+            self.render_more(ui, &mut aux);
+        }
 
         // Render auxiliary unit selectors under `<panel_id>/unit/<command_id>/<path...>` (non-`@` top scope).
         if !aux.units.is_empty() {
@@ -5687,24 +5702,8 @@ impl CommandForm {
             });
         }
 
-        // Render inline field errors under `<panel_id>/error/<command_id>/<path...>` (non-`@` top scope),
-        // deduplicated by sanitized widget path so Nullable/Union wrappers never emit duplicates.
-        if !aux.errors.is_empty() {
-            ui.with_scope("error", |ui| {
-                ui.with_scope(cmd_scope, |ui| {
-                    let mut seen_errors: BTreeSet<Vec<String>> = BTreeSet::new();
-                    for (segs, err) in &aux.errors {
-                        if !seen_errors.insert(sanitized_clamped_segs(segs)) {
-                            continue;
-                        }
-                        let loc = LocalizedText::new(err.message_id.clone(), err.message.as_str());
-                        with_nested_scopes(ui, segs, |ui, leaf| {
-                            ui.ax_live_status(leaf, loc, LiveRegion::Polite);
-                        });
-                    }
-                });
-            });
-        }
+        // What is wrong with a value that is not in a parameter.
+        self.render_errors(ui, &aux.errors);
 
         // Render selection pick, union variant, map key label & repeatable array controls under `<panel_id>/ctrl/...`.
         if !aux.picks.is_empty()
@@ -5839,6 +5838,107 @@ impl CommandForm {
         });
     }
 
+    /// The optional parameters behind their control, and all of them when it is open.
+    fn render_more<'s>(&'s self, ui: &mut PanelUi, aux: &mut FormAuxControls<'s>) {
+        let open = self.shows_more();
+        let id = if open { MSG_FORM_LESS } else { MSG_FORM_MORE };
+        if let Ok(id) = MessageId::parse(id) {
+            let count = i64::try_from(self.shown.folded.len()).unwrap_or(i64::MAX);
+            let label = ui.message(&id, &Args::new().with_ui_number("count", UiNumber::Count(count)));
+            let state = if open { "expanded" } else { "collapsed" };
+            ui.with_scope("ctrl", |ui| ui.ax_action("more", label, self.spec.command.clone(), state));
+        }
+        let (true, FieldKind::Object { fields, .. }, FieldValue::Object(map)) =
+            (open, &self.spec.root.kind, &self.values)
+        else {
+            return;
+        };
+        ui.with_scope(self.spec.command.as_str(), |ui| {
+            for (child, scope) in fields.iter().zip(object_child_render_scopes(fields)) {
+                if let (true, Some(value)) = (self.shown.folded.contains(&child.name), map.get(&child.name)) {
+                    self.render_parameter(ui, child, value, scope, aux);
+                }
+            }
+        });
+    }
+
+    /// A parameter with everything that belongs to it directly below: its values while they are listed,
+    /// what it is for, and what is wrong with it.
+    fn render_parameter<'s>(
+        &'s self,
+        ui: &mut PanelUi,
+        spec: &FormFieldSpec,
+        value: &FieldValue,
+        scope: String,
+        aux: &mut FormAuxControls<'s>,
+    ) {
+        let (path, segs) = (spec.name.as_str(), [scope]);
+        self.render_node_fields(ui, spec, value, &segs, path, aux);
+        let command = self.spec.command.as_str();
+        ui.at_top(|ui| {
+            if let Some((segs, path)) = aux.choosing.take().zip(self.shown.choosing.as_deref()) {
+                let (all, chosen) = (self.choices(path), self.chosen(path));
+                let clear = self.can_clear(path);
+                let of = self.spec.field_at(path).unwrap_or(spec);
+                let name = resolve_label_or_fallback(ui, &of.label_id, &of.fallback_label);
+                ui.with_scope("ctrl", |ui| {
+                    ui.with_scope("choose", |ui| {
+                        ui.with_scope(command, |ui| render_choices(ui, name, &segs, &all, chosen, clear))
+                    });
+                });
+            }
+            let used = self.shown.help.defaults.get(path).and_then(|used| {
+                let id = MessageId::parse(MSG_FORM_DEFAULT).ok()?;
+                Some(ui.message(&id, &Args::new().with_text("value", used)).as_str().to_string())
+            });
+            // What must be chosen by name needs no word about IDs.
+            let chosen = spec.required && self.shown.help.choices.contains_key(path);
+            let purpose = spec.description.as_deref().filter(|_| !chosen && !self.shown.folded.is_empty());
+            if let Some(hint) = combine_descriptions(purpose, used.as_deref()) {
+                let hint = LocalizedText::new(spec.label_id.clone(), hint.as_str());
+                ui.with_scope("hint", |ui| {
+                    ui.with_scope(command, |ui| {
+                        with_nested_scopes(ui, &segs, |ui, leaf| {
+                            ui.text(leaf, hint, UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
+                        });
+                    });
+                });
+            }
+            let wrong = std::mem::take(&mut aux.errors);
+            self.render_errors(ui, &wrong);
+        });
+    }
+
+    /// What is wrong, each with the name of its field, as `<panel_id>/error/<command_id>/<path...>`.
+    /// A field in a wrapper has one line only.
+    fn render_errors(&self, ui: &mut PanelUi, wrong: &[(Vec<String>, &FormValidationError)]) {
+        if wrong.is_empty() {
+            return;
+        }
+        ui.with_scope("error", |ui| {
+            ui.with_scope(self.spec.command.as_str(), |ui| {
+                let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
+                for (segs, err) in wrong {
+                    if !seen.insert(sanitized_clamped_segs(segs)) {
+                        continue;
+                    }
+                    let name = self.spec.field_at(&err.path);
+                    let name = name.map(|f| resolve_label_or_fallback(ui, &f.label_id, &f.fallback_label));
+                    let missing = err.kind == FormValidationKind::Required;
+                    let id = MessageId::parse(if missing { MSG_FORM_MISSING } else { MSG_FORM_WRONG });
+                    let said = match (name, id) {
+                        (Some(name), Ok(id)) => {
+                            let args = Args::new().with_text("field", name.as_str());
+                            ui.message(&id, &args.with_text("problem", err.message.as_str()))
+                        }
+                        _ => LocalizedText::new(err.message_id.clone(), err.message.as_str()),
+                    };
+                    with_nested_scopes(ui, segs, |ui, leaf| ui.ax_live_status(leaf, said, LiveRegion::Polite));
+                }
+            });
+        });
+    }
+
     fn render_node_fields<'s>(
         &'s self,
         ui: &mut PanelUi,
@@ -5867,11 +5967,15 @@ impl CommandForm {
             match (&spec.kind, value) {
                 (FieldKind::Object { fields, .. }, FieldValue::Object(map)) => {
                     let child_scopes = object_child_render_scopes(fields);
-                    for (child, scope) in fields.iter().zip(child_scopes) {
+                    let (first, others): (Vec<_>, Vec<_>) = fields
+                        .iter()
+                        .zip(child_scopes)
+                        .filter(|(child, _)| !self.shown.folded.contains(&child.name))
+                        .partition(|(child, _)| self.shown.help.choices.contains_key(&child.name));
+                    // What a command is for comes before how it does it.
+                    for (child, scope) in first.into_iter().chain(others) {
                         if let Some(cv) = map.get(&child.name) {
-                            let child_segs = vec![scope];
-                            let child_err = join_path(err_path, &child.name);
-                            self.render_node_fields(ui, child, cv, &child_segs, &child_err, aux);
+                            self.render_parameter(ui, child, cv, scope, aux);
                         }
                     }
                     return;
@@ -5900,6 +6004,25 @@ impl CommandForm {
         };
         let label = resolve_label_or_fallback(ui, &spec.label_id, &spec.fallback_label);
         let err_reason = field_err.and_then(|e| e.reason_code.clone());
+        let choosing = self.shown.choosing.as_deref() == Some(err_path);
+        if choosing {
+            aux.choosing = Some(segs.to_vec());
+        }
+
+        if let Some(all) = self.shown.help.choices.get(err_path) {
+            // What is not among them is shown as it is.
+            let known = self.chosen(err_path).and_then(|at| all.get(at)).map(|c| c.label.clone());
+            let shown = known.unwrap_or_else(|| match value {
+                FieldValue::Text(t) => t.clone(),
+                FieldValue::EntityRef { id, .. } => id.clone().unwrap_or_default(),
+                _ => String::new(),
+            });
+            let desc = combine_descriptions(spec.description.as_deref(), field_err.map(|e| e.message.as_str()));
+            let (required, read_only) = (spec.required, spec.read_only);
+            let id = Some(spec.label_id.clone());
+            ui.ax_combobox_described(leaf_key, label, &shown, choosing, required, read_only, desc.as_deref(), None, id);
+            return;
+        }
 
         match (&spec.kind, value) {
             (FieldKind::Nullable { inner }, FieldValue::Nullable { explicit_null, inner: iv }) => {
@@ -5939,7 +6062,10 @@ impl CommandForm {
                     err_reason,
                     Some(spec.label_id.clone()),
                 );
-                aux.units.push((segs.to_vec(), quantity_kind.clone(), unit.clone(), allowed_units.clone()));
+                // A plain number has nothing to choose.
+                if allowed_units.len() > 1 || unit != "1" {
+                    aux.units.push((segs.to_vec(), quantity_kind.clone(), unit.clone(), allowed_units.clone()));
+                }
             }
             (FieldKind::Number { .. }, FieldValue::Number(text))
             | (FieldKind::Integer { .. }, FieldValue::Integer(text)) => {
@@ -6013,7 +6139,7 @@ impl CommandForm {
                     leaf_key,
                     label,
                     val_str,
-                    false,
+                    choosing,
                     spec.required,
                     spec.read_only,
                     field_err.map(|e| e.message.as_str()),
@@ -6219,6 +6345,8 @@ struct AuxVariantSelector {
 
 #[derive(Default)]
 struct FormAuxControls<'s> {
+    /// Where the field is whose values are listed.
+    choosing: Option<Vec<String>>,
     units: Vec<(Vec<String>, String, String, Vec<String>)>,
     errors: Vec<(Vec<String>, &'s FormValidationError)>,
     picks: Vec<Vec<String>>,
@@ -6697,6 +6825,53 @@ fn combine_descriptions(a: Option<&str>, b: Option<&str>) -> Option<String> {
         (None, Some(y)) => Some(y.to_string()),
         (None, None) => None,
     }
+}
+
+/// The values of a parameter to choose from, one row each.
+fn render_choices(
+    ui: &mut PanelUi,
+    name: LocalizedText,
+    segs: &[String],
+    all: &[FormChoice],
+    chosen: Option<usize>,
+    clear: bool,
+) {
+    let count = |n: usize| u32::try_from(n).ok();
+    with_nested_scopes(ui, segs, |ui, leaf| {
+        ui.ax_list(leaf, name, "choices", |ui| {
+            ui.with_scope(leaf, |ui| {
+                if all.is_empty() {
+                    if let Ok(none) = MessageId::parse(MSG_FORM_NO_CHOICE) {
+                        ui.text("none", none, UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
+                    }
+                }
+                if let (true, Ok(none)) = (clear, MessageId::parse(MSG_FORM_CLEAR)) {
+                    let none = ui.message(&none, &Args::empty());
+                    ui.ax_list_item_described("clear", none, None, true, Some(false), None, None, None, "choice");
+                }
+                for (at, choice) in all.iter().enumerate() {
+                    let position = Some(crate::AxPositionMeta {
+                        position_in_set: count(at + 1),
+                        size_of_set: count(all.len()),
+                        ..crate::AxPositionMeta::default()
+                    });
+                    let label = crate::UntrustedText::from_content(&choice.label);
+                    let picked = Some(chosen == Some(at));
+                    ui.ax_list_item_described(
+                        &at.to_string(),
+                        label,
+                        None,
+                        true,
+                        picked,
+                        None,
+                        None,
+                        position,
+                        "choice",
+                    );
+                }
+            });
+        });
+    });
 }
 
 fn with_nested_scopes(ui: &mut PanelUi, segs: &[String], emit: impl FnOnce(&mut PanelUi, &str)) {

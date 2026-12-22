@@ -237,8 +237,13 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
         )
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
-    let field =
-        run_target(p, nominal, target_sel, is_actual, a.num("min_valid_normal_fraction").unwrap_or(0.95), |target| {
+    let field = run_target(
+        p,
+        nominal,
+        target_sel,
+        is_actual,
+        a.num_or_default("compare.surface_actual", "min_valid_normal_fraction")?,
+        |target| {
             let provenance = FieldProvenance {
                 method,
                 max_distance_m: a.num("max_distance")?,
@@ -261,7 +266,8 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
                 &AtomicBool::new(false),
             )
             .map_err(|e| Error::with(e.code(), e.to_string()))
-        })?;
+        },
+    )?;
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let report = obj([
         ("valid", CValue::Num(stats.valid as f64)),
