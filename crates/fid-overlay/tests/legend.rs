@@ -85,6 +85,13 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
     let l = legend_of(&inch, &inch, FIELD).unwrap();
     assert_eq!((l.unit.symbol(), l.rows[1].lower.as_deref()), ("in", Some("+0.007874")));
     assert_eq!(l.rows[1].upper.as_deref(), Some("+0.019685"));
+    let CValue::Obj(told) = l.to_value() else { panic!() };
+    assert_eq!((told.get("edges_rounded"), object.get("edges_rounded")), (Some(&CValue::Bool(true)), None));
+    // An edge that would be written as zero, and two that would be written alike.
+    for (from, to) in [("0.0002\"", "0.00000001\""), ("0.0002\"", "0.000499999\"")] {
+        let near = inch.replace(from, to);
+        assert_eq!(legend_of(&near, &near, FIELD), Err(Error::Unit), "{near}");
+    }
 }
 
 #[test]
@@ -218,7 +225,7 @@ fn the_facts_say_what_a_picture_can_hide() {
     let shading = shade_field(&spec, &catalogue, &bins(&spec, FIELD), &values(), known).unwrap();
     let facts = Facts::of(&shading.samples, known, false);
     let lines = facts.lines(spec.input().display_unit).unwrap();
-    assert_eq!(lines, ["5 of 1 244 points beyond the limits", "Largest deviation 1.0000 mm"]);
+    assert_eq!(lines, ["5 of 1 244 points outside the tolerance", "Largest deviation 1.0000 mm"]);
     let none = Facts::of(&[], Limits::default(), false).lines(spec.input().display_unit).unwrap();
     assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale", "No point has a value"]);
     // Without a legend the points without data are counted here, and several elements have their names.

@@ -12,7 +12,7 @@ use super::{
     model::{Field, Template},
 };
 use crate::{
-    legend::{edge, length, length_beside, linear, Error, Look, Pen, PANEL, PLAIN, QUIET, TEXT},
+    legend::{edge, length_beside, linear, Error, Look, Pen, PANEL, PLAIN, QUIET, TEXT},
     status::{self, DisplayState, Evidence, Interpretation, Provenance, Theme},
 };
 use fid_geo_frame::LengthUnit;
@@ -120,9 +120,14 @@ pub struct Content {
 /// Longest name that is written whole.
 const NAME: usize = 40;
 
-/// A name in letters that the font has. One that is not written as it is gets `mark`, so that
+/// The end of an ID. Its beginning is a time, which elements that were made together share.
+pub fn mark(id: &Uuid) -> String {
+    let id = id.to_string();
+    id.get(id.len().saturating_sub(8)..).unwrap_or_default().to_owned()
+}
+/// A name in letters that the font has. One that is not written as it is gets the end of `id`, so that
 /// two of them can still be told apart.
-pub fn written(text: &str, pen: &Pen, mark: Uuid) -> String {
+pub fn written(text: &str, pen: &Pen, id: Uuid) -> String {
     let mut out: String = text.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
     if text.chars().nth(NAME).is_some() {
         out.truncate(out.char_indices().nth(NAME - 3).map_or(out.len(), |(i, _)| i));
@@ -131,7 +136,7 @@ pub fn written(text: &str, pen: &Pen, mark: Uuid) -> String {
     if out == text {
         return out;
     }
-    format!("{out} [{}]", mark.to_string().chars().take(8).collect::<String>())
+    format!("{out} [{}]", mark(&id))
 }
 /// A note in rows. All of it, however long: it says what the value cannot be read without.
 fn broken(note: &str, pen: &Pen) -> Vec<String> {
@@ -262,11 +267,9 @@ fn limits_row(mut line: Line, tolerance: Option<Tolerance>, unit: LengthUnit) ->
     // As `length` shows centimetres and feet.
     let unit = if matches!(unit, LengthUnit::Cm | LengthUnit::Ft) { LengthUnit::Mm } else { unit };
     for limit in [limits.lower, limits.upper].into_iter().flatten() {
-        let (text, formatter) = match edge(&limit.to_string(), unit) {
-            Ok(text) => (text, None),
-            // An inch is no power of ten.
-            Err(_) => (length(limit.to_f64().map_err(|_| Error::Unit)?, unit)?.0, Some(FormatterId::LENGTH_V1)),
-        };
+        let text = edge(&limit.to_string(), unit)?;
+        // Other units only move the decimals that were given; inches are rounded by the kernel.
+        let formatter = matches!(unit, LengthUnit::In).then_some(FormatterId::LENGTH_V1);
         let bare = text.trim_start_matches('+').to_owned();
         let above = !bare.starts_with('-') && bare.contains(|c| ('1'..='9').contains(&c));
         line.numbers.push(Number { text: bare, plus: of == Limited::Deviation && above, formatter });

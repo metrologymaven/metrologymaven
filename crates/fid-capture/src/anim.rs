@@ -172,15 +172,32 @@ fn axes([x, y, z, w]: Quat) -> (Point, Point) {
     let back = [2. * (x * z + y * w), 2. * (y * z - x * w), 1. - 2. * (x * x + y * y)];
     (back, up)
 }
-fn between(a: &Camera, b: &Camera, t: f64) -> Option<Camera> {
+/// The camera between two. With `around` the target keeps its place beside that point in the axes of the
+/// picture, so that a free area beside a legend stays free while the camera turns.
+fn between(a: &Camera, b: &Camera, t: f64, around: Option<Point>) -> Option<Camera> {
     let mix = |x: f64, y: f64| x + (y - x) * t;
-    let (back, up) = axes(slerp(quaternion(basis(a))?, quaternion(basis(b))?, t)?);
+    let (from, to) = (quaternion(basis(a))?, quaternion(basis(b))?);
+    let turned = slerp(from, to, t)?;
+    let (back, up) = axes(turned);
     let length = |c: &Camera| {
         let d = sub(c.target_m, c.eye_m);
         f::sqrt(dot(d, d)).ok()
     };
     let reach = mix(length(a)?, length(b)?);
-    let target_m: Point = std::array::from_fn(|i| mix(a.target_m[i], b.target_m[i]));
+    let target_m: Point = match around {
+        None => std::array::from_fn(|i| mix(a.target_m[i], b.target_m[i])),
+        Some(centre) => {
+            let frame = |q: Quat| {
+                let (back, up) = axes(q);
+                [cross(up, back), up, back]
+            };
+            let beside = |c: &Camera, q: Quat| frame(q).map(|axis| dot(sub(c.target_m, centre), axis));
+            let (p, q) = (beside(a, from), beside(b, to));
+            let by: [f64; 3] = std::array::from_fn(|k| mix(p[k], q[k]));
+            let now = frame(turned);
+            std::array::from_fn(|i| centre[i] + (0..3).map(|k| by[k] * now[k][i]).sum::<f64>())
+        }
+    };
     let projection = match (a.projection, b.projection) {
         (Projection::Perspective { fov_y_rad: p }, Projection::Perspective { fov_y_rad: q }) => {
             Projection::Perspective { fov_y_rad: mix(p, q) }
@@ -202,9 +219,11 @@ fn between(a: &Camera, b: &Camera, t: f64) -> Option<Camera> {
 }
 
 /// `frames` frames per pair of neighbours. Every saved view is shown exactly, and once: the first
-/// pair has it at both ends, each later one only at its end. What is looked at and its
-/// distance move linearly and orientations by spherical interpolation; clips, visibility and the rest change at a saved view.
-pub fn path(views: &[ViewState], frames: u32) -> Result<Vec<ViewState>, AnimError> {
+/// pair has it at both ends, each later one only at its end. What is looked at and its distance move
+/// linearly and orientations by spherical interpolation; clips, visibility and the rest change at a
+/// saved view. With `around`, for views that were framed to show everything around that point, what is
+/// looked at moves linearly in the axes of the picture instead.
+pub fn path(views: &[ViewState], frames: u32, around: Option<Point>) -> Result<Vec<ViewState>, AnimError> {
     if views.len() < 2 || frames < 2 {
         return Err(AnimError::InvalidPath);
     }
@@ -219,7 +238,7 @@ pub fn path(views: &[ViewState], frames: u32) -> Result<Vec<ViewState>, AnimErro
                 b.clone()
             } else {
                 let t = f64::from(at) / f64::from(of);
-                let camera = between(&a.camera, &b.camera, t).ok_or(AnimError::InvalidPath)?;
+                let camera = between(&a.camera, &b.camera, t, around).ok_or(AnimError::InvalidPath)?;
                 ViewState { camera, ..a.clone() }
             });
         }

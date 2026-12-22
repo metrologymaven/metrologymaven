@@ -14,7 +14,7 @@ use fid_overlay::{
     status::{DisplayState, Evidence, Interpretation, Provenance},
 };
 use fid_project::Uuid;
-use fid_scan_cmd::{Judged, Label, Project};
+use fid_scan_cmd::{Judged, Label};
 use fid_view::{
     draw::{cross, dot, sub, Mesh, Point, Scene},
     state::ViewState,
@@ -77,16 +77,16 @@ fn source(id: Uuid, label: &Label, place: &dyn Fn(Point) -> Option<Point>) -> Op
 const LEAST_PART: f64 = 0.35;
 
 impl Labels {
-    /// The labels that were read from `field`.
+    /// Those of `all` that were read from `field`.
     pub fn of(
         field: Uuid,
-        project: &Project,
+        all: impl Iterator<Item = (Uuid, Label)>,
         unit: LengthUnit,
         place: &dyn Fn(Point) -> Option<Point>,
     ) -> Result<Self, Refusal> {
         let pen = Pen::new()?;
         let mut contents = Vec::new();
-        for (id, mut label) in project.labels().filter(|(_, l)| l.source == field) {
+        for (id, mut label) in all.filter(|(_, l)| l.source == field) {
             // Pictures show no decision before the decisions at comparison points are accepted: the value stays.
             // A label on a comparison has none today, so this only keeps it that way.
             label.judged = None;
@@ -169,6 +169,7 @@ impl Labels {
     /// Every label with what it says and whether it is in the picture.
     pub fn record(&self) -> V {
         let hidden: Vec<Uuid> = self.placed.iter().flat_map(Placed::hidden).collect();
+        let covered: Vec<Uuid> = self.placed.iter().flat_map(Placed::covered).collect();
         let line = |l: &fid_overlay::label::draw::Line| {
             let numbers = l.numbers.iter().map(|n| if n.plus { format!("+{}", n.text) } else { n.text.clone() });
             obj([
@@ -187,7 +188,8 @@ impl Labels {
                 ("lines", V::Arr(c.lines.iter().map(line).collect())),
                 ("state", c.state.map_or(V::Null, |s| text(s.name()))),
                 ("remarks", V::Arr(c.remarks.iter().map(|r| text(r)).collect())),
-                ("shown", V::Bool(!hidden.contains(&c.id))),
+                ("shown", V::Bool(!hidden.contains(&c.id) && !covered.contains(&c.id))),
+                ("covered", V::Bool(covered.contains(&c.id))),
             ])
         };
         V::Arr(self.contents.iter().map(one).collect())
@@ -267,6 +269,22 @@ mod tests {
         );
         assert_eq!(c.remarks.join(" "), "interpretation: provisional after 1 of 200 points were left out by a person");
         assert!(c.remarks.iter().all(|r| r.len() <= 40));
+    }
+
+    /// Whatever a label says about a decision, a picture shows its value and nothing else.
+    #[test]
+    fn no_decision_reaches_a_picture() {
+        let all = [(Uuid::from_u128(3), label()), (Uuid::from_u128(4), Label { stale: true, ..label() })];
+        let other = Uuid::from_u128(7);
+        assert!(Labels::of(other, all.clone().into_iter(), LengthUnit::Mm, &Some).unwrap().contents.is_empty());
+        let labels = Labels::of(Uuid::from_u128(1), all.into_iter(), LengthUnit::Mm, &Some).unwrap();
+        let states: Vec<_> = labels.contents.iter().map(|c| c.state).collect();
+        assert_eq!(states, [None, Some(DisplayState::Stale)]);
+        let said = format!("{:?}", labels.record());
+        for word in ["CONFORM", "Conform", "conform", "Flatness", "0.1\"", "provisional"] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+        assert!(said.contains("0.1000"), "{said}");
     }
 
     #[test]

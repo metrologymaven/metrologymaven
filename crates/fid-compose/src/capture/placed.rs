@@ -175,9 +175,11 @@ pub(super) fn of(
     Ok(Some(Placed { pose: bound.unwrap_or(*pose), notes, record }))
 }
 
-/// The notes on all the fields whose colours a picture of the project's geometry shows.
+/// The notes on all the fields whose colours a picture of the project's geometry shows. An element that
+/// has no colours there has no note.
 pub(super) fn of_all(
     snapshot: &Snapshot,
+    pictured: &dyn Fn(&Uuid) -> bool,
     poses: &Poses,
     state: &dyn StateView,
     ctx: &HandlerCtx,
@@ -186,7 +188,9 @@ pub(super) fn of_all(
     let mut shown = BTreeMap::new();
     for id in &snapshot.map_order {
         if let Some(Element::Field { actual, .. }) = snapshot.project.elements.get(id) {
-            shown.insert(*actual, *id);
+            if pictured(actual) {
+                shown.insert(*actual, *id);
+            }
         }
     }
     let (mut notes, mut records) = (Vec::new(), BTreeMap::new());

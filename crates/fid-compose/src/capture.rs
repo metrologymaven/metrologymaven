@@ -46,7 +46,7 @@ use fid_overlay::{
         shade::{shade_field, Limits, Shade, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
-    label::draw::written,
+    label::draw::{mark, written},
     legend::{self, Facts, Legend, NotePanel, Pen},
 };
 use fid_pick::Target;
@@ -106,6 +106,7 @@ impl From<Refusal> for HandlerError {
         e.0.into()
     }
 }
+#[cfg_attr(test, derive(Debug))]
 struct Refusal(BusError);
 impl From<AnimError> for Refusal {
     fn from(e: AnimError) -> Self {
@@ -230,7 +231,7 @@ impl Subject {
     /// Says it when a few points far from all the others decide how small everything is.
     fn look_for_strays(&mut self) {
         if framing::strays(&self.points()) {
-            self.hints.push("a few points far from the part make it small in the picture".to_owned());
+            self.hints.push("a few points far from all others make the rest small in the picture".to_owned());
         }
     }
 
@@ -312,7 +313,9 @@ impl Subject {
             let panel = NotePanel::new(said, facts, pen, view)?;
             let mesh = panel.draw(pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
-            self.about.insert("facts".into(), V::Arr(facts.iter().map(|f| text(f)).collect()));
+            let words = |all: &[String]| V::Arr(all.iter().map(|w| text(w)).collect());
+            let told = [("facts".to_owned(), words(facts)), ("notes".to_owned(), words(said))];
+            self.about.extend(told);
         }
         if let Some(labels) = &self.labels {
             self.scene.meshes.extend(labels.draw(view, &mut self.ids)?);
@@ -371,7 +374,7 @@ fn field_subject(
         ("alignment".to_owned(), placed.record),
     ]);
     let labels = with_labels.then(|| {
-        labels::Labels::of(id, &state.project, input.display_unit, &|p| {
+        labels::Labels::of(id, state.project.labels(), input.display_unit, &|p| {
             Transform::Rigid(placed.pose).apply_point(&p).ok()
         })
     });
@@ -405,15 +408,24 @@ fn field_subject(
 
 /// What a viewer knows an element by: its name in the project.
 fn name_of(id: &Uuid, state: &dyn StateView) -> String {
-    let id = id.to_string();
-    let entity = EntityId::new(&id).ok().and_then(|id| state.entity(&id));
+    let entity = EntityId::new(&id.to_string()).ok().and_then(|id| state.entity(&id));
     match entity.map(|e| e.body) {
         Some(V::Obj(body)) => match body.get("name") {
             Some(V::Str(name)) => name.clone(),
-            _ => id.chars().take(8).collect(),
+            _ => mark(id),
         },
-        _ => id.chars().take(8).collect(),
+        _ => mark(id),
     }
+}
+/// Names as they are written, each once: those that are alike get the ends of their IDs, or the whole IDs.
+fn told_apart(mut names: Vec<(Uuid, String)>) -> Vec<String> {
+    for whole in [false, true] {
+        let all: Vec<_> = names.iter().map(|(_, n)| n.clone()).collect();
+        for (id, name) in names.iter_mut().filter(|(_, n)| all.iter().filter(|a| *a == n).count() > 1) {
+            *name = format!("{name} [{}]", if whole { id.to_string() } else { mark(id) });
+        }
+    }
+    names.into_iter().map(|(_, n)| n).collect()
 }
 
 /// The notes of all parts, each once.
@@ -512,12 +524,16 @@ impl Shared {
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
         let mut about = BTreeMap::new();
         // What the colours are drawn on: a field measured on other samples than these is not shown.
-        let shown = |(id, _): &(&Uuid, &Vec<Shade>)| targets.contains_key(*id);
+        let coloured = |id: &Uuid| {
+            let count = |t: &fid_pick::Target| views::interactive::samples(&t.geometry);
+            targets.get(id).map(count) == colours.get(id).map(|c| c.len() as u64)
+        };
+        let shown = |(id, _): &(&Uuid, &Vec<Shade>)| coloured(id);
         let mapped = colours.iter().any(|c| shown(&c));
         let mut notes = None;
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
-            let (said, records) = placed::of_all(&snapshot, &self.poses, state, ctx)?;
+            let (said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
             about.insert("alignments".to_owned(), records);
             let mut facts = Vec::new();
             for (id, shades) in colours.iter().filter(shown) {
@@ -526,18 +542,11 @@ impl Shared {
                 // Of several fields of one element the one whose map was set last is shown.
                 let field = snapshot.map_order.iter().rfind(of).and_then(|f| snapshot.color_maps.get(f));
                 let unit = field.ok_or_else(|| missing("unknown_color_map"))?.input().display_unit;
-                facts.push((*id, name_of(id, state), Facts::of(shades, Limits::default(), surface), unit));
+                facts.push((id, name_of(id, state), Facts::of(shades, Limits::default(), surface), unit));
             }
             let pen = Pen::new().map_err(Refusal::from)?;
-            // Two elements of one name are told apart by the beginning of their IDs.
-            let twice = |name: &str| facts.iter().filter(|(_, n, ..)| n == name).count() > 1;
-            let named = facts.iter().map(|(id, name, facts, unit)| {
-                let mut shown = written(name, &pen, *id);
-                if twice(name) && !shown.ends_with(']') {
-                    shown = format!("{shown} [{}]", id.to_string().chars().take(8).collect::<String>());
-                }
-                (shown, facts.clone(), *unit)
-            });
+            let names = told_apart(facts.iter().map(|(id, name, ..)| (**id, written(name, &pen, **id))).collect());
+            let named = names.into_iter().zip(facts).map(|(name, (_, _, facts, unit))| (name, facts, unit));
             let facts = legend::fact_lines(&named.collect::<Vec<_>>()).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen });
         }
@@ -659,7 +668,13 @@ impl Animation {
             .iter()
             .map(|f| self.0.subject(*f, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
-        parts.iter_mut().for_each(Subject::look_for_strays);
+        let framed = match &path {
+            None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
+            Some(names) => names.iter().any(|n| n.starts_with("fit:")),
+        };
+        if framed {
+            parts.iter_mut().for_each(Subject::look_for_strays);
+        }
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
@@ -678,9 +693,13 @@ impl Animation {
                 anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
             Some(names) => {
+                // Views that were framed here have the part beside the legend, and it stays there.
+                let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
+                let around = names.iter().all(|n| n.starts_with("fit:")).then(|| BoundingSphere::from_points(&points));
+                let around = around.flatten().map(|s| s.center_m);
                 let views =
                     names.iter().map(|n| self.0.view(n, &store, &parts, size, true)).collect::<Result<Vec<_>, _>>()?;
-                anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
+                anim::path(&views, each.unwrap_or(2), around).map_err(Refusal::from)?
             }
         };
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
@@ -1052,6 +1071,22 @@ mod tests {
 
     /// A corner beyond the scale, one within it and one without data, in every order: the window and a
     /// capture show the same field in the same colours, and both the corner that must be seen.
+    /// Elements that were imported together have IDs that begin alike.
+    #[test]
+    fn alike_names_are_told_apart() {
+        let id = |end: u128| Uuid::from_u128(0x0190_a3b2_0000_7000_8000_0000_0000_0000 + end);
+        let pen = Pen::new().unwrap();
+        let long = |end: &str| format!("{}{end}", "Housing of the front axle, left side ".repeat(2));
+        let given = [(1, "Scan 1".to_owned()), (2, "Scan 1".into()), (3, long("A")), (4, long("B")), (5, "Hub".into())];
+        let names = told_apart(given.iter().map(|(i, n)| (id(*i), written(n, &pen, id(*i)))).collect());
+        assert_eq!(names[..2], ["Scan 1 [00000001]", "Scan 1 [00000002]"]);
+        assert_eq!(names[4], "Hub");
+        let different: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(different.len(), 5, "{names:?}");
+        let same_end = told_apart(vec![(id(1), "A".into()), (id((1 << 40) + 1), "A".into())]);
+        assert_ne!(same_end[0], same_end[1]);
+    }
+
     #[test]
     fn a_capture_has_the_colours_of_the_window() {
         let mut seen = std::collections::BTreeSet::new();

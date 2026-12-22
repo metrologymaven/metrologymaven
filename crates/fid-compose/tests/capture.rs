@@ -17,6 +17,7 @@ use fid_project::Uuid;
 use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, Outcome};
 use fid_types::{CommandId, Digest};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn n(v: f64) -> V {
@@ -971,10 +972,10 @@ fn a_screenshot_has_the_labels_of_its_field() {
         done(&base, "compare.point_add_labels_extremes@1", obj(&[("extremes", text(&extremes))]));
     };
     labelled(&before, 1.);
-    let shot = |field: &str, labels: bool| {
+    let shot_from = |field: &str, labels: bool, view: &str| {
         let overlays = obj(&[("legend", V::Bool(true)), ("labels", V::Bool(labels))]);
         let params = obj(&[
-            ("view", text("fit:isometric")),
+            ("view", text(view)),
             ("width", n(1600.)),
             ("height", n(900.)),
             ("field", text(field)),
@@ -987,6 +988,7 @@ fn a_screenshot_has_the_labels_of_its_field() {
         let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
         (of("image_digest"), m, words(find(&result, "notes").unwrap()))
     };
+    let shot = |field: &str, labels: bool| shot_from(field, labels, "fit:isometric");
     // This field has none, and the picture says so.
     assert!(shot(&field, true).2.contains(&"no labels on this field".to_owned()));
     labelled(&field, 3.);
@@ -1014,6 +1016,15 @@ fn a_screenshot_has_the_labels_of_its_field() {
         "{shown:?} {wanted}"
     );
     assert_ne!(picture, shot(&field, false).0);
+    let counts = |m: &BTreeMap<String, V>| ["all", "covered", "hidden"].map(|k| find(&m["label_counts"], k).cloned());
+    assert_eq!(counts(&m), [labels.len() as f64, 0., 0.].map(|n| Some(V::Num(n))));
+    assert!(find(&m["legend"], "remarks").is_none());
+    // From the front the points lie behind a wall of the part: said at the label and in the legend.
+    let (behind, m, _) = shot_from(&field, true, "fit:front");
+    assert_eq!(words(find(&m["legend"], "remarks").unwrap()), ["Open mark: point behind the surface"]);
+    if let Ok(to) = std::env::var("BEHIND_PNG") {
+        std::fs::write(to, behind).unwrap();
+    }
     if let Ok(to) = std::env::var("LABELS_PNG") {
         std::fs::write(to, picture).unwrap();
     }
@@ -1046,6 +1057,13 @@ fn the_map_that_was_set_last_is_the_one_that_is_shown() {
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
         let m = fid_canon::parse(&object(&dir, &text_at(&e.result.unwrap(), &["manifest_digest"]).unwrap())).unwrap();
         let facts = words(find(&m, "facts").unwrap());
+        // The counts and the largest value are those of this comparison alone, and so are the colours.
+        let e = send(&mut files(&base), SHOT, picture(Some(&fields[i].0), false));
+        let alone = e.result.unwrap();
+        let alone = fid_canon::parse(&object(&dir, &text_at(&alone, &["manifest_digest"]).unwrap())).unwrap();
+        assert_eq!(facts, words(find(&alone, "facts").unwrap()), "{i}");
+        let doubts = words(find(&m, "notes").unwrap());
+        assert_eq!(doubts.contains(&"shown where it was measured".to_owned()), i != 0, "{i}: {doubts:?}");
         let largest = facts.iter().find(|l| l.contains("argest")).unwrap_or_else(|| panic!("{facts:?}"));
         assert!(largest.contains(&format!(" {unit}")), "{i}: {facts:?}");
         assert_eq!(find(&m, "alignments").map(|a| format!("{a:?}").contains(&fields[i].0)), Some(true), "{i}: {m:?}");

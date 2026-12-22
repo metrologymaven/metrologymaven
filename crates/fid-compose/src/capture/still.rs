@@ -46,10 +46,12 @@ impl Screenshot {
         };
         let with = [overlays.flag("legend")?, overlays.flag("labels")?];
         let mut subject = self.0.subject(args.text("field")?, with, state, ctx, &mut None)?;
-        subject.look_for_strays();
+        let name = args.text("view")?.unwrap_or("main");
+        if name.starts_with("fit:") {
+            subject.look_for_strays();
+        }
         let store = self.0.views(state)?;
-        let mut view =
-            self.0.view(args.text("view")?.unwrap_or("main"), &store, std::slice::from_ref(&subject), size, false)?;
+        let mut view = self.0.view(name, &store, std::slice::from_ref(&subject), size, false)?;
         subject.place_labels(&view)?;
         subject.bind(&mut view)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;

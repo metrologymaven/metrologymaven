@@ -125,6 +125,21 @@ fn every_number_is_the_string_of_the_kernel() {
     }
 }
 
+/// Limits in inches are rounded by the kernel, and the record says so; in millimetres they are as given.
+#[test]
+fn rounded_limits_name_the_formatter() {
+    let template = Template::new(vec![Field::Tolerance]).unwrap();
+    for (unit, texts, by) in [
+        (LengthUnit::In, ["-0.003937", "0.003937"], Some(FormatterId::LENGTH_V1)),
+        (LengthUnit::Mm, ["-0.1", "0.1"], None),
+    ] {
+        let c = resolve(&source(0), &template, unit, &Pen::new().unwrap()).unwrap();
+        let numbers = &c.lines[0].numbers;
+        assert_eq!(numbers.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), texts);
+        assert!(numbers.iter().all(|n| n.formatter == by), "{numbers:?}");
+    }
+}
+
 /// A value just beyond its limit does not read as the limit, and a size has no plus.
 #[test]
 fn a_value_beyond_its_limit_is_seen_to_be_beyond() {
@@ -193,7 +208,7 @@ fn any_name_can_be_drawn() {
     for name in ["\u{6e2c}\u{5b9a}\u{70b9}", "a\u{202e}b", "tab\there", "", long.as_str(), "\u{1f600}"] {
         let c = say(&Source { name: Some(name.into()), ..source(4) }, &[Field::Name, Field::Deviation]);
         let shown = &c.lines[0].words;
-        assert!(shown == name || shown.ends_with(" [00000000]"), "{shown}");
+        assert!(shown == name || shown.ends_with(" [00000005]"), "{shown}");
         assert!(measure(&c, &pen, 20.).unwrap()[0] < 700., "{shown}");
     }
 }

@@ -48,6 +48,15 @@ pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState
     Ok((name.clone(), view))
 }
 
+pub(crate) fn samples(element: &GeometryElement) -> u64 {
+    match element {
+        GeometryElement::Mesh(m) => m.vertex_count(),
+        GeometryElement::PointCloud(c) => c.len(),
+        GeometryElement::PointSet(c) => c.len(),
+        GeometryElement::CadBody(_) => 0,
+    }
+}
+
 /// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
 const BODY: [f32; 3] = [0.3, 0.65, 0.9];
 
@@ -60,12 +69,7 @@ pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Sce
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
         let colour = if mapped_view { colour::rgb(NEIGHBOUR_COLOUR) } else { BODY };
         // A field measured on other samples than these is not drawn on them.
-        let samples = match &t.geometry {
-            GeometryElement::Mesh(m) => m.vertex_count(),
-            GeometryElement::PointCloud(c) => c.len(),
-            GeometryElement::PointSet(c) => c.len(),
-            GeometryElement::CadBody(_) => 0,
-        };
+        let samples = samples(&t.geometry);
         let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
         let tint = |i: u64| mapped.and_then(|c| c.get(usize::try_from(i).ok()?)).copied();
         let point = |i: u64, position: Option<[f64; 3]>| -> Result<Sprite, BusError> {

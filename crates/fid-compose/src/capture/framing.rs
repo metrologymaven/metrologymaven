@@ -134,8 +134,8 @@ pub(super) fn strays(points: &[Point]) -> bool {
     points.len() >= 1000 && all > 3. * most
 }
 
-/// Points all over a sphere. A flight passes its middle nearer than its ends, so its ends keep the distance
-/// that the sphere needs.
+/// Points all over a sphere: from every side it takes the same room, so a camera that keeps its distance
+/// keeps it in the picture.
 pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
     let step = |i: i32, k: i32| f64::from(i / 7i32.pow(k as u32) % 7 - 3);
     (0..343).map(move |i| [step(i, 0), step(i, 1), step(i, 2)]).filter(|d| *d != [0.; 3]).map(move |d| {
@@ -408,6 +408,32 @@ mod tests {
         let part: Vec<Point> = (0..5000).map(|i| [f64::from(i) * 1e-4, f64::from(i % 7) * 1e-3, 0.]).collect();
         assert!(!strays(&part) && !strays(&part[..500]) && !strays(&[]));
         assert!(strays(&[part, vec![[0., 0., 5.]]].concat()));
+    }
+
+    #[test]
+    fn a_flight_never_goes_behind_the_legend() {
+        let centre = [0.02, -0.01, 0.03];
+        for (size, left) in [([1920, 1080], 562.), ([1080, 1920], 368.), ([1080, 1080], 368.)] {
+            let framed = |eye: Point| {
+                let mut view = fid_view::state::default_view_state(size[0], size[1]);
+                view.camera = camera(eye);
+                let seen = [view.camera];
+                closer(&mut view.camera, &seen, &Cloud::of(around(centre, 0.1)), size, [left, 0.]);
+                view
+            };
+            for other in [[1., 0., 0.], [0., 1., 0.]] {
+                let ends = [framed([0., -1., 0.]), framed(other)];
+                for view in fid_capture::anim::path(&ends, 31, Some(centre)).unwrap() {
+                    for p in around(centre, 0.1) {
+                        let [x, y] = pixel(&view.camera, p, size);
+                        assert!(
+                            x > left && x < f64::from(size[0]) && y > 0. && y < f64::from(size[1]),
+                            "{size:?} {x} {y}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

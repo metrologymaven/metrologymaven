@@ -105,7 +105,7 @@ impl Facts {
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
         let mut out = vec![match self.outside {
-            Some(n) => format!("{} beyond the limits", of(n)),
+            Some(n) => format!("{} outside the tolerance", of(n)),
             None => format!("{} beyond the scale", of(self.beyond)),
         }];
         if no_data && self.no_data > 0 {
@@ -190,6 +190,8 @@ pub(crate) fn edge(metres: &str, unit: LengthUnit) -> Result<String, Error> {
             let short = text.trim_end_matches('0').trim_end_matches('.');
             let above = !short.starts_with('-') && short.contains(|c| ('1'..='9').contains(&c));
             return Ok(match short {
+                // Not an edge at zero, only too near to it to be written.
+                "" | "0" | "-0" if metres != 0. => return Err(Error::Unit),
                 "" | "0" | "-0" => "0".to_owned(),
                 _ if above => format!("+{short}"),
                 _ => short.to_owned(),
@@ -244,6 +246,10 @@ impl Legend {
             return Err(Error::Mode);
         }
         let edges = input.edges_m.iter().map(|e| edge(e, input.display_unit)).collect::<Result<Vec<_>, _>>()?;
+        // Two edges that are written alike would give a band without a width.
+        if edges.windows(2).any(|e| e[0] == e[1]) {
+            return Err(Error::Unit);
+        }
         if shading.key.len() != edges.len() + 1 {
             return Err(Error::Palette);
         }
@@ -299,7 +305,8 @@ impl Legend {
             ("colormap".into(), text(self.spec.as_str())),
             ("content".into(), text(self.content.as_str())),
             ("field".into(), text(self.field.as_str())),
-            // Of the largest deviation. The edges are the decimals of the colour map, moved to the unit.
+            // Of the largest deviation. The edges are the decimals of the colour map, moved to the unit, or for
+            // inches rounded by the same formatter.
             ("formatter".into(), text(&FormatterId::LENGTH_V1.to_string())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
             ("no_data_colours".into(), V::Arr(NO_DATA_COLOURS.map(hex).to_vec())),
@@ -308,6 +315,9 @@ impl Legend {
             ("unit".into(), text(self.unit.symbol())),
             ("facts".into(), facts),
         ]);
+        if matches!(self.unit, LengthUnit::In) {
+            out.insert("edges_rounded".into(), V::Bool(true));
+        }
         if !self.notes.is_empty() {
             out.insert("notes".into(), V::Arr(self.notes.iter().map(|n| text(n)).collect()));
         }
@@ -548,8 +558,8 @@ impl Row {
     fn label(&self) -> String {
         match (&self.lower, &self.upper) {
             (Some(a), Some(b)) => format!("{a} to {b}"),
-            (Some(a), None) => format!("above {a}"),
-            (None, Some(b)) => format!("up to {b}"),
+            (Some(a), None) => format!("Above {a}"),
+            (None, Some(b)) => format!("Up to {b}"),
             (None, None) => "all".to_owned(),
         }
     }

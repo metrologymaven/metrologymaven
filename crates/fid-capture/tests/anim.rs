@@ -10,7 +10,7 @@ use fid_capture::{
 use fid_render::headless::Renderer;
 use fid_render_oracle::fixtures::cube;
 use fid_view_state::{
-    draw::{dot, sub, Scene},
+    draw::{cross, dot, sub, unit, Scene},
     state::{default_view_state, Projection, ViewState},
 };
 use std::collections::BTreeMap;
@@ -61,11 +61,12 @@ fn ac3_frame_9_of_36_is_a_quarter_turn() {
 fn ac4_a_path_shows_the_saved_cameras_exactly() {
     let (front, mut iso) = (start(320, 240), start(320, 240));
     iso.camera.eye_m = [-5., 1., 4.];
+    iso.camera.target_m = [0.3, -0.2, 0.1];
     iso.camera.projection = Projection::Perspective { fov_y_rad: 0.5 };
     let mut last = iso.clone();
     last.camera.eye_m = [0.2, 0.3, 6.];
     last.camera.up = [0., 1., 0.];
-    let frames = anim::path(&[front.clone(), iso.clone()], 10).unwrap();
+    let frames = anim::path(&[front.clone(), iso.clone()], 10, None).unwrap();
     assert_eq!((frames.len(), &frames[0], &frames[9]), (10, &front, &iso));
     for (i, f) in frames.iter().enumerate() {
         let t = i as f64 / 9.;
@@ -83,13 +84,40 @@ fn ac4_a_path_shows_the_saved_cameras_exactly() {
             assert!(step(i) > 0.9);
         }
     }
-    let frames = anim::path(&[front.clone(), iso.clone(), last.clone()], 10).unwrap();
+    let frames = anim::path(&[front.clone(), iso.clone(), last.clone()], 10, None).unwrap();
     assert_eq!((frames.len(), &frames[9], &frames[19]), (20, &iso, &last));
     assert_ne!(frames[10], iso, "a saved view is shown once");
     let mut flat = iso.clone();
     flat.camera.projection = Projection::Ortho { height_m: 2. };
-    assert_eq!(anim::path(&[front.clone(), flat], 10), Err(AnimError::InvalidPath));
-    assert_eq!(anim::path(&[front], 10), Err(AnimError::InvalidPath));
+    assert_eq!(anim::path(&[front.clone(), flat], 10, None), Err(AnimError::InvalidPath));
+    assert_eq!(anim::path(&[front], 10, None), Err(AnimError::InvalidPath));
+}
+
+/// Views of opposite sides and equal views, around a point that stands beside the target.
+#[test]
+fn a_flight_around_a_point_keeps_its_place_in_the_picture() {
+    let centre = [0.4, -0.1, 0.2];
+    let framed = |dir: [f64; 3]| {
+        let mut v = start(320, 240);
+        let ahead = unit(dir);
+        let right = unit(cross(ahead, [0., 0., 1.]));
+        v.camera.up = [0., 0., 1.];
+        v.camera.target_m = std::array::from_fn(|k| centre[k] - 0.5 * right[k]);
+        v.camera.eye_m = std::array::from_fn(|k| v.camera.target_m[k] - 4. * ahead[k]);
+        v
+    };
+    let (front, side, rear) = (framed([0., 1., 0.]), framed([-1., 0., 0.]), framed([0., -1., 0.]));
+    for (a, b) in [(&front, &side), (&front, &rear), (&front, &front)] {
+        let frames = anim::path(&[a.clone(), b.clone()], 9, Some(centre)).unwrap();
+        assert_eq!((&frames[0], &frames[8]), (a, b));
+        for f in &frames {
+            let c = f.camera;
+            let ahead = unit(sub(c.target_m, c.eye_m));
+            let right = unit(cross(ahead, c.up));
+            let v = sub(centre, c.eye_m);
+            close([dot(v, right), dot(v, cross(right, ahead)), dot(v, ahead)], [0.5, 0., 4.], 1e-12);
+        }
+    }
 }
 
 #[test]
