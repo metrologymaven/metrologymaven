@@ -46,6 +46,8 @@ Gives each run its own place: before the first step, it creates a journal branch
 - **REQ-AUTO.RUN.EXEC.BRANCH-003** The returned `RunTarget` shall route every commit made under the run to branch `run/<run_id>`, and if a commit would land on any other branch, then it shall be refused with `wrong_branch`.
 - **REQ-AUTO.RUN.EXEC.BRANCH-004** If branch creation or the Run entity write fails, then the system shall return `run_setup_failed` with the cause and shall leave no Run entity without a branch.
 - **REQ-AUTO.RUN.EXEC.BRANCH-005** When a run ends, the system shall write its final outcome to the Run entity on the run branch exactly once, and a second finalisation shall be refused with `already_final`.
+- **REQ-AUTO.RUN.EXEC.BRANCH-006** When a run starts, its first entry shall also open a stage of its own, make it the active one and give it the values of the shared elements ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)).
+- **REQ-AUTO.RUN.EXEC.BRANCH-007** If a step of a run would write into a stage other than the run's own, then the run shall stop with `stage_read_only`.
 
 ## Acceptance criteria
 
@@ -54,6 +56,11 @@ Gives each run its own place: before the first step, it creates a journal branch
 - **AC-3** (error path) Given a test bus that fails `project.create_run@1`, then `run_setup_failed` is returned and no Run entity exists on any branch.
 - **AC-4** (error path) Given a `RunTarget`, when a test commit is routed to `main`, then it is refused with `wrong_branch`.
 - **AC-5** Given a finalised run, when finalisation is called again, then `already_final` and the entity is unchanged.
+- **AC-6** Given a program recorded on a results file that `main` holds, when it runs on a second file, on that file again and on the recorded file, then every run succeeds, and the file it exports from the active stage holds the results of its own part and none of the recorded part's.
+- **AC-7** Given two runs of the same file, then their stages differ in ID and label, their entities differ in ID, and each run branch's active stage is its own.
+- **AC-8** (error path) Given a run whose second step fails, then the outcome is `failed` and the run branch still holds the stage and what the first step wrote.
+- **AC-9** Given a program that uses a shared element and one that uses an unshared element of `main`, then the first reads the element's value in the run's stage and the second does not start.
+- **AC-10** (error path) Given a program with a command or argument D-099 does not allow, then `program.check@1` reports `not_stage_bound` at that step.
 
 ## Design
 
@@ -85,6 +92,8 @@ Gives each run its own place: before the first step, it creates a journal branch
 - Run entity fold (open, obligation on `CORE.PRJ.CONT`, REQ-CORE.RPL.RECON.FOLD-008): the fold of Run entities must bind every event to the entry's verified origin. It must check that `record.principal` is the header principal; that `record.branch` is the entry's branch and is `run/<run_id>`; that the `create_run` entry is the first entry on that branch; and that `finalise_run` comes only from the run's principal, on that branch, from `pending`, with a compare-and-swap on the branch head at the commit stage. Their effects must be reserved in `fid_registry::RESERVED_EFFECTS`, and the fold must ship forged-event oracle cases.
 - Agents (open, obligation on `CORE.JRN.BR.NAME` and `CORE.BUS.ROUTE`): `journal.create_branch@1` refuses agent callers and the bus refuses agent commits outside `agent/`, so against today's bus an agent's run setup fails closed with `run_setup_failed`. A rule for agent run branches is needed.
 - Run ledger (AUTO.RUN.BIND): the ledger admits a run only from a `program.run@1` entry carrying `RunStarted` on `run/<run_id>`. With this module the run branch's first entry is the Run entity and that entry comes later; `AUTO.RUN.EXEC.CMD` must commit it on the run branch through the `RunTarget`.
+- Update (2026-12-22, [D-081](../../../../../decisions/D-081-one-run-entity-and-a-synchronous-program-run.md)): on a real project the Run entity is `RunStarted` of `program.run@1`, and `project.finalise_run@1` exists. Both effects are reserved and folded by verified entry origin, which settles the parameter, fold and ledger notes above. The agent run branch rule stays open.
+- Build (2026-12-22, [D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)): REQ-006 and -007 are built: `fid-compose` module `run_stage` (the event and its fold), `fid-program` modules `stage` and `output`, and the step guard in `fid-run` `exec::cmd`. AC-6 to AC-10 have passing tests with a fake presence provider (`crates/fid-compose/tests/programs.rs`). The leaf stays unmarked for the older open criteria above.
 
 ## Children
 

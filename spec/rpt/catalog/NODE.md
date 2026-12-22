@@ -13,7 +13,7 @@ satisfies: [REQ-RPT-005]
 covers: [PW.MSP.03, PW.MSP.04, PCD.RPT.07]
 depends_on: [CORE, IO]
 cli: [fid stats *-catalog, fid stats import-*, fid stats query-*]
-mcp: [stats_*_catalog, stats_import_*, stats_query_*]
+mcp: [stats_import_*, stats_check_catalog, stats_rebuild_catalog, stats_attach_catalog, stats_detach_catalog, stats_query_shared_catalog]
 journal: [stats.*_catalog, stats.import_*]
 updated: 2026-11-16
 ---

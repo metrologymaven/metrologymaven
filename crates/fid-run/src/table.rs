@@ -1,6 +1,7 @@
 //! Batch bindings and results. File formats belong to the I/O layer.
 //! Rows are numbered from one. Header errors use row zero.
 use crate::RunRecord;
+use fid_program::output::{is_serial, SERIAL};
 use fid_program::{check_binding, Binding, BoundValue, ParamDecl, ParamType};
 use fid_registry::{Catalogue, QuantityCatalogue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +55,39 @@ fn cell(ty: ParamType, s: &str, u: Option<&str>) -> Result<BoundValue, &'static 
         ParamType::Number => BoundValue::Number(s.parse().map_err(|_| wrong())?),
         _ => BoundValue::Text(s.to_owned()),
     })
+}
+/// Takes the column `{serial}` out of `table`: the serial of each row's part, `None` in an empty
+/// cell or without the column. No parameter can have that name, so the other columns stay
+/// parameters. Cells beyond the header are reported here, where their numbers are still right.
+pub fn take_serials(table: &mut Table) -> Result<Vec<Option<String>>, Vec<CellError>> {
+    let mut places = table.header.iter().enumerate().filter(|(_, h)| *h == SERIAL).map(|(i, _)| i);
+    let (first, second) = (places.next(), places.next());
+    let Some(at) = first else { return Ok(vec![None; table.rows.len()]) };
+    if second.is_some() {
+        // The cells no longer fit the header, and nothing more is to be said about them.
+        table.header.retain(|h| h != SERIAL);
+        table.rows.clear();
+        return Err(vec![CellError { row: 0, column: SERIAL.into(), code: "duplicate_column" }]);
+    }
+    let (width, mut errors, mut serials) = (table.header.len(), Vec::new(), Vec::new());
+    table.header.remove(at);
+    for (i, cells) in table.rows.iter_mut().enumerate() {
+        let row = i.saturating_add(1);
+        for column in width..cells.len() {
+            errors.push(CellError { row, column: column.saturating_add(1).to_string(), code: "unknown_column" });
+        }
+        cells.truncate(width);
+        let cell = if at < cells.len() { cells.remove(at) } else { String::new() };
+        if !cell.is_empty() && !is_serial(&cell) {
+            errors.push(CellError { row, column: SERIAL.into(), code: "bad_serial" });
+        }
+        serials.push((!cell.is_empty()).then_some(cell));
+    }
+    if errors.is_empty() {
+        Ok(serials)
+    } else {
+        Err(errors)
+    }
 }
 pub fn bindings_from_table(table: &Table, decls: &[ParamDecl]) -> Result<Vec<Binding>, Vec<CellError>> {
     let cat = Catalogue::geo_frame()

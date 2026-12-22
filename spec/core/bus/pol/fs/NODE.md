@@ -63,6 +63,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-026** When `RootFolders::open` runs, the bus shall check the name as REQ-021 says and open that direct child folder as REQ-013 says, returning a `ReadFolder` that is bound to the root and has the handle `root:<root_id>/<name>`.
 - **REQ-CORE.BUS.POL.FS-027** When the folder comes from a human's raw path, the bus shall apply REQ-012 to REQ-021 without the root-kind rule, the hard-link rule and the root extension list, and give that path, as the person gave it, as the handle text.
 - **REQ-CORE.BUS.POL.FS-028** `ReadFolder`, `RootFolders`, their listings and their refusals shall never expose a path the policy derived; they give the handle or root ID, entry names, entry kinds and counts only (REQ-010).
+- **REQ-CORE.BUS.POL.FS-029** If a call carries, in a parameter declared `path_like`, a handle that can name neither a file or folder below a root nor a root itself, then the bus shall return `policy` with reason `outside_root` for a `..` segment and `bad_handle` otherwise, before it files a request or runs the command.
 
 ## Acceptance criteria
 

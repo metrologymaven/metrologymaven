@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid journal replay-exact, fid journal replay-verify]
 mcp: [journal_replay_exact, journal_replay_verify]
 journal: [journal.replay_exact@1, journal.replay_verify@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # CORE.RPL.EXEC.REPORT: Replay Report schema and replay commands
@@ -73,6 +73,15 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 
 ## Open questions
 
+- **Partial build (2026-12-22; not marked `built_in`).** `journal.replay_exact@1` works on a project: `fid journal replay-exact [--branch B] [--from-seq N] [--to-seq N]`. The definition is in `fid-journal` (`replay`), the handler in `fid-journal-cmd`, and the replay itself in `fid-compose` (`compose/replay.rs`), because only the composition root has the handlers of every command. Each entry runs again as a dry run of its own handler on the project as it was at the entry's logical parent; events and outputs are compared bit by bit.
+- **Not built:** `journal.replay_verify@1` and its worker; the published JSON Schema file; per-characteristic outcomes; causes from `CORE.RPL.BISECT` (the report has only the sequence of the first divergence); migrators; the fixture projects of the criteria. AC-3 has no counterpart yet, since no handler records an observation.
+- **New IDs.** The journal does not record the clock and random draws of a new ID, although REQ-CORE.RPL-004 wants every class-N input from the recording. The replay takes the new IDs from the recorded event and reports how many (`ids_from_events`). If more than one was taken and the events differ, the entry is `NOT_REPLAYABLE`, because the order may be the cause. Recording the draws in `CORE.JRN.ENTRY` would remove this.
+- **What `IDENTICAL` means.** The results are consistent with the recorded inputs. Whether the recording is true is another question, so every report carries `signature` (`not_checked`, `valid`, `invalid`, `none`) and `trusted_head` (`not_checked`, `same`, `other`), both `not_checked` until something checks them, and no surface may show the outcome without them (D-076).
+- **Scope.** Only the domains `construct`, `fit`, `geo` and `project` are replayed, without the compound constructions (`make_set`, `create_system_element`, `auto_from_cad`), which read geometry that the recording program supplied. Every other change is `NOT_REPLAYABLE` with the reason, so a span with one does not reach an aggregate of `IDENTICAL`. An undo or redo has no command to run again: it is listed as `skipped`, the entries after it start from where it moved to, and it does not lower the aggregate.
+- **Principal.** A change of a script or an agent runs for that kind and identity. One that a person recorded runs as a script of the same identity, because nothing may be a person without a confirmation; the kind that a new container names is then put back from the entry header.
+- **Bounds.** One replay takes at most 10,000 entries and keeps the last 64 states, so an undo rarely costs a rebuild. `cancelled` cannot be true yet: the bus gives a handler no cancellation token that anybody can set (`CORE.BUS`), so a replay that has begun runs to its end, also when the app wants to stop.
+- **`NOT_REPLAYABLE` for a difference.** If the command asks for an ID that the recorded events do not hold, or an input is missing, the entry is `NOT_REPLAYABLE` although it may be a real difference. It is never a match.
+- **Kernel.** No kernel manifest is released, so `kernel.attested` is false for every build of today. `IDENTICAL` then means: this program gives the same bits as the recording, not: under a named kernel.
 - Whether `TRUST.REPLAY` adopts this schema for its own package-level report, or maps it, is for TRUST to say; the schema is published so it can.
 
 ## Children

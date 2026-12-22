@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-program]
 satisfies: [REQ-AUTO.PROG.INTERP-001, REQ-AUTO.PROG.INTERP-003, REQ-AUTO.PROG.INTERP-007]
 covers: []
 depends_on: [AUTO.PROG.INTERP.CALL, AUTO.PROG.CHECK, AUTO.PROG.FLOW, AUTO.PROG.EXPR.EVAL]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AUTO.PROG.INTERP.ENGINE: Execution engine, run context, limits and step hooks
@@ -84,6 +85,7 @@ Programs under `fixtures/program/interp/` with bindings, scripted fake-bus resul
 
 - `AUTO.RUN.EXEC.RETGT` defines a `StepGate` trait with the same shape; `AUTO.RUN.EXEC.CMD` should adapt its gate chain to this `StepHook` (the interpreter cannot depend on `AUTO.RUN`, which depends on it).
 - Journaling of stops is done by the hosting command (`program.run@1`, `program.execute_marked@1`, the debugger) from the `stopped` event; the engine itself writes nothing.
+- Build notes (`fid-program::interp::engine`): the run is a resumable state machine without threads. `RunHandle::run` returns when a hook holds or an operator step waits, and the host calls it again after `release` or `submit_operator_input`. Pinned in the module docs: a counted loop includes `to`, a step of 0 is `bad_loop_step`, a read of an unassigned name is `unbound_variable`, and inside a subroutine the iteration path starts with the caller's path and the call's number, so two calls of one subroutine never share a step key. The performance budget is not measured.
 
 ## Children
 

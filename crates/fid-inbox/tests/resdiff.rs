@@ -473,3 +473,52 @@ mod visual {
         assert_eq!(case.loc, hashes);
     }
 }
+
+/// A host with a state at the heads, which has no such record, or whose state cannot be read.
+struct WithState(Case, bool);
+
+struct NoEntities(fid_types::Digest);
+
+impl StateView for NoEntities {
+    fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
+        None
+    }
+    fn head(&self) -> fid_canon::Digest {
+        fid_canon::Digest(self.0.to_bytes())
+    }
+    fn setting(&self, _: &SettingKey) -> Option<V> {
+        None
+    }
+}
+
+impl EntrySource for WithState {
+    fn visit(&self, visitor: &mut dyn FnMut(VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
+        self.0.visit(visitor)
+    }
+    fn read_object(&self, digest: &Digest, limit: usize) -> ObjectRead {
+        self.0.read_object(digest, limit)
+    }
+    fn state(&self, head: Digest) -> Result<Option<Box<dyn StateView>>, BusError> {
+        if self.1 {
+            return Ok(Some(Box::new(NoEntities(head))));
+        }
+        Err(BusError::Internal(
+            fid_bus::error::InternalReason::Storage,
+            fid_bus::error::Detail::new("the disk is gone"),
+        ))
+    }
+}
+
+#[test]
+fn a_state_hides_no_missing_record_and_a_broken_one_is_named() {
+    let mut c = Case::new();
+    c.hidden = Some(Digest::parse(str_of(get(get(&c.detail().results[2], "new"), "digest"))).unwrap());
+    let rows = c.proposals();
+    let show = |c: &WithState| show::show(&c.0.journal.branches, c, &rows, &rows[0].id);
+    let mut host = WithState(c, true);
+    let missing = show(&host).unwrap();
+    assert_eq!(missing.results[2], obj([("id", string(&entity(17))), ("status", string("record_missing"))]));
+    host.1 = false;
+    let e = format!("{:?}", show(&host).unwrap_err());
+    assert!(e.contains("Internal(Storage") && !e.contains("JournalUnavailable"), "{e}");
+}

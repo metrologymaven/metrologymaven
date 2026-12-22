@@ -17,6 +17,9 @@ name = "agent-style-lint"
 path = "src/bin/agent-style-lint.rs"
 
 [dependencies]
+# Handler contract and typed bus errors, and the source of the branch table. Layer engine.
+fid-bus = { path = "../fid-bus" }
+fid-journal-cmd = { path = "../fid-journal-cmd" }
 # RFC 8785 canonical JSON, bounded parsing and SHA-256 (catalog versions, manifest digest, brief payloads).
 fid-canon = { path = "../fid-canon" }
 # AGENT.PROPOSE.IMPACT: the D-045 interpretation label of a stored ResultRecord
@@ -34,8 +37,6 @@ fid-types = { path = "../fid-types" }
 fid-uuid = { path = "../fid-uuid" }
 
 [dev-dependencies]
-# Schema validation check in tests (`fid_bus::validate::Compiled`). Layer engine.
-fid-bus = { path = "../fid-bus" }
 # MCP untrusted text taint rendering check in AC-4 (`AUTO.MCP.TAINT`). Layer services.
 fid-mcp = { path = "../fid-mcp" }
 
