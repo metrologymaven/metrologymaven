@@ -143,13 +143,10 @@
       "feature.fit.circle_ls@1.2.0",
       "feature.fit.circle_mz@0.3.1"
      ],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "sha256:739fd376a6d1256e7ba7cee2029fb6919502478989fb1a84376ece9579687d84"
     },
     "agent_coedited": false,
-    "hash": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353"
+    "hash": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075"
    },
    "payload": {
     "identity": {
@@ -256,7 +253,7 @@
   {
    "name": "two_ids",
    "seq": "2",
-   "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+   "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -388,7 +385,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -446,13 +443,10 @@
       }
      ],
      "algorithms": [],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
     "agent_coedited": false,
-    "hash": "sha256:7ac452db4ec1908835e8970aac581655188922152aa31a2191b995db37b4364a"
+    "hash": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc"
    },
    "payload": {
     "identity": {
@@ -543,7 +537,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -602,13 +596,13 @@
      ],
      "algorithms": []
     },
-    "hash": "sha256:026189e4673de5577966ca911bef1236f857ad33267d038b10e647eb42ebc9d5"
+    "hash": "sha256:9dc022088599a93c52ee9dcc218a9cb6b6772ca412acbc17dd4745a8412aef49"
    }
   },
   {
    "name": "file_and_gap",
    "seq": "3",
-   "prev": "sha256:7ac452db4ec1908835e8970aac581655188922152aa31a2191b995db37b4364a",
+   "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -722,7 +716,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "3",
-    "prev": "sha256:7ac452db4ec1908835e8970aac581655188922152aa31a2191b995db37b4364a",
+    "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:01b526edf5416eaa377ee7aabbf1c6907378fa11bcd1c555ac6f713427e08109",
     "time": {
@@ -778,13 +772,10 @@
      "algorithms": [
       "align.fit.rps_321@1.0.0"
      ],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "sha256:ef5751267fea3d871ae92fba52b44d96429370859219e46dad2b6047c0e16b98"
     },
     "agent_coedited": false,
-    "hash": "sha256:aa57565ee21cabb47fd1201d27d9f7376c1a9262d6e4470866075377467648c1"
+    "hash": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd"
    },
    "payload": {
     "identity": {
@@ -859,7 +850,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "3",
-    "prev": "sha256:7ac452db4ec1908835e8970aac581655188922152aa31a2191b995db37b4364a",
+    "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:01b526edf5416eaa377ee7aabbf1c6907378fa11bcd1c555ac6f713427e08109",
     "time": {
@@ -916,13 +907,13 @@
       "align.fit.rps_321@1.0.0"
      ]
     },
-    "hash": "sha256:4d8586140b6e33cd5d4a0c55c53263fccf98316554990f670117711517eba6c6"
+    "hash": "sha256:137fd22c151e69c87ac6f4ad1d1ceb9cb2f15c5600bdc5ce1638036a2e177066"
    }
   },
   {
    "name": "decisions_and_values",
    "seq": "4",
-   "prev": "sha256:aa57565ee21cabb47fd1201d27d9f7376c1a9262d6e4470866075377467648c1",
+   "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -1019,7 +1010,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "4",
-    "prev": "sha256:aa57565ee21cabb47fd1201d27d9f7376c1a9262d6e4470866075377467648c1",
+    "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
     "branch": "main",
     "logical_parent": "sha256:4cefe3f00029ec94bf7071c7ce0fbe939bebdd387c3ff4c80b3dcecee5bd0f0f",
     "time": {
@@ -1067,11 +1058,10 @@
      "algorithms": [
       "probe.cal.sphere_ls@2.0.0"
      ],
-     "event_sources": [],
      "replay_commit": "sha256:5dff0b32f78ae95494c26bf562f52151705e6b8966c7ca6e72292d79f2ed7a6b"
     },
     "agent_coedited": false,
-    "hash": "sha256:fa3fab05c9e028188c54418a7532ecac26ca1e6a66aed95f0e023db84b05fca2"
+    "hash": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6"
    },
    "payload": {
     "identity": {
@@ -1130,7 +1120,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "4",
-    "prev": "sha256:aa57565ee21cabb47fd1201d27d9f7376c1a9262d6e4470866075377467648c1",
+    "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
     "branch": "main",
     "logical_parent": "sha256:4cefe3f00029ec94bf7071c7ce0fbe939bebdd387c3ff4c80b3dcecee5bd0f0f",
     "time": {
@@ -1179,13 +1169,13 @@
       "probe.cal.sphere_ls@2.0.0"
      ]
     },
-    "hash": "sha256:c06e4b4e96d1bb73d927b676bdb1d1a102cdaf6949ba03a0b4ca74943720d2e4"
+    "hash": "sha256:16527b1c031c7fd897626d7aa821f877922e3d00e94534a090f5b20ba844bf59"
    }
   },
   {
    "name": "negative_zero_and_subnormal",
    "seq": "5",
-   "prev": "sha256:fa3fab05c9e028188c54418a7532ecac26ca1e6a66aed95f0e023db84b05fca2",
+   "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -1280,7 +1270,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "5",
-    "prev": "sha256:fa3fab05c9e028188c54418a7532ecac26ca1e6a66aed95f0e023db84b05fca2",
+    "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
     "branch": "main",
     "logical_parent": "sha256:fc4ea7daaf3355905f1567f55962d200fc65de04968f6808b3d8d7089761822d",
     "time": {
@@ -1325,11 +1315,10 @@
       }
      ],
      "algorithms": [],
-     "event_sources": [],
      "replay_commit": "sha256:b1f627fda776165b9162314859a66e43000b6589055c3704f07dfcb52f4105c6"
     },
     "agent_coedited": false,
-    "hash": "sha256:8b5c444b9801412979c9345dbfc751a5569a49d315f754ff47313d01057090d6"
+    "hash": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e"
    },
    "payload": {
     "identity": {
@@ -1387,7 +1376,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "5",
-    "prev": "sha256:fa3fab05c9e028188c54418a7532ecac26ca1e6a66aed95f0e023db84b05fca2",
+    "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
     "branch": "main",
     "logical_parent": "sha256:fc4ea7daaf3355905f1567f55962d200fc65de04968f6808b3d8d7089761822d",
     "time": {
@@ -1433,13 +1422,13 @@
      ],
      "algorithms": []
     },
-    "hash": "sha256:98534c611cf1e21ed7ec247bbcc04a463da433ac5f4427e139f1bf9338fd4e5b"
+    "hash": "sha256:d0d9a03fd6ee31a9586391174f801eb1315dcc4a5a035e4efe8e7ecfc486c88d"
    }
   },
   {
    "name": "bus_added_event",
    "seq": "6",
-   "prev": "sha256:8b5c444b9801412979c9345dbfc751a5569a49d315f754ff47313d01057090d6",
+   "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -1552,7 +1541,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "6",
-    "prev": "sha256:8b5c444b9801412979c9345dbfc751a5569a49d315f754ff47313d01057090d6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
     "branch": "feature/bore-check",
     "logical_parent": null,
     "time": {
@@ -1605,7 +1594,7 @@
      ],
      "replay_commit": "sha256:63cdc698a14796682c24c70429d76ff51e734eb535f9c30fa05d93f5e978be58"
     },
-    "hash": "sha256:1f1ce5f8834c17130812146c71bd6d1e05d229459d822903fd3de26dd7273c64"
+    "hash": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04"
    },
    "payload": {
     "identity": {
@@ -1676,7 +1665,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "6",
-    "prev": "sha256:8b5c444b9801412979c9345dbfc751a5569a49d315f754ff47313d01057090d6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
     "branch": "feature/bore-check",
     "logical_parent": null,
     "time": {
@@ -1728,13 +1717,13 @@
       "bus_route"
      ]
     },
-    "hash": "sha256:ad8fa0016f649637df472006a992663035a001f100a5b615643d33cf3e23ae9b"
+    "hash": "sha256:b041c31d4c6f9a43f196a2fd86020c89470d4502608854443019e0b2c749776d"
    }
   },
   {
    "name": "coedited",
    "seq": "7",
-   "prev": "sha256:1f1ce5f8834c17130812146c71bd6d1e05d229459d822903fd3de26dd7273c64",
+   "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
    "draft": {
     "kind": "command",
     "stream": "record",
@@ -1821,7 +1810,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "7",
-    "prev": "sha256:1f1ce5f8834c17130812146c71bd6d1e05d229459d822903fd3de26dd7273c64",
+    "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
     "branch": "main",
     "logical_parent": "sha256:2bac621255205680ee306ed9866d9f8244a53944062394eb846d74b90578b64c",
     "time": {
@@ -1870,10 +1859,9 @@
       "feature.fit.circle_ls@1.2.0",
       "feature.fit.circle_mz@0.3.1"
      ],
-     "event_sources": [],
      "replay_commit": "sha256:1f36711438238845cc4cd6ee682aa916fab0c4e80f14080ec494fb6bf7d31eb3"
     },
-    "hash": "sha256:18066a5498b76f20d8ec371ff80324db53ac7c73addbbc61327ffb9d19593726"
+    "hash": "sha256:80783f8f7dfda538cfdf4860a08c2110db844eb4c50a0bfb617bdbfebee270b3"
    },
    "payload": {
     "identity": {
@@ -1919,7 +1907,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "7",
-    "prev": "sha256:1f1ce5f8834c17130812146c71bd6d1e05d229459d822903fd3de26dd7273c64",
+    "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
     "branch": "main",
     "logical_parent": "sha256:2bac621255205680ee306ed9866d9f8244a53944062394eb846d74b90578b64c",
     "time": {
@@ -1970,7 +1958,7 @@
      ],
      "event_sources": []
     },
-    "hash": "sha256:0619d6c40f83015364c4762c3a6d0fad6894839a404479dc73744bb8ee3e2026"
+    "hash": "sha256:597ef27da43a9ecad4ea09740f417f8fd406ad2add59678c16dc12e48a680004"
    }
   }
  ],
@@ -2034,7 +2022,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2094,7 +2082,7 @@
      "algorithms": [],
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
-    "hash": "sha256:6b28d7fb11075a6b429ace7355ad3aa9550f097909d6c0a8609234ae795d75a8"
+    "hash": "sha256:0480f902ebab8abc8beb60a2969c0820d1d5983534e92733c6afbd68d0de3daf"
    }
   },
   {
@@ -2104,7 +2092,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "6",
-    "prev": "sha256:8b5c444b9801412979c9345dbfc751a5569a49d315f754ff47313d01057090d6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
     "branch": "feature/bore-check",
     "logical_parent": null,
     "time": {
@@ -2157,7 +2145,7 @@
      ],
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
-    "hash": "sha256:2999bc385876b7ef57f5cf20b1369169423a1c27a787645a63f777d6f1693844"
+    "hash": "sha256:e1d01f036c3e1ee3fe6dd0a684fbaf4b1cf6e3d063343dc6232c6a07f459d2c4"
    }
   },
   {
@@ -2167,7 +2155,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2224,23 +2212,20 @@
        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       }
      ],
-     "algorithms": [],
-     "event_sources": [
-      "handler"
-     ]
+     "algorithms": []
     },
     "agent_coedited": false,
-    "hash": "sha256:cd2389f8086c5ec165bf945b9804acb3a0baadd50ccea4577fb9928897570585"
+    "hash": "sha256:dc08ab7844e38ce3e363151562c84230b99a346954dd2b2feca0e5b4cb126c29"
    }
   },
   {
-   "name": "v3_without_event_sources",
+   "name": "v3_event_sources_all_handler",
    "header": {
     "schema_version": 3,
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2298,10 +2283,85 @@
       }
      ],
      "algorithms": [],
-     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c",
+     "event_sources": [
+      "handler"
+     ]
     },
     "agent_coedited": false,
-    "hash": "sha256:ece12a8655004df67238e361b3f8bd7172078526a0c03926b2d7a3724d6df8f4"
+    "hash": "sha256:49eb1e19a0eb958a6eb62f80913faa20b5f30eba0ce51a9ddb3fcae944a7d5c6"
+   }
+  },
+  {
+   "name": "v3_event_sources_empty",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c",
+     "event_sources": []
+    },
+    "agent_coedited": false,
+    "hash": "sha256:5a0fff3af0f7034b5f30c9ea56f71fd71488b7645950c857079444db9e5cd329"
    }
   },
   {
@@ -2311,7 +2371,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2369,12 +2429,9 @@
       }
      ],
      "algorithms": [],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
-    "hash": "sha256:6f4d0fbfddc3fb8e4c240a62e824da0eadbb440ac0636f822dbed481306c4fcb"
+    "hash": "sha256:f3a14162ccc1d768ea3831627af99831ab18fe38b72c8dba3d67da46fef3895f"
    }
   },
   {
@@ -2384,7 +2441,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2442,13 +2499,10 @@
       }
      ],
      "algorithms": [],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "x"
     },
     "agent_coedited": false,
-    "hash": "sha256:98fa66c4f900375df2ee49f392cfdaefe26f305b64dd962f034f644074b8715b"
+    "hash": "sha256:f2a66693ddadf40bdcabda2a2553f825e6ffe9541e763d30fcde7bce8a9f8193"
    }
   },
   {
@@ -2490,7 +2544,7 @@
     "kind": "command",
     "stream": "record",
     "seq": "2",
-    "prev": "sha256:d9a9b66e9044c450e8f9f67a156492ec2876e8f4ebe9b124209e6f4699cba353",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
     "branch": "feature/bore-check",
     "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
     "time": {
@@ -2548,13 +2602,10 @@
       }
      ],
      "algorithms": [],
-     "event_sources": [
-      "handler"
-     ],
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
     "agent_coedited": false,
-    "hash": "sha256:6a2efad9eff839a50713a4b15c639f9d486655716601085478e7ce7c07b8eb6b"
+    "hash": "sha256:b82275da0b464553a6bc06eae3a788395251e998095115b6e2f06f21adcd54d7"
    }
   }
  ],

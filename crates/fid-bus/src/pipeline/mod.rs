@@ -153,10 +153,11 @@ use fid_journal::branch::{
     SessionId as JournalSessionId, AGENT_PREFIX, MAIN,
 };
 use fid_journal::stream::{CallOutcome, Locality, ProgramStepRef, Streams, ACTIVITY_STREAM};
+use fid_journal::verify::MAX_PAYLOAD_BYTES;
 use fid_journal::{
     build, idempotency_no_result_digest, AiAssistance, AppendRequest, CommandDraft, DraftBody, Entry, EntryDraft,
     EntryHash, EntryTime, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, Manifests, OsSalts,
-    RecordedSalts, ReplayRecord, VerifiedEntry, GENESIS_PREV, MAX_IDEMPOTENCY_RESULT_BYTES,
+    RecordedSalts, ReplayRecord, VerifiedEntry, GENESIS_PREV, MAX_BLOBS, MAX_IDEMPOTENCY_RESULT_BYTES,
 };
 use fid_registry::{CommandDef, PredContext};
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
@@ -1463,7 +1464,7 @@ impl BusHandle {
         // The header of the session goes directly before its first entry (D-077).
         let opening = match &self.session {
             None => None,
-            Some(session) => session.pending(tail_hash, &draft.principal)?.map(|mut header| {
+            Some(session) => session.pending(tail_hash)?.map(|mut header| {
                 header.time = self.env.now();
                 header
             }),
@@ -1504,28 +1505,47 @@ impl BusHandle {
             Some(b) => (b.entry.header.seq, b.entry.header.hash),
             None => (tail_seq, tail_hash),
         };
-        let built = self.build(draft, tail_seq, tail_hash, reserved)?;
-        // 3. stage and precommit.
         let mut blobs = project_blob_refs(events)?;
-        if let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &built.draft.body {
-            let named: BTreeSet<_> = blobs.iter().map(|d| d.0).collect();
-            blobs.extend(record.blobs().into_iter().filter(|d| !named.contains(d)).map(Digest));
-        }
+        let observed = observed_blobs(&draft, &blobs);
+        let built = if observed.is_empty() && !has_record(&draft) {
+            self.build(draft, tail_seq, tail_hash, reserved)?
+        } else {
+            // A replay record is never the reason why a command cannot commit (D-076).
+            let fits = blobs.len().saturating_add(observed.len()) <= MAX_BLOBS;
+            let whole = if fits { self.build(draft.clone(), tail_seq, tail_hash, reserved) } else { Err(no_room()) };
+            match whole {
+                Ok(built) if payload_fits(&built.entry)? => {
+                    blobs.extend(observed);
+                    built
+                }
+                _ => {
+                    limit_record(&mut draft);
+                    self.build(draft, tail_seq, tail_hash, reserved)?
+                }
+            }
+        };
+        // 3. stage and precommit.
         let command = (self.record(&built, decided_at)?, events.as_slice());
         let staged = match &opening {
             Some(b) => self.hooks.stage(&[(self.record(b, decided_at)?, &[]), command])?,
             None => self.hooks.stage(&[command])?,
         };
         // 4. append on the tail of step 1 (atomically with idempotency when present).
-        if let Some(b) = &opening {
-            self.append_opening(b)?;
-        }
+        let opening = opening.map(|b| {
+            Box::new(AppendRequest {
+                expected_prev: Some(b.entry.header.prev),
+                salts: Some(RecordedSalts(b.entry.payload.salts)),
+                ..AppendRequest::new(b.draft)
+            })
+        });
         let Built { draft, entry } = built;
         let req = AppendRequest {
             draft,
             blobs,
             expected_prev: Some(tail_hash),
             salts: Some(RecordedSalts(entry.payload.salts)),
+            // In the same transaction: the journal gets both entries or neither (D-077).
+            opening,
         };
         let append_res = match idem_write {
             Some(idem) => self.journal.append_idempotent(req, idem),
@@ -1541,17 +1561,6 @@ impl BusHandle {
                     // The entry may have landed without being folded: keep the branch bound and poison.
                     confirm_reservation();
                     self.poison();
-                } else if let Some(b) = &opening {
-                    // The journal refused only the command (e.g. one over its size bound): the
-                    // header stays, so the hooks fold it alone.
-                    drop(staged);
-                    let folded = self
-                        .record(b, decided_at)
-                        .and_then(|header| self.hooks.stage(&[(header, &[])]))
-                        .and_then(hooks::Staged::install);
-                    if folded.is_err() {
-                        self.poison();
-                    }
                 }
                 return Err(f.error);
             }
@@ -1569,29 +1578,6 @@ impl BusHandle {
             return Err(e);
         }
         Ok(hash)
-    }
-
-    /// Appends the session header `built`, whose follower is staged but not yet appended.
-    fn append_opening(&self, built: &Built) -> Result<(), BusError> {
-        let req = AppendRequest {
-            draft: built.draft.clone(),
-            blobs: Vec::new(),
-            expected_prev: Some(built.entry.header.prev),
-            salts: Some(RecordedSalts(built.entry.payload.salts.clone())),
-        };
-        match self.journal.append(req) {
-            Ok(hash) if hash == built.entry.header.hash => Ok(()),
-            Ok(hash) => {
-                self.poison();
-                Err(invariant(&format!("the journal appended {hash}, not the session header that was judged")))
-            }
-            Err(f) => {
-                if f.outcome == AppendOutcome::Unknown {
-                    self.poison();
-                }
-                Err(f.error)
-            }
-        }
     }
 
     pub(crate) fn commit_owned(
@@ -1647,6 +1633,36 @@ impl BusHandle {
             other => invariant(&format!("entry does not build: {other}")),
         })?;
         Ok(Built { draft, entry })
+    }
+}
+
+/// The blobs that the replay record of `draft` observed and that are not in `named`.
+fn observed_blobs(draft: &EntryDraft, named: &[Digest]) -> Vec<Digest> {
+    let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &draft.body else { return Vec::new() };
+    let named: BTreeSet<_> = named.iter().map(|d| d.0).collect();
+    record.blobs().into_iter().filter(|d| !named.contains(d)).map(Digest).collect()
+}
+
+fn has_record(draft: &EntryDraft) -> bool {
+    matches!(&draft.body, DraftBody::Command(CommandDraft { replay: Some(_), .. }))
+}
+
+fn no_room() -> BusError {
+    invariant("the entry has no room for its replay record")
+}
+
+fn payload_fits(entry: &Entry) -> Result<bool, BusError> {
+    let bytes = to_canonical_bytes(&entry.payload.to_value())
+        .map_err(|e| invariant(&format!("the payload is not canonical: {e}")))?;
+    Ok(bytes.len() <= MAX_PAYLOAD_BYTES)
+}
+
+/// Leaves only the context in the replay record of `draft`, and says so.
+fn limit_record(draft: &mut EntryDraft) {
+    if let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &mut draft.body {
+        let context = std::mem::take(&mut record.context);
+        let gaps = [crate::observe::RECORD_LIMIT.to_string()].into();
+        **record = ReplayRecord { context, gaps, ..ReplayRecord::default() };
     }
 }
 

@@ -132,6 +132,28 @@ impl fid_journal_cmd::UndoSource for NoHistory {
     }
 }
 
+impl fid_journal_cmd::EraseSource for NoHistory {
+    fn references(&self, _: &fid_types::Digest) -> Result<Vec<(String, bool)>, fid_bus::error::BusError> {
+        Ok(Vec::new())
+    }
+
+    fn entries(&self, _: &mut fid_journal_cmd::Visit<'_>) -> Result<(), fid_bus::error::BusError> {
+        Ok(())
+    }
+
+    fn is_part(&self, _: &fid_types::Digest, _: &dyn Fn() -> bool) -> Result<bool, fid_bus::error::BusError> {
+        Ok(false)
+    }
+
+    fn stored(&self, _: &fid_types::Digest) -> Result<bool, fid_bus::error::BusError> {
+        Ok(false)
+    }
+
+    fn remove(&self, _: &fid_types::Digest) -> Result<(), fid_bus::error::BusError> {
+        Ok(())
+    }
+}
+
 impl fid_journal_cmd::HistorySource for NoHistory {
     fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
         Err(ReadError::Cancelled)
@@ -174,6 +196,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         history: std::sync::Arc::new(NoHistory),
         entries: std::sync::Arc::new(NoHistory),
         undo: std::sync::Arc::new(NoHistory),
+        erase: std::sync::Arc::new(NoHistory),
         free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();

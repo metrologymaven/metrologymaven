@@ -284,6 +284,24 @@ fn referenced(db: &Path) -> Result<Vec<Digest>, StoreError> {
     Ok(out)
 }
 
+/// Whether an entry of `journal.erase_blob@1` after every reference to `d` names it
+/// (`CORE.JRN.ERASE`): the blob is absent on purpose. Headers are canonical JSON, so the members
+/// are found as they are written; verifying them is the work of `journal.verify_chain@1`.
+fn erased(db: &Path, d: &Digest) -> Result<bool, StoreError> {
+    let failed = |e: rusqlite::Error| StoreError::Io(io::Error::other(e));
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn = Connection::open_with_flags(db, flags).map_err(failed)?;
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM entries e WHERE e.kind = 'command' \
+         AND e.seq > (SELECT max(r.seq) FROM entries r JOIN entry_blobs b ON b.entry_hash = r.hash WHERE b.digest = ?1) \
+         AND instr(CAST(e.header AS TEXT), '\"id\":\"journal.erase_blob\"') > 0 \
+         AND instr(CAST(e.header AS TEXT), '\"entity\":\"blob:' || ?1 || '\"') > 0)",
+        [d.as_str()],
+        |r| r.get(0),
+    )
+    .map_err(failed)
+}
+
 impl Store {
     /// Copies this project to `target` (REQ-012, REQ-013; module documentation, steps 1 to 7).
     ///
@@ -367,6 +385,10 @@ impl Store {
         let dst_blobs = BlobStore::open(&temp_path.join(BLOBS_DIR)).map_err(cas)?;
         let mut seen = BTreeSet::new();
         for d in referenced(&db_path)? {
+            // What was erased here is not there to copy, and the copy says so as well.
+            if !self.blobs().has_blob(&d).map_err(cas)? && erased(&db_path, &d)? {
+                continue;
+            }
             copy_object(self.blobs(), &dst_blobs, d, &mut seen)?;
         }
         copy_kernels(

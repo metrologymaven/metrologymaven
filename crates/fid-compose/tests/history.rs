@@ -198,7 +198,8 @@ fn ac15_a_changed_payload_is_found() {
 }
 
 /// AC-17 (D-077): a session header before the first entry of each session that writes, a `close`
-/// checkpoint after its last, and neither for a session that commits nothing.
+/// checkpoint after its last if none of the last 256 entries has one, and neither for a session that
+/// commits nothing.
 #[test]
 fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
     let base = temp_dir("session");
@@ -245,7 +246,9 @@ fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
             let path = ["manifests", digest];
             assert_eq!(text_at(header, &path), text_at(command, &path));
         }
-        assert_eq!(text_at(header, &["principal", "kind"]), text_at(command, &["principal", "kind"]));
+        // The program writes it, whoever sent the command.
+        assert_eq!(text_at(header, &["principal", "kind"]).as_deref(), Some("system"));
+        assert_eq!(text_at(command, &["principal", "kind"]).as_deref(), Some("script"));
         // It is no state of the project: the command follows the state before it.
         assert_eq!(text_at(header, &["logical_parent"]), None);
     }
@@ -255,9 +258,20 @@ fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
 
     let found = checkpoints();
     let places: Vec<_> = found.iter().map(|c| (c.seq, c.reason.as_str(), Some(c.head.to_string()))).collect();
-    assert_eq!(places, [(3, "close", hash(2)), (5, "close", hash(4))]);
+    assert_eq!(places, [(3, "close", hash(2))], "the second session is too close to the first");
     let store = Store::open(&dir, OpenMode::Read).unwrap();
     let report = fid_journal::verify_store(&store, "record", &Default::default()).unwrap();
     assert!(report.failure.is_none(), "{report:?}");
-    assert_eq!((report.checked.entries, report.checked.checkpoints), (5, 2));
+    assert_eq!((report.checked.entries, report.checked.checkpoints), (5, 1));
+    drop(store);
+
+    // The next one is due when 256 entries have come after the checkpoint at 3, not before.
+    let mut t = open(&base, OpenMode::Write);
+    (0..252).for_each(|i| part(&mut t, &format!("P{i}")));
+    drop(t);
+    assert_eq!((all_headers(&dir).len(), checkpoints().len()), (258, 1));
+    let mut t = open(&base, OpenMode::Write);
+    part(&mut t, "last");
+    drop(t);
+    assert_eq!(checkpoints().iter().map(|c| c.seq).collect::<Vec<_>>(), [3, 260]);
 }

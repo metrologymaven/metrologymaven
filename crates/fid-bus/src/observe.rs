@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const OBSERVATIONS_LIMIT: &str = "observations.limit";
 /// The gap of a call that decided more, or gave more values, than a record holds.
 pub const RESULTS_LIMIT: &str = "results.limit";
+/// The gap of a call whose record does not fit in its entry. The record holds nothing else.
+pub const RECORD_LIMIT: &str = "record.limit";
 /// The gap of `egress.send@1`: what the other machine answered.
 pub const EGRESS_RESPONSE: &str = "egress.response";
 /// The observation kind of the ID that the bus gives a pending request.

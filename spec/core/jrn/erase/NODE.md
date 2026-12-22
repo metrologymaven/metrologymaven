@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid journal erase-blob]
 mcp: [journal_erase_blob]
 journal: [journal.erase_blob@1]
+built_in: [fid-journal-cmd, fid-journal, fid-store]
 updated: 2026-12-22
 ---
 

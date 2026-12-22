@@ -925,7 +925,8 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
             }
             // Version 2 only when it records something version 1 cannot (module docs).
             let bus_added = c.event_sources.iter().any(|e| *e != EventSource::Handler);
-            let event_sources = (bus_added || draft.agent_coedited || c.replay.is_some()).then(|| {
+            // Version 3 leaves them out if the handler made every event (D-076).
+            let event_sources = (bus_added || (draft.agent_coedited && c.replay.is_none())).then(|| {
                 if c.event_sources.is_empty() {
                     vec![EventSource::Handler; c.events.len()]
                 } else {

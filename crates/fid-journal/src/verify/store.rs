@@ -12,8 +12,9 @@
 //!   with `length(header)`). Columns are read by type without trusting the declared types: a
 //!   text column that is not text reads as empty, which never matches a header. The
 //!   `entry_blobs` rows of an entry are read by its stored `hash` column (at most
-//!   [`super::MAX_ENTRY_REFS`] + 1). Checkpoint rows are read in id order (at most
-//!   [`super::MAX_CHECKPOINTS`] + 1), bodies cut after 4097 bytes.
+//!   [`super::MAX_ENTRY_REFS`] + 1). Checkpoint rows are read twice, one at
+//!   a time: in id order, bodies cut after 4097 bytes, and then in the order of their sequence
+//!   numbers next to the entries. Their number has no bound (D-077).
 //! - **Blobs.** A referenced blob is checked with the store's pre-commit check
 //!   ([`fid_store::Txn::check_blob`]: the file hashes to its address; for a chunked object the
 //!   manifest and every chunk), on a transaction that is never committed. A payload blob is
@@ -34,8 +35,8 @@
 //! - **Branch.** A `branch` filter naming no entry is `not_found/unknown_branch`.
 
 use super::{
-    check_heads, is_stream_name, list_rows, plan_list, resolve_start, verify_rows, BlobSource, BlobState,
-    CheckpointRow, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, MAX_HEADER_BYTES,
+    check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CheckpointRow,
+    CheckpointScan, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, MAX_HEADER_BYTES,
     MAX_PAYLOAD_BYTES, MAX_SCAN,
 };
 use crate::append::Journal;
@@ -79,11 +80,19 @@ const REFS_SQL: &str = concat!(
     "SELECT substr(CAST(role AS BLOB), 1, 17), substr(CAST(digest AS BLOB), 1, 72) FROM entry_blobs ",
     "WHERE entry_hash = ?1 ORDER BY role, digest LIMIT 4098"
 );
-/// At most `MAX_CHECKPOINTS` + 1 rows; stream cut at 65 bytes, entry hash at 72, body after
+/// Every row; stream cut at 65 bytes, entry hash at 72, body after
 /// `MAX_CHECKPOINT_BYTES` + 1.
 const CHECKPOINTS_SQL: &str = concat!(
     "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
-    "substr(CAST(body AS BLOB), 1, 4097) FROM checkpoints ORDER BY id LIMIT 65537"
+    "substr(CAST(body AS BLOB), 1, 4097) FROM checkpoints ORDER BY id"
+);
+/// The same rows in the order of their sequence numbers, which are decimal strings without a
+/// leading zero. Only read once every body has passed the checks of a checkpoint. SQLite sorts
+/// them in a temporary file if they are many.
+const ORDERED_CHECKPOINTS_SQL: &str = concat!(
+    "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
+    "CAST(body AS BLOB), json_extract(CAST(body AS TEXT), '$.seq') AS s FROM checkpoints ",
+    "ORDER BY length(s), s, id"
 );
 /// The head cache in branch order, at most `MAX_HEADS` + 1 rows.
 const HEADS_SQL: &str = concat!(
@@ -113,6 +122,10 @@ pub(crate) fn stored(t: RowTuple) -> StoredEntry {
         header_len: len.and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
         refs: Vec::new(),
     }
+}
+
+fn checkpoint_row((id, stream, hash, body): (i64, Bytes, Bytes, Bytes)) -> CheckpointRow {
+    CheckpointRow { id, stream: text_of(stream), entry_hash: text_of(hash), body: body.unwrap_or_default() }
 }
 
 /// The tail sequence (0 for an empty journal).
@@ -195,15 +208,18 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
                 Err(e) => return Ok(Err(e)),
             };
             let mut cps = conn.prepare(CHECKPOINTS_SQL)?;
-            let checkpoints = cps.query_map([], |r| {
-                Ok(CheckpointRow {
-                    id: r.get(0)?,
-                    stream: text_of(r.get(1)?),
-                    entry_hash: text_of(r.get(2)?),
-                    body: r.get::<_, Bytes>(3)?.unwrap_or_default(),
-                })
-            })?;
-            let checkpoints = checkpoints.map(|r| r.map_err(|e| storage("read checkpoints", e)));
+            let mut scan = CheckpointScan::new(stream, start, opts);
+            for row in cps.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+                match scan.row(&checkpoint_row(row?)) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+            let failed = scan.failed();
+            let mut ordered = conn.prepare(if failed { CHECKPOINTS_SQL } else { ORDERED_CHECKPOINTS_SQL })?;
+            let checkpoints = ordered.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let checkpoints = checkpoints.map(|r| r.map(checkpoint_row).map_err(|e| storage("read checkpoints", e)));
             let mut refs_st = conn.prepare(REFS_SQL)?;
             let mut st = conn.prepare(ROWS_SQL)?;
             // A full verification reads every row, so a row stored below sequence 1 is seen (and
@@ -222,7 +238,7 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
                 }
                 Ok(row)
             });
-            let mut report = match verify_rows(stream, start, opts, checkpoints, rows, &mut blobs) {
+            let mut report = match scan.walk(checkpoints, rows, &mut blobs) {
                 Ok(r) => r,
                 Err(e) => return Ok(Err(e)),
             };
@@ -344,11 +360,21 @@ fn verify_result() -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["anchor", "checked", "from_seq", "ok"])),
+        ("required", strs(&["anchor", "checked", "complete", "from_seq", "ok"])),
         (
             "properties",
             obj([
                 ("ok", obj([("type", text("boolean")), ("description", text("True when the chain verified."))])),
+                (
+                    "complete",
+                    obj([
+                        ("type", text("boolean")),
+                        (
+                            "description",
+                            text("True when the chain verified and no payload and no blob that it names was removed."),
+                        ),
+                    ]),
+                ),
                 ("from_seq", string(SEQ, "First sequence verified; 1 for a full verification.")),
                 (
                     "anchor",
@@ -399,11 +425,16 @@ fn verify_result() -> CValue {
                 (
                     "checked",
                     object(
-                        &["blobs", "checkpoints", "entries", "without_payload"],
+                        &["blobs", "checkpoints", "entries", "erased", "not_removed", "without_payload"],
                         obj([
                             ("entries", count("Entries checked.")),
                             ("blobs", count("Distinct referenced blobs checked.")),
                             ("checkpoints", count("Checkpoints checked.")),
+                            ("erased", count("Absent blobs that an entry of journal.erase_blob@1 accounts for.")),
+                            (
+                                "not_removed",
+                                count("Blobs that an entry erased and that are still there. Erase them again."),
+                            ),
                             ("without_payload", count("Entries whose payload has been removed.")),
                         ]),
                     ),

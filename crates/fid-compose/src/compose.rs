@@ -32,8 +32,8 @@ use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
     NO_PROJECT_OPEN,
 };
-use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, PreconditionReason};
-use fid_bus::handler::{EntityId, EntityRef, Event, HandlerCtx, HandlerSet, SettingKey, StateView};
+use fid_bus::error::{BusError, CancelledReason, ConflictReason, Detail, InternalReason, PreconditionReason};
+use fid_bus::handler::{EntityId, EntityRef, Event, EventOrigin, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
     RecordJournal, SessionStart, StagedFold, Watch,
@@ -50,14 +50,16 @@ use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
+use fid_journal::erase::BLOB_ERASED;
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
+use fid_journal::verify::ERASED_BLOB_PREFIX;
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
 };
-use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, UndoSource};
+use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, EraseSource, HistorySource, UndoSource, Visit};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
@@ -330,6 +332,7 @@ impl Composition {
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
             undo: Arc::new(NoProjectJournal),
+            erase: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -580,6 +583,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
+            erase: Arc::clone(&history) as Arc<dyn EraseSource>,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
@@ -887,6 +891,8 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
 /// What the commands up to a state say about the project.
 struct Folded {
     operations: Vec<(Digest, Arc<Event>)>,
+    /// Who wrote each entry of `operations`.
+    origins: BTreeMap<[u8; 32], EventOrigin>,
     geometry: Vec<Event>,
     containers: Containers,
     /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
@@ -908,6 +914,7 @@ impl Folded {
         distinct(&self.containers, &tree, &geometry)?;
         Ok(Held {
             operations: Arc::new(self.operations),
+            origins: Arc::new(self.origins),
             geometry,
             containers: Arc::new(self.containers),
             tree: Arc::new(tree),
@@ -938,6 +945,7 @@ fn without_metadata(event: &Event) -> Result<(), BusError> {
 fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusError> {
     let mut out = Folded {
         operations: Vec::new(),
+        origins: BTreeMap::new(),
         geometry: Vec::new(),
         containers: Containers::new(),
         tree: Vec::new(),
@@ -966,7 +974,11 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.identified = true;
             } else if PROJECT_OPERATIONS.contains(&kind) {
                 without_metadata(&event)?;
-                out.operations.push((entry_hash(&hash)?, Arc::new(event)));
+                let entry = entry_hash(&hash)?;
+                if let std::collections::btree_map::Entry::Vacant(slot) = out.origins.entry(entry.0) {
+                    slot.insert(origin_of(store, &entry)?);
+                }
+                out.operations.push((entry, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
                 out.geometry.push(event);
@@ -982,6 +994,20 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
         }
     }
     Ok(out)
+}
+
+/// Who wrote `entry`, from its header, which must hash to it.
+fn origin_of(store: &Store, entry: &Digest) -> Result<EventOrigin, BusError> {
+    let bytes: Vec<u8> = store
+        .read(|conn| conn.query_row("SELECT header FROM entries WHERE hash = ?1", [entry.to_string()], |r| r.get(0)))
+        .map_err(storage)?;
+    let bad = |e: &dyn fmt::Display| invariant(&format!("header of {entry}: {e}"));
+    let value = parse_with_limits(&bytes, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).map_err(|e| bad(&e))?;
+    let header = fid_journal::EntryHeader::from_value(&value).map_err(|e| bad(&e))?;
+    if header.hash != *entry {
+        return Err(bad(&"it is the header of another entry"));
+    }
+    Ok(EventOrigin { principal: header.principal.kind, branch: header.branch })
 }
 
 /// The element tree after `commits`, each applied whole or not at all.
@@ -1092,6 +1118,55 @@ impl BranchSource for History {
     }
 }
 
+impl EraseSource for History {
+    fn references(&self, blob: &fid_types::Digest) -> Result<Vec<(String, bool)>, BusError> {
+        self.observed(|_| {
+            let rows = self.store.read(|conn| {
+                let mut st = conn.prepare("SELECT entry_hash, role FROM entry_blobs WHERE digest = ?1")?;
+                let rows = st.query_map([blob.as_str()], |r| {
+                    Ok((r.get(0)?, r.get::<_, String>(1)? == fid_journal::ROLE_PAYLOAD))
+                })?;
+                rows.collect()
+            });
+            rows.map_err(storage)
+        })
+    }
+
+    fn entries(&self, visit: &mut Visit<'_>) -> Result<(), BusError> {
+        fid_inbox::EntrySource::visit(self, &mut |entry| visit(&entry))
+    }
+
+    fn is_part(&self, blob: &fid_types::Digest, cancel: &dyn Fn() -> bool) -> Result<bool, BusError> {
+        let others: Vec<String> = self
+            .store
+            .read(|conn| {
+                let mut st =
+                    conn.prepare("SELECT DISTINCT digest FROM entry_blobs WHERE role = ?1 AND digest <> ?2")?;
+                let rows = st.query_map([fid_journal::ROLE_REF, blob.as_str()], |r| r.get(0))?;
+                rows.collect()
+            })
+            .map_err(storage)?;
+        for other in others {
+            if cancel() {
+                return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("not every object was read")));
+            }
+            let digest = fid_types::Digest::parse(&other).map_err(|_| invariant("malformed blob digest"))?;
+            if self.store.blobs().parts(&digest).map_err(storage)?.contains(blob) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn stored(&self, blob: &fid_types::Digest) -> Result<bool, BusError> {
+        self.store.blobs().has_blob(blob).map_err(storage)
+    }
+
+    fn remove(&self, blob: &fid_types::Digest) -> Result<(), BusError> {
+        self.store.blobs().erase(blob).map(|_| ()).map_err(storage)
+    }
+}
+
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
         undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
@@ -1142,6 +1217,7 @@ impl DiffSource for History {
 #[derive(Clone)]
 struct Held {
     operations: Arc<Vec<(Digest, Arc<Event>)>>,
+    origins: Arc<BTreeMap<[u8; 32], EventOrigin>>,
     geometry: Arc<GeometryState>,
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
@@ -1326,6 +1402,13 @@ fn state_events() -> Watch {
 /// entities is no output of its own ([`Tree::entities`]).
 impl OutputSource for ProjectState {
     fn outputs(&self, branch: &str, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
+        // The one event that changes no state and has an output: what an erasure removes.
+        // The bus may add the event of an approval to it.
+        if let Some(erased) = events.iter().find(|e| e.type_id().as_str() == BLOB_ERASED) {
+            let CValue::Obj(body) = erased.body() else { return Err(invariant("bad erasure")) };
+            let Some(CValue::Str(blob)) = body.get("blob") else { return Err(invariant("bad erasure")) };
+            return Ok(vec![OutputDigest::deleted(format!("{ERASED_BLOB_PREFIX}{blob}"))]);
+        }
         if !state_events().matches(events) && !events.iter().any(|e| e.type_id().as_str() == "ProjectOperation") {
             return Ok(Vec::new());
         }
@@ -1413,6 +1496,10 @@ impl StateView for ProjectView {
     fn project_events(&self) -> &[(Digest, Arc<Event>)] {
         &self.held.operations
     }
+
+    fn event_origin(&self, entry: &Digest) -> Option<&EventOrigin> {
+        self.held.origins.get(&entry.0)
+    }
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
         if let Some((eid, kind, body)) = Uuid::parse(id.as_str()).ok().and_then(|u| self.held.containers.get(&u)) {
             if eid.as_str() == id.as_str() {
@@ -1484,6 +1571,8 @@ impl StagedFold for StagedState<'_> {
             for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
                 without_metadata(event)?;
                 Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
+                let origin = EventOrigin { principal: header.principal.kind, branch: header.branch.clone() };
+                Arc::make_mut(&mut self.held.origins).insert(record.hash().0, origin);
             }
             if !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored")) {
                 return Ok(());
@@ -1607,6 +1696,28 @@ impl RecordJournal for NoProjectJournal {
     }
 }
 
+impl EraseSource for NoProjectJournal {
+    fn references(&self, _: &fid_types::Digest) -> Result<Vec<(String, bool)>, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+
+    fn entries(&self, _: &mut Visit<'_>) -> Result<(), BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+
+    fn is_part(&self, _: &fid_types::Digest, _: &dyn Fn() -> bool) -> Result<bool, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+
+    fn stored(&self, _: &fid_types::Digest) -> Result<bool, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+
+    fn remove(&self, _: &fid_types::Digest) -> Result<(), BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+}
+
 impl UndoSource for NoProjectJournal {
     fn tree(&self) -> Result<UndoTree, UndoError> {
         Err(UndoError::Storage(NO_PROJECT_OPEN.to_string()))
@@ -1680,6 +1791,7 @@ mod tests {
             cell: Mutex::new(Cell {
                 held: Held {
                     operations: Arc::new(Vec::new()),
+                    origins: Arc::default(),
                     geometry: Arc::new(GeometryState::new(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001))),
                     containers: Arc::new(Containers::new()),
                     tree: Arc::new(tree),
@@ -1722,6 +1834,77 @@ mod tests {
         assert_eq!(before.changed_from(&after).unwrap(), [OutputDigest::deleted(ID)]);
     }
 
+    /// CORE.JRN.ERASE REQ-001: the tombstone is there too when a person approved the request of an agent
+    /// and the bus adds that event.
+    #[test]
+    fn an_erasure_has_its_tombstone_next_to_another_event() {
+        let event = |kind: &str, body: CValue| Event::new(fid_bus::handler::EventType::new(kind).unwrap(), body);
+        let blob = Digest([3; 32]).to_string();
+        let body = CValue::Obj([("blob".to_string(), CValue::Str(blob.clone()))].into());
+        let approved = event("RequestApproved", CValue::Obj(BTreeMap::new()));
+        let events = [event(BLOB_ERASED, body), approved];
+        let tombstone = OutputDigest::deleted(format!("blob:{blob}"));
+        assert_eq!(state().outputs(WORKING_BRANCH, &events).unwrap(), std::slice::from_ref(&tombstone));
+        assert_eq!(state().outputs(WORKING_BRANCH, &events[..1]).unwrap(), [tombstone]);
+    }
+
+    /// D-076, 12: a state that is rebuilt from the journal tells who wrote each event, also an agent
+    /// that a person let write to `main`.
+    #[test]
+    fn a_rebuilt_state_says_who_wrote_each_event() {
+        use fid_journal::{AiAssistance, CommandDraft, DraftBody, EntryDraft, PrincipalDraft};
+        use fid_types::{Determinism, PrincipalKind, SideEffect};
+        let dir = std::env::temp_dir().join(format!("fid-origins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (location, lock) = ProjectLocation::create(&dir).unwrap();
+        let journal = Journal::open(location, lock, RECORD_STREAM).unwrap();
+        let kinds = [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Script];
+        let mut parent = None;
+        for kind in kinds {
+            let event = fid_bus::handler::EventType::new("ProjectOperation").unwrap();
+            let draft = EntryDraft {
+                stream: RECORD_STREAM.into(),
+                branch: WORKING_BRANCH.into(),
+                logical_parent: parent,
+                time: fid_journal::EntryTime { utc: "2026-12-22T00:00:00Z".into(), mono_ns: 1, sync: "s".into() },
+                principal: PrincipalDraft { kind, identity: CValue::Str("x".into()), on_behalf_of: None },
+                ai_assistance: AiAssistance::None,
+                manifests: fid_journal::Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]) },
+                reason: None,
+                human_assertion: None,
+                agent_coedited: kind == PrincipalKind::Agent,
+                body: DraftBody::Command(CommandDraft {
+                    id: "demo.set".into(),
+                    major: 1,
+                    class: SideEffect::W2,
+                    determinism: Determinism::D0,
+                    seed: 1,
+                    args: CValue::Null,
+                    events: vec![Event::new(event, CValue::Obj(BTreeMap::new())).to_value()],
+                    inputs: Vec::new(),
+                    consumed_r1: Vec::new(),
+                    outputs: Vec::new(),
+                    algorithms: Vec::new(),
+                    event_sources: Vec::new(),
+                    replay: None,
+                }),
+            };
+            parent = Some(journal.append(AppendRequest::new(draft)).unwrap());
+        }
+        drop(journal);
+        let store = Store::open(&dir, OpenMode::Read).unwrap();
+        let folded = fold(&store, head_payloads(&store, WORKING_BRANCH).unwrap()).unwrap();
+        let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
+        let held = folded.held(namespace, Arc::new(GeometryState::new(namespace))).unwrap();
+        let view = ProjectView { held, head: parent.unwrap() };
+        let origins: Vec<_> = view.project_events().iter().map(|(e, _)| view.event_origin(e).unwrap()).collect();
+        assert_eq!(origins.iter().map(|o| o.principal).collect::<Vec<_>>(), kinds);
+        assert!(origins.iter().all(|o| o.branch == WORKING_BRANCH));
+        assert_eq!(view.event_origin(&GENESIS_PREV), None);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// GEO.TYPES.GIVEN: a commit and a replay of it give the same value under the same digest. It is
     /// no output of its own, and one with another digest than its own stops the replay (AC-6).
     #[test]
@@ -1753,6 +1936,7 @@ mod tests {
             let tree = vec![vec![TreeEvent::new(POINT_SET_CREATED, body)]];
             Folded {
                 operations: Vec::new(),
+                origins: BTreeMap::new(),
                 geometry: Vec::new(),
                 containers: Containers::new(),
                 tree,
@@ -1780,6 +1964,7 @@ mod tests {
         let commits = [body(&digest), CValue::Obj(more)].map(|b| vec![TreeEvent::new(POINT_SET_CREATED, b)]);
         let both = Folded {
             operations: Vec::new(),
+            origins: BTreeMap::new(),
             geometry: Vec::new(),
             containers: Containers::new(),
             tree: commits.to_vec(),

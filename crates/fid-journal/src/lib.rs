@@ -46,6 +46,8 @@ pub mod branch;
 pub mod checkpoint;
 pub mod diff;
 pub mod entry;
+#[cfg(feature = "store")]
+pub mod erase;
 pub mod ledger;
 pub mod promote;
 pub mod stream;

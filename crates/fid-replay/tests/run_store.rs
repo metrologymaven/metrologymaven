@@ -236,6 +236,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                     blobs: Vec::new(),
                     expected_prev: Some(prev),
                     salts: Some(RecordedSalts(salt_map)),
+                    opening: None,
                 })
                 .unwrap();
             prev = hash;
@@ -1352,7 +1353,10 @@ fn ac6_only_an_entry_with_a_complete_record_replays() {
     let decided = ReplayRecord { decisions: vec!["CONFORMS".into()], values: vec![entity()], ..Default::default() };
     // (name, record, does the handler read, its decision, outcome)
     type Case = (&'static str, Option<ReplayRecord>, bool, Option<&'static str>, ReplayOutcome);
-    let cases: [Case; 9] = [
+    // As many as a record holds: no limit of the run may stop at them (AC-7).
+    let most = ReplayRecord { decisions: vec!["CONFORMS".into(); 65_536], ..Default::default() };
+    let cases: [Case; 10] = [
+        ("most-decisions", Some(most), false, Some("CONFORMS"), ReplayOutcome::Identical),
         ("none", None, false, None, ReplayOutcome::NotReplayable),
         ("empty", Some(ReplayRecord::default()), false, None, ReplayOutcome::Identical),
         ("gap", Some(gap), false, None, ReplayOutcome::NotReplayable),
@@ -1420,7 +1424,9 @@ fn ac6_only_an_entry_with_a_complete_record_replays() {
         let mut catalog = ReplayCatalog::new();
         catalog.register_command(id.clone(), State::Active).unwrap();
         let ran = std::rc::Rc::new(std::cell::Cell::new(false));
-        let (seen, decision) = (std::rc::Rc::clone(&ran), decision.map(str::to_string));
+        let times = record.as_ref().map_or(1, |r| r.decisions.len().max(1));
+        let decisions: Vec<String> = decision.map(|d| vec![d.to_string(); times]).unwrap_or_default();
+        let seen = std::rc::Rc::clone(&ran);
         let mut bus = ReplayDispatchTable::new();
         bus.register_fn(id, State::Active, move |ctx| {
             seen.set(true);
@@ -1435,7 +1441,7 @@ fn ac6_only_an_entry_with_a_complete_record_replays() {
             Ok(DispatchOutput {
                 events: vec![make_event("k1", "v1")],
                 outputs: vec![RecordedOutput::new("F-1", Some(0.25), Digest::from_bytes(output.0))],
-                decisions: decision.clone().into_iter().collect(),
+                decisions: decisions.clone(),
                 limits: Vec::new(),
             })
         })

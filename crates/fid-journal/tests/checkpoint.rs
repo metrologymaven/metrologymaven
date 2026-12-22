@@ -128,7 +128,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 fn open_journal(root: &Path, now: u64) -> Journal {

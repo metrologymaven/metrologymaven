@@ -636,7 +636,8 @@ fn every_refusal_and_failure_maps_into_bus_catalogue_v3() {
 
 #[test]
 fn literal_sql_bounds_match_the_constants() {
-    // store.rs writes these as literals into its SQL.
+    // store.rs writes the first and the last as literals into its SQL. Checkpoints have no bound there
+    // (D-077); the one on `verify_rows` is for rows that are held in memory.
     assert_eq!(MAX_ENTRY_REFS + 1, 4098);
     assert_eq!(MAX_CHECKPOINTS + 1, 65_537);
     assert_eq!(MAX_CHECKPOINT_BYTES + 1, 4097);
@@ -1028,7 +1029,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 /// A journal written by `Journal::append` and checkpointed by `Journal::checkpoint` verifies,
@@ -1083,4 +1084,148 @@ fn draft_helper_builds_valid_entries() {
     // Guards the paging test's draft: it must hash and validate.
     let e = build(&draft(1, "project.set_tags"), 1, GENESIS_PREV, &mut OsSalts).unwrap();
     assert!(e.header.verify_hash().is_ok());
+}
+
+// ------------------------------------------------------------------ erased blobs (D-076)
+
+/// `n` entries of which entry `i` references `refs(i)`, and those of `erasing` erase what they name.
+fn journal_with(refs: &[(u64, Digest)], erasing: &[(u64, &str, Digest)], n: u64) -> Model {
+    let mut m = Model { rows: Vec::new(), checkpoints: Vec::new(), heads: Vec::new(), store: BTreeMap::new() };
+    let mut prev = GENESIS_PREV;
+    for seq in 1..=n {
+        let mut d = draft(seq, "project.set_tags");
+        if let Some((_, id, blob)) = erasing.iter().find(|(s, _, _)| *s == seq) {
+            let DraftBody::Command(c) = &mut d.body else { panic!() };
+            c.id = (*id).into();
+            c.outputs = vec![fid_journal::OutputDigest::deleted(format!("blob:{blob}"))];
+        }
+        let e = build(&d, seq, prev, &mut OsSalts).unwrap();
+        let payload = to_canonical_bytes(&e.payload.to_value()).unwrap();
+        let digest = digest_bytes(&payload);
+        m.store.insert(digest.0, payload);
+        let header = to_canonical_bytes(&e.header.to_value()).unwrap();
+        let mut rows = vec![("payload".to_string(), digest.to_string())];
+        rows.extend(refs.iter().filter(|(s, _)| *s == seq).map(|(_, d)| ("ref".to_string(), d.to_string())));
+        m.rows.push(StoredEntry {
+            seq: seq as i64,
+            hash: e.header.hash.to_string(),
+            stream: STREAM.into(),
+            branch: "main".into(),
+            kind: "command".into(),
+            prev_hash: Some(prev.to_string()),
+            header_len: header.len() as u64,
+            header,
+            refs: rows,
+        });
+        prev = e.header.hash;
+    }
+    m
+}
+
+/// AC-6: an absent blob passes only if a later `journal.erase_blob@1` names it, and is then counted
+/// and never part of a complete journal. In memory and through a store.
+#[test]
+fn ac6_an_erased_blob_is_told_from_a_missing_one() {
+    let file = b"a private file".to_vec();
+    let (gone, other) = (digest_bytes(&file), Digest([0xb; 32]));
+    let erase = |seq, blob| (seq, "journal.erase_blob", blob);
+    let missing = Some((FailureKind::Blob, "missing", Some(2)));
+    let twice = [(2, gone), (6, gone)];
+    type Case = (&'static str, Model, Option<(FailureKind, &'static str, Option<u64>)>, u64);
+    let cases: [Case; 7] = [
+        ("erased", journal_with(&[(2, gone)], &[erase(5, gone)], 7), None, 1),
+        ("missing", journal_with(&[(2, gone)], &[], 7), missing, 0),
+        ("another blob erased", journal_with(&[(2, gone)], &[erase(5, other)], 7), missing, 0),
+        ("another command", journal_with(&[(2, gone)], &[(5, "project.set_tags", gone)], 7), missing, 0),
+        ("erased before", journal_with(&[(2, gone)], &[erase(1, gone)], 7), missing, 0),
+        // The file was imported once more after the erasure, and removed by hand.
+        (
+            "imported again",
+            journal_with(&twice, &[erase(5, gone)], 7),
+            Some((FailureKind::Blob, "missing", Some(6))),
+            1,
+        ),
+        ("erased again", journal_with(&twice, &[erase(5, gone), erase(7, gone)], 7), None, 1),
+    ];
+    for (name, m, failure, erased) in cases {
+        let mut before = m.clone();
+        before.store.insert(gone.0, file.clone());
+        let (_t, root) = project_of("erased", &before, &m);
+        let store = Store::open(&root, OpenMode::Read).unwrap();
+        let stored = verify_store(&store, STREAM, &VerifyOptions::default()).unwrap();
+        let report = verify_model(&m, &VerifyOptions::default()).unwrap();
+        for r in [&report, &stored] {
+            assert_eq!(r.failure.as_ref().map(|f| (f.kind, f.reason, f.seq)), failure, "{name}");
+            assert_eq!(r.checked.erased, erased, "{name}");
+            assert!(!r.complete(), "{name}");
+        }
+        assert_eq!(obj(&report.to_value())["complete"], CValue::Bool(false));
+    }
+    let whole = journal_with(&[], &[], 3);
+    assert!(verify_model(&whole, &VerifyOptions::default()).unwrap().complete());
+
+    // The removal did not happen, and with a second import the file is needed again.
+    for (refs, left) in [(&twice[..1], 1), (&twice[..], 0)] {
+        let mut m = journal_with(refs, &[erase(5, gone)], 7);
+        m.store.insert(gone.0, file.clone());
+        let r = verify_model(&m, &VerifyOptions::default()).unwrap();
+        assert!(r.ok());
+        assert_eq!((r.checked.erased, r.checked.not_removed, r.complete()), (0, left, left == 0));
+    }
+
+    // A damaged entry stops the walk before the erasure is read: the damage is the failure, and the
+    // absent blob is named with it.
+    for (at, first) in [(4, (FailureKind::Hash, Some(4))), (1, (FailureKind::Hash, Some(1)))] {
+        let mut m = journal_with(&[(2, gone)], &[erase(5, gone)], 7);
+        flip(&mut m.rows[at - 1].header, 9);
+        let f = verify_model(&m, &VerifyOptions::default()).unwrap().failure.unwrap();
+        assert_eq!((f.kind, f.seq), first);
+        assert_eq!(f.detail.contains(&format!("blob {gone} of entry 2 is absent")), at == 4, "{}", f.detail);
+    }
+}
+
+// ------------------------------------------------------------------ checkpoints without a bound (D-077)
+
+/// AC-7: more checkpoints than any number the verifier once refused, stored out of order, are all
+/// checked, and the last one that differs is found.
+#[test]
+fn ac7_any_number_of_checkpoints_is_checked() {
+    let mut m = good();
+    let one = m.checkpoints[0].clone();
+    let n = MAX_CHECKPOINTS as i64 + 1;
+    let last = m.checkpoints.iter().map(|c| c.id).max().unwrap();
+    let before = m.checkpoints.len();
+    m.checkpoints.extend((1..=n - before as i64).map(|i| CheckpointRow { id: last + i, ..one.clone() }));
+    assert_eq!(m.checkpoints.len(), 65_537);
+    let (_t, root) = project_of("many-checkpoints", &m, &m);
+    let verify = || {
+        let store = Store::open(&root, OpenMode::Read).unwrap();
+        verify_store(&store, STREAM, &VerifyOptions::default()).unwrap()
+    };
+    let report = verify();
+    assert!(report.ok(), "{:?}", report.failure);
+    assert_eq!(report.checked.checkpoints, 65_537);
+
+    let mut forged = fid_journal::Checkpoint::from_bytes(&one.body).unwrap();
+    forged.head = digest(&m.rows[0].hash);
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let db = open_write(&loc, &lock.unwrap()).unwrap();
+    let id = m.checkpoints.iter().map(|c| c.id).max().unwrap() + 1;
+    db.connection()
+        .execute(
+            "INSERT INTO checkpoints (id, stream, entry_hash, body) VALUES (?1, ?2, ?3, ?4)",
+            [
+                Value::Integer(id),
+                Value::Text(STREAM.into()),
+                Value::Text(forged.head.to_string()),
+                Value::Blob(forged.canonical_bytes().unwrap()),
+            ],
+        )
+        .unwrap();
+    drop(db);
+    let f = verify().failure.unwrap();
+    assert_eq!(
+        (f.kind, f.reason, f.checkpoint, f.seq),
+        (FailureKind::Checkpoint, "forked_head", Some(id), Some(forged.seq))
+    );
 }

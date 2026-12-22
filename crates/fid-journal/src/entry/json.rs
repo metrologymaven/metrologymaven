@@ -398,12 +398,16 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
                 }
             }
             algorithms(c, &here)?;
-            if v2_field(c, "event_sources", version, &here)?.is_some() {
+            let optional = version == SCHEMA_V3 && !c.contains_key("event_sources");
+            if !optional && v2_field(c, "event_sources", version, &here)?.is_some() {
                 bus_added = event_sources(c, &here)?.iter().any(|e| *e != EventSource::Handler);
             }
             let recorded = opt_digest(c, "replay_commit", &here)?.is_some();
             if recorded != (version == SCHEMA_V3) {
                 return Err(err(&here, "replay_commit is a field of schema version 3, and required there"));
+            }
+            if version == SCHEMA_V3 && !optional && !bus_added {
+                return Err(err(&here, "schema version 3 leaves out event_sources that are all handler"));
             }
         }
         EntryKind::SessionHeader => {

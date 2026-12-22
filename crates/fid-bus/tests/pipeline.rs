@@ -220,18 +220,31 @@ struct ProbeHandler {
     emits: bool,
 }
 
+/// What the probe handler puts in its replay record for some targets.
+fn probe_record(target: Option<&str>, ctx: &HandlerCtx) -> Result<(), BusError> {
+    match target {
+        // 13 MB of decisions, more than a payload holds.
+        Some("large record") => (0..65_536).try_for_each(|_| ctx.record().decide(&"x".repeat(200))),
+        Some("many decisions") => (0..65_537).try_for_each(|_| ctx.record().decide("CONFORMS")),
+        // Not a valid decision.
+        Some("bad record") => ctx.record().decide(&"x".repeat(300)),
+        _ => Ok(()),
+    }
+}
+
 fn event(t: &str, body: CValue) -> Event {
     Event::new(EventType::new(t).unwrap(), body)
 }
 
 impl Handler for ProbeHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.emits {
             return Ok(Vec::new());
         }
         let p = obj(params.value());
         let target = p.get("target").and_then(|v| if let CValue::Str(s) = v { Some(s.as_str()) } else { None });
+        probe_record(target, ctx)?;
         let mut body = Obj::new();
         body.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -463,8 +476,6 @@ const APPEND_OK: u8 = 0;
 const APPEND_UNKNOWN: u8 = 1;
 /// An append refused with a known outcome (`conflict/head_moved`).
 const APPEND_REFUSED: u8 = 2;
-/// A command entry refused with a known outcome; every other entry is appended.
-const COMMAND_REFUSED: u8 = 3;
 
 /// A real journal with an append fault switch. `tail` records the env's monotonic counter
 /// when the commit stage reads the tail (under the commit lock).
@@ -493,9 +504,6 @@ impl RecordJournal for TestJournal {
                 outcome: AppendOutcome::Unknown,
             }),
             APPEND_REFUSED => Err(AppendFailure { error: stale(), outcome: AppendOutcome::NotAppended }),
-            COMMAND_REFUSED if matches!(req.draft.body, fid_journal::DraftBody::Command(_)) => {
-                Err(AppendFailure { error: stale(), outcome: AppendOutcome::NotAppended })
-            }
             _ => RecordJournal::append(self.inner.as_ref(), req),
         }
     }
@@ -768,22 +776,19 @@ fn an_unknown_append_outcome_poisons_the_bus() {
 struct FromEmpty;
 
 impl SessionStart for FromEmpty {
-    fn pending(
-        &self,
-        tail: Digest,
-        principal: &fid_journal::PrincipalDraft,
-    ) -> Result<Option<fid_journal::EntryDraft>, BusError> {
+    fn pending(&self, tail: Digest) -> Result<Option<fid_journal::EntryDraft>, BusError> {
         let time = EntryTime { utc: String::new(), mono_ns: 0, sync: String::new() };
         let info = fid_journal::SessionInfo { session_id: "s-1".into(), app_version: "1.2.3".into() };
         let ai = AiAssistance::None;
-        let draft = fid_journal::session_start(STREAM, MAIN, time, principal.clone(), ai, manifests(), info);
+        let principal =
+            PrincipalDraft { kind: PrincipalKind::System, identity: CValue::Str("fid".into()), on_behalf_of: None };
+        let draft = fid_journal::session_start(STREAM, MAIN, time, principal, ai, manifests(), info);
         Ok((tail == fid_journal::GENESIS_PREV).then_some(draft))
     }
 }
 
 /// D-077: the header of the session goes directly before its first entry and the hooks see both.
-/// If the journal refuses only the command, the header stays, the hooks hold it, and the next
-/// command writes no second one.
+/// If the journal refuses the append, neither is there and the hooks hold neither.
 #[test]
 fn the_session_header_goes_before_the_first_entry_once() {
     let mut h = harness("session");
@@ -804,12 +809,7 @@ fn the_session_header_goes_before_the_first_entry_once() {
     assert_eq!(h.tail(), None);
     assert!(hook.folds.lock().unwrap().is_empty());
 
-    h.tj.fail_append.store(COMMAND_REFUSED, Ordering::SeqCst);
-    assert_err(h.run("gui", &write("a", 1)), "conflict", "head_moved");
-    assert_eq!(h.tail().unwrap().0, 1);
-    assert_eq!(kinds(&hook.folds.lock().unwrap()), ["session_header"]);
     assert!(!h.bus.is_poisoned());
-
     h.tj.fail_append.store(APPEND_OK, Ordering::SeqCst);
     done(h.run("gui", &write("a", 1)).unwrap());
     done(h.run("gui", &write("b", 1)).unwrap());
@@ -817,7 +817,8 @@ fn the_session_header_goes_before_the_first_entry_once() {
     assert_eq!(kinds(&folds), ["session_header", "command", "command"]);
     let chain: Vec<_> = folds.iter().map(|s| (s.header.seq, s.header.prev, s.header.hash)).collect();
     assert_eq!(chain[1].1, chain[0].2);
-    assert_eq!(folds[0].header.principal.kind, PrincipalKind::Human);
+    assert_eq!(folds[0].header.principal.kind, PrincipalKind::System);
+    assert_eq!(folds[1].header.principal.kind, PrincipalKind::Human);
     assert_ne!(folds[0].header.principal.commit, folds[1].header.principal.commit, "salts of its own");
 }
 
@@ -867,6 +868,16 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
     done(h.run("gui", &write("a", 1)).unwrap());
     let empty = ReplayRecord { context: context.clone(), ..Default::default() };
     assert_eq!(record(&h), (3, Some(empty)));
+
+    // A record that does not fit or is not valid never stops the command: it becomes a gap.
+    for (target, gap) in
+        [("large record", "record.limit"), ("bad record", "record.limit"), ("many decisions", "results.limit")]
+    {
+        done(h.run("gui", &write(target, 1)).unwrap());
+        let (_, Some(kept)) = record(&h) else { panic!() };
+        assert_eq!((kept.gaps, &kept.context), ([gap.to_string()].into(), &context), "{target}");
+        assert_eq!(kept.decisions.len(), if gap == "results.limit" { 65_536 } else { 0 });
+    }
 }
 
 // ------------------------------------------------------------------ AC-3

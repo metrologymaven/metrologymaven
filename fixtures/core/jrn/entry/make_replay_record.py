@@ -59,7 +59,11 @@ def build(name, d, seq, prev):
     h["schema_version"] = 3
     h["agent_coedited"] = d.get("agent_coedited", False)
     h["command"] = dict(h["command"])
-    h["command"]["event_sources"] = d["command"].get("event_sources") or ["handler"] * len(d["command"]["events"])
+    sources = d["command"].get("event_sources") or []
+    if any(s != "handler" for s in sources):
+        h["command"]["event_sources"] = sources
+    else:
+        h["command"].pop("event_sources", None)
     salt = mv.salt_for(name, "replay")
     payload["replay"] = rec
     payload["salts"]["replay"] = salt
@@ -117,7 +121,9 @@ def main():
     bad_header("v1_with_replay_commit", v1, lambda h: h["command"].__setitem__("replay_commit", commit))
     bad_header("v2_with_replay_commit", v2, lambda h: h["command"].__setitem__("replay_commit", commit))
     bad_header("v3_without_replay_commit", good, lambda h: h["command"].pop("replay_commit"))
-    bad_header("v3_without_event_sources", good, lambda h: h["command"].pop("event_sources"))
+    bad_header("v3_event_sources_all_handler", good,
+               lambda h: h["command"].__setitem__("event_sources", ["handler"]))
+    bad_header("v3_event_sources_empty", good, lambda h: h["command"].__setitem__("event_sources", []))
     bad_header("v3_without_agent_coedited", good, lambda h: h.pop("agent_coedited"))
     bad_header("v3_replay_commit_not_a_digest", good, lambda h: h["command"].__setitem__("replay_commit", "x"))
     bad_header("v3_session_header", session, lambda h: h.update({"schema_version": 3, "agent_coedited": False}))

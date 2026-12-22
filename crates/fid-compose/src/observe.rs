@@ -12,6 +12,7 @@
 //! declared with [`CallRecord::gap`]; [`HOST_INPUTS`] and the others here name those that the
 //! handlers of this composition have.
 
+pub use crate::audited::AUDITED;
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason};
 use fid_bus::handler::{
     Event, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
@@ -53,6 +54,8 @@ pub const OTHER_PROJECTS: &str = "host.projects";
 pub const FILE_SIZE: &str = "external_file.size";
 /// Gap: viewports that the host supplied when it opened the project.
 pub const HOST_VIEWPORTS: &str = "host.viewports";
+/// Gap: a command whose handler nobody has audited for reads outside this module.
+pub const UNAUDITED: &str = "reads.unaudited";
 /// Gap of what is committed within [`with_recorded`]: its readings are in the first entry only.
 pub const REPLAYED: &str = "replayed";
 
@@ -230,9 +233,16 @@ impl Handler for Observed {
 
 /// Puts every handler of `set` in its own call. Every command has the `gaps`: inputs that are
 /// part of the state that each handler sees.
+///
+/// A command that is not [audited](AUDITED) has the gap [`UNAUDITED`] as well: nobody has checked
+/// that its handler reads nothing by itself.
 pub(crate) fn watch(set: &mut HandlerSet, gaps: &[&'static str]) {
-    let gaps: Arc<[&'static str]> = gaps.into();
-    set.wrap(&|handler| Arc::new(Observed { handler, gaps: Arc::clone(&gaps) }));
+    let audited: Arc<[&'static str]> = gaps.into();
+    let unaudited: Arc<[&'static str]> = gaps.iter().copied().chain([UNAUDITED]).collect();
+    set.wrap(&|id, handler| {
+        let gaps = if AUDITED.binary_search(&id).is_ok() { &audited } else { &unaudited };
+        Arc::new(Observed { handler, gaps: Arc::clone(gaps) })
+    });
 }
 
 // ------------------------------------------------------------------ clock and random bits

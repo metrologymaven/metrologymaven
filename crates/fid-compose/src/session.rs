@@ -6,14 +6,18 @@ use crate::compose::{RECORD_STREAM, WORKING_BRANCH};
 use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_bus::pipeline::{journal_error, SessionStart};
 use fid_bus::principal::JournalAppend;
-use fid_canon::Digest;
+use fid_canon::{CValue, Digest};
 use fid_journal::checkpoint::Reason;
 use fid_journal::{
     session_start, AiAssistance, AppendRequest, Checkpoint, EntryDraft, EntryTime, Journal, JournalError, Manifests,
-    PrincipalDraft, SessionInfo, GENESIS_PREV,
+    PrincipalDraft, PrincipalKind, SessionInfo, GENESIS_PREV,
 };
 use fid_project::{uuid_v7, ObservationSource, SystemSource};
 use std::sync::Arc;
+
+/// `fid` opens the project for each command. A checkpoint of every opening would grow without a
+/// bound, and none can be deleted (D-077).
+pub(crate) const CHECKPOINT_SPACING: u64 = 256;
 
 /// One opening. The project's write lock keeps other processes out, so the journal has an entry
 /// of this session exactly when its tail is no longer the one that the opening found. The
@@ -41,9 +45,15 @@ impl Opening {
         Ok(Opening { journal, found, session_id, manifests })
     }
 
-    /// Stores a `close` checkpoint if this session has appended an entry.
+    /// Stores a `close` checkpoint if this session has appended an entry and none of the last
+    /// [`CHECKPOINT_SPACING`] entries has one.
     pub(crate) fn close(&self) -> Result<Option<Checkpoint>, JournalError> {
         if tail(&self.journal)? == self.found {
+            return Ok(None);
+        }
+        let seq = self.journal.tail()?.map_or(0, |t| t.seq);
+        let last = self.journal.last_checkpoint()?.map_or(0, |c| c.checkpoint.seq);
+        if last > 0 && seq.saturating_sub(last) < CHECKPOINT_SPACING {
             return Ok(None);
         }
         self.journal.checkpoint(Reason::Close).map(Some)
@@ -51,7 +61,7 @@ impl Opening {
 }
 
 impl SessionStart for Opening {
-    fn pending(&self, tail: Digest, principal: &PrincipalDraft) -> Result<Option<EntryDraft>, BusError> {
+    fn pending(&self, tail: Digest) -> Result<Option<EntryDraft>, BusError> {
         if tail != self.found {
             return Ok(None);
         }
@@ -60,7 +70,13 @@ impl SessionStart for Opening {
         // The caller replaces the time by the one at which it appends.
         let time = EntryTime { utc: String::new(), mono_ns: 0, sync: String::new() };
         let ai = AiAssistance::None;
-        Ok(Some(session_start(RECORD_STREAM, WORKING_BRANCH, time, principal.clone(), ai, self.manifests, session)))
+        // The program writes the header, whoever sent the command that follows.
+        let program = PrincipalDraft {
+            kind: PrincipalKind::System,
+            identity: CValue::Str("fid".to_string()),
+            on_behalf_of: None,
+        };
+        Ok(Some(session_start(RECORD_STREAM, WORKING_BRANCH, time, program, ai, self.manifests, session)))
     }
 }
 
@@ -71,13 +87,16 @@ impl JournalAppend for UpgradeAppend {
     fn append(&mut self, draft: &EntryDraft) -> Result<(), BusError> {
         let Opening { journal, found, .. } = self.0.as_ref();
         let failed = |e: JournalError| journal_error(&e);
-        if let Some(mut header) = self.0.pending(tail(journal).map_err(failed)?, &draft.principal)? {
+        if let Some(mut header) = self.0.pending(tail(journal).map_err(failed)?)? {
             header.time = draft.time.clone();
-            let mut req = AppendRequest::new(header);
-            req.expected_prev = Some(*found);
+            let mut opening = AppendRequest::new(header);
+            opening.expected_prev = Some(*found);
+            let mut req = AppendRequest::new(draft.clone());
+            req.opening = Some(Box::new(opening));
             match journal.append(req) {
-                // Moved: a commit of this session has written the header in the meantime.
-                Ok(_) | Err(JournalError::HeadMoved { .. }) => {}
+                Ok(_) => return Ok(()),
+                // A commit of this session has written the header in the meantime.
+                Err(JournalError::HeadMoved { .. }) => {}
                 Err(e) => return Err(failed(e)),
             }
         }

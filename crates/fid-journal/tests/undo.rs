@@ -197,7 +197,9 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
     for (i, (name, entry)) in fixture.iter().enumerate() {
         let UndoEntryKind::Command { command, class, .. } = &entry.kind else { panic!() };
         let draft = cmd_draft("main", prev_state, command, *class, i as u64 + 1);
-        let app = j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+        let app = j
+            .append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None })
+            .unwrap();
         let d = Digest::from_bytes(app.0);
         hashes.insert(name.clone(), d);
         prev_state = Some(app);
@@ -209,7 +211,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         let moved = tree.plan_undo("main", 1).unwrap();
         assert_eq!(moved.type_id(), HEAD_MOVED);
         let draft = head_move_draft("main", moved.from, moved.to, 10 + step);
-        j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+        j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None }).unwrap();
     }
     let tree = j.undo_tree(is_undoable_policy).unwrap();
     assert_eq!(tree.head("main"), Some(hashes["s3"]));
@@ -224,6 +226,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
             expected_prev: None,
             blobs: Vec::new(),
             salts: None,
+            opening: None,
         })
         .unwrap();
     let s_new = Digest::from_bytes(new_app.0);
@@ -245,6 +248,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         expected_prev: None,
         blobs: Vec::new(),
         salts: None,
+        opening: None,
     })
     .unwrap();
 
@@ -257,6 +261,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         expected_prev: None,
         blobs: Vec::new(),
         salts: None,
+        opening: None,
     })
     .unwrap();
 
@@ -501,7 +506,9 @@ fn head_path_agrees_with_the_tree() {
                 _ => {}
             }
             let is_state = matches!(draft.body, DraftBody::Command(_));
-            let hash = j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+            let hash = j
+                .append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None })
+                .unwrap();
             let hash = Digest::from_bytes(hash.0);
             newest.insert(branch, hash);
             if is_state {
@@ -527,7 +534,7 @@ fn head_path_agrees_with_the_tree() {
 fn head_path_refuses_an_entry_that_leads_to_itself() {
     let (_dir, root, j) = new_journal("loop");
     let append = |draft: EntryDraft| {
-        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None };
+        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None };
         Digest::from_bytes(j.append(request).unwrap().0)
     };
     let one = append(cmd_draft("main", None, "feature.fit_plane", SideEffect::W2, 1));

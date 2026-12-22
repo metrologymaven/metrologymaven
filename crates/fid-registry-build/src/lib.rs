@@ -90,8 +90,8 @@ fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of
 /// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO`,
 /// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, `journal.verify_chain@1` and
-/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, and the undo commands of
-/// `CORE.JRN.UNDO.MOVE` (handlers in `fid-journal-cmd`).
+/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, the undo commands of
+/// `CORE.JRN.UNDO.MOVE` and `journal.erase_blob@1` of `CORE.JRN.ERASE` (handlers in `fid-journal-cmd`).
 fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_journal::branch::command_defs()?;
     defs.extend(fid_journal::diff::command_defs()?);
@@ -99,6 +99,7 @@ fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_journal::supersede::command_defs()?);
     defs.extend(fid_journal::verify::command_defs()?);
     defs.extend(fid_journal::undo::command_defs()?);
+    defs.push(fid_journal::erase::command_def()?);
     Ok(defs)
 }
 

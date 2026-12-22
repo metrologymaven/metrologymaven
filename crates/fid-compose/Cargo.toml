@@ -93,6 +93,8 @@ fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-ctrl = { path = "../fid-ctrl" }
 # AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
 fid-mcp = { path = "../fid-mcp" }
+# CORE.JRN.ERASE AC-1: what a replay from the store says of an entry whose file was erased.
+fid-replay = { path = "../fid-replay", features = ["store"] }
 
 [lints]
 workspace = true

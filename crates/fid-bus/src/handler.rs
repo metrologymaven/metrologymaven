@@ -164,6 +164,15 @@ pub struct EntityRef<'a> {
     pub body: &'a CValue,
 }
 
+/// Who wrote an entry, so that a rebuilt state can tell an agent's from a person's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventOrigin {
+    /// The kind of the entry's principal.
+    pub principal: fid_types::PrincipalKind,
+    /// The branch the entry is on.
+    pub branch: String,
+}
+
 /// The read interface a handler sees (REQ-002). The project model implements it, so the bus
 /// never depends on the project crate. Read methods only: every method takes `&self` and
 /// returns owned values or shared references.
@@ -174,6 +183,11 @@ pub trait StateView {
     /// from another branch are visible here.
     fn project_events(&self) -> &[(Digest, Arc<Event>)] {
         &[]
+    }
+    /// Who wrote the entry `entry` of [`StateView::project_events`] and on which branch, from its
+    /// verified header (D-076). `None` for any other entry and in a host that does not say.
+    fn event_origin(&self, _entry: &Digest) -> Option<&EventOrigin> {
+        None
     }
     /// The entity with this ID, if it exists.
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>;
@@ -645,6 +659,12 @@ pub trait PreparedFile: Send {
     fn place(self: Box<Self>) -> Result<(), BusError>;
     /// Unlinks the staged temporary file without touching the target path.
     fn discard(self: Box<Self>);
+    /// Whether the effect stays within the project's own store, as the removal of an erased blob
+    /// does (`CORE.JRN.ERASE`). Only then may a command return it that does not declare
+    /// `fs_effect: write_root`.
+    fn within_project(&self) -> bool {
+        false
+    }
 }
 
 static PREPARED_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1136,6 +1156,9 @@ struct Entry {
     handler: Arc<dyn Handler>,
 }
 
+/// What [`HandlerSet::wrap`] calls with the `name@major` of a command and its handler.
+pub type WrapHandler<'a> = dyn Fn(&str, Arc<dyn Handler>) -> Arc<dyn Handler> + 'a;
+
 /// Handlers, each stored with its command definition, by command `name@major`. Keys are
 /// compared as (name, major); only the canonical spelling of a major (no leading zero) is
 /// accepted.
@@ -1193,11 +1216,11 @@ impl HandlerSet {
         Ok(())
     }
 
-    /// Replaces every handler by what `wrap` makes of it, for a composition that has to do
-    /// something around each call.
-    pub fn wrap(&mut self, wrap: &dyn Fn(Arc<dyn Handler>) -> Arc<dyn Handler>) {
-        for entry in self.map.values_mut() {
-            entry.handler = wrap(Arc::clone(&entry.handler));
+    /// Replaces every handler by what `wrap` makes of it and its `name@major`, for a composition
+    /// that has to do something around each call.
+    pub fn wrap(&mut self, wrap: &WrapHandler<'_>) {
+        for ((name, major), entry) in &mut self.map {
+            entry.handler = wrap(&format!("{name}@{major}"), Arc::clone(&entry.handler));
         }
     }
 

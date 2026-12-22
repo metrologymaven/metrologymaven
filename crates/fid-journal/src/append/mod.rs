@@ -268,12 +268,16 @@ pub struct AppendRequest {
     pub expected_prev: Option<Digest>,
     /// Recorded salts (replay); `None` draws fresh ones from the OS.
     pub salts: Option<RecordedSalts>,
+    /// An entry to append directly before this one, in the same transaction: both are in the
+    /// journal or neither is (D-077). With it, [`AppendRequest::expected_prev`] is compared to
+    /// the hash of that entry. It cannot have such an entry itself.
+    pub opening: Option<Box<AppendRequest>>,
 }
 
 impl AppendRequest {
     /// A request with no referenced blob, no guard and fresh salts.
     pub fn new(draft: EntryDraft) -> Self {
-        AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None }
+        AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None, opening: None }
     }
 }
 
@@ -528,8 +532,22 @@ pub struct Durability {
 }
 
 pub(crate) enum PendingBody {
-    Record { req: AppendRequest, idem: Option<IdempotencyWrite> },
+    Record { req: AppendRequest, idem: Option<IdempotencyWrite>, opening: Option<Box<PendingBody>> },
     Ledger(LedgerAppendRequest),
+}
+
+impl PendingBody {
+    pub(crate) fn record(mut req: AppendRequest, idem: Option<IdempotencyWrite>) -> PendingBody {
+        let opening = req.opening.take().map(|first| Box::new(PendingBody::record(*first, None)));
+        PendingBody::Record { req, idem, opening }
+    }
+
+    fn opening(&self) -> Option<&PendingBody> {
+        match self {
+            PendingBody::Record { opening, .. } => opening.as_deref(),
+            PendingBody::Ledger(_) => None,
+        }
+    }
 }
 
 struct Pending {
@@ -727,13 +745,13 @@ impl Journal {
 
     /// Appends one entry (see the module documentation for the pinned rules).
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: None })
+        self.append_inner(PendingBody::record(req, None))
     }
 
     /// Appends one entry and inserts its idempotency row into `idempotency` in the exact same
     /// SQLite transaction (`CORE.BUS.ROUTE` REQ-006..008).
     pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: Some(idem) })
+        self.append_inner(PendingBody::record(req, Some(idem)))
     }
 
     /// Appends one Access Ledger entry through the shared chained append engine
@@ -1425,8 +1443,14 @@ impl Core<'_> {
 
     /// Checks done before queueing: stream, blob list, and optional idempotency record.
     pub(crate) fn precheck(&self, body: &PendingBody) -> Result<(), JournalError> {
+        if let Some(first) = body.opening() {
+            if first.opening().is_some() {
+                return Err(JournalError::Schema("an opening entry cannot have an opening entry".into()));
+            }
+            self.precheck(first)?;
+        }
         let (blobs, idem) = match body {
-            PendingBody::Record { req, idem } => {
+            PendingBody::Record { req, idem, .. } => {
                 if self.stream == ACCESS_LEDGER_STREAM {
                     return Err(JournalError::Schema(
                         "stream \"access_ledger\" accepts Access Ledger entries only; use append_ledger".into(),
@@ -1500,6 +1524,19 @@ impl Core<'_> {
             if staged_bytes >= MAX_BATCH_BYTES {
                 break;
             }
+            if let Some(first) = p.body.opening() {
+                // Two entries that stand or fall together have a transaction of their own: what
+                // the first one staged can only be taken back with the whole of it.
+                if !outcomes.is_empty() {
+                    break;
+                }
+                let done = match self.one(&mut txn, tail.as_ref(), first, &mut batch_idem)? {
+                    Ok((opened, _)) => self.one(&mut txn, Some(&opened), &p.body, &mut batch_idem)?,
+                    Err(e) => Err(e),
+                };
+                outcomes.push((p.ticket, done.map(|(next, _)| next.hash)));
+                break;
+            }
             match self.one(&mut txn, tail.as_ref(), &p.body, &mut batch_idem)? {
                 Ok((next, bytes)) => {
                     outcomes.push((p.ticket, Ok(next.hash)));
@@ -1542,7 +1579,7 @@ impl Core<'_> {
         batch_idem: &mut BTreeSet<(String, String)>,
     ) -> Result<Result<(Tail, usize), JournalError>, JournalError> {
         let (expected_prev, entry_utc, blobs, idem) = match body {
-            PendingBody::Record { req, idem } => {
+            PendingBody::Record { req, idem, .. } => {
                 (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), idem.as_ref())
             }
             PendingBody::Ledger(req) => (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), None),

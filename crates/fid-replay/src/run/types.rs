@@ -57,7 +57,7 @@ pub const DEFAULT_MAX_EVENTS_PER_STEP: usize = 4096;
 /// Default maximum outputs produced or compared in a single step.
 pub const DEFAULT_MAX_OUTPUTS_PER_STEP: usize = 4096;
 /// Default maximum decisions recorded or compared in a single step.
-pub const DEFAULT_MAX_DECISIONS_PER_STEP: usize = 4096;
+pub const DEFAULT_MAX_DECISIONS_PER_STEP: usize = MAX_PER_STEP_CAP;
 /// Default maximum decision limits checked in a single step.
 pub const DEFAULT_MAX_LIMITS_PER_STEP: usize = 4096;
 /// Default maximum byte length of error strings captured per step.

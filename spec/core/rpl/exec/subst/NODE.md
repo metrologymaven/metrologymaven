@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-replay]
 built_pr: 194
 satisfies: [REQ-CORE.RPL.EXEC-001, REQ-CORE.RPL.EXEC-002]
 covers: []

@@ -138,7 +138,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 /// Puts the fixture entry's referenced blobs into the project's blob store.
@@ -372,7 +372,7 @@ fn an_entry_with_a_replay_record_is_stored_and_verified() {
     let len = |r: &Row| to_canonical_bytes(&parse(&r.header).unwrap()).unwrap().len();
     let rows = rows(&root);
     let more = len(&rows[1]) - len(&rows[0]);
-    assert!((130..=150).contains(&more), "a header grows by {more} bytes");
+    assert!((105..=120).contains(&more), "a header grows by {more} bytes");
 }
 
 #[test]
@@ -1844,4 +1844,129 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
         let err = js.for_each_verified_entry::<()>(|_| Ok(())).unwrap_err();
         assert_eq!(err.code(), "chain_invalid", "substituted payload blob must fail closed: {err}");
     }
+}
+
+// ------------------------------------------------------------------ two entries in one transaction (D-077)
+
+/// An entry with an opening entry is in the journal with it or not at all, whatever refuses it and
+/// wherever a fault strikes in either of them.
+#[test]
+fn an_opening_entry_and_its_follower_stand_or_fall_together() {
+    let (_t, root, j) = new_journal("opening");
+    let first = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+    let pair = || {
+        let mut opening = w2("main", "2026-11-19T10:00:01Z", 2, 0);
+        opening.expected_prev = Some(first);
+        let mut req = w2("main", "2026-11-19T10:00:02Z", 3, 0);
+        req.opening = Some(Box::new(opening));
+        req
+    };
+    // Each point before the commit, the first and the second time it is reached.
+    let mut reached = 0;
+    for p in CrashPoint::ALL.iter().copied().filter(|p| p.before_commit()) {
+        for time in 1..=2 {
+            let seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = Arc::clone(&seen);
+            j.set_fault_hook(Some(Arc::new(move |q: CrashPoint| {
+                q != p || count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 != time
+            })));
+            // Only what is done for each entry is reached twice.
+            if time == 2 && !(CrashPoint::HeadChecked..=CrashPoint::SavepointReleased).contains(&p) {
+                continue;
+            }
+            assert_eq!(j.append(pair()).unwrap_err().code(), "append_failed", "{} {time}", p.as_str());
+            j.set_fault_hook(None);
+            assert_eq!(verify_chain(&root).len(), 1, "{} {time}", p.as_str());
+            reached += 1;
+        }
+    }
+    assert_eq!(reached, 27);
+    j.set_fault_hook(None);
+
+    // The journal refuses the second entry, or the first.
+    let mut large = pair();
+    let DraftBody::Command(c) = &mut large.draft.body else { panic!() };
+    c.args = CValue::Str("x".repeat(9 << 20));
+    assert_eq!(j.append(large).unwrap_err().code(), "input_limit");
+    let mut moved = pair();
+    moved.opening.as_mut().unwrap().expected_prev = Some(GENESIS_PREV);
+    assert_eq!(j.append(moved).unwrap_err().code(), "head_moved");
+    let mut nested = pair();
+    nested.opening.as_mut().unwrap().opening = Some(Box::new(w2("main", "2026-11-19T10:00:01Z", 4, 0)));
+    assert_eq!(j.append(nested).unwrap_err().code(), "schema");
+    assert_eq!(verify_chain(&root).len(), 1);
+
+    // Both, next to appends of other threads, which must not come between them.
+    let j = Arc::new(j);
+    let mut free = pair();
+    free.opening.as_mut().unwrap().expected_prev = None;
+    let both = std::thread::scope(|s| {
+        for n in 0..8 {
+            let j = Arc::clone(&j);
+            s.spawn(move || j.append(w2("main", "2026-11-19T10:00:02Z", 100 + n, 0)).unwrap());
+        }
+        s.spawn(|| {
+            // Time runs forward in a journal, so all of them have the same.
+            free.opening.as_mut().unwrap().draft.time.utc = "2026-11-19T10:00:02Z".into();
+            j.append(free).unwrap()
+        })
+        .join()
+        .unwrap()
+    });
+    let stored = verify_chain(&root);
+    assert_eq!(stored.len(), 11);
+    // Nothing is between the two: the opening entry is the one whose argument `n` is 2.
+    let at = stored.iter().position(|r| r.hash == both.to_string()).unwrap();
+    let mut blob = None;
+    for (role, digest) in &stored[at - 1].refs {
+        if role == "payload" {
+            blob = Some(j.blobs().read_object(&fid_types::Digest::parse(digest).unwrap(), 1 << 20).unwrap());
+        }
+    }
+    let payload = parse(&blob.unwrap()).unwrap();
+    assert_eq!(obj(obj(&payload).get("args").unwrap()).get("n"), Some(&CValue::Str("2".into())));
+}
+
+/// The same with a process that dies at each point.
+#[test]
+fn a_crash_leaves_an_opening_entry_and_its_follower_or_neither() {
+    let exe = std::env::current_exe().unwrap();
+    let points: Vec<_> = CrashPoint::ALL.iter().copied().filter(|p| *p >= CrashPoint::HeadChecked).collect();
+    for p in points {
+        let (_t, root, j) = new_journal(&format!("opening-crash{}", p.number()));
+        drop(j);
+        let status = std::process::Command::new(&exe)
+            .args(["opening_crash_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env("FID_JRN_CRASH_ROOT", &root)
+            .env("FID_JRN_CRASH_POINT", p.number().to_string())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CRASH_EXIT), "{}", p.as_str());
+        drop(reopen(&root));
+        assert_eq!(verify_chain(&root).len(), if p.before_commit() { 0 } else { 2 }, "{}", p.as_str());
+    }
+}
+
+#[test]
+#[ignore = "run by a_crash_leaves_an_opening_entry_and_its_follower_or_neither"]
+fn opening_crash_child() {
+    let (Ok(root), Ok(point)) = (std::env::var("FID_JRN_CRASH_ROOT"), std::env::var("FID_JRN_CRASH_POINT")) else {
+        return;
+    };
+    let n: u32 = point.parse().unwrap();
+    let j = reopen(Path::new(&root));
+    let times = std::sync::atomic::AtomicU32::new(0);
+    // The last time a point is reached: with the first entry staged where there is one.
+    let twice = (CrashPoint::HeadChecked.number()..=CrashPoint::SavepointReleased.number()).contains(&n);
+    j.set_fault_hook(Some(Arc::new(move |p: CrashPoint| {
+        if p.number() == n && times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == u32::from(twice) {
+            std::process::exit(CRASH_EXIT);
+        }
+        true
+    })));
+    let mut req = w2("main", "2026-11-19T10:00:02Z", 2, 0);
+    req.opening = Some(Box::new(w2("main", "2026-11-19T10:00:01Z", 1, 0)));
+    let _ = j.append(req);
+    std::process::exit(0);
 }

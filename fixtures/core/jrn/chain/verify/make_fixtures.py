@@ -550,7 +550,9 @@ def schema_ok(h):
         return False
     if v2:
         sources = h["command"].get("event_sources") if kind == "command" and isinstance(h["command"], dict) else None
-        if kind == "command" and not isinstance(sources, list):
+        if kind == "command" and not isinstance(sources, list) and not (v3 and sources is None):
+            return False
+        if v3 and sources is not None and all(x == "handler" for x in sources):
             return False
         if not (v3 or h["agent_coedited"] is True or any(x != "handler" for x in sources or [])):
             return False

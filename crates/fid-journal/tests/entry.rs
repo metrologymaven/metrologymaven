@@ -491,7 +491,7 @@ fn ac12_replay_record_vectors_match_reference() {
 fn ac13_malformed_replay_records_and_headers_are_refused() {
     let fixture = replay_fixture();
     let headers = list(&fixture, "invalid_headers");
-    assert_eq!(headers.len(), 8);
+    assert_eq!(headers.len(), 9);
     for case in &headers {
         let name = st(case, "name");
         assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{name}");
