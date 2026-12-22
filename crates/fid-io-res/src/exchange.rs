@@ -45,6 +45,10 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "malformed" if e.column == "source_software" => {
             "the table names two programs. Make one table for each, or say with --map which column to read"
         }
+        "malformed" if e.column == "part_id" => {
+            "the row does not say its part, and others do. Write it in every row, or leave such rows out with \
+             --skip-bad-rows"
+        }
         "malformed" if field.is_some() => {
             "the cell is empty or not what this column holds. Correct it, or leave such rows out with --skip-bad-rows"
         }
@@ -63,7 +67,7 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
             "the map is for a table with one column for each characteristic; only tables with \
              one row for each result can be read"
         }
-        "limit_exceeded" => "the file is larger than 64 MB",
+        "limit_exceeded" if e.column.is_empty() => "the file is larger than 64 MB",
         _ => return None,
     })
 }
@@ -231,9 +235,9 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
     let get = |k| fields.get(&k).cloned();
     let status_text = get(Status);
     // The words that tables use. Any other is kept as it is and decides nothing.
-    let word: Option<String> = status_text
-        .as_deref()
-        .map(|s| s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect::<String>());
+    let word: Option<String> = status_text.as_deref().map(|s| {
+        s.to_lowercase().chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | '-')).collect::<String>()
+    });
     let status = match word.as_deref() {
         Some(
             "conforms" | "pass" | "passed" | "ok" | "io" | "good" | "accept" | "accepted" | "intol" | "intolerance",

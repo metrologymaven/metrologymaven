@@ -555,6 +555,7 @@ fn a_table_that_is_not_understood_says_what_to_do() {
     {
         assert!(plain.contains(part), "{part}: {plain}");
     }
+    assert!(why("Feature,Serial,SN,Actual\nD,1,2,3\n").contains("both look like the part"));
     assert!(why("Feature,Actual,Measured\nD,1,2\n").contains("both look like the measured value"));
     assert!(why("Feature;Actual;Nominal\nD;1,5;1.5\n").contains("decimal point and some a comma"));
     assert!(why("Feature,Actual\nD,\"1,5\"\n").contains("comma between the columns"));
@@ -630,7 +631,7 @@ fn a_table_never_says_more_than_it_does() {
     assert!(why("Part;Feature;Actual\nS1;A;10\n;B;20\n").contains("malformed 3 part_id"));
     // Sums below the table, and the headings once more.
     let (rows, said) = of("Feature;Actual\nD;1\nMean;1\nFeature;Actual\nE;2\nTotal;2\n");
-    assert!(rows.len() == 2 && said.contains("2 that sum up the others"), "{rows:?} {said}");
+    assert!(rows.len() == 2 && said.contains("2 that sum up others, the first in line 3 (Mean)"), "{rows:?} {said}");
     assert!(why("Feature;Nominal;Actual\nD;1;2\nFeature;Actual;Nominal\nE;2;1\n").contains("in another order"));
     // A judgement of 1 and 0 is no measured value.
     assert!(why("Feature;Measured diameter;Result\nD;1.5;1\n").contains("no column has measured values"));
@@ -662,4 +663,60 @@ fn a_hostile_table_ends_soon() {
     }
     let _ = by_headings(&",\n".repeat(500_000));
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+/// The second reading by the same reviewer.
+#[test]
+fn a_table_is_read_as_a_whole() {
+    let of = |text: &str| by_headings(text).unwrap();
+    let why = |text: &str| by_headings(text).unwrap_err();
+    let first = |text: &str| of(text).0.remove(0);
+    assert!(why("Feature,Actual,Remark,Operator\nD,10,01,,\n").contains("line 2 has more cells"));
+    // Deviations and limits, as all rows show them.
+    let limits = |rows: &str| by_headings(&format!("Feature;Nominal;LSL;USL;Actual\n{rows}\n"));
+    for rows in ["D;0.5;-0.3;0.3;0.4", "D;1;-0.6;0.6;1.1", "D;20;-0.05;;20", "D;20;;0.05;20\nE;0;0;0.1;0.05"] {
+        let (found, said) = limits(rows).unwrap();
+        assert!(found[0].contains("- - NOT") && said.contains("tolerances_not_read"), "{rows}: {found:?}");
+    }
+    let mixed = limits("Bore;10;9.9;10.1;10\nRa;0.8;;1.6;0.9\nHardness;60;25;;61\nPin;10;10.01;10.02;10.015").unwrap();
+    assert!(
+        mixed.0[0].contains("9.9 10.1") && mixed.0[1].contains("- 1.6") && mixed.0[2].contains("25 -"),
+        "{mixed:?}"
+    );
+    let both = limits("Bore;10;9.9;10.1;10\nSlot;5;-0.02;0.02;5.01").unwrap_err();
+    assert!(
+        both.contains("in line 3 look like allowed deviations") && both.contains("in line 2 like limits"),
+        "{both}"
+    );
+    for rows in ["D;0;0.05;20.01", "D;0.01;0.03;20.01", "D;-0.05;0.05;20.01"] {
+        let (found, said) = of(&format!("Feature;LSL;USL;Actual\n{rows}\n"));
+        assert!(found[0].contains("- - - NOT") && said.contains("tolerances_not_read"), "{rows}: {found:?}");
+    }
+    // Units above the table, those of angles, and one unit in two spellings.
+    for above in ["Units (inch)", "Units = inch", "Dimensions in inch", "Units;inch"] {
+        assert!(first(&format!("{above}\nFeature;Actual\nD;1\n")).starts_with("D - 1 inch"), "{above}");
+    }
+    let (rows, _) = of("Units: mm\nFeature;Actual\nD;1\nAngle 1;90.1\n");
+    assert!(rows[0].contains("1 mm") && rows[1].contains("90.1 - "), "{rows:?}");
+    let (rows, _) = of("Feature;Actual [mm];Unit\nD;1;mm\nA;90;deg\nF;5;N\nE;2;\n");
+    let units: Vec<&str> = rows.iter().map(|r| r.split(' ').nth(3).unwrap()).collect();
+    assert_eq!(units, ["mm", "deg", "N", "mm"]);
+    assert!(by_headings("Feature;Actual [inch];Unit\nD;1;in\n").is_ok());
+    assert!(by_headings("Feature;Actual [mm];Nominal [inch]\nD;1;1\n").is_err());
+    // Rows that sum up, and characteristics that are called like them.
+    let table = "Balloon;Characteristic;Serial;Nominal;Actual;Status\n1;Total;7;10;10.1;NOK\n2;Range;7;1;1;OK\n";
+    assert_eq!(of(table).0.len(), 2);
+    assert_eq!(of("Feature;Part;Actual\nA;1;10\nA;Mean;10.1\nStdDev;;0.1\n").0.len(), 1);
+    // The part from the column that has it.
+    assert!(first("Part No;Serial No;Feature;Actual\n7;;D;1\n").starts_with("D 7 1 "));
+    assert!(first("Sample;Serial No;Feature;Actual\n1;S7;D;1\n").starts_with("D S7 1 "));
+    // A feature and what of it was measured.
+    let (rows, said) = of("Feature;Axis;Actual\nCIR1;X;1\nCIR1;Y;2\nPLN1;;3\n");
+    let names: Vec<&str> = rows.iter().map(|r| r.split(" - ").next().unwrap()).collect();
+    assert_eq!(names, ["CIR1 X", "CIR1 Y", "PLN1"]);
+    assert!(said.contains("\"Feature\" and \"Axis\" together name the characteristic"), "{said}");
+    assert!(first("Feature;Characteristic;Actual\nCIR1;D;1\n").starts_with("CIR1 D - 1"));
+    assert!(first("5. Char No.;9. Results\n5;1.5\n").starts_with("5 - 1.5"));
+    assert!(first("Dim;Mesur\u{e9}\nD;1.5\n").starts_with("D - 1.5"));
+    assert!(first("Feature;Actual;Status\nD;1;OK?\n").ends_with("NOT_DECIDABLE"));
 }

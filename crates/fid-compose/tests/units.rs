@@ -209,7 +209,7 @@ fn a_given_unit_meets_odd_tables() {
     let lab = Lab::new("units-required");
     let import = table(&lab, "b.csv", MIXED.as_bytes(), true);
     fs::write(lab.0.join("in/map.json"), required).unwrap();
-    assert!(lab.refused("import.results_csv@1", &import.with(None)).contains("3 unit"));
+    assert!(lab.refused("import.results_csv@1", &import.with(None)).contains("(line 3) unit "));
     let (answer, units) = import.run(Some("mm"));
     assert_eq!((units.len(), filled(&answer).as_deref()), (4, Some("2")));
 }

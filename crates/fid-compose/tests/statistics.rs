@@ -441,8 +441,9 @@ fn both_line_ends_are_read_unless_the_map_insists() {
     let named = [("source", s("root:src/own.csv")), ("builtin_map", s("fid.results.long@1"))];
     let more = [("source_software", s("Gauge")), ("create_missing", CValue::Bool(true))];
     lab.ok("import.results_csv@1", &[&named[..], &more].concat());
+    // Without a map its headings say the same, so it is the same import again.
     let why = lab.refused("import.results_csv@1", &[&named[..1], &more].concat());
-    assert!(why.contains("builtin_map"), "{why}");
+    assert!(why.contains("this file is in this stage already"), "{why}");
 }
 
 /// A result knows its line in the file, also behind a bad row that was left out.

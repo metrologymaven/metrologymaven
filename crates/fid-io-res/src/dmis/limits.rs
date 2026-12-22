@@ -19,7 +19,8 @@ const SHOWN: usize = 3;
 const NOMINAL: f64 = 10.0;
 
 /// Allowed deviations are at most so much larger than their distance, as long as nobody says otherwise.
-const MEASURED: f64 = 20.0;
+/// The deviations of the press fit of a large part are up to about 10 times as large.
+const MEASURED: f64 = 11.0;
 
 /// What the two numbers of the tolerances of sizes, distances, angles and coordinates are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -99,8 +100,10 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
         }
         _ => None,
     };
-    let looks_measured =
-        sizes == Sizes::Deviations && lower.abs().min(upper.abs()) > MEASURED * (upper - lower) && flagged.is_none();
+    let looks_measured = sizes == Sizes::Deviations
+        && lower.abs().min(upper.abs()) > MEASURED * (upper - lower)
+        && flagged.is_none()
+        && number.abs() > lower.abs() / 2.0;
     let (mut same, mut other, mut unlikely) = (flagged, None, None);
     match sizes {
         Sizes::Actuals if around_zero && of_size => {
@@ -263,7 +266,7 @@ pub(super) fn readings<'a>(rows: &[Row<'a>], sizes: Sizes, given: Option<Limits>
             }
             followed |= matches!(shown, Shown::Yes(answer) if answer == wanted);
         }
-        let measured = fits.iter().find(|f| f.looks_measured && f.row.0.flag == Some(TolFlag::InTol));
+        let measured = fits.iter().find(|f| f.looks_measured);
         if let (Shown::Yes(true) | Shown::Both, None, Some(fit)) = (&shown, wanted, measured) {
             let (row, value) = fit.row;
             let text = format!(

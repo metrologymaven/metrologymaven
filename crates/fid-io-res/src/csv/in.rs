@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 pub const COMMAND: &str = "import.results_csv@1";
 pub(super) struct Row {
     pub line: usize,
+    /// How many cells it has, empty ones too.
+    pub width: usize,
     pub cells: BTreeMap<usize, String>,
 }
 /// `strict`: a map was given. If it is of a user, it says which line end the file has.
@@ -24,6 +26,13 @@ fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<
     }
     // Split at LF, and take the CR away where there is one. A quoted field keeps its own line ends.
     let mut records = out::split_records(text, LineEnding::Lf.terminator());
+    if records.len() > crate::trans::model::MAX_ROWS + 1000 {
+        return Err(Error {
+            code: "limit_exceeded",
+            at: String::new(),
+            column: "the table has more than a million rows".into(),
+        });
+    }
     let ended = text.ends_with('\n');
     let last = records.len();
     let wanted = d.line_ending();
@@ -63,9 +72,10 @@ fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<
             } else {
                 d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?
             };
+            let width = cells.len();
             // Only in the first row an empty cell says something: that its column has no heading.
             let cells = cells.into_iter().enumerate().filter(|(_, c)| line == 1 || !c.trim().is_empty()).collect();
-            let row = Row { line, cells };
+            let row = Row { line, width, cells };
             line += 1 + s.bytes().filter(|b| *b == b'\n').count();
             Ok(row)
         })
@@ -111,7 +121,7 @@ fn workbook(
                     ((c - 1) as usize, value.unwrap_or("").into())
                 })
                 .collect();
-            Row { line: r as usize, cells }
+            Row { line: r as usize, width: 0, cells }
         })
         .collect();
     Ok((rows, sheet.name.raw().to_owned()))
@@ -131,7 +141,7 @@ fn guessed(bytes: &[u8]) -> Result<(Vec<Row>, map::Delimiter)> {
         // A line that cannot be read here is refused with its number afterwards.
         let row = |s: &str| -> Option<Row> {
             let cells = of.decode_record(s.strip_suffix('\r').unwrap_or(s)).ok()?;
-            Some(Row { line: 0, cells: cells.into_iter().enumerate().collect() })
+            Some(Row { line: 0, width: cells.len(), cells: cells.into_iter().enumerate().collect() })
         };
         let known = headings::known(&records.into_iter().filter_map(row).collect::<Vec<_>>());
         if known > best.1 {
@@ -242,12 +252,13 @@ pub fn import(
     let empty = |row: &Row| row.cells.values().all(|cell| cell.trim().is_empty());
     let guessed = found.is_some();
     let mut rows = rows.into_iter().skip(before).filter(|row| !guessed || !empty(row));
+    let feature = found.as_ref().and_then(|f| f.feature);
     let unit_of_headings = found.as_ref().and_then(|f| f.unit.clone());
     let mut headers = vec![];
-    let mut heading_row = Row { line: 0, cells: BTreeMap::new() };
+    let mut heading_row = Row { line: 0, width: 0, cells: BTreeMap::new() };
     if map.dialect().header() {
         let row = rows.next().ok_or("malformed")?;
-        heading_row = Row { line: row.line, cells: row.cells.clone() };
+        heading_row = Row { line: row.line, width: row.width, cells: row.cells.clone() };
         for (i, v) in row.cells {
             headers.resize(i + 1, String::new());
             if let Some(h) = headers.get_mut(i) {
@@ -270,7 +281,7 @@ pub fn import(
             slots.push((c, pos))
         }
     }
-    let read = |i: usize| slots.iter().any(|(_, pos)| *pos == i);
+    let read = |i: usize| feature == Some(i) || slots.iter().any(|(_, pos)| *pos == i);
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let mut rows: Vec<Row> = rows.collect();
@@ -286,9 +297,17 @@ pub fn import(
                 other_order = other_order.or((!same).then_some(row.line));
                 return false;
             }
-            let summary = names.iter().flatten().map(|i| cell(*i)).any(headings::is_summary);
+            // `Total` can be the name of a characteristic: then its row says more than a number.
+            let more = [Field::CharacteristicId, Field::Nominal, Field::LowerLimit, Field::UpperLimit, Field::Status];
+            let more = more
+                .into_iter()
+                .chain([Field::PartId])
+                .filter_map(column)
+                .any(|i| !cell(i).is_empty() && !headings::is_summary(cell(i)));
+            let named = names.iter().flatten().any(|i| headings::is_summary(cell(*i)));
+            let summary = named && !more || column(Field::PartId).is_some_and(|i| headings::is_summary(cell(i)));
             if summary {
-                summaries.push(row.line);
+                summaries.push(format!("{} ({})", row.line, cell(names.iter().flatten().copied().next().unwrap_or(0))));
             }
             !summary
         });
@@ -297,7 +316,7 @@ pub fn import(
             return Err(Error { code: "headings_unclear", at: line.to_string(), column });
         }
         if let Some(first) = summaries.first() {
-            let text = format!("{} that sum up the others, such as a mean, the first in line {first}", summaries.len());
+            let text = format!("{} that sum up others, the first in line {first}", summaries.len());
             warnings.push(("lines_not_read", text));
         }
     }
@@ -388,7 +407,16 @@ pub fn import(
                 fields.insert(c.field, v);
             }
             if let Some(unit) = &unit_of_headings {
-                fields.entry(Field::Unit).or_insert_with(|| unit.clone());
+                // An angle in a table in mm is not in mm.
+                let angle = fields.get(&Field::CharacteristicName).is_some_and(|name| headings::is_angle(name));
+                if !angle {
+                    fields.entry(Field::Unit).or_insert_with(|| unit.clone());
+                }
+            }
+            if let Some(feature) = feature.and_then(|i| row.cells.get(&i)) {
+                let second = fields.get(&Field::CharacteristicName).map(String::as_str).unwrap_or_default();
+                let whole = format!("{} {second}", feature.trim()).trim().to_owned();
+                fields.insert(Field::CharacteristicName, whole);
             }
             let named =
                 [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f).map(String::as_str));

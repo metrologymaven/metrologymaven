@@ -26,8 +26,14 @@ enum Name {
     /// The smallest or the largest allowed value, or the smallest or largest one that was measured. No table says
     /// which, so none is read.
     Extreme,
-    /// The part, or the number of its drawing if another column numbers the parts.
-    PartNumber,
+    /// The part; if several columns can say it, the one with the smallest number that has cells does. `Part no` is
+    /// that of the drawing beside a serial number.
+    Part(u8),
+    /// A feature, of which another column may name the characteristic, such as D, or the axis.
+    Feature,
+    Axis,
+    /// No heading, but the first word of a row that sums up others.
+    Summary,
     /// An allowed deviation from nominal. The program compares with limits as the source states them.
     Tolerance,
 }
@@ -68,129 +74,76 @@ fn words(heading: &str) -> (String, Option<String>) {
     (plain, unit)
 }
 
+/// What each heading can say, in English, German, French, Spanish and Italian.
+const NAMES: [(Name, &str); 20] = [
+    (
+        Name::Is(Field::CharacteristicId),
+        "characteristic id|char id|characteristic no|characteristic number|characteristic nr|char no|char nr|char #|dim no|\
+         dimension no|feature id|item no|balloon|balloon no|balloon number|balloon #|merkmal nr|merkmalnr|merkmalsnummer|\
+         merkmalnummer|pr\u{fc}fmerkmal nr|position nr",
+    ),
+    (
+        Name::Is(Field::CharacteristicName),
+        "characteristic|characteristic name|char|char name|dimension|dim|measurand|merkmal|merkmalname|merkmalsname|\
+         merkmalsbezeichnung|pr\u{fc}fmerkmal|ma\u{df}|cote|caract\u{e9}ristique|caracteristica|caracter\u{ed}stica|\
+         caratteristica",
+    ),
+    (Name::Feature, "feature|feature name|element|elementname"),
+    (Name::Axis, "axis|ax|achse|axe|eje|asse"),
+    (
+        Name::Is(Field::Actual),
+        "actual|actual value|act|measured|measured value|measurement|meas|meas value|value|reading|ist|istwert|\
+         istma\u{df}|messwert|wert|mesure|mesur\u{e9}|valeur|valeur mesur\u{e9}e|valor|valor medido|medido|medida|valore|\
+         valore misurato|misurato",
+    ),
+    (
+        Name::Is(Field::Nominal),
+        "nominal|nominal value|nom|target|target value|basic|soll|sollwert|sollma\u{df}|nennwert|nennma\u{df}|nominale|\
+         valeur nominale|valor nominal|valore nominale",
+    ),
+    (
+        Name::Is(Field::LowerLimit),
+        "lower limit|lsl|lower specification limit|lower spec limit|low limit|minimum limit|min limit|untere grenze|\
+         untergrenze|unterer grenzwert|usg|ugw|utg|mindestma\u{df}|limite inf\u{e9}rieure|l\u{ed}mite inferior|limite inferiore",
+    ),
+    (
+        Name::Is(Field::UpperLimit),
+        "upper limit|usl|upper specification limit|upper spec limit|high limit|maximum limit|max limit|obere grenze|\
+         obergrenze|oberer grenzwert|osg|ogw|otg|h\u{f6}chstma\u{df}|limite sup\u{e9}rieure|l\u{ed}mite superior|\
+         limite superiore",
+    ),
+    (Name::Extreme, "min|minimum|lower|low|max|maximum|upper|high"),
+    (
+        Name::Tolerance,
+        "tolerance|tol|+tol|-tol|+ tol|- tol|tol +|tol -|tol+|tol-|upper tol|lower tol|upper tolerance|lower tolerance|\
+         plus tol|minus tol|utol|ltol|toleranz|obere toleranz|untere toleranz|oberes abma\u{df}|unteres abma\u{df}|\
+         tol\u{e9}rance|tolerancia|tolleranza",
+    ),
+    (Name::Is(Field::Unit), "unit|units|uom|einheit|einheiten|unit\u{e9}|unidad|unit\u{e0}"),
+    (Name::Result, "result|results|ergebnis|r\u{e9}sultat|resultado|risultato|esito"),
+    (Name::Is(Field::Status), "status|pass fail|ok nok|judgement|judgment|decision|bewertung|entscheidung"),
+    (Name::Part(0), "serial|serial no|serial number|serial nr|sn|s n|seriennummer|serien nr|part id|teil id"),
+    (Name::Part(1), "piece|piece no|sample|sample no|pi\u{e8}ce|pieza|pezzo"),
+    (Name::Part(2), "part|part no|part nr|part number|teil|teil nr|teilnr|teile nr|teilenr|teilenummer"),
+    (
+        Name::Is(Field::TimestampText),
+        "date|time|timestamp|date time|datetime|measured at|datum|zeit|messzeit|zeitpunkt|fecha|data",
+    ),
+    (Name::Is(Field::SourceSoftware), "software|source software|messsoftware"),
+    (Name::Summary, "mean|average|avg|total|sum|count|min|max|range|std dev|stddev|stdev|standard deviation|sigma|cp|cpk"),
+    (Name::Summary, "mittelwert|standardabweichung|summe|anzahl|spannweite|moyenne|\u{e9}cart type|promedio|media|totale"),
+];
+
+fn is_one_of(words: &str, list: &str) -> bool {
+    list.split('|').any(|one| one == words)
+}
+
 fn name(words: &str) -> Option<Name> {
-    use Field::*;
-    Some(match words {
-        "characteristic id"
-        | "char id"
-        | "characteristic no"
-        | "characteristic number"
-        | "characteristic nr"
-        | "char no"
-        | "char nr"
-        | "char #"
-        | "dim no"
-        | "dimension no"
-        | "feature id"
-        | "item no"
-        | "balloon"
-        | "balloon no"
-        | "balloon number"
-        | "balloon #"
-        | "merkmal nr"
-        | "merkmalnr"
-        | "merkmalsnummer"
-        | "merkmalnummer"
-        | "pr\u{fc}fmerkmal nr"
-        | "position nr" => Name::Is(CharacteristicId),
-        "characteristic"
-        | "characteristic name"
-        | "char"
-        | "char name"
-        | "feature"
-        | "feature name"
-        | "dimension"
-        | "dim"
-        | "measurand"
-        | "merkmal"
-        | "merkmalname"
-        | "merkmalsname"
-        | "merkmalsbezeichnung"
-        | "pr\u{fc}fmerkmal"
-        | "ma\u{df}"
-        | "caract\u{e9}ristique"
-        | "caracteristica"
-        | "caracter\u{ed}stica"
-        | "caratteristica" => Name::Is(CharacteristicName),
-        "actual"
-        | "actual value"
-        | "act"
-        | "measured"
-        | "measured value"
-        | "measurement"
-        | "meas"
-        | "meas value"
-        | "value"
-        | "reading"
-        | "ist"
-        | "istwert"
-        | "istma\u{df}"
-        | "messwert"
-        | "wert"
-        | "mesure"
-        | "valeur"
-        | "valeur mesur\u{e9}e"
-        | "valor"
-        | "valor medido"
-        | "medida"
-        | "valore"
-        | "valore misurato" => Name::Is(Actual),
-        "nominal" | "nominal value" | "nom" | "target" | "target value" | "basic" | "soll" | "sollwert"
-        | "sollma\u{df}" | "nennwert" | "nennma\u{df}" | "nominale" | "valeur nominale" | "valor nominal"
-        | "valore nominale" => Name::Is(Nominal),
-        "lower limit"
-        | "lsl"
-        | "lower specification limit"
-        | "lower spec limit"
-        | "low limit"
-        | "minimum limit"
-        | "min limit"
-        | "untere grenze"
-        | "untergrenze"
-        | "unterer grenzwert"
-        | "usg"
-        | "ugw"
-        | "mindestma\u{df}"
-        | "limite inf\u{e9}rieure"
-        | "l\u{ed}mite inferior"
-        | "limite inferiore" => Name::Is(LowerLimit),
-        "upper limit"
-        | "usl"
-        | "upper specification limit"
-        | "upper spec limit"
-        | "high limit"
-        | "maximum limit"
-        | "max limit"
-        | "obere grenze"
-        | "obergrenze"
-        | "oberer grenzwert"
-        | "osg"
-        | "ogw"
-        | "h\u{f6}chstma\u{df}"
-        | "limite sup\u{e9}rieure"
-        | "l\u{ed}mite superior"
-        | "limite superiore" => Name::Is(UpperLimit),
-        "min" | "minimum" | "lower" | "low" | "max" | "maximum" | "upper" | "high" => Name::Extreme,
-        "tolerance" | "tol" | "+tol" | "-tol" | "+ tol" | "- tol" | "tol +" | "tol -" | "tol+" | "tol-"
-        | "upper tol" | "lower tol" | "upper tolerance" | "lower tolerance" | "plus tol" | "minus tol" | "utol"
-        | "ltol" | "toleranz" | "obere toleranz" | "untere toleranz" | "oberes abma\u{df}" | "unteres abma\u{df}"
-        | "tol\u{e9}rance" | "tolerancia" | "tolleranza" => Name::Tolerance,
-        "unit" | "units" | "uom" | "einheit" | "einheiten" | "unit\u{e9}" | "unidad" | "unit\u{e0}" => Name::Is(Unit),
-        "result" | "results" | "ergebnis" | "r\u{e9}sultat" | "resultado" | "risultato" | "esito" => Name::Result,
-        "status" | "pass fail" | "ok nok" | "judgement" | "judgment" | "decision" | "bewertung" | "entscheidung" => {
-            Name::Is(Status)
-        }
-        "serial" | "serial no" | "serial number" | "serial nr" | "sn" | "s n" | "piece" | "piece no" | "sample"
-        | "sample no" | "seriennummer" | "serien nr" | "teil id" | "part id" | "pi\u{e8}ce" | "pieza" | "pezzo" => {
-            Name::Is(PartId)
-        }
-        "part" | "part no" | "part nr" | "part number" | "teil" | "teil nr" | "teilnr" | "teile nr" | "teilenr"
-        | "teilenummer" => Name::PartNumber,
-        "date" | "time" | "timestamp" | "date time" | "datetime" | "measured at" | "datum" | "zeit" | "messzeit"
-        | "zeitpunkt" | "fecha" | "data" => Name::Is(TimestampText),
-        "software" | "source software" | "messsoftware" => Name::Is(SourceSoftware),
-        _ => return None,
-    })
+    // Forms number their columns, as in `5. Char No.`.
+    let plain = words.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+    let words = if plain.is_empty() { words } else { plain };
+    let found = NAMES.iter().find(|(name, list)| *name != Name::Summary && is_one_of(words, list));
+    found.map(|(name, _)| *name)
 }
 
 /// A number with a point or a comma, and which of them it has.
@@ -211,8 +164,10 @@ pub(super) struct Found {
     pub map: ColumnMap,
     /// Rows before that of the headings.
     pub before: usize,
-    /// The unit in the headings of the numbers, if there is no column for it.
+    /// The unit in the headings or above them, for rows whose own cell says none.
     pub unit: Option<String>,
+    /// The column of the feature, if another one says which of its characteristics it is.
+    pub feature: Option<usize>,
     /// What was recognised and what was not, for the answer.
     pub said: Vec<(&'static str, String)>,
 }
@@ -238,7 +193,7 @@ fn headings(row: &Row) -> Vec<Heading> {
 fn is_heading_row(headings: &[Heading]) -> bool {
     let names: Vec<Name> = headings.iter().filter_map(|h| name(&h.words)).collect();
     let has = |any: &[Name]| names.iter().any(|n| any.contains(n));
-    has(&[Name::Is(Field::CharacteristicId), Name::Is(Field::CharacteristicName)])
+    has(&[Name::Is(Field::CharacteristicId), Name::Is(Field::CharacteristicName), Name::Feature])
         && has(&[Name::Is(Field::Actual), Name::Result])
 }
 
@@ -262,7 +217,7 @@ fn not_recognised(rows: &[Row]) -> Error {
     let names: Vec<Option<Name>> = found.1.iter().map(|h| name(&h.words)).collect();
     let has = |wanted: &[Name]| names.iter().flatten().any(|n| wanted.contains(n));
     let mut missing = Vec::new();
-    if !has(&[Name::Is(Field::CharacteristicId), Name::Is(Field::CharacteristicName)]) {
+    if !has(&[Name::Is(Field::CharacteristicId), Name::Is(Field::CharacteristicName), Name::Feature]) {
         missing.push("the characteristic (for example Characteristic, Feature or Merkmal)");
     }
     if !has(&[Name::Is(Field::Actual), Name::Result]) {
@@ -296,9 +251,32 @@ fn field_text(field: Field) -> &'static str {
     }
 }
 
-/// A unit that stands above the headings beside a word for it, as in `Units; inch` or `Units: inch`.
+/// One name for the units that people write in several ways, and whether it is one of length.
+fn canonical(unit: &str) -> (String, bool) {
+    const LENGTHS: [(&str, &str); 7] = [
+        ("mm", "millimeter|millimetre|millimeters|millimetres"),
+        ("in", "inch|inches|zoll|\"|''"),
+        ("um", "\u{b5}m|\u{3bc}m|micron|microns|micrometer|micrometre|micrometers|micrometres|mikrometer"),
+        ("cm", "centimeter|centimetre"),
+        ("m", "meter|metre"),
+        ("ft", "foot|feet"),
+        ("mil", "mils|thou"),
+    ];
+    let unit = unit.trim().trim_end_matches('.').to_lowercase();
+    match LENGTHS.iter().find(|(name, others)| unit == *name || is_one_of(&unit, others)) {
+        Some((name, _)) => ((*name).to_owned(), true),
+        None => (unit, false),
+    }
+}
+
+/// A unit that stands above the headings beside a word for it, as in `Units; inch`, `Units: inch` or
+/// `Dimensions in inch`.
 fn unit_above(rows: &[Row]) -> Option<String> {
-    let is_word = |text: &str| name(&words(text).0) == Some(Name::Is(Field::Unit));
+    let is_word = |text: &str| {
+        let text = words(text).0;
+        name(&text) == Some(Name::Is(Field::Unit))
+            || is_one_of(&text, "dimensions|all dimensions|values|all values|ma\u{df}e|alle ma\u{df}e|alle werte")
+    };
     rows.iter().find_map(|row| {
         let cells: Vec<&str> = row.cells.values().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
         let beside = cells.windows(2).find_map(|w| match w {
@@ -306,36 +284,25 @@ fn unit_above(rows: &[Row]) -> Option<String> {
             _ => None,
         });
         let within = || {
-            let mut parts = cells.iter().filter_map(|c| c.split_once(':'));
-            parts.find(|(word, unit)| is_word(word) && is_unit(unit)).map(|(_, unit)| unit.trim().to_owned())
+            let mut parts = cells.iter().filter_map(|c| c.split_once([':', '=']));
+            let split =
+                parts.find(|(word, unit)| is_word(word) && is_unit(unit)).map(|(_, unit)| unit.trim().to_owned());
+            split.or_else(|| cells.iter().filter(|c| is_word(c)).find_map(|c| words(c).1))
         };
         beside.or_else(within)
     })
 }
 
-/// Rows below a table that sum it up, by their first word.
-pub(super) fn is_summary(characteristic: &str) -> bool {
-    const WORDS: [&str; 18] = [
-        "mean",
-        "average",
-        "avg",
-        "total",
-        "sum",
-        "count",
-        "min",
-        "max",
-        "range",
-        "std dev",
-        "stdev",
-        "cp",
-        "cpk",
-        "mittelwert",
-        "summe",
-        "anzahl",
-        "moyenne",
-        "promedio",
-    ];
-    WORDS.contains(&words(characteristic).0.as_str())
+/// Whether a text is the first word of a row that sums up others.
+pub(super) fn is_summary(text: &str) -> bool {
+    let words = words(text).0;
+    NAMES.iter().any(|(name, list)| *name == Name::Summary && is_one_of(&words, list))
+}
+
+/// Whether a characteristic is an angle by its name, so that a unit for the whole table is not its own.
+pub(super) fn is_angle(characteristic: &str) -> bool {
+    let name = characteristic.to_lowercase();
+    ["angle", "winkel", "\u{e1}ngulo", "angolo"].iter().any(|word| name.contains(word))
 }
 
 /// Whether the row has the headings once more, and whether they are the same.
@@ -368,7 +335,11 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
 
     // A cell further to the right than the headings: its row was split at another sign than was meant.
     let width = headings.iter().map(|h| h.column).max().unwrap_or(0);
-    let outside = |r: &&Row| r.cells.iter().any(|(i, c)| *i > width && !c.trim().is_empty());
+    // With commas an empty cell counts too: `10,01,,` is one of four headings with a number that was split.
+    let outside = |r: &&Row| {
+        delimiter == map::Delimiter::Comma && r.width > row.width
+            || r.cells.iter().any(|(i, c)| *i > width && !c.trim().is_empty())
+    };
     if let Some(wide) = data.iter().find(outside) {
         let why = if delimiter == map::Delimiter::Comma {
             "If its numbers have a decimal comma, export the table with semicolons between the columns"
@@ -381,7 +352,9 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let mut columns: BTreeMap<Field, &Heading> = BTreeMap::new();
     let (mut twice, mut not_read) = (BTreeSet::new(), BTreeSet::new());
     let (mut extremes, mut tolerances) = (Vec::new(), Vec::new());
-    let (mut part_number, mut result): (Option<&Heading>, Option<&Heading>) = (None, None);
+    let mut result: Option<&Heading> = None;
+    let mut parts: Vec<(u8, &Heading)> = Vec::new();
+    let (mut feature, mut axis): (Option<&Heading>, Option<&Heading>) = (None, None);
     for heading in &headings {
         let field = match name(&heading.words) {
             Some(Name::Is(field)) => field,
@@ -391,10 +364,21 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
                 }
                 continue;
             }
-            Some(Name::PartNumber) => {
-                if let Some(other) = part_number.replace(heading) {
+            Some(Name::Part(rank)) => {
+                if let Some((_, other)) = parts.iter().find(|(r, _)| *r == rank) {
                     return Err(both(other, heading, "part"));
                 }
+                parts.push((rank, heading));
+                continue;
+            }
+            Some(Name::Feature) => {
+                if let Some(other) = feature.replace(heading) {
+                    return Err(both(other, heading, "feature"));
+                }
+                continue;
+            }
+            Some(Name::Axis) => {
+                axis = Some(heading);
                 continue;
             }
             Some(Name::Extreme) => {
@@ -405,10 +389,10 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
                 tolerances.push(heading.text.clone());
                 continue;
             }
-            None => continue,
+            Some(Name::Summary) | None => continue,
         };
         if let Some(other) = columns.insert(field, heading) {
-            if matches!(field, Field::Actual | Field::CharacteristicId | Field::CharacteristicName | Field::PartId) {
+            if matches!(field, Field::Actual | Field::CharacteristicId | Field::CharacteristicName) {
                 return Err(both(other, heading, field_text(field)));
             }
             twice.insert(field);
@@ -418,9 +402,15 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     for field in &twice {
         columns.remove(field);
     }
-    // Beside serial numbers, `Part no` is the number of the drawing.
-    if let Some(heading) = part_number {
-        columns.entry(Field::PartId).or_insert(heading);
+    parts.sort_by_key(|(rank, _)| *rank);
+    let numbered = parts.iter().find(|(_, h)| cells(h.column).next().is_some()).or(parts.first());
+    columns.extend(numbered.map(|(_, h)| (Field::PartId, *h)));
+    // `Feature` alone names the characteristic. Beside a characteristic or an axis both together do.
+    let mut together = None;
+    if let Some(feature) = feature {
+        let second = columns.get(&Field::CharacteristicName).copied().or(axis);
+        together = second.map(|_| feature);
+        columns.insert(Field::CharacteristicName, second.unwrap_or(feature));
     }
     if let Some(heading) = result {
         let all = || cells(heading.column);
@@ -469,24 +459,44 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     };
     let nominal = columns.get(&Field::Nominal).copied();
     let actual = columns.get(&Field::Actual).copied();
-    let deviations = |r: &Row| {
-        let given: Vec<f64> = limits.iter().filter_map(|h| value(r, h)).collect();
-        let (low, high) =
-            (given.iter().copied().fold(f64::MAX, f64::min), given.iter().copied().fold(f64::MIN, f64::max));
-        match nominal.and_then(|h| value(r, h)) {
-            _ if given.is_empty() => false,
-            // Limits are nearer to the nominal than half of it, or on both sides of it.
-            Some(n) if n != 0.0 => {
-                !(given.len() == 2 && low <= n && n <= high) && given.iter().all(|l| (l - n).abs() > n.abs() / 2.0)
-            }
-            Some(_) => false,
-            None => {
-                let outside = actual.and_then(|h| value(r, h)).is_some_and(|a| a < low || a > high);
-                given.len() == 2 && low < 0.0 && high > 0.0 && outside
-            }
+    // Whether the limits of a row are deviations (true), limits of the size (false), or do not show it.
+    let deviations = |r: &Row| -> Option<bool> {
+        let [low, high] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, columns.get(&f)?));
+        let given: Vec<f64> = [low, high].into_iter().flatten().collect();
+        let n = nominal.and_then(|h| value(r, h)).filter(|n| *n != 0.0)?;
+        if given.is_empty() || low.is_some_and(|l| l == 0.0) && high.is_some_and(|h| h >= n) {
+            return None;
         }
+        if low.is_none_or(|l| l <= n) && high.is_none_or(|h| n <= h) && !low.is_some_and(|l| l < 0.0 && n > 0.0) {
+            // One limit alone, such as 1.6 for a nominal of 0.8, says little.
+            return (given.len() == 2).then_some(false);
+        }
+        let around = low.zip(high).is_some_and(|(l, h)| l < 0.0 && h > 0.0 && (n < l || n > h));
+        if around || given.iter().all(|l| l.abs() < (l - n).abs()) {
+            return Some(true);
+        }
+        Some(false)
     };
-    if data.iter().any(deviations) {
+    let line_of = |wanted: bool| data.iter().find(|r| deviations(r) == Some(wanted)).map(|r| r.line);
+    let mut are_deviations = match (line_of(true), line_of(false)) {
+        (Some(deviation), Some(limit)) => {
+            return Err(refused(format!(
+                "the limits in line {deviation} look like allowed deviations from the nominal, and those in line {limit} like \
+                 limits.\nWrite the limits themselves in every row"
+            )));
+        }
+        (deviation, _) => deviation.is_some(),
+    };
+    if nominal.is_none() && !limits.is_empty() {
+        // Without a nominal only the values can show it: each of them is far larger than its limits.
+        let far = |r: &Row| {
+            let largest = limits.iter().filter_map(|h| value(r, h)).map(f64::abs).reduce(f64::max)?;
+            Some(actual.and_then(|h| value(r, h))?.abs() > 10.0 * largest)
+        };
+        let mut all = data.iter().filter_map(far).peekable();
+        are_deviations = all.peek().is_some() && all.all(|far| far);
+    }
+    if are_deviations {
         tolerances.extend(limits.iter().map(|h| h.text.clone()));
         columns.remove(&Field::LowerLimit);
         columns.remove(&Field::UpperLimit);
@@ -497,10 +507,9 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let of_headings = columns.iter().filter(|(f, _)| numeric.contains(f));
     let of_headings = of_headings.filter_map(|(_, h)| Some((h.unit.clone()?, format!("\"{}\"", h.text))));
     let above = unit_above(rows.get(..before).unwrap_or_default()).map(|u| (u, "the lines above the table".to_owned()));
-    let same = |a: &str, b: &str| a.trim().trim_end_matches('.').eq_ignore_ascii_case(b.trim().trim_end_matches('.'));
     for (found, place) in of_headings.chain(above) {
         if let Some((known, first)) = &unit {
-            if !same(known, &found) {
+            if canonical(known) != canonical(&found) {
                 return Err(refused(format!(
                     "{first} and {place} name different units, {known} and {found}.\nSay with --map what to read"
                 )));
@@ -510,8 +519,11 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         unit = Some((found, place));
     }
     let column = columns.get(&Field::Unit).copied();
-    if let (Some((known, place)), Some(column)) = (&unit, column) {
-        if let Some(other) = cells(column.column).find(|c| !same(c, known)) {
+    if let (Some((known, place)), Some(column)) = (unit.as_ref().filter(|(_, place)| place.starts_with('"')), column) {
+        // An angle or a force has a unit of its own beside lengths in mm.
+        let known_unit = canonical(known);
+        let another = |c: &&str| canonical(c).1 && known_unit.1 && canonical(c) != known_unit;
+        if let Some(other) = cells(column.column).find(another) {
             let other: String = other.chars().take(30).collect();
             return Err(refused(format!(
                 "{place} names the unit {known}, and the column \"{}\" has {other}.\nCorrect the one that is wrong",
@@ -534,6 +546,9 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let mut line = format!("headings in line {}", row.line);
     let mut pieces: Vec<String> =
         columns.iter().map(|(field, h)| format!("\"{}\" as {}", h.text, field_text(*field))).collect();
+    if let (Some(feature), Some(second)) = (together, columns.get(&Field::CharacteristicName)) {
+        pieces.push(format!("\"{}\" and \"{}\" together name the characteristic", feature.text, second.text));
+    }
     pieces.extend(unit.as_ref().map(|(unit, place)| format!("the unit {unit} from {place}")));
     pieces.extend(marked.iter().filter(|(mark, _)| **mark == ',' || !comma).map(|(mark, example)| {
         let named = if *mark == ',' { "comma" } else { "point" };
@@ -550,7 +565,7 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     }
     said.push(("columns_recognised", line));
     let mut say = |code, names: Vec<String>, why: &str| {
-        for some in names.chunks(4) {
+        for some in names.get(..names.len().min(NAMED)).unwrap_or_default().chunks(4) {
             said.push((code, format!("{}: {why}", quoted(some.iter().map(|n| n.chars().take(25).collect())))));
         }
     };
@@ -572,7 +587,7 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     }
     let parts = columns.get(&Field::PartId).is_some_and(|h| cells(h.column).next().is_some());
     let map = column_map(&columns, delimiter, comma, parts)?;
-    Ok(Found { map, before, unit: unit.map(|(unit, _)| unit), said })
+    Ok(Found { map, before, unit: unit.map(|(unit, _)| unit), feature: together.map(|h| h.column), said })
 }
 
 fn object<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
