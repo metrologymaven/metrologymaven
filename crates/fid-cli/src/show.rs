@@ -19,7 +19,7 @@ use fid_types::SideEffect;
 
 use crate::dispatch::{flag_of, has_flag};
 use crate::help::quoted;
-use crate::output::sanitize;
+use crate::output::{notices, sanitize};
 use crate::tree::{CliMajor, CliTree};
 
 /// How a person sees a result.
@@ -47,6 +47,8 @@ const HEADING: usize = 30;
 const MAX_DEPTH: usize = fid_canon::MAX_DEPTH;
 /// A value that is there and is nothing.
 const NOTHING: &str = "-";
+/// Stands for what a cell has no room for.
+const BELOW: &str = "(see below)";
 const STEP: usize = 2;
 /// These say where a thing is or what it was made from, and not what it is.
 const PLACES: [&str; 7] = ["parent", "from", "to", "source", "target", "namespace", "previous"];
@@ -76,6 +78,11 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
                 out.push_str("This command does not say what it would write.\n");
             }
         }
+        // A command that went well can report that what it ran did not.
+        Outcome::Committed | Outcome::Computed if failed(result).is_some() => {
+            let how = failed(result).unwrap_or_default();
+            out.push_str(&format!("The command ran, but its outcome is: {}\n", sanitize(how)));
+        }
         Outcome::Committed => out.push_str("Done.\n"),
         Outcome::Computed => {}
         other => out.push_str(&format!("{}\n", label(other.as_str()))),
@@ -104,6 +111,16 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         Some(CValue::Arr(all)) => show.list(&mut out, all, 0, 0),
         Some(one) => show.member(&mut out, "Answer", one, 0, 0),
     }
+    if let Some(result) = result {
+        let mut said = String::new();
+        notices(result, &mut said);
+        for line in said.lines() {
+            let (what, text) = line.split_once(": ").unwrap_or((line, ""));
+            if what != "outcome" {
+                out.push_str(&format!("{}: {text}\n", label(what)));
+            }
+        }
+    }
     for (what, text) in [("Job", &env.job_id), ("Request", &env.request_id), ("Journal entry", &env.journal_entry_hash)]
     {
         if let Some(text) = text {
@@ -112,8 +129,8 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     }
     if bare.get() {
         out.push_str(
-            "A number without a unit is as it is stored: a length in metres and an angle in radians, unless the help of \
-             the command says otherwise.\n",
+            "A number without a unit is as it is stored: a length is in metres and an angle in radians, unless the \
+             help of the command says otherwise.\n",
         );
     }
     if hidden.get() {
@@ -126,6 +143,13 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         out.push_str(&format!("Next: {}\n", sanitize(next)));
     }
     out
+}
+
+/// How something ended that the command only ran, if it did not end well.
+fn failed(result: Option<&CValue>) -> Option<&str> {
+    let Some(CValue::Obj(o)) = result else { return None };
+    let how = o.get("outcome").and_then(str_of)?;
+    (matches!(o.get("error"), Some(CValue::Obj(_))) || ["failed", "cancelled"].contains(&how)).then_some(how)
 }
 
 /// The parameters with a flag of the command `id`.
@@ -221,7 +245,10 @@ pub(crate) fn next_step(
         let verb = format!("{}-", verb.replace('_', "-"));
         all.iter().any(|first| verb.starts_with(first))
     };
-    if starts(verb, &TAKES_AWAY) || made.get("dry_run") == Some(&CValue::Bool(true)) {
+    if failed(env.result.as_ref()).is_some()
+        || starts(verb, &TAKES_AWAY)
+        || made.get("dry_run") == Some(&CValue::Bool(true))
+    {
         return None;
     }
     // `id` is that of the thing that the command has in its name.
@@ -296,7 +323,8 @@ impl Show<'_> {
     }
 
     fn number(&self, x: f64) -> Option<String> {
-        self.bare.set(self.bare.get() || x.fract() != 0.0);
+        // Zero is the same in every unit.
+        self.bare.set(self.bare.get() || x != 0.0);
         format_number(x).ok()
     }
 
@@ -370,15 +398,25 @@ impl Show<'_> {
         let room = self.people.width.saturating_sub(pad.len() + 2).max(8);
         let mut row = String::new();
         let mut used = 0;
-        for c in text.chars() {
-            let w = wide(c.encode_utf8(&mut [0; 4]));
-            if used + w > room {
-                out.push_str(&format!("{pad}| {row}\n"));
+        for piece in text.split_inclusive(' ') {
+            let w = wide(piece.trim_end_matches(' '));
+            // Between words, and so between numbers; only what has no blank is broken inside.
+            if used > 0 && used + w > room {
+                out.push_str(format!("{pad}| {row}").trim_end());
+                out.push('\n');
                 row.clear();
                 used = 0;
             }
-            row.push(c);
-            used += w;
+            for c in piece.chars() {
+                let w = wide(c.encode_utf8(&mut [0; 4]));
+                if used + w > room && c != ' ' {
+                    out.push_str(&format!("{pad}| {row}\n"));
+                    row.clear();
+                    used = 0;
+                }
+                row.push(c);
+                used += w;
+            }
         }
         out.push_str(format!("{pad}| {row}").trim_end());
         out.push('\n');
@@ -496,7 +534,7 @@ impl Show<'_> {
                         Some((.., all)) => all.push(i),
                         None => rest.push((key, v, vec![i])),
                     }
-                    "below".to_string()
+                    BELOW.to_string()
                 }));
             }
             columns.push((label(key), texts));
@@ -518,7 +556,7 @@ impl Show<'_> {
         if rows.len() > 1 && width(&columns) > most {
             let first = columns.first().map(|(head, _)| head.clone());
             (same, columns) = columns.into_iter().partition(|(head, texts)| {
-                Some(head) != first.as_ref() && texts.iter().all(|t| Some(t) == texts.first() && t != "below")
+                Some(head) != first.as_ref() && texts.iter().all(|t| Some(t) == texts.first() && t != BELOW)
             });
         }
         // Few things below a table are easier to read than many blocks, and many are not.
@@ -625,7 +663,7 @@ fn in_marks(text: &str) -> String {
 
 /// A name in a heading, which is no place for a long one.
 fn short(name: &str) -> String {
-    if name.chars().count() <= HEADING {
+    if is_id(name) || is_digest(name) || name.chars().count() <= HEADING {
         return name.to_string();
     }
     format!("{}…", name.chars().take(HEADING).collect::<String>())

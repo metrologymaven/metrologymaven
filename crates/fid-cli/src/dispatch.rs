@@ -122,6 +122,7 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
         manifest_digest: tree.manifest_digest,
         domains,
         results: tree.results.clone(),
+        params: tree.params.clone(),
         units: tree.units,
         terminal: tree.terminal,
         not_available: tree.not_available.clone(),
@@ -474,6 +475,8 @@ pub struct ReservedFlags {
     pub si: bool,
     /// IDs in the tables of the readable output ([`crate::show`]).
     pub ids: bool,
+    /// The parameters whose values a file gave, in the units of the schema.
+    pub read: BTreeSet<String>,
 }
 
 /// What the pre-send steps hand to the tracker (Design: `Invocation`).
@@ -625,6 +628,7 @@ fn map_flags(
         if array && crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('[') {
             let document = args.read_file(&raw).map_err(|e| answering(id, e))?;
             crate::geo_args::points(document, &mut values).map_err(|why| usage_box(id, format!("`{flag}`: {why}")))?;
+            reserved.read.insert(spec.property.clone());
         } else if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
             let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
@@ -650,10 +654,14 @@ fn map_flags(
                     // The named example is the distributed preset. Other files
                     // use exactly the approved handle/standard input reader.
                     let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
+                    reserved.read.insert(spec.property.clone());
                     CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
                 } else if crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('{') {
                     match args.read_file(&raw).map_err(|e| answering(id, e))? {
-                        document @ CValue::Obj(_) => document,
+                        document @ CValue::Obj(_) => {
+                            reserved.read.insert(spec.property.clone());
+                            document
+                        }
                         _ => return Err(usage_box(id, format!("the file for `{flag}` does not hold a JSON object"))),
                     }
                 } else {
@@ -740,7 +748,11 @@ pub fn prepare(
         }
     }
     // Only what was typed: a number in the document is in the units of the schema.
-    if let Err(why) = crate::written::check(command_id.as_str(), &typed, &mut values) {
+    let said: BTreeSet<String> = typed.difference(&reserved.read).cloned().collect();
+    let checked = crate::written::check(command_id.as_str(), &said, &mut values).and_then(|()| {
+        crate::written::typed(command_id.as_str(), &said, view.params.get(command_id.as_str()), &mut values)
+    });
+    if let Err(why) = checked {
         return refused(usage(&command_id, why));
     }
     let params = CValue::Obj(values);
@@ -883,7 +895,12 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
         tried,
     });
     let out = Output::new(json, stdout, stderr).for_people(people);
-    if flags.si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)
+    // The result of a dry run is not that of the command, but its events.
+    let events = (envelope.outcome == fid_surface::Outcome::DryRun)
+        .then(|| crate::units::of_events(view.results.get(crate::units::SHOWS)))
+        .flatten();
+    let schema = events.as_ref().or_else(|| view.results.get(id.as_str()));
+    if flags.si { out.in_si(schema) } else { out.in_units(view.units, schema) }.finish(&envelope)
 }
 
 /// REQ-001: exactly one invocation through the tracker; waits for its final envelope.

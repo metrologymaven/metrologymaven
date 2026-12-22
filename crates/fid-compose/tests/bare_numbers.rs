@@ -143,7 +143,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
             argv.push(format!("--{}={raw}", name.replace('_', "-")));
             said(&tree, &argv.iter().map(String::as_str).collect::<Vec<_>>())
         };
-        let kind = if kind == "value" { "length" } else { kind };
+        let kind = if ["value", "metres"].contains(&kind) { "length" } else { kind };
         let why = run("0.1").unwrap_or_default();
         assert!(why.contains(&advice(kind, "0.1").unwrap()), "{id} {name}: {why}");
         assert!(!run("0").unwrap_or_default().contains("unit"), "{id} {name}");
@@ -168,7 +168,21 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         ("report.set_header_ppap@1", "header", "a document"),
     ];
     let words = ["radius", "toler", "distance", "area", "width", "height", "margin", "length", "gap", "spacing"];
-    let more = ["deviation", "nominal", "transl", "depth", "thick", "header", "footer", "offset", "matrix", "merge_"];
+    let more = [
+        "deviation",
+        "nominal",
+        "transl",
+        "point",
+        "centre",
+        "half",
+        "depth",
+        "thick",
+        "header",
+        "footer",
+        "offset",
+        "matrix",
+        "merge_",
+    ];
     let short = ["x", "y", "z", "w", "h", "dx", "dy", "dw", "dh", "angle", "value", "values"];
     for (_, major) in majors() {
         let id = major.command_id.as_str();
@@ -177,7 +191,10 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
             let plain = p.accepts.without_null().names();
             let named = words.iter().chain(&more).any(|w| p.name.contains(w)) || short.contains(&p.name.as_str());
             let unit_or_count = p.name.ends_with("_unit") || matches!(plain.as_slice(), ["integer"] | ["boolean"]);
-            if named && !declared && !unit_or_count {
+            // What is inside of these has a schema, or is on the lists of `fid_cli::written`.
+            let inside = p.items.as_ref().map_or(p.accepts, |i| i.accepts);
+            let nested = inside.names().iter().any(|n| ["array", "object"].contains(n));
+            if named && !nested && !declared && !unit_or_count {
                 let known = |all: &[(&str, &str, &str)]| all.iter().any(|(c, n, _)| *c == id && *n == p.name);
                 assert!(known(&WRITTEN) || known(&OTHER), "{id} {}: a length? Then it belongs in WRITTEN", p.name);
             }
@@ -242,4 +259,80 @@ fn what_else_was_taken_without_a_unit() {
     let angle = r#"{"variant":"plane_plane_angle"}"#;
     assert!(with(angle, &[&two[..], &["0"]].concat()).unwrap().contains(r#""nominal":"0deg""#));
     assert!(with(angle, &[&two[..], &["90"]].concat()).unwrap_err().contains("90deg or 90rad"));
+}
+
+/// `AUTO.CLI.ARGS` REQ-012: a length in JSON that is typed as a flag has its unit too, and one from a file is in
+/// metres.
+#[test]
+fn a_length_in_typed_json_has_its_unit() {
+    let tree = workspace_tree().unwrap();
+    let sent = |argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().map(|a| (*a).to_string()).collect();
+        let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+        match prepare(&tree, PrincipalKind::Human, &argv, &mut args, &PreSend) {
+            Prepared::Send { invocation, .. } => {
+                Ok(String::from_utf8(fid_canon::to_canonical_bytes(&invocation.params).unwrap()).unwrap())
+            }
+            Prepared::Refused { envelope, .. } => Err(envelope.error.unwrap().message),
+            other => panic!("{argv:?}: {other:?}"),
+        }
+    };
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let pair = |x: &str| format!(r#"{{"measured":[0,0,0],"reference":[{x},0,0]}}"#);
+    let mm = r#"{"unit":"mm","value":"1"}"#;
+    let cases: [(&[&str], &dyn Fn(&str) -> String); 6] = [
+        (&["align", "run-point-pairs", "--pairs"], &pair),
+        (&["align", "run-pick-pairs", "--pairs"], &pair),
+        (&["align", "run-rps", "--points"], &|x| {
+            format!(r#"{{"locks":["X"],"measured":[{x},0,0],"name":"A","nominal":[0,0,0]}}"#)
+        }),
+        (&["align", "run-321", "--mode", "three_points", "--points"], &|x| format!("[{x},0,0]")),
+        (&["geo", "query-knn", id, "--k", "1", "--points"], &|x| format!("[{x},0,0]")),
+        (&["geo", "project-points", "--target", id, "--points"], &|x| format!("[[{x},0,0]]")),
+    ];
+    for (argv, json) in cases {
+        let run = |x: &str| sent(&[argv, &[json(x).as_str()]].concat());
+        let why = run("1").unwrap_err();
+        assert!(
+            why.contains(r#"Say the unit: "1mm" or "1in""#) && why.contains("in a file for --params"),
+            "{argv:?}: {why}"
+        );
+        assert!(run("\"1mm\"").unwrap().contains(mm), "{argv:?}");
+        assert!(run(mm).unwrap().contains(mm), "{argv:?}");
+        assert!(run("0").is_ok(), "{argv:?}");
+        assert!(run("\"one\"").unwrap_err().contains("such as 0.1mm"), "{argv:?}");
+    }
+    // What the schema does not describe.
+    let rps = |more: &[&str]| {
+        let point = r#"{"measured":[1,0,0],"nominal":[0,0,0],"normal":[0,0,1]}"#;
+        sent(&[&["align", "run-rps-vector", "--points", point][..], more].concat())
+    };
+    assert!(rps(&[]).unwrap_err().contains("Say the unit: --unit mm"));
+    assert!(rps(&["--unit", "mm"]).is_ok());
+    let plane = |at: &str| {
+        let def = format!(r#"{{"placement":{{"axis":[0,0,1],"origin":[0,0,{at}]}},"type":"plane"}}"#);
+        sent(&["geo", "invert-point", "--def", &def, "--points", "[0,0,0]"])
+    };
+    assert!(plane("1").unwrap_err().contains("in a file for --params"));
+    assert!(plane("0").is_ok(), "{:?}", plane("0"));
+    // The plane that cuts the picture.
+    let clip = |at: &str| {
+        sent(&[
+            "view",
+            "set-clip",
+            "--viewport",
+            "v",
+            "--op",
+            "add",
+            "--shape",
+            "plane",
+            "--normal",
+            "0,0,1",
+            "--point",
+            at,
+        ])
+    };
+    assert!(clip("0,0,5").unwrap_err().contains("5mm or 5in"));
+    assert!(clip("0,0,5mm").unwrap().contains(r#""point":"0,0,5e-3""#), "{:?}", clip("0,0,5mm"));
+    assert!(clip("1in,0,-2.5cm").unwrap().contains(r#""point":"254e-4,0,-25e-3""#), "{:?}", clip("1in,0,-2.5cm"));
 }

@@ -100,7 +100,7 @@ fn a_table_fits_the_terminal() {
 fn one_answer_is_what_and_value() {
     let digest = format!("sha256:{}", "ab".repeat(32));
     let made =
-        parse(format!(r#"{{"element":"{ONE}","digest":"{digest}","points":4,"note":null}}"#).as_bytes()).unwrap();
+        parse(format!(r#"{{"element":"{ONE}","digest":"{digest}","points":"4","note":null}}"#).as_bytes()).unwrap();
     let env = Envelope {
         journal_entry_hash: Some(digest.clone()),
         result: Some(made),
@@ -155,7 +155,12 @@ fn what_is_in_an_entry_is_shown() {
     let table: Vec<&str> = said.lines().take(4).collect();
     assert_eq!(
         table,
-        ["Values (5):", "  Key           Reason  Value", "  bus.fs_roots  -       below", "  b             below   5"]
+        [
+            "Values (5):",
+            "  Key           Reason       Value",
+            "  bus.fs_roots  -            (see below)",
+            "  b             (see below)  5"
+        ]
     );
     for part in [
         "Value of bus.fs_roots (2):\n",
@@ -217,13 +222,13 @@ fn a_dry_run_is_not_done() {
 /// AC-15: a number that no schema gives a unit is said to be as stored.
 #[test]
 fn a_number_without_a_unit_is_said_to_be_as_stored() {
-    let note = "A number without a unit is as it is stored: a length in metres and an angle in radians, unless the help of the command says otherwise.\n";
+    let note = "A number without a unit is as it is stored: a length is in metres and an angle in radians, unless the help of the command says otherwise.\n";
     assert_eq!(shown(&computed(r#"{"radius":0.0127}"#), 80, false, None), format!("Radius: 0.0127\n{note}"));
     assert_eq!(
         shown(&computed(r#"{"radius":"0x3f8a027525460aa6"}"#), 80, false, None),
         format!("Radius: 0x3f8a027525460aa6 (0.0127)\n{note}")
     );
-    assert_eq!(shown(&computed(r#"{"count":3,"size_m":0.0254}"#), 80, false, None), "Count: 3\nSize: 25.4 mm\n");
+    assert_eq!(shown(&computed(r#"{"count":0,"size_m":0.0254}"#), 80, false, None), "Count: 0\nSize: 25.4 mm\n");
 }
 
 /// AC-16: the token of the next page is not what one does next, and it is there as it is typed.
@@ -258,8 +263,11 @@ fn a_text_cannot_look_like_the_program() {
     assert!(said.starts_with("Name\n\"Top\u{3000}\u{3000}failed\"\nTop\u{fffd}\n0x3f8a027525460aa6"), "{said}");
     assert!(said.contains("\n\"\"\n"), "{said}");
     // The terminal does not go on with it at the beginning of a line.
-    let long =
-        format!(r#"{{"name":"{}Next: fid x","of":[{{"name":"{}","in":[[1],[2]]}}]}}"#, "x".repeat(74), "y".repeat(90));
+    let long = format!(
+        r#"{{"name":"{}Next: fid x","of":[{{"name":"{}","in":[["a"],["b"]]}}]}}"#,
+        "x".repeat(74),
+        "y".repeat(90)
+    );
     for width in [20, 80] {
         let said = shown(&computed(&long), width, false, None);
         assert!(said.lines().all(|l| l.chars().count() <= width) && said.contains("  | xxxx"), "{said}");
@@ -294,7 +302,7 @@ fn an_empty_answer_says_so() {
 #[test]
 fn nothing_is_left_out_without_a_word() {
     assert_eq!(shown(&computed(r#"{"decision":null,"note":""}"#), 80, false, None), "Decision: -\nNote: \"\"\n");
-    assert_eq!(shown(&computed("[1,null,3]"), 80, false, None), "1\n-\n3\n");
+    assert_eq!(shown(&computed("[0,null,0]"), 80, false, None), "0\n-\n0\n");
     let said = shown(&computed(r#"[{"name":"a","why":null},{"name":"b","why":null}]"#), 80, false, None);
     assert_eq!(said, "Name\na\nb\nWhy: none for all\n");
     assert_eq!(shown(&computed(r#""one\ntwo""#), 80, false, None), "Answer:\n  | one\n  | two\n");
@@ -329,4 +337,78 @@ fn a_long_list_is_shown_in_time() {
     let start = std::time::Instant::now();
     assert!(shown(&env, 120, false, None).len() > 50_000);
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+/// AC-15: whole metres get the note too; what a schema calls a count or a pure number does not.
+#[test]
+fn whole_metres_are_not_taken_for_millimetres() {
+    let schema = r#"{"type":"object","properties":{"n":{"type":"integer"},"ratio":{"type":"number","x-quantity":"dimensionless"},
+        "far":{"type":"number"},"at":{"type":"array","items":{"type":"number","x-quantity":"length","x-unit":"m"}}}}"#;
+    let schema = parse(schema.as_bytes()).unwrap();
+    let said = |result: &str, units: Option<Units>| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let people = People { width: 100, ids: false, next: None, takes: takes(&[]), tried: false };
+        let out_ = Output::new(false, &mut out, &mut err).for_people(Some(people));
+        let out_ = match units {
+            Some(units) => out_.in_units(units, Some(&schema)),
+            None => out_.in_si(Some(&schema)),
+        };
+        let _ = out_.finish(&computed(result));
+        String::from_utf8(out).unwrap()
+    };
+    let note = "A number without a unit";
+    assert_eq!(said(r#"{"n":4,"ratio":0.5}"#, Some(Units::default())), "N: 4\nRatio: 0.5\n");
+    assert!(said(r#"{"far":2}"#, Some(Units::default())).contains(note));
+    assert!(!said(r#"{"far":0}"#, Some(Units::default())).contains(note));
+    // In SI the unit is there too, with every digit.
+    assert_eq!(said(r#"{"at":[0.1,2,0.30000000000000004]}"#, None), "At: [0.1, 2, 0.30000000000000004] m\n");
+    // A frame of its own: never metres that are none.
+    let scaled = r#"{"at":[1,2],"metres_per_unit":"0.0254","other":[[3,4]]}"#;
+    let text = said(scaled, None);
+    assert!(text.contains("At: [0.0254, 0.0508] m\n") && text.contains("3, 4") && !text.contains(note), "{text}");
+    let text = said(&scaled.replace("\"0.0254\"", "null"), Some(Units::default()));
+    assert!(
+        text.contains("At: [1, 2] in units of the frame, whose scale is not known") && !text.contains(note),
+        "{text}"
+    );
+    // A rigid motion says what it is by its form.
+    let motion = r#"{"transform":{"r":[[1,0,0],[0,1,0],[0,0,1]],"s":1,"t":[2,0,0]}}"#;
+    let text = said(motion, Some(Units::default()));
+    assert!(text.contains("T: [2000, 0, 0] mm") && !text.contains(note), "{text}");
+}
+
+/// AC-18: a long list of numbers is broken between two numbers and never inside of one.
+#[test]
+fn a_number_is_not_cut_at_the_end_of_a_line() {
+    let numbers: Vec<f64> = (1..60).map(|i| f64::from(i) / 7.0).collect();
+    let all: Vec<String> = numbers.iter().map(f64::to_string).collect();
+    let said = shown(&computed(&format!(r#"{{"n":[{}]}}"#, all.join(","))), 60, false, None);
+    let rows: Vec<&str> = said.lines().filter_map(|l| l.trim().strip_prefix("| ")).collect();
+    assert!(
+        rows.len() > 5
+            && rows.iter().all(|r| r.split(", ").all(|n| all.contains(&n.trim_matches([',', ' ']).to_string()))),
+        "{said}"
+    );
+}
+
+/// AC-14: a program that failed is not done, and the reason and the warnings are there.
+#[test]
+fn what_a_command_ran_can_fail() {
+    let result = r#"{"outcome":"failed","error":{"text":"no element","advice":"import first"},"warnings":[{"code":"w","message":"late"}],"run":"r"}"#;
+    let env = Envelope {
+        journal_entry_hash: Some(format!("sha256:{}", "ab".repeat(32))),
+        result: Some(parse(result.as_bytes()).unwrap()),
+        ..Envelope::bare("program.run@1", Outcome::Committed)
+    };
+    let said = shown(&env, 100, false, None);
+    assert!(said.starts_with("The command ran, but its outcome is: failed\n") && !said.contains("Done."), "{said}");
+    for line in ["Reason: no element\n", "Advice: import first\n", "Warning: late\n"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
+/// AC-9: also where an ID is the name of a member.
+#[test]
+fn an_id_as_a_key_is_whole() {
+    assert!(shown(&computed(&format!(r#"{{"{ONE}":{{"a":1}}}}"#)), 100, false, None).contains(ONE));
 }

@@ -107,7 +107,9 @@ pub(crate) fn expand(cmd: &str, rest: &[String]) -> Result<Option<Vec<String>>, 
                     out.push(format!("--translation={}", length(part)?));
                 }
             }
-            ("geo.create_frame@1" | "geo.set_transform@1", "--rotation-euler") => {
+            ("geo.create_frame@1" | "geo.set_transform@1", "--rotation-euler" | "--rotation")
+                if flag == "--rotation-euler" || !value.trim_start().starts_with('{') =>
+            {
                 out.push(format!("--rotation={}", object([("angles", value), ("kind", "euler")])?));
             }
             ("geo.query_box@1", "--min" | "--max") => {

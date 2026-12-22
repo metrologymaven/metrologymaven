@@ -22,7 +22,9 @@ pub struct Output<'a> {
     stdout: &'a mut dyn Write,
     stderr: &'a mut dyn Write,
     /// How the readable text shows lengths and angles; `None` is SI.
-    units: Option<(Units, Option<CValue>)>,
+    units: Option<Units>,
+    /// The result schema of the command, or that of the events of a dry run.
+    schema: Option<CValue>,
     /// How a person at a terminal sees the answer; `None` is the text for a pipe.
     people: Option<People>,
 }
@@ -30,13 +32,20 @@ pub struct Output<'a> {
 impl<'a> Output<'a> {
     /// A sink rendering JSON (`json == true`) or human-readable text.
     pub fn new(json: bool, stdout: &'a mut dyn Write, stderr: &'a mut dyn Write) -> Self {
-        Output { json, stdout, stderr, units: None, people: None }
+        Output { json, stdout, stderr, units: None, schema: None, people: None }
     }
 
     /// Shows the lengths and angles of the readable text in `units` (REQ-AUTO.CLI.OUT-005), by the
     /// result schema of the command. JSON stays SI.
     pub fn in_units(mut self, units: Units, schema: Option<&CValue>) -> Self {
-        self.units = Some((units, schema.cloned()));
+        self.units = Some(units);
+        self.schema = schema.cloned();
+        self
+    }
+
+    /// Shows them in SI with every digit. A person at a terminal sees the unit beside each.
+    pub fn in_si(mut self, schema: Option<&CValue>) -> Self {
+        self.schema = schema.cloned();
         self
     }
 
@@ -97,7 +106,7 @@ impl<'a> Output<'a> {
         } else {
             env
         };
-        let Output { json, stdout, stderr, units, people } = self;
+        let Output { json, stdout, stderr, units, schema, people } = self;
         let bytes = match env.encode() {
             Ok(b) => b,
             Err(e) => return internal(json, stderr, &env.command_id, &format!("envelope could not be encoded: {e}")),
@@ -107,9 +116,16 @@ impl<'a> Output<'a> {
             b.push(b'\n');
             b
         } else {
-            let result = match (&units, &env.result) {
-                (Some((units, schema)), Some(result)) => Some(readable(result, schema.as_ref(), *units)),
-                (_, result) => result.clone(),
+            let scaled = env.result.as_ref().map(|result| match env.outcome {
+                fid_surface::Outcome::DryRun => crate::units::scales(result),
+                _ => result.clone(),
+            });
+            let result = match (&units, &env.result, &scaled) {
+                (_, _, Some(scaled)) if people.is_some() => {
+                    Some(crate::units::for_people(scaled, schema.as_ref(), units))
+                }
+                (Some(units), _, Some(scaled)) => Some(readable(scaled, schema.as_ref(), *units)),
+                (_, result, _) => result.clone(),
             };
             match &people {
                 Some(people) => crate::show::answer(env, result.as_ref(), people).into_bytes(),
@@ -200,7 +216,7 @@ const MAX_WARNINGS: usize = 20;
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
 /// `warning: <text>` for each of its `warnings`.
-fn notices(result: &CValue, s: &mut String) {
+pub(crate) fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
         Some(CValue::Str(t)) => Some(sanitize(t)),

@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fid_canon::CValue;
 
-use crate::args::{escaped, split_quantity, without_unit};
+use fid_num::kdec::Decimal;
+
+use crate::args::{escaped, quantity_value, split_quantity, without_unit};
 
 /// Command, parameter and kind. The kind of `value` is that of the relation in `variant`.
-pub const WRITTEN: [(&str, &str, &str); 28] = [
+pub const WRITTEN: [(&str, &str, &str); 31] = [
     ("align.set_matrix@1", "matrix", "length"),
     ("align.set_matrix@1", "translation", "length"),
     ("construct.relate_elements@1", "lower_deviation", "value"),
@@ -37,6 +39,9 @@ pub const WRITTEN: [(&str, &str, &str); 28] = [
     ("report.set_page_layout@1", "height", "length"),
     ("report.set_page_layout@1", "margins", "length"),
     ("report.set_page_layout@1", "width", "length"),
+    ("view.set_clip@1", "centre", "metres"),
+    ("view.set_clip@1", "half", "metres"),
+    ("view.set_clip@1", "point", "metres"),
 ];
 
 /// Whether the command takes such a text.
@@ -71,6 +76,11 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
         let Some(CValue::Str(text)) = values.get_mut(*name) else { continue };
         let checked = match (*kind, *name) {
             ("value", _) => plain(text, if angle { "angle" } else { "length" }),
+            // Coordinates that the command takes as numbers in metres.
+            ("metres", _) => {
+                let parts: Result<Vec<_>, _> = text.split(',').map(|part| in_metres(part.trim())).collect();
+                parts.map(|all| all.join(","))
+            }
             (kind, "margins") => {
                 let parts: Result<Vec<_>, _> = text.split(',').map(|part| written(part.trim(), kind)).collect();
                 parts.map(|all| all.join(","))
@@ -80,6 +90,123 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
         *text = checked.map_err(|why| format!("parameter `{name}`: {why}"))?;
     }
     Ok(())
+}
+
+/// Parameters whose schema does not say what is inside, with the parameter that has the unit of the numbers.
+/// These are lengths, but for the names of directions.
+const INSIDE: [(&str, &[&str]); 2] =
+    [("align.run_321_iterative@1", &["primary", "secondary", "tertiary"]), ("align.run_rps_vector@1", &["points"])];
+/// Definitions with lengths and angles inside, in SI, that have no place for a unit.
+const DEFINED: [(&str, &str); 5] = [
+    ("export.cad_step@1", "extents"),
+    ("geo.evaluate_curve@1", "def"),
+    ("geo.evaluate_surface@1", "def"),
+    ("geo.invert_point@1", "def"),
+    ("geo.resolve_selection@1", "camera"),
+];
+/// Members of these that are no length and no angle.
+const PURE: [&str; 24] = [
+    "axis",
+    "degree",
+    "degree_u",
+    "degree_v",
+    "direction",
+    "fov",
+    "height",
+    "index",
+    "indices",
+    "knots",
+    "knots_u",
+    "knots_v",
+    "n_u",
+    "n_v",
+    "normal",
+    "ref_dir",
+    "set",
+    "up",
+    "viewport",
+    "weight",
+    "weights",
+    "width",
+    "w",
+    "z_axis",
+];
+
+/// Whether there is a number in `v` that could be a length: not zero, and not under a name of [`PURE`].
+fn has_length(v: &CValue) -> bool {
+    match v {
+        CValue::Num(x) => *x != 0.0,
+        CValue::Arr(all) => all.iter().any(has_length),
+        CValue::Obj(o) => o.iter().any(|(k, v)| !PURE.contains(&k.as_str()) && has_length(v)),
+        _ => false,
+    }
+}
+
+/// Checks what is `typed` as JSON, by the parameter schema of the command: a length in it has its unit too
+/// (REQ-AUTO.CLI.ARGS-012).
+pub(crate) fn typed(
+    cmd: &str,
+    typed: &BTreeSet<String>,
+    schema: Option<&CValue>,
+    values: &mut BTreeMap<String, CValue>,
+) -> Result<(), String> {
+    const FILE: &str = "in a file for --params they are in metres and radians";
+    let in_unit = values.contains_key("unit");
+    let inside = |name: &str| INSIDE.iter().any(|(c, all)| *c == cmd && all.contains(&name));
+    for (name, value) in values.iter_mut().filter(|(name, _)| typed.contains(*name)) {
+        if !matches!(value, CValue::Arr(_) | CValue::Obj(_)) {
+            continue;
+        }
+        if inside(name) && !in_unit && has_length(value) {
+            return Err(format!("the lengths in `{name}` have no unit. Say the unit: --unit mm or --unit in"));
+        }
+        if DEFINED.contains(&(cmd, name)) && has_length(value) {
+            return Err(format!(
+                "the lengths and angles in `{name}` have no unit and no place for one here. Give `{name}` in a file: \
+                 {FILE}"
+            ));
+        }
+        let Some(CValue::Obj(root)) = schema else { continue };
+        let Some(CValue::Obj(all)) = root.get("properties") else { continue };
+        let (Some(own), Some(root)) = (all.get(name), schema) else { continue };
+        let say = |v: &CValue, kind: &str, unit: Option<&str>| match v {
+            CValue::Num(x) if *x == 0.0 => Ok(v.clone()),
+            CValue::Num(x) => {
+                let x = fid_canon::format_number(*x).unwrap_or_default();
+                let such = without_unit(&x, kind).err().unwrap_or_default();
+                let quoted = such.replace(". Say the unit: ", "").replace(" or ", "\" or \"");
+                Err(format!("`{x}` in `{name}` has no unit. Say the unit: \"{quoted}\"; {FILE}"))
+            }
+            CValue::Str(s) => quantity_value(s, kind, unit).map_err(|why| format!("parameter `{name}`: {why}")),
+            _ => Ok(v.clone()),
+        };
+        *value = crate::units::typed(value, own, root, &say)?;
+    }
+    Ok(())
+}
+
+/// A length as the decimal of its metres, exactly.
+fn in_metres(raw: &str) -> Result<String, String> {
+    const METRES: [(&str, &str); 9] = [
+        ("m", "1"),
+        ("cm", "0.01"),
+        ("mm", "0.001"),
+        ("um", "0.000001"),
+        ("nm", "0.000000001"),
+        ("in", "0.0254"),
+        ("thou", "0.0000254"),
+        ("ft", "0.3048"),
+        ("µm", "0.000001"),
+    ];
+    let bad = || format!("`{}` is not a length with a unit, such as 0.1mm or 0.1in", escaped(raw, 60));
+    let (value, unit) = split_quantity(raw).ok_or_else(bad)?;
+    if unit.is_empty() {
+        without_unit(value, "length").map_err(|advice| format!("`{}` has no unit{advice}", escaped(value, 60)))?;
+        return Ok("0".to_string());
+    }
+    let factor = METRES.iter().find(|(name, _)| *name == unit).ok_or_else(bad)?.1;
+    let product = |a: &str, b: &str| Decimal::parse(a).ok()?.mul(&Decimal::parse(b).ok()?).ok();
+    product(value, factor).map(|metres| metres.to_string()).ok_or_else(bad)
 }
 
 /// [`written`] for a command that takes no exponent.
