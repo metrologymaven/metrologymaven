@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid construct infer-feature-type]
 mcp: [construct_infer_feature_type]
 journal: [construct.infer_feature_type@1]
+built_in: [fid-construct]
 updated: 2026-12-22
 ---
 

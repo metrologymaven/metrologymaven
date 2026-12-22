@@ -66,7 +66,7 @@ Random sample consensus for heavily contaminated data: repeatedly fit a minimal 
 
 ## Open questions
 
-- None.
+- **Built, not flagged (2026-12-22).** `fid-filter` module `ransac`, reached through `fit.reject_outliers@1`. AC-1, AC-3 and AC-4 have passing tests (`tests/ransac.rs`), and the masks are the same on x86-64, emulated ARM64 and wasm32. The wasm32 run used the WASI of Node.js and not wasmtime, which AC-2 names.
 
 ## Children
 
