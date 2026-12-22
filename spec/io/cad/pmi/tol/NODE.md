@@ -79,6 +79,7 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
   - Types: one row for each of the 15; roundness is `Circularity`.
   - Modifiers: maximum and least material requirement (`material`); reciprocity requirement beside one of them; free state, statistical tolerance, common zone (members of the definition); tangent plane, each radial element, not convex (members of the segment). Separate requirement is a remark, because a group for it can only be made where all tolerances are known. Any other is `unsupported`.
   - Zone forms: `cylindrical or circular`, `within a cylinder`, `within a circle`: diametrical. `spherical`, `within a sphere`: spherical. `between two equidistant surfaces`, `between two parallel planes`, `between two equidistant curves`: no diameter sign. On a kind whose frame has no zone the form is a remark.
+  - The angle of a runout zone, for which the frame has no member, is a remark (`runout_direction`).
   - Relationships: `composite`, from the upper to the lower segment. A relationship of another name is a remark on both.
 - **Per unit:** the value is that per unit and none is for the whole, because the file has one value. Straightness per length; flatness per area, whose circular size is a diameter. Any other kind is `unsupported`.
 - **Extent:** an aspect that is all around makes the extent of a profile `ALL_AROUND`; on another kind it is a remark.
