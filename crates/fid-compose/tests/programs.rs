@@ -3728,7 +3728,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 104] = [
+const ARGUMENTS: [(&str, &str); 106] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3859,7 +3859,15 @@ const ARGUMENTS: [(&str, &str); 104] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    (
+        "unc.derive_angle_model",
+        r#"{"correlation":0,"first":"$PL","name":"m","second":"$PM","tilt_first":0.00001,"tilt_second":0.00001}"#,
+    ),
     ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
+    (
+        "unc.derive_distance_model",
+        r#"{"correlation":0,"first":"$P1","name":"m","second":"$P2","u_first":0.000001,"u_second":0.000001}"#,
+    ),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
     ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
     ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),

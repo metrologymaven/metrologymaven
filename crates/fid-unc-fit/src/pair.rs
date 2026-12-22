@@ -1,0 +1,370 @@
+//! `unc.derive_distance_model@1` and `unc.derive_angle_model@1`: the Uncertainty Model of the distance or the angle
+//! between two features of the project. Spec node `UNC.MODEL.CONTRIB.PAIR`; the numbers are in
+//! `fid_kunc::contrib::pair`.
+//!
+//! The caller states how well each feature is known and how their errors are linked. A correlation that nobody stated is
+//! not taken for zero: the call is refused. The same goes for the direction of a plane that is used away from the centre
+//! of its points.
+
+use crate::sum::{self, Named, Part};
+use crate::{internal, member, schema, unmet, DEFAULT_SEMVER};
+use fid_bus::error::{BusError, Detail, ValidationReason};
+use fid_bus::handler::{EntityId, StateView};
+use fid_canon::CValue;
+use fid_fit::contract::{AlgorithmId, FittedFeature};
+use fid_fit_cmd::{num, obj, shape, text};
+use fid_geo_cmd::valued;
+use fid_kunc::contrib::pair::{self, clear_of_zero, spread, tilt_is_small};
+use fid_kunc::dist::UnitCode;
+use fid_kunc::model::UncertaintyModel;
+use fid_num::NumError;
+use fid_project::{StageListing, Uuid};
+use fid_project_cmd::BusView;
+use std::f64::consts::FRAC_PI_2;
+
+/// The model of a distance.
+pub const DERIVE_DISTANCE_MODEL: &str = "unc.derive_distance_model@1";
+/// The model of an angle.
+pub const DERIVE_ANGLE_MODEL: &str = "unc.derive_angle_model@1";
+/// The input for the first feature, which gets the measured value.
+pub const FIRST: &str = "first";
+/// The input for the second feature.
+pub const SECOND: &str = "second";
+/// The input for the direction of a plane.
+pub const TILT: &str = "tilt";
+/// A lever that is only a rounding, in metres.
+const NO_LEVER: f64 = 1e-9;
+
+/// Said if the correlation is zero.
+pub const INDEPENDENT: &str = "The errors of the two features are taken as independent of each other, as stated.";
+/// Said if it is not.
+pub const LINKED: &str = "The errors of the two features have the stated correlation along the line between them, or in the plane of the angle.";
+/// Said always.
+pub const ONLY_FEATURES: &str = "Only the errors of the two features are in this model. The temperature and other effects on the length between them are not.";
+/// Said for a plane with a lever.
+pub const CENTRE: &str = "The height of the plane at the centre of its points and its tilt are taken as independent, which holds for a least-squares plane whose points have independent errors of one size.";
+/// Said if a tilt was given and does not count.
+pub const NO_TILT: &str =
+    "The tilt of the plane is not in the model, because the plane is used at the centre of its points.";
+/// Said near a right angle.
+pub const THROUGH: &str = "The angle is close to 90 degrees. The model is for a value that passes through 90 degrees and is not folded back below it.";
+/// The contradiction of a correlation of zero.
+pub const SAME_POINTS: &str = "Both features were fitted to the same points, so their errors are not independent, but the correlation is given as 0.";
+
+type V3 = [f64; 3];
+
+/// What a feature is for a distance or an angle.
+#[derive(Debug, Clone, PartialEq)]
+struct Side {
+    id: Uuid,
+    digest: String,
+    feature: FittedFeature,
+    /// The centre of a circle in a plane, in space.
+    centre: Option<V3>,
+    /// The digest of the points that it was fitted to.
+    points: Option<String>,
+    /// A least-squares feature of all its points alike.
+    plain: bool,
+}
+
+fn numeric(e: NumError) -> BusError {
+    internal(&e.to_string())
+}
+
+impl Side {
+    fn of(view: &dyn StateView, id: Uuid, stage: &Uuid) -> Result<Side, BusError> {
+        let wrong = |e: fid_project::TreeError| fid_project_cmd::tree::to_bus_error(&e);
+        let kind = view.entity(&EntityId::new(&id.to_string())?).map(|e| e.kind.to_owned());
+        let Some(kind) = kind.filter(|k| k.starts_with("feature.")) else {
+            let m = format!("not_a_feature: {id} is not a feature of this project");
+            return Err(BusError::Validation(ValidationReason::BadReference, Detail::new(&m)));
+        };
+        let (digest, value) = valued::current_value(view, &id, &kind, stage)?;
+        let feature = shape::feature_of(member(value, &["feature"])).map_err(wrong)?;
+        let centre = match (&feature, member(value, &["frame"])) {
+            (FittedFeature::Circle2 { c: [x, y], .. }, Some(CValue::Obj(frame))) => {
+                let axis = |key: &str| shape::vector::<3>(frame, key).map_err(wrong);
+                let ([ox, oy, oz], [ux, uy, uz], [vx, vy, vz]) = (axis("origin")?, axis("u")?, axis("v")?);
+                Some([ox + x * ux + y * vx, oy + x * uy + y * vy, oz + x * uz + y * vz])
+            }
+            (FittedFeature::Point { c } | FittedFeature::Circle3 { c, .. } | FittedFeature::Sphere { c, .. }, _) => {
+                Some(*c)
+            }
+            _ => None,
+        };
+        let algorithm = match member(value, &["algorithm"]) {
+            Some(CValue::Str(a)) => AlgorithmId::parse(a).map_err(|_| internal("the algorithm of the feature"))?,
+            _ => return Err(internal("a feature without an algorithm")),
+        };
+        let free = match member(value, &["params", "constraints"]) {
+            None => true,
+            Some(CValue::Obj(o)) => o.is_empty(),
+            Some(CValue::Arr(a)) => a.is_empty(),
+            Some(_) => false,
+        };
+        let least_squares = (algorithm.module.as_str(), algorithm.method.as_str()) == ("fit", "ls");
+        let plain = least_squares && free && member(value, &["params", "weights"]) == Some(&text("uniform"));
+        let points = match member(value, &["input", "digest"]) {
+            Some(CValue::Str(d)) => Some(d.clone()),
+            _ => None,
+        };
+        Ok(Side { id, digest: digest.as_str().to_owned(), feature, centre, points, plain })
+    }
+
+    /// The centre of the points and the normal of a plane.
+    fn plane(&self) -> Result<Option<(V3, V3)>, BusError> {
+        let FittedFeature::Plane { p, n } = &self.feature else { return Ok(None) };
+        if self.plain {
+            return Ok(Some((*p, *n)));
+        }
+        Err(unmet(&format!(
+            "not_least_squares: the plane {} is not a least-squares plane of points that count alike and without \
+             constraints, so the centre of its points is not known",
+            self.id
+        )))
+    }
+
+    /// The direction, and whether it is the normal of a plane.
+    fn direction(&self) -> Option<(V3, bool)> {
+        match &self.feature {
+            FittedFeature::Plane { n, .. } => Some((*n, true)),
+            FittedFeature::Line3 { d, .. } | FittedFeature::Cylinder { d, .. } => Some((*d, false)),
+            _ => None,
+        }
+    }
+}
+
+/// What both commands ask for.
+struct Asked {
+    first: Uuid,
+    second: Uuid,
+    name: String,
+    semver: String,
+    correlation: f64,
+}
+
+/// An uncertainty of the call, if it is given.
+fn uncertainty(params: &CValue, key: &str) -> Result<Option<f64>, BusError> {
+    match member(params, &[key]) {
+        Some(CValue::Num(u)) if u.is_finite() && *u > 0.0 => Ok(Some(*u)),
+        None | Some(CValue::Null) => Ok(None),
+        Some(_) => Err(schema(&format!("bad_uncertainty: {key} must be greater than zero"))),
+    }
+}
+
+fn needed(params: &CValue, key: &str) -> Result<f64, BusError> {
+    uncertainty(params, key)?.ok_or_else(|| schema(&format!("bad_uncertainty: {key} must be given")))
+}
+
+impl Asked {
+    fn read(params: &CValue) -> Result<Asked, BusError> {
+        let said = |key: &str| match member(params, &[key]) {
+            Some(CValue::Str(s)) => Ok(Some(s.clone())),
+            None | Some(CValue::Null) => Ok(None),
+            Some(_) => Err(schema(&format!("{key} must be a text"))),
+        };
+        let id = |key: &str| {
+            said(key)?.and_then(|s| Uuid::parse(&s).ok()).ok_or_else(|| schema(&format!("{key} must be a UUID")))
+        };
+        let correlation = match member(params, &["correlation"]) {
+            Some(CValue::Num(r)) if *r > -1.0 && *r < 1.0 => *r,
+            Some(CValue::Num(_)) => {
+                return Err(schema("bad_correlation: it must lie between -1 and 1, without the ends"))
+            }
+            None | Some(CValue::Null) => return Err(schema(
+                "correlation_unknown: the uncertainty between two features depends on how much of their errors they \
+                     share, for example from the same setup, frame or probe, and the project does not know it. Give \
+                     correlation, 0 only if they share nothing",
+            )),
+            Some(_) => return Err(schema("bad_correlation: it must be a number")),
+        };
+        let asked = Asked {
+            first: id("first")?,
+            second: id("second")?,
+            name: said("name")?.ok_or_else(|| schema("name must be given"))?,
+            semver: said("semver")?.unwrap_or_else(|| DEFAULT_SEMVER.to_owned()),
+            correlation,
+        };
+        if asked.first == asked.second {
+            return Err(schema("same_feature: first and second are the same feature"));
+        }
+        Ok(asked)
+    }
+
+    fn sides(&self, view: &dyn StateView, namespace: Uuid) -> Result<(Side, Side), BusError> {
+        let stage = StageListing::read(&BusView(view), namespace);
+        let stage = stage.map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?.active_stage;
+        Ok((Side::of(view, self.first, &stage)?, Side::of(view, self.second, &stage)?))
+    }
+
+    /// The model and what both commands answer.
+    fn answer(
+        &self,
+        command: &str,
+        author: &str,
+        sides: (&Side, &Side),
+        parts: &[Part],
+        unit: UnitCode,
+    ) -> Result<Answer, BusError> {
+        let factors = parts.iter().map(|p| obj([("factor", num(p.factor)), ("input", text(p.id)), ("u", num(p.u))]));
+        let source = obj([
+            ("command", text(command)),
+            ("correlation", num(self.correlation)),
+            ("first", text(&self.first.to_string())),
+            ("first_digest", text(&sides.0.digest)),
+            ("parts", CValue::Arr(factors.collect())),
+            ("second", text(&self.second.to_string())),
+            ("second_digest", text(&sides.1.digest)),
+        ]);
+        let named = Named { name: &self.name, semver: &self.semver, author, source: &source, operator: "difference" };
+        let model = sum::model(&named, parts, unit, self.correlation)?;
+        let linked = if self.correlation == 0.0 { INDEPENDENT } else { LINKED };
+        let same = sides.0.points.is_some() && sides.0.points == sides.1.points;
+        let doubts = if same && self.correlation == 0.0 { vec![SAME_POINTS] } else { Vec::new() };
+        let map = parts.iter().map(|p| format!("{}:{}", p.id, if p.id == FIRST { "value" } else { "model" }));
+        Ok(Answer { map: map.collect(), model, assumptions: vec![linked, ONLY_FEATURES], doubts, numbers: Vec::new() })
+    }
+}
+
+/// The answer of one of the commands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// The model.
+    pub model: UncertaintyModel,
+    /// What each of its inputs gets.
+    pub map: Vec<String>,
+    /// What it takes for granted.
+    pub assumptions: Vec<&'static str>,
+    /// What speaks against what was stated.
+    pub doubts: Vec<&'static str>,
+    /// The numbers of the answer by their names.
+    pub numbers: Vec<(&'static str, f64)>,
+}
+
+impl Answer {
+    pub(crate) fn to_value(&self) -> Result<CValue, BusError> {
+        let model = String::from_utf8(self.model.canonical_json().to_vec()).map_err(|_| internal("the model"))?;
+        let list = |items: &[&str]| CValue::Arr(items.iter().map(|t| text(t)).collect());
+        let mut out = obj([
+            ("assumptions", list(&self.assumptions)),
+            ("doubts", list(&self.doubts)),
+            ("interpretation", text("provisional")),
+            ("map", CValue::Arr(self.map.iter().map(|m| text(m)).collect())),
+            ("model", text(&model)),
+            ("model_digest", text(self.model.digest().as_str())),
+            ("reference", text(&format!("{}#{}", self.model.id(), self.model.digest()))),
+        ]);
+        if let CValue::Obj(o) = &mut out {
+            o.extend(self.numbers.iter().map(|(key, x)| ((*key).to_owned(), num(*x))));
+        }
+        Ok(out)
+    }
+}
+
+/// The model of the distance that `params` names in the state `view`.
+pub fn derive_distance_model(
+    view: &dyn StateView,
+    params: &CValue,
+    author: &str,
+    namespace: Uuid,
+) -> Result<Answer, BusError> {
+    let asked = Asked::read(params)?;
+    let (u_first, u_second) = (needed(params, "u_first")?, needed(params, "u_second")?);
+    let tilt = uncertainty(params, "tilt")?;
+    let (first, second) = asked.sides(view, namespace)?;
+    let unsupported = || {
+        schema(
+            "unsupported_pair: a distance is one between fitted points, centres of circles or spheres, and planes; at \
+             least one of the two features is something else",
+        )
+    };
+    let foot = match ((&first, first.centre), (&second, second.centre)) {
+        ((_, Some(a)), (_, Some(b))) => {
+            if tilt.is_some() {
+                return Err(schema("bad_uncertainty: tilt is that of a plane, and neither feature is one"));
+            }
+            pair::Foot { distance: pair::between(a, b).map_err(numeric)?, lever: 0.0 }
+        }
+        ((_, Some(a)), (plane, None)) | ((plane, None), (_, Some(a))) => {
+            let (centre, n) = plane.plane()?.ok_or_else(unsupported)?;
+            pair::over(a, centre, n).map_err(numeric)?
+        }
+        ((a, None), (b, None)) => {
+            let (from, (centre, n)) = a.plane()?.zip(b.plane()?).ok_or_else(unsupported)?;
+            pair::over(from.0, centre, n).map_err(numeric)?
+        }
+    };
+    let to_plane = first.centre.is_none() || second.centre.is_none();
+    let lever = if foot.lever > NO_LEVER { foot.lever } else { 0.0 };
+    let used = match tilt {
+        _ if lever == 0.0 => None,
+        Some(t) => Some(t),
+        None => {
+            return Err(schema(&format!(
+                "direction_unknown: the plane is used {lever:.3e} m away from the centre of its points, where the \
+                 error of its direction counts as well. Give tilt, the standard uncertainty of the direction of the plane"
+            )))
+        }
+    };
+    let part = |id, u, factor| Part { id, u, unit: UnitCode::Metre, factor };
+    let mut parts = vec![part(FIRST, u_first, 1.0), part(SECOND, u_second, -1.0)];
+    parts.extend(used.map(|u| Part { id: TILT, u, unit: UnitCode::Radian, factor: lever }));
+    let u = spread(u_first, u_second, asked.correlation, lever * used.unwrap_or(0.0)).map_err(numeric)?;
+    if !clear_of_zero(foot.distance, u) {
+        return Err(unmet(&format!(
+            "near_zero: the distance is {:.3e} m and its standard uncertainty would be {u:.2e} m. A distance cannot be \
+             negative, and closer to zero than {} standard uncertainties it does not follow the features in a straight \
+             line",
+            foot.distance,
+            pair::CLEAR
+        )));
+    }
+    if used.is_some_and(|t| !tilt_is_small(foot.distance, t, u)) {
+        return Err(unmet("not_linear: with this tilt the distance no longer follows the plane in a straight line; check the unit of tilt"));
+    }
+    let mut answer = asked.answer(DERIVE_DISTANCE_MODEL, author, (&first, &second), &parts, UnitCode::Metre)?;
+    if used.is_some() {
+        answer.assumptions.push(CENTRE);
+    } else if tilt.is_some() {
+        answer.assumptions.push(NO_TILT);
+    }
+    answer.numbers = vec![("distance", foot.distance), ("u_distance", u)];
+    answer.numbers.extend(to_plane.then_some(("lever", foot.lever)));
+    Ok(answer)
+}
+
+/// The model of the angle that `params` names in the state `view`.
+pub fn derive_angle_model(
+    view: &dyn StateView,
+    params: &CValue,
+    author: &str,
+    namespace: Uuid,
+) -> Result<Answer, BusError> {
+    let asked = Asked::read(params)?;
+    let (t_first, t_second) = (needed(params, "tilt_first")?, needed(params, "tilt_second")?);
+    let (first, second) = asked.sides(view, namespace)?;
+    let ((a, a_plane), (b, b_plane)) = first.direction().zip(second.direction()).ok_or_else(|| {
+        schema("unsupported_pair: an angle is one between planes, lines and cylinders; at least one of the two features is something else")
+    })?;
+    let between = pair::angle(a, b).map_err(numeric)?;
+    let u = spread(t_first, t_second, asked.correlation, 0.0).map_err(numeric)?;
+    let mixed = a_plane != b_plane;
+    let angle = if mixed { FRAC_PI_2 - between } else { between };
+    let square = !clear_of_zero(FRAC_PI_2 - between, u);
+    if !clear_of_zero(between, u) || (mixed && square) {
+        return Err(unmet(&format!(
+            "near_parallel: the angle is {angle:.3e} rad and its standard uncertainty would be {u:.2e} rad. Closer than \
+             {} standard uncertainties to {} it does not follow the features in a straight line",
+            pair::CLEAR,
+            if mixed { "0 or 90 degrees between a line and a plane" } else { "0" }
+        )));
+    }
+    let part = |id, u, factor| Part { id, u, unit: UnitCode::Radian, factor };
+    let parts = [part(FIRST, t_first, 1.0), part(SECOND, t_second, -1.0)];
+    let mut answer = asked.answer(DERIVE_ANGLE_MODEL, author, (&first, &second), &parts, UnitCode::Radian)?;
+    if square {
+        answer.assumptions.push(THROUGH);
+    }
+    answer.numbers = vec![("angle", angle), ("u_angle", u)];
+    Ok(answer)
+}

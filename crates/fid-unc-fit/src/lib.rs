@@ -1,5 +1,6 @@
-//! Uncertainty Models made from the fitted features of a project. Spec node `UNC.MODEL.CONTRIB.FEAT`:
-//! `unc.derive_circle_model@1`, the model of the diameter of a least-squares circle.
+//! Uncertainty Models made from the fitted features of a project. Spec nodes `UNC.MODEL.CONTRIB.FEAT`:
+//! `unc.derive_circle_model@1`, the model of the diameter of a least-squares circle, and `UNC.MODEL.CONTRIB.PAIR`: the
+//! models of a distance and of an angle between two features ([`pair`]).
 //!
 //! A person names the circle and gives the standard uncertainty of one point. The rest is in the project: the points
 //! that the circle was fitted to. `fid_kunc::contrib::circle` works out how their errors reach the diameter. The answer
@@ -10,28 +11,28 @@
 //! points that scatter more than the given uncertainty explains are named ([`Answer::doubts`]).
 
 mod def;
+pub mod pair;
+mod sum;
 
 use std::collections::BTreeMap;
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{EntityId, Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_canon::{to_canonical_bytes, CValue};
+use fid_canon::CValue;
 use fid_fit::contract::{AlgorithmId, Constraint, FitParams, FittedFeature, Method, Primitive};
 use fid_fit::ls_lin::projection_frame;
 use fid_fit_cmd::{element_type, num, obj, shape, text};
 use fid_geo_cmd::given::points_of;
 use fid_geo_cmd::valued;
 use fid_kunc::contrib::circle::{arrangement, follows_straight, scatters_more, Arrangement, CircleError, Plane};
-use fid_kunc::contrib::linear::{self, LinearParams, Term};
-use fid_kunc::dist::{Distribution, Quantity, UnitCode};
-use fid_kunc::model::{
-    Edge, Endpoint, InPort, InputNode, InputSourceKind, ModelParts, OperatorNode, OutPort, OutputNode, SourceRef,
-    UncertaintyModel,
-};
+use fid_kunc::dist::UnitCode;
+use fid_kunc::model::UncertaintyModel;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 
 pub use def::command_defs;
+use pair::{derive_angle_model, derive_distance_model, DERIVE_ANGLE_MODEL, DERIVE_DISTANCE_MODEL};
+use sum::{Named, Part};
 
 /// The command.
 pub const DERIVE_CIRCLE_MODEL: &str = "unc.derive_circle_model@1";
@@ -253,44 +254,11 @@ fn basis(asked: &Asked, circle: &Circle, a: &Arrangement) -> CValue {
 
 /// `y = points + 2 common`, with the measured value as the mean of `points`.
 fn model(asked: &Asked, author: &str, source: &CValue, u_points: f64) -> Result<UncertaintyModel, BusError> {
-    let m = UnitCode::Metre;
-    let bytes = to_canonical_bytes(source).map_err(|e| internal(&e.to_string()))?;
-    let digest = fid_project::value_digest(&bytes);
-    let mut terms = vec![(POINTS, u_points, 1.0)];
-    terms.extend(asked.u_common.map(|u| (COMMON, u, 2.0)));
-
-    let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
-    let length = || "length".to_owned();
-    let (mut inputs, mut edges, mut ports, mut factors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (id, u, factor) in terms {
-        let q = |value| Quantity { value, unit: m };
-        let distribution = Distribution::normal(q(0.0), q(u)).map_err(|_| schema("bad_uncertainty: out of range"))?;
-        let source = Some(SourceRef { kind: InputSourceKind::Declared, digest, author: author.to_owned() });
-        inputs.push(InputNode { id: id.into(), quantity_kind: length(), unit: m, distribution, source });
-        edges.push(Edge { from: at(id, "value"), to: at("diameter", id) });
-        ports.push(InPort { name: id.into(), quantity_kind: length(), unit: m, arity: 1 });
-        factors.push(Term { port: id.into(), unit: m, factor });
-    }
-    edges.push(Edge { from: at("diameter", linear::OUTPUT_PORT), to: at("result", "value") });
-    let params = LinearParams::new(factors, m).map_err(|e| internal(e.code()))?;
-    let (id, version) = linear::ALGORITHM_ID.split_once('@').unwrap_or_default();
-    let parts = ModelParts {
-        name: asked.name.clone(),
-        semver: asked.semver.clone(),
-        inputs,
-        operators: vec![OperatorNode {
-            id: "diameter".into(),
-            algorithm_id: id.into(),
-            algorithm_version: version.into(),
-            params: params.to_json(),
-            ports_in: ports,
-            ports_out: vec![OutPort { name: linear::OUTPUT_PORT.into(), quantity_kind: length(), unit: m }],
-        }],
-        outputs: vec![OutputNode { id: "result".into(), quantity_kind: length(), unit: m, characteristic: None }],
-        edges,
-        correlations: Vec::new(),
-    };
-    UncertaintyModel::new(parts).map_err(|e| schema(&format!("the model: {e}")))
+    let part = |id, u, factor| Part { id, u, unit: UnitCode::Metre, factor };
+    let mut parts = vec![part(POINTS, u_points, 1.0)];
+    parts.extend(asked.u_common.map(|u| part(COMMON, u, 2.0)));
+    let named = Named { name: &asked.name, semver: &asked.semver, author, source, operator: "diameter" };
+    sum::model(&named, &parts, UnitCode::Metre, 0.0)
 }
 
 /// The model for the circle that `params` names in the state `view`, made for a caller of the kind `author`.
@@ -343,6 +311,7 @@ pub fn derive_circle_model(
 }
 
 struct Derive {
+    command: String,
     namespace: Uuid,
 }
 
@@ -361,15 +330,22 @@ impl Handler for Derive {
             return Err(HandlerError::Cancelled);
         }
         let author = ctx.principal().kind().as_str();
-        let answer = derive_circle_model(view, params.value(), author, self.namespace)?;
-        Ok((Vec::new(), Some(answer.to_value()?)))
+        let (params, space) = (params.value(), self.namespace);
+        let answer = match self.command.as_str() {
+            DERIVE_CIRCLE_MODEL => derive_circle_model(view, params, author, space)?.to_value()?,
+            DERIVE_DISTANCE_MODEL => derive_distance_model(view, params, author, space)?.to_value()?,
+            DERIVE_ANGLE_MODEL => derive_angle_model(view, params, author, space)?.to_value()?,
+            _ => return Err(internal("a command of another crate").into()),
+        };
+        Ok((Vec::new(), Some(answer)))
     }
 }
 
-/// Registers the command with its handler.
+/// Registers the commands with their handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid) -> Result<(), BusError> {
-    for def in command_defs().map_err(|e| internal(&format!("{DERIVE_CIRCLE_MODEL}: {e}")))? {
-        set.register(def, Box::new(Derive { namespace }))?;
+    for def in command_defs().map_err(|e| internal(&format!("fid-unc-fit: {e}")))? {
+        let command = format!("{}@{}", def.id, def.major);
+        set.register(def, Box::new(Derive { command, namespace }))?;
     }
     Ok(())
 }

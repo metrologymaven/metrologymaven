@@ -3600,6 +3600,7 @@ dependencies = [
  "fid-fit-cmd",
  "fid-geo-cmd",
  "fid-kunc",
+ "fid-num",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",

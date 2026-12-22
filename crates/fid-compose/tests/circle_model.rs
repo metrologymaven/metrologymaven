@@ -352,6 +352,320 @@ fn a_straight_line_that_does_not_hold_is_refused() {
 fn the_answer_fits_its_schema() {
     let p = Project::new("circle-schema");
     let made = p.derive(&p.circle(&tilted(&even(5), |_| 0.0)), 1e-6, &[]);
-    let def = fid_unc_fit::command_defs().unwrap().remove(0);
-    assert!(conforms(&def.result_schema, &made), "{made:?}");
+    let (sphere, plane) = (p.sphere([0.0; 3]), p.plane([0.0, 0.0, 0.05], 0.0));
+    let known = [("u_first", 1e-6), ("u_second", 1e-6), ("tilt", 1e-5), ("correlation", 0.5)];
+    let distance = p.done(false, DISTANCE, &pair(&sphere, &plane, &known));
+    let tilts = [("tilt_first", 1e-5), ("tilt_second", 1e-5), ("correlation", 0.0)];
+    let angle = p.done(false, ANGLE, &pair(&plane, &p.line([0.0; 3], 0.4), &tilts));
+    let defs = fid_unc_fit::command_defs().unwrap();
+    for (def, made) in defs.iter().zip([made, distance, angle]) {
+        assert!(conforms(&def.result_schema, &made), "{made:?}");
+    }
+}
+
+// ------------------------------------------------------------------ two features (UNC.MODEL.CONTRIB.PAIR)
+
+const DISTANCE: &str = "unc.derive_distance_model@1";
+const ANGLE: &str = "unc.derive_angle_model@1";
+/// Three directions at right angles to each other, none along an axis.
+const AXES: [[f64; 3]; 3] =
+    [[2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0], [-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0], [1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0]];
+
+/// `at` plus the sum of `by[i]` along the axes.
+fn moved(at: [f64; 3], by: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| at[k] + (0..3).map(|i| by[i] * AXES[i][k]).sum::<f64>())
+}
+
+fn pair(first: &str, second: &str, more: &[(&'static str, f64)]) -> Vec<(&'static str, CValue)> {
+    let mut out = vec![("first", s(first)), ("second", s(second)), ("name", s("pair"))];
+    out.extend(more.iter().map(|(k, x)| (*k, n(*x))));
+    out
+}
+
+impl Project {
+    fn fitted(&self, command: &str, points: &[[f64; 3]]) -> String {
+        text_at(&self.fit(command, &self.points(points), &[]), &["element"]).unwrap()
+    }
+
+    fn sphere(&self, c: [f64; 3]) -> String {
+        let ends = [0, 1, 2].map(|i| [5e-3, -5e-3].map(|r| moved(c, [0, 1, 2].map(|k| if k == i { r } else { 0.0 }))));
+        self.fitted("fit.ls_sphere@1", &ends.concat())
+    }
+
+    /// A plane through 4 corners about `c`, across the third axis turned by `tilt` about the second one.
+    fn plane(&self, c: [f64; 3], tilt: f64) -> String {
+        let corner = |(x, y): (f64, f64)| moved(c, [x * tilt.cos(), y, -x * tilt.sin()]);
+        let corners = [(0.01, 0.02), (-0.01, 0.02), (-0.01, -0.02), (0.01, -0.02)];
+        self.fitted("fit.ls_plane@1", &corners.map(corner))
+    }
+
+    /// A line through `c` along the first axis turned by `tilt` about the second one.
+    fn line(&self, c: [f64; 3], tilt: f64) -> String {
+        let at = |x: f64| moved(c, [x * tilt.cos(), 0.0, -x * tilt.sin()]);
+        self.fitted("fit.ls_line3@1", &[-0.02, 0.0, 0.02].map(at))
+    }
+
+    fn refused_by(&self, command: &str, params: &[(&str, CValue)]) -> String {
+        let before = journal_headers(&self.0.join("p")).len();
+        let e = self.call(false, command, params);
+        assert!(!matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+        assert_eq!(journal_headers(&self.0.join("p")).len(), before);
+        format!("{e:?}")
+    }
+}
+
+/// AC-1: from two spheres to the uncertainty of the distance between their centres.
+#[test]
+fn from_two_spheres_to_the_uncertainty_of_their_distance() {
+    let p = Project::new("pair-chain");
+    let c = [0.1, -0.05, 0.02];
+    let (a, b) = (p.sphere(c), p.sphere(moved(c, [0.03, 0.0, 0.04])));
+    let ask = |r: f64| pair(&a, &b, &[("u_first", 1e-6), ("u_second", 2e-6), ("correlation", r)]);
+    let alone = p.done(false, DISTANCE, &ask(0.0));
+    near(number(&alone, &["distance"]), 0.05, 1e-12);
+    near(number(&alone, &["u_distance"]), 5f64.sqrt() * 1e-6, 1e-12);
+    assert!(texts(&alone, "assumptions")[0].contains("independent") && text_at(&alone, &["lever"]).is_none());
+    let made = p.done(false, DISTANCE, &ask(0.5));
+    let u = 3f64.sqrt() * 1e-6;
+    near(number(&made, &["u_distance"]), u, 1e-12);
+    assert!(texts(&made, "assumptions")[0].contains("stated correlation") && texts(&made, "doubts").is_empty());
+
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    let csv = "characteristic_id;actual;unit;lsl;usl\nC01;50.004;mm;49.99;50.01\n";
+    std::fs::write(p.0.join("one.csv"), csv).unwrap();
+    let import = [
+        ("source", s("root:in/one.csv")),
+        ("map", s("root:in/map.json")),
+        ("source_software", s("Other CMM")),
+        ("source_version", s("1")),
+        ("create_missing", CValue::Bool(true)),
+    ];
+    p.done(false, "import.results_csv@1", &import);
+    let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
+    let checked = p.done(false, "unc.validate_model@1", &[("inline", member("model"))]);
+    assert!(texts(&checked, "findings").is_empty(), "{checked:?}");
+    p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("C01")])), ("map", member("map"))];
+    p.done(true, "unc.bind_model@1", &bind);
+    let got = p.done(false, "unc.propagate_auto@1", &[("result", s("C01")), ("seed", n(7.0))]);
+    assert_eq!(text_at(&got, &["statement", "method"]).as_deref(), Some("LPU"), "{got:?}");
+    near(number(&got, &["uncertainty", "U"]), 2.0 * u, 1e-9);
+    near(number(&got, &["y"]), 0.050004, 1e-15);
+    // The same call as a person types it.
+    let (exit, typed) = p.typed(&[
+        "unc",
+        "derive-distance-model",
+        "--first",
+        &a,
+        "--second",
+        &b,
+        "--name",
+        "pair",
+        "--u-first",
+        "0.001mm",
+        "--u-second",
+        "0.002mm",
+        "--correlation",
+        "0.5",
+    ]);
+    assert_eq!((exit, typed.result), (ExitCode::Success, Some(made)), "{:?}", typed.error);
+}
+
+/// AC-2.
+#[test]
+fn a_plane_away_from_its_centre_needs_its_direction() {
+    let p = Project::new("pair-lever");
+    let c = [0.1, -0.05, 0.02];
+    let plane = p.plane(c, 0.0);
+    let (beside, above) = (p.sphere(moved(c, [0.03, 0.0, 0.05])), p.sphere(moved(c, [0.0, 0.0, -0.05])));
+    let known = [("u_first", 1e-6), ("u_second", 2e-6), ("correlation", 0.0)];
+    let why = p.refused_by(DISTANCE, &pair(&beside, &plane, &known));
+    assert!(why.contains("direction_unknown") && why.contains("3.000e-2 m"), "{why}");
+    let with = [&known[..], &[("tilt", 1e-5)]].concat();
+    let u = (1.0 + 4.0 + 0.09_f64).sqrt() * 1e-6;
+    // Which of the two is the plane makes no difference to the size.
+    for (first, second) in [(&beside, &plane), (&plane, &beside)] {
+        let made = p.done(false, DISTANCE, &pair(first, second, &with));
+        near(number(&made, &["distance"]), 0.05, 1e-9);
+        near(number(&made, &["lever"]), 0.03, 1e-9);
+        near(number(&made, &["u_distance"]), u, 1e-9);
+        assert_eq!(texts(&made, "map"), ["first:value", "second:model", "tilt:model"]);
+        assert!(texts(&made, "assumptions").iter().any(|a| a.contains("centre of its points")));
+    }
+    let made = p.done(false, DISTANCE, &pair(&above, &plane, &known));
+    near(number(&made, &["u_distance"]), 5f64.sqrt() * 1e-6, 1e-9);
+    let made = p.done(false, DISTANCE, &pair(&above, &plane, &with));
+    assert!(texts(&made, "assumptions").iter().any(|a| a.contains("not in the model")), "{made:?}");
+    // The centre of the one plane over another one.
+    let other = p.plane(moved(c, [0.04, 0.0, 0.05]), 1e-3);
+    let made = p.done(false, DISTANCE, &pair(&other, &plane, &with));
+    near(number(&made, &["distance"]), 0.05, 1e-9);
+    near(number(&made, &["lever"]), 0.04, 1e-9);
+}
+
+/// AC-3.
+#[test]
+fn angles_between_planes_and_lines() {
+    let p = Project::new("pair-angle");
+    let c = [0.1, -0.05, 0.02];
+    let (plane, tilted) = (p.plane(c, 0.0), p.plane(c, 0.3));
+    let (line, axis) = (p.line(c, 0.2), p.line(c, 0.5));
+    let with = |r| [("tilt_first", 1e-5), ("tilt_second", 2e-5), ("correlation", r)];
+    for (first, second, angle) in
+        [(&plane, &tilted, 0.3), (&line, &axis, 0.3), (&plane, &line, 0.2), (&axis, &plane, 0.5)]
+    {
+        for (r, part) in [(0.0, 5.0_f64), (0.5, 3.0), (-0.5, 7.0)] {
+            let made = p.done(false, ANGLE, &pair(first, second, &with(r)));
+            near(number(&made, &["angle"]), angle, 1e-9);
+            near(number(&made, &["u_angle"]), part.sqrt() * 1e-5, 1e-12);
+            assert_eq!(texts(&made, "assumptions").len(), 2, "{made:?}");
+        }
+    }
+    let square = p.plane(c, 90f64.to_radians() - 5e-5);
+    let made = p.done(false, ANGLE, &pair(&plane, &square, &with(0.0)));
+    assert!(texts(&made, "assumptions").iter().any(|a| a.contains("90 degrees")), "{made:?}");
+}
+
+/// Random numbers with a normal distribution, from SplitMix64 and the method of Box and Muller.
+struct Draws(u64);
+
+impl Draws {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        (-2.0 * (1.0 - self.unit()).ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+    }
+
+    /// Errors along the three axes of two features, with the correlation `r` on each axis.
+    fn two(&mut self, a: f64, b: f64, r: f64) -> [[f64; 3]; 2] {
+        let mut out = [[0.0; 3]; 2];
+        for k in 0..3 {
+            let (x, y) = (self.normal(), self.normal());
+            out[0][k] = a * x;
+            out[1][k] = b * (r * x + (1.0 - r * r).sqrt() * y);
+        }
+        out
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|k| a[k] * b[k]).sum()
+}
+
+fn deviation(values: &[f64]) -> f64 {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    (values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (values.len() - 1) as f64).sqrt()
+}
+
+/// AC-4 and AC-5: what the models say is the spread of distances and angles between features that are moved at random.
+/// The geometry is worked out here, about the axes themselves, which the commands do not know of.
+#[test]
+fn the_spread_of_features_moved_at_random() {
+    const TRIALS: usize = 200_000;
+    let p = Project::new("pair-trials");
+    let c = [0.1, -0.05, 0.02];
+    let mut draws = Draws(7);
+    let origin = p.sphere(c);
+    for (along, within) in [([0.03, 0.01, 0.04], 0.01), ([11.0 * 7f64.sqrt() * 1e-6, 0.0, 0.0], 0.02)] {
+        let other = p.sphere(moved(c, along));
+        let made = [("u_first", 1e-6), ("u_second", 2e-6), ("correlation", -0.5)];
+        let u = number(&p.done(false, DISTANCE, &pair(&origin, &other, &made)), &["u_distance"]);
+        let distance = |_| {
+            let [a, b] = draws.two(1e-6, 2e-6, -0.5);
+            (0..3).map(|k| (along[k] + b[k] - a[k]).powi(2)).sum::<f64>().sqrt()
+        };
+        near(deviation(&(0..TRIALS).map(distance).collect::<Vec<_>>()), u, within);
+    }
+
+    // A plane whose height is known at its centre, and whose normal tilts about both of its axes.
+    let plane = p.plane(c, 0.0);
+    let over = [0.03, -0.04, 0.05];
+    let made = [("u_first", 1e-6), ("u_second", 2e-6), ("correlation", 0.5), ("tilt", 5e-5)];
+    let u = number(&p.done(false, DISTANCE, &pair(&p.sphere(moved(c, over)), &plane, &made)), &["u_distance"]);
+    let distance = |_| {
+        let [a, b] = draws.two(1e-6, 2e-6, 0.5);
+        let n = [5e-5 * draws.normal(), 5e-5 * draws.normal(), 1.0];
+        let from = [over[0] + a[0], over[1] + a[1], over[2] + a[2] - b[2]];
+        (dot(from, n) / dot(n, n).sqrt()).abs()
+    };
+    near(deviation(&(0..TRIALS).map(distance).collect::<Vec<_>>()), u, 0.01);
+
+    let direction = |angle: f64, tilts: [f64; 3]| {
+        let ((s, c), n) = (angle.sin_cos(), [0.0; 3]);
+        // `tilts[0]` turns it in the plane of the angle and `tilts[1]` out of it.
+        let mut out = n;
+        (out[0], out[1], out[2]) = (s + tilts[0] * c, tilts[1], c - tilts[0] * s);
+        out
+    };
+    for (angle, within) in [(0.3, 0.01), (11.0 * 3f64.sqrt() * 1e-4, 0.02)] {
+        let made = [("tilt_first", 1e-4), ("tilt_second", 2e-4), ("correlation", 0.5)];
+        let made = p.done(false, ANGLE, &pair(&plane, &p.plane(c, angle), &made));
+        let between = |_| {
+            let [a, b] = draws.two(1e-4, 2e-4, 0.5);
+            let (a, b) = (direction(0.0, a), direction(angle, b));
+            (dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()).clamp(-1.0, 1.0).acos()
+        };
+        near(deviation(&(0..TRIALS).map(between).collect::<Vec<_>>()), number(&made, &["u_angle"]), within);
+    }
+}
+
+/// AC-5, AC-6 and AC-7.
+#[test]
+fn a_pair_that_nobody_can_say_anything_about_is_refused() {
+    let p = Project::new("pair-refused");
+    let c = [0.1, -0.05, 0.02];
+    let (a, b, close) = (p.sphere(c), p.sphere(moved(c, [0.0, 0.0, 0.05])), p.sphere(moved(c, [2.2e-5, 0.0, 0.0])));
+    let (plane, line) = (p.plane(moved(c, [0.0, 0.0, 0.1]), 0.0), p.line(c, 0.1));
+    let known = |r: f64| vec![("u_first", 1e-6), ("u_second", 2e-6), ("correlation", r)];
+    let no = |first: &str, second: &str, more: &[(&'static str, f64)], code: &str| {
+        let why = p.refused_by(DISTANCE, &pair(first, second, more));
+        assert!(why.contains(code), "{code}: {why}");
+    };
+    no(&a, &b, &[("u_first", 1e-6), ("u_second", 2e-6)], "correlation_unknown");
+    no(&a, &b, &known(1.0), "bad_correlation");
+    no(&a, &b, &known(-1.0), "bad_correlation");
+    no(&a, &b, &known(1.5), "correlation");
+    no(&a, &b, &[("u_first", 0.0), ("u_second", 2e-6), ("correlation", 0.0)], "bad_uncertainty");
+    no(&a, &b, &[known(0.0), vec![("tilt", 1e-5)]].concat(), "tilt is that of a plane");
+    no(&a, &a, &known(0.0), "same_feature");
+    no(&a, &line, &known(0.0), "unsupported_pair");
+    no(&line, &plane, &known(0.0), "unsupported_pair");
+    no(&a, &close, &known(0.0), "near_zero");
+    let points = p.points(&[c, moved(c, [0.01, 0.0, 0.0]), moved(c, [0.0, 0.01, 0.0]), moved(c, [0.01, 0.01, 0.0])]);
+    no(&a, &points, &known(0.0), "not_a_feature");
+    let of = |made: CValue| text_at(&made, &["element"]).unwrap();
+    let zone = of(p.fit("fit.mz_plane@1", &points, &[]));
+    no(&b, &zone, &known(0.0), "not_least_squares");
+    // A tilt that turns the plane away altogether.
+    let far = p.sphere(moved(c, [0.03, 0.0, -0.9]));
+    no(&far, &plane, &[known(0.0), vec![("tilt", 0.5)]].concat(), "not_linear");
+
+    let tilts = |r: f64| [("tilt_first", 1e-4), ("tilt_second", 2e-4), ("correlation", r)];
+    let no = |first: &str, second: &str, code: &str| {
+        let why = p.refused_by(ANGLE, &pair(first, second, &tilts(0.0)));
+        assert!(why.contains(code), "{code}: {why}");
+    };
+    no(&a, &plane, "unsupported_pair");
+    no(&plane, &p.plane(c, 2.2e-3), "near_parallel");
+    no(&plane, &p.line(c, 2.2e-3), "near_parallel");
+    no(&plane, &p.line(c, 90f64.to_radians() - 2.2e-3), "near_parallel");
+    no(&line, &p.line(c, 0.1 + 2.2e-3), "near_parallel");
+    let none = p.refused_by(ANGLE, &pair(&plane, &line, &tilts(0.0)[..2]));
+    assert!(none.contains("correlation_unknown"), "{none}");
+
+    // Two features of the same points are not independent, whatever is stated.
+    let point = of(p.fit("fit.ls_point@1", &p.points(&[moved(c, [0.0, 0.0, 0.03])]), &[]));
+    let corners = p.points(&[c, moved(c, [0.01, 0.0, 0.0]), moved(c, [0.0, 0.01, 0.0]), moved(c, [0.0, 0.0, 0.01])]);
+    let (plane, centre) = (of(p.fit("fit.ls_plane@1", &corners, &[])), of(p.fit("fit.ls_sphere@1", &corners, &[])));
+    assert!(texts(&p.done(false, DISTANCE, &pair(&point, &b, &known(0.0))), "doubts").is_empty());
+    let same = [known(0.0), vec![("tilt", 1e-5)]].concat();
+    let made = p.done(false, DISTANCE, &pair(&centre, &plane, &same));
+    assert!(texts(&made, "doubts")[0].contains("same points"), "{made:?}");
+    let linked = [known(0.5), vec![("tilt", 1e-5)]].concat();
+    assert!(texts(&p.done(false, DISTANCE, &pair(&centre, &plane, &linked)), "doubts").is_empty());
 }
