@@ -143,6 +143,7 @@ fn expect(l: &mut Lines<'_>) -> Expect {
                 "unorientable" => RejectReason::Unorientable,
                 "edge_full" => RejectReason::EdgeFull { edge: [u(t[5]), u(t[6])] },
                 "non_manifold" => RejectReason::NonManifold { edge: [u(t[5]), u(t[6])] },
+                "winding" => RejectReason::Winding { edge: [u(t[5]), u(t[6])] },
                 other => panic!("reason {other}"),
             };
             assert_eq!(reason.as_str(), t[4]);
