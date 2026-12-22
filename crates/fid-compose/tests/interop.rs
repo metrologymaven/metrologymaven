@@ -2,6 +2,8 @@
 //! authenticated provenance, entity data, and formula-safe template output.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
+#[path = "common/lab.rs"]
+mod lab;
 use common::*;
 use fid_bus::{handler::Event, policy::fs::Roots};
 use fid_bus_api::PortKind;
@@ -63,6 +65,46 @@ fn start(name: &str) -> std::path::PathBuf {
     fs::create_dir(base.join("in")).unwrap();
     base
 }
+/// What was undone is not listed, what is done again is, and a file can be imported again after its undo.
+#[test]
+fn an_undone_import_leaves_the_catalog_and_can_come_again() {
+    let lab = lab::Lab::new("catalog-undo");
+    let map = r#"{"schema":"colmap@1","id":"t.u","version":"1.0.0","layout":"long","dialect":{"delimiter":"semicolon",
+"decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"},"columns":[{"field":"characteristic_id","header":"c",
+"required":true},{"field":"actual","header":"v","required":true},{"field":"unit","header":"u","required":true}]}"#;
+    std::fs::write(lab.0.join("in/map.json"), map).unwrap();
+    let import = |name: &str, c: &str| {
+        std::fs::write(lab.0.join("in").join(name), format!("c;v;u\n{c};1;mm\n")).unwrap();
+        let params = [
+            ("source", lab::s(&format!("root:src/{name}"))),
+            ("map", lab::s("root:src/map.json")),
+            ("source_software", lab::s("G")),
+            ("create_missing", CValue::Bool(true)),
+        ];
+        lab.ok("import.results_csv@1", &params);
+    };
+    let listed = || {
+        let all = lab.ok("stats.query_results@1", &[("sort", CValue::Arr(vec![lab::s("characteristic")]))]);
+        let name = |e: &CValue| text_at(e, &["characteristic"]).unwrap().rsplit('/').next().unwrap().to_owned();
+        lab::list(&all, &["entries"]).iter().map(name).collect::<Vec<_>>()
+    };
+    import("a.csv", "A");
+    lab.ok("stats.register_catalog@1", &[("project", lab::s("root:work/p"))]);
+    import("b.csv", "B");
+    assert_eq!(listed(), ["A", "B"]);
+    lab.ok("journal.undo@1", &[]);
+    assert_eq!(listed(), ["A"]);
+    lab.ok("journal.redo@1", &[]);
+    assert_eq!(listed(), ["A", "B"]);
+    lab.ok("journal.undo@1", &[]);
+    import("b.csv", "B");
+    assert_eq!(listed(), ["A", "B"]);
+    // The same where all of it is read at once, by a user who has just registered the project.
+    std::fs::remove_dir_all(lab.0.join("settings")).unwrap();
+    lab.ok("stats.register_catalog@1", &[("project", lab::s("root:work/p"))]);
+    assert_eq!(listed(), ["A", "B"]);
+}
+
 #[test]
 fn qif_export_after_reopen_does_not_reread_the_source() {
     let base = start("qif-import");

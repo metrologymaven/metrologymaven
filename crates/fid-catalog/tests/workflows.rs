@@ -367,3 +367,53 @@ fn mixed_timestamp_precision_has_consistent_bounds_and_cursor_order() {
         assert!(q.validate().is_err());
     }
 }
+
+/// A journal of three entries: a record, its undo and the same record again. An older program took the undo
+/// for nothing.
+struct Undone {
+    entries: u64,
+    old: bool,
+}
+impl Sources for Undone {
+    fn open_approved(&self, _: &str) -> Option<Box<dyn JournalView + '_>> {
+        Some(Box::new(Undone { entries: self.entries, old: self.old }))
+    }
+}
+impl JournalView for Undone {
+    fn project_id(&self) -> Uuid {
+        Uuid::from_u128(1)
+    }
+    fn head(&self) -> u64 {
+        self.entries
+    }
+    fn hash_at(&self, i: u64) -> Option<Digest> {
+        Some(hash(i))
+    }
+    fn read(&self, i: u64) -> Result<JournalEntry, CatalogError> {
+        let change = match i {
+            2 if self.old => Change::Other,
+            2 => Change::Withdraw(hash(1)),
+            _ => Change::Commit(Box::new(record(self.project_id(), 1))),
+        };
+        Ok(JournalEntry { change, hash: hash(i) })
+    }
+}
+
+#[test]
+fn an_undone_record_leaves_the_index_and_old_rows_do_not_stand_in_the_way() {
+    let dir = Dir::new();
+    let mut c = dir.open();
+    seeded(&mut c, &Projects::new(), 0);
+    let count = |c: &mut Catalog, entries: u64, old: bool| {
+        index::catch_up(c, &Undone { entries, old }).unwrap();
+        c.count_entries().unwrap()
+    };
+    assert_eq!([count(&mut c, 1, false), count(&mut c, 2, false), count(&mut c, 3, false)], [1, 0, 1]);
+    let dir = Dir::new();
+    let mut c = dir.open();
+    seeded(&mut c, &Projects::new(), 0);
+    assert_eq!(count(&mut c, 2, true), 1);
+    assert_eq!(count(&mut c, 3, false), 1);
+    let id = Uuid::from_u128(1);
+    assert_eq!(c.entry(&id, &text("r000000001")).unwrap().unwrap().journal_entry_hash, hash(3));
+}

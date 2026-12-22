@@ -16,6 +16,14 @@ pub enum Change {
     /// All changes from one journal entry share one position and transaction.
     Batch(Vec<Change>),
     Transcribed(Box<Transcription>),
+    /// The records of the entry with this hash count no longer: the command was undone.
+    Withdraw(Digest),
+    /// The changes of an earlier entry count again, at their own position: the command was done again.
+    Again {
+        seq: u64,
+        hash: Digest,
+        change: Box<Change>,
+    },
     /// Bind a released output to an indexed record if it is a result.
     Output {
         record: CatalogText,
@@ -64,7 +72,19 @@ pub fn reindex(c: &mut Catalog, sources: &dyn Sources, only: Option<Uuid>) -> Re
             continue;
         }
         let view = sources.open_approved(p.handle.raw());
-        out.push(index_one(c, &p, view.as_deref())?);
+        out.push(match index_one(c, &p, view.as_deref()) {
+            // Rows of an older program, which also took what was undone, can stand in the way of new ones. The
+            // index only repeats the journal, so the project is read again from the beginning.
+            Err(CatalogError::Constraint(_)) if p.indexed.is_some() => {
+                let id = p.project_id.to_string();
+                let tx = c.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute("DELETE FROM entry WHERE project_id=?", [&id])?;
+                tx.execute("UPDATE project SET last_seq=NULL,head_hash=NULL WHERE project_id=?", [&id])?;
+                tx.commit()?;
+                index_one(c, &ProjectRow { indexed: None, ..p }, view.as_deref())?
+            }
+            other => other?,
+        });
     }
     Ok(out)
 }
@@ -101,11 +121,18 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         hash = Some(e.hash);
         // Iterate, preserving event order even for multi-result imports. The
         // cursor is advanced once only after every action has been applied.
-        let mut pending = vec![e.change];
-        while let Some(change) = pending.pop() {
+        let mut pending = vec![(seq, e.hash, e.change)];
+        while let Some((seq, from, change)) = pending.pop() {
             match change {
                 Change::Other => {}
-                Change::Batch(batch) => pending.extend(batch.into_iter().rev()),
+                Change::Batch(batch) => pending.extend(batch.into_iter().rev().map(|change| (seq, from, change))),
+                Change::Withdraw(entry) => {
+                    result.updated += tx.execute(
+                        "DELETE FROM entry WHERE project_id=? AND journal_entry_hash=?",
+                        params![&pid, entry.to_string()],
+                    )? as u64;
+                }
+                Change::Again { seq, hash, change } => pending.push((seq, hash, *change)),
                 Change::Output { record, digest } => {
                     if digest != Digest::TOMBSTONE {
                         tx.execute(
@@ -133,11 +160,11 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                     )?;
                     result.updated += updated as u64;
                 }
-                Change::Commit(row) => insert(&tx, &mut result, *row, seq, e.hash)?,
+                Change::Commit(row) => insert(&tx, &mut result, *row, seq, from)?,
                 Change::Transcribed(source) => {
                     let Transcription { row, document, digest, result_entity, source_entity, source_digest } = *source;
                     let key = row.record_id.clone();
-                    insert(&tx, &mut result, row, seq, e.hash)?;
+                    insert(&tx, &mut result, row, seq, from)?;
                     tx.execute(
                         "INSERT INTO entry_transcription (project_id,record_id,document,result_entity,source_entity) VALUES(?1,?2,?3,?4,?5)",
                         params![&pid, key.raw(), document,result_entity.to_string(),source_entity.to_string()],

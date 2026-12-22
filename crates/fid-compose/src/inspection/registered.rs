@@ -19,6 +19,8 @@ struct Snapshot {
     store: Store,
     head: u64,
     hash: Option<Digest>,
+    /// The states of the journal and what leads to each, read when the first undo is met.
+    states: std::cell::OnceCell<fid_journal::undo::UndoTree>,
 }
 
 impl Approved {
@@ -54,7 +56,7 @@ impl Sources for Approved {
             Ok(identity) => identity.project(),
             Err(_) => Uuid::parse(store.location().uuid()).ok()?,
         };
-        Some(Box::new(Snapshot { id, store, head, hash }))
+        Some(Box::new(Snapshot { id, store, head, hash, states: std::cell::OnceCell::new() }))
     }
 }
 
@@ -168,6 +170,44 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
     }
     Ok(JournalEntry { hash, change: Change::Batch(changes) })
 }
+impl Snapshot {
+    /// What an undo or redo changes: the commands of its branch that do not lead to the head any more, and
+    /// those that do again. Commands of another branch count there as before.
+    fn moved(&self, branch: &str, from: Digest, to: Digest) -> Result<Change, CatalogError> {
+        let states = match self.states.get() {
+            Some(states) => states,
+            None => {
+                let states =
+                    fid_journal::undo::undo_store(&self.store, RECORD_STREAM, |_, _| false).map_err(|_| corrupt())?;
+                self.states.get_or_init(|| states)
+            }
+        };
+        let path = |state: Digest| states.entry_path(state).map_err(|_| corrupt());
+        let (before, after) = (path(from)?, path(to)?);
+        let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+        let own = |hash: &Digest| -> Result<Option<u64>, CatalogError> {
+            let found = self.store.read(|conn| {
+                let mut st = conn.prepare("SELECT seq, branch FROM entries WHERE stream=?1 AND hash=?2")?;
+                st.query_row([RECORD_STREAM, hash.as_str()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            });
+            let (seq, of) = found.map_err(|_| corrupt())?;
+            Ok(u64::try_from(seq).ok().filter(|_| of == branch))
+        };
+        let mut changes = Vec::new();
+        for hash in before.iter().skip(same).rev() {
+            if own(hash)?.is_some() {
+                changes.push(Change::Withdraw(*hash));
+            }
+        }
+        for hash in after.iter().skip(same) {
+            if let Some(seq) = own(hash)? {
+                let entry = self.read(seq)?;
+                changes.push(Change::Again { seq, hash: entry.hash, change: Box::new(entry.change) });
+            }
+        }
+        Ok(Change::Batch(changes))
+    }
+}
 impl JournalView for Snapshot {
     fn project_id(&self) -> Uuid {
         self.id
@@ -203,18 +243,27 @@ impl JournalView for Snapshot {
             Some((position - 1, fid_journal::parse_digest(hash.as_str()).ok_or_else(corrupt)?))
         };
         let mut record = None;
+        let mut moved = None;
         Journal::visit_verified_range(
             &self.store,
             RECORD_STREAM,
             after,
             i64::try_from(position).map_err(|_| corrupt())?,
             |entry| {
+                if let fid_journal::entry::HeaderBody::HeadMove(to) = &entry.header.body {
+                    let digest = |d: &fid_canon::Digest| Digest::from_bytes(d.0);
+                    moved = Some((entry.header.branch.clone(), digest(&to.from), digest(&to.to)));
+                }
                 record = Some(decode(self.id, entry)?);
                 Ok::<_, CatalogError>(())
             },
         )
         .map_err(|_| corrupt())??;
-        record.ok_or_else(corrupt)
+        let mut record: JournalEntry = record.ok_or_else(corrupt)?;
+        if let Some((branch, from, to)) = moved {
+            record.change = self.moved(&branch, from, to)?;
+        }
+        Ok(record)
     }
 }
 
