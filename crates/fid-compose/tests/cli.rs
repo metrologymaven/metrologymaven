@@ -670,7 +670,9 @@ fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
         is(&["id"], &text_at(result, &["result"]).unwrap());
         is(&["label"], label);
         is(&["characteristic"], &format!("{}/{char}", h.plan));
-        is(&["decision"], "NOT_DECIDABLE");
+        // Nobody has recorded a decision, which is no fault of the result.
+        is(&["decision"], "NOT_EVALUATED");
+        is(&["reason"], "not_decided_yet");
         is(&["uncertainty_class"], "UEC-0");
         is(&["uncertainty_reason"], "u_missing");
         is(&["basis"], "POINTS");
@@ -732,6 +734,31 @@ fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
         let CValue::Obj(o) = entry else { panic!() };
         assert_eq!(o["value"], CValue::Null);
     }
+
+    // A stored decision is in the list. The catalog keeps the outcome of the record, says where the
+    // decision is, and can be searched for that.
+    let terms = [
+        &["check", "record-decision"][..],
+        &of_flat[..],
+        &["--rule", "dr:simple-acceptance@1", "--expanded-uncertainty", r#"{"mm":0.0002}"#, "--coverage-factor", "2"],
+        &["--basis", "certificate", "--uncertainty-of", "this_value", "--point-error", r#"{"mm":0.0001}"#],
+        &["--point-error-basis", "test certificate of the machine"],
+    ];
+    fid.run(&terms.concat());
+    let refreshed = send(&mut session(), "stats.reindex_catalog@1", CValue::Obj(Default::default()));
+    assert_eq!(refreshed.outcome, Outcome::Committed, "{refreshed:?}");
+    let tagged = fid_canon::parse(br#"{"tag":"a decision was stored, see the project"}"#).unwrap();
+    let page = send(&mut session(), "stats.query_results@1", tagged);
+    let Some(CValue::Obj(page)) = page.result else { panic!("{page:?}") };
+    let CValue::Arr(entries) = &page["entries"] else { panic!() };
+    let [entry] = &entries[..] else { panic!("{entries:?}") };
+    assert_eq!(text_at(entry, &["record_id"]), text_at(&rows[0], &["id"]));
+    let rows = rows_of(&fid.run(&["gdt", "list-results", "--run", &h.run]));
+    // No size was stated, so there is no proof about the whole face. That is a decision too.
+    assert_eq!(
+        (text_at(&rows[0], &["decision"]).as_deref(), member(&rows[0], "decisions_total")),
+        (Some("NOT_DECIDABLE"), CValue::Num(1.0))
+    );
 
     // An agent changes the tolerance and checks on its own branch: neither the list nor the catalog of
     // the others has it.

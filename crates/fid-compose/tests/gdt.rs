@@ -8,6 +8,8 @@
 mod common;
 #[path = "gdt/counterexamples.rs"]
 mod counterexamples;
+#[path = "gdt/decisions.rs"]
+mod decisions;
 #[path = "gdt/one_state.rs"]
 mod one_state;
 

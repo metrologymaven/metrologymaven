@@ -6,17 +6,17 @@ use super::*;
 /// The part, its plan and run, a surface that is twisted by 10 um, and a characteristic of a person
 /// that allows 12 um.
 #[derive(Clone)]
-struct Case {
-    base: std::path::PathBuf,
-    plan: String,
-    run: String,
-    top: String,
-    char: String,
+pub(super) struct Case {
+    pub base: std::path::PathBuf,
+    pub plan: String,
+    pub run: String,
+    pub top: String,
+    pub char: String,
 }
 
 const CHECK: &str = "check.eval_flatness@1";
 
-fn case(name: &str) -> Case {
+pub(super) fn case(name: &str) -> Case {
     let base = temp_dir(name);
     new_project(&base);
     let mut t = open(&base, true);
@@ -28,12 +28,14 @@ fn case(name: &str) -> Case {
 }
 
 impl Case {
-    fn check(&self, t: &mut Track) -> CValue {
+    pub fn check(&self, t: &mut Track) -> CValue {
         ok(t, CHECK, &self.params(&self.top))
     }
 
-    fn params(&self, points: &str) -> [(&'static str, CValue); 4] {
-        [("char", s(&self.char)), ("run", s(&self.run)), ("points", s(points)), sizes(&[("points", &[100.0, 60.0])])]
+    fn params(&self, points: &str) -> [(&'static str, CValue); 5] {
+        let of = [("char", s(&self.char)), ("run", s(&self.run)), ("points", s(points))];
+        let [char, run, points] = of;
+        [char, run, points, sizes(&[("points", &[100.0, 60.0])]), one_setup()]
     }
 
     /// Lists the characteristic: its tolerance, its changes and the notice of the list.
@@ -47,7 +49,7 @@ impl Case {
     }
 }
 
-fn array(v: &CValue, k: &str) -> Vec<CValue> {
+pub(super) fn array(v: &CValue, k: &str) -> Vec<CValue> {
     let CValue::Arr(a) = member(v, &[k]) else { panic!("no list {k} in {v:?}") };
     a
 }
@@ -57,14 +59,14 @@ fn notice(v: &CValue) -> Vec<String> {
     array(v, "notice").into_iter().map(line).collect()
 }
 
-fn edit(t: &mut Track, char: &str, tolerance: &str) {
+pub(super) fn edit(t: &mut Track, char: &str, tolerance: &str) {
     let value = json(&format!(r#"{{"text":"{tolerance}","unit":"mm"}}"#));
     let set = CValue::Arr(vec![obj(&[("path", s("fcf/segments/0/tolerance")), ("value", value)])]);
     ok(t, "gdt.edit_characteristic@1", &[("char", s(char)), ("set", set)]);
 }
 
 /// With an uncertainty that is small against the twist.
-fn deciding(char: &str, run: &str) -> Vec<(&'static str, CValue)> {
+pub(super) fn deciding(char: &str, run: &str) -> Vec<(&'static str, CValue)> {
     vec![
         ("char", s(char)),
         ("run", s(run)),
@@ -73,6 +75,8 @@ fn deciding(char: &str, run: &str) -> Vec<(&'static str, CValue)> {
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("certificate of the machine")),
         ("uncertainty_of", s("this_value")),
+        ("point_error", obj(&[("mm", CValue::Num(0.0001))])),
+        ("point_error_basis", s("test certificate of the machine, 20.1 degC")),
     ]
 }
 
@@ -80,7 +84,7 @@ fn decided(t: &mut Track, char: &str, run: &str) -> CValue {
     ok(t, "check.decide_result@1", &deciding(char, run))
 }
 
-fn flag(v: &CValue, k: &str) -> bool {
+pub(super) fn flag(v: &CValue, k: &str) -> bool {
     member(v, &[k]) == CValue::Bool(true)
 }
 
@@ -219,12 +223,14 @@ fn a_check_after_a_change_replaces_the_one_before() {
 fn a_check_of_the_same_inputs_adds_no_result() {
     let c = case("gdt-one-again");
     let mut t = open(&c.base, false);
-    let first = c.check(&mut t);
+    // Without a size or a setup that somebody states.
+    let bare = |t: &mut Track| ok(t, CHECK, &c.params(&c.top)[..3]);
+    let first = bare(&mut t);
     let read = [("char", s(&c.char)), ("run", s(&c.run))];
     let record = ok(&mut t, "gdt.get_result@1", &read);
     drop(t);
     let mut t = open(&c.base, true);
-    let again = c.check(&mut t);
+    let again = bare(&mut t);
     let existing = member(&again, &["existing"]);
     assert_eq!(id(&existing, "by"), "script");
     assert!(id(&existing, "when").ends_with('Z'));
@@ -236,6 +242,20 @@ fn a_check_of_the_same_inputs_adds_no_result() {
     let other = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0]));
     let new = ok(&mut t, CHECK, &c.params(&other));
     assert_eq!(member(&new, &["supersedes"]), member(&existing, &["entry"]));
+}
+
+/// What a person states is a new input when only a script had stated it.
+#[test]
+fn a_statement_of_a_person_is_not_answered_with_that_of_a_script() {
+    let c = case("gdt-one-who");
+    let mut t = open(&c.base, false);
+    let first = c.check(&mut t);
+    assert_eq!(id(&first, "one_setup_stated_by"), "script");
+    assert_ne!(member(&c.check(&mut t), &["existing"]), CValue::Null);
+    drop(t);
+    let mut t = open(&c.base, true);
+    let second = c.check(&mut t);
+    assert_eq!((id(&second, "one_setup_stated_by").as_str(), member(&second, &["existing"])), ("person", CValue::Null));
 }
 
 /// A datum that a program turned over since the check: the value was made in another frame.

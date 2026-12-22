@@ -112,6 +112,7 @@
 
 mod builder;
 mod command;
+pub mod decided;
 pub mod fields;
 pub mod list;
 mod store;

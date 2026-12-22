@@ -6,7 +6,7 @@
 //! hash of the entry back ([`committed`]). Both sides then have the same bytes and the same digest as
 //! `gdt.get_result@1`.
 
-use super::{RecordError, ResultRecord};
+use super::{decided, RecordError, ResultRecord};
 use crate::chars::changes;
 use crate::chars::list::notice_schema;
 use crate::chars::model::{Characteristic, CharacteristicKind, Wire};
@@ -97,7 +97,7 @@ fn plain(si: f64, unit: &str) -> Option<(String, &'static str)> {
 }
 
 /// A decimal text with a point, without the zeros at its end.
-fn short(all: &str) -> String {
+pub(super) fn short(all: &str) -> String {
     match all.trim_end_matches('0').trim_end_matches('.') {
         "" | "-" | "-0" => "0".to_owned(),
         s => s.to_owned(),
@@ -167,10 +167,14 @@ fn asked(char: &Characteristic, bonus: Option<f64>, value: Option<(f64, &str)>) 
     ]
 }
 
-/// What a reader has to know before the number of a row is used. A program that shows a row and does
-/// not know one of its marks must not show the number.
-pub const MARKS: [(&str, &str); 12] = [
+/// What a reader has to know before the number of a row is used. A program that does not know one of
+/// them shows the number all the same, and says that it has a note that this version does not know.
+pub const MARKS: [(&str, &str); 14] = [
     ("claimed", "the result rests on a claim that nothing here has checked"),
+    (
+        "decided_before",
+        "there was another decision on this characteristic in this run, on other terms or with another outcome",
+    ),
     ("declared_input", "an input of the uncertainty was declared by somebody"),
     ("imported", "the result was read from the file of another program"),
     ("kernel_unreleased", "the program that calculated it is not a released one"),
@@ -178,6 +182,7 @@ pub const MARKS: [(&str, &str); 12] = [
     ("outdated", "the characteristic, its datums or the rules were changed after the check"),
     ("part_unknown", "nobody said which part was measured"),
     ("provisional", "the rules behind the result were not reviewed"),
+    ("rule_changed_after_measurement", "it was decided with another rule before"),
     ("superseded", "a later check replaces it"),
     ("uncertainty_unknown", "nothing says how good the value is"),
     ("uncharacterized_input", "an input of the uncertainty is not known well enough"),
@@ -247,7 +252,7 @@ pub fn checked_row(record: &CValue, digest: Digest, char: &Characteristic, bonus
         ("uncertainty_kind", kind),
         ("value", number(value.map(|v| v.0), unit)),
     ];
-    let row = common(record, digest).into_iter().chain(own).chain(asked(char, bonus, value));
+    let row = common(record, digest).into_iter().chain(own).chain(decided::none()).chain(asked(char, bonus, value));
     CValue::Obj(row.map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -285,7 +290,8 @@ pub fn imported_row(result: &CValue, digest: Digest) -> CValue {
         ("provisional", CValue::Bool(true)),
         ("reported", reported),
     ];
-    let row = common(result, digest).into_iter().chain(own).chain(nothing.map(|k| (k, CValue::Null)));
+    let nothing = nothing.map(|k| (k, CValue::Null));
+    let row = common(result, digest).into_iter().chain(own).chain(decided::none()).chain(nothing);
     CValue::Obj(row.map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -315,12 +321,21 @@ fn whole(properties: Vec<(&'static str, CValue)>, nullable: bool) -> CValue {
     closed(properties, &names, nullable)
 }
 
+fn count(d: &str) -> CValue {
+    obj([
+        ("description", text(d)),
+        ("type", text("integer")),
+        ("x-quantity", text("dimensionless")),
+        ("x-unit", text("1")),
+    ])
+}
+
 fn row_schema() -> CValue {
     let maybe = |d: &str| types(&["string", "null"], d);
     let yes = |d: &str| types(&["boolean"], d);
     let said = |k: &str| MARKS.iter().find(|m| m.0 == k).map_or("", |m| m.1);
     let marks = obj([
-        ("description", text("What a reader has to know before the number is used. Whoever shows the row and does not know one of these must not show the number.")),
+        ("description", text("What a reader has to know before the number is used. Whoever shows the row and does not know one of these still shows the number, and beside it: has a note this version does not know.")),
         (
             "items",
             obj([("enum", CValue::Arr(MARKS.iter().map(|m| text(m.0)).collect())), ("type", text("string"))]),
@@ -342,10 +357,17 @@ fn row_schema() -> CValue {
             ("claimed", yes(said("claimed"))),
             ("command", maybe("The check that gave the result.")),
             ("coverage_factor", maybe("The coverage factor of the uncertainty, a decimal text.")),
+            ("decided_before", yes(said("decided_before"))),
             (
                 "decision",
-                types(&["string"], "The recorded outcome: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE."),
+                types(&["string"], "The outcome of the decision in force: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE; NOT_EVALUATED when nobody has recorded one, and STALE when it is out of date."),
             ),
+            ("decisions", obj([
+                ("description", text("Every recorded decision on this characteristic in this run, the one in force first and then the latest; no more than 20.")),
+                ("items", whole(decided::SHOWN.map(|(k, null, d)| (k, types(if null { &["string", "null"] } else { &["string"] }, d))).to_vec(), false)),
+                ("type", text("array")),
+            ])),
+            ("decisions_total", count("How many decisions were recorded on this characteristic in this run.")),
             ("declared_input", yes(said("declared_input"))),
             ("deviation", maybe("The value less the nominal one, a decimal text.")),
             ("digest", types(&["string"], "The digest of the record.")),
@@ -380,6 +402,7 @@ fn row_schema() -> CValue {
                 ),
             ),
             ("rule", maybe("The decision rule.")),
+            ("rule_changed_after_measurement", yes(said("rule_changed_after_measurement"))),
             ("run", maybe("The run.")),
             ("stage", types(&["string"], "The stage that the measured elements are in.")),
             ("status", types(&["string"], "active, voided or superseded.")),
@@ -423,14 +446,6 @@ pub fn list_command_def() -> Result<CommandDef, DefError> {
         ("run", bounded("Only the results of this run.")),
     ];
     let rows = obj([("items", row_schema()), ("type", text("array"))]);
-    let count = |d: &str| {
-        obj([
-            ("description", text(d)),
-            ("type", text("integer")),
-            ("x-quantity", text("dimensionless")),
-            ("x-unit", text("1")),
-        ])
-    };
     let result = vec![
         ("complete", types(&["boolean"], "Whether results has every result that was asked for: no other page, and none left out.")),
         ("left_out", count("How many results of the project are not in this list, because an earlier version of the program stored them in another form.")),

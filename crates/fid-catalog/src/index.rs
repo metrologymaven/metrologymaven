@@ -11,6 +11,9 @@ pub use imports::{transcription_changes, Transcription};
 pub const COMMAND: &str = "stats.reindex_catalog@1";
 pub const CLI: &str = "fid stats reindex-catalog";
 pub const MCP: &str = "stats_reindex_catalog";
+/// The tag of an entry on whose result a decision is stored. `decision_outcome` is that of the record,
+/// which was made before anybody decided.
+pub const DECIDED_TAG: &str = "a decision was stored, see the project";
 pub enum Change {
     Commit(Box<CatalogEntryRow>),
     /// All changes from one journal entry share one position and transaction.
@@ -22,6 +25,9 @@ pub enum Change {
         digest: Digest,
     },
     SupersedeDigest(Digest),
+    /// Somebody decided on the result with this digest after it was made. The entry keeps the outcome
+    /// of its record and gets the tag [`DECIDED_TAG`].
+    Decided(Digest),
     Void(CatalogText),
     Supersede(CatalogText),
     Other,
@@ -130,6 +136,14 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                          (record_id=?2 OR record_id IN
                          (SELECT record_id FROM entry_output WHERE project_id=?1 AND digest=?2))",
                         params![&pid, digest.as_str()],
+                    )?;
+                    result.updated += updated as u64;
+                }
+                Change::Decided(digest) => {
+                    let updated = tx.execute(
+                        "INSERT OR IGNORE INTO entry_tag(project_id,record_id,tag)
+                         SELECT project_id,record_id,?3 FROM entry_output WHERE project_id=?1 AND digest=?2",
+                        params![&pid, digest.as_str(), DECIDED_TAG],
                     )?;
                     result.updated += updated as u64;
                 }

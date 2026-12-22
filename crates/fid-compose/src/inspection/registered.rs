@@ -153,6 +153,14 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
                     changes.extend(crate::gdt::replaced(v).map(|old| Change::Supersede(CatalogText::new(old))));
                     continue;
                 }
+                kind if crate::gdt::is_decision(kind) => {
+                    let (digest, proposal) = crate::gdt::decided_on(v, hash).ok_or_else(corrupt)?;
+                    // A proposal of an agent decides nothing.
+                    if entry.header.branch != crate::WORKING_BRANCH || proposal {
+                        continue;
+                    }
+                    Change::Decided(digest)
+                }
                 kind @ ("import.results_csv@1" | "import.results_aqdef@1") => {
                     fid_catalog::index::transcription_changes(id, kind, v)?
                 }

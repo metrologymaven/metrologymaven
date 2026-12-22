@@ -19,6 +19,7 @@
 
 use crate::chars::model::charac::Target;
 use crate::chars::model::{Characteristic, ToleranceLimits, Wire};
+use crate::chars::record::decided::RECORD_DECISION_COMMAND;
 use crate::conform::{self, Question};
 use crate::evidence::{self, Evidence};
 use crate::rules::{definition, Shape};
@@ -429,8 +430,9 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
     ])
 }
 
-/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 24] = [
+/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run` and
+/// `point_error_basis`, and whether the decision is `stored`.
+const RESULT: [(&str, &[&str]); 27] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
@@ -447,18 +449,33 @@ const RESULT: [(&str, &[&str]); 24] = [
     (evidence::STATED_BY, &["string", "null"]),
     ("outcome", &["string"]),
     ("point_error", &["object", "null"]),
+    ("point_error_basis", &["string", "null"]),
     ("points_in_limits", &["object", "null"]),
     ("probability_conforming", &["number", "null"]),
     ("reason", &["string", "null"]),
     ("rule", &["string"]),
     ("run", &["string"]),
+    ("stored", &["boolean"]),
+    ("stored_note", &["string"]),
     ("uncertainty_of", &["string", "null"]),
     ("upper_limit", &["object", "null"]),
     ("value", &["object"]),
 ];
 
-/// The registry definition: R1, a pure function of the committed result and the parameters.
-pub fn command_def() -> Result<CommandDef, DefError> {
+/// The registry definitions: `check.decide_result@1` (R1), a pure function of the committed result and
+/// the parameters, and `check.record_decision@1` (W2), which keeps the same decision.
+pub fn command_defs() -> Result<[CommandDef; 2], DefError> {
+    let try_it = shaped(DECIDE_COMMAND, "Decide on a result", "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded; check.record_decision does the same and records it. The answer is marked as claimed. CONFORMS and NONCONFORMS both need a proof about the whole feature; without one the answer is NOT_DECIDABLE, and not_proven says why and what to do next.", "R1")?;
+    let keep = shaped(RECORD_DECISION_COMMAND, "Record the decision on a result", "Works out the decision on a result as check.decide_result does and records it for lists and reports, with the rule, the limits, the uncertainty, what was stated and who asked. It counts for this result only: after another check or a change of the characteristic it is out of date. Earlier decisions stay visible. What an agent records is a proposal until a person or a script records the same.", "W2")?;
+    Ok([try_it, keep])
+}
+
+fn shaped(
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    class: &'static str,
+) -> Result<CommandDef, DefError> {
     let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
     let words = |max: usize, d: &str| {
         obj([("description", text(d)), ("maxLength", CValue::Num(max as f64)), ("type", text("string"))])
@@ -478,6 +495,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             }
             schema
         }),
+        ("point_error_basis", words(MAX_BASIS_BYTES, "Where the error of a point comes from, for example the test certificate of the machine and the temperature during the measurement. A recorded decision needs it.")),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
         (
@@ -507,12 +525,12 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     result.extend(evidence::schemas().map(|(k, v)| (k.to_owned(), v)));
     let result = CValue::Obj(result);
     definition(Shape {
-        id: DECIDE_COMMAND,
-        title: "Decide on a result",
-        description: "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded, and the answer is marked as claimed. CONFORMS and NONCONFORMS both need a proof about the whole feature; without one the answer is NOT_DECIDABLE, and not_proven says why and what to do next.",
+        id,
+        title,
+        description,
         params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
         result: object(CValue::Arr(RESULT.iter().map(|(k, _)| text(k)).collect()), result),
-        class: "R1",
+        class,
         human_only: false,
     })
 }
@@ -657,6 +675,6 @@ mod tests {
             code(DecideRequest { uncertainty_of: Some("all"), ..asked("dr:simple-acceptance@1", 1.0) }),
             "bad_params"
         );
-        assert_eq!(command_def().unwrap().id, "check.decide_result");
+        assert_eq!(command_defs().unwrap().map(|d| d.id), ["check.decide_result", "check.record_decision"]);
     }
 }

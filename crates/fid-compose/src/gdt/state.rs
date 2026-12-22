@@ -41,6 +41,7 @@ pub(crate) const EVENTS: &[&str] = &[
     "check.eval_roundness@1",
     "check.eval_scalar@1",
     "check.eval_straightness@1",
+    "check.record_decision@1",
     "gdt.adopt_rules@1",
     "gdt.build_drf@1",
     "gdt.create_characteristic@1",

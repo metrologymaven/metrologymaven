@@ -44,6 +44,7 @@
 //!   in the datum reference frame that the characteristic names;
 //! - [`requirement`]: what a tolerance frame asks for, and what in it no check evaluates;
 //! - [`rules`]: the draft rules the program ships and their adoption by a person (D-071);
+//! - [`chars::record::decided`]: `check.record_decision@1`, the same decision kept in the project.
 //! - [`decide`]: `check.decide_result@1`, a result against the limits of its characteristic under a
 //!   stated uncertainty (D-071);
 //! - [`dmt_inventory`] (`GDT.RES.ROWASME.INV`): the `dmt-inventory/v1` key inventory
@@ -110,8 +111,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         form::roundness_command_def()?,
         form::cylindricity_command_def()?,
         form::straightness_command_def()?,
-        decide::command_def()?,
     ]);
+    defs.extend(decide::command_defs()?);
     defs.extend(loc::command_defs()?);
     let text = |s: &str| CValue::Str(s.to_owned());
     for def in &mut defs {

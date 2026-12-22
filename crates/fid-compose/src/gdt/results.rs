@@ -7,6 +7,7 @@
 //! of the result, and where it belongs ([`Placement`]). Both readers here take the record from there,
 //! so there is one form of a result and none of its fields is worked out again.
 
+use super::history::times;
 use super::state::{is_check, unwrap, State};
 use super::{asked, failed, lines, names_of, obj, refuse, text, text_of, Call, Reply};
 use fid_bus::error::BusError;
@@ -17,6 +18,7 @@ use fid_catalog::{
     Interpretation, RecordStatus, UecClass,
 };
 use fid_gdt::chars::dprof::{Branch, CharId};
+use fid_gdt::chars::record::decided::{decide_row, Decision, RECORD_DECISION_COMMAND};
 use fid_gdt::chars::record::list::{self, NOT_KNOWN};
 use fid_gdt::decide::{self, Tolerance};
 use fid_gdt::evidence::{JUDGED_ON, STATED_BY};
@@ -98,6 +100,35 @@ pub(crate) fn replaced(body: &CValue) -> Option<&str> {
 /// with `gdt.get_result@1` only.
 pub(crate) fn has_record(body: &CValue) -> bool {
     unwrap(body).is_ok_and(|(_, context)| at(context, &["record"]).is_some())
+}
+
+/// The record in the entry of a check and its digest, or `None` for one of the first checks.
+pub(super) fn stored_record(body: &CValue, entry: Digest) -> Option<(CValue, Digest)> {
+    list::committed(at(unwrap(body).ok()?.1, &["record"])?, entry)
+}
+
+/// Whether an event is a recorded decision.
+pub(crate) fn is_decision(kind: &str) -> bool {
+    kind == RECORD_DECISION_COMMAND
+}
+
+/// The digest of the result that the decision in this entry is about, and whether it is only a proposal.
+pub(crate) fn decided_on(body: &CValue, entry: Digest) -> Option<(Digest, bool)> {
+    let decision = Decision::read(unwrap(body).ok()?.0, entry)?;
+    Some((decision.result, decision.is_proposal()))
+}
+
+/// The decisions of the project by run and characteristic, in the order they were made.
+pub(super) fn decisions(view: &dyn StateView) -> Result<BTreeMap<(String, String), Vec<Decision>>, BusError> {
+    let mut out: BTreeMap<_, Vec<Decision>> = BTreeMap::new();
+    for (hash, event) in view.project_events() {
+        if is_decision(event.type_id().as_str()) {
+            let decision = Decision::read(unwrap(event.body())?.0, Digest::from_bytes(hash.0));
+            let decision = decision.ok_or_else(|| failed("event", "a decision that cannot be read"))?;
+            out.entry((decision.run.clone(), decision.char.clone())).or_default().push(decision);
+        }
+    }
+    Ok(out)
 }
 
 /// The catalog row of the check in one journal entry and the digest of its record, or `None` if the
@@ -223,6 +254,11 @@ pub struct ProjectResult {
     pub changed: bool,
     /// `active`, `voided` or `superseded`.
     pub status: &'static str,
+    /// Every recorded decision on this characteristic in this run, on whichever result, in the order
+    /// they were made.
+    pub decisions: Vec<Decision>,
+    /// The place in `decisions` of the one that counts for this result. Without one nothing is decided.
+    pub in_force: Option<usize>,
     /// The row of `gdt.list_results@1`, which says all of this in the units that people read.
     pub row: CValue,
 }
@@ -382,16 +418,21 @@ fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectRes
     let names: Vec<String> = names.into_iter().collect();
     notice.extend(state.history.of(&names, entries)?.1);
     let unreleased = unreleased(entries)?;
+    let decisions = decisions(view)?;
+    let written = times(decisions.values().flatten().map(|d| d.entry).collect(), entries)?;
     let mut rows = Vec::with_capacity(found.len());
     for (mut result, char, then) in found {
         result.changed = asked(&state, &char, true) != then;
         let changes = state.history.of(&names_of(&state, &char), entries)?.0;
-        let members = [
-            ("changes", changes),
-            ("kernel_unreleased", CValue::Bool(unreleased.contains(&result.entry))),
-            ("outdated", CValue::Bool(result.changed)),
-        ];
+        let members = [("changes", changes), ("outdated", CValue::Bool(result.changed))];
         result.row = placed(result.row, members);
+        if let Some(run) = &result.run {
+            result.decisions = decisions.get(&(run.clone(), char.as_str().to_owned())).cloned().unwrap_or_default();
+        }
+        result.in_force = decide_row(&mut result.row, &result.digest, &result.decisions, &written);
+        let decision = result.in_force.and_then(|i| result.decisions.get(i)).map(|d| d.entry);
+        let early = [Some(result.entry), decision].into_iter().flatten().any(|e| unreleased.contains(&e));
+        result.row = placed(result.row, [("kernel_unreleased", CValue::Bool(early))]);
         list::mark(&mut result.row);
         rows.push(result);
     }
@@ -464,6 +505,8 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
                 limits: None,
                 changed: false,
                 status,
+                decisions: Vec::new(),
+                in_force: None,
                 row,
             });
         }
@@ -521,6 +564,8 @@ fn checked_row(
         limits: decide::limits(stored).ok(),
         changed: false,
         status,
+        decisions: Vec::new(),
+        in_force: None,
         row,
     };
     Some((result, of))

@@ -25,10 +25,11 @@ use fid_gdt::chars::dprof::{Branch, CharId, ProfileRef};
 use fid_gdt::chars::list::LIST_CHARACTERISTICS_COMMAND;
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::qpid::QpidAssigner;
+use fid_gdt::chars::record::decided::{self, RECORD_DECISION_COMMAND};
 use fid_gdt::chars::record::list::{self, LIST_RESULTS_COMMAND};
 use fid_gdt::chars::record::{self, ResultStore, GET_RESULT_COMMAND, GET_RESULT_MCP};
 use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
-use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND};
+use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND, MAX_BASIS_BYTES};
 use fid_gdt::drf::build::{self, BuildInputs, FeaturePoints, BUILD_COMMAND, GET_COMMAND};
 use fid_gdt::drf::datum::{self, active_label_pattern, FeatureType, DEFINE_COMMAND};
 use fid_gdt::evidence::{Evidence, JUDGED_ON, STATED_BY};
@@ -48,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-pub(crate) use results::{catalog_row, has_record, replaced};
+pub(crate) use results::{catalog_row, decided_on, has_record, is_decision, replaced};
 pub use results::{project_result, project_results, ProjectResult, ProjectResults};
 pub(crate) use state::{is_check, EVENTS};
 
@@ -170,6 +171,28 @@ struct Call<'a> {
 
 type Reply = Result<(Vec<Event>, CValue), BusError>;
 
+/// A decision on a result, before anybody is told whether it is stored.
+struct Decided {
+    answer: CValue,
+    changes: CValue,
+    notice: Vec<String>,
+    /// The tolerance is not that of the check any more.
+    changed: bool,
+}
+
+impl Decided {
+    fn reply(self, stored: bool, note: &str) -> CValue {
+        let mut answer = self.answer;
+        if let CValue::Obj(o) = &mut answer {
+            o.insert("changes".to_owned(), self.changes);
+            o.insert("notice".to_owned(), lines(&self.notice));
+            o.insert("stored".to_owned(), CValue::Bool(stored));
+            o.insert("stored_note".to_owned(), text(note));
+        }
+        answer
+    }
+}
+
 /// The handler of every command of `fid-gdt`.
 struct Adapter {
     command: String,
@@ -259,6 +282,7 @@ impl Call<'_> {
             GET_RESULT_COMMAND => self.get_result(),
             LIST_RESULTS_COMMAND => self.list_results(),
             DECIDE_COMMAND => self.decide(),
+            RECORD_DECISION_COMMAND => self.record_decision(),
             _ => self.check(command),
         }
     }
@@ -763,20 +787,29 @@ impl Call<'_> {
         Ok(asked(&then, id, true) != asked(state, id, true))
     }
 
-    fn decide(&self) -> Reply {
+    /// The decision on a stored result, worked out anew ([`DECIDE_COMMAND`]).
+    fn decision(&self) -> Result<Decided, BusError> {
         let (run, char) = (self.str("run")?, self.str("char")?);
         let state = State::read(self.view)?;
         let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
         let stored = state.gdt.get(Branch::Working, &id).ok_or_else(|| refuse("not_found", char))?;
         let (changes, mut notice) = state.history.of(&names_of(&state, &id), self.entries)?;
+        let mut changed = false;
         if let Some((at, command, _)) = find_check(self.view, run, char)? {
             // What the characteristic asks for now has to be something that the check answers.
             readable(stored.characteristic(), &command)?;
-            if self.unchanged(&state, at, &id)? {
+            changed = self.unchanged(&state, at, &id)?;
+            if changed {
                 notice.push(
                     "the tolerance was changed after the check; the decision is made with the new one".to_owned(),
                 );
             }
+        }
+        if self.view.project_events().iter().any(|(_, e)| e.type_id().as_str().starts_with("decide.")) {
+            notice.push(
+                "this project has rules that were bound with the decide commands; they were not compared with the rule named here"
+                    .to_owned(),
+            );
         }
         let (result, proof, _) = self.again(run, char)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
@@ -795,6 +828,10 @@ impl Call<'_> {
                 Some(_) => Some(self.quantity("point_error")?),
             },
         };
+        let basis = self.params.contains_key("point_error_basis").then(|| self.str("point_error_basis")).transpose()?;
+        if basis.is_some_and(|b| b.trim().is_empty() || b.len() > MAX_BASIS_BYTES) {
+            return Err(refuse("bad_params", "point_error_basis"));
+        }
         let person = self.principal == Principal::Human;
         let mut out =
             decide(stored.characteristic(), value, bonus, person, &req, &proof).map_err(|e| refuse(e.code(), &e))?;
@@ -802,10 +839,51 @@ impl Call<'_> {
             for k in ["char", "interpretation", "label", "run"] {
                 o.insert(k.to_owned(), text(text_of(&result, k).unwrap_or_default()));
             }
-            o.insert("changes".to_owned(), changes);
-            o.insert("notice".to_owned(), lines(&notice));
+            o.insert("point_error_basis".to_owned(), basis.map_or(CValue::Null, text));
         }
-        Ok((Vec::new(), out))
+        Ok(Decided { answer: out, changes, notice, changed })
+    }
+
+    fn decide(&self) -> Reply {
+        let note = "Nothing was stored. To keep this decision for lists and reports, call check.record_decision with the same values and with point_error_basis.";
+        Ok((Vec::new(), self.decision()?.reply(false, note)))
+    }
+
+    /// Keeps the decision ([`RECORD_DECISION_COMMAND`]).
+    fn record_decision(&self) -> Reply {
+        let (run, char) = (self.str("run")?, self.str("char")?);
+        let decided = self.decision()?;
+        if decided.changed {
+            let m = "the tolerance was changed after the check; run the check again and decide on its result";
+            return Err(refuse("result_out_of_date", m));
+        }
+        if self.params.contains_key("point_error") && !self.params.contains_key("point_error_basis") {
+            return Err(refuse("bad_params", "say in point_error_basis where the error of a point comes from"));
+        }
+        let missing = || refuse("result_not_found", &format!("run {run} has no result for {char}"));
+        let (at, command, entry) = find_check(self.view, run, char)?.ok_or_else(missing)?;
+        let (_, event) = self.view.project_events().get(at).ok_or_else(missing)?;
+        let Some((record, digest)) = results::stored_record(event.body(), entry) else {
+            let m = "an earlier version of the program made this result; run the check again and decide on its result";
+            return Err(refuse("result_of_an_earlier_version", m));
+        };
+        let body = wire(&decided::event(self.principal, &record, &digest, &command, decided.answer.clone()))?;
+        let proposal = self.principal == Principal::Agent;
+        let all = results::decisions(self.view)?;
+        let of_this = all.get(&(run.to_owned(), char.to_owned())).map_or(&[][..], Vec::as_slice);
+        if of_this.iter().rev().find(|d| d.is_proposal() == proposal).is_some_and(|d| *d.body() == body) {
+            return Ok((Vec::new(), decided.reply(true, "This decision was stored before; nothing was added.")));
+        }
+        if self.dry_run {
+            return Ok((Vec::new(), decided.reply(false, "Nothing was stored, because this was a dry run.")));
+        }
+        let note = if proposal {
+            "Stored as the proposal of an agent. It decides nothing until a person or a script records the same."
+        } else {
+            "Stored. It counts for this result until the check runs again, the characteristic changes or a later decision takes its place."
+        };
+        let bytes = to_canonical_bytes(&body).map_err(|e| failed("decision", &e))?;
+        Ok((vec![journaled(RECORD_DECISION_COMMAND, &bytes, obj([]))?], decided.reply(true, note)))
     }
 }
 
