@@ -199,8 +199,18 @@ pub struct ResolvedFaiReport {
     pub fields: BTreeMap<String, String>,
     pub tables: Vec<ResolvedFormTable>,
     pub pages: Vec<ContinuationPage>,
+    /// The fields and cells (`form2_items[0].name`) that show [`NOT_PROVIDED`].
     pub warnings: Vec<String>,
     pub canonical_digest: Digest,
+}
+
+/// Printed where no source has a value for a field or a cell. A blank would read as a field that
+/// does not apply. A source that means exactly that gives an empty text.
+pub const NOT_PROVIDED: &str = "not provided";
+
+/// The name of a table cell in [`ResolvedFaiReport::warnings`].
+pub fn cell_name(table: &str, row: usize, column: &str) -> String {
+    format!("{table}[{row}].{column}")
 }
 
 /// Resolves an FAI form template against `sources` and `formatter`, expanding `form_field`
@@ -219,7 +229,7 @@ pub fn resolve_fai_form(
     let (template, field_map) = load_fai_template(spec)?;
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut tables: Vec<ResolvedFormTable> = Vec::new();
-    let warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
 
     for page in template.pages() {
         for block in page.blocks() {
@@ -231,7 +241,10 @@ pub fn resolve_fai_form(
                     let rendered = match rf.value {
                         ResolvedFormFieldValue::Text(t) => t.untrusted_value().as_str().to_string(),
                         ResolvedFormFieldValue::Formatted(vt) => vt.text().canonical.to_string(),
-                        ResolvedFormFieldValue::Missing => String::new(),
+                        ResolvedFormFieldValue::Missing => {
+                            warnings.push(rf.field_id.as_str().to_string());
+                            NOT_PROVIDED.to_string()
+                        }
                     };
                     fields.insert(rf.field_id.as_str().to_string(), rendered);
                 }
@@ -261,7 +274,7 @@ pub fn resolve_fai_form(
                             let col_fid = FieldId::new(col)
                                 .ok_or_else(|| LayoutError::TemplateInvalid(format!("bad column key {col}")))?;
                             let cell_str = match row.get(&col_fid) {
-                                None => String::new(),
+                                None => NOT_PROVIDED.to_string(),
                                 Some(FieldValue::Text(t)) => t.untrusted_value().as_str().to_string(),
                                 Some(FieldValue::Result(id)) => {
                                     formatter.format_result(id)?.text().canonical.to_string()
@@ -277,6 +290,10 @@ pub fn resolve_fai_form(
                             let bb = b.get("balloon").map(String::as_str).unwrap_or("");
                             cmp_balloon(ba, bb)
                         });
+                    }
+                    for (index, row) in rows.iter().enumerate() {
+                        let missing = columns.iter().filter(|c| row.get(*c).is_some_and(|v| v == NOT_PROVIDED));
+                        warnings.extend(missing.map(|c| cell_name(&table_id, index, c)));
                     }
                     tables.push(ResolvedFormTable {
                         block_id: block.id(),

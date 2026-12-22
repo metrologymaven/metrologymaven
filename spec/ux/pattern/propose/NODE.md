@@ -63,6 +63,7 @@ The shipped specs; CC-BY-4.0.
 ## Open questions
 
 - CMM.EXEC.STATION asks for a UX review of the agent-authored flag's accessibility; REQ-UX.PATTERN.PROPOSE-005 covers it.
+- **Not marked built (2026-12-22):** the specification files exist and pass their automatic check, but the design review has no record. `design/review/records/` does not exist, and `tools/design_review_gate.py` needs a `design-review@1` record of a person.
 
 ## Children
 

@@ -1,0 +1,11 @@
+{
+  "artefact": "components/why.md",
+  "author": "OpenAI Codex, agent author of UX.COMP.WHY",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.COMP.WHY and UX.COMP.DATA specifications, component template, design tokens and writing guide in this project",
+    "The project specifications for explanation coverage and uncertainty evidence classes, reasons and recovery actions",
+    "The synthetic flatness result, input builder and interpretation row in the project fixtures for GD&T"
+  ],
+  "statement_version": "originality-statement@1"
+}

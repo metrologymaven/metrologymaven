@@ -1,0 +1,37 @@
+[package]
+name = "cad-xcheck"
+description = "Test-only cross-check of the project's CAD geometry against springrep, an independent B-rep kernel (decision D-075). Not part of the workspace, never published, never a dependency of a shipped crate."
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: the root workspace, its Cargo.lock, deny.toml, layers.toml and CI do not see
+# this package or springrep.
+[workspace]
+
+[dependencies]
+# The independent kernel under D-075: exact version, no features, zero dependencies of its own.
+springrep = "=2.6.0"
+fid-geo-cad = { path = "../../crates/fid-geo-cad" }
+fid-geo-dist = { path = "../../crates/fid-geo-dist" }
+fid-geo-frame = { path = "../../crates/fid-geo-frame" }
+fid-geo-nurbs = { path = "../../crates/fid-geo-nurbs" }
+fid-geo-types = { path = "../../crates/fid-geo-types" }
+fid-io-cad-export = { path = "../../crates/fid-io-cad-export" }
+fid-io-step = { path = "../../crates/fid-io-step" }
+
+# The dense searches and springrep's integrals are slow unoptimised; checks stay on.
+[profile.dev]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

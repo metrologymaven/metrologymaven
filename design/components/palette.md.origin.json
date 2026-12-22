@@ -1,0 +1,11 @@
+{
+  "artefact": "components/palette.md",
+  "author": "OpenAI Codex, agent author of UX.COMP.CMD",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.COMP.CMD and UX.COMP.SCHEMA requirements and component template in this repository",
+    "The registry manifest, shell palette, inbox actions and design tokens in this repository",
+    "WAI-ARIA 1.2 role and state identifiers"
+  ],
+  "statement_version": "originality-statement@1"
+}

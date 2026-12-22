@@ -28,6 +28,7 @@ mod decisions;
 mod host;
 pub mod inspection;
 mod interop;
+mod lifecycle;
 pub mod presence;
 mod quality;
 mod quality_io;

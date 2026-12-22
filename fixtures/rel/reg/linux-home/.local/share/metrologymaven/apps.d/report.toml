@@ -1,0 +1,4 @@
+id = "report"
+version = "1.4.0"
+exe = "/home/fixture/.local/bin/fid-report"
+scope = "user"

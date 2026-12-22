@@ -40,10 +40,57 @@ fn workspace_manifest_projects() {
     assert!(p.commands.len() >= 30, "expected the workspace's commands, found {}", p.commands.len());
     assert!(p.commands.iter().any(|c| c.mcp_projection != McpProjection::None), "no command reaches MCP");
     let find = |id: &str| p.commands.iter().find(|c| c.command_id.as_str() == id).unwrap();
+    for (verb, class) in [
+        ("export_csv", "W1"),
+        ("export_spreadsheet", "W1"),
+        ("set_chart_block", "W2"),
+        ("set_view_block", "W2"),
+        ("align_block_layout", "W2"),
+        ("group_block_layout", "W2"),
+        ("order_block_layout", "W2"),
+        ("set_break_block_layout", "W2"),
+    ] {
+        let cmd = find(&format!("report.{verb}@1"));
+        assert_eq!(cmd.cli_path.join(" "), format!("fid report {}", verb.replace('_', "-")));
+        assert_eq!(cmd.mcp_name, format!("report_{verb}"));
+        assert_eq!(cmd.mcp_projection, McpProjection::Named);
+        assert_eq!(cmd.side_effect.as_str(), class);
+        assert_eq!(cmd.determinism.as_str(), "D0");
+    }
     assert_eq!(find("request.reject_request@1").mcp_projection, McpProjection::None);
     assert_eq!(find("request.file_request@1").mcp_projection, McpProjection::None);
     assert_eq!(find("request.list_requests@1").mcp_projection, McpProjection::Exposed);
     assert_eq!(find("request.withdraw_request@1").mcp_projection, McpProjection::Named);
+    let limits = find(fid_stats_cmd::COMPUTE_LIMITS);
+    assert_eq!(limits.cli_path, ["fid", "stats", fid_stats_cmd::CLI_COMPUTE_LIMITS]);
+    assert_eq!(limits.mcp_name, fid_stats_cmd::MCP_COMPUTE_LIMITS);
+    for (verb, class) in [
+        ("build_chart", "R1"),
+        ("build_control_chart", "R1"),
+        ("compare_parts", "R1"),
+        ("compare_reference", "R1"),
+        ("compute_capability", "R1"),
+        ("compute_dataset", "R1"),
+        ("compute_limits", "R1"),
+        ("compute_summary", "R1"),
+        ("exclude_dataset", "W2"),
+        ("freeze_limits", "W2"),
+        ("list_dashboard", "R0"),
+        ("list_dataset", "R0"),
+        ("open_dashboard", "R1"),
+        ("reinclude_dataset", "W2"),
+        ("save_dashboard", "W2"),
+        ("save_dataset", "W2"),
+        ("step_dataset", "R0"),
+        ("unfreeze_limits", "W2"),
+    ] {
+        let cmd = find(&format!("stats.{verb}@1"));
+        assert_eq!(cmd.cli_path.join(" "), format!("fid stats {}", verb.replace('_', "-")));
+        assert_eq!(cmd.mcp_name, format!("stats_{verb}"));
+        assert_eq!(cmd.mcp_projection, if class == "W2" { McpProjection::Named } else { McpProjection::Exposed });
+        assert_eq!(cmd.side_effect.as_str(), class, "{verb}");
+        assert_eq!(cmd.determinism.as_str(), "D0", "{verb}");
+    }
 }
 
 /// For every declared command of the workspace (`test_support::all_defs`: `SOURCES` plus the

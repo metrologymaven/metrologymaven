@@ -95,6 +95,7 @@ pub struct FreeParts {
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
+    pub(crate) life: crate::lifecycle::LifeParts,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -151,9 +152,11 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
 /// (`CORE.PRJ.STAGE.MODEL`, `.SWITCH`), the groups, moves, names and visibility of the element tree
-/// (`CORE.PRJ.TREE.GROUP`) and its two queries (`CORE.PRJ.TREE.QUERY`).
+/// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
+/// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)
+    fid_project_cmd::register(set, parts.namespace, &parts.ids)?;
+    crate::lifecycle::project(set, parts)
 }
 
 /// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
@@ -188,7 +191,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 39] = [
+pub const HANDLER_SOURCES: [HandlerSource; 41] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -218,16 +221,18 @@ pub const HANDLER_SOURCES: [HandlerSource; 39] = [
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
-    src("fid-project-cmd", project_cmd),
+    HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     HandlerSource { krate: "fid-rdl", project: crate::refdata::project, free: Some(crate::refdata::register) },
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", crate::inspection::report),
     src("fid-report-forms", crate::inspection::forms),
+    src("fid-report-out", none),
     src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
+    src("fid-stats-cmd", none),
     src("fid-store", none),
     HandlerSource { krate: "fid-unc", project: crate::uncertainty::models, free: Some(|set, _| reads::unc(set)) },
     src("fid-unc-inst", crate::uncertainty::instruments),
@@ -239,6 +244,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 39] = [
 pub const UNWIRED: &[(&str, &str)] = &[
     ("agent.attach_brief@1", "no handler in fid-agent"),
     ("agent.compute_impact@1", "no handler in fid-agent"),
+    ("agent.show_brief@1", "no project brief and impact adapter yet"),
     ("align.get_alignment@1", "no handler in fid-align"),
     ("align.get_diagnostics@1", "no handler in fid-align"),
     ("align.get_residuals@1", "no handler in fid-align"),
@@ -284,23 +290,32 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
+    ("report.align_block_layout@1", "no project report layout adapter yet"),
     ("report.carry_drawing_balloon@1", "no handler in fid-report"),
     ("report.check_gauge@1", "no handler in fid-report"),
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
+    ("report.export_csv@1", "no project report resolver and export journal adapter yet"),
+    ("report.export_spreadsheet@1", "no project report resolver and export journal adapter yet"),
+    ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
+    ("report.group_block_layout@1", "no project report layout adapter yet"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),
     ("report.list_reading@1", "no handler in fid-report"),
     ("report.move_balloon@1", "no handler in fid-report"),
     ("report.move_block_layout@1", "no handler in fid-report"),
+    ("report.order_block_layout@1", "no project report layout adapter yet"),
     ("report.propose_balloons@1", "no handler in fid-report"),
     ("report.relink_balloon@1", "no handler in fid-report"),
     ("report.remove_balloon@1", "no handler in fid-report"),
     ("report.renumber_balloon@1", "no handler in fid-report"),
+    ("report.set_break_block_layout@1", "no project report layout adapter yet"),
+    ("report.set_chart_block@1", "no project chart provider and report backend adapter yet"),
     ("report.set_drawing_balloon@1", "no handler in fid-report"),
     ("report.set_page_layout@1", "no handler in fid-report"),
     ("report.set_size_drawing_balloon@1", "no handler in fid-report"),
+    ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
     ("request.file_request@1", "no handler in fid-bus"),
@@ -322,6 +337,24 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("sign.list_meanings@1", "no handler in fid-esig"),
     ("sign.set_profile@1", "no profile source adapter yet"),
     ("sign.show_profile@1", "no profile source adapter yet"),
+    ("stats.build_chart@1", "no project data-set reader adapter yet"),
+    ("stats.build_control_chart@1", "no project data-set reader adapter yet"),
+    ("stats.compare_parts@1", "no project data-set reader adapter yet"),
+    ("stats.compare_reference@1", "no project data-set reader adapter yet"),
+    ("stats.compute_capability@1", "no project data-set reader adapter yet"),
+    ("stats.compute_dataset@1", "no project data-set reader adapter yet"),
+    ("stats.compute_limits@1", "no project data-set reader adapter yet"),
+    ("stats.compute_summary@1", "no project data-set reader adapter yet"),
+    ("stats.exclude_dataset@1", "no project data-set store adapter yet"),
+    ("stats.freeze_limits@1", "no project frozen-limits store adapter yet"),
+    ("stats.list_dashboard@1", "no project dashboard store adapter yet"),
+    ("stats.list_dataset@1", "no project data-set store adapter yet"),
+    ("stats.open_dashboard@1", "no project dashboard store adapter yet"),
+    ("stats.reinclude_dataset@1", "no project data-set store adapter yet"),
+    ("stats.save_dashboard@1", "no project dashboard store adapter yet"),
+    ("stats.save_dataset@1", "no project data-set store adapter yet"),
+    ("stats.step_dataset@1", "no project data-set reader adapter yet"),
+    ("stats.unfreeze_limits@1", "no project frozen-limits store adapter yet"),
     ("validate.show_record@1", "no handler in fid-qual"),
 ];
 
