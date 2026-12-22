@@ -76,6 +76,7 @@ Project-authored synthetic projects `show-complete`, `show-stale`, `show-missing
 ## Open questions
 
 - The verdict is the completeness contract consumed by `VIZ.INBOX` and by `AGENT.HARNESS.SCORE` (via `fid agent show-brief --json`).
+- **Not marked built (2026-12-22):** the command `agent.show_brief@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project brief and impact adapter). The library functions and their tests exist.
 
 ## Children
 

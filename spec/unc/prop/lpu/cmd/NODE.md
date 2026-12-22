@@ -70,7 +70,7 @@ Reuses `fixtures/unc/select/ring.fidproj` (CC-BY-4.0).
 
 ## Open questions
 
-- None.
+- **What a mapped measured value does** is [D-089](../../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (proposed, provisional). It has to be accepted before this is built.
 
 ## Children
 

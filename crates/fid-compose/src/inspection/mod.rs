@@ -42,6 +42,8 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
+    /// The kernel, its release manifest, the devices and the reference suites.
+    pub uncertainty: crate::uncertainty::Inputs,
 }
 impl fmt::Debug for Inputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -178,7 +180,7 @@ pub(crate) fn align(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError
     register(s, p, workspace::command_defs(), alignment)
 }
 pub(crate) fn catalog(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
-    register(s, p, fid_catalog::commands::definitions(), results::dispatch)
+    register(s, p, fid_catalog::commands::definitions(), own_catalog)
 }
 pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, fid_construct_cmd::compound::command_defs(), kernel::dispatch)
@@ -190,6 +192,17 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
 }
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, ppap::command_defs(), reports::form)
+}
+/// The commands of the user's results catalog, which covers every project the user registered. An
+/// agent works in one project, so it gets none of it, whichever surface it comes from.
+fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run: bool) -> Reply {
+    if c.principal().kind() == fid_bus::principal::PrincipalKind::Agent {
+        return Err(BusError::Policy(
+            fid_bus::error::PolicyReason::OutsideRoot,
+            Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
+        ));
+    }
+    results::dispatch(a, v, args, c, dry_run)
 }
 fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
     let mut ws = a.inputs.alignments.clone();

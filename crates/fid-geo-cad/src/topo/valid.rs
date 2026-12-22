@@ -334,7 +334,7 @@ pub fn validate(body: &Body, tol_m: f64, cap: Option<u64>) -> Result<ValidationR
     open_loops(body, tol_m, &mut acc);
     self_intersections(body, &indexes, &mut acc);
     edge_uses(body, &mut acc);
-    orientation(body, &pcurves, &indexes, &mut acc);
+    orientation(body, &indexes, &mut acc);
     off_surface(body, tol_m, &mut acc);
     mismatches(body, tol_m, &mut acc);
     pcurve_reports(body, &pcurves, &mut acc);
@@ -607,16 +607,15 @@ fn edge_uses(body: &Body, acc: &mut Acc) {
 
 /// Whether the face's loops disagree with its sense (`Ok(true)`), agree (`Ok(false)`), or why
 /// that cannot be told (see the module documentation).
-fn flipped(body: &Body, pcurves: &Pcurves, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str> {
+fn flipped(body: &Body, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str> {
     let face = body.face(FaceIx::at(fi)).ok_or("NoFace")?;
-    let chart = pcurves.charts.get(fi).ok_or("NoBoundary")?;
     if face.loops().is_empty() {
         return Err("NoLoops");
     }
     if ix.undecidable().is_some() {
         return Err("NoBoundary");
     }
-    if !chart.loop_periods.iter().all(|p| *p == Some([0, 0])) {
+    if !(0..face.loops().len()).all(|j| ix.closes(j)) {
         return Err("LoopWinds");
     }
     // Signed area per loop, each relative to its first vertex.
@@ -690,9 +689,9 @@ fn flipped(body: &Body, pcurves: &Pcurves, fi: usize, ix: &TrimIndex) -> Result<
     }
 }
 
-fn orientation(body: &Body, pcurves: &Pcurves, indexes: &[TrimIndex], acc: &mut Acc) {
+fn orientation(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
     let flips: Vec<Result<bool, &'static str>> =
-        indexes.iter().enumerate().map(|(fi, ix)| flipped(body, pcurves, fi, ix)).collect();
+        indexes.iter().enumerate().map(|(fi, ix)| flipped(body, fi, ix)).collect();
     for (ei, cs) in edge_coedges(body).iter().enumerate() {
         let [a, b] = cs.as_slice() else { continue };
         let (Some(fa), Some(fb)) = (face_of(body, *a), face_of(body, *b)) else { continue };

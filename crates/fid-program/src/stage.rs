@@ -23,17 +23,36 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 16] = [
+const NEVER: [&str; 35] = [
     "accept.evaluate_gate",
     "accept.show_study",
+    "decide.adopt_rule",
+    "decide.change_rule",
+    "decide.evaluate_rule",
+    "decide.explain_decision",
+    "decide.set_default_rule",
+    "project.close_project",
+    "project.create_project",
     "project.describe_element",
+    "project.list_projects",
     "project.list_stages",
+    "project.list_templates",
+    "project.open_project",
+    "project.save_project_as",
+    "rdl.freeze_release",
     "report.generate_ppap",
     "stats.query_results",
     "stats.register_catalog",
     "stats.reindex_catalog",
     "stats.save_query_catalog",
     "stats.unregister_catalog",
+    "unc.adopt_model",
+    "unc.create_model",
+    "unc.derive_instrument_model",
+    "unc.explain_result",
+    "unc.import_instrument_model",
+    "unc.show_statement",
+    "unc.validate_model",
     "view.highlight",
     "view.list_proposals",
     "view.list_views",
@@ -72,7 +91,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         return Some("a run does not change the stages");
     }
     if NEVER.contains(&command) {
-        return Some("it works on the whole project or outside it");
+        return Some("it works on the whole project or outside it, or may answer for another part");
     }
     let is = |name: &str, want: &str| match arg(name) {
         Given::Missing => false,

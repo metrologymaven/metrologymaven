@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "apps": [
+    {
+      "id": "alpha",
+      "manifest": true,
+      "status": "beta",
+      "status_scope": "subset",
+      "known_gaps": [{"seed": "X.A.02"}],
+      "namespaces": ["a"]
+    },
+    {"id": "beta", "manifest": false}
+  ]
+}

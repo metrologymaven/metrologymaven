@@ -62,8 +62,13 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `report.generate_ppap` | Takes the latest reading of every part | No |
 | `align.delete_alignment` | `cascade` and `re_parent` change alignments nobody named | `reject` only |
 | `accept.show_study`, `accept.evaluate_gate`, `stats.query_results`, `view.list_views`, `view.list_proposals`, `view.show_proposal` | Collect over the project or over projects | No |
+| `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
+| `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
+| `decide.change_rule`, `decide.set_default_rule` | Mark the results of every part | No |
+| `decide.adopt_rule`, `unc.adopt_model`, `rdl.freeze_release` | A person answers for one thing, once | No |
+| `unc.create_model`, `unc.import_instrument_model`, `unc.derive_instrument_model`, `unc.validate_model` | Read a model file that is not declared `path_like`, so points 13 and 14 cannot guard it | No; a program names a model of the project |
 
-The table comes from reading the handlers of all 148 wired commands with the same questions: does it read or write by ID, in the active stage, across stages, or outside the project? A test over the registry fails for a wired command that is in neither this table nor the list of commands somebody has looked at.
+The table comes from reading the handlers of all wired commands with the same questions: does it read or write by ID, in the active stage, across stages, or outside the project? A test over the registry fails for a wired command that is in neither this table nor the list of commands somebody has looked at.
 
 `import.results_csv` and `import.results_aqdef` stay allowed. They link a row to a characteristic by ID or name across the stages of the same Run container: they read what is measured there, and no value of it.
 
@@ -91,7 +96,7 @@ The table comes from reading the handlers of all 148 wired commands with the sam
 
 - `use_recorded_inputs` covers all files of a run at once. Who sets it for one file is not asked for another; the refusal without it lists them all.
 - A nominal that an `import.*` command reads as `source` is no shared file either: a run names it, or uses the imported element, which may be shared.
-- Five parameters hold a file and are not declared `path_like`, so points 13 and 14 do not see them: `migrate.fill_form.form`, which takes only the imported form by its digest, and `file` of `report.add_drawing_balloon`, `unc.create_model`, `unc.import_instrument_model` and `unc.validate_model`, which are not wired. A test fails for another that is called `file` or `form` or speaks of a root, and for a command that works on files and declares none.
+- Two commands a program may hold have a file in a parameter that is not declared `path_like`, so points 13 and 14 do not see it: `migrate.fill_form.form`, which takes only the imported form by its digest, and `report.add_drawing_balloon.file`, which is not wired. A test fails for another that is called `file` or `form` or speaks of a root, and for a command that works on files and declares none.
 - Two runs of the same file have different entity IDs, stages and labels. Each run's results are read on its branch, where its stage is active, so they can be told apart and compared.
 - The recorded results are not in an export of the run's stage. A test reads the written file to show it.
 - Without explicit stages, the first run's branch turns the default stage into an explicit one. This is on that branch only.

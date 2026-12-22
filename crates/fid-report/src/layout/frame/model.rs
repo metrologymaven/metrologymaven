@@ -4,11 +4,13 @@
 //! forms write integers as decimal strings, as the page setup does.
 
 use crate::doc::model::obj;
-use crate::doc::{BlockId, Report};
+use crate::doc::{BlockId, Page, PageId, Report};
+use crate::layout::flow::BreakRule;
 use crate::layout::page::{LayoutError, Length, MAX_LENGTH};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
+use fid_project::Uuid;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Smallest frame width and height: `1 mm` (REQ-004).
 pub const MIN_SIDE: Length = 100;
@@ -138,6 +140,9 @@ pub fn snap_edge(v: Length, pitch: Length) -> Option<Length> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportFrames {
     pub frames: BTreeMap<BlockId, BlockFrame>,
+    pub groups: BTreeMap<Uuid, BTreeSet<BlockId>>,
+    pub z_order: BTreeMap<PageId, Vec<BlockId>>,
+    pub breaks: BTreeMap<BlockId, BreakRule>,
 }
 
 impl ReportFrames {
@@ -146,9 +151,39 @@ impl ReportFrames {
         self.frames.get(block).copied()
     }
 
-    /// Stored form: `{<block id>: {h, w, x, y}}`.
+    /// The live stack is back-to-front. Blocks added since the last order
+    /// command follow in document order. Removed blocks cannot resurface.
+    pub fn ordered_blocks(&self, page: &Page) -> Vec<BlockId> {
+        let mut live: BTreeSet<_> = page.blocks().iter().map(|b| b.id()).collect();
+        let mut ids = Vec::with_capacity(live.len());
+        if let Some(order) = self.z_order.get(&page.id()) {
+            ids.extend(order.iter().copied().filter(|id| live.remove(id)));
+        }
+        ids.extend(page.blocks().iter().map(|b| b.id()).filter(|id| live.remove(id)));
+        ids
+    }
+
+    /// Preserve the original frame map and its digest when there are no
+    /// arrangement or flow edits. Extension keys can never be block UUIDs.
     pub fn to_value(&self) -> CValue {
-        CValue::Obj(self.frames.iter().map(|(b, f)| (b.uuid().to_string(), f.to_value())).collect())
+        let mut map: BTreeMap<_, _> = self.frames.iter().map(|(b, f)| (b.uuid().to_string(), f.to_value())).collect();
+        if !self.groups.is_empty() {
+            let groups = self.groups.iter().map(|(id, members)| {
+                (id.to_string(), CValue::Arr(members.iter().copied().map(BlockId::to_value).collect()))
+            });
+            map.insert("groups".into(), CValue::Obj(groups.collect()));
+        }
+        if !self.z_order.is_empty() {
+            let pages = self.z_order.iter().map(|(page, ids)| {
+                (page.uuid().to_string(), CValue::Arr(ids.iter().copied().map(BlockId::to_value).collect()))
+            });
+            map.insert("z_order".into(), CValue::Obj(pages.collect()));
+        }
+        if !self.breaks.is_empty() {
+            let rules = self.breaks.iter().map(|(block, rule)| (block.uuid().to_string(), rule.to_value()));
+            map.insert("breaks".into(), CValue::Obj(rules.collect()));
+        }
+        CValue::Obj(map)
     }
 
     /// SHA-256 of the canonical (RFC 8785) bytes of [`Self::to_value`]; every

@@ -210,6 +210,9 @@ wire_enum! {
         Human => "human",
         /// An agent. Its statements are proposals (CONSTITUTION C5).
         Agent => "agent",
+        /// A script, or a command line that no person confirmed. Its statements are proposals:
+        /// nobody has answered for them yet.
+        Script => "script",
     }
 }
 
@@ -844,7 +847,8 @@ fn check_consistency(p: &StatementParts) -> Result<(), StmtError> {
     let pv = &p.provenance;
     mismatch(pv.principal.is_some() == pv.principal_kind.is_some(), "provenance.principal_kind")?;
     mismatch(p.method != Some(Method::Declared) || pv.principal.is_some(), "provenance.principal")?;
-    let needs_proposal = pv.principal_kind == Some(PrincipalKind::Agent) || pv.adopted_by.is_some();
+    let unanswered = matches!(pv.principal_kind, Some(PrincipalKind::Agent | PrincipalKind::Script));
+    let needs_proposal = unanswered || pv.adopted_by.is_some();
     mismatch(!needs_proposal || pv.proposal, "provenance.proposal")
 }
 

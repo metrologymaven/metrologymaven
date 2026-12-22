@@ -79,7 +79,16 @@ fid-store = { path = "../fid-store" }
 # AUTO.SURF.INPROC: the InProcTransport handed to the surface.
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
+fid-dec = { path = "../fid-dec" }
+fid-kci = { path = "../fid-kci" }
+fid-kdec = { path = "../fid-kdec" }
+fid-kernel = { path = "../fid-kernel" }
+fid-kunc = { path = "../fid-kunc" }
+fid-ors = { path = "../fid-ors" }
+fid-rdl = { path = "../fid-rdl" }
+fid-replay = { path = "../fid-replay" }
 fid-unc = { path = "../fid-unc" }
+fid-unc-inst = { path = "../fid-unc-inst" }
 
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
@@ -94,6 +103,7 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 [dev-dependencies]
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
+fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.

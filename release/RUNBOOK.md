@@ -89,8 +89,9 @@ workspace Cargo.toml; it never creates, moves or pushes tags and needs no networ
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` is evaluated from the file this step writes.
+Planned: no job builds the packages yet (ECO.REL.PKG). `cargo xtask rel pkg-plan` writes the package
+plan, and `cargo xtask rel pkg-gate` compares it with the support matrix and the build results. The
+package-build gate `pkg-plan` is evaluated from the file that `pkg-gate` writes.
 
 ### 3. `build-web`: Build the web bundle
 
