@@ -1,10 +1,10 @@
 ---
 id: D-109
 title: Which step of a program wrote an entry
-status: proposed
+status: accepted
 raised_by: AUTO.RUN.CMP build
-blocks: [AUTO.RUN.CMP]
-decide_by: 2027-01-15
+blocks: []
+decide_by: 2026-12-22
 updated: 2026-12-22
 ---
 
@@ -24,7 +24,9 @@ What there is today: the runner puts a `ProgramStepRef` with the program and the
 | **B. The run's outcome lists its steps** | No change to the journal. It also has room for the results of steps that write no entry | A run that was cut off has no outcome and so no list |
 | C. Derive it by running the program's control flow again beside the entries | Nothing is stored | Needs the results of R0 and R1 steps, which the journal does not have, wherever a condition depends on one |
 
-## Decision (proposed: B; A if other readers need it)
+## Decision
+
+B. A stays described for the case that other readers of the journal need the step.
 
 ### B. `project.finalise_run@1` carries the steps
 
@@ -36,7 +38,7 @@ What there is today: the runner puts a `ProgramStepRef` with the program and the
 
    `entry` is the hash of the entry the step wrote. A step that writes none has the digest of its canonical `result` instead. A step that failed is the last row and has no `result`. It has an `entry` if it was refused after its command had written one, as a step that wrote into a stage of another run.
 2. The handler checks the rows against the branch before it accepts them: every command entry of the branch between `RunStarted` and the outcome is in exactly one row, apart from the operator's answers; the rows are in the order of the entries; and the command of the entry is that of the step in the program version the run names. So the list cannot claim anything about an entry that the journal does not bear out. The digest of a result has no such witness: it is what the runner saw.
-3. An outcome without `steps`, as older builds wrote it, still reads. Comparing such a run answers `NOT_REPLAYABLE` and names the missing list (REQ-004), and so does a run that has no outcome.
+3. An outcome without `steps`, as older builds wrote it, still reads. Comparing such a run answers `NOT_REPLAYABLE` and names the missing list (REQ-004). So does a run that has no outcome because its process died; the answer says that this run was cut off before it said what its steps did, and suggests running the part again.
 4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 8 MiB of a payload.
 
 ### A. If an entry has to say it itself
@@ -48,16 +50,27 @@ Follow the rule that REQ-CORE.JRN.ENTRY-015 set for version 2: a header is writt
 3. Only the runner in the process may set it, for a call on the run's own branch. No port, client or channel has a field for it, and the bus refuses it on any other branch, or an agent could pass its own commands off as steps of a released program.
 4. A reader that knows only versions 1 and 2 refuses version 3, as it refuses any unknown version. The independent verifier learns it in the same change.
 
+5. The handler refuses, each with its own message: a list without a step that wrote an entry, one with an entry twice, one with an entry of another run or branch, and a row whose entry was written by another command than the step holds. Each case has a test.
+
 ## What the comparison needs besides
 
-Knowing the step is one of three things that AUTO.RUN.CMP lacks. The other two are not the journal's:
+Knowing the step is one of three things that AUTO.RUN.CMP needs. The other two are rules for `CORE.RPL`, which REQ-AUTO.RUN.CMP-001 requires to be the only place that classifies. Both sides mean the following by them.
 
-- **Identities.** Every run makes elements with new IDs, so the outputs of two runs on the same part never have equal digests. The comparison replaces each identity that the run itself made by the step and the place where it was made, as D-080 already finds them (`meta.recorded_elements`: step, event, path). Two runs of one program then name the same thing alike.
-- **Times.** An import records when it ran. The comparison leaves out the time of an import, by a list of fields for each command that has one. A command that is not on the list and differs is reported as different, never as equal.
+**Rule 1: identities that a run made itself.** Every run makes elements with new IDs, so the outputs of two runs on one part never have equal digests.
 
-Both belong into the classification rules of `CORE.RPL`, which REQ-AUTO.RUN.CMP-001 requires to be the only ones.
+- An identity is *made by the run* if it first appears in an event of an entry of the run's branch, as D-080 finds it (`meta.recorded_elements`), or if it is the ID of the run or of its stage.
+- Before two values are compared, each such identity is replaced by where it was made: `{step, iteration_path, event, path}`, the step and its turn, the number of the event in the entry, and the place in its body. The run and its stage are replaced by the words `run` and `stage`.
+- An identity that was there before the run is not replaced. If it differs, the values differ.
+- A digest of a value that holds replaced identities is taken again from the replaced value. It is not compared as it stands.
+- An identity whose place cannot be found is a difference (`identity_without_a_place`), never an equality.
+
+**Rule 2: the time of an import.** An import records when it ran.
+
+- For each command and major version there is a list of the fields that hold the time of its run, and only those are left out. A value that is missing in one run and there in the other is a difference, also in such a field.
+- A command that is not on the list has no such field. If its values differ in nothing but a time, they are reported as different. So a forgotten command is noticed and never taken for equal.
+- A time that says something about the part, such as when it was measured, is on no list.
 
 ## Consequences
 
-- With B, AUTO.RUN.CMP can be built once `CORE.RPL` takes such a replacement and such a list. Nothing of B, A or the comparison is built.
+- AUTO.RUN.CMP can be built once `CORE.RPL` has the two rules. Nothing of it is built yet.
 - With B, a run that is still going, or whose process died, cannot be compared or shown step by step from the journal. If the kiosk or a report needs that, A is the way, and B's rows then only add the results without an entry.
