@@ -1,4 +1,5 @@
 mod cap;
+mod contour;
 pub(super) mod culling;
 mod transparency;
 use super::{
@@ -170,6 +171,8 @@ impl Pass for Surface {
         if batches.iter().any(|b| self.indirect(b)) {
             culling::record(ctx, self, &batches, &pipelines);
         }
+        // Before anything translucent, which lies over the lines and not under them.
+        contour::render(ctx, &self.draw.contours, self.draw.contour_step);
         if self.draw.transparent {
             transparency::render(ctx, &module, &batches, self.quality);
             // Pick only the nearest qualifying translucent surface. Writing

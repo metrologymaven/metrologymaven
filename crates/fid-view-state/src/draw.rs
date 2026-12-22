@@ -51,6 +51,16 @@ pub fn outside_mark(x: u32, y: u32) -> Option<f32> {
     }
 }
 
+/// How many pixels deep a step in the picture is at least, for a contour to be drawn on it: a body
+/// ends there before something that lies farther away.
+pub const CONTOUR_STEP_PX: f64 = 12.;
+
+/// The width of a contour in a picture of a height, in pixels: 2.5 at 1080, and wider than the lines
+/// inside a body at every size.
+pub fn contour_width(height: u32) -> f32 {
+    (height as f32 * (2.5 / 1080.)).clamp(2.5, 8.)
+}
+
 /// The second colour of the chequer of [`Paint::NoData`], in each linear channel (sRGB `0x60`).
 pub const NO_DATA_SECOND: f32 = 0.116_970_67;
 

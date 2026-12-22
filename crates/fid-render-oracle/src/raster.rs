@@ -89,6 +89,14 @@ pub fn srgb(c: f64) -> u8 {
     let x = c.clamp(0., 1.);
     ((if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1. / 2.4) - 0.055 }) * 255.).round() as u8
 }
+fn linear(c: u8) -> f64 {
+    let p = f64::from(c) / 255.;
+    if p <= 0.04045 {
+        p / 12.92
+    } else {
+        ((p + 0.055) / 1.055).powf(2.4)
+    }
+}
 fn rgba(c: Point) -> [u8; 4] {
     [srgb(c[0]), srgb(c[1]), srgb(c[2]), 255]
 }
@@ -127,14 +135,7 @@ impl Buffer {
             samples.sort_by(|a, b| a.depth.total_cmp(&b.depth).then(b.id.cmp(&a.id)));
             let opaque = self.image.depth[i];
             let base = self.image.rgba[i];
-            let mut rgb: Point = std::array::from_fn(|k| {
-                let p = base[k] as f64 / 255.;
-                if p <= 0.04045 {
-                    p / 12.92
-                } else {
-                    ((p + 0.055) / 1.055).powf(2.4)
-                }
-            });
+            let mut rgb: Point = std::array::from_fn(|k| linear(base[k]));
             let mut reveal = 1.;
             let mut weighted = [0.; 3];
             let mut sum = 0.;
@@ -214,7 +215,7 @@ fn shaded(
     curve: f64,
 ) -> Point {
     let base = colour.map(f64::from);
-    let (from, over) = if paint == Paint::Lit { (0.1, 1.15) } else { (0.7, 1.3) };
+    let (from, over) = if paint == Paint::Lit { (0.1, 1.15) } else { (0.3, 1.1) };
     let s = ((edge_dist - from) / over).clamp(0., 1.);
     let t = s * s * (3. - 2. * s);
     let r = if paint == Paint::Lit { 1. } else { ((rim - 0.5) / 2.5).clamp(0., 1.) };
@@ -498,5 +499,100 @@ pub fn render_over(
             }
         }
     }
+    contours(&map, scene, view, &mut buffer.image);
     Ok(buffer.finish(path, w))
+}
+
+/// The neighbours of a pixel: right, left, below, above.
+const WAYS: [[i64; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+/// The contour of the opaque bodies in colours of a legend, on the pixels of a surface near its end.
+fn contours(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image) {
+    let legend = |m: &&Mesh| {
+        opacity(view, m.entity) == 1.
+            && (m.cap_id.is_none() || view.clips.is_empty())
+            && matches!(m.mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges)
+            && m.triangles.iter().any(|t| t.paint != Paint::Lit)
+    };
+    let bodies: std::collections::BTreeSet<u32> =
+        scene.meshes.iter().filter(legend).flat_map(|m| m.triangles.iter().map(|t| t.id[0])).collect();
+    if bodies.is_empty() {
+        return;
+    }
+    let place = |[x, y]: [i64; 2]| {
+        let inside = (0..map.w as i64).contains(&x) && (0..map.h as i64).contains(&y);
+        inside.then(|| y as usize * map.w + x as usize)
+    };
+    let step = |[x, y]: [i64; 2], [dx, dy]: [i64; 2]| [x + dx, y + dy];
+    let depth = |p: [i64; 2]| place(p).map(|i| image.depth[i]);
+    // Where the surface at p ends towards its neighbour: that is deeper by more than the surface
+    // falls on either side of the two, and by the least step. Nothing drawn is endlessly deep.
+    let ends = |p: [i64; 2], way: [i64; 2]| {
+        let back = way.map(|v| -v);
+        let (q, Some(here)) = (step(p, way), depth(p)) else { return false };
+        let Some(there) = depth(q).filter(|_| here > 0.) else { return false };
+        if there <= 0. {
+            return true;
+        }
+        let before = depth(step(p, back)).map_or(0., |d| d - here).max(0.);
+        let fall = match depth(step(q, way)) {
+            // The last pixel of a round surface: it falls there up to 1 + sqrt(2) times as far as one
+            // pixel before.
+            Some(d) if d <= 0. => 2.5 * before,
+            Some(d) => before.max(there - d),
+            None => before,
+        };
+        // A pixel in metres at this depth, and what that is in device depth.
+        let pixel = if map.perspective() { here } else { 1. / (map.c.far_m - map.c.near_m) } / map.scale;
+        here - there > fall + CONTOUR_STEP_PX * pixel
+    };
+    let all = (0..map.h as i64).flat_map(|y| (0..map.w as i64).map(move |x| [x, y]));
+    let marks: Vec<[bool; 4]> = all.clone().map(|p| WAYS.map(|way| ends(p, way))).collect();
+    let apart = |p: [i64; 2], k: usize| {
+        let (here, there) = (place(p), place(step(p, WAYS[k])));
+        here.is_some_and(|i| marks[i][k]) || there.is_some_and(|i| marks[i][k ^ 1])
+    };
+    let joined = |mut p: [i64; 2], q: [i64; 2]| {
+        while p != q {
+            let [x, y] = [q[0] - p[0], q[1] - p[1]];
+            let k = if x.abs() >= y.abs() { usize::from(x < 0) } else { 2 + usize::from(y < 0) };
+            if apart(p, k) {
+                return false;
+            }
+            p = step(p, WAYS[k]);
+        }
+        true
+    };
+    let width = f64::from(contour_width(map.h as u32));
+    let most = (width * 6.).ceil() as i64;
+    // The pixels of the surface from an end inwards, up to `most`.
+    let breadth = |p: [i64; 2], k: usize| {
+        let at = |i: i64| WAYS[k].map(|v| v * i);
+        let end = (0..most).find(|&i| place(step(p, at(i + 1))).is_none() || apart(step(p, at(i)), k));
+        end.filter(|i| place(step(p, at(i + 1))).is_some()).map_or(most, |i| i + 1)
+    };
+    let reach = width.ceil() as i64 - 1;
+    let mut lines = Vec::new();
+    for (i, p) in all.enumerate().filter(|(i, _)| bodies.contains(&image.ids[*i][0])) {
+        let mut cover = 0_f64;
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let q = step(p, [dx, dy]);
+                let Some(m) = place(q).map(|i| marks[i]).filter(|m| m.contains(&true)) else { continue };
+                if !joined(p, q) {
+                    continue;
+                }
+                // A line takes at most a sixth of a strip of surface: the rest shows the data.
+                let strip = (0..4).filter(|&k| m[k]).map(|k| breadth(q, k ^ 1)).fold(most, i64::min);
+                cover = cover.max(width.min(strip as f64 / 6.) - (dx as f64).hypot(dy as f64));
+            }
+        }
+        if cover > 0. {
+            lines.push((i, cover.min(1.)));
+        }
+    }
+    for (i, cover) in lines {
+        let under = image.rgba[i].map(linear);
+        image.rgba[i] = rgba(std::array::from_fn(|k| 0.02 * cover + under[k] * (1. - cover)));
+    }
 }

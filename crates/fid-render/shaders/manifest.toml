@@ -86,6 +86,45 @@ name = "dimensions"
 class = "input"
 
 [[module]]
+path = "shaders/contour.wgsl"
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "contour"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "depth"
+class = "depth"
+
+[[module.binding]]
+group = 0
+binding = 2
+name = "ids"
+class = "id"
+
+[[module.binding]]
+group = 0
+binding = 3
+name = "bodies"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 4
+name = "marks"
+class = "id"
+
+[[module.binding]]
+group = 0
+binding = 5
+name = "tiles"
+class = "id"
+
+[[module]]
 path = "shaders/meshlets.wgsl"
 
 [[module.binding]]

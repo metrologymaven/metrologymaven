@@ -63,9 +63,10 @@ fn shade(v: Varying) -> vec4f {
     let n=normalize(v.normal);
     let width=max(fwidthFine(v.coord),vec3f(0.0000001));
     let dist=select(vec3f(100.),v.coord/width,(vec3u(1u,2u,4u)&vec3u(v.info.w))!=vec3u(0u));
-    // An unlit surface has only its lines to show its shape, so they are wider.
+    // An unlit surface has only its lines to show its shape, so they are wider; its contour, which
+    // contour.wgsl draws, is wider still.
     let unlit=(v.info.w&8u)!=0u;
-    let edge=smoothstep(select(0.1,0.7,unlit),select(1.25,2.,unlit),min(dist.x,min(dist.y,dist.z)));
+    let edge=smoothstep(select(0.1,0.3,unlit),select(1.25,1.4,unlit),min(dist.x,min(dist.y,dist.z)));
     let curve=clamp(30.*(length(dpdxFine(n))+length(dpdyFine(n))),0.,1.);
     var rgb=v.rgb.xyz;
     // Ambient fill and a camera-aligned inspection light, in linear RGB.

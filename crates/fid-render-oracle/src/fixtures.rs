@@ -85,6 +85,17 @@ pub fn points(n: u32, cols: u32) -> Vec<Sprite> {
         .collect()
 }
 
+/// Two plates before a larger one, by less and by more than the step of a contour: 9 and 15 pixels.
+fn steps(z: f64, y: f64, pixel: f64) -> [Mesh; 3] {
+    [(16, 1.2, -1.5, 0.), (17, 0.2, -2.1, 9.), (18, 0.2, -0.9, 15.)].map(|(id, half, x, before)| {
+        let mut plate = plane(id, z + before * pixel, [0.; 3]);
+        for v in &mut plate.vertices {
+            (v.position[0], v.position[1]) = (v.position[0] * half + x, v.position[1] * half.min(0.3) + y);
+        }
+        plate
+    })
+}
+
 /// 250 by 200 quads. Seeded height field with two elongated lobes and a rounded body.
 /// A smooth unit sphere, 48 by 24, in the colour of a band around zero,
 /// with a cap without data and a belt outside the limits.
@@ -189,6 +200,36 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
         "sphere-data" => {
             view = fixture("golden-cube")?.1;
             scene.meshes.push(sphere(view.camera.eye_m));
+        }
+        // Bodies of one colour without perspective, one before the other: only the contour tells them
+        // apart. Narrow strips beside them keep their colour. No pixel centre lies on an edge.
+        "contour-data" => {
+            view.camera.projection = Projection::Ortho { height_m: 4.93 };
+            // The far side is left out, as seen from far away.
+            let mut ball = sphere([0., 0., 1e6]);
+            ball.mode = MeshDisplayMode::Shaded;
+            scene.meshes.push(ball);
+            // Straight edges, half a pixel or so away from the pixel centres.
+            for (id, wide, at) in [(13, 1.2, 1.1), (14, 0.007, -2.), (15, 0.026, -2.5)] {
+                let mut plate = plane(id, -1.7, [0.; 3]);
+                for v in &mut plate.vertices {
+                    (v.position[0], v.position[1]) = (v.position[0] * wide + at, v.position[1] * 1.6 + 0.4);
+                }
+                scene.meshes.push(plate);
+            }
+            scene.meshes.extend(steps(-1.7, -1.9, 4.93 / 480.));
+            for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
+                (t.paint, t.colour) = (Paint::Flat, [0.91; 3]);
+            }
+        }
+        // The least step with perspective.
+        "contour-steps" => {
+            view.camera.projection = Projection::Perspective { fov_y_rad: 0.9 };
+            let away = 5.;
+            scene.meshes.extend(steps(view.camera.eye_m[2] - away, 0., 2. * away * 0.45_f64.tan() / 480.));
+            for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
+                (t.paint, t.colour) = (Paint::Flat, [0.91; 3]);
+            }
         }
         "mesh-bunny-like" => {
             // At 640 x 600 each grid cell covers 2 x 2.5 px. A quarter-pixel
