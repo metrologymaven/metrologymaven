@@ -236,7 +236,7 @@ Save this table as `results.csv` in the folder `incoming`:
 ```csv results.csv
 id,name,nominal,lower,upper,actual,unit
 1,Height,20,19.95,20.05,20.01,mm
-2,Hole diameter,10,10,10.1,10.03,mm
+2,Hole diameter,10,10,10.1,10.015,mm
 3,Width,60,59.9,60.1,60.14,mm
 ```
 
@@ -281,7 +281,8 @@ journal entry: sha256:…
 result: {"dropped":[],…"entity_counts":{"results.transcribed_result":"3","results.transcription_record":"1"},…"warnings":[],…}
 ```
 
-All three rows are in the project and nothing was dropped. **This version cannot show the imported values again**, so
+All three rows are in the project and nothing was dropped. `fid` does not say that the width is wrong: 60.14 is more
+than the 60.1 that the table allows. Look at your limits yourself for now. **This version cannot show the imported values again**, so
 keep your table.
 
 ## 8. Take something back, and check the record
@@ -308,7 +309,7 @@ journal entry: sha256:…
 result: {…}
 ```
 
-This checks that nobody has changed the journal afterwards:
+This finds damage and simple changes to the journal. Somebody who rewrites all of it is not found this way:
 
 ```sh
 fid journal verify-chain
