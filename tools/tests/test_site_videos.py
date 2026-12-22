@@ -196,7 +196,7 @@ class Videos(unittest.TestCase):
         for i in (2, 3, 4):
             kept = entries[i].pop("payload")
             self.assertIn("does not say why", " ".join(videos.journal_faults(entries)))
-            for size in ["1048576", "10"]:
+            for size in ["1048576", "10", "2000000"]:
                 entries[i]["payload_omitted"] = {"bytes": videos.Number(size), "sha256": "sha256:" + "0" * 64}
                 self.assertIn("does not say why", " ".join(videos.journal_faults(entries)))
             del entries[i]["payload_omitted"]
