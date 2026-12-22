@@ -210,7 +210,7 @@ impl Reading {
         let (mine, theirs) = (parts(self), parts(other));
         let only =
             |a: &[String], b: &[String]| a.iter().filter(|p| !b.contains(p)).cloned().collect::<Vec<_>>().join(", ");
-        let shown = |text: String| if text.is_empty() { "nothing more".to_owned() } else { text };
+        let shown = |text: String| if text.is_empty() { "nothing else".to_owned() } else { text };
         format!("{} there and {} here", shown(only(&mine, &theirs)), shown(only(&theirs, &mine)))
     }
 

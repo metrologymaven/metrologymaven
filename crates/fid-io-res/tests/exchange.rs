@@ -1014,3 +1014,33 @@ fn limits_left_out_before_are_named() {
 fn shop() -> Input<'static> {
     Input { software: Some("S"), ..input() }
 }
+
+/// What the third review found: a remark about something else is no unit, and lengths keep theirs.
+#[test]
+fn remarks_and_lengths_are_not_taken_for_others() {
+    let read = |text: &str| csv::import(text.as_bytes(), None, None, false, &shop());
+    for line in ["Datum: 1.1. um 10:00", "Surface: Ra 0.8 \u{b5}m", "Note: mil piezas", "Probe: 3 mm"] {
+        for unit in ["mm", "inch"] {
+            read(&format!("Units: {unit}\nFeature;Actual\nA;1.5\n{line}\nD;0.4\n")).unwrap();
+        }
+    }
+    let table = "Units: deg\nUnits: mm\nFeature;Actual\nCone diameter;1\nRotation axis position;2\nTaper length;3\n\
+                 Angularity;0.1\nTaper;4\n";
+    let batch = read(table).unwrap();
+    let units: Vec<_> = batch.transcription.results().iter().map(|r| r.unit().map(|u| u.escaped())).collect();
+    let mm = || Some("mm".to_owned());
+    assert_eq!(units, [mm(), mm(), mm(), mm(), None]);
+    assert!(format!("{:?}", batch.warnings).contains("angles by their names"), "{:?}", batch.warnings);
+}
+
+/// A table that alone would be refused says so if an earlier import helps it.
+#[test]
+fn an_earlier_reading_does_not_hide_a_doubt() {
+    let read = |text: &str, earlier: &[_]| csv::read(text.as_bytes(), csv::How::Show(earlier), None, false, &shop());
+    let head = "Feature;LSL;USL;Actual\n";
+    let first = read(&format!("{head}Bore;-0.05;0.05;10.01\n"), &[]).unwrap().shown.unwrap().reading;
+    let both = format!("{head}Bore;9.95;10.05;10.08\nPin;-0.05;0.05;5.01\n");
+    assert!(read(&both, &[]).is_err());
+    let said = format!("{:?}", read(&both, &[first]).unwrap().warnings);
+    assert!(said.contains("this table would be refused") && said.contains("allowed deviations"), "{said}");
+}

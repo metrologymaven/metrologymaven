@@ -179,9 +179,11 @@ fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
 impl Input<'_> {
     /// The unit that a row without one gets from the caller. A length is none for an angle.
     pub(crate) fn unit_for(&self, row: &SourceRow) -> Option<&str> {
-        let named = [&row.characteristic, &row.measurand].into_iter().flatten();
-        let angle = row.angle || named.into_iter().any(|name| crate::csv::headings::is_angle(name));
-        self.unit.filter(|_| !angle)
+        self.unit.filter(|_| !Self::is_angle(row))
+    }
+    fn is_angle(row: &SourceRow) -> bool {
+        let mut named = [&row.characteristic, &row.measurand].into_iter().flatten();
+        row.angle || named.any(|name| crate::csv::headings::is_angle(name))
     }
     /// The rows with their units, how many got the caller's, and what to warn about
     /// (REQ-IO.RES.TRANS.MODEL-008 to 011). `place` says where the file could have stated a unit.
@@ -195,10 +197,9 @@ impl Input<'_> {
                 without += 1;
                 // A length for the rows without a unit is not one for an angle among them.
                 let unit = self.unit_for(row);
-                let angle = unit.is_none();
                 row.unit = unit.map(str::to_owned);
                 row.unit_given = unit.is_some();
-                angles += usize::from(angle && self.unit.is_some());
+                angles += usize::from(Self::is_angle(row));
             }
         }
         let refused = |code, column: String| Err(Error { code, at: String::new(), column });
@@ -235,6 +236,10 @@ impl Input<'_> {
                 let why = match place {
                     UnitPlace::Unread(column) => {
                         format!("the map does not read the column {column:?} of the file; add it to the map, and undo this import if it is stored")
+                    }
+                    UnitPlace::Read if angles == without => {
+                        "they are angles by their names, and the file states only a unit of length for all rows. Give \
+                         the table a column with the units, also if they are lengths".to_owned()
                     }
                     UnitPlace::Read | UnitPlace::None => {
                         "the file states none; if you know it, repeat the import with `unit`, and undo this one first if it is stored".to_owned()

@@ -282,13 +282,15 @@ pub(super) fn unit_in(row: &Row) -> Option<String> {
     unit_above(std::slice::from_ref(row))
 }
 
-/// The lengths that a text names in words or by their sign. `in` alone is a word of English and German.
+/// The units of length that a remark names for what follows, as in `next block in inch`. `in` alone is a word of
+/// English and German, `um` one of German, and `Probe: 3 mm` says how large something else is.
 pub(super) fn lengths_in(text: &str) -> Vec<String> {
-    const LENGTHS: &str = "mm|cm|inch|inches|zoll|millimeter|millimeters|millimetre|millimetres|micron|\
-                           microns|\u{b5}m|\u{3bc}m|um|mil|mils";
+    const LENGTHS: &str = "mm|cm|inch|inches|zoll|millimeter|millimeters|millimetre|millimetres";
     let lower = text.to_lowercase();
-    let words = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| is_one_of(w, LENGTHS));
-    words.map(str::to_owned).collect()
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let size = |i: usize| i.checked_sub(1).and_then(|i| words.get(i)).is_some_and(|w| w.parse::<u64>().is_ok());
+    let named = words.iter().enumerate().filter(|(i, w)| is_one_of(w, LENGTHS) && !size(*i));
+    named.map(|(_, w)| (*w).to_owned()).collect()
 }
 
 /// Whether two units are the same, however they are written.
@@ -334,16 +336,20 @@ pub(crate) fn is_angle(characteristic: &str) -> bool {
     // The axes A, B and C of a machine or a frame turn.
     let is_axis = |w: &str| w.ends_with("achse") || is_one_of(w, "axis|axe|eje|asse");
     let turns = |w: &[&str]| {
-        matches!(w, [axis, "a" | "b" | "c"] if is_axis(axis)) || matches!(w, ["a" | "b" | "c", axis] if is_axis(axis))
+        matches!(w, [axis, "a" | "b" | "c"] if is_axis(axis))
+            || matches!(w, ["a" | "b" | "c", axis] if is_axis(axis))
+            || matches!(w, ["rotation", "a" | "b" | "c" | "x" | "y" | "z"])
     };
     let by_name = |w: &&str| {
         w.contains("winkel")
             || is_one_of(
                 w,
-                "axisa|axisb|axisc|rotation|cone|ang|angle|angles|angular|angularity|neigung|tilt|taper|inclination|\u{e1}ngulo|angulo|angolo|degree|degrees|grad",
+                "axisa|axisb|axisc|ang|angle|angles|angular|neigung|tilt|inclination|\u{e1}ngulo|angulo|angolo|degree|degrees|grad",
             )
     };
-    words.iter().any(by_name) || words.windows(2).any(turns)
+    // The zone of an angularity and the length of a taper are lengths.
+    let taper = words.contains(&"taper") && !words.iter().any(|w| is_one_of(w, "length|diameter|position|width|depth"));
+    taper || words.iter().any(by_name) || words.windows(2).any(turns)
 }
 
 /// Whether the row has the headings once more, and whether they are the same.
@@ -618,12 +624,19 @@ pub(super) fn recognise(
     let of_headings = of_headings.filter_map(|(_, h)| Some((h.unit.clone()?, format!("\"{}\"", h.text))));
     let named: Vec<(usize, String)> =
         rows.iter().take(before).filter_map(|r| Some((r.line, unit_above(std::slice::from_ref(r))?))).collect();
+    // `Units: mm` and `Units: deg` go together.
+    let named: Vec<(usize, String)> = named.into_iter().filter(|(_, unit)| canonical(unit).1).collect();
     if let [(first, unit), more @ ..] = named.as_slice() {
         if let Some((line, other)) = more.iter().find(|(_, other)| !same_unit(unit, other)) {
-            return Err(refused(format!("line {first} names the unit {unit} and line {line} the unit {other}")));
+            return Err(refused(format!(
+                "line {first} names the unit {unit} and line {line} the unit {other}.\nLeave the right one in the file"
+            )));
         }
     }
-    let above = unit_above(rows.get(..before).unwrap_or_default()).map(|u| (u, "the lines above the table".to_owned()));
+    let above = named.into_iter().map(|(_, unit)| unit).next();
+    let above = above
+        .or_else(|| unit_above(rows.get(..before).unwrap_or_default()))
+        .map(|u| (u, "the lines above the table".to_owned()));
     for (found, place) in of_headings.chain(above) {
         if let Some((known, first)) = &unit {
             if canonical(known) != canonical(&found) {

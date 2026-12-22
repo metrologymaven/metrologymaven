@@ -72,7 +72,7 @@ A table needs the characteristic and the measured value. Several parts need a co
 
 - A cell of a column of numbers that the workbook keeps as a date. A spreadsheet turns a typed `10.01` into 10 January. Format the column as text or as numbers and type the value again.
 - A row with a cell to the right of the last heading. In a table with commas between the columns an empty one counts too.
-- A line between the results that names another unit than the headings or the lines above them, or two different units above the headings.
+- A line between the results that names another unit than the headings or the lines above them, or a unit where they name none; and two units of length above the headings.
 - Numbers with a decimal point and numbers with a decimal comma in one table that has no map.
 - `TRUE`, `FALSE` or an error of the workbook, such as `#N/A`, in a column that is read.
 - A lower limit that is above the upper one.

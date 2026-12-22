@@ -456,7 +456,7 @@ fn tables_that_nobody_described_are_shown_first() {
     h.write("d1.csv", "Feature;LSL;USL;Actual\nBore;9.95;10.05;10.01\n");
     h.write("d2.csv", "Feature;LSL;USL;Actual\nBore;-0.05;0.05;10.01\n");
     let why = h.0.refused(command, &folder);
-    assert!(why.contains("d2.csv") && why.contains("headings of d1.csv"), "{why}");
+    assert!(why.contains("d2.csv") && why.contains("look like allowed deviations"), "{why}");
 }
 
 /// What `--skip-faulty` stores is what was shown, whatever else has the same headings.
@@ -561,4 +561,53 @@ fn a_reading_without_a_file_needs_no_recognition() {
     let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
     let all = [&folder[..], &[("reading", CValue::Arr(vec![Str(reading)]))]].concat();
     assert_eq!(files(&h.0.ok("stats.import_history@1", &all), "imported"), ["a.csv"]);
+}
+
+/// One table does not take the limits of another, and one that is not clear does not push out the clear ones.
+#[test]
+fn the_clearest_table_speaks_for_its_headings() {
+    let command = "stats.import_history@1";
+    let head = "Feature;LSL;USL;Actual [mm]\n";
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM")), ("skip_faulty", Bool(true))];
+    let run = |h: &History, imported: &[&str], faulty: &[&str]| {
+        let seen = h.0.ok(command, &folder);
+        assert_eq!(files(&seen, "faulty"), faulty, "{seen:?}");
+        let readings = list(&seen, &["readings"]).iter().map(|k| at(k, &["reading"]).clone()).collect();
+        let done = h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
+        assert_eq!(
+            (files(&done, "imported"), files(&done, "faulty")),
+            (
+                imported.iter().map(|n| (*n).into()).collect(),
+                faulty.iter().map(|n| (*n).into()).collect::<Vec<String>>()
+            )
+        );
+        format!("{seen:?}")
+    };
+    // Allowed deviations first, then limits.
+    let h = History::new("history-clearest");
+    h.write("a.csv", &format!("{head}Bore;-0.05;0.05;10.03\n"));
+    h.write("b.csv", &format!("{head}Bore;9.95;10.05;10.09\n"));
+    let seen = run(&h, &["b.csv"], &["a.csv"]);
+    assert!(seen.contains("limits 9.95 to 10.05"), "{seen}");
+
+    // Both in one table, then two clear ones.
+    let h = History::new("history-clear-ones");
+    h.write("a.csv", &format!("{head}Bore;-0.05;0.05;10.03\nPin;9.95;10.05;10.01\n"));
+    h.write("b.csv", &format!("{head}Bore;-0.05;0.05;10.02\n"));
+    h.write("c.csv", &format!("{head}Bore;-0.05;0.05;10.01\n"));
+    run(&h, &["b.csv", "c.csv"], &["a.csv"]);
+}
+
+/// What the last of many files says is there, or that something was left out.
+#[test]
+fn notices_of_many_files_are_not_lost() {
+    let h = History::new("history-notices");
+    for i in 0..120 {
+        h.write(&format!("a{i}.csv"), &format!("Feature;Actual [mm]\nA;{i}\n"));
+    }
+    h.write("z.csv", "Feature;Actual [mm]\nZ;1.234\nInspector: Ada\n");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let seen = h.0.ok("stats.import_history@1", &folder);
+    let said = format!("{:?}", at(&list(&seen, &["readings"])[0], &["warnings"]));
+    assert!(said.contains("not a number of thousands") && said.contains("Inspector: Ada"), "{said}");
 }

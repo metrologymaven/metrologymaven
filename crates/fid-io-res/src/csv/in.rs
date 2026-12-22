@@ -322,6 +322,13 @@ fn shown(
             said.insert(0, ("limits_not_read", text));
         }
     }
+    if let Err(e) = &recognised {
+        if e.code == "headings_unclear" {
+            let why = e.column.lines().next().unwrap_or_default();
+            let text = format!("without the earlier import this table would be refused: {} {why}", e.at);
+            said.insert(0, ("headings_unclear", text.replace("  ", " ")));
+        }
+    }
     if !recognised.is_ok_and(|(plain, _)| plain.same_way(&reading)) {
         let text = "the columns are those of an earlier import of a table with these headings; the unit, the decimal \
                     mark and the limits are judged by this table";
