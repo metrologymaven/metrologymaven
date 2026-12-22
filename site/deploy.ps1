@@ -28,9 +28,10 @@ try {
     # there is such a video and dav1d is not installed, it stops.
     cargo "+$channel" build --locked -q -p fid-outreach --bin fid-outreach
     if ($LASTEXITCODE -ne 0) { throw "fid-outreach build failed" }
-    $env:FID_OUTREACH = (Get-Item (Join-Path $root "target/debug/fid-outreach*") | Where-Object { $_.Extension -in "", ".exe" } | Select-Object -First 1).FullName
+    $env:FID_OUTREACH = (Get-Item (Join-Path $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }) "debug/fid-outreach*") | Where-Object { $_.Extension -in "", ".exe" } | Select-Object -First 1).FullName
     $env:DAV1D = (Get-Command dav1d -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    $decoder = if ($env:DAV1D) { @("--decoder", $env:DAV1D) } else { @() }
+    $decoder = @()
+    if ($env:DAV1D) { $decoder = @("--decoder", $env:DAV1D) }
     python site/build.py
     if ($LASTEXITCODE -ne 0) { throw "site build failed" }
     # The checks of CI on every published video.

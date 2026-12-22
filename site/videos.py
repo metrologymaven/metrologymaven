@@ -7,9 +7,10 @@ normal build leaves any other video out completely, so that deploying the site c
 `SITE_DRAFTS=1 python site/build.py` shows such a video with a draft notice, for the review itself, in
 a folder of its own that is never deployed. `fid-outreach video-package` checks the package as well.
 
-A video that tools/video-encode made (it has an encoding.json) is compared with its frames during the
-build: FID_OUTREACH and DAV1D name the two programs that do it. Without them, or if they find anything,
-a video that is otherwise ready stops the build. No file takes the place of that comparison.
+A video that tools/video-encode made (it has an encoding.json) is compared with the small pictures of
+its frames during the build: FID_OUTREACH and DAV1D name the two programs that do it. Without them, or
+if they find anything, a video that is otherwise ready stops the build. No file takes the place of that
+comparison.
 
 `python site/videos.py SLUG` prints the digests that the reviewer records in caption-review.toml:
 

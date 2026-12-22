@@ -311,9 +311,9 @@ class Videos(unittest.TestCase):
         self.assertIn("changed while", str(stop.exception))
 
     def test_the_real_program_refuses_an_invented_film(self) -> None:
-        """With the programs of the build, where they are there: in CI they have to be."""
+        """With the programs of the build, where they are there: for the site they have to be."""
         if not all(self.programs.values()):
-            self.assertIsNone(os.environ.get("CI"), "CI has to name both programs")
+            self.assertNotEqual(os.environ.get("FID_REQUIRE_VIDEO_CHECK"), "1", "the site build has to name both")
             self.skipTest(f"{' and '.join(videos.CHECKERS)} are not set")
         record, right = self.encoded()
         self.without_video()

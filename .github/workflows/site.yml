@@ -62,6 +62,9 @@ jobs:
         run: python site/build.py
       - name: Check the video gate and every published video package
         shell: bash
+        env:
+          # Without the two programs the test that runs them fails here instead of skipping.
+          FID_REQUIRE_VIDEO_CHECK: "1"
         run: |
           python -m unittest discover -s tools/tests -p "test_site_videos.py" -v
           if [ -e site/dist-draft ]; then echo "a draft build does not belong here"; exit 1; fi
