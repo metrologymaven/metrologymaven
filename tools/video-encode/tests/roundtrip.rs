@@ -428,9 +428,40 @@ fn nothing_hides_beside_the_pictures() {
     assert!(with(&[0x32, 0x82, 0x00, 0, 0]).to_string().contains("not one picture"));
     // A frame that is not shown and cannot be decoded. The decoder goes on after it and ends well.
     let mut broken = real.clone();
-    broken[at] &= !0x10;
+    // A key frame that is not shown but could be, on its own, replacing all others, in its own size.
+    broken[at..at + 3].copy_from_slice(&[0b0000_1100, 0b0000_0011, 0b1111_1100]);
     broken[at + 20..].iter_mut().for_each(|b| *b = b.wrapping_mul(31) ^ 0x5A);
     let said = with(&broken);
     assert!(matches!(&said, check::Fault::Differs(why) if why.contains("dav1d")), "{said:?}");
+    std::fs::remove_dir_all(c.dir).unwrap();
+}
+
+/// Every frame of the encoder is shown as it is coded, at the first picture and later. A header that names
+/// another size to be shown in is refused, though the decoder pays no attention to it.
+#[test]
+fn a_picture_is_shown_in_its_own_size() {
+    use file::obu::{shown_as_coded, unit};
+    let c = capture("size", &all()[..12]);
+    let blocks = webm::read(&encode(&c.frames(), 30).unwrap()).unwrap();
+    let mut kinds = std::collections::BTreeSet::new();
+    for b in &blocks {
+        let mut data = &b.data[..];
+        while !data.is_empty() {
+            let (kind, whole, at) = unit(data).unwrap();
+            if matches!(kind, 3 | 6) {
+                assert_eq!(shown_as_coded(&whole[at..]), Some(true));
+                kinds.insert(whole[at] >> 5);
+            }
+            data = &data[whole.len()..];
+        }
+    }
+    assert!(kinds.len() >= 2, "key frames and others: {kinds:?}");
+    // The first frame is a key frame that is shown: 0 00 1, statistics, own size, six bits of order, and the
+    // bit that says whether another size follows, the 13th.
+    let mut first = blocks[0].data[sequence_header(W as u32, H as u32).len()..].to_vec();
+    let (_, _, at) = unit(&first).unwrap();
+    first[at + 1] ^= 0x08;
+    assert_eq!(shown_as_coded(&first[at..]), Some(false));
+    assert_eq!(shown_as_coded(&[]), None);
     std::fs::remove_dir_all(c.dir).unwrap();
 }

@@ -133,6 +133,30 @@ fn a_fine_pattern_that_evens_out_is_found() {
     assert!(textured(2).is_ok());
 }
 
+/// Two colours in fine stripes against their mean: the brightness has no contrast to lose.
+#[test]
+fn a_pattern_of_colours_that_evens_out_is_found() {
+    let area = |stripes: bool| {
+        let mut p = picture(3);
+        for y in 160..208 {
+            for x in 40..340 {
+                let c = if !stripes {
+                    [100, 90, 60]
+                } else if x / 4 % 2 == 0 {
+                    [200, 60, 60]
+                } else {
+                    [0, 119, 60]
+                };
+                p[4 * (y * W + x)..][..3].copy_from_slice(&c);
+            }
+        }
+        p
+    };
+    let (small, shown) = (reference(&[area(true)]), decoded(&[area(false)]));
+    let found = compare(&mut shown.as_slice(), &grid(), &small, 1);
+    assert!(matches!(found, Err(Fault::Differs(_))), "{found:?}");
+}
+
 /// A size that a player reads in another way than the check hides what is behind it.
 #[test]
 fn a_size_has_one_way_to_be_written() {

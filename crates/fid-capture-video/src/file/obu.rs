@@ -43,3 +43,55 @@ pub fn sequence_header(width: u32, height: u32) -> Vec<u8> {
     out.extend(body);
     out
 }
+
+/// Reads bits from the first of a byte on. `None` at the end.
+struct Bits<'a>(&'a [u8], usize);
+impl Bits<'_> {
+    fn read(&mut self, count: usize) -> Option<u32> {
+        (0..count).try_fold(0, |all, _| {
+            let bit = self.0.get(self.1 / 8)? >> (7 - self.1 % 8) & 1;
+            self.1 += 1;
+            Some(all << 1 | u32::from(bit))
+        })
+    }
+}
+
+/// Whether a frame header, under the sequence header of this module, says that the picture is shown in the
+/// size in which it is coded: no size of its own, and no other one to be scaled to. The decoder of the
+/// check pays no attention to the latter.
+pub fn shown_as_coded(header: &[u8]) -> Option<bool> {
+    const KEY: u32 = 0;
+    const INTRA: u32 = 2;
+    const SWITCH: u32 = 3;
+    // As the sequence header has it: six bits of order, no screen content tools, no frame numbers.
+    const ORDER: usize = 6;
+    let mut bits = Bits(header, 0);
+    if bits.read(1)? == 1 {
+        return Some(true); // A picture that is already decoded.
+    }
+    let kind = bits.read(2)?;
+    let shown = bits.read(1)? == 1;
+    if !shown {
+        bits.read(1)?; // Whether it can be shown later.
+    }
+    let whole = kind == SWITCH || (kind == KEY && shown);
+    let resilient = whole || bits.read(1)? == 1;
+    bits.read(1)?; // Whether the statistics are kept.
+    let own_size = kind == SWITCH || bits.read(1)? == 1;
+    bits.read(ORDER)?;
+    let intra = matches!(kind, KEY | INTRA);
+    if !intra && !resilient {
+        bits.read(3)?; // The frame to take the statistics from.
+    }
+    let refreshed = if whole { 0xFF } else { bits.read(8)? };
+    if (!intra || refreshed != 0xFF) && resilient {
+        bits.read(8 * ORDER / 2)?;
+        bits.read(8 * ORDER / 2)?;
+    }
+    if !intra {
+        // The frames it refers to: two of them, or all seven.
+        let short = bits.read(1)? == 1;
+        bits.read(if short { 6 } else { 21 })?;
+    }
+    Some(!own_size && bits.read(1)? == 0)
+}

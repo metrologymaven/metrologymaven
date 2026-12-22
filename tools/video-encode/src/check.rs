@@ -9,7 +9,12 @@
 //! notice one changed digit in a legend or two colours exchanged, so small blocks of brightness and of
 //! colour have limits of their own.
 use crate::{
-    file::{pictures as pictures_of, planes::yuv420, stream},
+    file::{
+        pictures as pictures_of,
+        planes::yuv420,
+        reduced::{self, Grid},
+        stream,
+    },
     frames::Frames,
     Result,
 };
@@ -141,13 +146,13 @@ fn decoded(input: &Path, complaints: &Path, frames: &Frames) -> Result<Measured,
         Err(Fault::Short(why)) => return differs(why),
         result => result?,
     };
+    if !status.success() {
+        return Err(Fault::NotRun(say(&status)));
+    }
     // It ends well even when it could not decode a picture that is not shown, and a player stops there.
     let said = crate::frames::read_file(complaints)?;
     if !said.is_empty() {
         return differs(format!("dav1d says: {}", String::from_utf8_lossy(&said).trim()));
-    }
-    if !status.success() {
-        return Err(Fault::NotRun(say(&status)));
     }
     Ok(measured)
 }
@@ -161,6 +166,7 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
     let mut before: Option<Vec<u8>> = None;
     let mut now = plane(0)?;
     let mut got = vec![0; size];
+    let grid = Grid::new(w, h).ok_or("the sides of a frame have to be even")?;
     for i in 0..frames.len() {
         pipe.read_exact(&mut got).map_err(|_| Fault::Short(format!("the video ends before frame {i}")))?;
         let next = if i + 1 < frames.len() { Some(plane(i + 1)?) } else { None };
@@ -170,6 +176,13 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
                 "picture {i} is not its frame: {psnr:.1} dB (at least {MIN_PSNR_DB}), worst blocks {blocks:.1?} \
                  (at most {MAX_BLOCKS:?}: {BLOCK_NAMES:?})"
             ));
+        }
+        // The check without the frames has limits of its own. What it would refuse is not written.
+        let small = grid.reduce(&frames.rgba(i)?).ok_or("frame size")?;
+        if let Err(reduced::Fault::Differs(why) | reduced::Fault::Reference(why) | reduced::Fault::Short(why)) =
+            reduced::compare(&mut got.as_slice(), &grid, &small, 1)
+        {
+            return differs(format!("frame {i}, small pictures: {why}"));
         }
         // Neighbours are alike. The picture must be nearest to its own frame, or the order is wrong.
         for other in [before.as_ref(), next.as_ref()].into_iter().flatten().filter(|o| **o != now) {

@@ -55,6 +55,9 @@ fn one_picture(block: &Block, first: bool, header: &[u8]) -> bool {
             // already decoded is shown, else the type in two bits and whether this one is shown.
             3 | 6 => match unit.get(body) {
                 Some(b) => {
+                    if obu::shown_as_coded(unit.get(body..).unwrap_or_default()) != Some(true) {
+                        return false;
+                    }
                     shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0);
                     key |= b & 0xE0 == 0;
                 }

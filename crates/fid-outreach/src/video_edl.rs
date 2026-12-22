@@ -183,7 +183,8 @@ pub(crate) fn verify(
     let attached = journal.map(journal_segments).transpose()?.unwrap_or_default();
     let encoding = video_encoded::record(root)?;
     // A package that says its file was encoded from frames is about that file and nothing else.
-    if file(&root.join(video_encoded::RECORD))? && edits.cuts.is_empty() {
+    let elsewhere = edits.cuts.is_empty() || edits.cuts.iter().any(|(_, id)| attached.contains_key(id));
+    if file(&root.join(video_encoded::RECORD))? && elsewhere {
         findings.push(Finding::new(EDIT, "encoding_not_whole"));
     }
     let mut compared = None;
