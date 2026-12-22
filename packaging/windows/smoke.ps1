@@ -33,7 +33,9 @@ try {
         $base = Join-Path $env:ProgramFiles 'Fiducial'; $hive = 'HKLM:'; $target = 'Machine'
         $options = @('ALLUSERS=1', 'MSIINSTALLPERUSER=""')
     }
-    $project = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'fixture-project'
+    # A profile made a moment ago has no Documents folder yet.
+    $project = Join-Path $env:USERPROFILE 'Documents\fixture-project'
+    $log.Add("$([Environment]::UserName): $env:USERPROFILE, $env:LOCALAPPDATA")
     New-Item -ItemType Directory -Force $project | Out-Null
     Set-Content (Join-Path $project 'format') 'a project'
     $settings = Join-Path $env:APPDATA 'Fiducial'
