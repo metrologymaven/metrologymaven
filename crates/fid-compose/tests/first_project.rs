@@ -515,6 +515,21 @@ fn the_first_look_at_the_results() {
     let (_, said) = pc.refused(Some("root:work/p"), &query);
     let folder = Path::new(&db).parent().unwrap().display().to_string();
     assert!(said.contains(&folder) && said.contains("delete it, and the next command makes it again"), "{said}");
+    // Only that is safe to delete. A folder that lost its objects and has its history, or that holds a file of
+    // somebody else, is not.
+    let folder = Path::new(&folder);
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    let keep = |what: &str| {
+        let (_, said) = pc.refused(Some("root:work/p"), &query);
+        assert!(!said.contains("delete") && said.contains("or rename the folder"), "{what}: {said}");
+    };
+    keep("a file of somebody else in an unfinished store");
     std::fs::remove_dir_all(folder).unwrap();
     pc.done(Some("root:work/p"), &query);
+    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
+    keep("a store without its objects");
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    keep("only a file of somebody else");
 }

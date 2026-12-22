@@ -47,7 +47,7 @@ use fid_bus::principal::{
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
-use fid_store::layout::BLOBS_DIR;
+use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -797,7 +797,7 @@ fn open_settings(root: &Path) -> Result<OpenedProject, HostError> {
         return Err(named(match code.as_str() {
             "locked" => format!("another fid is using it ({detail}); wait until it has finished and try again"),
             // Versions before this one made it in place, and an interruption left it so.
-            "part_missing" | "not_a_project" if !holds_blobs(root) => format!(
+            "part_missing" | "not_a_project" if is_unfinished(root) => format!(
                 "an earlier fid was interrupted while it made the folder. It holds no settings yet: delete it, and \
                  the next command makes it again ({detail})"
             ),
@@ -810,10 +810,15 @@ fn open_settings(root: &Path) -> Result<OpenedProject, HostError> {
     }
 }
 
-/// Whether any content was ever stored in the folder; true if that cannot be told.
-fn holds_blobs(root: &Path) -> bool {
-    match std::fs::read_dir(root.join(BLOBS_DIR).join(SHA256_DIR)) {
-        Ok(mut entries) => entries.next().is_some(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+/// Whether the folder is what an interrupted creation leaves: no database or an empty one, no stored content
+/// and nothing that this program does not make. False if that cannot be told.
+fn is_unfinished(root: &Path) -> bool {
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let no_database = std::fs::symlink_metadata(root.join(DB_FILE)).map_or_else(gone, |m| m.is_file() && m.len() == 0);
+    let no_objects = std::fs::read_dir(root.join(BLOBS_DIR).join(SHA256_DIR))
+        .map_or_else(gone, |mut entries| entries.next().is_none());
+    let own = |name: &std::ffi::OsStr| CREATED_ENTRIES.iter().any(|own| name == *own);
+    let only_own =
+        std::fs::read_dir(root).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| own(&e.file_name()))));
+    no_database && no_objects && only_own
 }
