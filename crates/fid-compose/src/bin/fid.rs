@@ -275,7 +275,7 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
         }
         if host.machine_file_not_read() {
             eprintln!(
-                "warning: there is a machine settings file, but this version reads none on Windows; it locks NOTHING"
+                "warning: there is a machine settings file, but this version reads none on this system; it locks NOTHING"
             );
         }
         let (units, unused) = host.display_units();

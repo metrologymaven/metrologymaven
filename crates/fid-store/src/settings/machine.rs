@@ -19,7 +19,7 @@
 //! Administrators, LocalSystem and TrustedInstaller. The user of this process gets no exemption, also if
 //! they are an administrator who runs it without elevation.
 //!
-//! On Windows the settings are not read yet, see [`READ_ON_WINDOWS`].
+//! On Windows the settings are read since the check has passed there, see [`READ_ON_WINDOWS`].
 
 #[cfg(unix)]
 use super::files::APP_DIR;
@@ -29,14 +29,13 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Whether the machine settings are read on Windows. While this is `false`, the answer there is
+/// Whether the machine settings are read on Windows. If this is `false`, the answer there is
 /// [`MachineSettingsRefused::NotOnWindowsYet`], also for a file that is in order.
 ///
-/// It may become `true` when `tests/windows_machine_settings.rs` has passed on a real Windows, as
-/// administrator and with nothing skipped (D-101). Then section 1 of `docs/cli/first-project.md` has to
-/// change too; a test reminds of that.
+/// It is on since `tests/windows_machine_settings.rs` passed on Windows Server 2022 and 2025, as
+/// administrator and with nothing skipped (D-101). A test compares it with `docs/cli/first-project.md`.
 #[cfg(any(not(unix), test))]
-const READ_ON_WINDOWS: bool = false;
+const READ_ON_WINDOWS: bool = true;
 
 /// The folder of the machine settings in the folder of the system.
 #[cfg(unix)]
@@ -90,16 +89,18 @@ impl fmt::Display for MachineSettingsRefused {
                 write!(f, "{} is not used: the machine settings belong in {}. {SEE}", p.display(), new.display())
             }
             MachineSettingsRefused::NotOnlyAdministrators(p) => {
-                write!(f, "{} is not used: users who are not administrators can change it.", p.display())?;
-                if cfg!(unix) {
-                    f.write_str(" An administrator has to ")?;
-                    // Not the folder of the system, which holds the settings of everything else.
-                    if p.ends_with(MACHINE_DIR) || p.ends_with(SETTINGS_FILE) {
-                        f.write_str("make it anew if somebody else may have written it, and then ")?;
-                    }
-                    write!(f, "correct this: {}", for_everybody(p))?;
+                let who = if cfg!(windows) {
+                    // Also of what an administrator made under their own name, as Git Bash does.
+                    "it belongs to a single user, or users who are not administrators can change it"
+                } else {
+                    "users who are not administrators can change it"
+                };
+                write!(f, "{} is not used: {who}. An administrator has to ", p.display())?;
+                // Not the folder of the system, which holds the settings of everything else.
+                if p.ends_with(MACHINE_DIR) || p.ends_with(SETTINGS_FILE) {
+                    f.write_str("make it anew if somebody else may have written it, and then ")?;
                 }
-                write!(f, " {SEE}")
+                write!(f, "correct this: {} {SEE}", repair(p))
             }
             MachineSettingsRefused::UnknownOwner(p) => write!(
                 f,
@@ -135,7 +136,7 @@ impl fmt::Display for MachineSettingsRefused {
             MachineSettingsRefused::Unreadable(p, why) => {
                 write!(f, "{} is not used: it cannot be read ({why}).", p.display())?;
                 if cfg!(unix) && *why == io::ErrorKind::PermissionDenied {
-                    write!(f, " Everybody has to be able to read it. An administrator: {}", for_everybody(p))?;
+                    write!(f, " Everybody has to be able to read it. An administrator: {}", repair(p))?;
                 }
                 write!(f, " {SEE}")
             }
@@ -143,12 +144,28 @@ impl fmt::Display for MachineSettingsRefused {
     }
 }
 
-/// The commands that give `path` the owner and the permissions that it has to have.
-fn for_everybody(path: &Path) -> String {
+/// The commands with which an administrator gives `path` the owner and the permissions that it has to have.
+#[cfg(not(windows))]
+fn repair(path: &Path) -> String {
     let mode = if path.extension().is_some() { "644" } else { "755" };
     // The folder of macOS has a blank in its name.
     let path = path.display();
     format!("sudo chown root \"{path}\" and sudo chmod {mode} \"{path}\".")
+}
+
+/// The same for Windows: the group Administrators owns the folder and what is in it, and both take their
+/// permissions from the folder above.
+#[cfg(windows)]
+fn repair(path: &Path) -> String {
+    let folder = if path.ends_with(SETTINGS_FILE) { path.parent().unwrap_or(path) } else { path };
+    if !folder.ends_with(MACHINE_DIR) {
+        return "nobody but administrators may create files or folders in it.".to_string();
+    }
+    let folder = folder.display();
+    format!(
+        "icacls \"{folder}\" /setowner *S-1-5-32-544 /T and then icacls \"{folder}\" /reset /T, in a window that was \
+         opened with \"Run as administrator\"."
+    )
 }
 
 impl std::error::Error for MachineSettingsRefused {}
