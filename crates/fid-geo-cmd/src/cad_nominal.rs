@@ -240,7 +240,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let call = schema(
         &["body"],
         obj([
-            ("body", ty("string")),
+            ("body", entity()),
             ("faces", ids.clone()),
             ("edges", ids.clone()),
             ("vertices", ids.clone()),

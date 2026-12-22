@@ -1022,6 +1022,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         )),
     ]);
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);
+    let entity_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("entity"))]);
     let scale_schema = || obj([("type", text("string"))]);
 
     let create_params = obj([
@@ -1103,7 +1104,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
         ("required", strs(&["element", "to"])),
-        ("properties", obj([("element", uuid_schema()), ("to", obj([("type", text("string"))]))])),
+        ("properties", obj([("element", entity_schema()), ("to", obj([("type", text("string"))]))])),
     ]);
     let apply_result = obj([
         ("type", text("object")),

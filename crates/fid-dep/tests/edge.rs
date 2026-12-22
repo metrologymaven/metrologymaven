@@ -617,9 +617,9 @@ fn command_definition_is_registered_as_pinned() {
     let CValue::Obj(o) = &def.params_schema else { panic!() };
     let CValue::Obj(props) = &o["properties"] else { panic!() };
     let CValue::Obj(element) = &props["element"] else { panic!() };
-    // Not `x-ref: element`, which the bus reads as "of a kind element.*": what is asked about can
-    // be a mesh, a frame or a selection.
-    assert!(!element.contains_key("x-ref"));
+    // Not `element`, which the bus reads as "of a kind element.*": what is asked about can be a mesh, a
+    // frame or a selection (D-123).
+    assert_eq!(element["x-ref"], CValue::Str("entity".into()));
 }
 
 #[test]

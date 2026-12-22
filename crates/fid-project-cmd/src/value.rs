@@ -406,7 +406,15 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let call = object(
         &["id"],
         obj([
-            ("id", id("Element ID, for example of a point set or a fitted feature.")),
+            (
+                "id",
+                obj([
+                    ("type", text("string")),
+                    ("pattern", text(ID_PATTERN)),
+                    ("x-ref", text("entity")),
+                    ("description", text("Element ID, for example of a point set or a fitted feature.")),
+                ]),
+            ),
             ("stage", id("Stage ID; the active stage if omitted.")),
         ]),
     );

@@ -80,6 +80,8 @@ pub fn is_geometry_event(kind: &str) -> bool {
 pub struct GeometryState {
     namespace: Uuid,
     entities: Entities,
+    /// What a host brought into `tree` itself ([`GeometryState::know_loaded`]).
+    loaded: BTreeMap<EntityId, V>,
     /// Frames of this geometry snapshot. The host supplies them at open
     /// together with the referenced elements and verified CAD sources.
     pub frames: fid_geo_frame::FrameTree,
@@ -111,6 +113,7 @@ impl GeometryState {
         Self {
             namespace,
             entities: BTreeMap::new(),
+            loaded: BTreeMap::new(),
             frames: fid_geo_frame::FrameTree::new(),
             tree: BTreeMap::new(),
             placed: BTreeMap::new(),
@@ -151,8 +154,20 @@ impl GeometryState {
         self.entities.get(id).map(|(_, _, body)| body)
     }
     pub fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
+        if let Some((id, body)) = self.loaded.get_key_value(id) {
+            return Some(EntityRef { id, kind: "element", body });
+        }
         let (key, kind, body) = self.entities.get(&Uuid::parse(id.as_str()).ok()?)?;
         (key == id).then_some(EntityRef { id: key, kind, body })
+    }
+
+    /// Makes the elements that a host put into `tree` known to the bus, which otherwise refuses every
+    /// parameter that names one (D-123). They have no canonical body in the project, so theirs is null.
+    pub fn know_loaded(&mut self) -> Result<(), BusError> {
+        for id in self.tree.keys() {
+            self.loaded.insert(EntityId::new(&id.to_string())?, V::Null);
+        }
+        Ok(())
     }
 
     /// Refuse malformed events, missing dependencies and replay divergence.

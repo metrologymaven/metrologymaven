@@ -71,6 +71,44 @@ fn a_name_stands_for_the_one_element_that_has_it() {
     assert_eq!(pc.entries(), before + 2);
 }
 
+/// AC-8: every command that takes an element of any kind takes its name (D-123).
+#[test]
+fn a_name_stands_for_an_element_of_any_kind() {
+    let pc = Computer::with_project("names-any");
+    let top = points(&pc, "Top");
+    pc.run(&["fit", "ls-plane", "--name", "Seat face", "--element", "Top"]);
+    let value = pc.run(&["project", "show-value", "--id", "Seat face"]);
+    assert_eq!(text_at(&value, &["type"]).as_deref(), Some("feature.plane"));
+    let commands = [
+        &["project", "show-value", "--id", "Top"][..],
+        &["project", "describe-element", "--id", "Top"],
+        &["project", "show-dependencies", "--element", "Top"],
+        &["geo", "describe-element", "--element", "Top"],
+        &["geo", "query-knn", "Top", "--k", "1", "--points", "[0,0,0]"],
+        &["geo", "create-selection", "Top", "--indices", "1"],
+    ];
+    for args in commands {
+        let (out, said) = pc.said_on_project(&[args, &["--json"]].concat());
+        assert!(out.contains(r#""error":null"#) || !out.contains(r#""error":{"#), "{args:?}: {out}");
+        assert!(said.contains(&format!("\"Top\" (element.point_set, {top})")), "{args:?}: {said}");
+    }
+    let group = text_at(&pc.run(&["project", "create-group", "--name", "g"]), &["group"]).unwrap();
+    let (out, said) = pc.said_on_project(&["project", "move-element", "--ids", "Top", "--to", &group, "--json"]);
+    assert!(out.contains(r#""outcome":"committed""#) && said.contains(&top), "{out}{said}");
+
+    // A name that nothing has and an ID that nothing has: both say how to see what there is.
+    let (code, why) = pc.no(&["project", "show-value", "--id", "Nothing"]);
+    assert!(code == ErrorCode::UsageError && why.contains("fid project list-elements"), "{why}");
+    let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let (code, why) = pc.no(&["project", "show-value", "--id", nowhere]);
+    let all = ["\"/id\"", nowhere, "project.list_elements"].iter().all(|part| why.contains(part));
+    assert!(code == ErrorCode::ValidationError && all, "{why}");
+    // Another kind: which it is and which is needed.
+    let (code, why) = pc.no(&["fit", "ls-plane", "--name", "R", "--element", &group]);
+    let all = ["\"/element\"", &group, "of the kind project.group", "needs the kind element"].iter().all(|p| why.contains(p));
+    assert!(code == ErrorCode::ValidationError && all, "{why}");
+}
+
 /// Without a project there is nothing to look in, and the answer says that.
 #[test]
 fn without_a_project_the_reason_is_that() {

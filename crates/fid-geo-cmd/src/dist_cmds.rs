@@ -225,7 +225,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
         &["points", "target"],
         obj([
             ("points", points),
-            ("target", ty("string")),
+            ("target", entity()),
             ("max_distance", ty("string")),
             ("direction", array_of(scalar_schema())),
             ("subset", ty("string")),

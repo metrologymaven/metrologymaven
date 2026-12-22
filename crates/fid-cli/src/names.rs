@@ -14,7 +14,9 @@ use crate::tree::nearest_match;
 /// The command that lists the elements with their names.
 pub(crate) const LIST: &str = "project.list_elements@1";
 /// The kinds of `x-ref` that stand in the element tree.
-const IN_THE_TREE: [&str; 2] = ["element", "feature"];
+const IN_THE_TREE: [&str; 3] = ["element", ANY, "feature"];
+/// The kind of `x-ref` that every entity passes (D-123).
+const ANY: &str = "entity";
 /// Most candidates in a refusal.
 const MOST: usize = 10;
 /// Longest name in a message, in characters.
@@ -114,7 +116,7 @@ pub(crate) fn resolve(
 
 /// Whether an element of kind `is` can stand where `wanted` is; the rule of the bus.
 fn fits(is: &str, wanted: &str) -> bool {
-    is == wanted || is.strip_prefix(wanted).is_some_and(|rest| rest.starts_with('.'))
+    wanted == ANY || is == wanted || is.strip_prefix(wanted).is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn described(e: &Element) -> String {

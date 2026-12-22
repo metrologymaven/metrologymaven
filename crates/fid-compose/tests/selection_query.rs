@@ -216,7 +216,8 @@ fn a_question_that_names_the_old_part_is_not_asked_of_the_next() {
     let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let state = format!("sha256:{}", "a".repeat(64));
     let gone = ["geo", "query-knn", nowhere, "--k", "1", "--points", "[0,0,0]", "--start", "5", "--state", &state];
-    assert_eq!(pc.no(&gone).0, fid_surface::ErrorCode::NotFound);
+    let (code, message) = pc.no(&gone);
+    assert!(code == fid_surface::ErrorCode::ValidationError && message.contains(nowhere), "{message}");
 }
 
 /// Step by step for a long time, as somebody does who adds one place after the other.

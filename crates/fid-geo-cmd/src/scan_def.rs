@@ -26,6 +26,11 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                 ("type", text("string")),
                 ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
             ]),
+            "entity" => obj([
+                ("type", text("string")),
+                ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
+                ("x-ref", text("entity")),
+            ]),
             "alignment|active" | "alignment|none" => obj([
                 ("type", text("string")),
                 ("pattern", text("^(none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")),

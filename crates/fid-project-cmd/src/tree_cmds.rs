@@ -180,6 +180,15 @@ fn obj<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
+/// The ID of an entity of the project, whatever its kind (D-123).
+fn entity_schema(description: &str) -> CValue {
+    let mut schema = id_schema(description);
+    if let CValue::Obj(members) = &mut schema {
+        members.insert("x-ref".to_string(), text("entity"));
+    }
+    schema
+}
+
 fn id_schema(description: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(description))])
 }
@@ -189,7 +198,7 @@ fn id_array_schema(description: &str) -> CValue {
         ("type", text("array")),
         ("minItems", CValue::Num(1.0)),
         ("maxItems", CValue::Num(MAX_BATCH_IDS as f64)),
-        ("items", id_schema("Entity UUID.")),
+        ("items", entity_schema("Entity UUID.")),
         ("description", text(description)),
     ])
 }
@@ -261,7 +270,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             description: "Sets an element's or group's untrusted name (0..=256 characters) without checking uniqueness.",
             params: object(
                 &["id", "name"],
-                obj([("id", id_schema("Element or group UUID.")), ("name", name_schema(NAME_RULE))]),
+                obj([("id", entity_schema("Element or group UUID.")), ("name", name_schema(NAME_RULE))]),
             ),
             result: object(
                 &["id", "name"],

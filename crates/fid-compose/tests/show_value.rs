@@ -66,6 +66,7 @@ fn the_points_come_back_as_they_were_given() {
     let mut t = open(&base, OpenMode::Write);
     let group = made(&mut t, "project.create_group@1", "group", &[("name", s("g"))]);
     let id = point_set(&mut t, &given);
+    let id_of_points = id.clone();
     drop(t);
     for mode in [OpenMode::Write, OpenMode::Read] {
         let mut t = open(&base, mode);
@@ -74,7 +75,10 @@ fn the_points_come_back_as_they_were_given() {
             [(&group, None), (&"0190a0b0-0000-7000-8000-0000000000aa".to_string(), None), (&id, Some(&group))]
         {
             let stage: Option<&String> = stage;
-            assert_eq!(refusal(&show(&mut t, id, stage.map(String::as_str))), ErrorCode::NotFound);
+            let refused = refusal(&show(&mut t, id, stage.map(String::as_str)));
+            // Nothing in the project has the second ID, and the bus says so before the command runs.
+            let known = [&group, &id_of_points].contains(&id);
+            assert_eq!(refused, if known { ErrorCode::NotFound } else { ErrorCode::ValidationError });
         }
     }
     assert_eq!(journal_headers(&dir).len(), 2);

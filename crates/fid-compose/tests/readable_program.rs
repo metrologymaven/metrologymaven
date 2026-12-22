@@ -69,7 +69,7 @@ fn an_imported_result_is_shown_with_its_value_and_its_file() {
     assert_eq!((number(&record, &["source", "line"]), number(&record, &["source", "reading"])), (None, None));
     // An undone import leaves nothing to show.
     pc.run(&["journal", "undo"]);
-    assert_eq!(pc.no(&["project", "show-value", "--id", &results[0]]).0, ErrorCode::NotFound);
+    assert_eq!(pc.no(&["project", "show-value", "--id", &results[0]]).0, ErrorCode::ValidationError);
 }
 
 #[test]

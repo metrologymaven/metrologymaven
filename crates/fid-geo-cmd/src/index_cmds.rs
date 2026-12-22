@@ -1041,7 +1041,12 @@ fn uuid_schema(desc: &str) -> CValue {
 }
 
 fn element_ref_schema(desc: &str) -> CValue {
-    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(desc))])
+    obj([
+        ("type", text("string")),
+        ("pattern", text(ID_PATTERN)),
+        ("x-ref", text("entity")),
+        ("description", text(desc)),
+    ])
 }
 
 /// Where an answer begins. The bus adapter reads it; the functions here give all neighbours at once.

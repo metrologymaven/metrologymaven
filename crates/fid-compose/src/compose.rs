@@ -585,6 +585,7 @@ impl Composition {
         base.decode = crate::geometry::decode;
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
+            base.know_loaded()?;
         }
         let mut inputs = crate::scan::Inputs::default();
         inputs.project.namespace = namespace;

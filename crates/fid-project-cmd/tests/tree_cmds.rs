@@ -52,7 +52,8 @@ impl Hooks for NoHooks {
         Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no literals in tree_cmds schemas")))
     }
     fn entity(&self, _: &str) -> RefLookup {
-        RefLookup::Missing
+        // The commands look the IDs up themselves here.
+        RefLookup::Kind("element".to_string())
     }
 }
 

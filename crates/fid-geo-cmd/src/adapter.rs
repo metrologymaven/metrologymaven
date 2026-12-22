@@ -72,6 +72,10 @@ pub(crate) fn scalar_schema() -> V {
 pub(crate) fn ty(name: &str) -> V {
     obj([("type", text(name))])
 }
+/// The ID of any entity of the project (D-123).
+pub(crate) fn entity() -> V {
+    obj([("type", text("string")), ("x-ref", text("entity"))])
+}
 pub(crate) fn array_of(item: V) -> V {
     obj([("type", text("array")), ("items", item)])
 }

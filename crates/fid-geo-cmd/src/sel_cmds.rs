@@ -810,6 +810,7 @@ pub(crate) fn dispatch(
 /// Returns the five registry command definitions for `GEO.SEL.CMD` (`AC-6`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);
+    let entity_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("entity"))]);
     let domain_schema = || obj([("type", text("string")), ("enum", strs(&["points", "triangles", "faces", "edges"]))]);
     let authored_len = || {
         obj([
@@ -855,7 +856,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("maxItems", CValue::Num(MAX_INLINE_INDICES as f64)),
                     ]),
                 ),
-                ("target", uuid_schema()),
+                ("target", entity_schema()),
             ]),
         ),
     ]);
@@ -876,7 +877,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     obj([("type", text("object")), ("description", text("Screen-space pixel pick and tolerance."))]),
                 ),
                 ("rule", obj([("type", text("string")), ("enum", strs(&["all_vertices", "any_vertex", "centroid"]))])),
-                ("target", uuid_schema()),
+                ("target", entity_schema()),
             ]),
         ),
     ]);

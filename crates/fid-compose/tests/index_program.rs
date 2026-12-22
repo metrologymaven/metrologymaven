@@ -114,7 +114,7 @@ fn neighbours_are_found_and_nothing_is_written() {
     let elsewhere = ["geo", "query-knn", &id, "--k", "1", "--points", one, "--frame", &frame];
     assert!(pc.no(&elsewhere).1.contains("frame_mismatch"));
     let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    assert_eq!(pc.no(&["geo", "query-knn", nowhere, "--k", "1", "--points", one]).0, ErrorCode::NotFound);
+    assert_eq!(pc.no(&["geo", "query-knn", nowhere, "--k", "1", "--points", one]).0, ErrorCode::ValidationError);
     assert_eq!(pc.no(&["geo", "query-knn", &id, "--k", "1", "--selection", nowhere]).0, ErrorCode::NotFound);
     for wrong in [
         &["geo", "query-knn", &id, "--k", "0", "--points", one][..],

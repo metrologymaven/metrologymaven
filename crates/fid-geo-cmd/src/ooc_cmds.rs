@@ -30,7 +30,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "W2",
             "D0",
             schema(&[
-                ("element", "id"),
+                ("element", "entity"),
                 ("to", "chunked|memory"),
                 ("max_chunk_points?", "integer"),
                 ("memory_budget_bytes?", "integer"),
@@ -42,7 +42,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "Check the manifest and every chunk digest",
             "R1",
             "D0",
-            schema(&[("element", "id")]),
+            schema(&[("element", "entity")]),
             schema(&[("ok", "boolean"), ("failures", "chunks")]),
         )?,
         definition(
@@ -50,7 +50,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "Cache display-only samples",
             "R1",
             "D0",
-            schema(&[("element", "id"), ("seed?", "integer"), ("node_budget?", "integer")]),
+            schema(&[("element", "entity"), ("seed?", "integer"), ("node_budget?", "integer")]),
             schema(&[("nodes", "integer"), ("points", "integer"), ("bytes", "integer")]),
         )?,
     ])

@@ -198,9 +198,8 @@ pub fn execute(tree: &dyn ElementTree, source: &dyn BodySource, command: &str, p
     }
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    let describe = schema(&["body"], obj([("body", ty("string")), ("page", ty("integer"))]));
-    let validate =
-        schema(&["body"], obj([("body", ty("string")), ("tolerance", ty("string")), ("cap", ty("integer"))]));
+    let describe = schema(&["body"], obj([("body", entity()), ("page", ty("integer"))]));
+    let validate = schema(&["body"], obj([("body", entity()), ("tolerance", ty("string")), ("cap", ty("integer"))]));
     let counted = || obj([("type", text("object")), ("additionalProperties", ty("integer"))]);
     let description = schema(
         &["counts", "body_digest", "ids"],

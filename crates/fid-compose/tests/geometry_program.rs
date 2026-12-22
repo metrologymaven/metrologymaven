@@ -91,7 +91,10 @@ fn elements_are_described() {
     let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let entries = pc.entries();
     let (code, message) = pc.no(&["geo", "describe-element", nowhere]);
-    assert!(code == ErrorCode::NotFound && message.contains("not_found"), "{code:?} {message}");
+    assert!(
+        code == ErrorCode::ValidationError && message.contains("list_elements") && message.contains(nowhere),
+        "{code:?} {message}"
+    );
     let group = text(&pc.run(&["project", "create-group", "--name", "g"]), "group");
     assert!(pc.no(&["geo", "describe-element", &group]).1.contains("not_geometry"));
     assert_eq!(pc.entries(), entries + 1, "only the group is new");
@@ -141,7 +144,10 @@ fn points_and_triangles_are_selected_and_combined() {
     let entries = pc.entries();
     assert!(pc.no(&["geo", "combine-selection", "--op", "union", &a_id, &one]).1.contains("element_mismatch"));
     assert!(pc.no(&["geo", "create-selection", &id, "--indices", "1000"]).1.contains("1000"));
-    assert!(pc.no(&["geo", "create-selection", nowhere, "--indices", "1"]).1.contains("not_found"));
+    assert!(pc
+        .no(&["geo", "create-selection", nowhere, "--indices", "1"])
+        .1
+        .contains("the project has nothing with the ID"));
     assert!(pc.no(&["geo", "describe-selection", nowhere]).1.contains("not_found"));
     assert_eq!(pc.no(&["geo", "create-selection", &id, "--indices", "9-1"]).0, ErrorCode::UsageError);
     assert_eq!(pc.entries(), entries);

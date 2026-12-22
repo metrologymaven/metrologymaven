@@ -81,7 +81,7 @@ fn what_is_made_from_an_element_follows_it() {
     let alone = of(&group, &[]);
     assert!(ids(&alone, "dependencies").is_empty() && ids(&alone, "dependents").is_empty());
     let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    assert_eq!(pc.no(&["project", "show-dependencies", nowhere]).0, ErrorCode::NotFound);
+    assert_eq!(pc.no(&["project", "show-dependencies", nowhere]).0, ErrorCode::ValidationError);
 
     // The frame moves: all that was made in it is outdated in the same entry, the wall is not.
     let states = || -> std::collections::BTreeMap<String, String> {
