@@ -274,14 +274,16 @@ fn field_subject(
         .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
         .map_err(|e| refuse(e.code()))?;
     let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
+    // Taken once: making this view of a mesh takes as long as reading all of it.
+    let mesh = state.project.mesh(*actual);
+    let cloud = if mesh.is_err() { Some(state.project.cloud(*actual).map_err(|e| refuse(e.code))?) } else { None };
     let samples = field.values().iter().zip(field.statuses()).enumerate().map(|(i, (&value, &status))| {
-        let at = match state.project.mesh(*actual) {
-            Ok(m) => m.mesh().vertex(i as u64),
-            Err(_) => state.project.cloud(*actual).map_err(|e| refuse(e.code))?.data.point(i as u64),
+        let at = match (&mesh, &cloud) {
+            (Ok(m), _) => m.mesh().vertex(i as u64),
+            (Err(_), cloud) => cloud.and_then(|c| c.data.point(i as u64)),
         };
         Ok::<_, Refusal>((place(at.ok_or_else(|| refuse("InvalidGeometry"))?)?, value, status))
     });
-    let mesh = state.project.mesh(*actual);
     let triangles = mesh.iter().flat_map(|m| m.mesh().triangles());
     let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples, triangles)?)?;
     let colours = BandColours::of(&legend);
