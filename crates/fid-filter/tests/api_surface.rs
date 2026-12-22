@@ -53,6 +53,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "fid-filter/src/ransac.rs::Ransac::consensus",
         "the points that agree with the best sample (KRN.OUT.RANSAC): indices, which apply() alone acts on",
     ),
+    (
+        "fid-filter/src/run.rs::reject_outliers",
+        "the reject-and-refit loop (KRN.OUT.RUN): reduces through apply() only, and gives fits with their record",
+    ),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::exclusion", "accessor: the record of what apply() excluded"),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::is_reduced", "accessor: whether apply() excluded anything"),
     (

@@ -10,9 +10,10 @@ use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
 use crate::shape::feature_keys;
-use crate::{commands, more, obj, text, FitCommand, FEATURE_FITTED};
+use crate::{commands, more, obj, reject, text, FitCommand, FEATURE_FITTED};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
+const REJECT_SINCE: &str = "2026-12-22";
 /// Largest radius and largest coordinate of a vector in a call, in metres: far beyond any part, and
 /// far below what the arithmetic of a fit could not hold.
 pub const MAX_GIVEN: f64 = 1e6;
@@ -143,8 +144,9 @@ pub fn residual(p: Primitive) -> &'static str {
 /// The sign of a direction is not kept (`fid_fit::contract::normalize_direction`).
 const SIGN: &str = "Only its direction counts, neither its length nor its sign";
 
-fn params_schema(c: &FitCommand) -> CValue {
-    let mut p = vec![
+/// The parameters of every fit command.
+fn common_params() -> Vec<(&'static str, CValue)> {
+    vec![
         (
             "element",
             obj([
@@ -167,7 +169,11 @@ fn params_schema(c: &FitCommand) -> CValue {
             ]),
         ),
         ("parent", id("Parent group UUID; the root group if omitted.")),
-    ];
+    ]
+}
+
+fn params_schema(c: &FitCommand) -> CValue {
+    let mut p = common_params();
     if c.direction {
         let d = match c.primitive {
             Primitive::Plane => "Fixed normal [x, y, z]; only the offset is fitted.",
@@ -297,6 +303,19 @@ fn diagnostics_with(cond: &str, stops: &[StopReason]) -> CValue {
     )
 }
 
+/// What the solver of any fit says.
+pub(crate) fn diagnostics_all() -> CValue {
+    let stops = [
+        StopReason::ClosedForm,
+        StopReason::ZeroResidual,
+        StopReason::Gradient,
+        StopReason::Step,
+        StopReason::Cost,
+        StopReason::Exchange,
+    ];
+    diagnostics_with("How well the points determine the result; see the command of the fit.", &stops)
+}
+
 /// The statistics of the residuals; `residual` says what one is.
 pub fn stats_schema(residual: &str) -> CValue {
     object(
@@ -349,17 +368,25 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the fit commands, in the order of [`commands`].
+/// The definitions of the fit commands, in the order of [`commands`], and of `fit.reject_outliers@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = |e: String| DefError::BadAlgorithm(e);
     let mut rows = ls_lin::command_rows().map_err(|e| bad(e.to_string()))?;
     rows.extend(ls_rnd::command_rows().map_err(|e| bad(e.to_string()))?);
     rows.extend(more::rows().map_err(|e| bad(e.to_string()))?);
-    commands()
+    let mut defs: Vec<CommandDef> = commands()
         .map(|c| {
             let (feature, method) = (c.primitive.slug(), c.method.slug());
             let row = rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method);
             def(c, row.ok_or_else(|| bad(format!("no row for {method} {feature}")))?)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let algorithm = |c: &FitCommand| {
+        let (feature, method) = (c.primitive.slug(), c.method.slug());
+        rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method)
+    };
+    let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();
+    algorithms.extend(reject::policy_algorithms());
+    defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
+    Ok(defs)
 }

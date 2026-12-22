@@ -225,6 +225,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
+    if all.contains_key("rejection") {
+        keys.push("rejection");
+    }
     let o = exactly(Some(value), "it", &keys)?;
 
     let feature = feature_of(o.get("feature"))?;
@@ -270,6 +273,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let stats = fit_stats(command.primitive, o)?;
     more::check(command, o, stats.n, &stats)?;
+    if let Some(v) = o.get("rejection") {
+        crate::reject::check(command, v, feature, stats)?;
+    }
     Ok(command.primitive)
 }
 

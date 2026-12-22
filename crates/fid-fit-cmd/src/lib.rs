@@ -1,6 +1,7 @@
 //! The least-squares fits as commands: `fit.ls_point@1`, `fit.ls_line2@1`, `fit.ls_line3@1`,
 //! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. The cylinder, the
-//! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`]. Spec node
+//! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`], and
+//! `fit.reject_outliers@1` in [`reject`]. Spec node
 //! `KRN.LSQ.CMD` (CONSTITUTION C1: every number comes from the kernel, C3: the journal holds what
 //! was computed from what, §8 no panics).
 //!
@@ -41,6 +42,7 @@
 pub mod defs;
 pub mod more;
 mod outline;
+pub mod reject;
 pub mod shape;
 mod tangent;
 
@@ -396,7 +398,36 @@ pub fn run_fit(
     namespace: Uuid,
     source: &mut dyn ObservationSource,
 ) -> Result<TreeEvent, BusError> {
-    let CValue::Obj(o) = call else { return Err(schema("parameters must be an object")) };
+    run_with(c, None, view, members_of(call)?, namespace, source)
+}
+
+/// Runs the fit that `call` names under its outlier policy ([`reject`]).
+pub fn run_rejecting(
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+) -> Result<TreeEvent, BusError> {
+    let o = members_of(call)?;
+    let (c, rejection) = reject::read(o)?;
+    run_with(c, Some(&rejection), view, o, namespace, source)
+}
+
+fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
+    match call {
+        CValue::Obj(o) => Ok(o),
+        _ => Err(schema("parameters must be an object")),
+    }
+}
+
+fn run_with(
+    c: &FitCommand,
+    rejection: Option<&reject::Rejection>,
+    view: &dyn StateView,
+    o: &BTreeMap<String, CValue>,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+) -> Result<TreeEvent, BusError> {
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
     let mut params = fit_params(c, o)?;
@@ -408,8 +439,14 @@ pub fn run_fit(
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
-    let found = c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?;
-    let value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
+    let (found, rejected) = match rejection {
+        None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        Some(r) => r.run(c, &pts, &params, &extra).map(|(found, v)| (found, Some(v)))?,
+    };
+    let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
+    if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
+        all.insert("rejection".to_string(), v);
+    }
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
     place.event(FEATURE_FITTED, value).map_err(tree_error)
@@ -442,9 +479,9 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
 
 // ------------------------------------------------------------------ bus
 
-/// The handler of one fit command.
+/// The handler of one fit command, or of `fit.reject_outliers@1` when it has none.
 pub struct FitHandler {
-    command: FitCommand,
+    command: Option<FitCommand>,
     namespace: Uuid,
     source: SharedSource,
 }
@@ -470,6 +507,11 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
             out.insert(k.to_string(), v.clone());
         }
     }
+    if let Some(CValue::Obj(r)) = value.get("rejection") {
+        // The list of the points can be long, and stands in the project.
+        let short = r.iter().filter(|(k, _)| *k != "excluded").map(|(k, v)| (k.clone(), v.clone())).collect();
+        out.insert("rejection".to_string(), CValue::Obj(short));
+    }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
     Ok(CValue::Obj(out))
@@ -491,7 +533,10 @@ impl Handler for FitHandler {
         }
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        let made = run_fit(&self.command, view, params.value(), self.namespace, &mut *source)?;
+        let made = match &self.command {
+            Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
+            None => run_rejecting(view, params.value(), self.namespace, &mut *source)?,
+        };
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
     }
@@ -500,8 +545,9 @@ impl Handler for FitHandler {
 /// Registers every command with its handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("fit definitions: {e}")))?;
-    for (command, def) in commands().zip(defs) {
-        set.register(def, Box::new(FitHandler { command: *command, namespace, source: Arc::clone(source) }))?;
+    // The last definition is that of `fit.reject_outliers@1`.
+    for (command, def) in commands().copied().map(Some).chain([None]).zip(defs) {
+        set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
     }
     Ok(())
 }
