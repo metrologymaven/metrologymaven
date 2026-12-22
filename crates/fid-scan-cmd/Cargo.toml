@@ -25,6 +25,7 @@ fid-scan-cloud = { path = "../fid-scan-cloud" }
 fid-scan-poly = { path = "../fid-scan-poly" }
 fid-scan-mesh = { path = "../fid-scan-mesh" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-scan-edge = { path = "../fid-scan-edge" }
 fid-scan-sect = { path = "../fid-scan-sect" }
 fid-scan-thk = { path = "../fid-scan-thk" }
 fid-num = { path = "../fid-num" }

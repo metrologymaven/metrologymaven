@@ -114,7 +114,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
     }
-    if matches!(key, "max_angle" | "max_dihedral" | "rotation_tol") {
+    if matches!(key, "max_angle" | "max_dihedral" | "rotation_tol" | "theta") {
         for u in AngleUnit::ALL {
             if let Some(n) = s.strip_suffix(u.symbol()) {
                 return Ok(AuthoredQuantity::parse(n.trim(), Unit::Angle(u)).map_err(|_| bad())?.si());
@@ -125,6 +125,8 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
         key,
         "resolution"
             | "cell"
+            | "search"
+            | "slab_half_width"
             | "translation_tol"
             | "max_gap"
             | "max_deviation"

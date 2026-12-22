@@ -81,7 +81,7 @@ pub fn definition(
 
 fn quantity(name: &str) -> CValue {
     let (kind, unit) = match name {
-        "max_angle" | "max_dihedral" => ("angle", "rad"),
+        "max_angle" | "max_dihedral" | "rotation_tol" | "theta" => ("angle", "rad"),
         "multiplier"
         | "fraction"
         | "rank_threshold"

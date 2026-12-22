@@ -5,6 +5,7 @@ mod cloud;
 mod compare;
 mod cut;
 mod decim;
+mod edge;
 pub use compare::SURFACE_BIN;
 mod group;
 mod label;
@@ -70,7 +71,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(decim::SPECS)
         .chain(repair::SPECS)
         .chain(group::SPECS)
-        .chain([&scans::SPEC, &pair::SPEC])
+        .chain([&scans::SPEC, &pair::SPEC, &edge::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -279,6 +280,8 @@ impl Project {
             thk::run(self, spec.id, a, stream)
         } else if spec.id.starts_with("compare.extreme_") || spec.id.starts_with("compare.point_") {
             label::run(self, spec.id, a)
+        } else if spec.id == edge::SPEC.id {
+            edge::run(self, a)
         } else if spec.id.starts_with("compare.") {
             compare::run(self, spec.id, a, stream)
         } else if cut::SPECS.iter().any(|s| s.id == spec.id) {

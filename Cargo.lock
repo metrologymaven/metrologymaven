@@ -2838,6 +2838,7 @@ dependencies = [
  "fid-registry",
  "fid-scan-cloud",
  "fid-scan-cmp",
+ "fid-scan-edge",
  "fid-scan-mesh",
  "fid-scan-poly",
  "fid-scan-sect",
