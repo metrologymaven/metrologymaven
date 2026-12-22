@@ -1478,6 +1478,7 @@ dependencies = [
  "fid-types",
  "fid-unc",
  "fid-unc-inst",
+ "fid-uuid",
  "fid-view",
  "fid-view-defs",
  "png",
@@ -1490,7 +1491,10 @@ name = "fid-construct"
 version = "0.0.1"
 dependencies = [
  "fid-fit",
+ "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-nurbs",
+ "fid-geo-types",
  "fid-kci",
  "fid-num",
  "fid-types",
@@ -2738,7 +2742,6 @@ dependencies = [
  "fid-report-forms",
  "fid-report-out",
  "fid-scan-cmd",
- "fid-scan-mesh-cmd",
  "fid-sign-core",
  "fid-stats-cmd",
  "fid-store",
@@ -2923,20 +2926,27 @@ name = "fid-scan-cmd"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-dep",
+ "fid-fit-cmd",
  "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-ooc",
+ "fid-geo-sel",
  "fid-geo-types",
  "fid-kci",
  "fid-num",
  "fid-registry",
  "fid-scan-cloud",
  "fid-scan-cmp",
+ "fid-scan-edge",
  "fid-scan-mesh",
  "fid-scan-poly",
+ "fid-scan-sect",
+ "fid-scan-thk",
  "fid-types",
  "fid-uuid",
  "tempfile",
@@ -2958,6 +2968,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-scan-cpt"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-gdt",
+ "fid-geo-cad",
+ "fid-geo-frame",
+ "fid-geo-types",
+ "fid-gps",
+ "fid-io-reg",
+ "fid-kdec",
+ "fid-kunc",
+ "fid-num",
+ "fid-project",
+ "fid-registry",
+ "fid-replay",
+ "fid-scan-cmd",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
 name = "fid-scan-edge"
 version = "0.0.1"
 dependencies = [
@@ -2974,6 +3006,8 @@ dependencies = [
 name = "fid-scan-mesh"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-dist",
+ "fid-geo-index",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-kci",
@@ -3039,9 +3073,25 @@ dependencies = [
  "fid-fit",
  "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-nurbs",
+ "fid-geo-types",
  "fid-kci",
  "fid-num",
+ "fid-scan-cmp",
  "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-scan-thk"
+version = "0.0.1"
+dependencies = [
+ "fid-geo-dist",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-scan-cmp",
  "fid-types",
 ]
 

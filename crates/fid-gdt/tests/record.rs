@@ -14,7 +14,7 @@ use fid_gdt::chars::dprof::{parse_profile, CharId, KeyVocabulary, ProfileDoc};
 use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::record::{
     command_def, get_result, invoke_cli, invoke_mcp, render_text, AlgorithmRef, EvaluationBasis, InputDigests,
-    Interpreted, KernelVersion, Measurand, NotDecidableReason, Quantity, RecordError, ResultRecord,
+    Interpreted, KernelVersion, LeftOut, Measurand, NotDecidableReason, Quantity, RecordError, ResultRecord,
     ResultRecordBuilder, ResultStore, RunId, StageId, Uncertainty, GET_RESULT_CLI, GET_RESULT_COMMAND, GET_RESULT_MCP,
 };
 use fid_gdt::chars::spec::{GoverningSpec, SpecError};
@@ -281,6 +281,58 @@ fn bound_rule_without_unc_decision_is_unc_no_decision() {
     assert_eq!(r.decision().reason(), Some("unc_no_decision"));
     assert_eq!(r.decision().rule(), Some(&rule));
     assert!(r.decision().unc().is_none());
+}
+
+/// AC-11: a doubt withholds a decision, and nothing else passes for one.
+#[test]
+fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
+    let o = inputs();
+    let stmt = statement(s(&o, "uncertainty_statement"));
+    let rule = stub_rule(&o);
+    let base = || builder_with(&o, "decision", Some(Uncertainty::of(&stmt)), None, None);
+    let mut sentences = Vec::new();
+    for (reason, wire) in [
+        (NotDecidableReason::ShapeChanged, "shape_changed"),
+        (NotDecidableReason::DoubtfulRegistration, "doubtful_registration"),
+        (NotDecidableReason::PointsOutsideTolerance, "points_outside_tolerance"),
+        (NotDecidableReason::PointsNotChecked, "points_not_checked"),
+        (NotDecidableReason::TooFewPointsLeft, "too_few_points_left"),
+        (NotDecidableReason::ExclusionNotAccepted, "exclusion_not_accepted"),
+    ] {
+        let r = base().doubt(&rule, reason).finish().unwrap();
+        assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));
+        assert_eq!((r.decision().rule(), r.decision().gdt_reason()), (Some(&rule), Some(reason)));
+        assert!(r.decision().unc().is_none() && r.decision().basis().is_none());
+        assert!(String::from_utf8_lossy(r.canonical_json()).contains(&format!(r#""reason":"{wire}""#)));
+        assert!(base().doubt(&rule, reason).bind_decision(Some(&rule), None).finish().is_err());
+        sentences.push(reason.sentence());
+    }
+    assert!(sentences[0] != sentences[1] && sentences.iter().all(|s| s.ends_with('.')));
+    for reason in [NotDecidableReason::NoRuleBound, NotDecidableReason::UncNoDecision] {
+        let e = base().doubt(&rule, reason).finish().unwrap_err();
+        assert_eq!(e, RecordError::InvalidDecision { reason: "doubt" });
+    }
+}
+
+/// AC-12: what was left out stands in the record, and a record without that has the bytes it always had.
+#[test]
+fn ac12_points_left_out_are_named() {
+    let o = inputs();
+    let stmt = statement(s(&o, "uncertainty_statement"));
+    let base = || builder_with(&o, "", Some(Uncertainty::of(&stmt)), None, None);
+    let plain = base().finish().unwrap();
+    assert!(plain.points_left_out().is_none() && !String::from_utf8_lossy(plain.canonical_json()).contains("left_out"));
+    for (by, who) in [(Principal::Human, "a person"), (Principal::Agent, "an agent"), (Principal::Script, "a script")] {
+        let left = LeftOut { count: 3, of: 200, by };
+        let r = base().points_left_out(left).finish().unwrap();
+        assert_eq!(r.points_left_out(), Some(left));
+        let want = format!(
+            r#""points_left_out":{{"count":"3","note":"after 3 of 200 points were left out by {who}","of":"200"}}"#
+        );
+        assert!(String::from_utf8_lossy(r.canonical_json()).contains(&want));
+        assert_ne!(r.digest(), plain.digest());
+        assert!(base().points_left_out(left).points_left_out(LeftOut { count: 4, ..left }).finish().is_err());
+    }
 }
 
 #[test]

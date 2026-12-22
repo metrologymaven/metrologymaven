@@ -26,14 +26,15 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-fit" = "kernel"
 # Kernel assembly (KRN.MAN.ASM): the one algorithm table; KNP-1, only fid-fit, fid-kci and fid-solv.
 "fid-kernel" = "kernel"
-# Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
+# Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types; the section
+# cuts (KRN.CONS.DERIV.SECT) add fid-geo-cad, fid-geo-frame, fid-geo-nurbs and fid-geo-types.
 "fid-construct" = "kernel"
 # Outlier policies and point selection (KRN.OUT.POL first): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
 "fid-filter" = "kernel"
 "fid-scan-cmp" = "kernel"
 # Mesh quality report (SCAN.POLY.QUAL), mesh-operation contract (SCAN.MESHOP.PROV) and normal
-# inversion (SCAN.MESHOP.CUT.INVERT): KNP-1, only fid-geo-sel, fid-geo-types, fid-kci, fid-num
-# and fid-types.
+# inversion (SCAN.MESHOP.CUT.INVERT): KNP-1, only fid-geo-dist (SCAN.MESHOP.DECIM), fid-geo-index,
+# fid-geo-sel, fid-geo-types, fid-kci, fid-num and fid-types.
 "fid-scan-mesh" = "kernel"
 # Cloud polygonization (SCAN.POLY.SURF.PREP, FAN): KNP-1, only fid-fit (exact predicates),
 # fid-geo-index, fid-geo-types and fid-num.
@@ -51,7 +52,11 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-geo-cad" = "kernel"
 # Section definitions (SCAN.SECT.DEF): KNP-1, only fid-construct, fid-fit, fid-geo-cad, fid-geo-frame,
 # fid-kci, fid-num and fid-types (plane of a CAD face or constructed plane for FromElement).
+# SCAN.SECT.CUT, SLICE and WHISK add fid-geo-types and fid-scan-cmp (the deviation primitive).
 "fid-scan-sect" = "kernel"
+# Wall and material thickness (SCAN.THK): KNP-1, only fid-geo-dist, fid-geo-index, fid-geo-types,
+# fid-kci, fid-num, fid-scan-cmp and fid-types.
+"fid-scan-thk" = "kernel"
 # Alignment kernel (ALN.QA.REPORT first): residual report, fixed-order statistics, digest;
 # ALN.BFIT.CONSTR locks and weights (adds fid-geo-frame, kernel); ALN.BFIT.ICP.LOOP adds
 # fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view);
@@ -199,6 +204,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-keystore" = "services"
 "fid-gdt" = "services"
 "fid-mig" = "services"
+# Comparison points on scan data (SCAN.CMP.CPT): characteristics and records of fid-gdt (services).
+"fid-scan-cpt" = "services"
 # RDL record format (UNC.RDL.FORMAT): needs fid-surface (services) and fid-replay (engine).
 "fid-rdl" = "services"
 # Open Reference Suites (UNC.ORS.TRACE): over fid-rdl and fid-surface (services), fid-gps (model).

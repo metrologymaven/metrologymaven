@@ -85,6 +85,7 @@ Creates section elements: for each plane of a `SectionDef`, the actual section c
 ## Open questions
 
 - KRN.CONS owns nominal section curves as constructions (boundary agreed at review); confirm that its construction API can be called from a SCAN command and that the resulting element is shared rather than duplicated when the same plane is cut twice.
+- As built: a CAD nominal is cut with `fid_construct::deriv_sect::cut_cad_body` (`fid-scan-sect` `cad.rs`), for bodies whose faces are planes and cylinders; another surface, or a plane that lies in a face, fails `scan.sect.nominal_refused` with the reason. The construction recorded is the digest of its result. AC-1 is tested with a CAD cylinder, as drawn and turned. The leaf is not flagged built: cones, tori, spheres and NURBS faces are missing, and the recompute of AC-5 runs only in the library.
 
 ## Children
 

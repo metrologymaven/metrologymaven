@@ -20,9 +20,14 @@ Rules applied (from the spec and the crate's documented layouts):
     input without the attribute is all-false.
   * copy_vertex maps each input vertex once, in first-copy order.
   * Record (kernel canonical JSON, keys in byte order, numbers as strings):
-        {"determinism":..,"inputs":[..],"kind":"scan.mesh_op_record@1","op":..,
+        {"change":{"added_points":"<count>","added_triangles":"<count>","max_displacement":"<m>",
+         "removed_points":"<count>","removed_triangles":"<count>"},
+         "determinism":..,"inputs":[..],"kind":"scan.mesh_op_record@1","op":..,
          "output":..,"params":{..},"quality_after":Q,"quality_before":[Q..],
          "quality_threshold":"1e-18","seed":"<n>"|null,"synthesized":"<count>","triangles":"<count>"}
+    The change of shape: input vertices no copied vertex stands for, input triangles that are no
+    source of an output triangle, output vertices that stand for none, created triangles, and the
+    largest distance a vertex moved.
     The quality reports Q are the `canonical` lines of the SCAN.POLY.QUAL reference
     fixtures (fixtures/scan/*.quality.txt, written by make_mesh_quality.py); the
     report does not depend on triangle or vertex order, so a filled open cube has the
@@ -222,13 +227,18 @@ def op_identity(b):
         b.copy_triangle(t)
 
 
-def record(det, inputs, op, output, params, q_after, q_before, seed, synth, tris):
+def record(det, inputs, op, output, params, q_after, q_before, seed, synth, tris, removed_tris=0, added_tris=0):
+    """No test operation with a record moves, drops or adds a vertex."""
     seed_s = "null" if seed is None else '"%d"' % seed
+    change = (
+        '{"added_points":"0","added_triangles":"%d","max_displacement":"0","removed_points":"0",'
+        '"removed_triangles":"%d"}' % (added_tris, removed_tris)
+    )
     return (
-        '{"determinism":"%s","inputs":[%s],"kind":"scan.mesh_op_record@1","op":"%s","output":"%s",'
+        '{"change":%s,"determinism":"%s","inputs":[%s],"kind":"scan.mesh_op_record@1","op":"%s","output":"%s",'
         '"params":%s,"quality_after":%s,"quality_before":[%s],"quality_threshold":"%s","seed":%s,'
         '"synthesized":"%d","triangles":"%d"}'
-        % (det, ",".join('"%s"' % i for i in inputs), op, output, params, q_after, ",".join(q_before), THRESHOLD,
+        % (change, det, ",".join('"%s"' % i for i in inputs), op, output, params, q_after, ",".join(q_before), THRESHOLD,
            seed_s, synth, tris)
     )
 
@@ -273,7 +283,7 @@ def render():
     fill_lines, fill_b = case_lines(
         "fill", frame, raw, b, [],
         lambda out: record("D0", [raw], "mesh.test_fill@1", out, '{"face":"z0"}', q_closed, [q_open], None,
-                           2, 12))
+                           2, 12, added_tris=2))
     lines += fill_lines
 
     flagged = [t == 0 for t in range(len(tris))]
@@ -287,7 +297,8 @@ def render():
     in_split = wire(derived_digest(frame, verts, tris, flagged))
     lines += case_lines(
         "mark", frame, raw, b, [],
-        lambda out: record("D0", [raw], "mesh.test_mark@1", out, "{}", q_open, [q_open], None, 1, 10))[0]
+        lambda out: record("D0", [raw], "mesh.test_mark@1", out, "{}", q_open, [q_open], None, 1, 10,
+                           removed_tris=1, added_tris=1))[0]
     b = Builder(verts, tris, flagged)
     op_split(b, {0, 1})
     lines += case_lines("split", frame, in_split, b, ["input_flags %s" % "".join("1" if f else "0" for f in flagged)],

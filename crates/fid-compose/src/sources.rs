@@ -197,7 +197,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 43] = [
+pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -238,7 +238,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     src("fid-report-forms", crate::inspection::forms),
     src("fid-report-out", none),
     src("fid-scan-cmd", crate::scan::commands),
-    src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
     src("fid-store", none),
@@ -278,7 +277,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("journal.promote_protected_branch@1", "no promotion adapter yet"),
     ("journal.request_promote_branch@1", "no promotion adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
-    ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("program.adopt_steps@1", "no handler in fid-program-rec"),
     ("program.check@1", "no handler in fid-program"),

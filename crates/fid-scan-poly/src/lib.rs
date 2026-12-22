@@ -15,6 +15,8 @@
 //! - `SCAN.POLY.MULTI.OVLP`, the first step of multi-scan meshing: for every point of every
 //!   registered scan, the other scans that measured the same surface within an overlap
 //!   distance, with normals facing the same way (see [`multi::overlap`]).
+//! - `SCAN.POLY.MULTI.REDUCE`, the second step: which scan's points stand for the surface in
+//!   each region the scans share (see [`multi::reduce`]).
 
 pub mod fan;
 pub mod multi;

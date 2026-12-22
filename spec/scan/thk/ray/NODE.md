@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-thk, fid-scan-cmd]
 satisfies: [REQ-SCAN.THK-001, REQ-SCAN.THK-002, REQ-SCAN.THK-005, REQ-SCAN.THK-006, REQ-SCAN.THK-007]
 covers: [GOM.SRF.07, PW.CMP.05]
 depends_on: [SCAN.THK.TFIELD, GEO.INDEX]
@@ -82,7 +83,8 @@ Wall thickness of a part scanned on both sides: from each point, cast a ray alon
 
 ## Open questions
 
-- None.
+- As built: the ray test is an edge-function test that is watertight at shared edges and corners, not Moeller-Trumbore, because rays from a vertex often meet the opposite mesh exactly in an edge.
+- As built: a mesh vertex uses the angle-weighted normal of its measured triangles. In a cloud, points whose normal is less than a right angle from the start normal belong to the start side and are never hits. The fixtures are generated in the tests (seeds 59 and 61).
 
 ## Children
 

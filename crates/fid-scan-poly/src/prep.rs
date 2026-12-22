@@ -232,8 +232,17 @@ pub enum PolyError {
     },
     /// A worker thread ended without a result.
     WorkerFailed,
+    /// The caller asked to stop.
+    Cancelled,
     /// An internal invariant does not hold (unreachable for a validated cloud).
     Inconsistent,
+    /// No reduction rule was given (SCAN.POLY.MULTI.REDUCE).
+    RuleRequired,
+    /// The rule needs the sensor origin of input scan `scan`, which has none.
+    MissingSensorOrigin {
+        /// The position of the scan in the input.
+        scan: usize,
+    },
     /// A scan view's own storage or index failed (SCAN.POLY.MULTI.OVLP); `code` is the stable
     /// code of the view's error, so the cause is reported, not replaced.
     View {
@@ -259,8 +268,11 @@ impl PolyError {
             PolyError::Numeric(_) => "scan.poly.numeric",
             PolyError::Allocation => "scan.poly.allocation",
             PolyError::BudgetExceeded { .. } => "scan.poly.budget_exceeded",
+            PolyError::Cancelled => "scan.poly.cancelled",
             PolyError::WorkerFailed => "scan.poly.worker_failed",
             PolyError::Inconsistent => "scan.poly.inconsistent",
+            PolyError::RuleRequired => "scan.poly.rule_required",
+            PolyError::MissingSensorOrigin { .. } => "scan.cloud.missing_sensor_origin",
             PolyError::View { .. } => "scan.poly.view",
             PolyError::EmptyMesh { .. } => "scan.poly.empty_mesh",
         }
@@ -277,6 +289,7 @@ impl fmt::Display for PolyError {
             }
             PolyError::Index(e) => write!(f, "{}: {e}", self.code()),
             PolyError::Numeric(e) => write!(f, "{}: {e}", self.code()),
+            PolyError::MissingSensorOrigin { scan } => write!(f, "{}: input scan {scan}", self.code()),
             PolyError::View { code } => write!(f, "{}: {code}", self.code()),
             PolyError::EmptyMesh { candidates, ok_fans } => {
                 write!(f, "{}: no triangle kept ({candidates} candidates, {ok_fans} ok fans)", self.code())

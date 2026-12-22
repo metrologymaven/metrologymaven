@@ -90,6 +90,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "decide.bind_rule@1",
     "decide.change_rule@1",
     "decide.set_default_rule@1",
+    "export.mesh_3mf@1",
     "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
@@ -876,8 +877,11 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
         for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+            values.entry(id).or_insert_with(|| (crate::interop::IMPORTED_VALUE, Arc::new(value.clone())));
         }
+        // The elements name their import by the digest of its provenance.
+        let (id, record) = crate::interop::import_record(body)?;
+        values.entry(id).or_insert_with(|| (crate::interop::IMPORT_RECORD, Arc::new(record.clone())));
         return Ok(());
     }
     let brought = match kind {
