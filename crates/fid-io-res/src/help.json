@@ -16,17 +16,17 @@
       "example": {"stages": "active", "target_dir": "root:work"}
     },
     "import.results_aqdef": {
-      "example": {"source": "root:src/results.dfq", "create_missing": true}
+      "example": {"source": "root:in/results.dfq", "create_missing": true}
     },
     "import.results_csv": {
       "params": {
-        "map": "The file that says which column holds what, for example root:src/map.json. Give this or a built-in map.",
+        "map": "The file that says which column holds what, for example root:in/map.json. Give this or a built-in map.",
         "sheet": "The sheet of an Excel workbook.",
         "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import."
       },
       "example": {
-        "source": "root:src/parts.csv",
-        "map": "root:src/map.json",
+        "source": "root:in/parts.csv",
+        "map": "root:in/map.json",
         "source_software": "CMM",
         "create_missing": true
       }

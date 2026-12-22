@@ -205,7 +205,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("type", text("string")),
                         ("minLength", num(1)),
                         ("maxLength", num(MAX_FILE_PARAM_BYTES)),
-                        ("description", text("The PDF, PNG or TIFF file in an approved import folder, for example root:src/drawing.pdf.")),
+                        ("description", text("The PDF, PNG or TIFF file in an approved import folder, for example root:in/drawing.pdf.")),
                     ]),
                 ),
                 ("part_rev", id("The ID of the revision of the part.")),

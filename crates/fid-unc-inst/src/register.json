@@ -928,7 +928,7 @@
   "params_schema": {
    "type": "object",
    "examples": [
-    {"file": "root:src/gauges.csv", "origin": "Gauge list of plant 2", "taken_on": "2026-12-01"}
+    {"file": "root:in/gauges.csv", "origin": "Gauge list of plant 2", "taken_on": "2026-12-01"}
    ],
    "additionalProperties": false,
    "required": [

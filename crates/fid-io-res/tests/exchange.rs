@@ -354,7 +354,8 @@ fn a_dfq_keeps_times_and_nominals() {
 #[test]
 fn a_dfq_time_without_its_reading_is_named() {
     let read = |lines: &str| {
-        let text = format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\n{lines}");
+        let text =
+            format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\n{lines}");
         let batch = dfq::import(text.as_bytes(), &input()).unwrap();
         let of = |r: &fid_io_res::trans::model::TranscribedResult| {
             r.as_reported().measured_at.as_ref().map_or(String::new(), |t| t.escaped())

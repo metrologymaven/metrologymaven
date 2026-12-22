@@ -82,11 +82,20 @@ struct Run {
     ran: BTreeSet<String>,
 }
 
+/// A computer with a project, whose import folder is called `in` as in the documentation.
+fn computer(name: &str) -> Computer {
+    let pc = Computer::new(name);
+    let settings = pc.base.join("etc/fiducial/settings.json");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.contains(r#""id":"src""#));
+    std::fs::write(settings, text.replace(r#""id":"src""#, r#""id":"in""#)).unwrap();
+    pc.create_project();
+    pc
+}
+
 impl Run {
     fn new(name: &str) -> Run {
-        let pc = Computer::new(name);
-        pc.create_project();
-        Run { pc, schemas: schemas(), ids: BTreeMap::new(), ran: BTreeSet::new() }
+        Run { pc: computer(name), schemas: schemas(), ids: BTreeMap::new(), ran: BTreeSet::new() }
     }
 
     /// Every command of these domains has run its example or has none.
@@ -152,8 +161,7 @@ impl Run {
 
 /// A DFQ export has one value of each characteristic for a stage, so it is shown with a project of one part.
 fn one_part_as_dfq(r: &mut Run) {
-    let fifty = std::mem::replace(&mut r.pc, Computer::new("examples-dfq"));
-    r.pc.create_project();
+    let fifty = std::mem::replace(&mut r.pc, computer("examples-dfq"));
     let parts = std::fs::read_to_string(fifty.base.join("in/parts.csv")).unwrap();
     r.pc.write("parts.csv", &parts.lines().take(3).map(|l| format!("{l}\n")).collect::<String>());
     r.file(fifty.base.join("in/map.json"), "map.json");
@@ -253,11 +261,11 @@ fn the_examples_for_drawings_and_gauges_run() {
         r.pc.fid(&[&add[..], &["--revision-label", label, "--file", file]].concat())
     };
     r.file(fixture("balloon/carry_two_revs/rev_c.pdf"), "new.pdf");
-    let new = add(&r, "root:src/new.pdf", "B");
+    let new = add(&r, "root:in/new.pdf", "B");
     r.is("NEW_DRAWING_ID", &new, &["drawing_rev", "id"]);
     r.example("report.carry_drawing_balloon");
     r.file(fixture("balloon/carry_two_revs/scan_nodpi.tif"), "scan.tif");
-    let scan = add(&r, "root:src/scan.tif", "C");
+    let scan = add(&r, "root:in/scan.tif", "C");
     r.is("SHEET_ID", &scan, &["sheets", "0", "id"]);
     r.example("report.set_size_drawing_balloon");
 

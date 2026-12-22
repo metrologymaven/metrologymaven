@@ -8,7 +8,7 @@
       },
       "example": {
         "part_rev": "PART_REVISION_ID",
-        "file": "root:src/drawing.pdf",
+        "file": "root:in/drawing.pdf",
         "drawing_number": "D-100",
         "revision_label": "A"
       }
