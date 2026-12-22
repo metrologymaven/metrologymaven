@@ -15,6 +15,9 @@ on:
       - "crates/fid-xtask/src/rel/pkg_*/**"
       - "crates/fid-xtask/src/rel/same/**"
       - "crates/fid-xtask/src/page_run.rs"
+      - "crates/fid-xtask/src/plat_deploy_silent*.rs"
+      - "platform/silent-contract.toml"
+      - "fixtures/plat/deploy/silent/**"
       - "docs/cli/first-report.md"
       - "crates/fid-install/**"
       - "Cargo.lock"
@@ -59,7 +62,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -91,6 +94,13 @@ jobs:
             packaging/linux/smoke.sh "$image" stub fid-verify fid-verify --self-check
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
+          done
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            packaging/linux/unattended.sh "$image" stub target/debug/fid-xtask report
+            packaging/linux/unattended.sh "$image" dist target/debug/fid-xtask fid fid-verify
           done
       - name: Follow the page for the first report with the installed program
         run: |
@@ -317,9 +327,59 @@ jobs:
           sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
           cd /tmp
           sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          share=$(mktemp -d /tmp/mm-silent.XXXXXX)
+          mkdir "$share/work"
+          cp -R stub dist packaging platform target/debug/fid-xtask "$share/work"
+          chmod -R a+rX "$share"
+          cd "$share/work"
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
+          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: for-macos-26
+          path: macos-next.tar.gz
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
           path: dist
           if-no-files-found: error
+
+  macos-newest:
+    name: packages (macos 26)
+    # The newest Tier 1 version, with the packages built on the oldest.
+    needs: macos
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    steps:
+      - name: Get the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name for-macos-26
+          share=$(mktemp -d /tmp/mm-silent.XXXXXX)
+          tar -xzf macos-next.tar.gz -C "$share"
+          chmod -R a+rX "$share"
+          echo "WORK=$share/work" >> "$GITHUB_ENV"
+      - name: Install, run and remove as a user who is not an administrator
+        run: |
+          set -euo pipefail
+          sudo sysadminctl -addUser mmsmoke -password "$(uuidgen)" -home /Users/mmsmoke
+          sudo createhomedir -c -u mmsmoke > /dev/null
+          cd /tmp
+          for p in fid fid-verify; do
+            sudo -u mmsmoke -H "$WORK/packaging/macos/smoke.sh" "$WORK/dist" "$p" "$p" --version
+          done
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          cd "$WORK"
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
