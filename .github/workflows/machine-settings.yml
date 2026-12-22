@@ -39,9 +39,12 @@ jobs:
         with:
           shared-key: "machine-settings"
       - name: Owner, access list and reading of the settings
+        # Not from Git Bash: what is made in there belongs to the person and not to the administrators.
+        shell: pwsh
         run: cargo test --locked -p fid-store --test windows_machine_settings -- --nocapture --test-threads=1
       - name: The settings of this computer
         if: always()
+        shell: pwsh
         run: cargo test --locked -p fid-store --lib the_settings_of_this_computer -- --nocapture
       - name: What the folders of the test look like
         # The same steps as `System::new` in the test, with the access lists that come of them.

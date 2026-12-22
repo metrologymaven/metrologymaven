@@ -32,9 +32,12 @@ jobs:
         with:
           shared-key: "machine-settings"
       - name: Owner, access list and reading of the settings
+        # Not from Git Bash: what is made in there belongs to the person and not to the administrators.
+        shell: pwsh
         run: cargo test --locked -p fid-store --test windows_machine_settings -- --nocapture --test-threads=1
       - name: The settings of this computer
         if: always()
+        shell: pwsh
         run: cargo test --locked -p fid-store --lib the_settings_of_this_computer -- --nocapture
       - name: What the folders of the test look like
         # The same steps as `System::new` in the test, with the access lists that come of them.
@@ -55,3 +58,10 @@ jobs:
           Show 'a folder in it' "$d\Fiducial"
           Set-Content "$d\Fiducial\settings.json" '{}'
           Show 'a file in that' "$d\Fiducial\settings.json"
+      - name: Who owns what is made from Git Bash and from PowerShell
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory from-pwsh | Out-Null
+          & 'C:\Program Files\Git\bin\bash.exe' -c 'cmd //c mkdir from-bash'
+          'from-pwsh', 'from-bash' | ForEach-Object { "$_ belongs to $((Get-Acl $_).Owner)" }
