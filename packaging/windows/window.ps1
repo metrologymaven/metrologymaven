@@ -31,7 +31,18 @@ while (-not $shown -and $clock.Elapsed.TotalSeconds -lt 60) {
     Start-Sleep -Milliseconds 50
     $shown = Get-Process $Program -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0
 }
-if (-not $shown) { throw "window.ps1: no window of $Program within a minute" }
+if (-not $shown) {
+    # What the program says for itself, and whether it is there at all.
+    $all = @(Get-Process $Program -ErrorAction SilentlyContinue)
+    "running: $($all.Count); $($all | ForEach-Object { "id $($_.Id), $([int]($_.WorkingSet64 / 1MB)) MB, processor $($_.CPU) s" })"
+    $all | Stop-Process -Force
+    $said = Join-Path ([IO.Path]::GetTempPath()) "mm-window-$PID.err"
+    $p = Start-Process $link.TargetPath -RedirectStandardError $said -PassThru
+    $null = $p.Handle
+    if ($p.WaitForExit(20000)) { "it ends with $($p.ExitCode)" } else { 'it goes on running'; $p.Kill() }
+    Get-Content $said
+    throw "window.ps1: no window of $Program within a minute"
+}
 "window '$($shown.MainWindowTitle)' after $($clock.ElapsedMilliseconds) ms"
 Start-Sleep 5
 $shown.Refresh()
