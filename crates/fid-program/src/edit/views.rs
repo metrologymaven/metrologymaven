@@ -177,13 +177,11 @@ impl Rows<'_> {
     fn steps(&mut self, steps: &[Step], block: &str, depth: usize) {
         for (i, step) in steps.iter().enumerate() {
             let id = step.step_id;
-            let (command, title) = match &step.kind {
-                StepKind::Invoke { command, major, .. } => {
-                    let known = def_of(self.facts.manifest, command, *major).map(|d| d.title.clone());
-                    (Some(format!("{command}@{major}")), known.unwrap_or_else(|| "Unknown command".to_owned()))
-                }
-                k => (None, kind_title(k).to_owned()),
+            let command = match &step.kind {
+                StepKind::Invoke { command, major, .. } => Some(format!("{command}@{major}")),
+                _ => None,
             };
+            let title = step_title(&step.kind, self.facts.manifest);
             let bind = match &step.kind {
                 StepKind::Invoke { bind, .. } | StepKind::Call { bind, .. } => bind.clone(),
                 _ => None,
@@ -212,6 +210,16 @@ impl Rows<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+/// The registry title of a step's command, or a fixed name of its kind.
+pub fn step_title(kind: &StepKind, m: &Manifest) -> String {
+    match kind {
+        StepKind::Invoke { command, major, .. } => {
+            def_of(m, command, *major).map_or_else(|| "Unknown command".to_owned(), |d| d.title.clone())
+        }
+        k => kind_title(k).to_owned(),
     }
 }
 

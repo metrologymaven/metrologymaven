@@ -17,7 +17,7 @@ use crate::exec::retarget::StepKey;
 use crate::record::Outcome;
 use fid_bus::error::ValidationReason;
 use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, PolicyReason, PreconditionReason};
-use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
+use fid_bus::handler::{CancelToken, Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
 use fid_bus::Invocation;
 use fid_canon::{parse, CValue};
 use fid_program::interp::{OperatorInputError, RunHandle, RunInput, RunJournal};
@@ -69,6 +69,7 @@ pub struct OperatorStep<'a> {
     pub(crate) bus: &'a dyn RunBus,
     pub(crate) target: &'a RunTarget,
     pub(crate) elements: &'a mut crate::exec::cmd::Own,
+    pub(crate) cancel: &'a CancelToken,
 }
 
 /// Commits a run input as `program.answer_step@1`.
@@ -101,6 +102,12 @@ impl OperatorStep<'_> {
     /// What the step asks.
     pub fn descriptor(&self) -> Option<&OperatorDescriptor> {
         self.run.waiting().map(|(_, d)| d)
+    }
+
+    /// Whether the run was cancelled. A host that waits here for a person looks at this now and then, and
+    /// returns `true` without an answer once it is set.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     /// Hands in an answer: field name to value, a number as its text. An answer the descriptor

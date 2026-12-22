@@ -74,7 +74,7 @@ const RUN_DEF: &str = r#"{
   "branch":{"type":"string"},
   "program_digest":{"type":"string","description":"The version that ran."},
   "program_version":{"type":["integer","null"],"description":"Its number; null for a draft."},
-  "error":{"type":["object","null"],"additionalProperties":false,"required":["code","detail"],"properties":{"code":{"type":"string"},"detail":{"x-untrusted":true}}},
+  "error":{"type":["object","null"],"additionalProperties":false,"required":["advice","code","detail","text"],"properties":{"advice":{"type":["string","null"],"description":"What a person can do about it."},"code":{"type":"string"},"detail":{"x-untrusted":true},"text":{"type":"string","description":"The reason in words."}}},
   "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
@@ -90,6 +90,7 @@ const FINALISE_DEF: &str = r#"{
  "id":"project.finalise_run","major":1,"title":"Finalise run",
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
+  "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
   "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
@@ -318,6 +319,41 @@ fn recorded_inputs(
     out
 }
 
+/// The files that every run of `p` shares, each with what it holds now, which is what the program was made
+/// with. Refused if one is another file by now, or cannot be read.
+pub(crate) fn shared_files(
+    project: &dyn RunProject,
+    principal: &Principal,
+    p: &Program,
+    manifest: &Manifest,
+    elements: &Elements,
+    known: &Known,
+) -> Result<BTreeMap<String, Digest>, BusError> {
+    let mut out = BTreeMap::new();
+    for r in reads(p, manifest).into_iter().filter(|r| elements.shared.contains(&r.file)) {
+        if is_part_file(&r.command.id, &r.param) {
+            return Err(schema(&format!("not_shareable: {} is the file of a part; every run names its own", r.file)));
+        }
+        let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
+        let pin = elements.pins.get(&r.file).filter(|_| !has_placeholder(&r.file));
+        let pinned = pin.ok_or_else(|| {
+            schema(&format!("unpinned_file: the program does not say what the shared file {} holds", r.file))
+        })?;
+        let seen = known.shared.borrow().get(&r.file).copied();
+        let now = match seen {
+            Some(d) => d,
+            None => project.digest(principal, def, &r.param, &r.file)?,
+        };
+        known.shared.borrow_mut().insert(r.file.clone(), now);
+        if now != *pinned {
+            let what = format!("shared_file_changed: {} is not the file the program was made with", r.file);
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+        }
+        out.insert(r.file, now);
+    }
+    Ok(out)
+}
+
 /// Prepares `request` as run `run_id` against the program state `state` ([`prepare_run`]).
 pub fn plan(
     project: &dyn RunProject,
@@ -438,27 +474,7 @@ pub fn plan(
     if request.serial.is_none() && wants_serial(&parsed, manifest) {
         return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
     }
-    for r in reads(&parsed, manifest).into_iter().filter(|r| elements.shared.contains(&r.file)) {
-        if is_part_file(&r.command.id, &r.param) {
-            return Err(schema(&format!("not_shareable: {} is the file of a part; every run names its own", r.file)));
-        }
-        let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
-        let pin = elements.pins.get(&r.file).filter(|_| !has_placeholder(&r.file));
-        let pinned = pin.ok_or_else(|| {
-            schema(&format!("unpinned_file: the program does not say what the shared file {} holds", r.file))
-        })?;
-        let seen = known.shared.borrow().get(&r.file).copied();
-        let now = match seen {
-            Some(d) => d,
-            None => project.digest(principal, def, &r.param, &r.file)?,
-        };
-        known.shared.borrow_mut().insert(r.file.clone(), now);
-        if now != *pinned {
-            let what = format!("shared_file_changed: {} is not the file the program was made with", r.file);
-            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
-        }
-        plan.record.shared_files.insert(r.file, now);
-    }
+    plan.record.shared_files = shared_files(project, principal, &parsed, manifest, &elements, known)?;
     // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
     let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
     let mine: BTreeSet<_> =
@@ -596,6 +612,11 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
     }
+    if let Some(CValue::Obj(f)) = body.get("failure") {
+        let part = |k: &str| text(f.get(k)).map(str::to_owned).ok_or_else(|| refuse("a failure without its reason"));
+        let step = text(f.get("step")).and_then(Uuid7::parse);
+        record.failure = Some(crate::record::Failure { code: part("code")?, text: part("text")?, step });
+    }
     runs.insert(id, record);
     Ok(())
 }
@@ -696,12 +717,16 @@ impl Finalise {
         if o.contains_key("steps") && o.contains_key("steps_missing") {
             return Err(schema(&"steps and steps_missing exclude each other"));
         }
+        if o.contains_key("failure") && text(o.get("outcome")) != Some("failed") {
+            return Err(schema(&"only a failed run has a failure"));
+        }
         if let Some(CValue::Arr(rows)) = o.get("steps") {
             self.steps(view, &record, rows, text(o.get("outcome")) == Some("succeeded"))?;
         }
         let mut result = o.clone();
         result.remove("steps");
         result.remove("steps_missing");
+        result.remove("failure");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 

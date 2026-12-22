@@ -19,7 +19,8 @@
 //!
 //! The call returns when the run has ended: a `fid` process has no job that outlives it. The run's
 //! results stay on its branch. No motion gate is registered here, so a program that moves a machine
-//! stops before that step (`motion_unavailable`). The session's [`RunDesk`] answers operator steps;
+//! stops before that step (`motion_unavailable`). What a screen shows meanwhile comes through
+//! [`RunHost::show`]. The session's [`RunDesk`] answers operator steps;
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
@@ -42,12 +43,14 @@ use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::CommandRef;
-use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
+use fid_run::batch::{batch_with_runs, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
+use fid_run::play::live::{noted, BatchNow};
+use fid_run::play::said::said;
 use fid_run::{
-    execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
-    RunPlan, RunRecord, UnrecordedFile,
+    execute_run, open_run_target, run_params, run_stage, BatchPlace, FinalOutcome, Live, Progress, RunBus, RunCtx,
+    RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
 };
 use fid_types::{CommandId, SideEffect};
 use std::cell::RefCell;
@@ -244,7 +247,7 @@ pub(crate) fn run(
         Err(refusal) => return Ok(refusal),
     };
     let version = version_of(&record);
-    let (entry, branch, outcome) = one(&place, port, desk, record)??;
+    let (entry, branch, outcome) = one(&place, port, desk, record, None)??;
     let result = Some(answer(&branch, run_stage(open.namespace(), outcome.run_id), version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
@@ -273,13 +276,14 @@ fn one(
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
     record: RunRecord,
+    batch: Option<BatchPlace>,
 ) -> Result<Result<Ran, BusError>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
     let Place { composition, open, working, control } = place;
     let roots = Arc::clone(&composition.free_parts().roots);
     let pins = Arc::new(Pins::new(&record, &open.scratch(), move |handle| place_of(&roots, handle)));
     let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
-    let done = steps(&session, record, &principal, control, desk);
+    let done = steps(&session, record, &principal, control, (desk, batch));
     let back = session.attach(WORKING_BRANCH);
     let ran = done?;
     back?;
@@ -311,11 +315,20 @@ fn batch(
     };
     let (batch, runs) = read()?;
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
-    for e in batch.entries(&runs).into_iter().filter(|e| !e.is_final()) {
+    let entries = batch.entries(&runs);
+    let mut now = BatchNow::new(&batch, &entries);
+    // Resumed: the rows that are run again are open again.
+    for e in entries.iter().filter(|e| !e.is_final()) {
+        now.set(e.index.saturating_add(1), State::Pending, None, None);
+    }
+    desk.show(Live::Batch(now.clone()));
+    let count = entries.len();
+    for e in entries.into_iter().filter(|e| !e.is_final()) {
+        let row = e.index.saturating_add(1);
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
         let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
-        let note_down = |port: &mut LocalPort, what: &str, text: String| {
+        let note_down = |port: &mut LocalPort, what: &str, text: &str| {
             let note = BTreeMap::from([
                 ("batch".to_owned(), CValue::Str(id.to_string())),
                 ("index".to_owned(), CValue::Num(e.index as f64)),
@@ -328,27 +341,46 @@ fn batch(
                 _ => Err(invariant("the batch record took no note")),
             }
         };
-        match &prepared {
-            Ok(_) if changed.is_some() => note_down(port, "error", changed.clone().unwrap_or_default())?,
-            Ok(record) => note_down(port, "run", record.run_id().to_string())?,
+        // The run of the row, or why there is none.
+        let ran = match prepared {
+            Ok(_) if changed.is_some() => Err(changed.unwrap_or_default()),
+            Ok(record) => {
+                let run = record.run_id();
+                note_down(port, "run", &run.to_string())?;
+                now.set(row, State::Running, Some(run), None);
+                desk.show(Live::Batch(now.clone()));
+                let ran = one(place, port, desk, record, Some(BatchPlace { batch_id: id, row, count }))?;
+                ran.map_err(|e| format!("{e}: {}", e.detail().as_untrusted_str()))
+            }
             Err(ApiReply::Failed(e)) => {
                 let why: String = e.detail().chars().take(120).collect();
-                note_down(port, "error", format!("{}/{}: {why}", e.code(), e.reason()))?
+                Err(format!("{}/{}: {why}", e.code(), e.reason()))
             }
             Err(_) => return Err(invariant("a dry run of a run was neither tried nor refused")),
         };
-        let outcome = match prepared {
-            Ok(record) if changed.is_none() => match one(place, port, desk, record)? {
-                Ok(ran) => ran.2.outcome,
-                Err(e) => {
-                    note_down(port, "error", format!("{e}: {}", e.detail().as_untrusted_str()))?;
-                    FinalOutcome::Failed
-                }
-            },
-            Ok(_) => FinalOutcome::Failed,
-            Err(_) => FinalOutcome::Failed,
+        let outcome = match ran {
+            Ok((_, _, out)) => {
+                let state = match out.outcome {
+                    FinalOutcome::Succeeded => State::Succeeded,
+                    FinalOutcome::Failed => State::Failed,
+                    FinalOutcome::Cancelled => State::Cancelled,
+                };
+                let why = out.error.as_ref().map(|(code, detail)| said(code, detail));
+                now.set(row, state, Some(out.run_id), why);
+                out.outcome
+            }
+            Err(why) => {
+                note_down(port, "error", &why)?;
+                now.set(row, State::Failed, None, Some(noted(&why)));
+                FinalOutcome::Failed
+            }
         };
-        if outcome == FinalOutcome::Cancelled || (outcome == FinalOutcome::Failed && batch.stop_on_failure) {
+        let stop = outcome == FinalOutcome::Failed && batch.stop_on_failure;
+        if stop {
+            now.leave_out();
+        }
+        desk.show(Live::Batch(now.clone()));
+        if outcome == FinalOutcome::Cancelled || stop {
             break;
         }
     }
@@ -368,7 +400,7 @@ fn steps(
     record: RunRecord,
     principal: &Principal,
     control: &RunControl,
-    desk: &mut dyn RunDesk,
+    (desk, batch): (&mut dyn RunDesk, Option<BatchPlace>),
 ) -> Result<Result<Ran, BusError>, BusError> {
     let host = session.open.programs(session.composition.free_parts(), WORKING_BRANCH);
     let program = {
@@ -415,6 +447,7 @@ fn steps(
         gates: vec![control.gate()],
         cancel: control.token(),
         stage: run_stage(host.namespace(), record_id),
+        batch,
         host: desk,
     };
     let outcome = execute_run(&plan, &target, ctx).map_err(failed)?;
@@ -428,7 +461,11 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
     };
-    let error = o.error.as_ref().map(|(code, detail)| obj(vec![("code", text(code)), ("detail", detail.clone())]));
+    let error = o.error.as_ref().map(|(code, detail)| {
+        let why = said(code, detail);
+        let advice = why.advice.as_deref().map_or(CValue::Null, text);
+        obj(vec![("advice", advice), ("code", text(code)), ("detail", detail.clone()), ("text", text(&why.text))])
+    });
     obj(vec![
         ("branch", text(branch)),
         ("error", error.unwrap_or(CValue::Null)),

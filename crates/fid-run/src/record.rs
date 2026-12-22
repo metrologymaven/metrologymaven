@@ -117,6 +117,16 @@ pub struct InputDigest {
     pub sha256: Digest,
 }
 
+/// Why a run failed, as its outcome says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub code: String,
+    /// In words, untrusted text.
+    pub text: String,
+    /// The step it failed at; `None` if it failed before its first step or at its end.
+    pub step: Option<Uuid7>,
+}
+
 /// The record of one run (module docs). Fields are private: a record comes from
 /// [`crate::prepare_run`] or from [`RunRecord::from_value`], and the only change after
 /// preparation is naming its branch ([`RunRecord::with_branch`]).
@@ -140,6 +150,8 @@ pub struct RunRecord {
     /// The last row with an entry in the list of steps that the outcome has ([`crate::steps`]); it is no
     /// member of the record either.
     pub(crate) last_row: Option<CValue>,
+    /// Why the run failed, as its outcome says; no member of the record either.
+    pub(crate) failure: Option<Failure>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -212,6 +224,11 @@ impl RunRecord {
     /// The row of the last step that wrote an entry, once the run has ended.
     pub fn last_row(&self) -> Option<&CValue> {
         self.last_row.as_ref()
+    }
+
+    /// Why the run failed. `None` for any other run, and for a failed one of an older build.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
     }
 
     /// The files that steps read and that the record does not name, once the run has ended.
@@ -387,6 +404,7 @@ impl RunRecord {
             step_files: read_files(o, "step_files")?,
             unrecorded: BTreeSet::new(),
             last_row: None,
+            failure: None,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,

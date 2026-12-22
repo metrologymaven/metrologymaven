@@ -36,6 +36,8 @@ pub struct Choice {
     pub values: Vec<String>,
     /// A file is named by the serial, so a run needs one.
     pub needs_serial: bool,
+    /// Why no run of it can succeed now, in words. It stays on the screen and cannot be chosen.
+    pub blocked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub enum PickError {
     /// The value of this parameter is missing.
     ValueMissing(String),
     SerialMissing,
+    /// No run of the program can succeed now; the reason in words.
+    Blocked(String),
 }
 
 impl PickError {
@@ -66,6 +70,7 @@ impl PickError {
             PickError::FileMissing(_) => "FileMissing",
             PickError::ValueMissing(_) => "ValueMissing",
             PickError::SerialMissing => "SerialMissing",
+            PickError::Blocked(_) => "Blocked",
         }
     }
 }
@@ -108,6 +113,10 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
             files,
             values,
             needs_serial: *needs_serial,
+            blocked: match o.get("blocked") {
+                Some(b @ CValue::Obj(_)) => Some(text(Some(b))?.to_owned()),
+                _ => None,
+            },
             program: Uuid7::parse(text(o.get("program_id"))?)?,
             digest: text(o.get("program_digest"))?.to_owned(),
             version: *version as u32,
@@ -162,10 +171,11 @@ impl Choice {
     }
 }
 
-/// The touched program as the list read just now has it: still there, and the same version.
+/// The touched program as the list read just now has it: still there, the same version, and free to run.
 pub fn select<'a>(touched: &Choice, now: &'a [Choice]) -> Result<&'a Choice, PickError> {
     let same = |c: &&Choice| c.program == touched.program && c.digest == touched.digest;
-    now.iter().find(same).ok_or(PickError::ProgramNotReleased)
+    let found = now.iter().find(same).ok_or(PickError::ProgramNotReleased)?;
+    found.blocked.clone().map_or(Ok(found), |why| Err(PickError::Blocked(why)))
 }
 
 /// A serial as typed or scanned, checked: at most [`MAX_SERIAL_CHARS`], no control characters,

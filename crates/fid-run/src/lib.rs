@@ -51,6 +51,8 @@ pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };
 pub use ledger::{run_started, Applied, RunEntry, RunLedger, RUN_COMMAND, RUN_STARTED};
+pub use play::live::{BatchPlace, Live};
+pub use play::said::Said;
 pub use prepare::{
     decided_lifecycle, prepare_run, sha256_stream, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags,
     RunIds, RunPlan,

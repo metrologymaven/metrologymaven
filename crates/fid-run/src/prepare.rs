@@ -351,6 +351,7 @@ pub fn prepare_run(
         step_files: BTreeMap::new(),
         unrecorded: BTreeSet::new(),
         last_row: None,
+        failure: None,
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

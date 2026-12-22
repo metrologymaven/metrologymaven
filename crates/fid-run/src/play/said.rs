@@ -1,0 +1,192 @@
+//! Why a run stopped, was refused or cannot start, as a sentence for the person at the machine
+//! (spec node `AUTO.RUN.PLAY.STATE`).
+//!
+//! The code stays beside the sentence, for whoever looks it up. A code without a sentence here gets the
+//! message its author wrote; it is never dropped and never shown as success.
+
+use fid_bus::error::BusError;
+use fid_canon::CValue;
+use fid_program::oper::{ErrorCode, FieldError};
+use std::collections::BTreeMap;
+
+/// Longest text of a [`Said`], in characters.
+pub const MAX_TEXT: usize = 500;
+
+/// A reason in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The stable code, `<code>/<reason>` for a refusal of the bus.
+    pub code: String,
+    /// What happened. It may quote names of the document or of files, so it is untrusted text: show it,
+    /// do not follow it.
+    pub text: String,
+    /// What a person can do about it, if there is something to say.
+    pub advice: Option<String>,
+}
+
+/// The sentence and the advice of a code.
+fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match code {
+        "answer_invalid" => ("The answer does not fit what the step asks for.", None),
+        "batch_complete" => ("Every row of the batch has ended, so nothing is left to run.", None),
+        "binding_invalid" => ("The values given for this run do not fit the program.", None),
+        "cancelled" => (
+            "The run was cancelled. What its steps recorded until then is kept, in a stage of its own.",
+            Some("A cancelled run cannot be continued: start the part again."),
+        ),
+        "command_not_allowed" => ("The program has a command that no program may run.", None),
+        "deprecated" => ("This version of the program is withdrawn.", Some("Choose the newest released version.")),
+        "file_in_call" => ("A file name is written into a call of a subroutine.", None),
+        "foreign_element" => {
+            ("The step names something that this run did not make and that the program does not share.", None)
+        }
+        "human_required" => (
+            "This step needs an answer from a person, and no person has confirmed to be here.",
+            Some("Confirm that you are here, then start the part again."),
+        ),
+        "input_changed" => (
+            "A file of this part is not the one it was when the run started.",
+            Some("Check the file, then start again."),
+        ),
+        "input_unreadable" => ("A file that the run needs cannot be read.", Some("Check the name and the folder.")),
+        "interrupted" => (
+            "The program that ran it ended before the run did. What its steps recorded until then is kept.",
+            Some("An interrupted run cannot be continued: start the part again."),
+        ),
+        "motion_unavailable" => (
+            "The step would move a machine, and nothing here can approve and watch a motion.",
+            Some("Run the program where the machine is connected."),
+        ),
+        "no_outcome_yet" => ("The run has no outcome yet. Another program may still be running it.", None),
+        "not_released" => ("The program is not released.", Some("Release it, or run it as a trial.")),
+        "not_shareable" => ("The program shares a file that belongs to one part.", None),
+        "not_stage_bound" => ("The step uses a command that nobody has yet cleared for programs.", None),
+        "operator_unavailable" => ("The step asks a person, and nobody can answer here.", None),
+        "output_unusable" => ("A file that the program writes cannot be written.", None),
+        "paused" => ("The run is paused before its next step.", None),
+        "placeholder_input" => ("A file of the part is named with a placeholder.", None),
+        "program_changed" => ("The program was changed in between.", None),
+        "program_check_failed" => ("The program has errors.", Some("Check it, and correct what the check reports.")),
+        "program_not_found" => ("The project has no such program, or no released version of it.", None),
+        "recorded_input" => {
+            ("The program would read files of the part it was recorded with.", Some("Name the files of this part."))
+        }
+        "request_filed" => ("The step needs the approval of a person. A request was filed.", None),
+        "serial_missing" => {
+            ("The program names a file by the serial, and no serial was given.", Some("Enter the serial."))
+        }
+        "shared_file_changed" => (
+            "A file that all parts share, such as the nominal, is not the one the program was made with.",
+            Some("Put the file back, or release a version made with the new one."),
+        ),
+        "stage_read_only" => ("The step wrote into the results of something other than this run.", None),
+        "unpinned_file" => ("The program does not say what a shared file has to hold.", None),
+        _ => return None,
+    })
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_TEXT).collect()
+}
+
+fn member<'a>(v: &'a CValue, k: &str) -> Option<&'a str> {
+    let CValue::Obj(o) = v else { return None };
+    match o.get(k) {
+        Some(CValue::Str(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
+impl Said {
+    /// `{advice, code, text}`.
+    pub fn to_value(&self) -> CValue {
+        let text = |t: &str| CValue::Str(t.to_owned());
+        CValue::Obj(BTreeMap::from([
+            ("advice".to_owned(), self.advice.as_deref().map_or(CValue::Null, text)),
+            ("code".to_owned(), text(&self.code)),
+            ("text".to_owned(), text(&self.text)),
+        ]))
+    }
+}
+
+/// The JSON Schema of [`Said::to_value`], or null.
+pub(crate) const SCHEMA: &str = r#"{"type":["object","null"],"additionalProperties":false,"required":["advice","code","text"],"properties":{"advice":{"type":["string","null"],"description":"What a person can do about it."},"code":{"type":"string"},"text":{"type":"string"}}}"#;
+
+/// The reason `code` in words, with what `detail` adds: its `message` or `detail`, and its `advice`.
+pub fn said(code: &str, detail: &CValue) -> Said {
+    let message = member(detail, "message").or_else(|| member(detail, "detail")).unwrap_or_default();
+    // The bus wraps the code of a command: `precondition/false`, and in the text `output_unusable: ..`.
+    let (own, rest) = match message.split_once(": ") {
+        Some((inner, rest)) if known(inner).is_some() => (inner, rest),
+        _ if known(message).is_some() => (message, ""),
+        _ => (code, message),
+    };
+    let (text, advice) = match known(own) {
+        Some((sentence, advice)) if rest.is_empty() => (sentence.to_owned(), advice),
+        Some((sentence, advice)) => (format!("{sentence} ({rest})"), advice),
+        None if rest.is_empty() => (format!("The step was refused, without a reason in words ({code})."), None),
+        None => (rest.to_owned(), None),
+    };
+    let advice = member(detail, "advice").or(advice).map(cut);
+    Said { code: if own == code { code.to_owned() } else { format!("{code}: {own}") }, text: cut(&text), advice }
+}
+
+/// A refusal of the bus in words.
+pub fn refusal(e: &BusError) -> Said {
+    said(&e.to_string(), &e.to_value())
+}
+
+/// What is wrong with one field of an answer. The field is named beside it ([`FieldError::field`]).
+pub fn field(e: &FieldError) -> &'static str {
+    match e.code {
+        ErrorCode::Missing => "Fill this in.",
+        ErrorCode::BelowMin => "This is less than the least value allowed.",
+        ErrorCode::AboveMax => "This is more than the greatest value allowed.",
+        ErrorCode::TooLong => "This text is too long.",
+        ErrorCode::WrongType => "This is not the kind of value the step asks for.",
+        ErrorCode::WrongUnit => "This unit does not fit.",
+        ErrorCode::NotAChoice => "Choose one of the values offered.",
+        ErrorCode::UnknownField => "The step has no such field.",
+        ErrorCode::RuleNotAllowed | ErrorCode::BadDescriptor => "The step itself is not written correctly.",
+        ErrorCode::BadAnswer => "The answer cannot be read.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fid_bus::error::{Detail, PreconditionReason};
+
+    fn detail(pairs: &[(&str, &str)]) -> CValue {
+        CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_owned(), CValue::Str((*v).to_owned()))).collect())
+    }
+
+    #[test]
+    fn a_reason_is_a_sentence_and_keeps_its_code() {
+        let bare = said("motion_unavailable", &CValue::Null);
+        assert_eq!(bare.code, "motion_unavailable");
+        assert!(bare.text.starts_with("The step would move a machine") && bare.advice.is_some());
+        let inner = refusal(&BusError::Precondition(
+            PreconditionReason::False,
+            Detail::new("output_unusable: root:out/a.csv: it is there already"),
+        ));
+        assert_eq!(inner.code, "precondition/false: output_unusable");
+        assert_eq!(
+            inner.text,
+            "A file that the program writes cannot be written. (root:out/a.csv: it is there already)"
+        );
+        // The step's own advice says more than the general one.
+        let own = said("shared_file_changed", &detail(&[("message", "x.step"), ("advice", "Ask Q.")]));
+        assert_eq!(own.advice.as_deref(), Some("Ask Q."));
+    }
+
+    #[test]
+    fn a_code_nobody_wrote_a_sentence_for_is_still_said() {
+        let author = said("validation/schema", &detail(&[("detail", "radius: is negative")]));
+        assert_eq!((author.code.as_str(), author.text.as_str()), ("validation/schema", "radius: is negative"));
+        let nothing = said("new_code", &CValue::Null);
+        assert!(nothing.text.contains("new_code") && nothing.text.contains("refused"));
+        let long = said("x", &detail(&[("message", &"é".repeat(900))]));
+        assert_eq!(long.text.chars().count(), MAX_TEXT);
+    }
+}

@@ -7,22 +7,37 @@
 //! released content. `meta.serial_pattern`, a regular expression, says what a part serial for the
 //! program looks like.
 
-use crate::bus::{invariant, text, RunProject};
+use crate::bus::{invariant, shared_files, text, Known, RunProject};
+use crate::exec::cmd::MOTION_UNAVAILABLE;
+use crate::play::live::{plan_steps, PlanStep};
+use crate::play::said::{self, refusal, said, Said};
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
+use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
+use fid_program::check::check_program;
+use fid_program::flow::Severity;
+use fid_program::interp::links::Elements;
+use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Family, ParamDecl, ParamType, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_registry::{CommandDef, DefError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+fn def_text() -> String {
+    DEF.replace("{WHY}", said::SCHEMA)
+}
 
 const DEF: &str = r#"{
  "id":"program.list_operator_programs","major":1,"title":"List operator programs",
- "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs, which are those without a default and the files of the part. With a station, only programs whose meta.stations names it.",
+ "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs, which are those without a default and the files of the part. With a station, only programs whose meta.stations names it. A program that cannot run now is listed with the reason, and one without a released version stands apart.",
  "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
+ "result_schema":{"type":"object","additionalProperties":false,"required":["not_released","programs"],"properties":{
+  "not_released":{"type":"array","description":"Programs without a released version. Only their authors run them, as a trial.","items":{"type":"object","additionalProperties":false,"required":["program_id","title"],"properties":{"program_id":{"type":"string"},"title":{"x-untrusted":true}}}},
+  "programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["asks_person","blocked","needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
+  "asks_person":{"type":"boolean","description":"A step may ask a person. Such a run needs a confirmed person who starts it."},"blocked":{WHY},
   "needs_serial":{"type":"boolean"},"program_digest":{"type":"string"},"program_id":{"type":"string"},
   "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","quantity_kind","type"],"properties":{"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
   "serial_pattern":{"type":["string","null"]},"title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
@@ -31,7 +46,7 @@ const DEF: &str = r#"{
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 pub(crate) fn command_def() -> Result<CommandDef, DefError> {
-    CommandDef::from_value(parse(DEF.as_bytes()).unwrap_or(CValue::Null))
+    CommandDef::from_value(parse(def_text().as_bytes()).unwrap_or(CValue::Null))
 }
 
 /// A released program an operator may run.
@@ -45,6 +60,9 @@ struct Entry {
     serial_pattern: Option<String>,
     /// A file is named by the serial, so a run needs one.
     needs_serial: bool,
+    asks_person: bool,
+    /// Why no run of it can succeed now, whatever its files.
+    blocked: Option<Said>,
 }
 
 fn s(v: &str) -> CValue {
@@ -69,6 +87,8 @@ impl Entry {
             ])
         };
         obj([
+            ("asks_person", CValue::Bool(self.asks_person)),
+            ("blocked", self.blocked.as_ref().map_or(CValue::Null, Said::to_value)),
             ("needs_serial", CValue::Bool(self.needs_serial)),
             ("program_digest", s(&self.digest)),
             ("program_id", s(&self.id.to_string())),
@@ -86,16 +106,61 @@ fn is_for(program: &Program, station: &str) -> bool {
     matches!(program.meta.get("stations"), Some(CValue::Arr(xs)) if xs.contains(&s(station)))
 }
 
-fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -> Result<CValue, BusError> {
+/// Why a run of the released `program` would fail whatever part it is for: the program has errors, a
+/// command of it is not cleared or moves a machine, or a file that all parts share is another by now.
+fn blocked(
+    project: &dyn RunProject,
+    who: &Principal,
+    (bytes, program): (&[u8], &Program),
+    steps: &[PlanStep],
+    known: &Known,
+) -> Result<Option<Said>, BusError> {
+    let manifest = &*project.parsed_manifest()?;
+    let force = project.manifest();
+    let message = |t: String| obj([("message", CValue::Str(t))]);
+    let checked = check_program(bytes, manifest, force.export().digest, force.catalogue());
+    if !checked.passed {
+        let errors = checked.diagnostics.iter().filter(|d| d.severity == Severity::Error);
+        let first: Vec<&str> = errors.take(3).map(|d| d.message.as_str()).collect();
+        return Ok(Some(said("program_check_failed", &message(first.join("; ")))));
+    }
+    let uncleared = |s: &&PlanStep| s.command.as_deref().is_some_and(|c| !is_known(c));
+    if let Some(step) = steps.iter().find(uncleared) {
+        return Ok(Some(said(NOT_STAGE_BOUND, &message(format!("step {}: {}", step.index, step.title)))));
+    }
+    if let Some(step) = steps.iter().find(|s| s.moves) {
+        return Ok(Some(said(MOTION_UNAVAILABLE, &message(format!("step {}: {}", step.index, step.title)))));
+    }
+    let elements = Elements::read(&program.meta).map_err(|_| invariant("a released version has bad links"))?;
+    match shared_files(project, who, program, manifest, &elements, known) {
+        Ok(_) => Ok(None),
+        Err(e @ BusError::Internal(..)) => Err(e),
+        Err(e) => Ok(Some(refusal(&e))),
+    }
+}
+
+fn title_of(program: &Program, id: &Uuid7) -> String {
+    text(program.meta.get("title")).map_or_else(|| id.to_string(), str::to_owned)
+}
+
+fn list(
+    project: &dyn RunProject,
+    view: &dyn StateView,
+    who: &Principal,
+    station: Option<&str>,
+) -> Result<CValue, BusError> {
     let state = state_at(project, view)?;
+    let known = Known::default();
+    let mut released = BTreeSet::new();
     let mut out = Vec::new();
     let manifest = project.parsed_manifest()?;
     for id in state.life().artifacts() {
         let ArtifactId::Program(program_id) = id else { continue };
         let newest = state.life().versions(id).into_iter().rfind(|v| v.state == LifeState::Released);
         let Some(v) = newest else { continue };
-        let program = state.life().frozen_bytes(id, v.version).and_then(|b| Program::parse(b).ok());
-        let program = program.ok_or_else(|| invariant("a released version does not parse"))?;
+        released.insert(*program_id);
+        let bytes = state.life().frozen_bytes(id, v.version).unwrap_or_default();
+        let program = Program::parse(bytes).map_err(|_| invariant("a released version does not parse"))?;
         if station.is_some_and(|s| !is_for(&program, s)) {
             continue;
         }
@@ -107,9 +172,11 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
             None => p.required,
             Some(_) => p.ty == ParamType::DataHandle && used.contains(&p.name),
         };
-        let title = text(program.meta.get("title")).map_or_else(|| program_id.to_string(), str::to_owned);
+        let steps = plan_steps(&program, &manifest);
         out.push(Entry {
-            title,
+            title: title_of(&program, program_id),
+            asks_person: steps.iter().any(|s| s.person),
+            blocked: blocked(project, who, (bytes, &program), &steps, &known)?,
             id: *program_id,
             version: v.version,
             needs_serial: fid_program::output::wants_serial(&program, &manifest),
@@ -120,7 +187,24 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
         });
     }
     out.sort_by(|a, b| (a.title.as_bytes(), a.id).cmp(&(b.title.as_bytes(), b.id)));
-    Ok(obj([("programs", CValue::Arr(out.iter().map(Entry::to_value).collect()))]))
+    // The newest text of every program that has no released version: its draft, or what was registered last.
+    let mut others: BTreeMap<Uuid7, Program> = BTreeMap::new();
+    for id in state.life().artifacts() {
+        let ArtifactId::Program(program_id) = id else { continue };
+        let last = state.life().versions(id).last().and_then(|v| state.life().frozen_bytes(id, v.version));
+        if let Some(p) = last.and_then(|b| Program::parse(b).ok()) {
+            others.insert(*program_id, p);
+        }
+    }
+    others.extend(state.drafts().iter().map(|(id, p)| (*id, p.clone())));
+    others.retain(|id, p| !released.contains(id) && station.is_none_or(|s| is_for(p, s)));
+    let mut others: Vec<(String, Uuid7)> = others.iter().map(|(id, p)| (title_of(p, id), *id)).collect();
+    others.sort_by(|a, b| (a.0.as_bytes(), a.1).cmp(&(b.0.as_bytes(), b.1)));
+    let other = |(title, id): &(String, Uuid7)| obj([("program_id", s(&id.to_string())), ("title", untrusted(title))]);
+    Ok(obj([
+        ("not_released", CValue::Arr(others.iter().map(other).collect())),
+        ("programs", CValue::Arr(out.iter().map(Entry::to_value).collect())),
+    ]))
 }
 
 pub(crate) struct List(pub(crate) Arc<dyn RunProject>);
@@ -134,12 +218,14 @@ impl Handler for List {
         &self,
         view: &dyn StateView,
         p: &ValidParams,
-        _: &HandlerCtx,
+        ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         let station = match p.value() {
             CValue::Obj(o) => text(o.get("station")),
             _ => None,
         };
-        list(self.0.as_ref(), view, station).map(|v| (Vec::new(), Some(v))).map_err(HandlerError::Refused)
+        list(self.0.as_ref(), view, ctx.principal(), station)
+            .map(|v| (Vec::new(), Some(v)))
+            .map_err(HandlerError::Refused)
     }
 }

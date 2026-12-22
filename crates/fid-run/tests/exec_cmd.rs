@@ -16,9 +16,9 @@ use fid_program::{Arg, Binding, Program, StepKind, Uuid7};
 use fid_registry::{Catalogue, CommandRef, Manifest};
 use fid_run::play::answer::OperatorStep;
 use fid_run::{
-    execute_run, open_run_target, BindingSource, FinalOutcome, GateDecision, Outcome, ProgramRef, Progress, RunBus,
-    RunCtx, RunFlags, RunHost, RunOutcome, RunRecord, StepGate, StepInfo, StepKey, StepResult, MOTION_UNAVAILABLE,
-    OPERATOR_UNAVAILABLE,
+    execute_run, open_run_target, BatchPlace, BindingSource, FinalOutcome, GateDecision, Live, Outcome, ProgramRef,
+    Progress, RunBus, RunCtx, RunFlags, RunHost, RunOutcome, RunRecord, StepGate, StepInfo, StepKey, StepResult,
+    MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,
 };
 use fid_types::{Digest, SideEffect};
 use std::cell::{Cell, RefCell};
@@ -115,6 +115,7 @@ impl RunBus for Bus {
 struct Host {
     events: Vec<RunEvent>,
     stages: Vec<String>,
+    shown: Vec<Live>,
     waits: usize,
     /// Released after this many waits.
     open_after: Option<(usize, Rc<Cell<bool>>)>,
@@ -125,6 +126,9 @@ impl RunHost for Host {
     fn event(&mut self, e: &RunEvent, p: Option<Progress>) {
         self.events.push(e.clone());
         self.stages.extend(p.map(|p| p.stage()));
+    }
+    fn show(&mut self, live: Live) {
+        self.shown.push(live);
     }
     fn wait(&mut self, _: &str) {
         self.waits += 1;
@@ -177,6 +181,7 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
         gates,
         cancel,
         stage: "0190eeee-0000-5000-8000-000000000001".into(),
+        batch: Some(BatchPlace { batch_id: id(1), row: 4, count: 12 }),
         host,
     };
     let out = execute_run(&plan, &target, ctx).unwrap();
@@ -457,4 +462,64 @@ fn a_step_that_failed_after_its_entry_names_it() {
     let [CValue::Obj(row)] = rows.as_slice() else { panic!("{rows:?}") };
     assert!(matches!(&row["entry"], CValue::Str(s) if s.starts_with("sha256:")), "{row:?}");
     assert_eq!(row["result"], CValue::Null);
+}
+
+/// AUTO.RUN.PLAY.STATE: a screen is told the run with its plan, each step with what comes next and what
+/// became of it, and the end; a run that did not succeed says why in words, also in its outcome.
+#[test]
+fn a_screen_beside_the_run_is_told_everything() {
+    let (bus, mut host) = (Bus::default(), Host::default());
+    let out = go(&ten(), &bus, &mut host, vec![], CancelToken::never());
+    let [Live::Run(run), steps @ .., Live::Ended(end)] = host.shown.as_slice() else { panic!("{:?}", host.shown) };
+    assert_eq!((run.run_id, run.trial, run.program_version, run.steps.len()), (out.run_id, true, None, 10));
+    assert_eq!(run.batch.map(|b| (b.row, b.count)), Some((4, 12)));
+    assert!(run.steps.iter().all(|s| !s.title.is_empty() && s.title != "Unknown command" && !s.moves));
+    assert_eq!(steps.len(), 20);
+    for (i, pair) in steps.chunks(2).enumerate() {
+        let [Live::Step(now), Live::Done(done)] = pair else { panic!("{pair:?}") };
+        assert_eq!((now.index, done.index), (i + 1, i + 1));
+        assert_eq!(now.ahead.next.first().map(|n| n.index), (i < 9).then_some(i + 2));
+        assert!(done.entry.is_some() && done.failed.is_none());
+    }
+    assert_eq!((end.outcome, end.steps_run, &end.why), (Outcome::Succeeded, 10, &None));
+    let CValue::Obj(sent) = bus.outcomes.borrow()[0].clone() else { panic!() };
+    assert!(!sent.contains_key("failure"));
+
+    let (bus, mut host) = (Bus::default(), Host::default());
+    go(&motion(), &bus, &mut host, vec![], CancelToken::never());
+    let Some(Live::Run(run)) = host.shown.first() else { panic!() };
+    assert!(run.steps[4].moves);
+    let [.., Live::Done(done), Live::Ended(end)] = host.shown.as_slice() else { panic!() };
+    assert_eq!((done.index, done.entry, end.failed_index), (5, None, Some(5)));
+    assert_eq!(done.failed, end.why);
+    let why = end.why.as_ref().unwrap();
+    assert!(why.code == MOTION_UNAVAILABLE && why.text.starts_with("The step would move a machine"), "{why:?}");
+    let CValue::Obj(sent) = bus.outcomes.borrow()[0].clone() else { panic!() };
+    let CValue::Obj(failure) = &sent["failure"] else { panic!() };
+    assert_eq!(failure["code"], CValue::Str(MOTION_UNAVAILABLE.into()));
+    assert_eq!(failure["step"], CValue::Str(id(5).to_string()));
+    assert_eq!(failure["text"], CValue::Str(why.text.clone()));
+
+    let source = Rc::new(CancelSource::new());
+    let token = source.token();
+    let (bus, mut host) = (Bus { during: Some((4, source)), ..Bus::default() }, Host::default());
+    go(&ten(), &bus, &mut host, vec![], token);
+    let [.., Live::Done(done), Live::Ended(end)] = host.shown.as_slice() else { panic!() };
+    assert_eq!((done.index, done.failed.is_none(), end.outcome), (4, true, Outcome::Cancelled));
+    assert_eq!(end.why.as_ref().unwrap().code, "cancelled");
+    let CValue::Obj(sent) = bus.outcomes.borrow()[0].clone() else { panic!() };
+    assert!(!sent.contains_key("failure"), "a cancelled run did not fail");
+}
+
+/// A run that fails before its first step is told, too: the run, then its end.
+#[test]
+fn a_run_that_never_began_ends_on_the_screen() {
+    let mut p = ten();
+    p.meta.insert("shared_elements".into(), CValue::Str("no list".into()));
+    let (bus, mut host) = (Bus::default(), Host::default());
+    let out = go(&p, &bus, &mut host, vec![], CancelToken::never());
+    assert_eq!((failure(&out).1, sent(&bus)), (None, 0));
+    let [Live::Run(_), Live::Ended(end)] = host.shown.as_slice() else { panic!("{:?}", host.shown) };
+    assert_eq!((end.outcome, end.failed_index), (Outcome::Failed, None));
+    assert!(end.why.is_some());
 }

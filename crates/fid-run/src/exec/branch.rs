@@ -61,6 +61,8 @@
 //! Determinism D0 apart from the run ID and the branch name derived from it. No floating
 //! point, no clock, no randomness.
 
+use crate::exec::retarget::StepKey;
+use crate::play::said::Said;
 use crate::prepare::RunPlan;
 use crate::record::{run_branch, Outcome, RunRecord};
 use crate::steps::SentStep;
@@ -449,15 +451,17 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
-    finalise_with(bus, target, outcome, None)
+    finalise_with(bus, target, outcome, None, None)
 }
 
-/// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109).
+/// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109), and
+/// with why the run failed and at which step.
 pub(crate) fn finalise_with(
     bus: &dyn RunBus,
     target: &RunTarget,
     outcome: FinalOutcome,
     steps: Option<Result<&[SentStep], &str>>,
+    failure: Option<(&Said, Option<&StepKey>)>,
 ) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
     let missing = || {
@@ -483,6 +487,17 @@ pub(crate) fn finalise_with(
     if !files.is_empty() {
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
+    }
+    if let Some((why, step)) = failure {
+        // A code with its reason has at most 200 characters; what the interpreter gives is shorter.
+        let code: String = why.code.chars().take(200).collect();
+        let text = |t: &str| CValue::Str(t.to_owned());
+        let failure = BTreeMap::from([
+            ("code".to_owned(), text(&code)),
+            ("step".to_owned(), step.map_or(CValue::Null, |k| text(&k.step_id.to_string()))),
+            ("text".to_owned(), text(&why.text)),
+        ]);
+        params.insert("failure".to_owned(), CValue::Obj(failure));
     }
     match steps {
         Some(Ok(steps)) => {

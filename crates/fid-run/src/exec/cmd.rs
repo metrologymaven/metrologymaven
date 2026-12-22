@@ -40,6 +40,8 @@
 use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
+use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
+use crate::play::said::{said, Said};
 use crate::prepare::RunPlan;
 use crate::record::RunRecord;
 use crate::steps::{listable, SentStep};
@@ -67,6 +69,7 @@ use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The stop code of an M1 step no gate handles (REQ-005).
 pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
@@ -105,6 +108,9 @@ pub trait RunHost {
     }
     /// The steps the run sent, each with the entry it wrote. Called once, when its last step has ended.
     fn sent(&mut self, _steps: &[SentStep]) {}
+    /// What a screen beside the run has to show ([`crate::play::live`]). It is the host's own: it may send
+    /// it to another thread, and the run goes on when this returns.
+    fn show(&mut self, _: Live) {}
 }
 
 /// What a run is executed with, besides its plan and target.
@@ -120,6 +126,8 @@ pub struct RunCtx<'a> {
     pub cancel: CancelToken,
     /// The ID of the run's stage ([`crate::run_stage`]).
     pub stage: String,
+    /// The row of a batch that the run is for.
+    pub batch: Option<BatchPlace>,
     pub host: &'a mut dyn RunHost,
 }
 
@@ -202,6 +210,8 @@ struct TargetBus<'a> {
     stage: OwnStage,
     /// The steps sent so far (decision D-109).
     sent: Vec<SentStep>,
+    /// The entry of the last of them, for who watches.
+    wrote: Rc<RefCell<Option<(StepKey, Digest)>>>,
 }
 
 /// An input of the run has changed since it started.
@@ -372,6 +382,7 @@ impl StepBus for TargetBus<'_> {
             (StepReply::Computed { result }, None) => fid_canon::digest(result).ok().map(|d| Digest::from_bytes(d.0)),
             _ => None,
         };
+        *self.wrote.borrow_mut() = entry.map(|e| (step.step.clone(), e));
         self.sent.push(SentStep { key: step.step.clone(), entry, result });
         reply
     }
@@ -488,8 +499,18 @@ fn bus_code(e: &BusError) -> String {
 
 /// Runs `plan` on `target` to its end and writes the outcome (module docs).
 pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Result<RunOutcome, ExecError> {
-    let RunCtx { bus, program, manifest, manifest_digest, catalogue, gates: extra, cancel, stage: stage_id, host } =
-        ctx;
+    let RunCtx {
+        bus,
+        program,
+        manifest,
+        manifest_digest,
+        catalogue,
+        gates: extra,
+        cancel,
+        stage: stage_id,
+        batch,
+        host,
+    } = ctx;
     let mut chain: Vec<Box<dyn StepGate>> = vec![Box::new(RetargetGuard::from_plan(plan))];
     chain.extend(extra);
     let gates: Gates = Rc::new(RefCell::new(chain));
@@ -499,6 +520,17 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         principal: target.principal().reference(),
         branch: target.branch().to_owned(),
     };
+    let place: BTreeMap<Uuid7, usize> =
+        plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
+    let wrote = Rc::new(RefCell::new(None));
+    let route = match Program::parse(program) {
+        Ok(p) => {
+            host.show(Live::Run(Arc::new(RunInfo::new(&plan.record, &stage_id, batch, &p, manifest))));
+            Route::new(&p, &place)
+        }
+        Err(_) => Route::default(),
+    };
+    let mut desk = Desk { host, place: &place, route, last: None, wrote: Rc::clone(&wrote) };
     let recorded = Program::parse(program).ok().and_then(|p| RecordedStage::read(&p.meta).ok().flatten());
     let elements = match bus.known_identities() {
         Ok(before) => Program::parse(program).map_err(|e| (e.code().to_owned(), CValue::Null)).and_then(|p| {
@@ -506,22 +538,24 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         }),
         Err(e) => Err((bus_code(&e), e.to_value())),
     };
-    let not_started = |error| {
-        finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])))?;
-        let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
-        Ok(RunOutcome {
-            run_id,
-            outcome,
+    let not_started = |desk: Desk<'_>, error: (String, CValue)| {
+        let why = said(&error.0, &error.1);
+        finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Some((&why, None)))?;
+        let out = RunOutcome {
+            run_id: target.run_id(),
+            outcome: FinalOutcome::Failed,
             failed_step: None,
             error: Some(error),
             steps_run: 0,
             unrecorded_files: Vec::new(),
             steps_missing: None,
-        })
+        };
+        desk.ended(&out, Some(why));
+        Ok(out)
     };
     let elements = match elements {
         Ok(own) => own,
-        Err(error) => return not_started(error),
+        Err(error) => return not_started(desk, error),
     };
     let started = Interpreter::start(RunArgs {
         program,
@@ -543,10 +577,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let mut run = match started {
         Ok(run) => run,
-        Err(e) => return not_started((e.code().to_owned(), start_detail(&e))),
+        Err(e) => return not_started(desk, (e.code().to_owned(), start_detail(&e))),
     };
-    let place: BTreeMap<Uuid7, usize> =
-        plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
     let mut port = TargetBus {
         bus,
         target,
@@ -555,10 +587,10 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         elements,
         stage,
         sent: Vec::new(),
+        wrote,
     };
-    let mut last = None;
     let end = loop {
-        match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {
+        match run.run(&mut Ports { bus: &mut port, events: &mut |e| desk.tell(e) }) {
             RunState::Ended(end) => break end,
             RunState::Ready => {}
             RunState::Held { key, reason } => {
@@ -568,24 +600,25 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
                         run.release();
                     }
                     GateDecision::Stop(code, detail) => {
-                        run.stop_waiting(stop(code, detail), &mut |e| tell(host, &place, &mut last, e));
+                        run.stop_waiting(stop(code, detail), &mut |e| desk.tell(e));
                     }
-                    GateDecision::Hold(_) => host.wait(&reason),
+                    GateDecision::Hold(_) => desk.host.wait(&reason),
                 }
             }
             RunState::Waiting { key } => {
                 let person = target.principal().kind() == PrincipalKind::Human;
-                let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements: &mut port.elements };
+                let elements = &mut port.elements;
+                let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements, cancel: &cancel };
                 let refused = if !person {
                     Some((HUMAN_REQUIRED, "only a person answers an operator step"))
-                } else if !host.operator(&mut step) {
+                } else if !desk.host.operator(&mut step) {
                     Some((OPERATOR_UNAVAILABLE, "this host has no operator to answer the step"))
                 } else {
                     None
                 };
                 if let Some((code, text)) = refused {
                     let stop = stop(code, message(text));
-                    run.stop_waiting(stop, &mut |e| tell(host, &place, &mut last, e));
+                    run.stop_waiting(stop, &mut |e| desk.tell(e));
                 }
             }
         }
@@ -593,30 +626,36 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     let steps_run = run.executed().len();
     let (outcome, failed_step, error) = match end {
         RunEnd::Cancelled => (FinalOutcome::Cancelled, None, None),
-        RunEnd::Completed => match at_end(&gates, &cancel, host) {
+        RunEnd::Completed => match at_end(&gates, &cancel, desk.host) {
             Ok(outcome) => (outcome, None, None),
             Err((code, detail)) => (FinalOutcome::Failed, None, Some((code.to_owned(), detail))),
         },
         RunEnd::Stopped(code, key) | RunEnd::Failed(code, key) => {
-            let error = last.take().unwrap_or((code, CValue::Null));
+            let error = desk.last.take().unwrap_or((code, CValue::Null));
             (FinalOutcome::Failed, Some(key), Some(error))
         }
     };
-    host.sent(&port.sent);
+    desk.host.sent(&port.sent);
+    let why = match (&error, outcome) {
+        (Some((code, detail)), _) => Some(said(code, detail)),
+        (None, FinalOutcome::Cancelled) => Some(said("cancelled", &CValue::Null)),
+        (None, _) => None,
+    };
+    let failure = error.as_ref().and(why.as_ref()).map(|w| (w, failed_step.as_ref()));
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match listable(&port.sent) {
-        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps))),
+        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), failure),
         Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
     let steps_missing = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
             let why = e.detail().as_untrusted_str();
-            finalise_with(bus, target, outcome, Some(Err(why)))?;
+            finalise_with(bus, target, outcome, Some(Err(why)), failure)?;
             Some(why.to_owned())
         }
         listed => listed.map(|_| None)?,
     };
-    Ok(RunOutcome {
+    let out = RunOutcome {
         run_id: target.run_id(),
         outcome,
         failed_step,
@@ -624,18 +663,56 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
         steps_missing,
-    })
+    };
+    desk.ended(&out, why);
+    Ok(out)
 }
 
-/// Hands an event to the host, with the step's place when it starts, and keeps why the run stopped.
-fn tell(host: &mut dyn RunHost, place: &BTreeMap<Uuid7, usize>, last: &mut Option<(String, CValue)>, e: &RunEvent) {
-    let started = e.step.as_ref().filter(|_| matches!(e.kind, RunEventKind::Started));
-    let progress =
-        started.and_then(|k| Some(Progress { index: *place.get(&k.step_id)?, count: place.len(), step: k.step_id }));
-    if let RunEventKind::Stopped { code, detail } = &e.kind {
-        *last = Some((code.clone(), detail.clone()));
+/// The host, and what the run tells it.
+struct Desk<'a> {
+    host: &'a mut dyn RunHost,
+    place: &'a BTreeMap<Uuid7, usize>,
+    route: Route,
+    /// Why the run stopped.
+    last: Option<(String, CValue)>,
+    wrote: Rc<RefCell<Option<(StepKey, Digest)>>>,
+}
+
+impl Desk<'_> {
+    /// Hands an event to the host, with the step's place when it starts, and keeps why the run stopped.
+    fn tell(&mut self, e: &RunEvent) {
+        let at = e.step.as_ref().and_then(|k| Some((k, *self.place.get(&k.step_id)?)));
+        let started = at.filter(|_| matches!(e.kind, RunEventKind::Started));
+        let progress = started.map(|(k, index)| Progress { index, count: self.place.len(), step: k.step_id });
+        let failed = match &e.kind {
+            RunEventKind::Stopped { code, detail } => {
+                self.last = Some((code.clone(), detail.clone()));
+                Some(said(code, detail))
+            }
+            _ => None,
+        };
+        self.host.event(e, progress);
+        let Some((key, index)) = at else { return };
+        let iteration = key.iteration_path.clone();
+        if started.is_some() {
+            self.host.show(Live::Step(StepNow { index, iteration, ahead: self.route.after(&key.step_id) }));
+        } else if failed.is_some() || matches!(e.kind, RunEventKind::Finished) {
+            let entry = self.wrote.borrow_mut().take().filter(|(k, _)| k == key).map(|(_, e)| e);
+            self.host.show(Live::Done(StepDone { index, iteration, entry, failed }));
+        }
     }
-    host.event(e, progress);
+
+    fn ended(self, out: &RunOutcome, why: Option<Said>) {
+        self.host.show(Live::Ended(RunClosed {
+            run_id: out.run_id,
+            outcome: out.outcome.outcome(),
+            steps_run: out.steps_run,
+            failed_index: out.failed_step.as_ref().and_then(|k| self.place.get(&k.step_id)).copied(),
+            why,
+            steps_missing: out.steps_missing.clone(),
+            unrecorded_files: out.unrecorded_files.len(),
+        }));
+    }
 }
 
 /// Asks every gate whether the run may end as `succeeded` (REQ-010).

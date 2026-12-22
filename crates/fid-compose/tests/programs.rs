@@ -15,7 +15,7 @@ use fid_kiosk::progpick::{choices, select, serial};
 use fid_program::interp::{OperatorInputError, RunEvent};
 use fid_run::play::answer::{field_errors, OperatorStep};
 use fid_run::play::control::RunControl;
-use fid_run::{Progress, RunHost};
+use fid_run::{Live, Progress, RunHost};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
 use std::path::Path;
@@ -1483,6 +1483,8 @@ struct Script {
     gone_at: Option<(usize, std::path::PathBuf)>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
+    /// What a screen beside the runs was told.
+    shown: Vec<Live>,
 }
 
 struct Desk(Arc<Mutex<Script>>, RunControl);
@@ -1516,6 +1518,9 @@ impl RunHost for Desk {
             self.1.cancel();
         }
     }
+    fn show(&mut self, live: Live) {
+        self.0.lock().unwrap().shown.push(live);
+    }
     fn wait(&mut self, reason: &str) {
         assert_eq!(reason, "paused");
         let mut s = self.0.lock().unwrap();
@@ -1527,7 +1532,9 @@ impl RunHost for Desk {
     fn operator(&mut self, step: &mut OperatorStep<'_>) -> bool {
         let mut s = self.0.lock().unwrap();
         if s.cancel_at_operator {
+            assert!(!step.is_cancelled());
             self.1.cancel();
+            assert!(step.is_cancelled());
             return true;
         }
         if s.answers.is_empty() {
@@ -1625,6 +1632,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     let (mut t, _) = open_desk(&base, true, Script::default());
     let away = run_it(&mut t, READING);
     assert_eq!(text_at(&away, &["error", "code"]).unwrap(), "operator_unavailable");
+    assert!(text_at(&away, &["error", "text"]).unwrap().starts_with("The step asks a person"));
     drop(t);
     // A script's run asks nobody, though a desk is there to answer.
     let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
@@ -1638,6 +1646,17 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     every_run_lists_its_steps(&base.join("p"));
 }
 
+/// Every state of the batch that a screen was told: the row that runs, and the state of each.
+fn batches_shown(desk: &Arc<Mutex<Script>>) -> Vec<String> {
+    let desk = desk.lock().unwrap();
+    let one = |l: &Live| {
+        let Live::Batch(b) = l else { return None };
+        let rows: Vec<_> = b.rows.iter().map(|r| r.state.as_str()).collect();
+        Some(format!("{} {}", b.current.map_or("-".to_owned(), |n| n.to_string()), rows.join(" ")))
+    };
+    desk.shown.iter().filter_map(one).collect()
+}
+
 /// AUTO.RUN.PLAY.STATE AC-2 and AC-5 for the pause, and REQ-AUTO.RUN.BATCH-007 for the cancellation.
 #[test]
 fn a_desk_pauses_and_cancels() {
@@ -1649,16 +1668,40 @@ fn a_desk_pauses_and_cancels() {
     assert_eq!((text(&ran, "outcome"), desk.lock().unwrap().holds), ("succeeded".into(), 3));
     drop(t);
     // Cancelled while step 2 runs: steps 1 and 2 stay, and no third is sent.
-    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+    let (mut t, desk) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
     let first = done(run_batch(&mut t, &id, false));
     assert_eq!(states(&first), ["cancelled", "pending", "pending"]);
+    assert_eq!(
+        batches_shown(&desk),
+        ["- pending pending pending", "1 running pending pending", "- cancelled pending pending"]
+    );
+    let cut = done(send(&mut t, "program.list_runs@1", obj(&[("batch", s(&text(&first, "batch_id")))])));
+    let Some(CValue::Arr(cut)) = field(&cut, "runs") else { panic!() };
+    assert_eq!((text(&cut[0], "reason"), field(&cut[0], "can_resume")), ("cancelled".into(), Some(CValue::Bool(true))));
+    assert!(text(&cut[0], "why").starts_with("The run was cancelled."), "{cut:?}");
+    assert!(text(&cut[0], "advice").starts_with("Resume the batch"), "{cut:?}");
     let branch = format!("run/{}", batch_rows(&first)[0].1.clone().unwrap());
     let want = ["program.run", "import.results_csv", "geo.create_point_set", "project.finalise_run"];
     assert_eq!(on(&entries(&dir), &branch), want);
     drop(t);
-    let mut t = open(&base, false);
+    let (mut t, desk) = open_desk(&base, false, Script::default());
     let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
     assert_eq!(states(&resumed), ["succeeded"; 3]);
+    let shown = batches_shown(&desk);
+    assert_eq!((shown.len(), shown[0].as_str()), (7, "- pending pending pending"));
+    assert_eq!(
+        (shown[3].as_str(), shown[6].as_str()),
+        ("2 succeeded running pending", "- succeeded succeeded succeeded")
+    );
+    // Each run says which row it is, and each of its steps what it wrote.
+    let desk = desk.lock().unwrap();
+    let runs: Vec<_> = desk.shown.iter().filter_map(|l| if let Live::Run(r) = l { r.batch } else { None }).collect();
+    assert_eq!(runs.iter().map(|b| (b.row, b.count)).collect::<Vec<_>>(), [(1, 3), (2, 3), (3, 3)]);
+    let wrote = desk.shown.iter().filter(|l| matches!(l, Live::Done(d) if d.entry.is_some())).count();
+    assert!(wrote >= 6, "{wrote}");
+    let again = done(send(&mut t, "program.list_runs@1", obj(&[])));
+    let Some(CValue::Arr(all)) = field(&again, "runs") else { panic!() };
+    assert!(all.iter().all(|r| field(r, "can_resume") == Some(CValue::Bool(false))), "{all:?}");
     assert_eq!(batch_rows(&resumed)[0].2, 1);
     drop(t);
     // Cancelled while an operator step waits.
@@ -1689,8 +1732,17 @@ fn an_operator_sees_released_programs_only() {
         programs.clone()
     };
     let titles = |v: &[CValue]| v.iter().map(|p| text_at(p, &["title", "text"]).unwrap()).collect::<Vec<_>>();
+    let waiting = |t: &mut Track| {
+        let shown = done(send(t, "program.list_operator_programs@1", obj(&[])));
+        let Some(CValue::Arr(v)) = field(&shown, "not_released") else { panic!() };
+        v.iter().map(|p| text(p, "program_id")).collect::<std::collections::BTreeSet<_>>()
+    };
     let mut t = open(&base, false);
     let all = list(&mut t, obj(&[]));
+    assert!(all.iter().all(|p| field(p, "blocked") == Some(CValue::Null)), "{all:?}");
+    assert!(all.iter().all(|p| field(p, "asks_person") == Some(CValue::Bool(true))));
+    // A draft and a program whose only version is withdrawn are there, apart.
+    assert_eq!(waiting(&mut t), [draft.clone(), id(3)].into());
     assert_eq!(titles(&all), ["bracket", "plate"]);
     assert_eq!(list(&mut t, obj(&[])), all);
     assert_eq!(titles(&list(&mut t, obj(&[("station", s("S1"))]))), ["plate"]);
@@ -1699,6 +1751,7 @@ fn an_operator_sees_released_programs_only() {
     let mut t = open(&base, true);
     done(life(&mut t, "register", &draft, &digest));
     assert_eq!(list(&mut t, obj(&[])), all);
+    assert_eq!(waiting(&mut t), [draft, id(3)].into());
 }
 
 // ------------------------------------------------------------------ VIZ.KIOSK
@@ -2462,6 +2515,13 @@ fn a_shared_file_is_fixed_and_never_the_file_of_a_part() {
     let row = CValue::Arr(vec![obj(&[input("part2")])]);
     let batch = obj(&[("bindings", row), ("program", s(&id))]);
     assert!(refused(send(&mut t, "program.run_batch@1", batch)).1.contains("shared_file_changed"));
+    // The operator is told before the part is clamped.
+    let list = done(send(&mut t, "program.list_operator_programs@1", obj(&[])));
+    let Some(CValue::Arr(listed)) = field(&list, "programs") else { panic!() };
+    assert_eq!(text_at(&listed[0], &["blocked", "code"]).unwrap(), "precondition/false: shared_file_changed");
+    assert!(text_at(&listed[0], &["blocked", "text"]).unwrap().contains("root:in/map.json"));
+    let shown = choices(&list).unwrap();
+    assert!(matches!(select(&shown[0], &shown), Err(fid_kiosk::progpick::PickError::Blocked(_))));
     assert_eq!(entries(&dir).len(), count);
 }
 
@@ -3044,6 +3104,13 @@ fn runs_and_batches_can_be_looked_up() {
     assert_eq!((lines(&limited).len(), field(&limited, "total")), (1, Some(CValue::Num(3.0))));
     assert!(lines(&list(&mut t, &[("program", s(READING))])).is_empty());
 
+    // The failed run says why and where, long after its process has ended.
+    let Some(CValue::Arr(newest)) = field(&shown, "runs") else { panic!() };
+    assert_eq!(text(&newest[0], "failed_step"), written_step(1));
+    assert!(!text(&newest[0], "why").is_empty() && !text(&newest[0], "reason").is_empty());
+    assert_eq!(field(&newest[0], "can_resume"), Some(CValue::Bool(false)));
+    assert_eq!((text_at(&newest[1], &["why"]), text_at(&newest[1], &["advice"])), (None, None));
+
     // The last entry of an ended run is that of its export, with the step.
     let ended = done(state(&mut t, &text(&single, "run_id")));
     assert_eq!((text(&ended, "state"), text(&ended, "stage")), ("succeeded".into(), text(&single, "stage")));
@@ -3065,6 +3132,8 @@ fn runs_and_batches_can_be_looked_up() {
         let mut t = tracker(h.into_transport());
         let cut = done(state(&mut t, &text(&ran, "run_id")));
         assert_eq!((text(&cut, "state").as_str(), text(&cut, "reason").as_str()), expected);
+        assert!(text(&cut, "why").ends_with('.'));
+        assert_eq!(text_at(&cut, &["advice"]).is_some(), mode == OpenMode::Write);
         // It got as far as the group. Which step wrote it, only an outcome says.
         assert_eq!(text_at(&cut, &["last_committed", "command"]).unwrap(), "project.create_group@1");
         assert_eq!(text_at(&cut, &["last_committed", "step"]), None);
