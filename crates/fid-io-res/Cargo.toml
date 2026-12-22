@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# Rows of DMIS output files (IO.DMIS.OUT) for import.results_dmis@1. Same layer.
+fid-io-dmis = { path = "../fid-io-dmis" }
 fid-gdt = { path = "../fid-gdt" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 fid-xml = { path = "../fid-xml" }

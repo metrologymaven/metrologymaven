@@ -169,7 +169,7 @@ impl Source<'_> {
 /// Match ids and slots in the journal's tree, verifying content addresses,
 /// the source reference and manifest against the import record.
 pub fn transcription_changes(project: Uuid, command: &str, body: &V) -> Result<Change> {
-    if !matches!(command, "import.results_csv@1" | "import.results_aqdef@1") {
+    if !matches!(command, "import.results_csv@1" | "import.results_aqdef@1" | "import.results_dmis@1") {
         return Err(bad());
     }
     let record = ImportEvent::from_value(get(body, "record")?).map_err(|_| bad())?;

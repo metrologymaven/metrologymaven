@@ -18,6 +18,18 @@
     "import.results_aqdef": {
       "example": {"source": "root:in/results.dfq", "create_missing": true}
     },
+    "import.results_dmis": {
+      "params": {
+        "source_software": "The program that the results come from. No statement of a DMIS file is known to name it. Files of real machines have not been tried yet; the answer names every statement that is not read.",
+        "sizes_are": "What the numbers of sizes, distances, angles and coordinates are: actuals are measured values, deviations are differences from nominal. Results of form and position need no answer; if it is needed, the refusal shows a line of the file in both readings."
+      },
+      "example": {
+        "source": "root:in/results.dmo",
+        "source_software": "CMM",
+        "sizes_are": "deviations",
+        "create_missing": true
+      }
+    },
     "import.results_csv": {
       "params": {
         "map": "The file that says which column holds what, for example root:in/map.json. Give this or a built-in map.",

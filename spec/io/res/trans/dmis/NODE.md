@@ -5,6 +5,7 @@ level: 4
 parent: IO.RES.TRANS
 kind: feature
 status: leaf
+built_in: [fid-io-res]
 phase: P1a
 size: M
 owners: []

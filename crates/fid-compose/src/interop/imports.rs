@@ -7,7 +7,8 @@ use fid_io_mesh::tmf;
 use fid_io_reg::env::import::{ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
 use fid_types::Digest;
-pub(crate) const IMPORTS: [&str; 4] = [tmf::IMPORT, cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND];
+pub(crate) const IMPORTS: [&str; 5] =
+    [tmf::IMPORT, cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND, fid_io_res::dmis::COMMAND];
 /// What an entry of the journal can hold, less room for its parameters.
 pub(super) const MAX_BODY: usize = fid_journal::verify::MAX_PAYLOAD_BYTES - (64 << 10);
 const KINDS: [&str; 5] =

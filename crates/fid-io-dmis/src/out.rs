@@ -114,10 +114,14 @@ fn label_name(token: &Token) -> String {
     }
 }
 
+/// Whether the number of a result of this kind is an angle: the tolerance between two directions is one, that
+/// of an orientation is the width of a zone. `words` are in upper case.
+pub fn is_angle(kind: TolSpec, words: &[String]) -> bool {
+    kind.word == "ANGLB" || (kind.word == "CORTOL" && words.iter().any(|w| w == "ANGLE"))
+}
+
 fn unit_of(units: Option<&Units>, kind: TolSpec, words: &[String]) -> Option<String> {
-    // The tolerance between two directions is an angle; that of an orientation is the width of a zone.
-    let angle = kind.word == "ANGLB" || (kind.word == "CORTOL" && words.iter().any(|w| w == "ANGLE"));
-    units.map(|u| if angle { u.angle.clone() } else { u.length.clone() })
+    units.map(|u| if is_angle(kind, words) { u.angle.clone() } else { u.length.clone() })
 }
 
 /// Reads the rows of a parsed output file, in its order.

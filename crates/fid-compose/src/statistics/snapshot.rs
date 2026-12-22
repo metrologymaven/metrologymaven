@@ -36,7 +36,7 @@ use crate::interop::payload;
 use crate::uncertainty::{failed, invalid};
 
 /// The imports that bring results.
-pub(crate) const IMPORTS: [&str; 2] = ["import.results_aqdef@1", "import.results_csv@1"];
+pub(crate) const IMPORTS: [&str; 3] = ["import.results_aqdef@1", "import.results_csv@1", "import.results_dmis@1"];
 /// Most bytes of a name taken from a source. With what goes before it, it stays below the bound of a
 /// definition. A longer one goes by its digest.
 const MAX_NAME: usize = 160;

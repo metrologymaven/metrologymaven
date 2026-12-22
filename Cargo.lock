@@ -2101,6 +2101,7 @@ dependencies = [
  "crc32fast",
  "fid-canon",
  "fid-gdt",
+ "fid-io-dmis",
  "fid-io-reg",
  "fid-kunc",
  "fid-project",

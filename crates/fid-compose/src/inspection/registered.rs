@@ -135,7 +135,7 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
                     }
                     continue;
                 }
-                kind @ ("import.results_csv@1" | "import.results_aqdef@1") => {
+                kind @ ("import.results_csv@1" | "import.results_aqdef@1" | "import.results_dmis@1") => {
                     fid_catalog::index::transcription_changes(id, kind, v)?
                 }
                 "RecordVoided" => Change::Void(CatalogText::new(text(v, "record_id").ok_or_else(corrupt)?)),

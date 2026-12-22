@@ -63,6 +63,11 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             props.insert("sheet".into(), string());
             props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
             ["source"].as_slice()
+        } else if name == "import.results_dmis" {
+            let names = crate::dmis::Sizes::NAMES.map(|n| Str(n.into()));
+            let one_of = [("type".into(), Str("string".into())), ("enum".into(), Arr(names.into()))];
+            props.insert("sizes_are".into(), Obj(BTreeMap::from(one_of)));
+            ["source"].as_slice()
         } else {
             ["source"].as_slice()
         }
@@ -166,6 +171,14 @@ pub fn prepare<'a>(
             Table::Csv { map: &map, sheet, skip }
         }
         aqdef::r#in::COMMAND => Table::Aqdef,
+        crate::dmis::COMMAND => {
+            let sizes = field(values, "sizes_are")
+                .map_err(diagnostic)?
+                .map(|name| crate::dmis::Sizes::parse(name).ok_or(ImportError::BadParams("sizes_are")))
+                .transpose()?;
+            generic.remove("sizes_are");
+            Table::Dmis { sizes }
+        }
         _ => return Err(diagnostic("command_not_found".into())),
     };
     let mut params = ImportParams::from_value(&Obj(generic), false)?;

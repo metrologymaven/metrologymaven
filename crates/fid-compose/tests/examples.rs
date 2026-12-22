@@ -171,6 +171,8 @@ fn one_part_as_dfq(r: &mut Run) {
     let one = std::mem::replace(&mut r.pc, fifty);
     r.file(one.base.join("work/results.dfq"), "results.dfq");
     r.example("import.results_aqdef");
+    r.file(fixture("../io/dmis/out/twelve_results.dmo"), "results.dmo");
+    r.example("import.results_dmis");
 }
 
 fn fixture(name: &str) -> PathBuf {

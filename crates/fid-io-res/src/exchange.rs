@@ -214,6 +214,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
 pub enum Table<'a> {
     Csv { map: &'a ColumnMap, sheet: Option<&'a str>, skip: bool },
     Aqdef,
+    Dmis { sizes: Option<crate::dmis::Sizes> },
 }
 pub struct Reader<'a> {
     format: FormatId,
@@ -228,6 +229,7 @@ pub fn import_command<'a>(input: Input<'a>, table: Table<'a>) -> Result<import::
     let format = match &table {
         Table::Csv { .. } => "results-csv",
         Table::Aqdef => "results-aqdef",
+        Table::Dmis { .. } => "results-dmis",
     };
     let info = ReaderInfo {
         id: ReaderId::new(format).map_err(|_| "invalid_reader")?,
@@ -270,6 +272,9 @@ impl import::Reader for Reader<'_> {
                 o.insert("sheet".into(), CValue::Str(name.into()));
             }
         }
+        if let Table::Dmis { sizes: Some(sizes) } = self.table {
+            o.insert("sizes_are".into(), CValue::Str(sizes.as_str().into()));
+        }
         Ok(CValue::Obj(o))
     }
     fn read(
@@ -294,6 +299,7 @@ impl import::Reader for Reader<'_> {
         let batch = match &self.table {
             Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, Some(map), *sheet, *skip, &self.input),
             Table::Aqdef => crate::aqdef::r#in::import(&bytes, &self.input),
+            Table::Dmis { sizes } => crate::dmis::import(&bytes, *sizes, &self.input),
         }
         .map_err(|e| {
             let at = e.at.parse::<u32>().ok().map(|line| {
@@ -355,6 +361,7 @@ pub fn register(reg: &mut Registry, table: &str) -> Result<()> {
     for (id, dir, ext) in [
         ("results-csv", Direction::Import, "csv"),
         ("results-aqdef", Direction::Import, "dfq"),
+        ("results-dmis", Direction::Import, "dmo"),
         ("results-aqdef", Direction::Export, "dfq"),
         ("results-piweb", Direction::Export, "dfq"),
     ] {

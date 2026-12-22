@@ -10,6 +10,7 @@
 
 pub mod aqdef;
 pub mod csv;
+pub mod dmis;
 pub mod exchange;
 pub mod ilabel;
 pub mod piweb;

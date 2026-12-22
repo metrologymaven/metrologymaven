@@ -48,7 +48,7 @@ fn kset_and_commands() {
         assert!(!piweb::available(&changed));
     }
     assert!(piweb::available(kset::TABLE));
-    assert_eq!(command_defs().unwrap().len(), 4);
+    assert_eq!(command_defs().unwrap().len(), 5);
     assert!(import_command(input(), Table::Aqdef).is_ok());
     assert!(out::command(true).is_ok());
 }
