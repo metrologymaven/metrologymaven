@@ -27,7 +27,7 @@ use fid_canon::{digest_bytes, CValue};
 use fid_jobs::commands::{
     self, Caller, JobParams, JobService, PrincipalId, WaitParams, CANCEL_JOB, SHOW_STATUS, WAIT_JOB,
 };
-use fid_jobs::{JobId, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_jobs::{JobErrorCode, JobId, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 
 use fid_registry::PredContext;
 
@@ -278,19 +278,18 @@ impl StagedFold for StagedCancel<'_> {
 
     fn install(self: Box<Self>) -> Result<(), BusError> {
         let mut cancelled = self.pool.cancelled.lock().map_err(|_| poisoned())?;
-        for job in self.jobs {
-            let jobs = self.pool.jobs()?;
-            // One that has ended meanwhile, or is forgotten, needs nothing more. One that goes on although
-            // the journal says that it was stopped is a fault, and is not kept quiet.
-            if let Err(e) = jobs.cancel(job) {
-                if jobs.status(job).is_ok_and(|now| !now.state.is_terminal()) {
-                    return Err(invariant(&format!("the job {job} could not be stopped: {e:?}")));
-                }
-            }
-            cancelled.insert(job);
-        }
+        let jobs = self.pool.jobs()?;
+        cancelled.extend(self.jobs.iter().filter(|job| stopped(jobs.cancel(**job))));
         Ok(())
     }
+}
+
+/// Whether a job is stopped, or will stop, after this answer of the scheduler. It refuses only a job that
+/// it has forgotten, and one of those runs no more. Should it ever refuse another one, that job is not
+/// shown as cancelled and can be cancelled again. It is no error of the commit: that would refuse every
+/// later write to the project until it is opened again, which is too much for one job.
+fn stopped(answer: Result<JobState, JobErrorCode>) -> bool {
+    matches!(answer, Ok(_) | Err(JobErrorCode::NotFound))
 }
 
 fn register(set: &mut HandlerSet, parts: &FreeParts, journaled: bool) -> Result<(), BusError> {
@@ -307,4 +306,24 @@ pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusErr
 
 pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     register(set, &parts.free, matches!(parts.free.life.open, Some(Open::Writable { .. })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancel_that_fails_ends_neither_the_commit_nor_the_chance_to_try_again() {
+        // The scheduler has forgotten the job: that is no error, and it runs no more.
+        let pool = JobPool::default();
+        let job = JobId::from_uuid(fid_project::Uuid::from_u128(0x0190_a0b0_0000_7000_8000_0000_0000_0001));
+        Box::new(StagedCancel { pool: &pool, jobs: vec![job] }).install().unwrap();
+        assert!(pool.cancelled.lock().unwrap().contains(&job));
+        // Any other refusal does not make a job look stopped.
+        for e in [JobErrorCode::HandlerFailed, JobErrorCode::QueueFull, JobErrorCode::Timeout] {
+            assert!(!stopped(Err(e)));
+        }
+        assert!(stopped(Ok(JobState::Running)) && stopped(Ok(JobState::Cancelled)));
+    }
 }
