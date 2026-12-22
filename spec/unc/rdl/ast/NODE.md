@@ -47,7 +47,7 @@ Runs RDL cases against the kernel and decides pass or fail per case: the absolut
 - **REQ-UNC.RDL.AST-004** When a self-test run completes without `--dry-run`, the system shall journal one `rdl.run_selftest@1` event whose record holds the kernel manifest digest, artifact digest, release or subset digest, MPE table version and per-case outcome.
 - **REQ-UNC.RDL.AST-005** If a case's aim is not provided by the running kernel, then the runner shall record the case as `not_applicable`, not as passed, and the run summary shall count it.
 - **REQ-UNC.RDL.AST-006** Axis directions shall be compared without sign (the angle between lines), and axis locations by the distance from the computed axis point to the reference axis line.
-- **REQ-UNC.RDL.AST-007** If the kernel refuses a case for exactly the reason that `rdl-refusals@1` states for this data set and this version of the fit, then the runner shall record the case as `refused_as_stated`, neither passed nor failed, and count it. Any other refusal shall fail the case. An answer to such a case shall be compared like every other answer.
+- **REQ-UNC.RDL.AST-007** If the kernel refuses a case for exactly the reason that `rdl-refusals@1` states for this data set and this version of the fit, then the runner shall record the case as `refused_as_stated`, neither passed nor failed, and count it. Any other refusal shall fail the case. An answer to such a case by this version of the fit shall fail it with the error `answered_although_a_refusal_is_stated`, without a comparison.
 
 ## Acceptance criteria
 
@@ -57,7 +57,7 @@ Runs RDL cases against the kernel and decides pass or fail per case: the absolut
 - **AC-4** Given a case with aim `fit.torus.ls` that the kernel lacks, then it is `not_applicable` and counted separately.
 - **AC-5** (dry run) Given `--dry-run`, then the record is returned and the journal head is unchanged.
 - **AC-6** (replay) Given the journal from AC-1, when replayed in exact mode on the same platform class, then the outcome is `IDENTICAL`.
-- **AC-7** Given a sphere case whose points cover 10 degrees, when the kernel refuses it with `insufficient_coverage`, then it is `refused_as_stated` and the outcome of the run is `passed_except_stated_refusals`; with another reason, from another version of the fit or with an answer outside its MPE, the run is `failed`.
+- **AC-7** Given a sphere case whose points cover 10 degrees, when the kernel refuses it with `insufficient_coverage`, then it is `refused_as_stated` and the outcome of the run is `passed_except_stated_refusals`; with another reason, from another version of the fit or with any answer, the run is `failed`. A fit whose coverage check is switched off therefore fails, although its answers are within the MPE.
 
 ## Design
 
