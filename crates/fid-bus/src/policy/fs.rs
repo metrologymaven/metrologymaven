@@ -876,7 +876,7 @@ pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
 
 /// How many paths a handler may leave out of its arguments (`Handler::kept_params`): each is looked for in
 /// all that the entry holds.
-const MAX_LEFT_OUT: usize = 64;
+const MAX_LEFT_OUT: usize = 256;
 
 /// Refuses `events` and a `record` in which a string contains a path of this computer from `params`, the
 /// same path after links are resolved, or the folder of either (D-110), written with `/` or `\\` and with one
@@ -906,24 +906,33 @@ pub(crate) fn no_full_paths(
     let mut left_out = BTreeSet::new();
     texts_of(params, &mut |text| {
         let known = stays.contains(text) || raw.iter().any(|(_, path)| path == text);
-        if text.contains(['/', '\\']) && !known && !is_handle(text) {
+        if text.contains(['/', '\\']) && !known {
             left_out.insert(text);
         }
     });
-    if left_out.len() > MAX_LEFT_OUT {
-        return Err(invariant(&format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments")));
-    }
+    let mut paths = BTreeSet::new();
     for text in left_out {
-        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')');
-        let whole = text.trim_matches(ends);
-        for part in std::iter::once(whole).chain(whole.split([':', ';', ',', '|', '\n']).map(|p| p.trim_matches(ends)))
-        {
-            paths_of(part, &mut wanted);
+        for item in std::iter::once(text).chain(text.split([';', ',', '|', '\n'])) {
+            let item = trim_quotes(item);
+            // `file://host/path`, where the host is mostly empty.
+            let is_url = item.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("file://"));
+            if let Some((_, path)) = item.get(7..).filter(|_| is_url).and_then(|rest| rest.split_once('/')) {
+                paths.insert(format!("/{path}"));
+            }
+            if !(is_handle(item) && item.matches(':').count() == 1) {
+                paths.insert(item.to_string());
+                paths.extend(item.split(':').map(|part| trim_quotes(part).to_string()));
+            }
+            paths.retain(|path| path.contains(['/', '\\']));
+            // What one text gives is bounded as well: each is looked for in all that the entry holds.
+            if paths.len() > MAX_LEFT_OUT {
+                let why = format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments");
+                return Err(invariant(&why));
+            }
         }
-        // `file://host/path`, where the host is mostly empty.
-        if let Some((_, path)) = whole.strip_prefix("file://").and_then(|rest| rest.split_once('/')) {
-            paths_of(&format!("/{path}"), &mut wanted);
-        }
+    }
+    for path in &paths {
+        paths_of(path, &mut wanted);
     }
     if wanted.is_empty() {
         return Ok(());
@@ -947,6 +956,12 @@ pub(crate) fn no_full_paths(
         }
     }
     Ok(())
+}
+
+/// `text` without the blanks, quotes and brackets around it.
+fn trim_quotes(text: &str) -> &str {
+    let around = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']');
+    text.trim_matches(around)
 }
 
 /// `text` with one `/` for each run of `/` and `\\`, or nothing if it has none and so holds no path.

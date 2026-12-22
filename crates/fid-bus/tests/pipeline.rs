@@ -3638,6 +3638,10 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         ("/home/jane/acme, /srv/x/y", "/home/jane/acme"),
         ("\"/home/jane/acme\"", "/home/jane/acme"),
         ("file://localhost/home/jane/acme/s.csv", "/home/jane/acme/s.csv"),
+        ("file://localhost/home/jane/acme/s.csv;file://localhost/srv/x/y.csv", "/home/jane/acme/s.csv"),
+        ("root:lib/a.json;/home/jane/acme/s.csv", "/home/jane/acme/s.csv"),
+        ("root:lib/a.json:/home/jane/acme/s.csv", "/home/jane/acme/s.csv"),
+        ("[/home/jane/acme]", "/home/jane/acme"),
         ("/home/jane//acme/s.csv", "/home/jane/acme/s.csv"),
         ("/home/jane/acme/", "/home/jane/acme"),
         ("C:\\Users\\jane\\acme", "C:/Users/jane/acme"),
@@ -3660,8 +3664,12 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         inv.dry_run = true;
         bus.execute(&call, &inv)
     };
-    assert!(many(64).is_ok());
-    assert_err(many(65), "internal", "invariant_violated");
+    assert!(many(256).is_ok());
+    assert_err(many(257), "internal", "invariant_violated");
+    // So is one that leaves them out in a single text.
+    let list = (0..100_000).map(|i| format!("/home/jane/{i}")).collect::<Vec<_>>().join(";");
+    *note.lock().unwrap() = Some(list);
+    assert_err(run("root:src/b.csv", None), "internal", "invariant_violated");
     // Looking through many arguments that stay takes no longer for each of them the more there are.
     *note.lock().unwrap() = None;
     let ids = CValue::Arr((0..200_000).map(|i| CValue::Str(format!("{i:036}"))).collect());
