@@ -4,7 +4,7 @@ title: Every shown length and angle in the display unit
 level: 3
 parent: I18N.UNITS
 kind: module
-status: open
+status: split
 phase: P1a
 size: L
 owners: []
@@ -57,6 +57,14 @@ RESULT (schemas and the test), APP (screens), REPORT (defaults of a report).
 
 - The known bare numbers are listed in `I18N.UNITS.PREF`.
 
+## Split rationale
+
+Divided by **who shows the number**. RESULT is about what a command says of its own result; the command line, agents and the app read the same schema, so it comes first. APP and REPORT each have a display of their own and need nothing of each other. Together they are everything that a person reads.
+
 ## Children
 
-_None yet: status `open`._
+| ID | Title | Satisfies | Covers |
+|---|---|---|---|
+| I18N.UNITS.EVERY.RESULT | Every result says which of its numbers are lengths and angles | REQ-I18N.UNITS.EVERY-001, REQ-I18N.UNITS.EVERY-002 | none |
+| I18N.UNITS.EVERY.APP | Lengths and angles of the app in the unit of the user | REQ-I18N.UNITS.EVERY-003 | none |
+| I18N.UNITS.EVERY.REPORT | Lengths and angles of a report with their unit | REQ-I18N.UNITS.EVERY-004 | none |
