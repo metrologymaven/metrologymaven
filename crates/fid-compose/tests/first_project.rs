@@ -392,7 +392,7 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     assert_eq!((code, answers.len()), (0, 4), "{out}");
     assert!(answers[0].contains("No project is open") && answers[0].contains(GUIDE), "{out}");
     assert!(answers[1].contains("unknown tool: project_list_elements; ") && answers[1].contains("tools_enable_tools"));
-    assert!(answers[3].contains("no project open; a person opens one in the app or names it with `--project"), "{out}");
+    assert!(answers[3].contains("no project open; a person names one with `--project"), "{out}");
     let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
 
