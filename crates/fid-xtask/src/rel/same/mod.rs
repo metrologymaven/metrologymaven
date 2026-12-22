@@ -181,7 +181,8 @@ const SIGNATURE_PARTS: [(std::ops::RangeInclusive<usize>, u32); 4] = [
     (0x10000..=0x10000, 0xfade_0b01),
 ];
 
-/// Whether a macOS signature has known parts only, one behind the other, and zeros behind them.
+/// Whether a macOS signature has known parts only, one behind the other, and zeros behind them. Before a part
+/// up to 7 zeros may stand, since some linkers begin it at a multiple of 8.
 fn known_parts(b: &[u8]) -> Option<()> {
     let be32 = |at: usize| Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?));
     let size = |at: usize| usize::try_from(be32(at)?).ok();
@@ -193,12 +194,25 @@ fn known_parts(b: &[u8]) -> Option<()> {
     for i in 0..count {
         let (part, at) = (size(12 + i * 8)?, size(16 + i * 8)?);
         let magic = SIGNATURE_PARTS.iter().find(|(parts, _)| parts.contains(&part))?.1;
-        if at != end || be32(at)? != magic || size(at + 4)? < 8 {
+        let gap = b.get(end..at)?;
+        if gap.len() > 7 || gap.iter().any(|b| *b != 0) || be32(at)? != magic || size(at + 4)? < 8 {
             return None;
         }
         end = at.checked_add(size(at + 4)?)?;
     }
     (end == length).then_some(())
+}
+
+/// The parts of a macOS signature as it lists them, for the message that refuses it.
+fn parts_of(b: &[u8]) -> String {
+    let be32 = |at: usize| b.get(at..at + 4).and_then(|w| w.try_into().ok()).map_or(0, u32::from_be_bytes);
+    let mut out = format!("signature {:x} of {} bytes in {}:", be32(0), be32(4), b.len());
+    for i in 0..usize::try_from(be32(8)).unwrap_or(0).min(16) {
+        let (part, at) = (be32(12 + i * 8), be32(16 + i * 8));
+        let place = usize::try_from(at).unwrap_or(0).min(b.len());
+        out.push_str(&format!(" part {part:x} at {at} is {:x} of {} bytes;", be32(place), be32(place + 4)));
+    }
+    out
 }
 
 /// Refuses a macOS program with a signature that has other parts than ours, such as entitlements.
@@ -210,7 +224,8 @@ pub fn check_macos_signature(program: &[u8]) -> Result<(), Differ> {
 fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
     const SEGMENT: usize = 0x19;
     const SIGNATURE: usize = 0x1d;
-    let look = || {
+    let mut parts = String::new();
+    let mut look = || {
         let (count, size) = (le32(b, 16)?, le32(b, 20)?);
         let (mut at, mut signature, mut linkedit) = (32_usize, None, None);
         for i in 0..count {
@@ -238,7 +253,11 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
         }
         let end = match signature {
             Some(s) if le32(b, s + 8)?.checked_add(le32(b, s + 12)?)? == b.len() => {
-                known_parts(b.get(le32(b, s + 8)?..)?)?;
+                let signature = b.get(le32(b, s + 8)?..)?;
+                if known_parts(signature).is_none() {
+                    parts = format!(": {}", parts_of(signature));
+                    return None;
+                }
                 le32(b, s + 8)?
             }
             Some(_) => return None,
@@ -257,8 +276,11 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
         }
         Some(out)
     };
-    look().ok_or_else(|| {
-        Differ::Unknown("not a 64-bit macOS program with its signature at the end and only known parts in it".into())
+    let found = look();
+    found.ok_or_else(|| {
+        Differ::Unknown(format!(
+            "not a 64-bit macOS program with its signature at the end and only known parts in it{parts}"
+        ))
     })
 }
 
@@ -459,6 +481,15 @@ pub(crate) mod tests {
         for part in [(5, 0xfade_7171), (7, 0xfade_7172), (8, 0xfade_8181), (3, 0xfade_0c02), (2, 0xfade_7171)] {
             assert!(!of(&mac_signature(200, &[program, part])), "{part:x?}");
         }
+        // As a linker writes it: the first part begins at 24 and not at 20.
+        let mut linked = mac_signature(200, &[program]);
+        at(&mut linked, 16, &24_u32.to_be_bytes());
+        linked.splice(20..20, [0; 4]);
+        linked.truncate(200);
+        at(&mut linked, 28, &176_u32.to_be_bytes());
+        assert!(of(&linked));
+        linked[21] = 1;
+        assert!(!of(&linked));
         // A gap between two parts, and nothing at all.
         let mut gap = usual.clone();
         at(&mut gap, 12 + 8 + 4, &(44_u32 + 9).to_be_bytes());
