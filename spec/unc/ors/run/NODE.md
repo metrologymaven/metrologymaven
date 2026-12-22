@@ -74,7 +74,7 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 ### Pinned at build
 
 - **Record `ors-run/v1`:** `{cases, kernel_manifest_digest, passed, schema, shard, stats, suites}`. Each suite has its handle, its digest, that of its decision table and that of the list of all its case IDs. Each case has the command that was called, its verdict, a detail for an error, and the largest `(|d| + U_d) / tolerance`. It holds no time. `passed` needs at least one case that passed and none that failed or gave an error.
-- **Reading and merging a record:** a record that no run can give is refused, for example one with a case in the wrong shard or a pass above its tolerance. Merged shards have to have all cases of every suite. This finds losses and mistakes. A record is not signed, so it is no protection from somebody who makes one up.
+- **Reading and merging a record:** a record that no run can give is refused, for example one with a case in the wrong shard, a pass above its tolerance, or a case that is not applicable and was called. Merged shards have to have all cases of every suite. This finds losses and mistakes. A record is not signed, so it is no protection from somebody who makes one up.
 - **Command and aim:** the aim of the data set has to be the ID of the command in the input, or that ID and more parts (`align.run_321.exact` for `align.run_321@1`). Otherwise the case is the error `command_is_not_the_aim`.
 - **Uncertainty of the reference:** its output has to be of the kind of the number (length, angle, dimensionless), else `case_not_comparable`.
 - **Statistics `ors-stats/v1`:** `{kernel_manifest_digest, passed, record_digest, schema, suites}`, written by `ors-ci --stats`.
