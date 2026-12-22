@@ -433,7 +433,9 @@ impl LocalPort {
     fn attach_to(&mut self, bus: Arc<LocalBus>) -> Result<(), BusError> {
         if let Some(confirmed) = self.pending.take() {
             match &bus.upgrades {
-                Some(journal) => self.commit(confirmed, &bus, journal)?,
+                // The person answered before this journal was open: the entry keeps that time, and the
+                // journal refuses it if somebody has written since.
+                Some(journal) => self.commit(confirmed, &bus, journal, false)?,
                 None => self.pending = Some(confirmed),
             }
         } else if let Some(recorded) = &self.recorded_on {
@@ -478,7 +480,7 @@ impl LocalPort {
         let confirmed = pending.confirm(presence.as_ref(), &mut HostClock(&self.host.clock))?;
         let bus = Arc::clone(&self.bus);
         match &bus.upgrades {
-            Some(journal) => self.commit(confirmed, &bus, journal),
+            Some(journal) => self.commit(confirmed, &bus, journal, true),
             None => {
                 self.pending = Some(confirmed);
                 Ok(())
@@ -487,21 +489,24 @@ impl LocalPort {
     }
 
     /// Records `confirmed` on `journal`, that of `bus`, and keeps the grant. The entry moves the head of
-    /// its branch, so it waits for its turn there like the entry of a command. On error nothing changes
-    /// and the port stays as it was.
+    /// its branch, so it waits for its turn there like the entry of a command. `now`: it gets the time of
+    /// that turn, because the person answered with this journal open and only commands of this program
+    /// came in between. On error nothing changes and the port stays as it was.
     fn commit(
         &mut self,
         confirmed: ConfirmedUpgrade,
         bus: &LocalBus,
         journal: &UpgradeJournal,
+        now: bool,
     ) -> Result<(), BusError> {
         let branch = fid_journal::branch::BranchName::parse(&journal.ctx.branch)
             .map_err(|e| invariant(&format!("the branch of the upgrade journal: {e:?}")))?;
-        let grant = bus.bus.alone_on(&branch, |now| {
+        let confirmed = |time| if now { confirmed.written_at(time) } else { confirmed };
+        let grant = bus.bus.alone_on(&branch, |time| {
             self.host.change(|table| {
                 let mut append =
                     journal.append.lock().map_err(|_| invariant("the upgrade journal lock is poisoned"))?;
-                table.commit_upgrade(confirmed.written_at(now), &mut **append, &journal.ctx)
+                table.commit_upgrade(confirmed(time), &mut **append, &journal.ctx)
             })
         })?;
         let channel = self.channel.as_mut().ok_or_else(|| invariant("the port is closed"))?;
