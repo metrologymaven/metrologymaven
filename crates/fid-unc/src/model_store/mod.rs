@@ -218,9 +218,12 @@ impl fmt::Display for StoreError {
             | StoreError::BlobStore { detail }
             | StoreError::Journal { detail } => write!(f, "{code}: {detail}"),
             StoreError::ModelUnreadable { detail, .. } => write!(f, "{code}: {detail}"),
-            StoreError::KernelManifestUnset => {
-                write!(f, "{code}: the running kernel reports no manifest core digest (not a release build)")
-            }
+            StoreError::KernelManifestUnset => write!(
+                f,
+                "{code}: uncertainty models cannot be checked or stored in this version of fid yet, because its \
+                 calculations have not been released together with reviewed reference data. Your model is not the \
+                 cause, and nothing was stored."
+            ),
             StoreError::KernelUnavailable { code: c } | StoreError::KernelManifestInvalid { code: c } => {
                 write!(f, "{code}: {c}")
             }

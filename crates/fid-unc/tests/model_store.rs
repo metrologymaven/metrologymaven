@@ -353,7 +353,9 @@ fn ac6_production_kernel_refuses_create_and_validate() {
         assert!(w.store.is_empty() && w.journal.entries.is_empty() && w.blobs.0.borrow().is_empty());
     }
     let msg = StoreError::KernelManifestUnset.to_string();
-    assert!(msg.contains("no manifest core digest"), "{msg}");
+    for part in ["cannot be checked or stored in this version", "Your model is not the cause", "nothing was stored"] {
+        assert!(msg.contains(part), "{msg}");
+    }
     // The toy digests are what the reference script computed.
     let toy_bytes = toy().0;
     let m = KernelManifest::parse_canonical(&toy_bytes).unwrap();
