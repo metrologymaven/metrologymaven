@@ -24,19 +24,21 @@ The neutral colour of the shipped palettes is a light grey. The band around zero
 |---|---|---|
 | A. Keep the neutral colour | As LUT-003 says | Missing data looks good |
 | B. Another colour | Clear to most people | A saturated colour comes close to a band for some kinds of colour vision, above all when a picture is scaled down |
-| C. **A dark chequer that stays apart when it is scaled down, and one rule for what is shown** | Clear in every vision and size | Black holes in a part look severe, which is the point |
+| C. **A dark chequer that stays apart when it is scaled down, and one rule for what is shown** | Clear in every vision, and when a picture is scaled down | A sliver thinner than the squares shows one of them, and `#606060` alone is 7.9 from the middle of `pal.cont.seq-cvd`. Black holes in a part look severe, which is the point |
 
 ## Recommendation
 
 Option C, in the viewport, in its colour key, in captures and wherever a deviation field is drawn. `fid_overlay::cmap::shade` holds the rule and the colours for all of them.
 
-1. **Colours.** No data is a chequer of `#000000` and `#606060`, four pixels wide, the same in every theme. A mark too small for a pattern has `#303030`. The mean of the chequer, of the codes and of the light, and that single colour differ from every colour of the four shipped palettes by at least 15 (CIE 1976 L\*a\*b\*) in normal, protan and deutan vision (matrices of Machado and others, 2009, full severity). A test measures it.
-2. **Order.** Something that stands for several samples, such as a triangle for its corners, shows the one that a reader must see: outside the tolerance limits, where they are known; then strictly beyond the first or last edge of the scale; then no data; then the larger distance from nominal.
+1. **Colours.** No data is a chequer of `#000000` and `#606060`, four pixels wide, the same in every theme. A mark too small for a pattern has `#303030`. The mean of the chequer, of the codes and of the light, and that single colour differ from every colour of the four shipped palettes by at least 15 (CIE 1976 L\*a\*b\*) in normal, protan, deutan and tritan vision (matrices of Machado and others, 2009, full severity). A test measures it.
+2. **Order.** Something that stands for several samples, such as a triangle for its corners, shows the one that a reader must see: outside the tolerance limits, where they are known; then strictly beyond the first or last edge of the scale; then no data; then the larger distance from nominal. Two samples equally far on both sides are told apart by their colour, so the order of corners never counts. Every key says that a triangle shows its worst corner, because a coarse mesh then shows a coloured area larger than the fault; counts come from the samples.
 3. **Edges.** A kernel bin holds its upper edge. A value at an edge of the scale is not beyond it, and a continuous map does not hatch it.
-4. **Neighbours.** A body without a map beside one that has a map is `#692d3c`, which keeps the same distance from the palettes in every light that the renderer gives it.
-5. `REQ-VIZ.OVERLAY.CMAP.LUT-003` and its AC-4 are changed to this. The palettes keep their neutral entry for the band around zero.
+4. **Neighbours.** A body without a map beside one that has a map is `#692d3c`, which keeps the same distance from the palettes in every light that the renderer gives it. When the view hides the map, bodies have their usual colour again. It is 4.7 from a point without data in protan vision; the points are marks on a surface and the neighbour is a body.
+5. **Background.** Every picture that shows a map stands on `#c8c8c8`, in every theme and in captures. It is at least 15 from the marks of no data, the outline, the band around zero and a neighbour, and 14.6 from the nearest colour of a palette in normal, protan and deutan vision. In tritan vision it is 8.5 from a colour of `pal.cont.seq-a`, and no grey is further than 10 from all of them. The outline separates these.
+6. **Limits.** A key says "No tolerance given" when no limits were applied.
+7. `REQ-VIZ.OVERLAY.CMAP.LUT-002`, -003 and AC-4 are changed to this. The palettes keep their neutral entry for the band around zero.
 
-Not covered: no command gives a comparison its tolerance limits yet, so the first step of the order has no effect in the application. A point without data is drawn about twice as wide as the others, because it cannot show a pattern.
+Not covered: no command gives a comparison its tolerance limits yet, so the first step of the order has no effect in the application. A cloud draws every point, all of one size, so points that lie over each other on the screen are ordered by depth and not by point 2. Captures use `shade_field` once `claude/mm-video` has taken it over; today the interactive view is its only user.
 
 ## Decision
 
