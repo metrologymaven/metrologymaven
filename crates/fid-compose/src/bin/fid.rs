@@ -20,7 +20,7 @@ use fid_cli::gate::PreSend;
 use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
-use fid_compose::{port_kind_for, workspace_tree, HostConnector, InProcessHost};
+use fid_compose::{port_kind_for, workspace_params, workspace_tree, HostConnector, InProcessHost};
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
@@ -91,7 +91,8 @@ fn main() -> ExitCode {
         ResolveOutcome::CommandHelp { domain, verb, major } => {
             if let Some(cmd) = tree.find(&domain, &verb) {
                 if let Some(maj) = cmd.major(major) {
-                    print!("{}", tree.render_command_help(cmd, maj));
+                    let schema = workspace_params(&maj.command_id);
+                    print!("{}", tree.render_command_help(cmd, maj, schema.as_ref()));
                     return ExitCode::SUCCESS;
                 }
             }

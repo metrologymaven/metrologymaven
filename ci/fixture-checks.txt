@@ -374,6 +374,7 @@ python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/notices/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check
+python fixtures/rel/sign/make_fixtures.py --check
 python fixtures/replay/compare/make_cases.py --check
 python fixtures/replay/kart/make_fixtures.py --check
 python fixtures/replay/sandbox/make_fixtures.py --check

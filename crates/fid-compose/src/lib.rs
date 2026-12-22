@@ -42,7 +42,7 @@ pub mod suites;
 pub mod uncertainty;
 mod views;
 
-pub use cli::{workspace_tree, HostConnector};
+pub use cli::{workspace_params, workspace_tree, HostConnector};
 pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,

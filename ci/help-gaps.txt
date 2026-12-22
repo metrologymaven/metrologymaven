@@ -1,0 +1,21 @@
+# Parameters that `fid ... --help` cannot explain, by domain: they have no `description` in the registry.
+# The numbers may only go down (crates/fid-xtask/tests/help_gaps.rs). `cargo xtask help-gaps` lists them.
+accept 5
+agent 1
+align 33
+cloud 43
+compare 27
+construct 9
+correlate 1
+export 11
+expr 2
+geo 91
+import 12
+job 5
+mesh 32
+migrate 16
+report 63
+request 1
+settings 7
+stats 78
+view 13
