@@ -491,7 +491,7 @@ fn the_first_page_says_what_stands_out() {
         (1, 1),
         "{cells:?}"
     );
-    assert!(html.contains(r#"<td class="t s"><span class="w">8.031 mm,</span> above max [a]</td>"#), "{html}");
+    assert!(html.contains(r#"<td class="t s"><span class="w">8.031 mm,</span> above max <span class="w">[a]</span></td>"#), "{html}");
     assert!(!html.contains("Page 1 of 1"));
 }
 

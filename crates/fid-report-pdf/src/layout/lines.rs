@@ -1,8 +1,9 @@
 //! Breaks texts into lines (greedy, at [`break_opportunities`]).
 
-use super::content::unbroken;
+use super::content::{identifiers, unbroken};
 use super::LayoutError;
 use crate::text::{break_opportunities, DefaultStyle, FontId, FontSet, Shaped, ShapedRun, TextError, TextWarning};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -64,8 +65,8 @@ impl<'a> Shaper<'a> {
         Shaper { fonts, missing: BTreeMap::new(), block: String::new(), work: 0 }
     }
 
-    pub fn refused(&self, reason: &'static str) -> LayoutError {
-        LayoutError::UnsupportedBlock { block: self.block.clone(), reason }
+    pub fn refused(&self, reason: impl Into<Cow<'static, str>>) -> LayoutError {
+        LayoutError::UnsupportedBlock { block: self.block.clone(), reason: reason.into() }
     }
 
     /// Counts bytes of text that are set, or that are shown once more, so a hostile report has an end.
@@ -111,6 +112,7 @@ impl<'a> Shaper<'a> {
             }
         };
         hold(0, unbroken(text, false));
+        let named = identifiers(text);
         for range in whole {
             let (start, end) = (range.start.max(offset) - offset, range.end.saturating_sub(offset).min(text.len()));
             if let Some(value) = text.get(start..end) {
@@ -119,7 +121,8 @@ impl<'a> Shaper<'a> {
         }
         let chars = text.char_indices().zip(glyphs).map(|((at, c), g)| {
             let glued = held.get(at) == Some(&true);
-            let broken = breaks.next_if(|b| **b == at).is_some() && !glued;
+            let inner = named.iter().any(|word| word.start < at && at < word.end);
+            let broken = breaks.next_if(|b| **b == at).is_some() && !glued && !inner;
             Char { at, c, advance: g.advance_um, broken, glued }
         });
         Ok(chars.collect())
@@ -166,7 +169,8 @@ impl<'a> Shaper<'a> {
             let chars = self.chars(written, offset, whole, style)?;
             let mut start = 0;
             loop {
-                let end = line_end(&chars, start, width).ok_or_else(|| self.refused("a value wider than its line"))?;
+                let end = line_end(&chars, start, width)
+                    .ok_or_else(|| self.refused(format!("\"{}\" is wider than its line", shortened(written))))?;
                 let at = |i: usize| chars.get(i).map_or(written.len(), |c| c.at);
                 let shown = written.get(at(start)..at(end)).unwrap_or_default().trim_end_matches(is_space);
                 let shaped = self.shape(shown, style)?;
@@ -184,6 +188,16 @@ impl<'a> Shaper<'a> {
         }
         Ok(lines)
     }
+}
+
+/// At most the first 40 characters of `text`, for a message.
+pub(super) fn shortened(text: &str) -> String {
+    const MOST: usize = 40;
+    let mut short: String = text.chars().take(MOST).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if text.chars().nth(MOST).is_some() {
+        short.push('\u{2026}');
+    }
+    short
 }
 
 fn is_space(c: char) -> bool {

@@ -39,6 +39,7 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option:
 7. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
 8. No line ends within a number, between a number and its unit, or within an identifier that a table gives as such, on a screen or on paper: half of a number reads as another number.
 9. The result of every export has `left_out` as that of `report.generate_report@1` does (REQ-RPT.MODEL.BIND.GEN-010), so a person who exports without looking first is told what is missing.
+10. On paper nobody can scroll to the last columns. So the export measures each table for an A4 page, with the fonts of the PDF. Words are broken where that brings all columns onto the page, the longest first, and values never. If even that is not enough, a form is refused as in the PDF when the PDF refuses it, and any other table gives the warning `report.table_wide`. Another font of the reader's computer can need up to about a tenth more room, for which the margins of the page have a reserve.
 
 ## Consequences
 

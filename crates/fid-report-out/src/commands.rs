@@ -75,6 +75,12 @@ pub fn warning_value(warning: &LayoutWarning) -> CValue {
     let (block, detail) = match warning {
         LayoutWarning::BlockOverflow { block } => (block, "Part of the block does not fit into its frame.".to_owned()),
         LayoutWarning::ColumnAbsent { block, column } => (block, column.clone()),
+        LayoutWarning::TableWide { block, column } => (
+            block,
+            format!(
+                "The table is wider than an A4 page, so a printer cuts off its last columns. The most room goes to \"{column}\". On paper, use the PDF or a wider page."
+            ),
+        ),
         LayoutWarning::GlyphMissing { block, code_point } => (block, format!("U+{code_point:04X}")),
     };
     obj([("code", text(warning.code())), ("block", text(block)), ("detail", text(&detail))])

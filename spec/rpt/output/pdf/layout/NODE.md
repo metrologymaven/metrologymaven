@@ -58,6 +58,9 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-021** When a table signs its texts itself, the engine shall show each note of its rows once below it, and refuse a table in which one sign could have two meanings.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-022** The engine shall end no line within a number, between a number and its unit, or between two deviations that belong together, in any text, and refuse the block if the page has no room for them.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-023** The engine shall break a word of up to 40 mm in a table, and of up to 25 mm in a title, only when the columns do not fit next to each other otherwise, and the longest words first.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-024** The engine shall show the nominal value and both limits of every characteristic of a table by stage, whichever rows of results it leaves out.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-025** The engine shall end a line within a word of up to 40 characters that has a digit only when its column has no room for the whole word.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-026** If a value has no room, then the refusal shall name the column, the row and the value that needs the most room.
 
 ## Acceptance criteria
 

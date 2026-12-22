@@ -138,7 +138,7 @@ pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<C
         ("table", None) => Err("a table without a repeated row is not supported"),
         _ => Err("no layout for this kind"),
     });
-    content.map_err(|reason| LayoutError::UnsupportedBlock { block: block.to_owned(), reason })
+    content.map_err(|reason| LayoutError::UnsupportedBlock { block: block.to_owned(), reason: reason.into() })
 }
 
 fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
@@ -474,33 +474,54 @@ pub fn none(payload: &Object) -> Option<&str> {
     optional_text(payload, "none")
 }
 
-/// The symbols of units as texts have them after a number.
-const UNITS: [&str; 12] =
-    ["m", "mm", "um", "\u{b5}m", "\u{3bc}m", "in", "rad", "deg", "dms", "\u{b0}", "\u{2032}", "%"];
-/// A longer word of digits is no number, but an identifier or a digest.
+/// A longer word with letters is no number, but an identifier or a digest.
 const MAX_NUMBER: usize = 30;
+/// Nor is a longer word without letters: it has no room on one line.
+const MAX_DIGITS: usize = 80;
+/// Most characters of a word that can be the unit of the number before it, as `arcmin` or `N\u{b7}m`.
+const MAX_UNIT: usize = 6;
+/// A longer word is a digest or a path, whose parts can stand below each other.
+const MAX_IDENTIFIER: usize = 40;
+/// What can stand around a number or a unit and does not belong to it.
+const AROUND: [char; 8] = ['(', ')', '[', ']', '"', ',', ';', ':'];
 
-/// `8.031`, `-0.5,`, `(7`, `8.000-8.025`, `12.5mm`, `\u{d8}25`, `C1021` or `MTR-1001`: digits with what is written
-/// between them, and with up to four other characters on each side.
+/// `8.031`, `-0.5,`, `(7`, `8.000-8.025`, `1.25x10^-5`, `12.5mm`, `\u{d8}25`, `C1021` or `MTR-1001`: digits with what
+/// is written between them, and with up to four other characters on each side. A number without other characters can
+/// be longer.
 fn is_number(word: &str) -> bool {
-    let word = word.trim_start_matches(['(', '"']).trim_end_matches([')', ',', ';', '.', ':', '"']);
-    let between = |c: char| {
-        c.is_ascii_digit() || ".,-+/\u{2212}\u{b1}\u{b0}'\u{2032}\u{2033}xe\u{d7}\u{a0}\u{202f}\u{2009}".contains(c)
-    };
+    const BETWEEN: &str = ".,:-\u{2013}\u{2212}+\u{b1}/xX*\u{d7}\u{b7}^eE\u{b0}'\u{2032}\u{2033}\u{a0}\u{202f}\u{2009}";
+    let word = word.trim_matches(AROUND).trim_end_matches('.');
     let digits = |c: char| c.is_ascii_digit();
     let (Some(first), Some(last)) = (word.find(digits), word.rfind(digits)) else { return false };
-    let few = |part: Option<&str>| part.is_some_and(|part| part.chars().count() <= 4);
-    let number = word.get(first..=last).is_some_and(|number| number.chars().all(between));
-    word.len() <= MAX_NUMBER && few(word.get(..first)) && few(word.get(last + 1..)) && number
+    let others = |part: Option<&str>| part.map_or(usize::MAX, |part| part.chars().count());
+    let (before, after) = (others(word.get(..first)), others(word.get(last + 1..)));
+    let number = word.get(first..=last).is_some_and(|n| n.chars().all(|c| digits(c) || BETWEEN.contains(c)));
+    let most = if before.max(after) <= 1 { MAX_DIGITS } else { MAX_NUMBER };
+    number && before.max(after) <= 4 && word.chars().count() <= most
 }
 
-/// Whether a line may not end between these two words: `8.031 mm`, `+0.025 / 0`, `\u{b1} 0.020`.
-fn belong_together(before: &str, after: &str) -> bool {
-    let unit = after.trim_end_matches([')', ',', ';', '.', ':']);
+/// Whether `word` can be a unit. Every short word can: a unit that a list does not have would be torn from its
+/// number, and a line that ends one word earlier harms nobody. A unit has one digit at most, as in `mm2` or `s-2`.
+fn can_be_unit(word: &str) -> bool {
+    let word = word.trim_matches(AROUND).trim_end_matches('.');
+    word.chars().count() <= MAX_UNIT
+        && word.chars().filter(char::is_ascii_digit).count() <= 1
+        && word.chars().next().is_some_and(|c| !c.is_ascii_digit() && !"-+/\u{b1}".contains(c))
+}
+
+/// Whether a line may not end between `before` and `after`, two words with one blank between them: `8.031 mm`,
+/// `+0.025 / 0`, `25 N / mm\u{b2}`, `\u{b1} 0.020`. `part` is what is kept together up to and with `before`.
+fn belong_together(part: &str, before: &str, after: &str) -> bool {
+    const SIGNS: [&str; 5] = ["/", "\u{b1}", "+", "-", "\u{2212}"];
+    let of_number = part.split(' ').next().is_some_and(is_number);
+    // A unit follows a number and no other unit, or a text of short words would be one part.
+    let first = part.rsplit(' ').nth(1).is_none_or(|sign| SIGNS.contains(&sign));
+    let ends = before.ends_with([',', ';', ':', '.', ')', ']']);
     match (before, after) {
-        ("/" | "\u{b1}" | "+" | "-" | "\u{2212}", after) => is_number(after),
-        (before, "/") => is_number(before),
-        (before, _) => is_number(before) && UNITS.contains(&unit),
+        ("/", after) if of_number => is_number(after) || can_be_unit(after),
+        (sign, after) if SIGNS.contains(&sign) => is_number(after),
+        (_, "/") => of_number,
+        (before, after) => first && !ends && is_number(before) && can_be_unit(after),
     }
 }
 
@@ -517,7 +538,11 @@ pub fn unbroken(text: &str, whole: bool) -> Vec<Range<usize>> {
         start += piece.len();
         if !word.is_empty() {
             match (before, parts.last_mut()) {
-                (Some(before), Some(last)) if belong_together(before, word) => last.end = range.end,
+                (Some(before), Some(last))
+                    if belong_together(text.get(last.clone()).unwrap_or_default(), before, word) =>
+                {
+                    last.end = range.end;
+                }
                 _ => parts.push(range),
             }
         }
@@ -526,6 +551,19 @@ pub fn unbroken(text: &str, whole: bool) -> Vec<Range<usize>> {
     let number = |part: &Range<usize>| text.get(part.clone()).is_some_and(|part| is_number(part) || part.contains(' '));
     parts.retain(|part| whole || number(part));
     parts
+}
+
+/// The words of `text` with a digit, such as `SN-HOUSING-2026-0001`. A line ends within one only where its column has
+/// no room for the whole word.
+pub fn identifiers(text: &str) -> Vec<Range<usize>> {
+    let mut start = 0;
+    let word = |piece: &str| {
+        let word = piece.trim_end_matches([' ', '\t', '\n', '\r']);
+        let range = start..start + word.len();
+        start += piece.len();
+        (word.contains(|c: char| c.is_ascii_digit()) && word.chars().count() <= MAX_IDENTIFIER).then_some(range)
+    };
+    text.split_inclusive([' ', '\t', '\n', '\r']).filter_map(word).collect()
 }
 
 /// A table with a header and as many cells in every row.

@@ -18,6 +18,7 @@ use crate::text::{DefaultStyle, FontSet, ShapedRun, TextError};
 use content::{Content, Look, Part, Shown, Table};
 use fid_canon::{to_canonical_bytes, CValue};
 use lines::{Shaper, Style};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -65,7 +66,7 @@ pub enum LayoutError {
     /// The first block that cannot be shown.
     UnsupportedBlock {
         block: String,
-        reason: &'static str,
+        reason: Cow<'static, str>,
     },
     /// A page set-up without room for the report.
     Invalid {
@@ -210,6 +211,8 @@ pub enum LayoutWarning {
     BlockOverflow { block: String },
     /// The template of this table asks for a column that the report does not have. A note says so.
     ColumnAbsent { block: String, column: String },
+    /// On an A4 page this table of a file for a browser is wider than the paper, and its last columns are cut off.
+    TableWide { block: String, column: String },
     /// No font has this character, so a box stands for it. The block is the first one with it.
     GlyphMissing { block: String, code_point: u32 },
 }
@@ -219,6 +222,7 @@ impl LayoutWarning {
         match self {
             LayoutWarning::BlockOverflow { .. } => "report.block_overflow",
             LayoutWarning::ColumnAbsent { .. } => "report.column_absent",
+            LayoutWarning::TableWide { .. } => "report.table_wide",
             LayoutWarning::GlyphMissing { .. } => "report.glyph_missing",
         }
     }
@@ -409,7 +413,8 @@ impl Section {
             let block = content::object(block).map_err(invalid)?;
             let [id, kind] = ["id", "kind"].map(|key| content::text(block, key).map_err(invalid));
             let (id, kind) = (id?.to_owned(), kind?);
-            let refused = |reason| Err(LayoutError::UnsupportedBlock { block: id.clone(), reason });
+            let refused =
+                |reason: &'static str| Err(LayoutError::UnsupportedBlock { block: id.clone(), reason: reason.into() });
             let frame = frames::read(&id, content::member(block, "frame").map_err(invalid)?)?;
             let content = content::read(&id, kind, content::member(block, "payload").map_err(invalid)?, digest)?;
             let blocks = match kind {
@@ -881,17 +886,41 @@ struct Widths {
     most: i64,
 }
 
-/// The columns of a table. If they do not fit next to each other, groups of them come below each other, each
-/// with the repeated columns in front.
-fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>>, LayoutError> {
+/// What takes the most room of all that must not be broken.
+#[derive(Debug, Default)]
+struct Widest {
+    needs: i64,
+    column: String,
+    row: String,
+    text: String,
+}
+
+impl Widest {
+    fn refused(&self, what: &str, shaper: &Shaper) -> LayoutError {
+        let [column, row, text] = [&self.column, &self.row, &self.text].map(|text| lines::shortened(text));
+        let column = if column.is_empty() { String::new() } else { format!(" in the column \"{column}\"") };
+        let row = if row.is_empty() || row == text { String::new() } else { format!(" of \"{row}\"") };
+        shaper.refused(format!("{what} too wide for the page; the widest value is \"{text}\"{column}{row}"))
+    }
+}
+
+/// The widths of the columns of a table on a page with this `room`.
+fn widths(table: &Table, room: i64, shaper: &mut Shaper) -> Result<(Vec<Widths>, Widest), LayoutError> {
     let mut columns = Vec::new();
+    let mut widest = Widest::default();
     for (number, title) in table.titles.iter().enumerate() {
         let mut widths = Widths { number, least: 0, word: 0, good: 0, most: 0 };
-        let cells = table.groups.iter().flatten().filter_map(|row| row.get(number));
-        for (shown, style, good) in std::iter::once((title, &TITLE, TITLE_WIDTH))
-            .chain(cells.map(|cell| (cell, if cell.strong { &TITLE } else { &CELL }, COLUMN)))
+        // The name of a row is in the first one of its group.
+        let rows = table.groups.iter().flat_map(|group| group.iter().map(move |row| (group.first(), row)));
+        let cells = rows.filter_map(|(first, row)| Some((first.and_then(|row| row.first()), row.get(number)?)));
+        for (name, shown, style, good) in std::iter::once((None, title, &TITLE, TITLE_WIDTH))
+            .chain(cells.map(|(name, cell)| (name, cell, if cell.strong { &TITLE } else { &CELL }, COLUMN)))
         {
             let needs = shaper.needs(&shown.text, shown.never_broken().as_slice(), style)?;
+            if needs.whole > widest.needs {
+                let name = name.map(|name| name.text.clone()).unwrap_or_default();
+                widest = Widest { needs: needs.whole, column: title.text.clone(), row: name, text: shown.text.clone() };
+            }
             let within = |limit: i64| needs.part.min(limit).max(needs.whole) + 2 * PAD.0;
             widths.least = widths.least.max(within(NARROW));
             widths.word = widths.word.max(within(good));
@@ -905,8 +934,17 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
             column.good = column.word.max(room * i64::from(*percent) / 100);
             column.most = column.good;
         }
+    }
+    Ok((columns, widest))
+}
+
+/// The columns of a table. If they do not fit next to each other, groups of them come below each other, each
+/// with the repeated columns in front.
+fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>>, LayoutError> {
+    let (columns, widest) = widths(table, room, shaper)?;
+    if table.form.is_some() {
         // Never in groups: a label has to stay beside its value. A long text is broken in its cell.
-        let columns = fit(&columns, room).ok_or_else(|| shaper.refused("a form with values too wide for the page"))?;
+        let (columns, _) = fit(&columns, room).ok_or_else(|| widest.refused("a form with values", shaper))?;
         return Ok(vec![columns]);
     }
     let (repeated, others) = columns.split_at(table.repeated.min(columns.len()));
@@ -920,9 +958,40 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
             used += c.good;
             group.push(c);
         }
-        groups.push(fit(&group, room).ok_or_else(|| shaper.refused("columns that are too wide for the page"))?);
+        groups.push(fit(&group, room).ok_or_else(|| widest.refused("columns that are", shaper))?.0);
     }
     Ok(groups)
+}
+
+/// How a table in a file for a browser comes out on paper, where nobody can scroll to its last columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnPaper {
+    /// All columns are on the page if words of more characters than this can be broken, but no value.
+    Fits { word: usize },
+    /// The values of this column take the most room of all.
+    TooWide { column: String },
+}
+
+/// The columns of `table` next to each other on an A4 page as a browser prints it: with the type and the padding of
+/// the PDF, `extra` percent of the page for a column more, and another font, which can need more room than those here.
+/// A form that the PDF refuses is refused.
+pub fn on_paper(block: &str, table: &Table, extra: i64, fonts: &FontSet) -> Result<OnPaper, LayoutError> {
+    /// The longest word that is not broken even where there is room, about as wide as [`COLUMN`].
+    const WORD: usize = 24;
+    /// The mean width of a character in thousandths of the size of the type.
+    const CHARACTER: i64 = 620;
+    let mut shaper = Shaper::new(fonts);
+    shaper.block = block.to_owned();
+    let setup = PageSetup::default();
+    let room = (setup.width - setup.left - setup.right) * UM;
+    if table.form.is_some() {
+        plan(table, room, &mut shaper)?;
+    }
+    let room = room * (100 - extra) / 100;
+    let (columns, widest) = widths(table, room, &mut shaper)?;
+    let Some((_, longest)) = fit(&columns, room) else { return Ok(OnPaper::TooWide { column: widest.column }) };
+    let word = longest.saturating_sub(2 * PAD.0) * 1_000 / (CELL.size * CHARACTER);
+    Ok(OnPaper::Fits { word: usize::try_from(word).unwrap_or(0).clamp(1, WORD) })
 }
 
 /// The heading of a form over all `columns`, as lines.
@@ -931,8 +1000,9 @@ fn band_lines(band: &Shown, columns: &[Column], shaper: &mut Shaper) -> Result<(
     Ok((whole, cells(std::slice::from_ref(band), &[whole], &TITLE, shaper)?))
 }
 
-/// These columns next to each other: wider than is good where there is room, and narrower if they do not fit.
-fn fit(columns: &[Widths], room: i64) -> Option<Vec<Column>> {
+/// These columns next to each other: wider than is good where there is room, and narrower if they do not fit. With
+/// them the width up to which no word is broken, but for those of more than [`COLUMN`].
+fn fit(columns: &[Widths], room: i64) -> Option<(Vec<Column>, i64)> {
     let sum = |of: fn(&Widths) -> i64| columns.iter().map(of).sum::<i64>();
     let excess = sum(|c| c.good) - room;
     if excess > 0 {
@@ -946,14 +1016,14 @@ fn fit(columns: &[Widths], room: i64) -> Option<Vec<Column>> {
         };
         let first = narrower(0)?;
         if first.iter().zip(columns).all(|(column, c)| column.width >= c.word) {
-            return Some(first);
+            return Some((first, COLUMN));
         }
         let (mut longest, mut over) = (0, room + 1);
         while over - longest > 1 {
             let middle = (longest + over) / 2;
             *(if narrower(middle).is_some() { &mut longest } else { &mut over }) = middle;
         }
-        return narrower(longest);
+        return narrower(longest).map(|columns| (columns, longest));
     }
     let (mut spare, mut left) = (-excess, columns.len() as i64);
     let wider = |c: &Widths| {
@@ -961,7 +1031,7 @@ fn fit(columns: &[Widths], room: i64) -> Option<Vec<Column>> {
         (spare, left) = (spare - more, left - 1);
         Column { number: c.number, width: c.good + more }
     };
-    Some(columns.iter().map(wider).collect())
+    Some((columns.iter().map(wider).collect(), COLUMN))
 }
 
 /// The text of these parts, and where the ones are that must not be broken.
@@ -1000,7 +1070,9 @@ impl Layout {
         let warning = |w: &LayoutWarning| {
             let (block, detail) = match w {
                 LayoutWarning::BlockOverflow { block } => (block, "frame".to_owned()),
-                LayoutWarning::ColumnAbsent { block, column } => (block, column.clone()),
+                LayoutWarning::ColumnAbsent { block, column } | LayoutWarning::TableWide { block, column } => {
+                    (block, column.clone())
+                }
                 LayoutWarning::GlyphMissing { block, code_point } => (block, format!("U+{code_point:04X}")),
             };
             object(vec![("block", text(block)), ("code", text(w.code())), ("detail", text(&detail))])

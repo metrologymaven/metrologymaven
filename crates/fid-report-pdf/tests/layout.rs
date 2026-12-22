@@ -275,7 +275,10 @@ fn a_table_that_its_frame_would_cut_is_refused() {
     for (x, y, width, height) in [(200, 600, 9_000, 1_440), (200, 27_000, 9_000, 9_000), (-9_000, 600, 9_000, 9_000)] {
         match try_frame(x, y, width, height).unwrap_err() {
             LayoutError::UnsupportedBlock { block, reason } => {
-                assert_eq!((block.as_str(), reason), ("grid", "the table does not fit into its designer frame"));
+                assert_eq!(
+                    (block.as_str(), reason.as_ref()),
+                    ("grid", "the table does not fit into its designer frame")
+                );
             }
             other => panic!("{other}"),
         }
@@ -461,7 +464,7 @@ fn invalid_resolved_frame_shapes_and_lengths_are_refused_by_block_id() {
     ];
     for input in bad {
         let e = laid(&report(&[&[input]]), &Setup::default()).unwrap_err();
-        assert_eq!(e, LayoutError::UnsupportedBlock { block: "bad".into(), reason: "invalid designer frame" });
+        assert_eq!(e, LayoutError::UnsupportedBlock { block: "bad".into(), reason: "invalid designer frame".into() });
     }
 }
 
@@ -895,7 +898,10 @@ fn digits_are_never_torn_apart() {
                 Err(e) => {
                     // On a page of 100 mm the unit of a value would have to stand on a line of its own.
                     assert!(width < 14_000, "{length} {width}");
-                    assert_eq!(e.to_string(), "report.unsupported_block{t}: columns that are too wide for the page");
+                    let e = e.to_string();
+                    let start =
+                        "report.unsupported_block{t}: columns that are too wide for the page; the widest value is \"";
+                    assert!(e.starts_with(start) && e.contains("in the column \"Stage 1 s0\" of \"N"), "{e}");
                     refused += 1;
                 }
             }
@@ -917,7 +923,10 @@ fn digits_are_never_torn_apart() {
         assert_eq!(texts[lines..], ["x".repeat(60), format!("{long} mm")]);
     }
     let e = laid(&report(&[&[text(&run(&"5".repeat(400)))]]), &Setup::default()).unwrap_err();
-    assert_eq!(e.to_string(), "report.unsupported_block{b}: a value wider than its line");
+    assert_eq!(
+        e.to_string(),
+        "report.unsupported_block{b}: \"5555555555555555555555555555555555555555\u{2026}\" is wider than its line"
+    );
 }
 
 /// REQ-003: a page that starts within the rows of a characteristic says again which one it is.
@@ -1449,7 +1458,7 @@ fn a_form_is_never_split_into_groups() {
         assert_eq!(digits.len() == 1, whole);
     }
     let refused = of("source_value", &long[..60], &long[..60]).unwrap_err();
-    assert_eq!(refused.to_string(), "report.unsupported_block{f}: a form with values too wide for the page");
+    assert_eq!(refused.to_string(), "report.unsupported_block{f}: a form with values too wide for the page; the widest value is \"8888888888888888888888888888888888888888\u{2026}\" of \"Part number\"");
 }
 
 /// The texts of the lines of a page, in the order in which they are drawn.
@@ -1496,8 +1505,23 @@ fn a_number_is_never_broken() {
         }
     }
     // Other ways to write a number or an identifier, with more and more columns until there is no room for all.
-    for kept in ["\u{d8}12500.000", "R12500.0005", "12500.001-12500.025", "12500.0005mm", "1.2500005e-6", "MTR-100001"]
-    {
+    for (kept, least) in [
+        ("\u{d8}12500.000", 10),
+        ("R12500.0005", 10),
+        ("12500.001-12500.025", 10),
+        ("12500.001\u{2013}12500.025", 10),
+        ("12500.0005mm", 10),
+        ("1.2500005e-6", 10),
+        ("1.25x10^-5", 10),
+        ("2.5E-05 / mm", 10),
+        ("12.5 cm", 10),
+        ("12.5 inch", 10),
+        ("12.5 kg", 10),
+        ("12.5 \u{b0}C", 10),
+        ("25 N / mm\u{b2}", 10),
+        ("0.1234567890123456789012345678901234567890 mm", 4),
+        ("1234567890123456.000001\u{2013}1234567890123456.000002", 3),
+    ] {
         let refused = (1..40).find(|more| {
             let cells = [vec![cell("text", kept)], vec![cell("source_value", "of"); *more]].concat().join(",");
             let header = vec!["\"x\""; 1 + more].join(",");
@@ -1508,7 +1532,7 @@ fn a_number_is_never_broken() {
             assert!(lines.iter().any(|line| line == kept), "{kept}: {lines:?}");
             false
         });
-        assert!(refused.is_some_and(|more| more > 10), "{kept}: {refused:?}");
+        assert!(refused.is_some_and(|more| more > least), "{kept}: {refused:?}");
     }
     // A paragraph, too, and a page that has no room for a number has no report.
     for blanks in 0..40 {
@@ -1519,7 +1543,28 @@ fn a_number_is_never_broken() {
     }
     let wide = table(r#","form_look":{}"#, 6);
     let refused = laid(&report(&[&[block("t", "table", &wide)]]), &Setup::default()).unwrap_err();
-    assert_eq!(refused.to_string(), "report.unsupported_block{t}: a form with values too wide for the page");
+    assert_eq!(
+        refused.to_string(),
+        "report.unsupported_block{t}: a form with values too wide for the page; the widest value is \"-12500.012345 mm, \
+         below min\" in the column \"Measured result [a]\" of \"C1021\""
+    );
+}
+
+/// The name of a part or an order in a text is broken only where its column has no room for it.
+#[test]
+fn an_identifier_in_a_text_stays_whole_where_it_can() {
+    let table = |more: usize| {
+        let cells = [
+            vec![r#"{"kind":"text","text":"SN-HOUSING-2026-0001 / 23"}"#.to_owned()],
+            vec![r#"{"kind":"text","text":"some words of free text in the way"}"#.to_owned(); more],
+        ];
+        let header = vec!["\"x\""; 1 + more].join(",");
+        format!(r#"{{"schema":"resolved_table@1","header":[{header}],"rows":[[{}]]}}"#, cells.concat().join(","))
+    };
+    for more in 1..5 {
+        let lines = all_lines(&lay(&report(&[&[block("t", "table", &table(more))]])));
+        assert!(lines.iter().any(|line| line.contains("SN-HOUSING-2026-0001")), "{more}: {lines:?}");
+    }
 }
 
 /// A note of a table with its own signs is below it once, and no sign can have two meanings.
