@@ -17,7 +17,7 @@ use fid_geo_cmd::{
 };
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
-use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_jobs::{commands::Caller, JobId, JobOpts, JobState, Jobs, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_project::{StageListing, Uuid};
@@ -73,6 +73,8 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    /// Where its jobs run, unless the importer brought a scheduler.
+    pool: crate::JobPool,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -161,7 +163,7 @@ impl Host {
             head: view.head(),
             cancel,
             project: self.inputs.project.clone(),
-            principal: PrincipalKind::Script,
+            owner: None,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
         };
@@ -174,11 +176,12 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
+        pool: crate::JobPool,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        Ok(Self { inputs, geometry, store, pool, display: Mutex::new(None) })
     }
 }
 
@@ -252,7 +255,8 @@ struct Projection<'a> {
     host: &'a Host,
     cancel: &'a CancelToken,
     project: Project,
-    principal: PrincipalKind,
+    /// Who the jobs of this call belong to; a history fold submits none.
+    owner: Option<Caller>,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
 }
@@ -554,13 +558,7 @@ impl Projection<'_> {
         };
         let jobs = match &self.host.inputs.scheduler {
             Some(pool) => pool.clone(),
-            None => Arc::new(
-                Jobs::new(
-                    JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
-                    Arc::new(NullLifecycleSink),
-                )
-                .map_err(|_| refused("scheduler_unavailable"))?,
-            ),
+            None => self.host.pool.jobs()?,
         };
         let state = Arc::new(Mutex::new(ooc_cmds::JobState {
             project: std::mem::take(&mut self.chunks),
@@ -588,9 +586,13 @@ impl Projection<'_> {
             }
         })
         .map_err(|_| invalid())?;
-        let jid = jobs
-            .submit(work, JobOpts { principal: self.principal, ..Default::default() })
-            .map_err(|e| refused(e.code()))?;
+        let owner = self.owner.as_ref().ok_or_else(invalid)?;
+        let jid = if self.host.inputs.scheduler.is_some() {
+            jobs.submit(work, JobOpts { principal: owner.kind, ..Default::default() })
+        } else {
+            self.host.pool.service()?.submit_as(owner, work, JobOpts::default())
+        }
+        .map_err(|e| refused(e.code()))?;
         if let Some(listener) = &self.host.inputs.chunk_observer {
             listener.submitted(&jobs, jid);
         }
@@ -696,18 +698,14 @@ impl Command {
                 head: view.head(),
                 cancel: ctx.cancel(),
                 project: Project { namespace: host.inputs.project.namespace, ..Default::default() },
-                principal: PrincipalKind::Script,
+                owner: None,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
             }
         } else {
             host.project(view, ctx.cancel())?
         };
-        state.principal = match ctx.principal().kind() {
-            fid_types::PrincipalKind::Human => PrincipalKind::Human,
-            fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
-            _ => PrincipalKind::Script,
-        };
+        state.owner = Some(crate::job_owner(ctx.principal())?);
         if self.id == VERIFY {
             let report = state.verify_target(view, params)?;
             state.poll()?;

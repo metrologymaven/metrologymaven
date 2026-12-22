@@ -160,6 +160,15 @@ impl FileStore {
         Ok(created)
     }
 
+    /// Brings the file up to a committed change of its scope. An entry comes only from the
+    /// settings commands ([`super::plan_change`]) or from the journal they committed it to.
+    pub fn apply(&self, entry: &super::ChangeEntry) -> Result<(), SettingsError> {
+        if entry.scope() != self.scope {
+            return Err(SettingsError::Validation(format!("a change of scope {} is not kept here", entry.scope())));
+        }
+        self.write_value(entry.key(), entry.value())
+    }
+
     /// Sets (`Some`) or removes (`None`) `key`, keeping every other value, by temp file and
     /// rename. Only the settings commands call this, after the journal commit.
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {

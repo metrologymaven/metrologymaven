@@ -57,7 +57,7 @@ use fid_types::CommandId;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// `job.list_jobs@1` (R0).
@@ -225,6 +225,19 @@ impl PredContext for RuleContext<'_> {
             ["job", "principal", "id"] => self.owner.map(|o| Value::Str(o.id.as_str().to_string())).ok_or_else(missing),
             _ => Err(missing()),
         }
+    }
+}
+
+/// The context of the cancel rule for one call, for a bus that evaluates the rule itself.
+#[derive(Debug, Clone)]
+struct CallContext {
+    caller: Caller,
+    owner: Option<Caller>,
+}
+
+impl PredContext for CallContext {
+    fn get(&self, path: &FieldPath) -> Result<Value, PredError> {
+        RuleContext { caller: &self.caller, owner: self.owner.as_ref() }.get(path)
     }
 }
 
@@ -790,11 +803,11 @@ struct Owners {
 /// The job command handlers over a [`Jobs`] scheduler.
 ///
 /// Jobs are submitted only through [`JobService::submit_as`], which records the owning
-/// principal. The scheduler itself is never handed out; [`JobService::record`] and
+/// principal. The service never hands out the scheduler; [`JobService::record`] and
 /// [`JobService::is_cancel_requested`] are read-only views. A job without a recorded owner
 /// (only possible inside this crate) is visible and cancellable only by a human.
 pub struct JobService<T: Send + 'static> {
-    jobs: Jobs<T>,
+    jobs: Arc<Jobs<T>>,
     owners: Mutex<Owners>,
     rule: Predicate,
 }
@@ -808,7 +821,10 @@ impl<T: Send + 'static> fmt::Debug for JobService<T> {
 impl<T: Send + 'static> JobService<T> {
     /// Wraps `jobs`. Compiles the cancel precondition from the registry definition; fails
     /// (`internal/invariant_violated`) if the definitions do not build.
-    pub fn new(jobs: Jobs<T>) -> Result<JobService<T>, BusError> {
+    ///
+    /// The host may keep the scheduler to wait on jobs and take their results.
+    pub fn new(jobs: impl Into<Arc<Jobs<T>>>) -> Result<JobService<T>, BusError> {
+        let jobs = jobs.into();
         let defs = command_defs().map_err(|e| invariant(&format!("job command definitions: {e}")))?;
         let cancel = defs
             .iter()
@@ -877,6 +893,14 @@ impl<T: Send + 'static> JobService<T> {
         } else {
             Err(not_job_owner(id))
         }
+    }
+
+    /// The context in which the bus evaluates [`CANCEL_PRECONDITION`] for this call. An unknown job
+    /// and one of somebody else are refused here, as [`JobService::cancel_job`] refuses them: the
+    /// bus could only say that the precondition is false.
+    pub fn cancel_context(&self, caller: &Caller, id: JobId) -> Result<Box<dyn PredContext>, BusError> {
+        self.authorised(caller, id)?;
+        Ok(Box::new(CallContext { caller: caller.clone(), owner: self.owner(id) }))
     }
 
     /// `job.list_jobs@1` (R0).
@@ -980,7 +1004,6 @@ impl<T: Send + 'static> JobService<T> {
 mod tests {
     use super::*;
     use crate::sched::{JobsConfig, NullLifecycleSink};
-    use std::sync::Arc;
 
     /// A job submitted straight to the scheduler (no recorded owner) is open only to a human.
     #[test]

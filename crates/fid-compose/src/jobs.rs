@@ -1,0 +1,206 @@
+//! The job commands on the bus (spec node `CORE.JOB.CMD`), and the scheduler of the process that
+//! they show.
+//!
+//! **Which jobs.** A [`JobPool`] belongs to a process and is shared by every session on its buses.
+//! Jobs live in memory and end with the process. So a program that runs one command and leaves,
+//! as `fid` does, has none to show in the next call; one that stays, such as the desktop app or a
+//! server of an agent, shows the jobs of all its sessions to a person and its own ones to
+//! everybody else.
+//!
+//! **Cancelling** takes effect at once and is journaled after that, so it is refused before
+//! anything happens where nothing can be journaled. A job that has ended, or was asked to stop
+//! already, is answered with its status and without an entry (REQ-CORE.JOB.CMD-007).
+
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use fid_bus::error::{BusError, Detail, PolicyReason, PreconditionReason};
+use fid_bus::handler::{
+    Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
+};
+use fid_bus::principal::Principal;
+use fid_bus::PrincipalKind as Kind;
+use fid_bus_api::BusCall;
+use fid_canon::{digest_bytes, CValue};
+use fid_jobs::commands::{
+    self, Caller, JobParams, JobService, PrincipalId, WaitParams, CANCEL_JOB, SHOW_STATUS, WAIT_JOB,
+};
+use fid_jobs::{Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+
+use fid_registry::PredContext;
+
+use crate::compose::invariant;
+use crate::lifecycle::Open;
+use crate::sources::{FreeParts, ProjectParts};
+
+/// How often a waiting call looks whether it was cancelled itself.
+const WAIT_SLICE: Duration = Duration::from_millis(50);
+
+/// The jobs of a process. The scheduler starts with the first job or question.
+#[derive(Clone, Default)]
+pub struct JobPool(Arc<OnceLock<Service>>);
+
+#[derive(Clone)]
+struct Service {
+    jobs: Arc<Jobs<CValue>>,
+    service: Arc<JobService<CValue>>,
+}
+
+impl std::fmt::Debug for JobPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobPool").field("started", &self.0.get().is_some()).finish()
+    }
+}
+
+impl JobPool {
+    fn started(&self) -> Result<&Service, BusError> {
+        if let Some(service) = self.0.get() {
+            return Ok(service);
+        }
+        let jobs = Jobs::new(JobsConfig::default(), Arc::new(NullLifecycleSink));
+        let jobs = Arc::new(jobs.map_err(|e| invariant(&format!("the job scheduler did not start: {e}")))?);
+        let service = Arc::new(JobService::new(Arc::clone(&jobs))?);
+        // Another thread may have been first; its scheduler is the one that counts then.
+        Ok(self.0.get_or_init(|| Service { jobs, service }))
+    }
+
+    /// The scheduler itself, for waiting on a job and taking its result.
+    pub fn jobs(&self) -> Result<Arc<Jobs<CValue>>, BusError> {
+        Ok(Arc::clone(&self.started()?.jobs))
+    }
+
+    /// The service to submit a job with, so that it has an owner.
+    pub fn service(&self) -> Result<Arc<JobService<CValue>>, BusError> {
+        Ok(Arc::clone(&self.started()?.service))
+    }
+}
+
+/// The owner a job of this principal has. The ID is hashed: the service takes only lowercase
+/// names, and a name of a person has no place in it.
+pub fn job_owner(principal: &Principal) -> Result<Caller, BusError> {
+    let kind = match principal.kind() {
+        Kind::Human => PrincipalKind::Human,
+        Kind::Agent => PrincipalKind::Agent,
+        Kind::Script => PrincipalKind::Script,
+        other => {
+            let d = format!("a {} principal has no jobs", other.as_str());
+            return Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&d)));
+        }
+    };
+    let id = digest_bytes(principal.id().as_str().as_bytes()).to_string();
+    let id = PrincipalId::parse(id.trim_start_matches("sha256:"))?;
+    Ok(Caller::new(kind, id))
+}
+
+/// What the precondition of `job.cancel_job@1` reads (`fid_bus::port::CallParts::roots_of`).
+pub(crate) fn roots_of(
+    pool: &JobPool,
+    principal: &Principal,
+    call: &BusCall,
+) -> Result<Option<Box<dyn PredContext>>, BusError> {
+    if call.command.as_str() != CANCEL_JOB {
+        return Ok(None);
+    }
+    // Parameters that cannot be read are refused by the bus before the precondition.
+    let Ok(JobParams { job }) = JobParams::from_value(&call.params) else { return Ok(None) };
+    pool.service()?.cancel_context(&job_owner(principal)?, job).map(Some)
+}
+
+struct Command {
+    id: String,
+    pool: JobPool,
+    /// Whether an entry can be committed.
+    journaled: bool,
+}
+
+impl Command {
+    fn wait(
+        &self,
+        service: &JobService<CValue>,
+        caller: &Caller,
+        params: &CValue,
+        ctx: &HandlerCtx,
+    ) -> Result<CValue, HandlerError> {
+        let WaitParams { job, timeout } = WaitParams::from_value(params)?;
+        let never = Progress::with_system_clock().cancel_token();
+        let end = Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let slice = WaitParams { job, timeout: left.min(WAIT_SLICE) };
+            let now = service.wait_job(caller, &slice, &never)?;
+            if !now.timed_out || left <= WAIT_SLICE {
+                return Ok(now.to_value());
+            }
+            if ctx.cancel().is_cancelled() {
+                return Err(HandlerError::Cancelled);
+            }
+        }
+    }
+
+    fn answer(
+        &self,
+        params: &CValue,
+        ctx: &HandlerCtx,
+        dry_run: bool,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        let service = self.pool.service()?;
+        let caller = job_owner(ctx.principal())?;
+        if self.id == WAIT_JOB {
+            return Ok((Vec::new(), Some(self.wait(&service, &caller, params, ctx)?)));
+        }
+        let never = Progress::with_system_clock().cancel_token();
+        if self.id == CANCEL_JOB {
+            let status = service.show_status(&caller, &JobParams::from_value(params)?)?;
+            if dry_run || status.state.is_terminal() {
+                return Ok((Vec::new(), Some(status.to_value())));
+            }
+            if !self.journaled {
+                let d = "cancelling a job is journaled; open a project for writing";
+                return Err(BusError::Precondition(PreconditionReason::False, Detail::new(d)).into());
+            }
+        }
+        let done = service.invoke(&caller, &self.id, params, &never)?;
+        let event = |effect: commands::JournalEffect| -> Result<Event, BusError> {
+            let body = [("job".to_string(), CValue::Str(effect.job.to_string()))].into();
+            Ok(Event::new(EventType::new(effect.event_type)?, CValue::Obj(body)))
+        };
+        Ok((done.commit.map(event).transpose()?.into_iter().collect(), Some(done.result)))
+    }
+}
+
+impl Handler for Command {
+    fn unchanged(&self, _: &CValue) -> bool {
+        // Asked only when there is no event: the job was over, or stopping already.
+        true
+    }
+
+    fn run(&self, _: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.answer(params.value(), ctx, false).map(|(events, _)| events)
+    }
+
+    fn run_extended(
+        &self,
+        _: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        self.answer(params.value(), ctx, caps.dry_run()).map(|(e, r)| HandlerOutcome::with_result(e, r))
+    }
+}
+
+fn register(set: &mut HandlerSet, pool: &JobPool, journaled: bool) -> Result<(), BusError> {
+    for def in commands::command_defs().map_err(|e| invariant(&format!("{SHOW_STATUS}: {e}")))? {
+        let id = format!("{}@{}", def.id, def.major);
+        set.register(def, Box::new(Command { id, pool: pool.clone(), journaled }))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
+    register(set, &parts.jobs, false)
+}
+
+pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    register(set, &parts.free.jobs, matches!(parts.free.life.open, Some(Open::Writable { .. })))
+}

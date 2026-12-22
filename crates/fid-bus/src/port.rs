@@ -54,8 +54,8 @@ use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, U
 use crate::handler::{Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId, SessionId,
-    SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal, PrincipalId,
+    SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -179,6 +179,13 @@ pub trait CallParts: Send + Sync {
     /// roots of one call on `channel`.
     #[allow(clippy::type_complexity)]
     fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError>;
+
+    /// The precondition roots of a call that has some of its own, which depend on who calls and
+    /// for what: who owns the job to cancel, for example. `None`: those of [`CallParts::inputs`].
+    /// A refusal is that of the precondition, with a better reason than that it is false.
+    fn roots_of(&self, _principal: &Principal, _call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        Ok(None)
+    }
 }
 
 /// One composed [`Bus`] as ports use it: the bus, its per-call parts and, for a bus over a
@@ -485,6 +492,12 @@ impl LocalPort {
         let mut inv = Invocation::new(call.command.clone(), call.params.clone());
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;
+        // Without a principal the bus refuses the call itself.
+        let own = match table.derive_principal(channel) {
+            Ok(principal) => self.bus.parts.roots_of(&principal, call).map_err(|e| (ApiStage::Precondition, e))?,
+            Err(_) => None,
+        };
+        let roots = own.unwrap_or(roots);
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
         let result = self.bus.bus.execute_staged(&call, &inv).map_err(|(stage, e)| (api_stage(stage), e))?;
         Ok(reply(result, &self.host))

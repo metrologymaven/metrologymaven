@@ -230,6 +230,24 @@ fn not_confirmed(id: &CommandId, why: &str) -> Envelope {
     Envelope::failed(id.as_str(), ErrorCode::PolicyRefused, &m, d)
 }
 
+/// The commands a person confirms on their own journal, not on that of a project.
+const CONFIRMED_BY_THE_USER: [&str; 3] =
+    ["settings.set_admin_value@1", "settings.set_telemetry_consent@1", "stats.register_catalog@1"];
+
+/// Whether a command that can run without a project is about the one that is named: the values in
+/// force depend on it, and a change of scope `project` is one of it.
+fn about_the_project(id: &str, params: &CValue) -> bool {
+    let scope = match params {
+        CValue::Obj(o) => o.get("scope"),
+        _ => None,
+    };
+    match id {
+        "settings.list_values@1" => true,
+        "settings.set_value@1" | "settings.reset_value@1" => scope == Some(&text("project")),
+        _ => false,
+    }
+}
+
 /// Opens the target of `command` (REQ-AUTO.CLI.TARGET.HEADLESS-003 .. -006). `kind` is the
 /// principal kind the command was checked for; the session that comes back has it, or is dropped.
 fn connect(
@@ -239,9 +257,13 @@ fn connect(
     kind: PrincipalKind,
     command: &CommandId,
     class: SideEffect,
+    params: &CValue,
 ) -> Result<Box<dyn TargetTransport>, Box<Envelope>> {
     let id = command.as_str();
     let needs_project = !connector.runs_without_project(command);
+    // These work without a project, and on the one that is named where they are about one.
+    let named = variable.is_some_and(|project| !project.is_empty());
+    let needs_project = needs_project || (named && about_the_project(id, params));
     let usage = |e: TargetError| usage_detail(id, e.code(), format!("{e}; nothing was run"));
     let target = resolve_target(flags, variable, needs_project).map_err(usage)?;
     let project = match target {
@@ -249,7 +271,7 @@ fn connect(
             let m = "this build cannot reach the running app (`--app`); nothing was run";
             return Err(Box::new(Envelope::failed(id, ErrorCode::PreconditionFailed, m, None)));
         }
-        Target::None if flags.confirm_human && id != "stats.register_catalog@1" => {
+        Target::None if flags.confirm_human && !CONFIRMED_BY_THE_USER.contains(&id) => {
             return Err(usage(TargetError::ConfirmNeedsProject));
         }
         Target::None => None,
@@ -323,8 +345,10 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     }
     let major = view.domains.values().flatten().flat_map(|c| &c.majors).find(|m| m.command_id == invocation.command_id);
     let opened = match major {
-        Some(m) => connect(connector, &reserved, variable, kind, &invocation.command_id, m.side_effect)
-            .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params)))),
+        Some(m) => {
+            connect(connector, &reserved, variable, kind, &invocation.command_id, m.side_effect, &invocation.params)
+                .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params))))
+        }
         None => {
             let (id, m) = (invocation.command_id.as_str(), "the command is not in the tree; nothing was run");
             Err(Box::new(Envelope::failed(id, ErrorCode::InternalError, m, None)))

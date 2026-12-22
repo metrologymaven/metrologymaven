@@ -40,9 +40,10 @@ use fid_bus::pipeline::{
 };
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
-use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
+use fid_bus::principal::{Channel, JournalAppend, Principal, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
+use fid_bus_api::BusCall;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
 use fid_geo_cmd::document;
@@ -68,7 +69,7 @@ use fid_project::{
 };
 use fid_project_cmd::tree::TreeState;
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext, Undo};
+use fid_registry::{Catalogue, CommandDef, PredContext, Undo};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -293,8 +294,10 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
             life: LifeParts::default(),
+            settings: Default::default(),
+            jobs: Default::default(),
         };
-        let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
+        let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &fid_jobs::commands::context_types())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
@@ -394,6 +397,15 @@ impl Composition {
         self.free.life.recent = Some(path);
     }
 
+    /// The settings files of the user and the computer, and the surface of the session's port.
+    pub(crate) fn set_settings(&mut self, files: Option<Arc<crate::settings::SettingsFiles>>) {
+        self.free.settings.files = files;
+    }
+
+    pub(crate) fn set_port(&mut self, port: fid_bus_api::PortKind) {
+        self.free.settings.port = Some(port);
+    }
+
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
         self.free.catalog_path = Some(path);
     }
@@ -402,6 +414,11 @@ impl Composition {
     pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
         self.free.inspection = Arc::new(inputs);
         self
+    }
+
+    /// The jobs of the process, which the job commands show.
+    pub fn jobs(&self) -> &crate::JobPool {
+        &self.free.jobs
     }
 
     /// What the reads of this composition get.
@@ -496,7 +513,7 @@ impl Composition {
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         let activity = std::env::temp_dir().join("fid-no-project-activity");
         let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
-        Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
+        Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts(self.free.jobs.clone())), None)))
     }
 
     /// The bus of `project` (REQ-002, REQ-003, REQ-012; the algorithm of the leaf's Design,
@@ -504,6 +521,17 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
+        self.compose(project, self.free.clone())
+    }
+
+    /// The bus of the user's own journal, on which changes of the settings files are committed.
+    pub(crate) fn compose_user_journal(&self, journal: OpenedProject) -> Result<ComposedProject, BusError> {
+        let mut free = self.free.clone();
+        free.settings.user_journal = true;
+        self.compose(journal, free)
+    }
+
+    fn compose(&self, project: OpenedProject, free: FreeParts) -> Result<ComposedProject, BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
@@ -537,7 +565,8 @@ impl Composition {
             load(namespace, &mut inputs)?;
         }
         let base = Arc::new(base);
-        let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
+        let scan_host =
+            crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), free.jobs.clone())?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let life = LifeParts {
             open: Some(match &project.inner {
@@ -546,7 +575,7 @@ impl Composition {
                 }
                 Inner::ReadOnly { .. } => Open::ReadOnly,
             }),
-            ..self.free.life.clone()
+            ..free.life.clone()
         };
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
@@ -572,6 +601,7 @@ impl Composition {
             branch: WORKING_BRANCH.to_string(),
             past: Some(Past { store: scan, namespace, identified, base }),
             reads_only,
+            jobs: free.jobs.clone(),
         });
         let parts = ProjectParts {
             namespace,
@@ -598,7 +628,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..self.free.clone() },
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
@@ -608,6 +638,9 @@ impl Composition {
             initial: Arc::clone(&self.free.viewport),
             namespace,
         }));
+        if let Some(files) = free.settings.files.as_ref().filter(|_| free.settings.user_journal) {
+            bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
+        }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
@@ -884,6 +917,7 @@ struct Folded {
     tree: Vec<Vec<TreeEvent>>,
     /// Whether a `ProjectIdentified` event is among them.
     identified: bool,
+    settings: crate::settings::Values,
 }
 
 impl Folded {
@@ -903,6 +937,7 @@ impl Folded {
             containers: Arc::new(self.containers),
             tree: Arc::new(tree),
             values: Arc::new(values),
+            settings: Arc::new(self.settings),
         })
     }
 }
@@ -933,6 +968,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
         containers: Containers::new(),
         tree: Vec::new(),
         identified: false,
+        settings: Default::default(),
     };
     for (hash, digest) in payloads {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
@@ -967,6 +1003,8 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
             } else if in_tree(kind) {
                 without_metadata(&event)?;
                 tree.push(TreeEvent::new(kind, event.body().clone()));
+            } else if crate::settings::EVENTS.contains(&kind) {
+                crate::settings::fold(&mut out.settings, kind, event.body())?;
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1118,6 +1156,7 @@ struct Held {
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
     values: Arc<Values>,
+    settings: Arc<crate::settings::Values>,
 }
 
 impl Held {
@@ -1140,6 +1179,8 @@ impl Held {
             } else if in_tree(kind) {
                 without_metadata(e)?;
                 tree.push(e.clone());
+            } else if crate::settings::EVENTS.contains(&kind) {
+                crate::settings::fold(Arc::make_mut(&mut self.settings), kind, e.body())?;
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1219,6 +1260,7 @@ struct ProjectState {
     /// Set when the project is open for reading: other processes write it then, and no commit hook
     /// tells of it. The lock keeps them out of a project that is open for writing.
     reads_only: bool,
+    jobs: crate::JobPool,
 }
 
 /// The entries of an open project and what never changes while it is open.
@@ -1365,6 +1407,10 @@ impl GeometryHost for ProjectState {
 }
 
 impl CallParts for ProjectState {
+    fn roots_of(&self, who: &Principal, call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        crate::jobs::roots_of(&self.jobs, who, call)
+    }
+
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
@@ -1405,8 +1451,8 @@ impl StateView for ProjectView {
         self.head
     }
 
-    fn setting(&self, _key: &SettingKey) -> Option<CValue> {
-        None
+    fn setting(&self, key: &SettingKey) -> Option<CValue> {
+        self.held.settings.get(key.as_str()).cloned()
     }
 }
 
@@ -1428,6 +1474,7 @@ impl CommitHook for StateHook {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
                 kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
+                kinds.extend(crate::settings::EVENTS.map(str::to_owned));
                 Watch::Effects(kinds)
             }
             all => all,
@@ -1451,6 +1498,13 @@ struct StagedState<'a> {
 impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         let header = record.header();
+        // The settings that an agent proposes on its branch are not those of the working branch, and
+        // nothing else depends on them.
+        let settings = |e: &Event| crate::settings::EVENTS.contains(&e.type_id().as_str());
+        let branch_only = |e: &Event| settings(e) || e.type_id().as_str() == fid_journal::branch::BRANCH_CREATED;
+        if header.branch != self.hook.state.branch && events.iter().all(branch_only) && events.iter().any(settings) {
+            return Ok(());
+        }
         self.hook.state.on_branch(&header.branch)?;
         if let HeaderBody::HeadMove(moved) = &header.body {
             let past = self.hook.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
@@ -1630,7 +1684,7 @@ impl BranchSource for NoProjectJournal {
 }
 
 /// The call inputs of the no-project bus: no entities, the empty head, no settings.
-struct NoProjectParts;
+struct NoProjectParts(crate::JobPool);
 
 struct EmptyView;
 
@@ -1649,6 +1703,10 @@ impl StateView for EmptyView {
 }
 
 impl CallParts for NoProjectParts {
+    fn roots_of(&self, who: &Principal, call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        crate::jobs::roots_of(&self.0, who, call)
+    }
+
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         Ok((Box::new(EmptyView), Box::new(NoRoots)))
     }
@@ -1669,6 +1727,7 @@ mod tests {
                     containers: Arc::new(Containers::new()),
                     tree: Arc::new(tree),
                     values: Arc::new(Values::new()),
+                    settings: Arc::default(),
                 },
                 pending: 0,
                 at: GENESIS_PREV,
@@ -1677,6 +1736,7 @@ mod tests {
             branch: WORKING_BRANCH.to_string(),
             past: None,
             reads_only: false,
+            jobs: Default::default(),
         }
     }
 
@@ -1742,6 +1802,7 @@ mod tests {
                 containers: Containers::new(),
                 tree,
                 identified: false,
+                settings: Default::default(),
             }
             .held(namespace, Arc::new(GeometryState::new(namespace)))
         };
@@ -1769,6 +1830,7 @@ mod tests {
             containers: Containers::new(),
             tree: commits.to_vec(),
             identified: false,
+            settings: Default::default(),
         };
         let both = both.held(namespace, Arc::new(GeometryState::new(namespace))).unwrap();
         there(&both, &digest, &value);

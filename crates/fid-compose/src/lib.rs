@@ -29,6 +29,7 @@ mod geometry;
 mod host;
 pub mod inspection;
 mod interop;
+mod jobs;
 mod lifecycle;
 pub mod presence;
 mod quality;
@@ -36,6 +37,7 @@ mod quality_io;
 mod reads;
 mod refdata;
 pub mod scan;
+mod settings;
 mod sources;
 pub mod uncertainty;
 mod views;
@@ -50,7 +52,9 @@ pub use host::{
     InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
+pub use jobs::{job_owner, JobPool};
 pub use reads::Commands;
+pub use settings::SettingsFiles;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

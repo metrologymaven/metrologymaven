@@ -1,0 +1,377 @@
+//! The settings and privacy commands on the bus (spec nodes `CORE.STO.SET` and `CORE.STO.PRIV`).
+//!
+//! **Two journals.** A change for one project is an entry of that project, and the project keeps
+//! the value ([`Values`]). A change for the user or the computer, and the telemetry consent, are
+//! entries of the user's own journal (REQ-CORE.STO.SET-008): [`goes_to_the_user`] says which, and
+//! the port of the host sends those calls to that journal, which it opens for one call. On it a
+//! [`FileHook`] brings the settings file up to the entry once that is committed. On any other
+//! journal such a change is refused, because nothing there would write the file.
+//!
+//! **Who.** The checks are those of the bus and of `fid_store::settings`: an agent changes project
+//! values only, an administrator setting and the consent take a person.
+//!
+//! The Activity Log is not recorded by this program, so what a read did not use is in its answer:
+//! `ignored` of `settings.list_values@1`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason};
+use fid_bus::handler::{
+    Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, SettingKey, StateView,
+    ValidParams,
+};
+use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
+use fid_bus::PrincipalKind;
+use fid_bus_api::{BusCall, PortKind};
+use fid_canon::CValue;
+use fid_registry::Surface;
+use fid_store::privacy::{
+    self, NoopTelemetry, PrivacyCtx, SetTelemetryConsentParams, ShowPrivacyParams, TelemetryController,
+    TelemetryDescription, SET_TELEMETRY_CONSENT, SHOW_PRIVACY,
+};
+use fid_store::settings::{
+    self, encode_record, list_to_value, list_values, plan_change, ActivityLog, Caller, ChangeEntry, FileStore,
+    JournalTarget, ListValuesParams, ProjectScope, ProjectValues, Scope, SettingWarning, SettingsCtx, SettingsError,
+    SettingsJournal, SettingsRegistry, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
+};
+
+use crate::compose::{host_time, invariant, WORKING_BRANCH};
+use crate::lifecycle::Open;
+use crate::sources::{FreeParts, ProjectParts};
+
+/// The events of a changed setting; they have the names of their commands.
+pub(crate) const EVENTS: [&str; 4] = [SET_VALUE, RESET_VALUE, SET_ADMIN_VALUE, SET_TELEMETRY_CONSENT];
+
+/// The settings files of the user and of the computer.
+#[derive(Debug, Clone)]
+pub struct SettingsFiles {
+    user: FileStore,
+    machine: FileStore,
+}
+
+impl SettingsFiles {
+    /// The files at these paths. Only the program that owns the process may name them.
+    pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
+        let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
+        Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)? })
+    }
+
+    fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {
+        match entry.scope() {
+            Scope::Project => Ok(()),
+            Scope::User => self.user.apply(entry),
+            Scope::Machine => self.machine.apply(entry),
+        }
+    }
+}
+
+/// What the handlers get from the composition.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Parts {
+    pub files: Option<Arc<SettingsFiles>>,
+    /// The surface of the session's port.
+    pub port: Option<PortKind>,
+    /// Whether the journal is the user's own.
+    pub user_journal: bool,
+}
+
+fn refusal(e: SettingsError) -> BusError {
+    let (code, reason) = e.bus_code();
+    BusError::from_wire(code, reason, &e.to_string()).unwrap_or_else(|| invariant(&e.to_string()))
+}
+
+/// Whether a call changes what belongs to the user or the computer and is made by someone who may
+/// ask for that. Everything else stays on the project's bus, which refuses what is not allowed.
+pub(crate) fn goes_to_the_user(call: &BusCall, who: PrincipalKind) -> bool {
+    let scope = match &call.params {
+        CValue::Obj(o) => o.get("scope"),
+        _ => None,
+    };
+    match call.command.as_str() {
+        SET_VALUE | RESET_VALUE => {
+            who != PrincipalKind::Agent && matches!(scope, Some(CValue::Str(s)) if s == "user" || s == "machine")
+        }
+        SET_ADMIN_VALUE | SET_TELEMETRY_CONSENT => who == PrincipalKind::Human,
+        _ => false,
+    }
+}
+
+// ------------------------------------------------------------------ project values
+
+/// The value a project holds for each key, after the changes that lead to its head.
+pub(crate) type Values = BTreeMap<String, CValue>;
+
+/// The committed change in the body of one of [`EVENTS`].
+fn committed(kind: &str, body: &CValue) -> Result<ChangeEntry, BusError> {
+    let entry = ChangeEntry::from_value(body).map_err(|e| invariant(&format!("{kind}: {e}")))?;
+    if entry.command() == kind {
+        Ok(entry)
+    } else {
+        Err(invariant(&format!("{kind}: an entry of {}", entry.command())))
+    }
+}
+
+/// Applies a committed event to the values of the project. One for the user or the computer is not
+/// about the project.
+pub(crate) fn fold(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
+    let entry = committed(kind, body)?;
+    if entry.scope() == Scope::Project {
+        match entry.value() {
+            Some(v) => values.insert(entry.key().to_string(), v.clone()),
+            None => values.remove(entry.key()),
+        };
+    }
+    Ok(())
+}
+
+struct ViewValues<'a>(&'a dyn StateView);
+
+impl ProjectValues for ViewValues<'_> {
+    fn working_branch(&self) -> &str {
+        WORKING_BRANCH
+    }
+
+    fn record(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let key = SettingKey::new(key).map_err(|e| e.to_string())?;
+        match self.0.setting(&key) {
+            None => Ok(None),
+            Some(v) => encode_record(Some(&v)).map(Some).map_err(|e| e.to_string()),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ handlers
+
+/// The bus appends the entry, so nothing may come here.
+struct BusCommits;
+
+impl SettingsJournal for BusCommits {
+    fn commit(&self, _: &JournalTarget, _: &ChangeEntry) -> Result<(), String> {
+        Err("the bus appends the entry".to_string())
+    }
+}
+
+/// See the module documentation.
+struct InTheAnswer;
+
+impl ActivityLog for InTheAnswer {
+    fn warn(&self, _: &SettingWarning) {}
+}
+
+struct Command {
+    id: String,
+    parts: Parts,
+    registry: Arc<SettingsRegistry>,
+    /// Whether a project is open, and for writing.
+    project: Option<bool>,
+}
+
+impl Command {
+    fn caller(&self, ctx: &HandlerCtx) -> Result<Caller, BusError> {
+        let kind = match ctx.principal().kind() {
+            PrincipalKind::Human => settings::PrincipalKind::Human,
+            PrincipalKind::Agent => settings::PrincipalKind::Agent,
+            PrincipalKind::Script => settings::PrincipalKind::Script,
+            other => {
+                let d = format!("a {} principal has no settings", other.as_str());
+                return Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&d)));
+            }
+        };
+        let surface = match self.parts.port {
+            Some(PortKind::Cli) => Surface::Cli,
+            Some(PortKind::Mcp) => Surface::Mcp,
+            Some(PortKind::Python) => Surface::Python,
+            // A host that does not say what it is may not do what only the command line and the
+            // desktop may.
+            Some(PortKind::Control) | None => Surface::Control,
+        };
+        Ok(Caller { kind, surface })
+    }
+
+    fn answer(
+        &self,
+        view: &dyn StateView,
+        params: &CValue,
+        ctx: &HandlerCtx,
+        dry_run: bool,
+    ) -> Result<(Vec<Event>, CValue), BusError> {
+        let files = self.parts.files.as_deref().ok_or_else(|| {
+            let d = "this session was started without the settings files of the user and the computer";
+            BusError::Precondition(PreconditionReason::False, Detail::new(d))
+        })?;
+        let caller = self.caller(ctx)?;
+        let command = self.id.as_str();
+        let (entry, result) = if [SHOW_PRIVACY, SET_TELEMETRY_CONSENT].contains(&command) {
+            let description = TelemetryDescription::shipped().map_err(refusal)?;
+            let now = host_time().utc;
+            let ctx = PrivacyCtx {
+                caller,
+                user: &files.user,
+                journal: &BusCommits,
+                log: &InTheAnswer,
+                description: &description,
+                telemetry: &NoopTelemetry,
+                now: &now,
+            };
+            if command == SHOW_PRIVACY {
+                let params = ShowPrivacyParams::from_value(params).map_err(refusal)?;
+                return Ok((Vec::new(), privacy::show_privacy(&ctx, params).map_err(refusal)?.to_value()));
+            }
+            let params = SetTelemetryConsentParams::from_value(params).map_err(refusal)?;
+            let (entry, result) = privacy::plan_telemetry_consent(&ctx, params).map_err(refusal)?;
+            (entry, result.to_value())
+        } else {
+            let values = ViewValues(view);
+            // The bus sends an agent to a branch of its own and does not say here which one. The
+            // library wants to see that it is one; the entry's header has its name.
+            let agent = caller.is_agent();
+            let branch = if agent { "agent/session/1" } else { WORKING_BRANCH }.to_string();
+            let project = self.project.map(|writable| ProjectScope { values: &values, branch, writable });
+            let ctx = SettingsCtx {
+                registry: &self.registry,
+                caller,
+                project,
+                user: &files.user,
+                machine: &files.machine,
+                journal: &BusCommits,
+                log: &InTheAnswer,
+            };
+            if command == LIST_VALUES {
+                let params = ListValuesParams::from_value(params).map_err(refusal)?;
+                return Ok((Vec::new(), list_to_value(&list_values(&ctx, params).map_err(refusal)?)));
+            }
+            plan_change(&ctx, command, params).map_err(refusal)?
+        };
+        if entry.scope() != Scope::Project && !self.parts.user_journal && !dry_run {
+            let d = "scope_not_writable: this session has no journal for the settings of the user and the computer";
+            return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(d)));
+        }
+        let mut body = entry.to_value();
+        if let CValue::Obj(o) = &mut body {
+            o.remove("branch");
+        }
+        Ok((vec![Event::new(EventType::new(command)?, body)], result))
+    }
+}
+
+impl Handler for Command {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        Ok(self.answer(view, params.value(), ctx, false)?.0)
+    }
+
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let (events, result) = self.answer(view, params.value(), ctx, caps.dry_run())?;
+        Ok(HandlerOutcome::with_result(events, Some(result)))
+    }
+}
+
+fn register(set: &mut HandlerSet, parts: &FreeParts, project: Option<bool>) -> Result<(), BusError> {
+    let bad = |e: &dyn fmt::Display| invariant(&format!("settings: {e}"));
+    let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| bad(&e))?;
+    let registry = Arc::new(fid_registry_build::workspace_settings(&catalogue).map_err(|e| bad(&e))?);
+    for declared in settings::declarations().into_iter().chain(privacy::declarations()) {
+        let def = declared.def;
+        let id = format!("{}@{}", def.id, def.major);
+        let command = Command { id, parts: parts.settings.clone(), registry: Arc::clone(&registry), project };
+        set.register(def, Box::new(command))?;
+    }
+    Ok(())
+}
+
+/// The handlers without a project.
+pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
+    register(set, parts, None)
+}
+
+/// The handlers of an open project, or of the user's own journal, which is no project.
+pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    let writable = matches!(parts.free.life.open, Some(Open::Writable { .. }));
+    register(set, &parts.free, (!parts.free.settings.user_journal).then_some(writable))
+}
+
+// ------------------------------------------------------------------ the files
+
+/// Writes the settings file after the entry of a change is in the user's journal.
+pub(crate) struct FileHook(pub Arc<SettingsFiles>);
+
+struct StagedFiles<'a> {
+    files: &'a SettingsFiles,
+    entries: Vec<ChangeEntry>,
+}
+
+impl CommitHook for FileHook {
+    fn name(&self) -> &str {
+        "fid-compose settings files"
+    }
+
+    fn watch(&self) -> Watch {
+        Watch::Effects(EVENTS.iter().map(|e| (*e).to_string()).collect())
+    }
+
+    fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
+        Ok(Box::new(StagedFiles { files: &self.0, entries: Vec::new() }))
+    }
+}
+
+impl StagedFold for StagedFiles<'_> {
+    fn precommit(&mut self, _: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        for e in events.iter().filter(|e| EVENTS.contains(&e.type_id().as_str())) {
+            self.entries.push(committed(e.type_id().as_str(), e.body())?);
+        }
+        Ok(())
+    }
+
+    fn install(self: Box<Self>) -> Result<(), BusError> {
+        for entry in &self.entries {
+            self.files.apply(entry).map_err(|e| {
+                let d = format!("the change of {} is in the journal, but its file was not written: {e}", entry.key());
+                BusError::Internal(InternalReason::Storage, Detail::new(&d))
+            })?;
+            // REQ-CORE.STO.PRIV-006: before the command returns. Nothing in this program sends any.
+            if entry.command() == SET_TELEMETRY_CONSENT {
+                NoopTelemetry.stop();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// No setting that this program declares allows the scope `project` today, so the values of a
+    /// project are tested here.
+    #[test]
+    fn a_project_keeps_only_its_own_values() {
+        let body = |command: &str, scope: &str, value: &str| {
+            let value = if value.is_empty() { String::new() } else { format!(r#","value":{value}"#) };
+            let text =
+                format!(r#"{{"command":"{command}","key":"a.b","principal":"script","scope":"{scope}"{value}}}"#);
+            fid_canon::parse(text.as_bytes()).unwrap()
+        };
+        let mut values = Values::new();
+        fold(&mut values, SET_VALUE, &body(SET_VALUE, "project", "1")).unwrap();
+        fold(&mut values, SET_VALUE, &body(SET_VALUE, "user", "2")).unwrap();
+        assert_eq!(values.get("a.b"), Some(&CValue::Num(1.0)));
+        fold(&mut values, RESET_VALUE, &body(RESET_VALUE, "project", "")).unwrap();
+        assert!(values.is_empty());
+        for (kind, bad) in [
+            (SET_VALUE, body(RESET_VALUE, "project", "")),
+            (SET_VALUE, body(SET_VALUE, "project", "")),
+            (SET_VALUE, body(SET_VALUE, "nowhere", "1")),
+            (SET_VALUE, CValue::Null),
+        ] {
+            assert!(fold(&mut values, kind, &bad).is_err());
+        }
+    }
+}

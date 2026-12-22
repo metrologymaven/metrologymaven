@@ -34,6 +34,7 @@ use super::{is_valid_key, ActivityLog, Scope, SettingsError, Source, KEY_PATTERN
 use fid_canon::{parse_with_limits, CValue};
 use fid_registry::{fid_command, fid_commands, FidSchema, Surface};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// `settings.list_values@1` (R0).
 pub const LIST_VALUES: &str = "settings.list_values@1";
@@ -171,6 +172,14 @@ pub struct ListValuesParams {
     pub scope: Option<Scope>,
 }
 
+/// A stored value that a read did not use, and why ([`super::WarningReason`]).
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredValue {
+    pub scope: Scope,
+    #[fid(max_length = 32)]
+    pub reason: String,
+}
+
 /// One row of `settings.list_values@1`.
 #[derive(FidSchema, Debug, Clone, PartialEq)]
 pub struct ListedValue {
@@ -183,6 +192,9 @@ pub struct ListedValue {
     #[fid(min_items = 1, max_items = 3)]
     pub allowed_scopes: Vec<Scope>,
     pub admin: bool,
+    /// Stored values of this key that are not used because they are not valid; absent if none.
+    #[fid(min_items = 1, max_items = 3)]
+    pub ignored: Option<Vec<IgnoredValue>>,
 }
 
 /// Parameters of `settings.set_value@1` and `settings.set_admin_value@1`.
@@ -233,14 +245,19 @@ fn text(s: &str) -> CValue {
 
 impl ListedValue {
     pub fn to_value(&self) -> CValue {
-        obj(vec![
+        let mut pairs = vec![
             ("admin", CValue::Bool(self.admin)),
             ("allowed_scopes", CValue::Arr(self.allowed_scopes.iter().map(|s| text(s.as_str())).collect())),
             ("default", self.default.0.clone()),
             ("key", text(&self.key)),
             ("source_scope", text(self.source_scope.as_str())),
             ("value", self.value.0.clone()),
-        ])
+        ];
+        if let Some(rows) = &self.ignored {
+            let row = |r: &IgnoredValue| obj(vec![("reason", text(&r.reason)), ("scope", text(r.scope.as_str()))]);
+            pairs.push(("ignored", CValue::Arr(rows.iter().map(row).collect())));
+        }
+        obj(pairs)
     }
 }
 
@@ -381,6 +398,36 @@ impl ChangeEntry {
         branch: Option<String>,
     ) -> ChangeEntry {
         ChangeEntry { command, key, scope, value, previous, principal, branch }
+    }
+
+    /// Reads what [`ChangeEntry::to_value`] gave back from a committed entry.
+    pub fn from_value(v: &CValue) -> Result<ChangeEntry, SettingsError> {
+        let o = members(v, &["branch", "command", "key", "previous", "principal", "scope", "value"])?;
+        let text = |k: &str| match o.get(k) {
+            Some(CValue::Str(s)) => Ok(s.as_str()),
+            _ => Err(SettingsError::Validation(format!("{k} is a string"))),
+        };
+        let command = [SET_VALUE, RESET_VALUE, SET_ADMIN_VALUE, crate::privacy::SET_TELEMETRY_CONSENT]
+            .into_iter()
+            .find(|c| text("command") == Ok(*c))
+            .ok_or_else(|| invalid("command is not a settings change"))?;
+        let value = o.get("value").cloned();
+        if value.is_some() == (command == RESET_VALUE) {
+            return Err(invalid("a set carries a value and a reset none"));
+        }
+        let entry = ChangeEntry {
+            command,
+            key: key_param(&o)?,
+            scope: scope_param(&o)?,
+            value,
+            previous: o.get("previous").cloned(),
+            principal: PrincipalKind::parse(text("principal")?).ok_or_else(|| invalid("unknown principal kind"))?,
+            branch: match o.get("branch") {
+                None => None,
+                Some(_) => Some(text("branch")?.to_string()),
+            },
+        };
+        Ok(entry)
     }
 
     /// The command ID, e.g. `settings.set_value@1` (also the journal event type).
@@ -530,6 +577,26 @@ fn change(
     scope: Scope,
     value: Option<&CValue>,
 ) -> Result<(Option<CValue>, Option<CValue>), SettingsError> {
+    let (entry, target, created) = plan(ctx, command, key, scope, value)?;
+    if let Err(e) = ctx.journal.commit(&target, &entry) {
+        remove_created(&created);
+        return Err(SettingsError::Journal(e));
+    }
+    if let Some(file) = ctx.file(scope) {
+        file.write_value(key, entry.value())?;
+    }
+    Ok((entry.previous, entry.value))
+}
+
+/// Every check of a change, and the entry it would commit. Nothing is written but directories
+/// that [`FileStore::check_writable`] made for its probe, which are returned.
+fn plan(
+    ctx: &SettingsCtx<'_>,
+    command: &'static str,
+    key: &str,
+    scope: Scope,
+    value: Option<&CValue>,
+) -> Result<(ChangeEntry, JournalTarget, Vec<PathBuf>), SettingsError> {
     // 1. Declared key.
     let decl = ctx.registry.get(key).ok_or_else(|| SettingsError::UnknownKey(format!("no setting {key}")))?;
     // Dedicated-command guard (CORE.STO.PRIV): telemetry consent is written only through
@@ -622,14 +689,37 @@ fn change(
             JournalTarget::UserSettings => None,
         },
     };
-    if let Err(e) = ctx.journal.commit(&target, &entry) {
-        remove_created(&created);
-        return Err(SettingsError::Journal(e));
-    }
-    if let Some(file) = ctx.file(scope) {
-        file.write_value(key, value.as_ref())?;
-    }
-    Ok((previous, value))
+    Ok((entry, target, created))
+}
+
+/// The entry of a change and the result of its command, for a host that commits the entry itself
+/// (the bus). It makes every check of [`set_value`], [`reset_value`] and [`set_admin_value`] and
+/// changes nothing; `ctx.journal` is not used. For a file scope the host calls
+/// [`FileStore::apply`] with the entry once it is committed.
+pub fn plan_change(
+    ctx: &SettingsCtx<'_>,
+    command: &str,
+    params: &CValue,
+) -> Result<(ChangeEntry, CValue), SettingsError> {
+    let (command, key, scope, value) = match command {
+        SET_VALUE | SET_ADMIN_VALUE => {
+            let p = SetValueParams::from_value(params)?;
+            (if command == SET_VALUE { SET_VALUE } else { SET_ADMIN_VALUE }, p.key, p.scope, Some(p.value.0))
+        }
+        RESET_VALUE => {
+            let p = ResetValueParams::from_value(params)?;
+            (RESET_VALUE, p.key, p.scope, None)
+        }
+        _ => return Err(invalid("not a settings change")),
+    };
+    let (entry, _, created) = plan(ctx, command, &key, scope, value.as_ref())?;
+    remove_created(&created);
+    let previous = entry.previous.clone().map(SettingValue);
+    let result = match &entry.value {
+        Some(v) => SetValueResult { key, scope, value: SettingValue(v.clone()), previous }.to_value(),
+        None => ResetValueResult { key, scope, previous }.to_value(),
+    };
+    Ok((entry, result))
 }
 
 // ------------------------------------------------------------------ commands
@@ -671,6 +761,11 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
     let mut rows = Vec::with_capacity(values.len());
     for r in values {
         let Some(decl) = ctx.registry.get(&r.key) else { continue };
+        let ignored: Vec<IgnoredValue> = warnings
+            .iter()
+            .filter(|w| w.key.as_deref() == Some(r.key.as_str()))
+            .map(|w| IgnoredValue { scope: w.scope, reason: w.reason.code().to_string() })
+            .collect();
         rows.push(ListedValue {
             key: r.key,
             value: SettingValue(r.value),
@@ -678,6 +773,7 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
             default: SettingValue(decl.default_value().clone()),
             allowed_scopes: decl.scopes().collect(),
             admin: decl.admin(),
+            ignored: (!ignored.is_empty()).then_some(ignored),
         });
     }
     Ok(rows)

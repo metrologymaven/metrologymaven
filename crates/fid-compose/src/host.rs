@@ -36,6 +36,7 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::settings::SettingsFiles;
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
 use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
@@ -53,6 +54,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------ errors
 
@@ -346,6 +348,11 @@ impl InProcessHost {
             session.catalog_settings = Some(folder.join("catalog-settings"));
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
         }
+        let machine = machine_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
+        if let (Some(user), Some(machine)) = (user, machine) {
+            session =
+                session.with_settings_files(SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?)?;
+        }
         Ok(session)
     }
 
@@ -358,7 +365,8 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
-        let composition = composition.with_roots(roots.clone());
+        let mut composition = composition.with_roots(roots.clone());
+        composition.set_port(kind);
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
@@ -435,9 +443,22 @@ impl InProcessHost {
         Ok(self)
     }
 
+    /// The settings files of the user and the computer. The embedding host supplies them; no
+    /// parameter can name one. Only before the session is used. Changes also need the user's own
+    /// journal ([`InProcessHost::with_catalog_settings`]).
+    pub fn with_settings_files(mut self, files: SettingsFiles) -> Result<Self, HostError> {
+        self.composition.set_settings(Some(Arc::new(files)));
+        self.compose_again()?;
+        Ok(self)
+    }
+
     fn set_recent_projects(&mut self, path: PathBuf) -> Result<(), HostError> {
         self.composition.set_recent_projects(path);
-        // The bus without a project was composed before the file was known.
+        self.compose_again()
+    }
+
+    /// The bus without a project was composed before a file was known.
+    fn compose_again(&mut self) -> Result<(), HostError> {
         let bus = self.composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         if self.project.is_none() {
             let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
@@ -558,6 +579,7 @@ impl InProcessHost {
         let bus = port.settings_bus()?;
         port.port.attach(bus).map_err(HostError::Bus)?;
         port.on_settings = true;
+        port.stays = true;
         Ok(HostTransport { transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())), project })
     }
 
@@ -573,11 +595,15 @@ impl InProcessHost {
             directory: catalog_settings,
             settings: None,
             on_settings: false,
+            stays: false,
             unavailable: closed,
         });
         (scoped, unavailable, project)
     }
 }
+
+/// Longest wait for another process that has the user's journal.
+const MAX_JOURNAL_WAIT: Duration = Duration::from_secs(5);
 
 // The same authenticated port routes catalog commands to a dedicated user
 // journal. LocalPort::attach retains its cross-journal elevation checks.
@@ -589,6 +615,8 @@ struct ScopedPort {
     directory: Option<PathBuf>,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
+    /// The whole session is one on the user's journal, for a person who confirmed there.
+    stays: bool,
     unavailable: ApiError,
 }
 
@@ -607,11 +635,31 @@ impl ScopedPort {
             std::fs::create_dir_all(parent).map_err(|e| HostError::Internal(e.to_string()))?;
             drop(Store::create(root).map_err(|e| HostError::Internal(e.to_string()))?);
         }
-        let opened = OpenedProject::open(root, OpenMode::Write)?;
-        let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
+        // Another process has it for the time of a call or two.
+        let end = Instant::now() + MAX_JOURNAL_WAIT;
+        let opened = loop {
+            match OpenedProject::open(root, OpenMode::Write) {
+                Err(HostError::Store { code, .. }) if code == "locked" && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                opened => break opened?,
+            }
+        };
+        let settings = self.composition.compose_user_journal(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
         Ok(bus)
+    }
+}
+
+impl ScopedPort {
+    /// Moves the port back to the project, or to none.
+    fn on_ordinary(&mut self) -> Result<(), ApiError> {
+        if self.on_settings {
+            self.port.attach(self.ordinary.clone())?;
+            self.on_settings = false;
+        }
+        Ok(())
     }
 }
 
@@ -626,7 +674,21 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
-        let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
+        let changes = crate::settings::goes_to_the_user(call, self.port.principal_kind());
+        let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str()) || changes;
+        // What is refused, and a dry run, are answered where nothing is opened or made for them.
+        if changes && !self.stays {
+            let dry =
+                self.on_ordinary().and_then(|()| match self.port.call(&BusCall { dry_run: true, ..call.clone() }) {
+                    ApiReply::Failed(error) => Err(error),
+                    reply => Ok(reply),
+                });
+            match dry {
+                Err(error) => return ApiReply::Failed(error),
+                Ok(reply) if call.dry_run => return reply,
+                Ok(_) => {}
+            }
+        }
         // The catalog belongs to the person and holds the results of every project they registered.
         // An agent works in the one project it was started for: it neither changes nor reads it.
         if user && self.port.principal_kind() == PrincipalKind::Agent {
@@ -658,7 +720,15 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        self.port.call(call)
+        let reply = self.port.call(call);
+        if changes && !self.stays {
+            // The next process may want the journal. If the port cannot go back now, the next call
+            // says so: what this one did stays done.
+            if self.on_ordinary().is_ok() {
+                self.settings = None;
+            }
+        }
+        reply
     }
 }
 
