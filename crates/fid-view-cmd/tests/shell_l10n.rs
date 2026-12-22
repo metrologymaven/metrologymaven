@@ -719,6 +719,8 @@ fn req004_and_ac5_live_language_setting_precedence_reset_principals_validation_a
             CValue::Str("fr".into()),
         ));
         let res = set_handler.run_with_result(&empty_state, &valid_params, &ctx);
+        // The settings file is written, so a late cancellation must not lose the entry (D-093, 3).
+        assert_eq!(ctx.has_acted_outside(), allow);
         if allow {
             assert!(res.is_ok(), "principal {ck:?} should be allowed: {res:?}");
         } else {

@@ -36,10 +36,11 @@ use crate::error::{
 use crate::observe::CallRecord;
 use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
+use fid_bus_api::CancelFlag;
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
-use fid_types::{CommandId, CommandName};
+use fid_types::{CommandId, CommandName, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::OpenOptions;
@@ -245,7 +246,7 @@ impl CancelSource {
 
     /// A read-only token for the handler.
     pub fn token(&self) -> CancelToken {
-        CancelToken { flag: Some(Arc::clone(&self.flag)) }
+        CancelToken { flag: Some(Flag::Source(Arc::clone(&self.flag))) }
     }
 
     /// Requests cancellation.
@@ -265,10 +266,23 @@ impl CancelSource {
     }
 }
 
+impl CancelFlag for CancelSource {
+    fn is_cancelled(&self) -> bool {
+        CancelSource::is_cancelled(self)
+    }
+}
+
 /// What a handler can learn about cancellation: one flag, read only.
 #[derive(Clone)]
 pub struct CancelToken {
-    flag: Option<Arc<AtomicBool>>,
+    flag: Option<Flag>,
+}
+
+#[derive(Clone)]
+enum Flag {
+    Source(Arc<AtomicBool>),
+    /// Of the caller of a port (D-093).
+    Caller(Arc<dyn CancelFlag>),
 }
 
 impl CancelToken {
@@ -277,9 +291,31 @@ impl CancelToken {
         CancelToken { flag: None }
     }
 
+    /// A token that shows the flag of a caller.
+    pub fn of(flag: Arc<dyn CancelFlag>) -> Self {
+        CancelToken { flag: Some(Flag::Caller(flag)) }
+    }
+
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
-        self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+        match &self.flag {
+            None => false,
+            Some(Flag::Source(f)) => f.load(Ordering::Acquire),
+            Some(Flag::Caller(f)) => f.is_cancelled(),
+        }
+    }
+
+    /// Whether anybody can cancel.
+    pub(crate) fn can_be_set(&self) -> bool {
+        self.flag.is_some()
+    }
+
+    /// `cancelled/requested` once cancellation was requested, saying `when` that was seen.
+    pub(crate) fn check(&self, when: &str) -> Result<(), BusError> {
+        if self.is_cancelled() {
+            return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new(when)));
+        }
+        Ok(())
     }
 }
 
@@ -313,6 +349,7 @@ pub struct HandlerCtx {
     reservation: Arc<EntryReservation>,
     session: u64,
     record: CallRecord,
+    acted: Arc<AtomicBool>,
 }
 
 impl HandlerCtx {
@@ -335,6 +372,7 @@ impl HandlerCtx {
             reservation: Arc::default(),
             session: channel.session().number(),
             record: CallRecord::default(),
+            acted: Arc::default(),
         })
     }
 
@@ -422,6 +460,38 @@ impl HandlerCtx {
     /// The call's seed (CONSTITUTION §4); recorded so replay gives the same events.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Says that the call has done something outside the project which its entry reports, such as a
+    /// changed settings file. From now on a cancellation does not keep the bus from committing it
+    /// (D-093, 3). Call it directly after the deed, and do not return [`HandlerError::Cancelled`] later.
+    pub fn acted_outside(&self) {
+        self.acted.store(true, Ordering::Release);
+    }
+
+    /// Whether [`HandlerCtx::acted_outside`] was called.
+    pub fn has_acted_outside(&self) -> bool {
+        self.acted.load(Ordering::Acquire)
+    }
+
+    /// The token to look at before the handler has run: one that is never set after a deed.
+    pub(crate) fn stops_call(&self) -> CancelToken {
+        if self.has_acted_outside() {
+            return CancelToken::never();
+        }
+        self.cancel.clone()
+    }
+
+    /// The token to look at once the handler of a command of `class` has succeeded, or none if its entry
+    /// has to be written whatever the token says.
+    pub(crate) fn stops_commit(&self, class: SideEffect) -> Option<&CancelToken> {
+        let inside = match class {
+            SideEffect::R0 | SideEffect::R1 | SideEffect::W1 | SideEffect::W2 | SideEffect::W3 => true,
+            SideEffect::X1 | SideEffect::I1 | SideEffect::D1 | SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => {
+                false
+            }
+        };
+        (inside && !self.has_acted_outside()).then_some(&self.cancel)
     }
 
     /// The cancel flag.
@@ -860,6 +930,17 @@ pub trait Handler: Send + Sync {
         false
     }
 
+    /// Does what must not wait until the command has its turn to write on the branch, such as asking a
+    /// job to stop whose own command holds the branch (D-093, 8). The bus calls it once per call of a
+    /// commit class, after the preconditions, and never for a dry run, a filed request or a job.
+    ///
+    /// A handler that does something here calls [`HandlerCtx::acted_outside`]. Its [`Handler::run`]
+    /// then has to report it, may see a `view` that others have changed since, and is no reason to
+    /// refuse any more. A repeated call must do no harm: a retry with an idempotency key comes here too.
+    fn ahead(&self, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        Ok(())
+    }
+
     /// Runs the command against `view` and returns its events in order.
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError>;
 
@@ -1109,7 +1190,7 @@ pub(crate) fn run_stage_extended<'s>(
 ) -> Result<Ran<'s>, BusError> {
     let entry = set.entry(id)?;
     let outcome = entry.handler.run_extended(view, params, ctx, caps).map_err(HandlerError::into_bus_error)?;
-    if ctx.cancel.is_cancelled() {
+    if ctx.stops_commit(entry.def.side_effect).is_some_and(CancelToken::is_cancelled) {
         for file in outcome.prepared {
             file.discard();
         }

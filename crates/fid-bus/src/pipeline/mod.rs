@@ -130,7 +130,7 @@ use crate::error::{
 };
 use crate::handler::{
     effects_check, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType, ExecCaps,
-    HandlerCtx, HandlerSet, StateView,
+    HandlerCtx, HandlerError, HandlerSet, StateView,
 };
 use crate::observe::{CallRecord, EGRESS_RESPONSE, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
@@ -1372,6 +1372,7 @@ impl BusHandle {
     fn commit_common(
         &self,
         reserved: Option<&RecordedSalts>,
+        cancel: Option<&CancelToken>,
         route: &RouteTarget,
         branch: &str,
         expected_head: Digest,
@@ -1543,6 +1544,8 @@ impl BusHandle {
             // In the same transaction: the journal gets both entries or neither (D-077).
             opening,
         };
+        // The last moment to stop (D-093, 3).
+        cancel.map_or(Ok(()), |c| c.check("cancel requested before the commit"))?;
         let append_res = match idem_write {
             Some(idem) => self.journal.append_idempotent(req, idem),
             None => self.journal.append(req),
@@ -1595,6 +1598,8 @@ impl BusHandle {
         let mut confirm = || reservation.confirm();
         self.commit_common(
             ctx.entry_salts(),
+            // The scheduler has ended the job as succeeded: from then on nobody can cancel it.
+            None,
             route,
             branch,
             head,
@@ -1939,12 +1944,14 @@ impl Bus {
         // 4. precondition
         self.enter(at, Stage::Precondition)?;
         resolved.check_preconditions(validated.params(), call.roots)?;
+        let seed = self.handle.env.seed();
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?;
         // 5. route
         let target = if read {
             None
         } else {
             self.enter(at, Stage::Route)?;
-            match self.route(call, inv, &principal, def, validated.entry_params(), idem_kind)? {
+            match self.route(call, inv, &principal, def, &validated, idem_kind, &ctx)? {
                 GuardOutcome::Proceed(t) => Some(t),
                 GuardOutcome::Replay { entry, result, events } => {
                     self.handle.refuse_if_poisoned()?;
@@ -2062,14 +2069,12 @@ impl Bus {
 
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
-        let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?.with_review_branch(
-            if principal.kind() == PrincipalKind::Agent {
-                self.handle.router.review_branch(call.channel)?
-            } else {
-                None
-            },
-        );
+        ctx.stops_call().check("cancel requested before the handler")?;
+        let ctx = ctx.with_review_branch(if principal.kind() == PrincipalKind::Agent {
+            self.handle.router.review_branch(call.channel)?
+        } else {
+            None
+        });
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
@@ -2178,7 +2183,7 @@ impl Bus {
         }
         let hash = self.commit(
             &mut target,
-            (&principal, ctx.entry_salts()),
+            (&principal, ctx.entry_salts(), ctx.stops_commit(def.side_effect)),
             call.channel,
             draft,
             &mut events,
@@ -2189,20 +2194,36 @@ impl Bus {
         Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
     }
 
-    /// The route stage of a commit-class call.
+    /// The route stage of a commit-class call. What the handler does ahead ([`Handler::ahead`]) comes
+    /// before the call queues for the branch.
+    #[allow(clippy::too_many_arguments)]
     fn route<'r, 'c>(
         &'r self,
         call: &Call<'c>,
         inv: &Invocation,
         principal: &Principal,
         def: &CommandDef,
-        entry_params: &CValue,
+        validated: &Validated,
         idem_kind: IdempotencyKind<'_>,
+        ctx: &HandlerCtx,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let route_target = self.handle.router.route(principal, call.channel, def, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
-        self.guard(call, inv, principal, route_target, reservation, entry_params, idem_kind)
+        // Nothing is done for a caller who has another state in mind. The guard decides about that call,
+        // which may be the retry of one that was committed.
+        let expected = match inv.expected_head {
+            Some(head) => self.handle.resolve_branch_head(route_target.branch.as_str())? == head,
+            None => true,
+        };
+        if expected && !inv.dry_run && def.side_effect != SideEffect::X1 && !self.long_running.contains(&inv.command) {
+            if let Ok(handler) = self.handle.handlers.get(inv.command.as_str()) {
+                self.handle.refuse_if_poisoned()?;
+                ctx.cancel().check("cancel requested before the handler")?;
+                handler.ahead(validated.params(), ctx).map_err(HandlerError::into_bus_error)?;
+            }
+        }
+        self.guard(call, inv, principal, route_target, reservation, validated.entry_params(), idem_kind, ctx)
     }
 
     /// The branch's writer ticket (CORE.BUS.ROUTE REQ-005; taken while the call holds no
@@ -2224,8 +2245,9 @@ impl Bus {
         reservation: TentativeReservationGuard<'r, 'c>,
         entry_params: &CValue,
         idem_kind: IdempotencyKind<'_>,
+        ctx: &HandlerCtx,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
-        let ticket = self.handle.sync.branch_locks.acquire(&route.branch)?;
+        let ticket = self.handle.sync.branch_locks.acquire_unless(&route.branch, &ctx.stops_call())?;
         // Re-verify co-editing / agent branch authority immediately after acquiring the branch
         // ticket so a revocation that committed while we queued fails fast before any work.
         check_agent_branch(principal, &route, call.channel, self.handle.branches.as_deref())?;
@@ -2266,9 +2288,13 @@ impl Bus {
             }
             (None, None) => (self.handle.resolve_branch_head(&branch)?, None),
         };
-        check_expected_head(&branch, inv.expected_head, head)?;
+        // What a command has done ahead is recorded wherever the branch is now (D-093, 8).
+        let acted = ctx.has_acted_outside();
+        if !acted {
+            check_expected_head(&branch, inv.expected_head, head)?;
+        }
         let seen = call.view.head();
-        if seen != head {
+        if seen != head && !acted {
             return Err(BusError::Conflict(
                 ConflictReason::HeadMoved,
                 Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {head}")),
@@ -2314,6 +2340,7 @@ impl Bus {
                 command_major: filing.command().major(),
                 params_commitment: filing.params_commitment(),
             },
+            &HandlerCtx::derive(call.sessions, call.channel, 0, call.channel.cancel())?,
         )? {
             GuardOutcome::Proceed(t) => t,
             GuardOutcome::Replay { entry, result, events } => {
@@ -2354,7 +2381,7 @@ impl Bus {
     fn commit(
         &self,
         target: &mut Target<'_, '_>,
-        (principal, reserved): (&Principal, Option<&RecordedSalts>),
+        (principal, reserved, cancel): (&Principal, Option<&RecordedSalts>, Option<&CancelToken>),
         channel: &dyn Channel,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -2378,6 +2405,7 @@ impl Bus {
         let mut confirm = || reservation.confirm();
         self.handle.commit_common(
             reserved,
+            cancel,
             route,
             branch,
             head,
@@ -2416,10 +2444,11 @@ impl Bus {
                 )),
             ));
         }
-        let ctx = HandlerCtx::derive(sessions, channel, self.handle.env.seed(), CancelToken::never())?;
+        let ctx = HandlerCtx::derive(sessions, channel, self.handle.env.seed(), channel.cancel())?;
         let caps = ExecCaps::new(true, None, None);
         let mut out = Vec::with_capacity(calls.len());
         for c in calls {
+            ctx.cancel().check("cancel requested between two commands")?;
             let resolved = self.handle.table.resolve_id(&c.command, &principal)?;
             if permits_network(resolved.def().side_effect) {
                 return Err(BusError::Policy(
@@ -2484,7 +2513,7 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
         let hash = self.bus.commit(
             self.target,
-            (self.principal, None),
+            (self.principal, None, Some(&self.channel.cancel())),
             self.channel,
             draft,
             &mut events,

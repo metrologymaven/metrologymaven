@@ -128,7 +128,7 @@ impl BusPort for FakePort {
         }
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.log.lock().unwrap().calls.push(call.clone());
         self.replies.pop_front().unwrap_or_else(n1)
     }

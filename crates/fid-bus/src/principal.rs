@@ -497,6 +497,11 @@ pub trait Channel {
     fn review_branch(&self) -> Option<&fid_journal::branch::BranchName> {
         None
     }
+    /// Whether the caller has asked to stop the call that runs now (D-093). A channel without a way
+    /// to ask never does.
+    fn cancel(&self) -> crate::handler::CancelToken {
+        crate::handler::CancelToken::never()
+    }
     /// The upgrade grant this connection holds, if any. Only CLI and Python channels ever
     /// hold one.
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {

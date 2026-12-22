@@ -957,6 +957,8 @@ impl Handler for SetValueHandler {
             .map_err(|e| HandlerError::from(settings_error_to_bus_error(&e)))?;
         let res =
             self.backend.set_value(caller, parsed).map_err(|e| HandlerError::from(settings_error_to_bus_error(&e)))?;
+        // The value is in the settings file.
+        ctx.acted_outside();
         let body = res.to_value();
         let ev_type = EventType::new(SET_VALUE).map_err(HandlerError::from)?;
         Ok((vec![Event::new(ev_type, body.clone())], Some(body)))
@@ -1009,6 +1011,7 @@ impl Handler for ResetValueHandler {
             .backend
             .reset_value(caller, parsed)
             .map_err(|e| HandlerError::from(settings_error_to_bus_error(&e)))?;
+        ctx.acted_outside();
         let body = res.to_value();
         let ev_type = EventType::new(RESET_VALUE).map_err(HandlerError::from)?;
         Ok((vec![Event::new(ev_type, body.clone())], Some(body)))

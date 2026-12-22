@@ -195,7 +195,7 @@ mod tests {
         fn confirm_human(&mut self) -> Result<(), ApiError> {
             Ok(())
         }
-        fn call(&mut self, _call: &BusCall) -> ApiReply {
+        fn call_cancellable(&mut self, _call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match self.kind {
                 StubReplyKind::Computed => ApiReply::Computed { result: Some(CValue::Null) },

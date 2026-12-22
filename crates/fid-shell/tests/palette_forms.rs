@@ -73,7 +73,7 @@ impl BusPort for RecordingBusPort {
         Ok(())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.calls.lock().unwrap().push((call.command.clone(), call.params.clone()));
         if let Some((code, msg)) = &self.fail_with {
             ApiReply::Failed(ApiError::new(code, "schema", msg, ApiStage::Validate).expect("valid ApiError"))

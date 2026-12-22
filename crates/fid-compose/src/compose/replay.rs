@@ -224,6 +224,8 @@ struct Steps {
     states: VecDeque<(Digest, Held)>,
     /// The commands whose whole entry came out with the recorded hash.
     whole: BTreeSet<u64>,
+    /// The entry that the replay was at when it was cancelled.
+    stopped: Option<u64>,
     /// The entries since the branch table was read may have changed it.
     branched: bool,
     /// Commands folded again ([`MAX_REFOLDED`]).
@@ -255,6 +257,8 @@ struct Replay<'a> {
     /// Of the entries in the scratch project.
     tree: Arc<Mutex<UndoTree>>,
 }
+
+const CANCELLED: &str = "the replay was cancelled";
 
 fn cannot(why: impl fmt::Display) -> BusStepError {
     BusStepError::new(BusStepError::NOT_REPLAYABLE, why.to_string())
@@ -324,6 +328,7 @@ impl<'a> Replay<'a> {
                 broken: None,
                 states: VecDeque::new(),
                 whole: BTreeSet::new(),
+                stopped: None,
                 branched: true,
                 refolded: 0,
                 moved: Vec::new(),
@@ -343,10 +348,11 @@ impl<'a> Replay<'a> {
         }
         let go = |steps: &mut Steps| -> Result<(), BusError> {
             while let Some(row) = steps.scratch.next(&self.past.store, end)? {
-                if self.cancel.is_cancelled() {
-                    return Err(invariant("the replay was cancelled"));
-                }
                 let seq = u64::try_from(row.seq).map_err(|_| invariant("a sequence is negative"))?;
+                if self.cancel.is_cancelled() {
+                    steps.stopped = Some(seq);
+                    return Err(invariant(CANCELLED));
+                }
                 // The header of a session is written with its first entry, after the command of that
                 // has run (D-077).
                 if row.kind == EntryKind::SessionHeader.as_str() && seq + 1 == end {
@@ -354,6 +360,9 @@ impl<'a> Replay<'a> {
                 }
                 if row.kind == EntryKind::HeadMove.as_str() && row.branch == self.branch && seq >= self.from {
                     let moved = self.head_move(steps, seq);
+                    if steps.stopped.is_some() {
+                        return Err(invariant(CANCELLED));
+                    }
                     steps.moved.push(moved);
                 }
                 self.follow(steps, &row)?;
@@ -443,6 +452,10 @@ impl<'a> Replay<'a> {
         match (given, read) {
             // These come before the command reads anything.
             (Err(NotRun::Never(why)), _) => Err(cannot(why)),
+            (Err(NotRun::Cancelled), _) => {
+                steps.stopped = Some(entry.header().seq);
+                Err(cannot(CANCELLED))
+            }
             (Err(NotRun::NotAllowed(why)), _) => {
                 let kind = entry.header().principal.kind;
                 let why = format!("a {kind} principal cannot have made the entry: {why}");
@@ -547,7 +560,7 @@ impl<'a> Replay<'a> {
         let def = self.composition.defs.get(command.as_str());
         let def = def.ok_or_else(|| cannot("this program does not have the command"))?;
         let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)? };
-        let made = self.again(steps, &entry, &record, outside, || self.run.command(&entry))?;
+        let made = self.again(steps, &entry, &record, outside, || self.run.command(&entry, self.cancel))?;
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
@@ -625,7 +638,7 @@ impl<'a> Replay<'a> {
         params.push(("steps", CValue::Num(distance as f64)));
         let command = fid_types::CommandId::parse(name).map_err(cannot)?;
         let entry = verified(entry, payload)?;
-        let run = || self.run.head_move(&entry, &command, object(params));
+        let run = || self.run.head_move(&entry, &command, object(params), self.cancel);
         let differing = self.again(steps, &entry, &ReplayRecord::default(), Outside::default(), run)?;
         if differing.is_empty() {
             return Ok(());
@@ -1020,7 +1033,9 @@ impl Replayer {
             let outcomes =
                 run.classify_all(&exact, Some(&observations)).map_err(|e| invariant(&format!("replay: {e}")))?;
             let whole = std::mem::take(&mut bus.steps.borrow_mut().whole);
-            for (step, result) in run.steps.iter().zip(&outcomes) {
+            // A command that was stopped is no finding, and nor is one after it.
+            let stopped = bus.steps.borrow().stopped.unwrap_or(u64::MAX);
+            for (step, result) in run.steps.iter().zip(&outcomes).filter(|(s, _)| s.seq < stopped) {
                 // The loop compares events, outputs and decisions. A match needs the whole entry.
                 let (mut outcome, mut why) = (result.outcome, lacking.get(&step.seq).cloned());
                 if outcome == ReplayOutcome::Identical && !whole.contains(&step.seq) {
@@ -1037,6 +1052,9 @@ impl Replayer {
                 // left counts as skipped.
                 let _ = bus.advance(&mut steps, to.saturating_add(1));
                 reached = to;
+            }
+            if let Some(stopped) = bus.steps.borrow().stopped {
+                reached = stopped.saturating_sub(1);
             }
             for moved in bus.steps.borrow_mut().moved.drain(..) {
                 found.head_move(moved);
@@ -1175,5 +1193,87 @@ impl ReplayHost for Replayer {
 
     fn verify(&self, query: &ReplayQuery, cancel: &CancelToken) -> Result<CValue, BusError> {
         Replayer::verify(self, query, cancel)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::{HostPort, InProcessHost, ProjectRef, SystemUpgradeClock};
+    use fid_bus::port::SessionHost;
+    use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag, PortKind};
+    use fid_store::OpenMode;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Is set once it has been read a number of times.
+    struct After(AtomicU64, u64);
+
+    impl CancelFlag for After {
+        fn is_cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst) >= self.1
+        }
+    }
+
+    fn port(base: &Path) -> HostPort {
+        let root = vec![("id", text("home")), ("kind", text("export")), ("path", text(base.to_str().unwrap()))];
+        let roots = fid_bus::policy::fs::Roots::from_value(&CValue::Arr(vec![object(root)])).unwrap();
+        let user = crate::process_os_user().unwrap();
+        let sessions = SessionHost::new(user, None, Box::new(SystemUpgradeClock)).unwrap();
+        let mut host =
+            InProcessHost::with_host(Arc::new(sessions), PortKind::Cli, roots, Composition::workspace().unwrap())
+                .unwrap();
+        host.open_project(ProjectRef::Handle("root:home/p".to_string()), OpenMode::Write).unwrap();
+        host.into_port()
+    }
+
+    /// D-093, 7: whenever a replay is cancelled, also inside a command that it runs, the command that
+    /// was stopped is no finding, and what came before it is unchanged.
+    #[test]
+    fn a_cancelled_replay_accuses_no_entry() {
+        let base = std::env::temp_dir().join(format!("fid-cancelled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = std::fs::canonicalize(base).unwrap();
+        drop(Store::create(&base.join("p")).unwrap());
+        let mut port = port(&base);
+        let mut run = |command: &str, params: Vec<(&str, CValue)>| {
+            let command = fid_types::CommandId::parse(command).unwrap();
+            let reply = port.call(&BusCall { command, params: object(params), dry_run: false });
+            assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+        };
+        let nums = |p: [f64; 3]| CValue::Arr(p.map(CValue::Num).to_vec());
+        let points = CValue::Arr(vec![nums([0.0; 3]), nums([0.1, 0.0, 0.0]), nums([0.0, 0.1, 0.0])]);
+        run("geo.create_point_set@1", vec![("name", text("a")), ("points", points.clone())]);
+        run("geo.create_point_set@1", vec![("name", text("b")), ("points", points)]);
+        run("journal.undo@1", vec![]);
+        run("journal.redo@1", vec![]);
+        run("journal.undo@1", vec![]);
+        drop(port);
+
+        let store = Arc::new(Store::open(&base.join("p"), OpenMode::Read).unwrap());
+        let replayer = Replayer::of(Composition::workspace().unwrap(), store).unwrap();
+        let query = ReplayQuery { branch: None, from_seq: None, to_seq: None, trusted_head: None, kernel: None };
+        let mut found = BTreeSet::new();
+        for limit in 0.. {
+            let cancel = CancelToken::of(Arc::new(After(AtomicU64::new(0), limit)));
+            let report = replayer.replay_in(Mode::Exact, &query, &cancel).unwrap();
+            let CValue::Obj(fields) = &report else { panic!() };
+            let CValue::Arr(entries) = &fields["entries"] else { panic!() };
+            for entry in entries {
+                let CValue::Obj(entry) = entry else { panic!() };
+                assert_eq!(entry["outcome"], text("IDENTICAL"), "at {limit}: {report:?}");
+            }
+            assert_eq!(fields["skipped"], CValue::Arr(Vec::new()), "at {limit}: {report:?}");
+            found.insert(entries.len());
+            if fields["cancelled"] == CValue::Bool(false) {
+                assert_eq!(fields["aggregate"], text("IDENTICAL"), "at {limit}: {report:?}");
+                break;
+            }
+            assert_eq!(fields["aggregate"], text("NOT_REPLAYABLE"), "at {limit}: {report:?}");
+        }
+        // It stopped at each of the entries.
+        assert_eq!(found, (0..=5).collect());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

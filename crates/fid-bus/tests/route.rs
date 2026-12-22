@@ -3159,3 +3159,45 @@ fn close_session_during_in_flight_first_commit_prevents_branch_collision() {
     assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
     assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
 }
+
+/// AC-8: a caller that gives up leaves the queue at once, and the others keep their order.
+#[test]
+fn ac8_a_cancelled_writer_leaves_the_queue() {
+    let locks = BranchLocks::new();
+    let main = bname(MAIN);
+    let first = locks.acquire(&main).unwrap();
+    let source = Arc::new(fid_bus::CancelSource::new());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut joins = Vec::new();
+    for i in 1..=3u64 {
+        let (mine, main, order, token) = (locks.clone(), main.clone(), Arc::clone(&order), source.token());
+        joins.push(std::thread::spawn(move || {
+            let token = if i == 2 { token } else { fid_bus::CancelToken::never() };
+            let ticket = mine.acquire_unless(&main, &token);
+            if ticket.is_ok() {
+                order.lock().unwrap().push(i);
+            }
+            ticket.map(drop).map_err(|e| e.code().as_str())
+        }));
+        while locks.queued(MAIN) < i + 1 {
+            std::thread::yield_now();
+        }
+    }
+    let asked = std::time::Instant::now();
+    source.cancel();
+    assert_eq!(joins.remove(1).join().unwrap(), Err("cancelled"));
+    assert!(asked.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(locks.queued(MAIN), 3);
+    assert!(order.lock().unwrap().is_empty(), "the branch is still held");
+    drop(first);
+    for j in joins {
+        assert_eq!(j.join().unwrap(), Ok(()));
+    }
+    assert_eq!(*order.lock().unwrap(), vec![1, 3]);
+    assert_eq!(locks.queued(MAIN), 0);
+    // The last in the queue gives up: nobody waits for its turn.
+    let held = locks.acquire(&main).unwrap();
+    assert!(locks.acquire_unless(&main, &source.token()).is_err());
+    drop(held);
+    drop(locks.acquire(&main).unwrap());
+}

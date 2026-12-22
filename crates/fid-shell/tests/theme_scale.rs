@@ -496,7 +496,7 @@ fn req004_mock_bus_enforces_bus_only_mutations_invalid_rejection_and_scope_prece
         fn confirm_human(&mut self) -> Result<(), ApiError> {
             Ok(())
         }
-        fn call(&mut self, call: &BusCall) -> ApiReply {
+        fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
             let fail = |reason: &str, detail: &str| {
                 ApiReply::Failed(ApiError::new("validation", reason, detail, fid_bus_api::ApiStage::Validate).unwrap())
             };

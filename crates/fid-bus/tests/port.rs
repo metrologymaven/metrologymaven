@@ -98,6 +98,8 @@ fn manifests() -> Manifests {
 #[derive(Default)]
 struct Store {
     entries: Mutex<Vec<Entry>>,
+    /// Set when the commit of a call has begun, under the commit lock.
+    committing: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl Store {
@@ -125,6 +127,9 @@ struct MemRecord(Arc<Store>);
 
 impl RecordJournal for MemRecord {
     fn tail(&self) -> Result<Option<(u64, Digest)>, BusError> {
+        if let Some(flag) = &*self.0.committing.lock().unwrap() {
+            flag.store(true, Ordering::SeqCst);
+        }
         Ok(self.0.entries.lock().unwrap().last().map(|e| (e.header.seq, e.header.hash)))
     }
 
@@ -347,18 +352,57 @@ fn table() -> Arc<CommandTable> {
     Arc::new(t)
 }
 
+/// How many calls of [`Probe`] have begun to wait to be asked.
+static HOLDING: AtomicUsize = AtomicUsize::new(0);
+
 /// Writes one `TestWritten` event for a commit class (`TestOther`, which no command declares,
 /// for target `undeclared`), nothing for a read.
 struct Probe {
     emits: bool,
+    /// What target `asks` sets for the calls that wait for it.
+    asked: Arc<AtomicBool>,
 }
 
 impl Handler for Probe {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        if obj(params.value()).get("target") == Some(&CValue::Str("asks".into())) {
+            self.asked.store(true, Ordering::SeqCst);
+            ctx.acted_outside();
+        }
+        Ok(())
+    }
+
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         if !self.emits {
             return Ok(Vec::new());
         }
         let p = obj(params.value());
+        let until_cancelled = || {
+            while !ctx.cancel().is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        match p.get("target") {
+            Some(CValue::Str(s)) if s == "stops" => {
+                until_cancelled();
+                return Err(HandlerError::Cancelled);
+            }
+            Some(CValue::Str(s)) if s == "does not stop" => until_cancelled(),
+            Some(CValue::Str(s)) if s == "is asked to stop" || s == "is asked and commits" => {
+                HOLDING.fetch_add(1, Ordering::SeqCst);
+                while !self.asked.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if s == "is asked to stop" {
+                    return Err(HandlerError::Cancelled);
+                }
+            }
+            Some(CValue::Str(s)) if s == "acts" => {
+                ctx.acted_outside();
+                until_cancelled();
+            }
+            _ => {}
+        }
         let mut body = Obj::new();
         body.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -396,12 +440,14 @@ impl Handler for Lookup {
 
 fn handlers() -> HandlerSet {
     let mut set = HandlerSet::new();
+    let asked = Arc::new(AtomicBool::new(false));
     for d in defs() {
         let h: Box<dyn Handler> = match d.id.as_str() {
             "test.echo_principal" => Box::new(EchoPrincipal),
             "test.lookup" => Box::new(Lookup),
             _ => Box::new(Probe {
                 emits: !matches!(d.side_effect, fid_types::SideEffect::R0 | fid_types::SideEffect::R1),
+                asked: Arc::clone(&asked),
             }),
         };
         set.register(d, h).unwrap();
@@ -885,4 +931,111 @@ fn every_bus_error_fits_an_api_error() {
         }
     }
     assert!(pairs > 50, "{pairs}");
+}
+
+// ------------------------------------------------------------------ AC-11: cancellation (D-093)
+
+fn cancelled(reply: &ApiReply) -> &str {
+    let ApiReply::Failed(e) = reply else { panic!("not cancelled: {reply:?}") };
+    assert_eq!((e.code(), e.reason()), ("cancelled", "requested"), "{e:?}");
+    e.detail()
+}
+
+fn write_call(target: &str) -> BusCall {
+    call("test.write@1", &format!(r#"{{"target":"{target}","count":1}}"#))
+}
+
+#[test]
+fn ac11_a_caller_stops_its_call_from_another_thread() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    // A handler that looks, and one that finishes all the same: the bus looks again.
+    for target in ["stops", "does not stop"] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let other = Arc::clone(&flag);
+        let asked = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            other.store(true, Ordering::SeqCst);
+            Instant::now()
+        });
+        let reply = port.call_cancellable(&write_call(target), flag);
+        assert!(asked.join().unwrap().elapsed() < Duration::from_millis(200), "{target}");
+        cancelled(&reply);
+        assert_eq!(store.len(), 0, "{target}");
+    }
+    // The flag was for those calls only.
+    assert!(matches!(port.call(&write_call("next")), ApiReply::Committed { .. }));
+    assert_eq!(store.len(), 1);
+    // One that is set before the call is seen, and nothing runs.
+    let reply = port.call_cancellable(&write_call("does not stop"), Arc::new(AtomicBool::new(true)));
+    assert_eq!(cancelled(&reply), "cancel requested before the handler");
+    let reply = port.call_cancellable(&r0(), Arc::new(AtomicBool::new(true)));
+    assert_eq!(cancelled(&reply), "cancel requested before the handler");
+    assert_eq!(store.len(), 1);
+}
+
+/// STAGE AC-14: the last look is under the commit lock.
+#[test]
+fn ac11_a_cancellation_during_the_commit_stops_it() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    *store.committing.lock().unwrap() = Some(Arc::clone(&flag));
+    let reply = port.call_cancellable(&w2(), flag);
+    assert_eq!(cancelled(&reply), "cancel requested before the commit");
+    assert_eq!(store.len(), 0);
+    *store.committing.lock().unwrap() = None;
+    assert!(matches!(port.call(&w2()), ApiReply::Committed { .. }));
+}
+
+/// STAGE AC-14: what was done outside the project is recorded.
+#[test]
+fn ac11_a_command_that_has_acted_is_committed() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    let other = Arc::clone(&flag);
+    let asked = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        other.store(true, Ordering::SeqCst);
+    });
+    let reply = port.call_cancellable(&write_call("acts"), flag);
+    asked.join().unwrap();
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    assert_eq!(store.len(), 1);
+}
+
+/// STAGE AC-15: a command that stops another one does not wait for the branch that the other holds.
+#[test]
+fn ac15_a_command_asks_another_to_stop_without_its_turn() {
+    for (first, entries) in [("is asked to stop", 1), ("is asked and commits", 2)] {
+        let (store, bus) = project();
+        let host = host(None);
+        let mut a = open(&host, PortKind::Cli, "a", &bus);
+        let mut b = open(&host, PortKind::Cli, "b", &bus);
+        let running = std::thread::spawn(move || (a.call(&write_call(first)), Instant::now()));
+        while HOLDING.load(Ordering::SeqCst) < entries {
+            std::thread::yield_now();
+        }
+        // A dry run does nothing to the other command.
+        let mut dry = write_call("asks");
+        dry.dry_run = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&flag);
+        let waits = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(cancelled(&b.call_cancellable(&dry, flag)).contains("waited for the branch"));
+        waits.join().unwrap();
+        assert!(!running.is_finished());
+
+        let asked = Instant::now();
+        let reply = b.call(&write_call("asks"));
+        let (first_reply, ended) = running.join().unwrap();
+        assert!(ended.duration_since(asked) < Duration::from_millis(200));
+        assert_eq!(matches!(first_reply, ApiReply::Committed { .. }), entries == 2, "{first_reply:?}");
+        assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+        assert_eq!(store.len(), entries);
+    }
 }

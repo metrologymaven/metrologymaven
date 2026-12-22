@@ -43,7 +43,7 @@ use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
     UpgradeGrant,
 };
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
@@ -536,6 +536,17 @@ impl InProcessHost {
         HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project }
     }
 
+    /// Hands out the port itself, for a surface that has to stop a call that runs
+    /// ([`BusPort::call_cancellable`]). It holds the project like [`HostTransport`].
+    pub fn into_port(self) -> HostPort {
+        let (port, closed, project) = self.split();
+        let port: Box<dyn BusPort + Send> = match port {
+            Some(port) => Box::new(port),
+            None => Box::new(closed),
+        };
+        HostPort { port, _project: project }
+    }
+
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
@@ -609,7 +620,7 @@ impl BusPort for ScopedPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         self.port.confirm_human()
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
         if user != self.on_settings {
             let bus = if user {
@@ -631,7 +642,7 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        self.port.call(call)
+        self.port.call_cancellable(call, cancel)
     }
 }
 
@@ -659,8 +670,39 @@ impl BusPort for ClosedPort {
         Err(self.error.clone())
     }
 
-    fn call(&mut self, _call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, _: &BusCall, _: Arc<dyn CancelFlag>) -> ApiReply {
         ApiReply::Failed(self.error.clone())
+    }
+}
+
+/// The port of [`InProcessHost::into_port`]. Dropping it closes the port first and then releases the
+/// project and its lock: fields drop in declaration order.
+pub struct HostPort {
+    port: Box<dyn BusPort + Send>,
+    _project: Option<ProjectGuard>,
+}
+
+impl fmt::Debug for HostPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostPort").finish_non_exhaustive()
+    }
+}
+
+impl BusPort for HostPort {
+    fn channel(&self) -> ChannelInfo {
+        self.port.channel()
+    }
+
+    fn principal_kind(&self) -> PrincipalKind {
+        self.port.principal_kind()
+    }
+
+    fn confirm_human(&mut self) -> Result<(), ApiError> {
+        self.port.confirm_human()
+    }
+
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        self.port.call_cancellable(call, cancel)
     }
 }
 

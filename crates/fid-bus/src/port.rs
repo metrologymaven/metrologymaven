@@ -51,13 +51,13 @@
 #![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 
 use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, UpgradeRefusedReason};
-use crate::handler::{Event, StateView};
+use crate::handler::{CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
     Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId, SessionId,
     SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
 use fid_journal::EntryTime;
 use fid_registry::PredContext;
@@ -274,7 +274,14 @@ impl SessionHost {
             .write()
             .and_then(|mut table| table.open_session(label))
             .map_err(|e| self.api_error(&e, ApiStage::Session))?;
-        let channel = LocalChannel { kind, os_user: self.os_user.clone(), key, grant: None, review_branch: None };
+        let channel = LocalChannel {
+            kind,
+            os_user: self.os_user.clone(),
+            key,
+            grant: None,
+            review_branch: None,
+            cancel: CancelToken::never(),
+        };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
     }
 
@@ -315,9 +322,15 @@ struct LocalChannel {
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
+    /// Of the call that runs, and of no other.
+    cancel: CancelToken,
 }
 
 impl Channel for LocalChannel {
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+
     fn kind(&self) -> ChannelKind {
         channel_kind(self.kind)
     }
@@ -516,8 +529,16 @@ impl BusPort for LocalPort {
         self.upgrade().map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
-        match self.run(call) {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        let set = |port: &mut LocalPort, token| {
+            if let Some(channel) = &mut port.channel {
+                channel.cancel = token;
+            }
+        };
+        set(self, CancelToken::of(cancel));
+        let ran = self.run(call);
+        set(self, CancelToken::never());
+        match ran {
             Ok(reply) => reply,
             Err((stage, e)) => ApiReply::Failed(self.host.api_error(&e, stage)),
         }

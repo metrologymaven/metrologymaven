@@ -3310,3 +3310,64 @@ fn egress_send_cancelled_outcome_commits_as_done() {
     let tail = journal.tail().unwrap().expect("journal entry committed");
     assert_eq!((tail.seq, tail.hash), (1, hash));
 }
+
+// ------------------------------------------------------------------ AC-14: cancellation (D-093)
+
+/// A channel whose caller asks to stop when a stage begins.
+struct Stopping<'a> {
+    channel: &'a TestChannel,
+    source: Arc<fid_bus::CancelSource>,
+}
+
+impl Channel for Stopping<'_> {
+    fn kind(&self) -> ChannelKind {
+        self.channel.kind()
+    }
+    fn authenticated_identity(&self) -> Option<Identity> {
+        self.channel.authenticated_identity()
+    }
+    fn session(&self) -> &SessionKey {
+        self.channel.session()
+    }
+    fn cancel(&self) -> fid_bus::CancelToken {
+        self.source.token()
+    }
+}
+
+struct StopAt(Stage, Arc<fid_bus::CancelSource>);
+
+impl StageProbe for StopAt {
+    fn enter(&self, stage: Stage) -> Result<(), BusError> {
+        if stage == self.0 {
+            self.1.cancel();
+        }
+        Ok(())
+    }
+}
+
+/// AC-14: a call and a filed request that are cancelled before the handler or before the commit
+/// leave nothing.
+#[test]
+fn ac14_a_cancelled_call_or_request_commits_nothing() {
+    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    for (at, wire, inv, runs) in [
+        (Stage::Handler, "gui", &write("a", 1), 0),
+        (Stage::Commit, "gui", &write("a", 1), 1),
+        (Stage::Commit, "mcp", &request, 0),
+    ] {
+        let mut h = harness("cancel");
+        let source = Arc::new(fid_bus::CancelSource::new());
+        h.bus.set_probe(Arc::new(StopAt(at, Arc::clone(&source))));
+        let channel = Stopping { channel: h.chan(wire), source };
+        let view = View { head: h.head() };
+        let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+        assert_err(h.bus.execute(&call, inv), "cancelled", "requested");
+        assert_eq!(h.calls.load(Ordering::SeqCst), runs, "{at} {wire}");
+        assert_eq!(h.tail(), None);
+        assert!(!h.bus.is_poisoned());
+        // Without the request to stop it goes through.
+        h.bus.set_probe(Arc::new(Recorder::default()));
+        assert!(!matches!(h.run(wire, inv).unwrap(), CommandResult::DryRun { .. }));
+        assert_eq!(h.tail().unwrap().0, 1);
+    }
+}

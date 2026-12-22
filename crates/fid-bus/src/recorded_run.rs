@@ -29,7 +29,7 @@
 #![doc = "```"]
 
 use crate::error::{BusError, Detail, InternalReason};
-use crate::handler::{HandlerSet, StateView};
+use crate::handler::{CancelToken, HandlerSet, StateView};
 use crate::pipeline::{
     AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal,
 };
@@ -91,6 +91,8 @@ pub enum NotRun {
     Failed(BusError),
     /// The command gave nothing to append.
     NoEntry,
+    /// The replay was cancelled while the command ran, which says nothing about the entry.
+    Cancelled,
 }
 
 /// What a command gave. It is no entry and cannot be made one.
@@ -185,6 +187,7 @@ struct Recorded<'a> {
     kind: ChannelKind,
     identity: Identity,
     key: &'a SessionKey,
+    cancel: &'a CancelToken,
 }
 
 impl Channel for Recorded<'_> {
@@ -198,6 +201,10 @@ impl Channel for Recorded<'_> {
 
     fn session(&self) -> &SessionKey {
         self.key
+    }
+
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
     }
 }
 
@@ -226,8 +233,8 @@ impl RecordedRun {
         Ok(RecordedRun { bus, table, state, capture, env, sessions, key })
     }
 
-    /// Runs the command of `entry`.
-    pub fn command(&self, entry: &VerifiedEntry) -> Result<Rerun, NotRun> {
+    /// Runs the command of `entry`. `cancel` is the token of the replay.
+    pub fn command(&self, entry: &VerifiedEntry, cancel: &CancelToken) -> Result<Rerun, NotRun> {
         let HeaderBody::Command(recorded) = &entry.header().body else {
             return Err(NotRun::Never("the entry holds no command".to_string()));
         };
@@ -236,7 +243,7 @@ impl RecordedRun {
         let args = entry.payload().values.get(&Field::Args);
         let args = args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?;
         self.env.seed.store(recorded.seed, Ordering::SeqCst);
-        let mut draft = self.run(entry, command, args.clone())?;
+        let mut draft = self.run(entry, command, args.clone(), cancel)?;
         let DraftBody::Command(made) = &mut draft.body else { return Err(NotRun::NoEntry) };
         let decisions = made.replay.as_ref().map(|r| r.decisions.clone()).unwrap_or_default();
         made.replay = match entry.payload().values.get(&Field::Replay) {
@@ -254,16 +261,28 @@ impl RecordedRun {
     /// Runs `command`, an undo or a redo, for the head move `entry`, and names the members of the header
     /// that differ. A head move holds no command, so the caller has to work it out; if it is another one,
     /// the head moves elsewhere.
-    pub fn head_move(&self, entry: &VerifiedEntry, command: &CommandId, params: CValue) -> Result<Vec<String>, NotRun> {
+    pub fn head_move(
+        &self,
+        entry: &VerifiedEntry,
+        command: &CommandId,
+        params: CValue,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, NotRun> {
         let known = ["journal.undo@1", "journal.redo@1"].contains(&command.as_str());
         if !known || !matches!(entry.header().body, HeaderBody::HeadMove(_)) {
             return Err(NotRun::Never("the entry is no undo or redo".to_string()));
         }
-        let draft = self.run(entry, command.clone(), params)?;
+        let draft = self.run(entry, command.clone(), params, cancel)?;
         differs(draft, entry)
     }
 
-    fn run(&self, entry: &VerifiedEntry, command: CommandId, params: CValue) -> Result<EntryDraft, NotRun> {
+    fn run(
+        &self,
+        entry: &VerifiedEntry,
+        command: CommandId,
+        params: CValue,
+        cancel: &CancelToken,
+    ) -> Result<EntryDraft, NotRun> {
         let Some(CValue::Str(identity)) = entry.payload().values.get(&Field::Identity) else {
             return Err(NotRun::Never("who recorded the entry is not in the project".to_string()));
         };
@@ -276,7 +295,7 @@ impl RecordedRun {
         let person = kind == ChannelKind::Gui;
         let mut subject = Identity::new(PrincipalId::from(&user));
         subject.os_user = Some(user);
-        let channel = Recorded { kind, identity: subject, key: &self.key };
+        let channel = Recorded { kind, identity: subject, key: &self.key, cancel };
         let principal = self.sessions.derive_principal(&channel).map_err(NotRun::Failed)?;
         let resolved = self.table.resolve_id(&command, &principal).map_err(NotRun::Failed)?;
         let def = resolved.def();
@@ -300,6 +319,8 @@ impl RecordedRun {
         }
         match (self.capture.take().map_err(NotRun::Failed)?, done) {
             (Some(draft), _) => Ok(draft),
+            // It may have failed because it was stopped, whatever it says.
+            (None, _) if cancel.is_cancelled() => Err(NotRun::Cancelled),
             // A rule of the policy that looks at the arguments, such as a path that only a person may give.
             (None, Err((_, e @ BusError::Policy(..)))) => Err(NotRun::NotAllowed(e.to_string())),
             (None, Err((_, e))) => Err(NotRun::Failed(e)),
