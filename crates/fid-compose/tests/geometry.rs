@@ -328,3 +328,81 @@ fn indexes_are_kept_and_large_answers_are_refused() {
     ok(&mut t, "geo.set_transform", &[("frame", s(&part)), ("translation", at("2", "mm"))]);
     assert!(no(&mut t, "geo.query_knn", &by(&element)).contains("stale_selection"));
 }
+
+/// A length is never read as an angle, and what is not zero is not shown as zero.
+#[test]
+fn units_of_two_kinds_are_not_converted() {
+    let base = fresh("units-kind");
+    let mut t = open(&base, OpenMode::Write);
+    let convert = |text: &str, unit: &str, to: &str| [("text", s(text)), ("unit", s(unit)), ("to_unit", s(to))];
+    for (text, unit, to) in [("25.4", "mm", "deg"), ("90", "deg", "mm"), ("1", "rad", "m"), ("1", "m", "rad")] {
+        let refusal = no(&mut t, "geo.convert_units", &convert(text, unit, to));
+        assert!(
+            refusal.contains("bad_quantity") && refusal.contains("length") && refusal.contains("angle"),
+            "{refusal}"
+        );
+    }
+    let shown = |t: &mut Track, text: &str, unit: &str, to: &str| {
+        let made = ok(t, "geo.convert_units", &convert(text, unit, to));
+        let of = |k: &str| id(&made, k);
+        (of("formatted"), of("to_unit"), of("si_unit"))
+    };
+    let three = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(shown(&mut t, "1", "in", "mm"), three("25.400000", "mm", "m"));
+    assert_eq!(shown(&mut t, "0.1", "um", "m"), three("0.0000001", "m", "m"));
+    assert_eq!(shown(&mut t, "0.1234", "um", "m"), three("0.0000001234", "m", "m"));
+    assert_eq!(shown(&mut t, "0", "um", "m"), three("0.000000", "m", "m"));
+    assert_eq!(shown(&mut t, "180", "deg", "rad").2, "rad");
+    // Too small for any number of digits there is.
+    assert!(no(&mut t, "geo.convert_units", &convert("1e-300", "m", "m")).contains("bad_quantity"));
+}
+
+/// What somebody types or reads as a length is one of the part, also where the frame has a scale.
+#[test]
+fn lengths_in_a_scaled_frame_are_those_of_the_part() {
+    let base = fresh("units-scale");
+    let mut t = open(&base, OpenMode::Write);
+    // Eleven points, 1 mm apart, on the x axis.
+    let rows =
+        (0..11).map(|i| CValue::Arr(vec![CValue::Num(f64::from(i) * 0.001), CValue::Num(0.0), CValue::Num(0.0)]));
+    let given = [("name", s("P")), ("points", CValue::Arr(rows.collect()))];
+    let element = id(&ok(&mut t, "geo.create_point_set", &given), "element");
+    let mut scaled = |t: &mut Track, name: &str, parent: &str, scale: &str| {
+        let made = [("name", s(name)), ("parent", s(parent)), ("scale", s(scale)), ("translation", at("0", "mm"))];
+        ok(t, "geo.create_frame", &made);
+    };
+    scaled(&mut t, "small", "world", "0.001");
+    scaled(&mut t, "inch", "world", "25.4");
+    scaled(&mut t, "chain", "small", "25.4");
+    let num = |v: &CValue| if let CValue::Num(n) = v { *n } else { panic!("{v:?}") };
+    let get = |v: &CValue, k: &str| if let CValue::Obj(o) = v { o[k].clone() } else { panic!("{v:?}") };
+    let first = |v: CValue| if let CValue::Arr(a) = v { a } else { panic!("{v:?}") };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} instead of {b}");
+    for frame in ["world", "small", "inch", "chain"] {
+        let placed = match frame {
+            "world" => element.clone(),
+            _ => id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s(frame))]), "id"),
+        };
+        let aabb = get(&ok(&mut t, "geo.describe_element", &[("element", s(&placed))]), "aabb");
+        near(num(&first(get(&aabb, "max"))[0]), 0.01);
+
+        // 2.5 mm around the first point: 0, 1 and 2 mm.
+        let one = [("domain", s("points")), ("indices", nums([0])), ("target", s(&placed))];
+        let one = id(&ok(&mut t, "geo.create_selection", &one), "id");
+        let radius = obj(&[("text", s("2.5")), ("unit", s("mm"))]);
+        let grown = ok(&mut t, "geo.grow_selection", &[("radius", radius), ("selection", s(&one))]);
+        assert_eq!(num(&get(&grown, "count")), 3.0, "{frame}");
+
+        let at = |x: f64| CValue::Arr(vec![CValue::Num(x), CValue::Num(0.0), CValue::Num(0.0)]);
+        let asked = [("element", s(&placed)), ("points", CValue::Arr(vec![at(0.0041)])), ("radius", s("1.5mm"))];
+        let hits = first(first(get(&ok(&mut t, "geo.query_radius", &asked), "results"))[0].clone());
+        assert_eq!(hits.iter().map(|h| num(&get(h, "index"))).collect::<Vec<_>>(), [4.0, 5.0, 3.0], "{frame}");
+        near(num(&get(&hits[1], "distance_m")), 0.0009);
+        let near_two = [("element", s(&placed)), ("k", CValue::Num(2.0)), ("selection", s(&one))];
+        let hits = first(first(get(&ok(&mut t, "geo.query_knn", &near_two), "results"))[0].clone());
+        near(num(&get(&hits[1], "distance_m")), 0.001);
+        let boxed = [("element", s(&placed)), ("max", at(0.0061)), ("min", at(0.0039))];
+        let hits = first(first(get(&ok(&mut t, "geo.query_box", &boxed), "results"))[0].clone());
+        assert_eq!(hits.len(), 3, "{frame}");
+    }
+}

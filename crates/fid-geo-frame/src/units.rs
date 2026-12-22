@@ -104,6 +104,8 @@ pub enum UnitsError {
     NonFinite,
     /// [`format`] was asked for more than [`MAX_DISPLAY_DIGITS`] digits.
     DigitsOutOfRange,
+    /// A length was to be shown in a unit of angles, or an angle in one of lengths.
+    KindMismatch,
     /// The internal big integer ran out of capacity. Unreachable within the limits above (see
     /// the bounds in the code); kept so that an impossible case is an error, never a wrong value.
     Capacity,
@@ -118,6 +120,7 @@ impl UnitsError {
             UnitsError::Overflow => "overflow",
             UnitsError::NonFinite => "non_finite",
             UnitsError::DigitsOutOfRange => "digits_out_of_range",
+            UnitsError::KindMismatch => "kind_mismatch",
             UnitsError::Capacity => "capacity",
         }
     }
@@ -247,6 +250,22 @@ pub enum Unit {
 }
 
 impl Unit {
+    /// `length` or `angle`.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Unit::Length(_) => "length",
+            Unit::Angle(_) => "angle",
+        }
+    }
+
+    /// The symbol of the SI unit of the kind.
+    pub const fn si_symbol(self) -> &'static str {
+        match self {
+            Unit::Length(_) => "m",
+            Unit::Angle(_) => "rad",
+        }
+    }
+
     /// The ASCII symbol.
     pub const fn symbol(self) -> &'static str {
         match self {
@@ -318,6 +337,14 @@ impl AuthoredQuantity {
     /// The SI value (metres or radians).
     pub fn si(&self) -> f64 {
         self.si
+    }
+
+    /// [`format`] of this quantity in another unit of the same kind.
+    pub fn display(&self, unit: Unit, digits: u8) -> Result<String, UnitsError> {
+        if self.unit.kind() != unit.kind() {
+            return Err(UnitsError::KindMismatch);
+        }
+        format(self.si, unit, digits)
     }
 
     /// The IEEE 754 bits of [`Self::si`] as 16 lowercase hex digits.
@@ -520,7 +547,8 @@ fn round_rational(neg: bool, n: &Big, d: &Big, b: i64) -> Result<f64, UnitsError
 }
 
 /// Formats SI value `si` in `unit` with `digits` digits after the point, rounding the exact
-/// binary value once, half to even (see the module docs).
+/// binary value once, half to even (see the module docs). A bare number does not say whether it is a
+/// length or an angle, so nothing here can tell a wrong unit: use [`AuthoredQuantity::display`].
 pub fn format(si: f64, unit: Unit, digits: u8) -> Result<String, UnitsError> {
     if !si.is_finite() {
         return Err(UnitsError::NonFinite);

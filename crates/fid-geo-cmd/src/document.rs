@@ -235,6 +235,7 @@ struct Scene<'a> {
 }
 
 struct Overlay<'a> {
+    frames: &'a fid_geo_frame::FrameTree,
     base: &'a BTreeMap<Uuid, TreeEntry>,
     more: BTreeMap<Uuid, TreeEntry>,
 }
@@ -242,6 +243,14 @@ struct Overlay<'a> {
 impl ElementTree for Overlay<'_> {
     fn get(&self, id: &Uuid) -> Option<&TreeEntry> {
         self.more.get(id).or_else(|| self.base.get(id))
+    }
+
+    /// Through every frame up to the world.
+    fn metres_per_unit(&self, frame: FrameRef) -> Result<f64, GeoCmdError> {
+        let to_world = self.frames.resolve(FrameId::from_bytes(frame.to_bytes()), FrameId::WORLD);
+        to_world
+            .map(|t| t.scale())
+            .map_err(|_| GeoCmdError::UnknownFrame(Uuid::from_bytes(frame.to_bytes()).to_string()))
     }
 
     fn insert(&mut self, id: Uuid, entry: TreeEntry) -> Result<(), GeoCmdError> {
@@ -259,7 +268,7 @@ impl ElementTree for Overlay<'_> {
 
 impl<'a> Scene<'a> {
     fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: Decode) -> Scene<'a> {
-        let tree = Overlay { base: &state.tree, more: BTreeMap::new() };
+        let tree = Overlay { frames: &state.frames, base: &state.tree, more: BTreeMap::new() };
         Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree }
     }
 

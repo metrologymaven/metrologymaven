@@ -331,14 +331,18 @@ pub struct DescribeSelectionResult {
     pub ranges_count: u64,
     pub digest: Digest,
     pub stale: bool,
+    /// The frame of the target, if it is still there.
+    pub frame: Option<fid_geo_types::FrameRef>,
 }
 
 impl DescribeSelectionResult {
     pub fn to_value(&self) -> CValue {
+        let frame = self.frame.map(|f| text(&Uuid::from_bytes(f.to_bytes()).to_string()));
         obj([
             ("count", CValue::Num(self.count as f64)),
             ("digest", text(self.digest.as_str())),
             ("domain", text(self.domain.as_str())),
+            ("frame", frame.unwrap_or(CValue::Null)),
             ("id", text(&self.id.to_string())),
             ("ranges_count", CValue::Num(self.ranges_count as f64)),
             ("stale", CValue::Bool(self.stale)),
@@ -504,6 +508,7 @@ pub fn grow_or_shrink_selection(
     let target_elem = lookup_geometry(tx.tree, target_id)?;
     validate_fresh(params.selection, &stored.selection, target_elem)?;
 
+    let metres = tx.tree.metres_per_unit(target_elem.frame())?;
     let (grow_spec, spec_args) = match &params.spec {
         GrowParam::Rings { rings, adjacency } => (
             GrowSpec::Rings(*rings, *adjacency),
@@ -516,7 +521,10 @@ pub fn grow_or_shrink_selection(
             if !matches!(unit, Unit::Length(_)) {
                 return Err(GeoCmdError::BadQuantity(format!("unit {} is not a length", kept(&len.unit))));
             }
-            (GrowSpec::Radius(q.si()), obj([("radius", obj([("text", text(&len.text)), ("unit", text(&len.unit))]))]))
+            (
+                GrowSpec::Radius(q.si() / metres),
+                obj([("radius", obj([("text", text(&len.text)), ("unit", text(&len.unit))]))]),
+            )
         }
     };
 
@@ -558,9 +566,9 @@ pub fn describe_selection(
             return Err(GeoCmdError::Selection("selection is not an index set".to_owned()));
         };
         let target_id = from_sel_entity(stored.selection.target());
-        let stale = match tree.get(&target_id) {
-            Some(TreeEntry::Geometry(g)) => apply(&stored.selection, &g.element).is_err(),
-            _ => true,
+        let (stale, frame) = match tree.get(&target_id) {
+            Some(TreeEntry::Geometry(g)) => (apply(&stored.selection, &g.element).is_err(), Some(g.facts.frame)),
+            _ => (true, None),
         };
         let dig = sel_content_digest(&stored.selection)?;
         Ok(DescribeSelectionResult {
@@ -572,6 +580,7 @@ pub fn describe_selection(
             ranges_count: set.ranges().len() as u64,
             digest: dig,
             stale,
+            frame,
         })
     };
     let out = run();
@@ -907,13 +916,23 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let desc_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["count", "digest", "domain", "id", "ranges_count", "stale", "target", "target_digest"])),
+        (
+            "required",
+            strs(&["count", "digest", "domain", "frame", "id", "ranges_count", "stale", "target", "target_digest"]),
+        ),
         (
             "properties",
             obj([
                 ("count", obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])),
                 ("digest", obj([("type", text("string"))])),
                 ("domain", domain_schema()),
+                (
+                    "frame",
+                    obj([
+                        ("type", strs(&["string", "null"])),
+                        ("description", text("The frame of the element; null when it is gone.")),
+                    ]),
+                ),
                 ("id", uuid_schema()),
                 ("ranges_count", obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])),
                 ("stale", obj([("type", text("boolean"))])),
@@ -957,7 +976,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         build_cmd(
             "geo.grow_selection",
             "Grow or shrink selection",
-            "Expands or shrinks a selection by mesh rings or an authored-length radius.",
+            "Expands or shrinks a selection by mesh rings or an authored-length radius. A radius is measured in a straight line, not along the surface: on a thin sheet it also reaches the other side. Use rings to stay on one side.",
             "W2",
             "head_move",
             &["SelectionCreated"],

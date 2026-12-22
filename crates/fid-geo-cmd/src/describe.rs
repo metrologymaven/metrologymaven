@@ -122,15 +122,22 @@ fn topology_value(t: &TopologyFacts) -> CValue {
     ])
 }
 
-/// The describe result of element `id` from its cached facts.
-fn description(id: &EntityId, g: &GeoEntry) -> CValue {
+/// The describe result of element `id` from its cached facts. The box is along the axes of the
+/// element's frame, in metres of the part.
+fn description(id: &EntityId, g: &GeoEntry, metres: f64) -> CValue {
     let facts = &g.facts;
     let opt = |v: Option<CValue>| v.unwrap_or(CValue::Null);
     let source = if facts.aabb_claimed { "claimed" } else { "computed" };
     obj([
         (
             "aabb",
-            opt(facts.aabb.map(|b| obj([("max", xyz(b.max())), ("min", xyz(b.min())), ("source", text(source))]))),
+            opt(facts.aabb.map(|b| {
+                obj([
+                    ("max", xyz(b.max().map(|c| c * metres))),
+                    ("min", xyz(b.min().map(|c| c * metres))),
+                    ("source", text(source)),
+                ])
+            })),
         ),
         ("channels", CValue::Arr(facts.channels.iter().map(|c| text(c)).collect())),
         ("digest", text(facts.digest.to_digest().as_str())),
@@ -151,7 +158,7 @@ pub fn describe_element(tree: &dyn ElementTree, params: &DescribeParams) -> Resu
     match tree.get(&params.element) {
         None => Err(GeoCmdError::NotFound(params.element)),
         Some(TreeEntry::Other { .. }) => Err(GeoCmdError::NotGeometry(params.element)),
-        Some(TreeEntry::Geometry(g)) => Ok(description(&params.element, g)),
+        Some(TreeEntry::Geometry(g)) => Ok(description(&params.element, g, tree.metres_per_unit(g.facts.frame)?)),
     }
 }
 

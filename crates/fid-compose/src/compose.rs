@@ -1354,7 +1354,12 @@ impl ProjectState {
         if branch == self.branch {
             return Ok(());
         }
-        Err(invariant(&format!("the project state of {branch} is not held, only that of {}", self.branch)))
+        let d = format!(
+            "this program can change a project on the branch {} only, and this change goes to {branch}; an agent \
+             cannot change a project here yet",
+            self.branch
+        );
+        Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(&d)))
     }
 }
 

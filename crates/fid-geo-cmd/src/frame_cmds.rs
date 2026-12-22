@@ -24,7 +24,7 @@ use fid_dep::{propagate, EdgesSet, ElementState, Propagation};
 use fid_geo_frame::apply::transform_element_with_provenance;
 use fid_geo_frame::rotation::{AxisAngle, Euler, EulerKind, EulerSeq, Quaternion};
 use fid_geo_frame::tree::{Frame, FrameError, FrameId, FrameKind, FrameTree};
-use fid_geo_frame::units::{format as format_unit, AngleUnit, AuthoredQuantity, LengthUnit, Unit};
+use fid_geo_frame::units::{AngleUnit, AuthoredQuantity, LengthUnit, Unit, UnitsError, MAX_DISPLAY_DIGITS};
 use fid_geo_frame::xform::{Matrix3, Rigid, Similarity, Transform, XformError};
 use fid_geo_types::{FrameRef, GeometryElement};
 use fid_project::IdService;
@@ -367,6 +367,7 @@ impl ResolveTransformResult {
             ("matrix_hex", mat_hex),
             ("scale", text(&format!("{}", self.scale))),
             ("to", text(&frame_uuid(self.to).to_string())),
+            ("translation_unit", text("m")),
         ])
     }
 }
@@ -376,15 +377,20 @@ impl ResolveTransformResult {
 pub struct ConvertUnitsResult {
     pub record: ConversionRecord,
     pub si: f64,
-    pub formatted: Option<String>,
+    /// `m` or `rad`.
+    pub si_unit: &'static str,
+    /// The value in the unit that was asked for, and that unit.
+    pub formatted: Option<(String, Unit)>,
 }
 
 impl ConvertUnitsResult {
     pub fn to_value(&self) -> CValue {
         let mut m = BTreeMap::new();
-        if let Some(f) = &self.formatted {
-            m.insert("formatted".to_owned(), text(f));
+        if let Some((shown, unit)) = &self.formatted {
+            m.insert("formatted".to_owned(), text(shown));
+            m.insert("to_unit".to_owned(), text(unit.symbol()));
         }
+        m.insert("si_unit".to_owned(), text(self.si_unit));
         m.insert("si".to_owned(), text(&format!("{}", self.si)));
         m.insert("si_hex".to_owned(), text(&self.record.si_hex));
         m.insert("text".to_owned(), text(&self.record.text));
@@ -693,6 +699,30 @@ pub fn resolve_transform(
     out
 }
 
+/// `q` in `unit` with six digits after the point, or those asked for. Where that would show a value as
+/// zero that is not, it has as many more as it needs, and five beyond its first if nobody said how
+/// many.
+fn shown(q: &AuthoredQuantity, unit: Unit, digits: Option<u8>) -> Result<String, GeoCmdError> {
+    let bad = |e: UnitsError| GeoCmdError::BadQuantity(e.code().to_owned());
+    let is_zero = |s: &str| !s.bytes().any(|b| (b'1'..=b'9').contains(&b));
+    let first = digits.unwrap_or(6);
+    let text = q.display(unit, first).map_err(bad)?;
+    if q.si() == 0.0 || !is_zero(&text) {
+        return Ok(text);
+    }
+    for d in first..=MAX_DISPLAY_DIGITS {
+        let text = q.display(unit, d).map_err(bad)?;
+        if !is_zero(&text) {
+            if digits.is_some() {
+                return Ok(text);
+            }
+            let text = q.display(unit, d.saturating_add(5).min(MAX_DISPLAY_DIGITS)).map_err(bad)?;
+            return Ok(text.trim_end_matches('0').to_owned());
+        }
+    }
+    Err(GeoCmdError::BadQuantity(format!("the value is too small to be shown in {unit}")))
+}
+
 /// Executes `geo.convert_units@1` (R1, D0; writes no Record Journal entry, `REQ-005`).
 pub fn convert_units(
     log: &mut Vec<ActivityEntry>,
@@ -711,12 +741,18 @@ pub fn convert_units(
             Some(ts) => {
                 let target = Unit::from_symbol(ts)
                     .ok_or_else(|| GeoCmdError::BadQuantity(format!("unknown target unit {}", kept(ts))))?;
-                let d = digits.unwrap_or(6);
-                let s = format_unit(q.si(), target, d).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))?;
-                Some(s)
+                if target.kind() != unit.kind() {
+                    return Err(GeoCmdError::BadQuantity(format!(
+                        "{unit} is a unit of {} and {target} one of {}",
+                        unit.kind(),
+                        target.kind()
+                    )));
+                }
+                Some((shown(&q, target, digits)?, target))
             }
         };
-        Ok(ConvertUnitsResult { record: ConversionRecord::from_authored(&q), si: q.si(), formatted })
+        let si_unit = unit.si_symbol();
+        Ok(ConvertUnitsResult { record: ConversionRecord::from_authored(&q), si: q.si(), si_unit, formatted })
     };
     let out = run();
     log.push(ActivityEntry {
@@ -1079,7 +1115,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let resolve_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to"])),
+        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to", "translation_unit"])),
         (
             "properties",
             obj([
@@ -1088,6 +1124,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("matrix_hex", mat4_hex),
                 ("scale", scale_schema()),
                 ("to", uuid_schema()),
+                (
+                    "translation_unit",
+                    obj([("type", text("string")), ("description", text("Unit of the last column of the matrix."))]),
+                ),
             ]),
         ),
     ]);
@@ -1112,14 +1152,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let conv_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["si", "si_hex", "text", "unit"])),
+        ("required", strs(&["si", "si_hex", "si_unit", "text", "unit"])),
         (
             "properties",
             obj([
-                ("formatted", obj([("type", text("string"))])),
-                ("si", obj([("type", text("string"))])),
+                ("formatted", obj([("type", text("string")), ("description", text("The value in `to_unit`."))])),
+                ("si", obj([("type", text("string")), ("description", text("The value in `si_unit`."))])),
                 ("si_hex", obj([("type", text("string"))])),
-                ("text", obj([("type", text("string"))])),
+                ("si_unit", obj([("type", text("string"))])),
+                ("text", obj([("type", text("string")), ("description", text("As typed, in `unit`."))])),
+                ("to_unit", obj([("type", text("string"))])),
                 ("unit", obj([("type", text("string"))])),
             ]),
         ),

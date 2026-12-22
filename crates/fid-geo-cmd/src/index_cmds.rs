@@ -494,6 +494,7 @@ fn resolve_query_points(
     entry: &GeoEntry,
     selections: &dyn SelectionStore,
     query: &QueryPoints,
+    metres: f64,
 ) -> Result<Vec<[f64; 3]>, GeoCmdError> {
     let expected = entry.facts.frame;
     match query {
@@ -506,7 +507,7 @@ fn resolve_query_points(
                     return Err(GeoCmdError::FrameMismatch { expected, found: *found });
                 }
             }
-            Ok(points.clone())
+            Ok(points.iter().map(|p| p.map(|c| c / metres)).collect())
         }
         QueryPoints::Selection(sel_id) => {
             let sel = selections.get_selection(sel_id).ok_or(GeoCmdError::NotFound(*sel_id))?;
@@ -594,7 +595,9 @@ pub fn query_knn(
         return Err(GeoCmdError::BadParams("k must be between 1 and 1024"));
     }
     let entry = lookup_geo(tree, &params.element)?;
-    let query_pts = resolve_query_points(entry, selections, &params.query)?;
+    // The caller works in metres of the part, the index in the coordinates of the element's frame.
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let query_pts = resolve_query_points(entry, selections, &params.query, metres)?;
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
 
@@ -609,14 +612,14 @@ pub fn query_knn(
             let take: Vec<QueryHit> = hits
                 .into_iter()
                 .take(remaining)
-                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() })
+                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres })
                 .collect();
             results.push(take);
             truncated = true;
             break;
         }
         let list: Vec<QueryHit> =
-            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() }).collect();
+            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres }).collect();
         total += list.len();
         results.push(list);
     }
@@ -635,7 +638,9 @@ pub fn query_radius(
     params: &QueryRadiusParams,
 ) -> Result<QueryResult, GeoCmdError> {
     let entry = lookup_geo(tree, &params.element)?;
-    let query_pts = resolve_query_points(entry, selections, &params.query)?;
+    // The caller works in metres of the part, the index in the coordinates of the element's frame.
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let query_pts = resolve_query_points(entry, selections, &params.query, metres)?;
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
 
@@ -644,20 +649,21 @@ pub fn query_radius(
     let mut truncated = false;
 
     for q in query_pts {
-        let hits = pt_tree.radius(pts, q, params.radius.metres).map_err(|e| GeoCmdError::Index(e.to_string()))?;
+        let hits =
+            pt_tree.radius(pts, q, params.radius.metres / metres).map_err(|e| GeoCmdError::Index(e.to_string()))?;
         let remaining = MAX_RESULT_ENTRIES.saturating_sub(total);
         if hits.len() > remaining {
             let take: Vec<QueryHit> = hits
                 .into_iter()
                 .take(remaining)
-                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() })
+                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres })
                 .collect();
             results.push(take);
             truncated = true;
             break;
         }
         let list: Vec<QueryHit> =
-            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() }).collect();
+            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres }).collect();
         total += list.len();
         results.push(list);
     }
@@ -681,7 +687,9 @@ pub fn query_box(
     }
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
-    let aabb = Aabb::new(params.min, params.max).map_err(GeoCmdError::Geometry)?;
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let aabb =
+        Aabb::new(params.min.map(|c| c / metres), params.max.map(|c| c / metres)).map_err(GeoCmdError::Geometry)?;
     let indices = pt_tree.in_box(pts, &aabb).map_err(|e| GeoCmdError::Index(e.to_string()))?;
 
     let truncated = indices.len() > MAX_RESULT_ENTRIES;

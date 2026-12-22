@@ -199,6 +199,12 @@ pub enum TreeEntry {
 pub trait ElementTree {
     fn get(&self, id: &EntityId) -> Option<&TreeEntry>;
     fn insert(&mut self, id: EntityId, entry: TreeEntry) -> Result<(), GeoCmdError>;
+    /// How many metres of the part one unit of the coordinates in `frame` is. A length that somebody
+    /// types or reads is one of the part, so it is converted with this. It is 1 in a tree that knows
+    /// no frame with a scale.
+    fn metres_per_unit(&self, _frame: FrameRef) -> Result<f64, GeoCmdError> {
+        Ok(1.0)
+    }
     /// Replaces the entry and returns the old one.
     fn replace(&mut self, id: &EntityId, entry: TreeEntry) -> Result<TreeEntry, GeoCmdError>;
 
