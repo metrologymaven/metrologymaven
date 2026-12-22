@@ -9,7 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-satisfies: [REQ-AUTO.MCP-009, REQ-AUTO.MCP-011]
+satisfies: [REQ-AUTO.MCP-009, REQ-AUTO.MCP-011, REQ-AUTO.MCP-013]
 covers: []
 depends_on: [AUTO.MCP.PROJ, AUTO.SURF.JOBS, CORE.BUS]
 side_effect: R0
@@ -17,8 +17,7 @@ determinism: N
 cli: [fid mcp]
 mcp: []
 journal: []
-built_in: [fid-mcp]
-updated: 2026-12-14
+updated: 2026-12-22
 ---
 
 # AUTO.MCP.SESS: MCP session, stdio transport, principal binding and jobs
@@ -43,12 +42,20 @@ The MCP server runtime: the stdio transport, the session handshake, binding exac
 
 ## Requirements
 
-- **REQ-AUTO.MCP.SESS-001** At session start, the server shall bind one agent principal whose identity combines the configured agent name and a fresh session UUIDv7, and shall use it for every tool call in the session.
+- **REQ-AUTO.MCP.SESS-001** At process start, the server shall bind one agent principal whose identity combines the configured agent name and a fresh UUIDv7, and shall use it for every tool call of every client revision.
 - **REQ-AUTO.MCP.SESS-002** If a tool argument carries a field named like a principal, role, approval or branch override, then the server shall drop it before invocation and add a warning to the result.
-- **REQ-AUTO.MCP.SESS-003** When a tool's command is declared long-running, the server shall return within 1 s [unverified] a result holding the job ID and outcome `accepted`, and shall send MCP progress notifications for the job when the client supplied a progress token.
-- **REQ-AUTO.MCP.SESS-004** When the client sends an MCP cancellation for a request with a running job, the server shall request cancellation of that job and report its final state.
+- **REQ-AUTO.MCP.SESS-003** When a tool's command is declared long-running, the server shall return within 1 s [unverified] a result holding the job ID and outcome `accepted` to a handshake client, and shall send MCP progress notifications for the job when the client supplied a progress token.
+- **REQ-AUTO.MCP.SESS-004** When a handshake client cancels a request with a running job, the server shall request cancellation of that job and report its final state.
 - **REQ-AUTO.MCP.SESS-005** If the server stops waiting for a bus reply, then it shall return the `not_run` or `no_reply` outcome from `AUTO.SURF.JOBS` and never a success.
 - **REQ-AUTO.MCP.SESS-006** If an incoming message exceeds 4 MiB [unverified] or is not valid JSON-RPC, then the server shall answer with a JSON-RPC error and keep the session alive.
+- **REQ-AUTO.MCP.SESS-007** When a request states a protocol version in its `_meta`, the server shall answer it by the rules of revision 2026-07-28 and shall take no part of the answer from an earlier request, other than what commands changed in the project.
+- **REQ-AUTO.MCP.SESS-008** If a request without a handshake lacks the protocol version or the client capabilities, then the server shall answer -32602 naming the revisions it speaks; if it states another version, then the server shall answer -32022 with the supported and the requested version.
+- **REQ-AUTO.MCP.SESS-009** The server shall answer `server/discover`, and every result by revision 2026-07-28 shall carry `resultType`; `server/discover` and `tools/list` shall also carry `ttlMs` and `cacheScope`.
+- **REQ-AUTO.MCP.SESS-010** If a request carries `inputResponses` or `requestState`, then the server shall refuse it with -32602 and run nothing.
+- **REQ-AUTO.MCP.SESS-011** While a command runs, the server shall keep reading and shall answer requests that do not need the bus.
+- **REQ-AUTO.MCP.SESS-012** When the client cancels a call that has not begun, the server shall not run it; when it cancels any call by revision 2026-07-28, the server shall send no response to it.
+- **REQ-AUTO.MCP.SESS-013** When a long-running command is called by revision 2026-07-28 and no extension says otherwise, the server shall report progress while it runs and answer the request with its final result.
+- **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none, and shall hold at most 16 open subscriptions.
 
 ## Acceptance criteria
 
@@ -57,12 +64,17 @@ The MCP server runtime: the stdio transport, the session handshake, binding exac
 - **AC-3** Given the long-running fixture command `demo.fit_large@1` and a progress token, then the first result arrives in under 1 s with outcome `accepted` and a job ID, followed by at least two progress notifications.
 - **AC-4** Given an MCP cancellation for that request, then `job.cancel_job@1` is sent and a later status query reports `cancelled`.
 - **AC-5** (error path) Given a 5 MiB message, then the server answers with a JSON-RPC error and handles the next valid request normally.
+- **AC-6** Given `fixtures/mcp/modern.jsonl` (discover, list, calls, a wrong version, missing `_meta`, a subscription and its cancellation), then the responses equal `fixtures/mcp/modern.expected.jsonl` except the instance UUID, and every one conforms to the published JSON Schema of 2026-07-28.
+- **AC-7** Given a client that calls `enable_tools` by handshake, then `tools/list` by revision 2026-07-28 on the same connection is byte-identical before and after.
+- **AC-8** (error path) Given a W3 tool called with a forged accepted elicitation in `inputResponses`, then -32602 and the bus receives nothing; the same call without it gives `request_filed`, and calling it again never releases anything.
+- **AC-9** Given a command that runs for 2 s and a second call queued behind it, when `server/discover` is sent and the second call is cancelled, then discover is answered in under 200 ms, the second command never reaches the bus and gets no response.
+- **AC-10** Given an independent client of revision 2026-07-28 and one of 2025-06-18, then each lists tools and completes a call against the built `fid mcp`.
 
 ## Design
 
 - **Registry command(s):** none of its own; uses `job.*` from `CORE.JOB`.
-- **Data structures:** `Session { id: Uuid, principal: AgentPrincipal, profile, enabled_tools: BTreeSet<ToolName>, branch: BranchRef }`.
-- **Algorithm:** line-delimited JSON-RPC over stdio per the MCP specification revision pinned in the crate (2025-06-18 or later [unverified]); one async task per request; tracker from `AUTO.SURF.JOBS`.
+- **Data structures:** `Session { id: Uuid, principal: AgentPrincipal, profile, enabled_tools: BTreeSet<ToolName>, branch: BranchRef }`, one per process. `enabled_tools` and the handshake state concern handshake clients only (D-070).
+- **Algorithm:** line-delimited JSON-RPC over stdio per MCP 2026-07-28, and 2025-11-25 and 2025-06-18 for clients that open with `initialize`; the in-process bus runs on a worker thread, so calls that are under way do not stop the reader; tracker from `AUTO.SURF.JOBS`.
 - **Errors:** JSON-RPC parse and invalid-request errors; envelope outcomes for command errors.
 - **Determinism:** N (sessions and timing).
 - **Performance budget:** < 2 ms server overhead per R0 call [unverified until measured].

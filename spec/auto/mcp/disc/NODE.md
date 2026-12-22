@@ -17,8 +17,7 @@ determinism: D0
 cli: [fid tools search-tools, fid tools describe-tool, fid tools invoke-readonly, fid tools enable-tools]
 mcp: [tools_search_tools, tools_describe_tool, tools_invoke_readonly, tools_enable_tools]
 journal: [tools.search_tools@1, tools.describe_tool@1, tools.invoke_readonly@1, tools.enable_tools@1]
-built_in: [fid-mcp]
-updated: 2026-12-14
+updated: 2026-12-22
 ---
 
 # AUTO.MCP.DISC: Progressive disclosure tools
@@ -49,9 +48,11 @@ Makes every projectable command a server profile serves reachable even though on
 - **REQ-AUTO.MCP.DISC-004** `tools.search_tools@1` shall never return a command of class M1, S1 or A0 or one the profile does not serve.
 - **REQ-AUTO.MCP.DISC-005** When `tools.invoke_readonly@1` names a served command of class R0 or R1, it shall invoke that command through the same adapter, principal and argument checks as its named tool and return that command's envelope.
 - **REQ-AUTO.MCP.DISC-006** If `tools.invoke_readonly@1` names a served command of any class other than R0 or R1, then it shall fail with `policy_refused`, invoke nothing, and name the tool to enable instead.
-- **REQ-AUTO.MCP.DISC-007** When `tools.enable_tools@1` names served commands, the server shall add their tools to the session's enabled set and send one `notifications/tools/list_changed`, and the next `tools/list` shall contain them.
+- **REQ-AUTO.MCP.DISC-007** When a handshake client's `tools.enable_tools@1` names served commands, the server shall add their tools to the session's enabled set and send one `notifications/tools/list_changed`, and the next `tools/list` shall contain them.
 - **REQ-AUTO.MCP.DISC-008** If enabling would take the session above 64 [unverified] enabled tools beyond the front door, then `tools.enable_tools@1` shall fail with `tool_cap_reached`, enable none of the requested tools, and name the cap.
-- **REQ-AUTO.MCP.DISC-009** When `tools.enable_tools@1` is invoked outside an MCP session (CLI or Python), it shall fail with `no_mcp_session` and change nothing; the other three commands shall work there against the profile given by `--server` or the `core` profile.
+- **REQ-AUTO.MCP.DISC-009** When `tools.enable_tools@1` is invoked outside an MCP session (CLI, Python, or MCP revision 2026-07-28, which has none), it shall fail with `no_mcp_session` and change nothing; the other three commands shall work there against the profile given by `--server` or the `core` profile.
+
+- **REQ-AUTO.MCP.DISC-010** By revision 2026-07-28, `tools/list` shall hold every served tool except `tools_enable_tools`, or only the front door if the operator asked for that, and a served tool shall be callable by name whether listed or not.
 
 ## Acceptance criteria
 
@@ -62,6 +63,7 @@ Makes every projectable command a server profile serves reachable even though on
 - **AC-5** Given `tools_enable_tools { commands: ["demo.set_offset@1"] }`, then the client receives one `notifications/tools/list_changed` and the next `tools/list` contains `demo_set_offset`.
 - **AC-6** (error path) Given a session with 64 enabled tools, when one more is requested, then `tool_cap_reached`, the enabled set is unchanged and no notification is sent.
 - **AC-7** Given `fid tools enable-tools --commands demo.set_offset@1 --json` on the CLI, then outcome `failed` with `no_mcp_session` and exit 4; `fid tools search-tools --keyword offset --json` succeeds.
+- **AC-9** Given a request by revision 2026-07-28, then `tools_enable_tools` fails with `no_mcp_session`, `demo_set_offset` can be called without it, and an M1, unserved or unknown name gives the same -32602.
 - **AC-8** (determinism) Given the same manifest, profile and query, two searches return byte-identical results.
 
 ## Design
