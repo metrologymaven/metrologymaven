@@ -103,6 +103,22 @@ impl CallRecord {
         Ok(())
     }
 
+    /// Adds what a command inside this call has read, decided and lacked, after all that is here (D-111).
+    pub(crate) fn take_in(&self, inner: &CallRecord) -> Result<(), BusError> {
+        let (record, bytes, contents) = {
+            let mut inner = inner.lock()?;
+            (std::mem::take(&mut inner.record), inner.inline_bytes, std::mem::take(&mut inner.contents.0))
+        };
+        self.add(record.observations, bytes)?;
+        for decision in &record.decisions {
+            self.decide(decision)?;
+        }
+        let mut own = self.lock()?;
+        own.record.gaps.extend(record.gaps);
+        own.contents.0.extend(contents);
+        Ok(())
+    }
+
     /// Whether `path`, with one `/` between two names, stands in a file that the call has read, where `\\` and
     /// more than one of either are the same.
     pub(crate) fn in_content(&self, path: &str) -> Result<bool, BusError> {

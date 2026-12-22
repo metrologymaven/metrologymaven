@@ -216,14 +216,17 @@ impl Observed {
     ) -> Result<T, HandlerError> {
         // A replay has opened its call already.
         if let Some(Call::Recorded(r)) = current() {
-            let salts = {
+            let (salts, outer) = {
                 let mut r = r.lock().map_err(|_| not_replayed())?;
-                r.made = ctx.record().clone();
-                r.salts.clone()
+                let outer = std::mem::replace(&mut r.made, ctx.record().clone());
+                (r.salts.clone(), outer)
             };
             ctx.replay_entry_salts(&salts)?;
             ctx.record().gap(REPLAYED)?;
-            return run(self.handler.as_ref());
+            let done = run(self.handler.as_ref());
+            // The call that ran this one inside it goes on.
+            r.lock().map_err(|_| not_replayed())?.made = outer;
+            return done;
         }
         for name in self.gaps.iter() {
             ctx.record().gap(name)?;

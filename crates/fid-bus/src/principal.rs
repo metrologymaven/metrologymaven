@@ -539,6 +539,18 @@ impl Principal {
         PrincipalRef { kind: self.kind, id: self.id.clone() }
     }
 
+    /// The program on behalf of this principal, for a command inside one of its own (D-111).
+    pub(crate) fn system_on_behalf(&self) -> Principal {
+        Principal {
+            kind: PrincipalKind::System,
+            id: PrincipalId("fid".to_string()),
+            on_behalf_of: Some(self.reference()),
+            client_id: None,
+            self_asserted: None,
+            upgraded_session: None,
+        }
+    }
+
     /// The principal this one acts for (server user, or the trigger of an internal call).
     pub fn on_behalf_of(&self) -> Option<&PrincipalRef> {
         self.on_behalf_of.as_ref()

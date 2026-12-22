@@ -14,7 +14,8 @@ use crate::policy::egress::{
 };
 use crate::policy::projection::{authorise as authorise_projection_call, is_mcp_channel};
 use crate::principal::{Principal, PrincipalKind, UpgradeClock};
-use crate::validate::Validated;
+use crate::sub_runs::{Runner, SubRuns};
+use crate::validate::{CommandTable, Validated};
 use fid_journal::EntryTime;
 use fid_registry::{CommandDef, Network};
 use fid_store::cas::BlobStore;
@@ -182,9 +183,12 @@ pub(crate) fn run_stage_with_permits<'s>(
     dry_run: bool,
     handshake_hosts: Option<&dyn HandshakeHostsSource>,
     append_unknown: &Cell<bool>,
+    table: &CommandTable,
 ) -> Result<Ran<'s>, BusError> {
+    let runner = Runner::of(def, table, handlers, ctx);
+    let runner = runner.as_ref().map(|r| r as &dyn SubRuns);
     if dry_run {
-        let caps = ExecCaps::new(true, None, None);
+        let caps = ExecCaps::new(true, None, None).with_sub_runs(runner);
         return run_stage_extended(handlers, id, view, params, ctx, &caps);
     }
     if permits_network(def.side_effect) {
@@ -204,7 +208,7 @@ pub(crate) fn run_stage_with_permits<'s>(
             }
         }
     }
-    let caps = ExecCaps::new(false, None, None);
+    let caps = ExecCaps::new(false, None, None).with_sub_runs(runner);
     let ran = run_stage_extended(handlers, id, view, params, ctx, &caps);
     append_unknown.set(caps.append_unknown());
     ran
@@ -219,6 +223,7 @@ pub(crate) fn run_cloned_handler_with_permits(
     params: &ValidParams,
     ctx: &HandlerCtx,
     handshake_hosts: Option<&dyn HandshakeHostsSource>,
+    (table, handlers): (&CommandTable, &HandlerSet),
 ) -> Result<HandlerOutcome, BusError> {
     if ctx.cancel().is_cancelled() {
         return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("cancel requested before handler")));
@@ -251,7 +256,8 @@ pub(crate) fn run_cloned_handler_with_permits(
             handler.run_extended(view, params, ctx, &caps).map_err(HandlerError::into_bus_error)?
         }
     } else {
-        let caps = ExecCaps::new(false, None, None);
+        let runner = Runner::of(def, table, handlers, ctx);
+        let caps = ExecCaps::new(false, None, None).with_sub_runs(runner.as_ref().map(|r| r as &dyn SubRuns));
         handler.run_extended(view, params, ctx, &caps).map_err(HandlerError::into_bus_error)?
     };
     if ctx.cancel().is_cancelled() {

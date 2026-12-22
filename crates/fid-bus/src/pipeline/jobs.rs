@@ -298,6 +298,7 @@ pub(crate) fn build_submitted_job(
             &params_work,
             &ctx,
             bus_work.handshake_hosts.as_deref(),
+            (&bus_work.table, &bus_work.handlers),
         )?;
         Ok(JobWorkOutput { events: outcome.events, result: outcome.result, prepared: outcome.prepared })
     });

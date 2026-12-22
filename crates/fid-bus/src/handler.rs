@@ -36,6 +36,7 @@ use crate::error::{
 use crate::observe::CallRecord;
 use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
+use crate::sub_runs::SubRuns;
 use fid_bus_api::CancelFlag;
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
@@ -380,6 +381,8 @@ pub struct HandlerCtx {
     session: u64,
     record: CallRecord,
     acted: Arc<AtomicBool>,
+    /// The call is inside another and has no entry of its own.
+    inner: bool,
 }
 
 impl HandlerCtx {
@@ -403,7 +406,24 @@ impl HandlerCtx {
             session: channel.session().number(),
             record: CallRecord::default(),
             acted: Arc::default(),
+            inner: false,
         })
+    }
+
+    /// The context of a command that this call runs inside its own (D-111): `system` on behalf of the
+    /// caller, with a record of its own and the cancel token and session of this one.
+    pub(crate) fn for_sub_run(&self, seed: u64) -> HandlerCtx {
+        HandlerCtx {
+            principal: self.principal.system_on_behalf(),
+            review_branch: self.review_branch.clone(),
+            seed,
+            cancel: self.cancel.clone(),
+            reservation: Arc::default(),
+            session: self.session,
+            record: CallRecord::default(),
+            acted: Arc::default(),
+            inner: true,
+        }
     }
 
     /// What this call observes and decides, for its replay ([`crate::observe`]).
@@ -420,6 +440,9 @@ impl HandlerCtx {
     /// committed. A handler can embed the commitment in evidence but cannot
     /// supply or retrieve the salts. Unused reservations die with the call.
     pub fn entry_principal(&self) -> Result<fid_journal::PrincipalCommit, BusError> {
+        if self.inner {
+            return Err(invariant("a command inside another has no entry of its own"));
+        }
         self.reserve(fid_journal::RecordedSalts::default())
     }
 
@@ -429,6 +452,9 @@ impl HandlerCtx {
     /// commits to a scratch journal, may call it: a commitment hides its value no better than
     /// its salt is unknown.
     pub fn replay_entry_salts(&self, recorded: &fid_journal::RecordedSalts) -> Result<(), BusError> {
+        if self.inner {
+            return Ok(());
+        }
         if self.reservation.0.get().is_some() {
             return Err(invariant("the salts of the entry are drawn already"));
         }
@@ -719,6 +745,7 @@ pub struct ExecCaps<'a, 's> {
     handshake_permit: Option<&'a HandshakePermit<'s>>,
     committed: Cell<Option<Digest>>,
     unknown: Cell<bool>,
+    sub_runs: Option<&'a dyn SubRuns>,
 }
 
 impl<'a, 's> ExecCaps<'a, 's> {
@@ -727,7 +754,24 @@ impl<'a, 's> ExecCaps<'a, 's> {
         net_permit: Option<&'a NetPermit<'s>>,
         handshake_permit: Option<&'a HandshakePermit<'s>>,
     ) -> Self {
-        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None), unknown: Cell::new(false) }
+        ExecCaps {
+            dry_run,
+            net_permit,
+            handshake_permit,
+            committed: Cell::new(None),
+            unknown: Cell::new(false),
+            sub_runs: None,
+        }
+    }
+
+    pub(crate) fn with_sub_runs(self, sub_runs: Option<&'a dyn SubRuns>) -> Self {
+        ExecCaps { sub_runs, ..self }
+    }
+
+    /// Runs commands inside this one ([`crate::sub_runs`]), also in a dry run. `None` for every command that
+    /// is not on the list of those that may.
+    pub fn sub_runs(&self) -> Option<&'a dyn SubRuns> {
+        self.sub_runs
     }
 
     /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler

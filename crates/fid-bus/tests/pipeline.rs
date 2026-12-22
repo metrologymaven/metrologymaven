@@ -3747,3 +3747,296 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     let record = fid_journal::ReplayRecord::from_value(&values[&fid_journal::Field::Replay]).unwrap();
     assert!(record.gaps.contains("arguments.kept"), "{record:?}");
 }
+
+// ------------------------------------------------------------------ commands inside others (D-111)
+
+/// One step of [`Outer`].
+#[derive(Clone)]
+struct Inner {
+    command: &'static str,
+    params: CValue,
+    seed: u64,
+}
+
+/// Stands for `project.recompute_dependents@1`: runs what it is told and names it in its event.
+struct Outer {
+    steps: Arc<Mutex<Vec<Inner>>>,
+    cancel_after: Arc<Mutex<Option<(usize, fid_bus::handler::CancelSource)>>>,
+}
+
+impl Handler for Outer {
+    fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        panic!("the bus calls run_extended")
+    }
+
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        _: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &fid_bus::handler::ExecCaps<'_, '_>,
+    ) -> Result<fid_bus::handler::HandlerOutcome, HandlerError> {
+        ctx.record().observe([("outer", CValue::Str("before".into()))])?;
+        let runs = caps.sub_runs().expect("this command may run others");
+        let mut told = Vec::new();
+        for (i, step) in self.steps.lock().unwrap().clone().into_iter().enumerate() {
+            let command = cid(step.command);
+            let call = fid_bus::sub_runs::SubCall { command: &command, params: &step.params, seed: step.seed };
+            let out = runs.run(&call, view)?;
+            assert_eq!(out.result, Some(json(r#"{"ok":true}"#)));
+            told.extend(out.events.iter().map(|e| e.body().clone()));
+            if let Some((_, source)) = self.cancel_after.lock().unwrap().as_ref().filter(|(n, _)| *n == i + 1) {
+                source.cancel();
+            }
+        }
+        ctx.record().observe([("outer", CValue::Str("after".into()))])?;
+        let body = CValue::Obj([("told".to_string(), CValue::Arr(told))].into());
+        Ok(fid_bus::handler::HandlerOutcome::events_only(vec![event("Told", body)]))
+    }
+}
+
+/// An inner command. `do` in its parameters says what it does besides.
+struct InnerHandler;
+
+impl Handler for InnerHandler {
+    fn kept_params(&self, params: &ValidParams) -> Option<CValue> {
+        (st(obj(params.value()), "do") == "keeps").then(|| json("{}"))
+    }
+
+    fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        panic!("the bus calls run_extended")
+    }
+
+    fn run_extended(
+        &self,
+        _: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &fid_bus::handler::ExecCaps<'_, '_>,
+    ) -> Result<fid_bus::handler::HandlerOutcome, HandlerError> {
+        let what = st(obj(params.value()), "do").to_string();
+        assert!(caps.sub_runs().is_none(), "a command inside another runs none itself");
+        ctx.record().observe([("inner", CValue::Str(what.clone()))])?;
+        ctx.record().decide(&format!("decided {what}"))?;
+        ctx.record().output_value("an element that is not made", "length", 1.0)?;
+        let mut result = json(r#"{"ok":true}"#);
+        let mut kind = "Fitted";
+        let mut prepared: Vec<Box<dyn fid_bus::handler::PreparedFile>> = Vec::new();
+        match what.as_str() {
+            "gap" => ctx.record().gap("inner.gap")?,
+            "fail" => {
+                return Err(
+                    BusError::Conflict(fid_bus::error::ConflictReason::HeadMoved, Detail::new("of the inner")).into()
+                )
+            }
+            "result" => result = json(r#"{"ok":1}"#),
+            "effect" => kind = "Told",
+            "act" => ctx.acted_outside(),
+            "principal" => drop(ctx.entry_principal()?),
+            "file" => prepared.push(Box::new(NoFile)),
+            _ => {}
+        }
+        let who = ctx.principal();
+        let behalf = who.on_behalf_of().map(|p| format!("{} {}", p.kind.as_str(), p.id.as_str()));
+        let body =
+            format!("{what} {} {} for {} seed {}", who.kind().as_str(), who.id().as_str(), behalf.unwrap(), ctx.seed());
+        let body = CValue::Obj([("body".to_string(), CValue::Str(body))].into());
+        Ok(fid_bus::handler::HandlerOutcome { events: vec![event(kind, body)], result: Some(result), prepared })
+    }
+}
+
+struct NoFile;
+
+impl fid_bus::handler::PreparedFile for NoFile {
+    fn place(self: Box<Self>) -> Result<(), BusError> {
+        panic!("placed")
+    }
+    fn discard(self: Box<Self>) {}
+}
+
+/// REQ-019: a command of the fixed list runs others inside its own; what they read is in its entry, in
+/// order, and nothing of them is committed by itself.
+#[test]
+fn a_listed_command_runs_others_inside_its_own() {
+    let dir = TempDir::new("inside");
+    let schema = || {
+        json(
+            r#"{"type":"object","properties":{"do":{"type":"string","maxLength":20},"file":{"type":"string","path_like":true}},"required":["do"]}"#,
+        )
+    };
+    let result = || json(r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#);
+    let free = || json(r#"{"type":"object"}"#);
+    let mut picky = synthetic_def("fit.ls_sphere", "W2", "none", "none", &["Fitted"], schema(), result());
+    picky.preconditions = vec![fid_registry::Precondition {
+        expr: "params.do == \"never\"".into(),
+        message_key: "test.never".into(),
+        bound: 64,
+    }];
+    let defs = vec![
+        synthetic_def("project.recompute_dependents", "W2", "none", "none", &["Told"], free(), free()),
+        synthetic_def("test.other", "W2", "none", "none", &["Told"], free(), free()),
+        synthetic_def("fit.ls_plane", "W2", "none", "none", &["Fitted"], schema(), result()),
+        synthetic_def("fit.ls_point", "W2", "write_root", "none", &["Fitted"], schema(), result()),
+        synthetic_def("fit.ls_line3", "R0", "none", "none", &[], schema(), result()),
+        synthetic_def("test.unlisted", "W2", "none", "none", &["Fitted"], schema(), result()),
+        picky,
+    ];
+    let table =
+        CommandTable::build(MANIFEST, defs.clone(), Catalogue::geo_frame().unwrap(), &ContextTypes::new()).unwrap();
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let cancel_after = Arc::new(Mutex::new(None));
+    struct None_;
+    impl Handler for None_ {
+        fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+            panic!("the bus calls run_extended")
+        }
+        fn run_extended(
+            &self,
+            _: &dyn StateView,
+            _: &ValidParams,
+            _: &HandlerCtx,
+            caps: &fid_bus::handler::ExecCaps<'_, '_>,
+        ) -> Result<fid_bus::handler::HandlerOutcome, HandlerError> {
+            assert!(caps.sub_runs().is_none());
+            Ok(fid_bus::handler::HandlerOutcome::events_only(vec![event("Told", json("{}"))]))
+        }
+    }
+    let mut handlers = HandlerSet::new();
+    for def in defs {
+        let handler: Box<dyn Handler> = match def.id.as_str() {
+            "project.recompute_dependents" => {
+                Box::new(Outer { steps: Arc::clone(&steps), cancel_after: Arc::clone(&cancel_after) })
+            }
+            "test.other" => Box::new(None_),
+            _ => Box::new(InnerHandler),
+        };
+        handlers.register(def, handler).unwrap();
+    }
+    let (location, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(location, lock, STREAM).unwrap());
+    let mut bus = Bus::new(BusParts {
+        table: Arc::new(table),
+        handlers,
+        router: Arc::new(router(MAIN)),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()))),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.set_replay_context(Default::default());
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let step = |command: &'static str, what: &str, seed: u64| Inner {
+        command,
+        params: CValue::Obj([("do".to_string(), CValue::Str(what.to_string()))].into()),
+        seed,
+    };
+    let count = || RecordJournal::tail(journal.as_ref()).unwrap().map_or(0, |(seq, _)| seq);
+    let run = |bus: &Bus, command: &str, dry_run: bool| {
+        let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap_or(fid_journal::GENESIS_PREV);
+        let mut inv = Invocation::new(cid(command), json("{}"));
+        inv.dry_run = dry_run;
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots }, &inv)
+    };
+    let outer = "project.recompute_dependents@1";
+    let last = || {
+        let mut last = None;
+        journal
+            .for_each_verified_entry::<()>(|e| {
+                last = Some(e);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        last.unwrap()
+    };
+
+    *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "one", 7), step("fit.ls_plane@1", "gap", 9)];
+    // The same events in a dry run, which commits nothing.
+    let CommandResult::DryRun { events: dry } = run(&bus, outer, true).unwrap() else { panic!() };
+    assert_eq!(count(), 0);
+    done(run(&bus, outer, false).unwrap());
+    assert_eq!(count(), 1, "one entry for all of it");
+    let entry = last();
+    let CValue::Arr(events) = &entry.payload().values[&fid_journal::Field::Events] else { panic!() };
+    assert_eq!(events.as_slice(), [dry[0].to_value()]);
+    let CValue::Arr(told) = &obj(dry[0].body())["told"] else { panic!() };
+    let told: Vec<_> = told.iter().map(|t| st(obj(t), "body").to_string()).collect();
+    assert_eq!(told, ["one system fid for human alice seed 7", "gap system fid for human alice seed 9"]);
+    let record = fid_journal::ReplayRecord::from_value(&entry.payload().values[&fid_journal::Field::Replay]).unwrap();
+    let read: Vec<_> = record
+        .observations
+        .iter()
+        .map(|o| match o {
+            fid_journal::ObservedInput::Inline { kind, value: CValue::Str(v) } => format!("{kind} {v}"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(read, ["outer before", "inner one", "inner gap", "outer after"]);
+    assert_eq!(record.decisions, ["decided one", "decided gap"]);
+    assert_eq!(record.gaps, ["inner.gap".to_string()].into());
+    assert!(record.values.is_empty(), "the entry does not make that element");
+
+    // Any other command has none of it.
+    done(run(&bus, "test.other@1", false).unwrap());
+
+    // What is refused, and what fails, leaves nothing.
+    let mut file = step("fit.ls_plane@1", "x", 1);
+    let CValue::Obj(params) = &mut file.params else { panic!() };
+    params.insert("file".to_string(), CValue::Str("file:part.csv".to_string()));
+    let mut extra = step("fit.ls_plane@1", "x", 1);
+    extra.params = json("{}");
+    for (inner, code, reason) in [
+        (step("test.unlisted@1", "x", 1), "policy", "class_forbidden"),
+        (step(outer, "x", 1), "policy", "class_forbidden"),
+        (step("fit.ls_plane@2", "x", 1), "policy", "class_forbidden"),
+        (step("fit.ls_point@1", "x", 1), "policy", "class_forbidden"),
+        (step("fit.ls_line3@1", "x", 1), "policy", "class_forbidden"),
+        (step("fit.ls_plane@1", "keeps", 1), "policy", "class_forbidden"),
+        (file, "policy", "class_forbidden"),
+        (extra, "validation", "schema"),
+        (step("fit.ls_sphere@1", "x", 1), "precondition", "false"),
+        (step("fit.ls_plane@1", "fail", 1), "conflict", "head_moved"),
+        (step("fit.ls_plane@1", "result", 1), "internal", "invariant_violated"),
+        // `undeclared_effect` for the outer handler, which may not pass on a code of the bus.
+        (step("fit.ls_plane@1", "effect", 1), "internal", "handler_failed"),
+        (step("fit.ls_plane@1", "act", 1), "internal", "invariant_violated"),
+        (step("fit.ls_plane@1", "file", 1), "internal", "invariant_violated"),
+        (step("fit.ls_plane@1", "principal", 1), "internal", "invariant_violated"),
+    ] {
+        let named = format!("{} {:?}", inner.command, inner.params);
+        *steps.lock().unwrap() = vec![inner];
+        let e = run(&bus, outer, false).expect_err(&named);
+        assert_eq!((e.code().as_str(), e.reason()), (code, reason), "{named}: {e:?}");
+        assert_eq!(count(), 2, "{named}");
+    }
+
+    // A cancel is seen before the next one runs. A job runs them as well.
+    struct Now(fid_bus::CancelToken);
+    impl fid_bus::JobScheduler for Now {
+        fn submit(&self, job: fid_bus::SubmittedJob) -> Result<Uuid, BusError> {
+            let out = (job.work)(&self.0)?;
+            (job.commit)(out)?;
+            Ok(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001))
+        }
+    }
+    let source = fid_bus::handler::CancelSource::new();
+    bus.set_job_scheduler(Arc::new(Now(source.token())));
+    bus.mark_long_running(cid(outer)).unwrap();
+    let job = |bus: &Bus| {
+        let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap();
+        let extras = fid_bus::ExecuteExtras { owned_view: Some(Arc::new(View { head })), ..Default::default() };
+        let call = Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots };
+        bus.execute_with(&call, &Invocation::new(cid(outer), json("{}")), extras)
+    };
+    *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "one", 7), step("fit.ls_plane@1", "two", 9)];
+    job(&bus).unwrap();
+    assert_eq!(count(), 3);
+    assert!(format!("{:?}", last().payload().values).contains("two system fid for human alice seed 9"));
+    *cancel_after.lock().unwrap() = Some((1, source));
+    *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "one", 7), step("fit.ls_plane@1", "fail", 9)];
+    let e = job(&bus).unwrap_err();
+    assert_eq!((e.code().as_str(), e.reason()), ("cancelled", "requested"), "the second one has not run: {e:?}");
+    assert_eq!(count(), 3);
+}

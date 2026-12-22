@@ -2228,6 +2228,7 @@ impl Bus {
                     inv.dry_run,
                     self.handle.handshake_hosts.as_deref(),
                     &append_unknown,
+                    &self.handle.table,
                 );
                 if own.is_some() && append_unknown.get() {
                     self.handle.poison();

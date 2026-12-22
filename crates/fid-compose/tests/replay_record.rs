@@ -10,6 +10,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;
+#[path = "replay_record/overlay.rs"]
+mod overlay;
 
 use common::*;
 use fid_bus::policy::fs::Roots;
@@ -247,6 +249,7 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
             continue;
         }
         check_tail(&all, entry, &record);
+        overlay::follows_its_view(step, entry, &project);
         restore_files(step, &record, &project);
         let (second, verdict) = again(step, &record, &entry.payload().recorded_salts());
         assert_eq!(verdict, Ok(()), "{name}");
