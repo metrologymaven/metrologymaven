@@ -25,7 +25,8 @@
         1,
         2,
         3,
-        4
+        4,
+        5
       ]
     },
     "kind": {
@@ -139,6 +140,18 @@
     },
     "agent_coedited": {
       "type": "boolean"
+    },
+    "promoted_from": {
+      "$ref": "#/$defs/digest",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "promoted_entry": {
+      "$ref": "#/$defs/digest",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
     },
     "command": {
       "type": "object",
@@ -582,6 +595,51 @@
               "profile_digest": false
             }
           }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 5
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited",
+          "command",
+          "promoted_from",
+          "promoted_entry"
+        ],
+        "properties": {
+          "kind": {
+            "const": "command"
+          },
+          "command": {
+            "required": [
+              "replay_commit"
+            ],
+            "properties": {
+              "event_sources": {
+                "contains": {
+                  "not": {
+                    "const": "handler"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "promoted_from": false,
+          "promoted_entry": false
         }
       }
     }

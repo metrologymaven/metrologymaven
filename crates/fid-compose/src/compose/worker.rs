@@ -374,6 +374,7 @@ mod tests {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: fid_journal::DraftBody::SessionHeader(fid_journal::SessionInfo {
                 session_id: "s".into(),
                 app_version: "1".into(),

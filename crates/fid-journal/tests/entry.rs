@@ -494,7 +494,7 @@ fn ac13_malformed_replay_records_and_headers_are_refused() {
     assert_eq!(headers.len(), 10);
     for case in &headers {
         let name = st(case, "name");
-        let want = if name == "version_5" { "newer_version" } else { "schema" };
+        let want = if name == "version_6" { "newer_version" } else { "schema" };
         assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), want, "{name}");
         assert!(EntryHeader::from_value(&case["header"]).is_err(), "{name}");
     }
@@ -568,7 +568,7 @@ fn ac15_a_newer_version_is_named_as_that() {
     let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
         panic!()
     };
-    for (case, version) in list(&fixture, "newer").iter().zip(["5", "1000"]) {
+    for (case, version) in list(&fixture, "newer").iter().zip(["6", "1000"]) {
         let mut header = ob(case, "header").clone();
         for _ in 0..2 {
             let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
@@ -579,5 +579,49 @@ fn ac15_a_newer_version_is_named_as_that() {
             header.insert("something_new".to_string(), CValue::Bool(true));
             header.insert("kind".to_string(), CValue::Str("a_new_kind".to_string()));
         }
+    }
+}
+
+// ------------------------------------------------------------------ promoted copies (D-126)
+
+/// AC-16: an entry that is a promoted copy is version 5 and equals the reference; without its origin it is
+/// the version 3 entry of before.
+#[test]
+fn ac16_a_promoted_copy_says_where_it_comes_from() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("promoted.json")).unwrap()).unwrap() else { panic!() };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 3);
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 5, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let draft = ob(vec, "draft");
+        let origin = entry.header.promoted.unwrap();
+        assert_eq!(origin.from, digest(st(draft, "promoted_from")), "{name}");
+        assert_eq!(origin.entry, digest(st(draft, "promoted_entry")), "{name}");
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.promoted = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!((plain.header.schema_version(), plain.header.promoted), (SCHEMA_V3, None), "{name}");
+
+        // What no reader accepts is not built either.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::Command(c) = &mut draft.body else { panic!() };
+        c.replay = None;
+        let e = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap_err();
+        assert_eq!(e.code(), "schema", "{name}");
+        draft.promoted.as_mut().unwrap().entry = GENESIS_PREV;
+        assert!(build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).is_err(), "{name}");
+    }
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 14);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
     }
 }

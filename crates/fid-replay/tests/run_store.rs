@@ -213,6 +213,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: "demo.set".to_string(),
                     major: 1,
@@ -370,6 +371,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: "demo.set".into(),
                 major: 1,
@@ -475,6 +477,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
                     reason: None,
                     human_assertion: None,
                     agent_coedited: false,
+                    promoted: None,
                     body: DraftBody::Command(CommandDraft {
                         id: "demo.set".into(),
                         major: 1,
@@ -599,6 +602,7 @@ fn build_journal_entry_raw(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.set".into(),
             major: 1,
@@ -776,6 +780,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
 
@@ -1184,6 +1189,7 @@ fn w3_sec_1_sqlite_untrusted_branch_kind_truncation_blob_types_and_gap_dos() {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::PrincipalUpgrade(UpgradeDraft {
                 session_id: "s1".into(),
                 method: ConfirmMethod::OsPresence,
@@ -1409,6 +1415,7 @@ fn ac6_only_an_entry_with_a_complete_record_replays() {
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: "demo.set".into(),
                     major: 1,

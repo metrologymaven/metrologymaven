@@ -129,6 +129,7 @@ fn proposal(project: &Path, parent: &str) -> Uuid {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "view.set_viewports".into(),
             major: 1,

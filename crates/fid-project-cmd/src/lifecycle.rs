@@ -1142,6 +1142,7 @@ impl ProjectSession {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: kind.command().to_owned(),
                 major: 1,
@@ -1327,6 +1328,7 @@ pub fn make_project(
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: CREATE_PROJECT.to_owned(),
                 major: 1,
@@ -1690,6 +1692,7 @@ pub fn save_open_project_as(
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: SAVE_PROJECT_AS.to_owned(),
                     major: 1,
@@ -1758,6 +1761,7 @@ pub fn save_open_project_as(
                     reason: None,
                     human_assertion: None,
                     agent_coedited: false,
+                    promoted: None,
                     body: DraftBody::Command(CommandDraft {
                         id: SAVE_PROJECT_AS.to_owned(),
                         major: 1,

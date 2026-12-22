@@ -707,6 +707,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: command.into(),
             major: 1,

@@ -312,6 +312,7 @@ fn invoke_w2(table: &SessionTable, ch: &dyn Channel, journal: &mut MemJournal) -
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "test.touch_value".into(),
             major: 1,

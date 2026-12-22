@@ -652,6 +652,7 @@ impl Filing {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: FILE_REQUEST.to_string(),
                 major: 1,

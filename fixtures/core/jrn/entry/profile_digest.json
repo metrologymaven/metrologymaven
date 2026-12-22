@@ -735,7 +735,7 @@
   {
    "name": "version_as_text",
    "header": {
-    "schema_version": "5",
+    "schema_version": "6",
     "kind": "session_header",
     "stream": "record",
     "seq": "2",
@@ -762,15 +762,15 @@
      "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
     },
     "agent_coedited": false,
-    "hash": "sha256:7f3d4ef5a5ba76ef4634c9594798a45b715fc92988461c46c42d8de5035a1bd3"
+    "hash": "sha256:1461dd721fd0881cb27b6ddd4569f35264d16f73afdd9029f578c38e2ec740c2"
    }
   }
  ],
  "newer": [
   {
-   "name": "version_5",
+   "name": "version_6",
    "header": {
-    "schema_version": 5,
+    "schema_version": 6,
     "kind": "session_header",
     "stream": "record",
     "seq": "2",
@@ -797,7 +797,7 @@
      "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
     },
     "agent_coedited": false,
-    "hash": "sha256:90267c7b1dbea504410c6b40aced60358f16ff21985ebe6ba917151e14999f07"
+    "hash": "sha256:34870fed1e84e085f745087522f786265c71c4a08ea626e77ed7f86759cbfabd"
    }
   },
   {

@@ -352,6 +352,7 @@ impl ActivityLog {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: LIFECYCLE_COMMAND.to_string(),
                 major: 1,

@@ -206,6 +206,7 @@ fn write_anew(dir: &Path, to: &Path, change: impl Fn(&mut EntryDraft, &mut Vec<f
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body,
         };
         let (location, lock) = ProjectLocation::open(to, OpenMode::Write).unwrap();
@@ -509,7 +510,7 @@ fn append_as(dir: &Path, header: &CValue, newer: bool, seq: usize, prev: &str) -
     let CValue::Obj(o) = &mut header else { panic!() };
     o.remove("hash").unwrap();
     if newer {
-        o.insert("schema_version".to_string(), CValue::Num(5.0));
+        o.insert("schema_version".to_string(), CValue::Num(6.0));
         o.insert("new".to_string(), s("x"));
     }
     o.insert("prev".to_string(), s(prev));

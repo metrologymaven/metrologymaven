@@ -25,7 +25,10 @@ pub use fold::{
     VecIncidentSink, ACTIVITY_INCIDENT_COMMAND, CLOSE_CHECK_INTERVAL,
 };
 #[cfg(feature = "store")]
-pub use rebase::{rebase, Conflict, Entries, LeftOut, RebaseError, RebaseResult, RebaseStep, Stop, Target};
+pub use rebase::{
+    rebase, Conflict, Entries, History, Kept, LeftOut, Limits, RebaseError, RebaseResult, RebaseStep, Side, Stop,
+    Taken, Target,
+};
 #[cfg(feature = "test-support")]
 pub use run::span_to_recorded_span_trusting;
 #[cfg(feature = "store")]

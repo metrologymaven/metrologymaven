@@ -69,6 +69,7 @@ fn draft(seq: u64) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "project.set_tags".into(),
             major: 1,

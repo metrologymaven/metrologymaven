@@ -286,6 +286,7 @@ mod tests {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: "test.write".into(),
                 major: 1,

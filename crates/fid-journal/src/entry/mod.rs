@@ -52,7 +52,7 @@ pub use shape::{
 };
 
 /// The highest header schema version this module reads and writes (module docs).
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 /// Schema version 1: no `agent_coedited`, no `event_sources` (every event from the handler).
 pub const SCHEMA_V1: u32 = 1;
 /// Schema version 2: `agent_coedited` and, on a `command` entry, `event_sources`.
@@ -61,6 +61,8 @@ pub const SCHEMA_V2: u32 = 2;
 pub const SCHEMA_V3: u32 = 3;
 /// Schema version 4: `session.profile_digest`, on a `session_header` only.
 pub const SCHEMA_V4: u32 = 4;
+/// Schema version 5: version 3 with `promoted_from` and `promoted_entry` (D-126).
+pub const SCHEMA_V5: u32 = 5;
 /// Reserved output digest of a deleted entity: `sha256:` followed by 64 zeros (REQ-012).
 /// Only an output that names its entity may carry it.
 pub const TOMBSTONE: Digest = Digest([0; 32]);
@@ -459,6 +461,15 @@ pub struct HeadMove {
     pub to: Digest,
 }
 
+/// Where a promoted copy comes from (D-126).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Promoted {
+    /// The head of the source branch that was promoted.
+    pub from: Digest,
+    /// The entry of that branch that this one is a copy of. It may be a copy itself.
+    pub entry: Digest,
+}
+
 // ------------------------------------------------------------------ drafts
 
 /// The acting principal as the bus supplies it; the identities are committed, never stored.
@@ -527,6 +538,8 @@ pub struct EntryDraft {
     /// An agent commit the bus routed to a non-agent branch under a human opt-in
     /// (`CORE.BUS.ROUTE` REQ-002).
     pub agent_coedited: bool,
+    /// Set by the commit stage on the entries of a promotion, and by nobody else.
+    pub promoted: Option<Promoted>,
     pub body: DraftBody,
 }
 
@@ -569,6 +582,7 @@ pub fn session_start(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::SessionHeader(session),
     }
 }
@@ -599,7 +613,7 @@ pub struct CommandHeader {
     /// `event_sources` of a version 2 header, one per event; `None` in version 1 (every
     /// event from the handler).
     pub event_sources: Option<Vec<EventSource>>,
-    /// The commitment to the replay record (version 3 only).
+    /// The commitment to the replay record (versions 3 and 5).
     pub replay_commit: Option<Digest>,
 }
 
@@ -638,6 +652,8 @@ pub struct EntryHeader {
     pub human_assertion: Option<String>,
     /// `agent_coedited` (version 2; `false` in version 1).
     pub agent_coedited: bool,
+    /// Where a promoted copy comes from (version 5 only).
+    pub promoted: Option<Promoted>,
     pub body: HeaderBody,
     pub hash: Digest,
 }
@@ -669,10 +685,13 @@ impl EntryHeader {
         }
     }
 
-    /// The schema version this header is written in: 4 when it records a profile, 3 when it commits to a replay record, else
-    /// 2 when it records a non-handler event source or `agent_coedited: true` (or holds
+    /// The schema version this header is written in: 5 when it is a promoted copy, 4 when it records a
+    /// profile, 3 when it commits to a replay record, else 2 when it records a non-handler event source or `agent_coedited: true` (or holds
     /// `event_sources` at all), else 1.
     pub fn schema_version(&self) -> u32 {
+        if self.promoted.is_some() {
+            return SCHEMA_V5;
+        }
         if matches!(&self.body, HeaderBody::Command(c) if c.replay_commit.is_some()) {
             return SCHEMA_V3;
         }
@@ -762,6 +781,10 @@ impl EntryHeader {
         }
         if version != SCHEMA_V1 {
             o.insert("agent_coedited".into(), CValue::Bool(self.agent_coedited));
+        }
+        if let Some(p) = &self.promoted {
+            o.insert("promoted_from".into(), dg(&p.from));
+            o.insert("promoted_entry".into(), dg(&p.entry));
         }
         let (key, body) = match &self.body {
             HeaderBody::Command(c) => ("command", command_value(c)),
@@ -996,6 +1019,7 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
         reason_commit,
         human_assertion: draft.human_assertion.clone(),
         agent_coedited: draft.agent_coedited,
+        promoted: draft.promoted,
         body,
         hash: TOMBSTONE,
     };

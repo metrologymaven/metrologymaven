@@ -128,7 +128,7 @@ def main():
     bad_header("v3_replay_commit_not_a_digest", good, lambda h: h["command"].__setitem__("replay_commit", "x"))
     bad_header("v3_session_header", session, lambda h: h.update({"schema_version": 3, "agent_coedited": False}))
     bad_header("v4_command", good, lambda h: h.__setitem__("schema_version", 4))
-    bad_header("version_5", good, lambda h: h.__setitem__("schema_version", 5))
+    bad_header("version_6", good, lambda h: h.__setitem__("schema_version", 6))
 
     full = record(context={"namespace": NAMESPACE}, observations=ids, gaps=["a.b", "c"], decisions=["CONFORMS"],
                   values=[{"entity": "F-0002", "quantity": "length", "value": bits(1.5)}])

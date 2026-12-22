@@ -70,9 +70,9 @@ def main():
         bad("v4_other_name", good, lambda h: h["session"].__setitem__("profile", "lean")),
         bad("v4_command", command, lambda h: h.update({"schema_version": 4, "agent_coedited": False})),
         bad("version_4_and_a_half", good, lambda h: h.__setitem__("schema_version", 4.5)),
-        bad("version_as_text", good, lambda h: h.__setitem__("schema_version", "5")),
+        bad("version_as_text", good, lambda h: h.__setitem__("schema_version", "6")),
     ]
-    newer = [bad(f"version_{n}", good, lambda h: h.__setitem__("schema_version", n)) for n in (5, 1000)]
+    newer = [bad(f"version_{n}", good, lambda h: h.__setitem__("schema_version", n)) for n in (6, 1000)]
     out = {"license": "CC-BY-4.0", "vectors": vectors, "invalid_headers": invalid, "newer": newer}
     (mv.HERE / "profile_digest.json").write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n",
                                                  encoding="utf-8")

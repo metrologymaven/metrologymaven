@@ -188,6 +188,7 @@ fn append(dir: &Path, body: DraftBody) -> Digest {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
     journal.append(AppendRequest::new(draft)).unwrap()

@@ -1968,6 +1968,7 @@ mod tests {
                 reason: None,
                 human_assertion: None,
                 agent_coedited: kind == PrincipalKind::Agent,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: "demo.set".into(),
                     major: 1,

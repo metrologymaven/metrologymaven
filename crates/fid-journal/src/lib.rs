@@ -82,10 +82,11 @@ pub use entry::{
     verify_header_value, AiAssistance, CommandDraft, CommandHeader, CommitError, ConfirmMethod, DraftBody, Entry,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryPayload, EntryTime, EventSource, Field, HeadMove, HeaderBody,
     KernelAttestation, Manifests, ObjectShape, ObservedInput, OsSalts, OutputDigest, OutputValue, PrincipalCommit,
-    PrincipalDraft, PrincipalKind, RecordedSalts, ReplayRecord, Salt, SaltSource, SessionInfo, TaggedDigest,
+    PrincipalDraft, PrincipalKind, Promoted, RecordedSalts, ReplayRecord, Salt, SaltSource, SessionInfo, TaggedDigest,
     UpgradeDraft, UpgradeHeader, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN,
     FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1,
-    SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_VERSION, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
+    SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_VERSION, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN,
+    UTC_PATTERN,
 };
 
 pub use ledger::{

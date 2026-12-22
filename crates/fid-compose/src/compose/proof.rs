@@ -399,6 +399,7 @@ pub(super) fn not_as_written(entry: &VerifiedEntry, before: Digest) -> Result<Ve
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: recorded.id.clone(),
             major: recorded.major,

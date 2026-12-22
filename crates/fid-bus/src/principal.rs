@@ -1051,6 +1051,7 @@ impl SessionTable {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::PrincipalUpgrade(UpgradeDraft {
                 session_id: pending.journal_id,
                 method,

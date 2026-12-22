@@ -72,6 +72,7 @@ fn call(class: SideEffect, n: u64) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "test.read".to_string(),
             major: 1,

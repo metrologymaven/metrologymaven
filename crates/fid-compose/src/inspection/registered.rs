@@ -257,6 +257,7 @@ mod tests {
             reason: Some(reason.into()),
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: SUPERSEDE_RECORD.into(),
                 major: 1,

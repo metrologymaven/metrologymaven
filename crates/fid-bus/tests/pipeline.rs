@@ -1087,6 +1087,7 @@ fn ac13_a_moved_head_reaches_the_rebuilt_hooks() {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::HeadMove(fid_journal::HeadMove { from, to }),
     };
     let hash = h.journal.append(AppendRequest::new(draft)).unwrap();
@@ -1272,6 +1273,7 @@ impl StageProbe for Intruder {
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: "test.write".into(),
                     major: 1,

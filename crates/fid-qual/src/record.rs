@@ -711,6 +711,7 @@ pub fn build_journal_entry(
         reason: meta.reason.clone(),
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: record.kind.command_name().to_string(),
             major: 1,

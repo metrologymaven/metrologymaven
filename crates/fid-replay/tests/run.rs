@@ -317,6 +317,7 @@ fn build_synthetic_command_entry(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: cmd_id.to_string(),
             major,
@@ -1430,6 +1431,7 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body,
         };
         let mut salts = BTreeMap::new();
@@ -2561,6 +2563,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.obo".into(),
             major: 1,
@@ -2627,6 +2630,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
         reason: None,
         human_assertion: None,
         agent_coedited: true,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.obo".into(),
             major: 1,
@@ -3314,6 +3318,7 @@ fn build_synthetic_entry_with_body(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
     let mut salts = BTreeMap::new();

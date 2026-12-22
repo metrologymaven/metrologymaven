@@ -145,6 +145,7 @@ impl FoldInvariantMismatch {
             reason: Some("fold_invariant_mismatch".to_string()),
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: ACTIVITY_INCIDENT_COMMAND.to_string(),
                 major: 1,

@@ -134,6 +134,7 @@ fn cmd_draft(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: cmd.to_string(),
             major: 1,
@@ -174,6 +175,7 @@ fn head_move_draft(branch: &str, from: Digest, to: Digest, seq_hint: u64) -> Ent
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::HeadMove(fid_journal::HeadMove { from: from_c, to: to_c }),
     }
 }

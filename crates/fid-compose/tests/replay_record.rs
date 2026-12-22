@@ -1274,6 +1274,7 @@ fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal:
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: c.id.clone(),
             major: c.major,

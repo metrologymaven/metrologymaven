@@ -314,6 +314,7 @@ fn append_as(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
     let mut req = AppendRequest::new(draft);

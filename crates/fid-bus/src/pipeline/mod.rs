@@ -1325,6 +1325,7 @@ impl BusHandle {
             reason,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: def.id.clone(),
                 major: def.major,

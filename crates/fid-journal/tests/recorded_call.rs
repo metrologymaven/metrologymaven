@@ -58,6 +58,7 @@ fn draft(args: CValue, replay: Option<ReplayRecord>) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "fit.ls_plane".into(),
             major: 2,

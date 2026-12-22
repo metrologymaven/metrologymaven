@@ -363,11 +363,13 @@ fn canonical(events: &[CValue]) -> Result<Vec<CValue>, BusError> {
 }
 
 /// The members of the header that differ between `entry` and `draft` in its place, with the time, the
-/// manifests and the salts of `entry`.
+/// manifests, the origin of a promoted copy and the salts of `entry`.
 pub fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<String>, NotRun> {
     let header = entry.header();
     draft.time = header.time.clone();
     draft.manifests = header.manifests;
+    // The commit stage puts it in, and not the command.
+    draft.promoted = header.promoted;
     let mut salts = entry.payload().recorded_salts();
     let built = build(&draft, header.seq, header.prev, &mut salts)
         .map_err(|e| NotRun::Failed(invariant(&format!("the entry cannot be built again: {e}"))))?;
