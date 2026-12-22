@@ -1,7 +1,7 @@
 ---
 id: D-099
 title: One stage per program run
-status: proposed
+status: accepted
 raised_by: AUTO.RUN.EXEC build
 blocks: []
 decide_by: 2026-12-22
@@ -33,7 +33,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 ### The stage
 
 1. The first entry of `run/<run_id>`, `program.run@1`, also opens the run's stage and makes it active. It holds two events: `RunStarted` and `RunStageOpened`. One entry, so no run is without its stage and no step runs before it. `RunStageOpened` is reserved for `program.run@1`.
-2. The stage's ID is the UUIDv5 of the project namespace and the run ID, its label is `run/<run_id>`, and its serial is the run's `serial` if one was given. No clock is read. The event carries `adopts`, the empty default stage whose place it takes, or null, and a fold computes the rest again. The run record and the parameters of `program.run@1` made from it carry `serial` and `use_recorded_inputs`, or the ledger would refuse the run.
+2. The stage's ID is the UUIDv5 of the project namespace and the run ID, its label is `run/<run_id>`, and its serial is the run's `serial` if one was given. No clock is read. The event carries `adopts`, the empty default stage whose place it takes, or null, and a fold computes the rest again. The run record and the parameters of `program.run@1` made from it carry `serial` and `use_recorded_inputs`, or the ledger would refuse the run. Records of older builds have neither, nor `shared_files`, and still read.
 3. The stage belongs to the same Run container as the stage that was active, since it is one more part measured against the same plan, and an import finds the plan's characteristics there. In a project without explicit stages the run ID stands for the container.
 4. A **shared** element ([D-080](D-080-recorded-elements-and-draft-import.md)) keeps its value: `RunStageOpened` lists the shared elements that are current in the stage that was active, with their digests, and gives them these values in the run's stage. So does an element that the caller binds to a parameter. One that an operator names in an answer comes too late for this: a command that reads its value stops. **Recorded results** (`results.*`, `qif.*`) cannot be shared or bound (`not_shareable`): their copied values would be exported as measured on this part. A recorded element has no value there, so a command that reads values stops on it.
 5. A run that fails or is cancelled keeps its branch, its stage and what it committed. Its outcome says `failed` or `cancelled`, and nothing removes the stage.
@@ -42,7 +42,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 
 6. If a step names the stage the steps were recorded in, the conversion writes it into `meta.recorded_stage` (`{"id", "label"}`). Steps recorded in several stages refuse the conversion (`several_stages`); the first stage of a project, which only takes the place of the empty default one, is no other stage. Where a step names this stage, by ID or label, the run sends its own stage.
 7. `active` is the run's own stage. It needs no declaration, which replaces the rule of D-080. Nothing recorded is copied into it, so a program that only exports has nothing to export and fails.
-8. Any other stage must be shared, also one that the caller binds to a parameter: a caller who names the recorded stage means that one, so it is refused (`foreign_element`) and not replaced. A run only reads a shared stage, and exports and forms do not even that: they take the run's own stage only. To write, a command takes only the run's own (`stage_read_only`), and a run whose entry wrote into another stage stops.
+8. Any other stage must be shared, also one that the caller binds to a parameter: a caller who names the recorded stage means that one, so it is refused (`foreign_element`) and not replaced. The same holds for a stage an operator names in an answer. A run only reads a shared stage, and exports and forms do not even that: they take the run's own stage only. To write, a command takes only the run's own (`stage_read_only`), and a run whose entry wrote into another stage stops.
 
 ### Commands that do not keep to the active stage
 
@@ -78,14 +78,19 @@ The table comes from reading the handlers of all 148 wired commands with the sam
 
 ### Files a program reads
 
-14. **A run names every input file.** A file that comes from the recording, as the default of a parameter or as a literal in a step, is refused (`recorded_input`, with the names) unless `use_recorded_inputs` is set. Before this decision a forgotten input stopped as `id_collision`; with a stage of its own the run would succeed, on the old part. Three kinds need no name: a file that the caller or the variant gives, a file that an earlier step of the run writes, and a **shared** file such as a column map, which the conversion was told of with `shared` and which lifting leaves alone. A default that no step reads, and a name with a placeholder, are asked for nowhere; lifting leaves the latter alone. A variant may leave a file open, and then the caller names it beside the variant. A file handle written into a **call** of a subroutine is refused by the check and by every run (`file_in_call`), because the call does not say whether the file is read or written; the file belongs into a parameter. `program.run_batch@1` takes the same flag, for every row.
+14. **A run names every input file.** A file that comes from the recording, as the default of a parameter or as a literal in a step, is refused (`recorded_input`, with the names) unless `use_recorded_inputs` is set. Before this decision a forgotten input stopped as `id_collision`; with a stage of its own the run would succeed, on the old part. Three kinds need no name: a file that the caller gives, a file that an earlier step of the run writes, and a shared file (below). A file that a variant names is the variant's, unless the recording has it too, as a default or in a step: that one counts as recorded. A default that no step reads, and a name with a placeholder, are asked for nowhere; lifting leaves the latter alone. A variant may leave a file open, and then the caller names it beside the variant. A file handle written into a **call** of a subroutine is refused by the check and by every run (`file_in_call`), because the call does not say whether the file is read or written; the file belongs into a parameter. `program.run_batch@1` takes the same flag, for every row.
+
+    A **shared** file says how to read others, as a column map does. The conversion is told of it with `shared`, and it stays in its step.
+    - What an `import.*` command reads as `source`, and any other scan, timing or result file, is the file of a part and never shared (`not_shareable`). The default of a parameter is one part's too.
+    - The program fixes the digest of each shared file in `meta.shared_files`, as the file is when the program is made. The check refuses a shared file without one (`unpinned_file`), and a run refuses a file that holds something else (`shared_file_changed`). The journal has no digest of these files, so a file changed between the recording and the conversion is not noticed.
+    - `program.check@1`, `program.release@1` and the run record list the shared files with their digests.
 
 15. **Coordinates in a step** come from no file. `geo.create_point_set` and `construct.build_point` with literal coordinates give the same points in every run: right for nominal points, wrong for points measured on the recorded part. Only a person knows which, so `program.check@1` warns (`recorded_data`) and nothing is refused.
 
 ## Consequences
 
 - `use_recorded_inputs` covers all files of a run at once. Who sets it for one file is not asked for another; the refusal without it lists them all.
-- A shared file is in the program's `meta.shared_elements`, not in the inputs of the run record.
+- A nominal that an `import.*` command reads as `source` is no shared file either: a run names it, or uses the imported element, which may be shared.
 - Five parameters hold a file and are not declared `path_like`, so points 13 and 14 do not see them: `migrate.fill_form.form`, which takes only the imported form by its digest, and `file` of `report.add_drawing_balloon`, `unc.create_model`, `unc.import_instrument_model` and `unc.validate_model`, which are not wired. A test fails for a sixth.
 - Two runs of the same file have different entity IDs, stages and labels. Each run's results are read on its branch, where its stage is active, so they can be told apart and compared.
 - The recorded results are not in an export of the run's stage. A test reads the written file to show it.
