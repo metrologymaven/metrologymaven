@@ -11,6 +11,7 @@
 use crate::dat::own;
 use crate::names::{ATTRIBUTES, SIZE_AND_DATUM, TOLERANCE_TYPES};
 use crate::read::Meter;
+use crate::texts::FaceTexts;
 use crate::{
     PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlane, PmiValue, ValueUnit, INDEX_COST,
 };
@@ -738,7 +739,11 @@ impl Limits {
             let most = |v: &AuthoredValue| core::f64::consts::PI * if in_radians(v) { 1.0 } else { 2.0 };
             if all().any(|v| v.quantity.si().abs() > most(v) * (1.0 + 1e-9)) {
                 out.push(Doubt::AngleOverHalfTurn);
-            } else if all().any(|v| in_radians(v) && (1..=3).contains(&digits(v))) {
+            } else if nominal
+                .map_or_else(|| all().collect(), |v| vec![v])
+                .into_iter()
+                .any(|v| in_radians(v) && (1..=3).contains(&digits(v)))
+            {
                 out.push(Doubt::ShortNumberInRadians);
             }
         }
@@ -1084,7 +1089,7 @@ fn map(
             doubts.push(Doubt::FeaturesShareAFace);
         }
     }
-    let product = |f: Option<u64>| f.and_then(|f| graph.items.get(&f)).and_then(product);
+    let product = |f: Option<u64>| f.and_then(|f| graph.items.get(&f)).and_then(|f| product(graph, f));
     let products = between(item).map(|([a, b], _)| [product(a), product(b)]);
     let one_product = !matches!(products, Some([Some(a), Some(b)]) if a != b);
     if !one_product {
@@ -1265,11 +1270,25 @@ pub(crate) fn counted(item: &PmiItem) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The product definition shape that an aspect or a datum item belongs to.
-pub(crate) fn product(aspect: &PmiItem) -> Option<u64> {
-    match aspect.raw.as_slice() {
+/// The product definition that an aspect or a datum item belongs to, if the file names one.
+pub(crate) fn product(graph: &PmiGraph, aspect: &PmiItem) -> Option<u64> {
+    let shape = match aspect.raw.as_slice() {
         [(n, p)] if !matches!(n.as_str(), "DIMENSIONAL_SIZE") => ref_of(p.get(2)),
         _ => ref_of(param(aspect, "SHAPE_ASPECT", 2)),
+    };
+    graph.products.get(&shape?).copied()
+}
+
+/// The one or two features of a dimension.
+fn features_of(item: &PmiItem) -> Vec<u64> {
+    match between(item) {
+        Some((ends, _)) => ends.into_iter().flatten().collect(),
+        None => {
+            let simple = item.raw.len() == 1 && item.types.iter().any(|t| t.as_str() == SIZE_AND_DATUM);
+            let part = |n: &str, i| ref_of(param(item, n, i));
+            let size = part("DIMENSIONAL_SIZE", 0).or_else(|| part("ANGULAR_SIZE", 0));
+            (if simple { part(SIZE_AND_DATUM, 4) } else { size }).into_iter().collect()
+        }
     }
 }
 
@@ -1331,6 +1350,15 @@ impl About {
             }
             meter.step(u64::try_from(aspect.members.len()).unwrap_or(u64::MAX))?;
             todo.extend(aspect.members.iter().rev());
+            // A tolerance can be tied to a dimension or a datum, and has the faces of its features.
+            match aspect.kind {
+                PmiKind::Dimension => todo.extend(features_of(aspect).iter().rev()),
+                PmiKind::Datum | PmiKind::DatumTarget => {
+                    meter.step(u64::try_from(aspect.defined_by.len()).unwrap_or(u64::MAX))?;
+                    todo.extend(aspect.defined_by.iter().rev());
+                }
+                _ => {}
+            }
         }
         Ok(out)
     }
@@ -1358,6 +1386,17 @@ pub(crate) fn texts_of(
     meter: &mut Meter,
     out: &mut Vec<Remark>,
 ) -> Result<bool, PmiError> {
+    texts_as(graph, entity, "text", meter, out)
+}
+
+/// The same as remarks of the name `what`.
+pub(crate) fn texts_as(
+    graph: &PmiGraph,
+    entity: u64,
+    what: &'static str,
+    meter: &mut Meter,
+    out: &mut Vec<Remark>,
+) -> Result<bool, PmiError> {
     let before = out.len();
     for property in graph.texts.get(&entity).into_iter().flatten() {
         meter.step(1)?;
@@ -1365,9 +1404,10 @@ pub(crate) fn texts_of(
             charge_text(t, meter)?;
         }
         let texts: Vec<String> = property.texts.iter().map(word).collect();
-        let text = texts.join(" ");
+        let text = if texts.is_empty() { "not read".to_string() } else { texts.join(" ") };
         if !text.trim().is_empty() {
-            out.push(Remark { entity: property.entity, what: "text", text: UntrustedText::from_string(text) });
+            meter.charge(REMARK_COST)?;
+            out.push(Remark { entity: property.entity, what, text: UntrustedText::from_string(text) });
         }
     }
     Ok(out.len() > before)
@@ -1487,6 +1527,7 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         unused: unused(graph, &mut meter)?,
     };
     let mut pairs = MAX_FILE_PAIRS;
+    let by_face = FaceTexts::of(graph, &mut meter)?;
     for item in graph.items.values().filter(|i| is_dimension(i)) {
         let faces = u64::try_from(item.links.len()).unwrap_or(u64::MAX);
         meter.step(faces)?;
@@ -1503,16 +1544,8 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         if let Some(other) = with.unsupported.get(&item.entity).and_then(|o| graph.items.get(o)) {
             charge_texts(other, &mut meter)?;
         }
-        let features: Vec<u64> = match between(item) {
-            Some((ends, _)) => ends.into_iter().flatten().collect(),
-            None => {
-                let simple = item.raw.len() == 1 && item.types.iter().any(|t| t.as_str() == SIZE_AND_DATUM);
-                let part = |n: &str, i| ref_of(param(item, n, i));
-                let size = part("DIMENSIONAL_SIZE", 0).or_else(|| part("ANGULAR_SIZE", 0));
-                (if simple { part(SIZE_AND_DATUM, 4) } else { size }).into_iter().collect()
-            }
-        };
-        let about = About::of(graph, item.entity, &features, &mut meter)?;
+        let mut about = About::of(graph, item.entity, &features_of(item), &mut meter)?;
+        by_face.tell(graph, &item.links, &mut meter, &mut about.remarks)?;
         match map(graph, &with, file, item, about, &mut pairs) {
             Ok(Mapped::Characteristic(m)) => out.characteristics.push(*m),
             Ok(Mapped::Basic(b)) => out.basics.push(b),

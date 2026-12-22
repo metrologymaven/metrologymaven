@@ -29,6 +29,7 @@ pub mod dat;
 pub mod dim;
 pub mod names;
 mod read;
+pub mod texts;
 pub mod tol;
 
 pub use read::{read_pmi, read_pmi_with};
@@ -345,10 +346,10 @@ pub enum LooseKind {
     Representation,
     /// What ties qualifiers to something that is no value of an item.
     Qualification,
-    /// A qualifier such as `maximum`.
-    Qualifier,
     /// A value that is qualified, or named as a limit or a nominal value.
     Value,
+    /// A qualifier such as `maximum`. Last, because each of the others can hold one.
+    Qualifier,
 }
 
 impl LooseKind {
@@ -388,7 +389,7 @@ pub struct PmiLoose {
 pub struct PmiText {
     /// The entity number of the property.
     pub entity: u64,
-    /// The texts in the order of the file.
+    /// The texts in the order of the file; none if they could not be read.
     pub texts: Vec<StepText>,
 }
 
@@ -407,6 +408,8 @@ pub struct PmiGraph {
     pub planes: BTreeMap<u64, PmiPlane>,
     /// Unit entities that were read by their factor alone, and the contexts that assign one.
     pub guessed_units: BTreeSet<u64>,
+    /// The product definition behind each product definition shape.
+    pub products: BTreeMap<u64, u64>,
     /// The texts that the file ties to an entity, which need not be an item, by its number.
     pub texts: BTreeMap<u64, Vec<PmiText>>,
     /// Parts of dimensions that no item uses, by entity number.

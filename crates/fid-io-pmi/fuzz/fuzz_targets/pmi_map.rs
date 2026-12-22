@@ -50,6 +50,10 @@ fuzz_target!(|data: &[u8]| {
                 displacement: Some(DisplacementMeaning::Outside),
             };
             assert!(t.tolerances.iter().all(|t| t.characteristic(&o, &answers).is_ok()));
+            if let Ok(d) = map_dimensions_with(&graph, &digest, &opts) {
+                let all = graph.texts.values().map(Vec::len).sum::<usize>();
+                assert!(fid_io_pmi::texts::texts_left(&graph, &d, &o, &t).len() <= all);
+            }
         }
         // Modifiers with a value are entities without a place of their own in the result.
         let is = |i: &PmiItem, name: &str| i.types.iter().any(|t| t.as_str() == name);

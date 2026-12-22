@@ -11,6 +11,7 @@ use crate::dim::{
     unknown, word, About, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION, STATE,
 };
 use crate::read::Meter;
+use crate::texts::FaceTexts;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiValue, ValueUnit, INDEX_COST};
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::model::charac::Item;
@@ -924,7 +925,9 @@ fn alike(all: &mut [MappedTolerance], datums: &DatMapOut, meter: &mut Meter) -> 
         let boxes = first.system.and_then(|s| system(datums, s)).map(|s| s.boxes.as_slice()).unwrap_or_default();
         let one = |m: &BoxMember| format!("#{}{:?}", m.datum, m.modifiers);
         let place = |b: &DatumBox| format!("{:?} {}", b.reduced, b.members.iter().map(one).collect::<String>());
-        let place = format!("{:?} {}", t.definition, boxes.iter().map(place).collect::<Vec<_>>().join("|"));
+        let s = &first.segment;
+        let shape = (s.tangent_plane, s.each_radial_element, s.not_convex);
+        let place = format!("{:?} {shape:?} {}", t.definition, boxes.iter().map(place).collect::<Vec<_>>().join("|"));
         meter.step(u64::try_from(t.faces.len()).unwrap_or(u64::MAX))?;
         meter.charge(INDEX_COST.saturating_add(u64::try_from(place.len()).unwrap_or(u64::MAX)))?;
         by_place.entry((t.kind.as_str(), &t.faces, place)).or_default().push(i);
@@ -973,6 +976,7 @@ pub fn map_tolerances_with(
 ) -> Result<TolMapOut, PmiError> {
     let mut meter = Meter::new(opts);
     let with = Companions::of(graph, &mut meter)?;
+    let by_face = FaceTexts::of(graph, &mut meter)?;
     let mut tolerances = Vec::new();
     let mut unsupported: BTreeMap<u64, UnsupportedTolerance> = BTreeMap::new();
     let mut done: BTreeSet<u64> = BTreeSet::new();
@@ -1001,7 +1005,8 @@ pub fn map_tolerances_with(
         for (i, p) in parts.iter().filter_map(|p| graph.items.get(p)).enumerate() {
             charge(p, &with, datums, &mut meter)?;
             let target = ref_of(own(p, "GEOMETRIC_TOLERANCE", 3, 0));
-            let about = About::of(graph, p.entity, target.as_slice(), &mut meter)?;
+            let mut about = About::of(graph, p.entity, target.as_slice(), &mut meter)?;
+            about.has_text |= by_face.tell(graph, &p.links, &mut meter, &mut about.remarks)?;
             match draft(graph, &with, datums, p, i > 0, about) {
                 Ok(d) => drafts.push(d),
                 Err(r) => {

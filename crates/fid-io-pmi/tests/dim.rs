@@ -955,7 +955,8 @@ fn ac19_angles_and_what_was_not_compared() {
         said(&t)
     };
     assert_eq!(radians("(2.)", "(0.0087266)"), ["short_number_in_radians"]);
-    assert_eq!(radians("(1.5707963)", "(0.5)"), ["short_number_in_radians"]);
+    // A nominal value from degrees shows that the unit is right.
+    assert_eq!(radians("(1.5707963)", "(0.5)"), none);
     assert_eq!(radians("(1.5707963)", "(0.0087266)"), none);
     // A face that is used the other way round, and a cylinder as a complex instance.
     let small = dia("(20.)", "(3.)");
@@ -966,10 +967,14 @@ fn ac19_angles_and_what_was_not_compared() {
     let two = file("dim/distance_between.stp")
         .replace(
             "#41=SHAPE_ASPECT('right','',#21",
-            "#22=PRODUCT_DEFINITION_SHAPE('','',$);\n#41=SHAPE_ASPECT('right','',#22",
+            "#22=PRODUCT_DEFINITION_SHAPE('','',#24);\n#24=PRODUCT_DEFINITION('','',$,$);\n#23=PRODUCT_DEFINITION('','',$,$);\n#41=SHAPE_ASPECT('right','',#22",
         )
+        .replace("#21=PRODUCT_DEFINITION_SHAPE('','',$)", "#21=PRODUCT_DEFINITION_SHAPE('','',#23)")
         .replace("(0.,0.,50.)", "(0.,0.,7.)");
     assert_eq!(said(&two), ["features_of_two_products"]);
+    // Two shapes of one product, and shapes that name none.
+    assert_eq!(said(&two.replace("'','',#24)", "'','',#23)")), ["differs_from_model"]);
+    assert_eq!(said(&two.replace("'','',#24)", "'','',$)")), ["differs_from_model"]);
 }
 
 /// 100 planes on each side, 1 mm apart, and `n` distances between them.
@@ -994,4 +999,14 @@ fn ac20_many_distances_between_many_planes() {
     let o = map(&text);
     assert_eq!(counts(&o), [1, 0, 1000, 0]);
     assert!(o.characteristics[0].doubts.contains(&Doubt::ModelNotCompared));
+}
+
+#[test]
+fn ac18_a_roughness_is_no_lost_limit() {
+    let more = "#80=TYPE_QUALIFIER('maximum');\n#81=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(3.2),#10)QUALIFIED_REPRESENTATION_ITEM((#80))REPRESENTATION_ITEM('Ra'));\n#82=SURFACE_TEXTURE_REPRESENTATION('',(#81),#12);\n#73=";
+    let text = dia("#73=", more);
+    assert_eq!(lost(&text), []);
+    // Alone it is listed once, with its qualifier.
+    let alone = text.replace("#82=SURFACE_TEXTURE_REPRESENTATION('',(#81),#12);\n", "");
+    assert_eq!(lost(&alone), [(81, "value", "not_named", 81, "3.2 mm; maximum".to_string())]);
 }

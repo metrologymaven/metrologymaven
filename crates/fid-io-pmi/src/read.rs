@@ -95,6 +95,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     let contexts: Vec<u64> = idx.pairs.iter().filter(|(_, u)| guessed_units.contains(u)).map(|(c, _)| *c).collect();
     guessed_units.extend(contexts);
     Ok(PmiGraph {
+        products: idx.products,
         texts,
         loose,
         items,
@@ -360,6 +361,8 @@ struct Index {
     planes: BTreeMap<u64, PlaneIn>,
     /// Datum feature to the aspects that it is.
     same: BTreeMap<u64, Vec<u64>>,
+    /// Product definition shape to its product definition.
+    products: BTreeMap<u64, u64>,
     /// The properties that have a text, and what they are of.
     text_of: BTreeMap<u64, u64>,
     /// Such a property and its representation.
@@ -389,6 +392,7 @@ impl Index {
             radii: BTreeMap::new(),
             planes: BTreeMap::new(),
             same: BTreeMap::new(),
+            products: BTreeMap::new(),
             text_of: BTreeMap::new(),
             text_in: Vec::new(),
             shapes: BTreeMap::new(),
@@ -429,6 +433,10 @@ impl Index {
                     if idx.classes.get(of) == Some(&Class::Supported(PmiKind::DatumTarget)) {
                         meter.charge(INDEX_COST)?;
                         properties.insert(n, *of);
+                    }
+                    if has(inst, "PRODUCT_DEFINITION_SHAPE") {
+                        meter.charge(INDEX_COST)?;
+                        idx.products.insert(n, *of);
                     }
                     let name = attr(inst, "PROPERTY_DEFINITION", 0);
                     if matches!(name, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::TEXT_PROPERTY)
@@ -1125,10 +1133,22 @@ impl Ctx<'_> {
             let Some(Param::List(list)) = file.data.get(rep).and_then(|r| attr(r, "REPRESENTATION", 1)) else {
                 continue;
             };
-            for p in list {
+            let mut todo: Vec<&Param> = list.iter().rev().collect();
+            let mut seen = BTreeSet::new();
+            while let Some(p) = todo.pop() {
                 self.meter.step(1)?;
                 let Param::Ref(r) = p else { continue };
-                let item = file.data.get(r).filter(|i| has(i, "DESCRIPTIVE_REPRESENTATION_ITEM"));
+                self.meter.charge(INDEX_COST)?;
+                if !seen.insert(*r) {
+                    continue;
+                }
+                let item = file.data.get(r);
+                if let Some(members) =
+                    item.filter(|i| has(i, "COMPOUND_REPRESENTATION_ITEM")).and_then(compound_members)
+                {
+                    todo.extend(members.iter().rev());
+                }
+                let item = item.filter(|i| has(i, "DESCRIPTIVE_REPRESENTATION_ITEM"));
                 let text = item.and_then(|i| declared(i, "DESCRIPTIVE_REPRESENTATION_ITEM", 0, 1));
                 if let Some(Param::Str(t)) = text {
                     self.meter.charge(ITEM_COST.saturating_add(len64(t.len())))?;
@@ -1168,6 +1188,30 @@ impl Ctx<'_> {
                 }
             }
             self.told(item, &mut used, &mut values)?;
+        }
+        // What stands in a representation of another kind belongs to that.
+        for inst in file.data.values() {
+            self.meter.step(1)?;
+            let other =
+                inst.names().any(|n| n.as_str().ends_with("REPRESENTATION")) && !has(inst, names::DIMENSION_SHAPE);
+            let Some(Param::List(list)) = attr(inst, "REPRESENTATION", 1).filter(|_| other) else { continue };
+            for p in list {
+                self.meter.step(1)?;
+                let Param::Ref(v) = p else { continue };
+                if idx.parts.contains(&(LooseKind::Value, *v)) || idx.qualified.contains_key(v) {
+                    self.meter.charge(INDEX_COST.saturating_mul(2))?;
+                    values.insert(*v);
+                    used.insert(*v);
+                    let own = file.data.get(v).and_then(|m| attr(m, "QUALIFIED_REPRESENTATION_ITEM", 0));
+                    let own = if let Some(Param::List(l)) = own { l.as_slice() } else { &[] };
+                    let tied = idx.qualified.get(v).into_iter().flatten().flat_map(|(_, q)| q);
+                    for q in own.iter().filter_map(|p| if let Param::Ref(q) = p { Some(q) } else { None }).chain(tied) {
+                        self.meter.step(1)?;
+                        self.meter.charge(INDEX_COST)?;
+                        used.insert(*q);
+                    }
+                }
+            }
         }
         // In the order of the kinds, each of which can hold what comes after it.
         for &(what, n) in &idx.parts {

@@ -5,7 +5,8 @@ use fid_gdt::chars::model::enums::{MaterialModifier, ReferencedComponent};
 use fid_gdt::chars::model::fcf::{CompositeSegment, DatumTarget, Patch, PerUnit, ZoneShape};
 use fid_gdt::chars::model::{Characteristic, Length, QifKind, Wire};
 use fid_io_pmi::dat::{map_datums, DatMapOut};
-use fid_io_pmi::dim::{Ask, Remark};
+use fid_io_pmi::dim::{map_dimensions, Ask, Remark};
+use fid_io_pmi::texts::texts_left;
 use fid_io_pmi::tol::{
     map_tolerances, map_tolerances_with, Answers, DisplacementMeaning, MappedTolerance, TolMapOut, ToleranceError,
     KINDS, MODIFIERS, ZONES,
@@ -691,4 +692,89 @@ fn ac16_one_zone_with_many_projections() {
     let few = PmiOptions { max_work: 1_000_000, ..PmiOptions::default() };
     let e = map_tolerances_with(&g, &datums, &DIGEST, &few).unwrap_err();
     assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Work, value: 1_000_000 });
+}
+
+/// A property with a text on entity `on`, before `#103`.
+fn text_on(on: u64, text: &str) -> String {
+    format!(
+        "#140=PROPERTY_DEFINITION('semantic text','',#{on});\n#141=PROPERTY_DEFINITION_REPRESENTATION(#140,#142);\n\
+         #142=REPRESENTATION('',(#143),#12);\n#143=DESCRIPTIVE_REPRESENTATION_ITEM('','{text}');\n#103="
+    )
+}
+
+#[test]
+fn ac14_ac15_a_tolerance_on_a_dimension_or_a_datum() {
+    let text = file("tol/position_mmc_abc.stp");
+    let size = with(&text, &[("#101,#43)", "#101,#210)"), ("#103=", "#210=DIMENSIONAL_SIZE(#43,'diameter');\n#103=")]);
+    assert_eq!(remarks(&only(&size).remarks), [(210, "dimension", "DIMENSIONAL_SIZE".to_string())]);
+    let between = with(&size, &[("#43=SHAPE_ASPECT(", "#43=BETWEEN_SHAPE_ASPECT(")]);
+    assert_eq!(refused(&between), [(100, "type_not_supported", 43, "BETWEEN_SHAPE_ASPECT".to_string())]);
+    let t = only(&with(&size, &[("#103=", &text_on(43, "L1 TO L2"))]));
+    assert_eq!(
+        (remarks(&t.remarks)[0].clone(), doubts(&t)),
+        ((140, "text", "L1 TO L2".into()), vec!["text_at_feature"])
+    );
+    let t = only(&with(&size, &[("#43=SHAPE_ASPECT('',", "#43=ALL_AROUND_SHAPE_ASPECT('THREAD',")]));
+    let said: Vec<_> = remarks(&t.remarks).into_iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(said, [(43, "feature_name"), (210, "dimension"), (43, "all_around")]);
+    let datum = with(&text, &[("#101,#43)", "#101,#50)")]);
+    let between = with(
+        &datum,
+        &[
+            ("#40=DATUM_FEATURE(", "#40=(BETWEEN_SHAPE_ASPECT()DATUM_FEATURE()SHAPE_ASPECT("),
+            (
+                "#40=(BETWEEN_SHAPE_ASPECT()DATUM_FEATURE()SHAPE_ASPECT('','',#21,.T.)",
+                "#40=(BETWEEN_SHAPE_ASPECT()DATUM_FEATURE()SHAPE_ASPECT('','',#21,.T.))",
+            ),
+        ],
+    );
+    assert_eq!(refused(&between)[0].3, "BETWEEN_SHAPE_ASPECT+DATUM_FEATURE+SHAPE_ASPECT");
+    assert!(doubts(&only(&with(&datum, &[("#103=", &text_on(40, "2X"))]))).contains(&"text_at_feature"));
+}
+
+#[test]
+fn ac15_no_text_is_left_untold() {
+    let text = file("tol/position_mmc_abc.stp");
+    let left = |t: &str| {
+        let g = graph(t);
+        let dims = map_dimensions(&g, &DIGEST).unwrap();
+        let datums = map_datums(&g, &DIGEST).unwrap();
+        let tolerances = map_tolerances(&g, &datums, &DIGEST).unwrap();
+        let text = |t: &Option<fid_io_reg::UntrustedText>| t.as_ref().map(|t| t.as_display().to_string());
+        texts_left(&g, &dims, &datums, &tolerances).iter().map(|l| (l.entity, l.on, text(&l.text))).collect::<Vec<_>>()
+    };
+    for on in [21, 33, 50, 90, 102, 103, 999] {
+        let t = with(&text, &[("#103=", &text_on(on, "ALL SURFACES"))]);
+        // Datums and systems have remarks of their own.
+        let told = matches!(on, 50 | 90);
+        assert_eq!(left(&t), if told { vec![] } else { vec![(140, on, Some("ALL SURFACES".into()))] }, "{on}");
+        assert_eq!(doubts(&only(&t)).len(), 0, "{on}");
+    }
+    // Another aspect with the same face, and one with a face more.
+    let other = |faces: &str, said: &str| {
+        let aspect =
+            format!("#45=SHAPE_ASPECT('','',#21,.T.);\n#75=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#45,#20,{faces});\n");
+        with(&text, &[("#103=", &(aspect + &text_on(45, said)))])
+    };
+    let t = only(&other("#33", "INSIDE POCKET"));
+    let said = vec![(140, "text_on_these_faces", "INSIDE POCKET".to_string())];
+    assert_eq!((remarks(&t.remarks), doubts(&t)), (said, vec!["text_at_feature"]));
+    assert_eq!(left(&other("#33", "INSIDE POCKET")), []);
+    assert_eq!(left(&other("(#33,#34)", "INSIDE POCKET")).len(), 1);
+    assert_eq!(doubts(&only(&other("(#33,#34)", "INSIDE POCKET"))).len(), 0);
+    // The label of a datum says nothing about the tolerance.
+    assert_eq!(doubts(&only(&other("#33", "A"))).len(), 0);
+    // A text that cannot be read, and one in a compound item.
+    let lone = with(&text, &[("#103=", "#140=PROPERTY_DEFINITION('semantic text','',#43);\n#103=")]);
+    let t = only(&lone);
+    assert_eq!(
+        (remarks(&t.remarks), doubts(&t)),
+        (vec![(140, "text", "not read".to_string())], vec!["text_at_feature"])
+    );
+    let part = with(&lone, &[(",#43);\n#103=", ",#21);\n#103=")]);
+    assert_eq!(left(&part), [(140, 21, None)]);
+    let compound = text_on(43, "L1")
+        .replace("(#143),#12", "(#144),#12")
+        .replace("#143=", "#144=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM((#143,#144)));\n#143=");
+    assert_eq!(remarks(&only(&with(&text, &[("#103=", &compound)])).remarks), [(140, "text", "L1".to_string())]);
 }

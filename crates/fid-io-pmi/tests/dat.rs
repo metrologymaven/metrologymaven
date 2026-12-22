@@ -700,7 +700,12 @@ fn ac13_shared_faces_products_and_projected_lengths() {
     assert_eq!(of(&[]), (vec![vec![]; 3], vec![]));
     let shared = vec!["face_of_two_datums"];
     assert_eq!(of(&[("#41,#20,#31)", "#41,#20,(#30,#31))")]), (vec![shared.clone(), shared, vec![]], vec![]));
-    let other = "#22=PRODUCT_DEFINITION_SHAPE('','',$);\n#40=DATUM_FEATURE(";
+    let other = "#22=PRODUCT_DEFINITION_SHAPE('','',#24);\n#23=PRODUCT_DEFINITION('','',$,$);\n#24=PRODUCT_DEFINITION('','',$,$);\n#40=DATUM_FEATURE(";
+    let abc = with(&abc, &[("#21=PRODUCT_DEFINITION_SHAPE('','',$)", "#21=PRODUCT_DEFINITION_SHAPE('','',#23)")]);
+    let of = |changes: &[(&str, &str)]| {
+        let o = map(&with(&abc, changes));
+        (o.datums.iter().map(|d| doubts(&d.doubts)).collect::<Vec<_>>(), doubts(&o.systems[0].doubts))
+    };
     let feature = [("#40=DATUM_FEATURE(", other), ("#41=DATUM_FEATURE('','',#21", "#41=DATUM_FEATURE('','',#22")];
     assert_eq!(of(&feature), (vec![vec![], vec!["other_product"], vec![]], vec![]));
     let system = [("#40=DATUM_FEATURE(", other), ("#90=DATUM_SYSTEM('','',#21", "#90=DATUM_SYSTEM('','',#22")];

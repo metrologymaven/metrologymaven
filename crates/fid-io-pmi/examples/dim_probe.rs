@@ -59,7 +59,8 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
         println!("    {n} x {t}");
     }
     // The digest only names the IDs, which are not printed.
-    let o = map_dimensions(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let dims = map_dimensions(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let o = &dims;
     println!(
         "  dimensions: {} characteristics, {} basic, {} untoleranced, {} unsupported",
         o.characteristics.len(),
@@ -125,7 +126,8 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
             show(&s.remarks);
         }
     }
-    let o = map_tolerances(&graph, &datums, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let tolerances = map_tolerances(&graph, &datums, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let o = &tolerances;
     println!("  tolerances: {}, unsupported: {}, unused: {}", o.tolerances.len(), o.unsupported.len(), o.unused.len());
     for u in o.unsupported.iter().chain(&o.unused) {
         let name = u.name.as_ref().map(|n| n.as_display().to_string()).unwrap_or_default();
@@ -147,6 +149,12 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
             }
             show(&t.remarks);
         }
+    }
+    let left = fid_io_pmi::texts::texts_left(&graph, &dims, &datums, &tolerances);
+    println!("  texts told nowhere: {}", left.len());
+    for t in &left {
+        let text = t.text.as_ref().map_or("not read".to_string(), |t| t.as_display().to_string());
+        println!("    #{} on #{} {}", t.entity, t.on, text.chars().take(100).collect::<String>());
     }
     Ok(())
 }

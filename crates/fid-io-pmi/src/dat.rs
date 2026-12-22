@@ -11,6 +11,7 @@ use crate::dim::{
 };
 use crate::names::{MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
 use crate::read::Meter;
+use crate::texts::FaceTexts;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, INDEX_COST};
 use fid_gdt::chars::model::enums::{
     DegreeOfFreedom, DiameterModifier, MaterialModifier, PrecedenceRank, ReducedDatum, ReferencedComponent,
@@ -418,8 +419,8 @@ fn drawing_texts(graph: &PmiGraph, item: &PmiItem, known: &str, out: &mut Vec<Re
 }
 
 /// Whether an item belongs to another product than `product`.
-fn is_elsewhere(item: &PmiItem, owner: Option<u64>) -> bool {
-    owner.is_some() && product(item).is_some_and(|p| Some(p) != owner)
+fn is_elsewhere(graph: &PmiGraph, item: &PmiItem, owner: Option<u64>) -> bool {
+    owner.is_some() && product(graph, item).is_some_and(|p| Some(p) != owner)
 }
 
 /// Name and description of a shape aspect, except empty ones and `known`.
@@ -622,7 +623,7 @@ fn datum(
     };
     say(item, out.label.as_str(), &mut out.remarks);
     drawing_texts(graph, item, out.label.as_str(), &mut out.remarks);
-    if parts().any(|p| is_elsewhere(p, product(item))) {
+    if parts().any(|p| is_elsewhere(graph, p, product(graph, item))) {
         out.doubts.push(DatumDoubt::OtherProduct);
     }
     relationships(item, &mut out.remarks);
@@ -827,7 +828,7 @@ fn system(graph: &PmiGraph, labels: &Labels, item: &PmiItem) -> Result<MappedSys
     let boxes = out.boxes.iter().map(|b| b.entity);
     let members = out.boxes.iter().flat_map(|b| &b.members).flat_map(|m| [m.entity, m.datum]);
     let named: Vec<&PmiItem> = boxes.chain(members).filter_map(|n| graph.items.get(&n)).collect();
-    if named.iter().any(|i| is_elsewhere(i, product(item))) {
+    if named.iter().any(|i| is_elsewhere(graph, i, product(graph, item))) {
         out.doubts.push(DatumDoubt::OtherProduct);
     }
     // The lengths of projected modifiers, which are entities of their own.
@@ -989,6 +990,13 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
             Ok(d) => datums.push(d),
             Err(r) => report(&mut refused, item, r),
         }
+    }
+    let by_face = FaceTexts::of(graph, &mut meter)?;
+    for d in &mut datums {
+        let mut faces: Vec<u64> = d.features.iter().flat_map(|f| &f.faces).chain(&d.faces).copied().collect();
+        faces.sort_unstable();
+        faces.dedup();
+        by_face.tell(graph, &faces, &mut meter, &mut d.remarks)?;
     }
     let mut on_face: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (i, d) in datums.iter().enumerate() {
