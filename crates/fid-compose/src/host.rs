@@ -354,8 +354,10 @@ impl InProcessHost {
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
+        // `user_config_dir` names the settings file itself; this goes beside it. Below it, the file could never
+        // be written.
         session.catalog_settings = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key))
-            .map(|root| root.join("catalog-settings"));
+            .map(|file| file.with_file_name("catalog-settings"));
         Ok(session)
     }
 

@@ -140,3 +140,21 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
         assert!(err.message.starts_with("no_project_selected"), "{args:?} {err:?}");
     }
 }
+
+/// Every start of the program prepares the settings of the catalog of results. They go beside the user's
+/// settings file: a folder in its place would keep it from ever being written.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_settings_file_of_the_user_stays_free() {
+    let home = std::env::temp_dir().join(format!("fid-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    for args in [&["registry", "list-commands", "--json"][..], &["stats", "query-results", "--json"]] {
+        let mut fid = std::process::Command::new(env!("CARGO_BIN_EXE_fid"));
+        fid.args(args).env_clear().env("HOME", &home).output().unwrap();
+    }
+    let config = home.join(".config/fiducial");
+    assert!(!config.join("settings.json").exists());
+    assert!(config.join("catalog-settings").is_dir());
+    std::fs::remove_dir_all(&home).unwrap();
+}
