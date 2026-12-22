@@ -47,11 +47,18 @@ Measured on 2026-12-22: rule C was put into `sign_normalize` of `crates/fid-fit/
 - `fid-construct`: `elem_prim`, `elem_shape`, `ops_intlin`, `ops_intquad`, `ops_mid`, `ops_offs`, `ops_proj`, `ops_table`, `rel`.
 - `fid-filter`: `disclose` checks the rule with code of its own.
 
-**Tests that failed**, all of them for a pinned digest, a fixture or an expectation with the old sign:
+**Tests that failed**, most of them for a pinned digest, a fixture or an expectation with the old sign:
 
 - `fid-fit`: `contract`, `init`, `ls_cone`, `ls_cyl`, `ls_ell`, `ls_lin`, `ls_plan2d`, `ls_rnd`, `mcc_cyl`, `mic_cyl`, `mic_tr`, `mz_cyl`, `mz_flat`, `tan_line`, `tan_plane`
 - `fid-construct`: `contract`, `elem_prim`, `elem_shape`, `ops_intlin`, `ops_intquad`, `ops_mid`, `ops_offs`, `ops_proj`, `ops_table`; `fid-construct-cmd`: `shape_inputs`, `value`
 - `fid-filter`: `disclose`; `fid-fit-cmd`: `reject`; `fid-gps`: `form_cyl`, `form_derived_line`; `fid-kernel`: the golden calls
+
+Four failures say more than that, and each needs a look before the change:
+
+- `line_cone_edge_cases_hit_only_the_real_nappe_and_report_true_distances` (`ops_intquad`) finds a point 5.9 away from the expected one: it seems that the order of two intersections follows the direction of the line. Not looked into.
+- `a_seeded_policy_names_its_seed` (`fid-fit-cmd`) and `ac1_fixture_is_a_genuine_plane_fit` (`fid-filter`): the copy of the rule in `disclose` refuses a normal that the new rule makes.
+- `fit_trait_summary` (`tan_plane`): its copy of the rule works out the wrong sign of the residuals.
+- `points_on_a_plane_have_no_width` (`mz_flat`) expects exactly 0 and gets 4e-32.
 
 The cone has its axis from the apex into the cone, so its own sign does not change; its pinned digest covers more than that and has to be looked at. No test of `fid-gdt`, `fid-align` or `fid-align-solve` failed. That is no proof that they do not depend on the sign, only that no test shows it.
 
