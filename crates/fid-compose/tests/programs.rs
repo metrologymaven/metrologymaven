@@ -1314,6 +1314,49 @@ fn a_batch_runs_one_program_over_the_rows_of_a_table() {
     assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
 }
 
+/// The screen beside a batch says why a row failed and which are left out, also after a resume; and a batch
+/// whose program is withdrawn is not offered for one.
+#[test]
+fn a_screen_shows_why_a_row_failed_and_what_is_left_out() {
+    let base = temp_dir("programs-batch-shown");
+    new_project(&base);
+    let id = three_parts(&base, "bad.csv");
+    let (mut t, desk) = open_desk(&base, false, Script::default());
+    assert_eq!(states(&done(run_batch(&mut t, &id, true))), ["succeeded", "failed", "not_run"]);
+    assert_eq!(batches_shown(&desk).last().unwrap(), "- succeeded failed not_run");
+    let why = |desk: &Arc<Mutex<Script>>, first: bool| {
+        let desk = desk.lock().unwrap();
+        let mut all = desk.shown.iter().filter_map(|l| if let Live::Batch(b) = l { Some(b) } else { None });
+        let b = if first { all.next() } else { all.next_back() };
+        b.unwrap().rows[1].why.clone().unwrap()
+    };
+    let said = why(&desk, false);
+    assert!(!said.text.is_empty() && !said.text.contains("without a reason"), "{said:?}");
+    drop(t);
+    let (mut t, desk) = open_desk(&base, false, Script::default());
+    done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    let shown = batches_shown(&desk);
+    assert_eq!((shown[0].as_str(), shown.len()), ("- succeeded failed not_run", 3));
+    assert_eq!(shown[2], "- succeeded failed succeeded");
+    // The reason is the one the journal kept from the first call.
+    assert_eq!((why(&desk, true).text, why(&desk, true).code), (said.text, said.code));
+    drop(t);
+
+    let (mut t, _) = open_desk(&base, true, Script { cancel_at: Some(2), ..Script::default() });
+    let cut = done(run_batch(&mut t, &id, false));
+    let resumable = |t: &mut Track| {
+        let runs = done(send(t, "program.list_runs@1", obj(&[("batch", s(&text(&cut, "batch_id")))])));
+        let Some(CValue::Arr(runs)) = field(&runs, "runs") else { panic!() };
+        field(&runs[0], "can_resume").unwrap()
+    };
+    assert_eq!(resumable(&mut t), CValue::Bool(true));
+    let list = done(send(&mut t, "program.list_operator_programs@1", obj(&[])));
+    let digest = choices(&list).unwrap()[0].digest.clone();
+    done(life(&mut t, "deprecate", &id, &digest));
+    assert_eq!(resumable(&mut t), CValue::Bool(false));
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("program_changed"));
+}
+
 /// Decision D-082, points 5 and 6: every row names its part, the files carry the serials, and a resumed
 /// batch still knows them.
 #[test]
@@ -1688,7 +1731,7 @@ fn a_desk_pauses_and_cancels() {
     let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
     assert_eq!(states(&resumed), ["succeeded"; 3]);
     let shown = batches_shown(&desk);
-    assert_eq!((shown.len(), shown[0].as_str()), (7, "- pending pending pending"));
+    assert_eq!((shown.len(), shown[0].as_str()), (7, "- cancelled pending pending"));
     assert_eq!(
         (shown[3].as_str(), shown[6].as_str()),
         ("2 succeeded running pending", "- succeeded succeeded succeeded")
@@ -2523,6 +2566,12 @@ fn a_shared_file_is_fixed_and_never_the_file_of_a_part() {
     let shown = choices(&list).unwrap();
     assert!(matches!(select(&shown[0], &shown), Err(fid_kiosk::progpick::PickError::Blocked(_))));
     assert_eq!(entries(&dir).len(), count);
+    // One that is gone is named too, and the list is there all the same.
+    std::fs::remove_file(base.join("in/map.json")).unwrap();
+    let list = done(send(&mut t, "program.list_operator_programs@1", obj(&[])));
+    let Some(CValue::Arr(listed)) = field(&list, "programs") else { panic!() };
+    assert_eq!(text_at(&listed[0], &["blocked", "code"]).unwrap(), "precondition/false: input_unreadable");
+    assert!(text_at(&listed[0], &["blocked", "text"]).unwrap().contains("root:in/map.json"), "{listed:?}");
 }
 
 /// The run record in the first entry of a run's branch.

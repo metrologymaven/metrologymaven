@@ -5,22 +5,26 @@
 //! be sent to another thread; the run does not wait for whoever receives it.
 //!
 //! In order: for a batch, [`Live::Batch`] at its start and whenever a row changes. For each run
-//! [`Live::Run`], then [`Live::Step`] and [`Live::Done`] for each step, then [`Live::Ended`].
+//! [`Live::Run`], then [`Live::Step`] and [`Live::Done`] for each step, then [`Live::Ended`], also when an
+//! error of the project ends it without an outcome. A loop starts before its steps and is done after them. A
+//! step has no `Done` if the run was cancelled while it waited for a person, or if a `return` or a jump
+//! left the loop: whatever is still open is over with the next `Step` outside it, or with `Ended`.
 //!
 //! **Pause and cancel** ([`super::control::RunControl`]) act before the next step: the one that runs is
 //! finished first. A cancelled run keeps the entries of its steps in its stage. No run can be continued
 //! and no step repeated; the part starts again as a new run. `program.resume_batch@1` does that for a row
 //! of a batch.
 //!
-//! **What comes next** ([`Ahead`]) is read from the program. A step inside an `if` or a loop is marked, as
-//! it may be left out. After a jump, and at the end of a subroutine, nothing is said: the list is shorter
-//! and [`Person`] is `Unknown`, never a guess. `Person::NotBefore` is the first operator step in the order
-//! of the program, so no earlier step asks a person.
+//! **What comes next** ([`Ahead`]) is read from the program. A step is marked if it may be left out: it is
+//! inside an `if` or a loop, or after a `return` that is. After a jump, and at the end of a subroutine,
+//! nothing is said: the list is shorter and [`Person`] is `Unknown`, never a guess. [`Person::OneOf`] names
+//! every step that can be the next one to ask a person, so before one of them starts nobody is needed.
 //!
 //! Nothing here says how long a step usually takes: the journal keeps no times that a run could read.
 
 use super::said::Said;
-use crate::batch::{Batch, Entry, State};
+use super::state::INTERRUPTED;
+use crate::batch::{Batch, Entry, Runs, State};
 use crate::record::RunRecord;
 use fid_canon::CValue;
 use fid_program::edit::views::step_title;
@@ -51,6 +55,8 @@ pub struct BatchNow {
     pub batch_id: Uuid7,
     /// The row that runs now, from 1.
     pub current: Option<usize>,
+    /// The error of the project that ended the batch before its rows did. It can be resumed.
+    pub broken: Option<Said>,
     pub rows: Vec<RowNow>,
 }
 
@@ -67,15 +73,26 @@ pub struct RowNow {
 }
 
 impl BatchNow {
-    pub fn new(batch: &Batch, entries: &[Entry]) -> BatchNow {
-        let row = |e: &Entry| RowNow {
-            row: e.index.saturating_add(1),
-            serial: batch.bindings.get(e.index).and_then(|b| b.serial.clone()),
-            state: e.state,
-            run_id: e.run_id,
-            why: e.error.as_deref().map(noted),
+    /// The batch as the journal has it, before a row of it runs in this process. A row whose run was cut
+    /// off with its process has failed; it stays so until it is run again.
+    pub fn new(batch: &Batch, entries: &[Entry], runs: &Runs) -> BatchNow {
+        let row = |e: &Entry| {
+            let failure = e.run_id.and_then(|r| runs.get(&r)).and_then(RunRecord::failure);
+            let (state, why) = match (e.state, &e.error, failure) {
+                (State::Running, ..) => (State::Failed, Some(super::said::said(INTERRUPTED, &CValue::Null))),
+                (state, Some(error), _) => (state, Some(noted(error))),
+                (state, None, Some(f)) => (state, Some(f.said())),
+                (state, None, None) => (state, None),
+            };
+            RowNow {
+                row: e.index.saturating_add(1),
+                serial: batch.bindings.get(e.index).and_then(|b| b.serial.clone()),
+                state,
+                run_id: e.run_id,
+                why,
+            }
         };
-        BatchNow { batch_id: batch.id, current: None, rows: entries.iter().map(row).collect() }
+        BatchNow { batch_id: batch.id, current: None, broken: None, rows: entries.iter().map(row).collect() }
     }
 
     /// Notes what became of row `row`, from 1.
@@ -84,6 +101,15 @@ impl BatchNow {
         if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
             (r.state, r.run_id, r.why) = (state, run_id, why);
         }
+    }
+
+    /// An error of the project ends the batch: no row runs any more.
+    pub fn broke(&mut self, why: Said) {
+        if let Some(row) = self.current {
+            let run = self.rows.iter().find(|r| r.row == row).and_then(|r| r.run_id);
+            self.set(row, State::Failed, run, Some(why.clone()));
+        }
+        self.broken = Some(why);
     }
 
     /// A failed row stopped the batch: the rows that did not begin are left out.
@@ -176,14 +202,21 @@ pub struct PlanStep {
     /// The title of the command in the registry, or a fixed name of the kind.
     pub title: String,
     /// What the author wrote for this step: the prompt, the text of a comment, or the name it gives to
-    /// what it makes. Untrusted text.
+    /// what it makes. Untrusted text, at most [`MAX_AUTHORED`] characters.
     pub text: Option<String>,
-    /// The `##` heading it stands under. Untrusted text.
-    pub group: Option<String>,
+    /// The `##` heading it stands under. Untrusted text, cut in the same way.
+    pub group: Option<Arc<str>>,
     /// It asks a person.
     pub person: bool,
     /// It moves a machine. The program has no words of its own for that, and no field for a warning.
     pub moves: bool,
+}
+
+/// The most characters of an author's text in a [`PlanStep`]. The step that asks has its whole prompt.
+pub const MAX_AUTHORED: usize = 500;
+
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_AUTHORED).collect()
 }
 
 /// The steps of `program` in document order.
@@ -196,26 +229,26 @@ pub fn plan_steps(program: &Program, manifest: &Manifest) -> Vec<PlanStep> {
     out
 }
 
-fn list(steps: &[Step], group: Option<&str>, manifest: &Manifest, out: &mut Vec<PlanStep>) {
-    let mut group = group.map(str::to_owned);
+fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut Vec<PlanStep>) {
+    let mut group = group.cloned();
     for step in steps {
         let (mut command, mut text, mut moves) = (None, None, false);
         match &step.kind {
             StepKind::Comment { text: t } => {
                 if t.starts_with("##") {
-                    group = Some(t.trim_start_matches('#').trim().to_owned());
+                    group = Some(cut(t.trim_start_matches('#').trim()).into());
                 }
-                text = Some(t.clone());
+                text = Some(cut(t));
             }
             StepKind::Operator { descriptor } => {
-                text = crate::bus::text(descriptor.get("prompt")).map(str::to_owned);
+                text = crate::bus::text(descriptor.get("prompt")).map(cut);
             }
             StepKind::Invoke { command: c, major, args, .. } => {
                 let def = manifest.commands.get(&CommandRef { id: c.clone(), major: *major });
                 moves = def.is_some_and(|d| d.side_effect == SideEffect::M1);
                 command = Some(format!("{c}@{major}"));
                 text = args.iter().find_map(|(k, a)| match a {
-                    Arg::Literal(v) => given_name(c, k, v).map(|n| n.1),
+                    Arg::Literal(v) => given_name(c, k, v).map(|n| cut(&n.1)),
                     Arg::Expr(_) => None,
                 });
             }
@@ -234,10 +267,10 @@ fn list(steps: &[Step], group: Option<&str>, manifest: &Manifest, out: &mut Vec<
         });
         match &step.kind {
             StepKind::If { branches, else_body } => {
-                branches.iter().for_each(|b| list(&b.body, group.as_deref(), manifest, out));
-                list(else_body, group.as_deref(), manifest, out);
+                branches.iter().for_each(|b| list(&b.body, group.as_ref(), manifest, out));
+                list(else_body, group.as_ref(), manifest, out);
             }
-            StepKind::Loop { body, .. } => list(body, group.as_deref(), manifest, out),
+            StepKind::Loop { body, .. } => list(body, group.as_ref(), manifest, out),
             _ => {}
         }
     }
@@ -266,23 +299,27 @@ pub struct Ahead {
 pub struct Next {
     /// [`PlanStep::index`].
     pub index: usize,
-    /// It is in an `if` or a loop, so it may be left out.
+    /// It may be left out.
     pub maybe: bool,
 }
 
 /// When a person is needed again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Person {
-    /// Not before this step ([`PlanStep::index`]). It may be left out itself.
-    NotBefore(usize),
+    /// The next step that asks a person is one of `steps` ([`PlanStep::index`]), in the order in which they
+    /// can come. `surely`: one of them does come; else it may be that nobody is needed any more.
+    OneOf { steps: Vec<usize>, surely: bool },
     /// No step until the end of the run asks a person.
     Never,
-    /// The order of the steps depends on a jump or on who called the subroutine.
+    /// The order of the steps depends on a jump or on who called the subroutine, or more than
+    /// [`MOST_ASKING`] steps can be the next one.
     Unknown,
 }
 
 /// The most steps of [`Ahead::next`].
 pub const SHOWN: usize = 3;
+/// The most steps of [`Person::OneOf`].
+pub const MOST_ASKING: usize = 8;
 
 /// How a list of steps ends.
 #[derive(Clone, Copy, PartialEq)]
@@ -299,13 +336,18 @@ enum Way {
 #[derive(Clone)]
 struct Sum {
     next: Vec<Next>,
-    person: Option<usize>,
+    /// The steps that can be the first to ask, at most one more than [`MOST_ASKING`].
+    asking: Vec<usize>,
+    /// The last of `asking` comes if the list does.
+    surely: bool,
+    /// A `return` may leave before the end.
+    leaves: bool,
     way: Way,
 }
 
 impl Sum {
     fn end(way: Way) -> Sum {
-        Sum { next: Vec::new(), person: None, way }
+        Sum { next: Vec::new(), asking: Vec::new(), surely: false, leaves: false, way }
     }
 
     /// This, then `rest`.
@@ -314,8 +356,14 @@ impl Sum {
             return self;
         }
         let room = SHOWN.saturating_sub(self.next.len());
-        self.next.extend(rest.next.iter().take(room));
-        self.person = self.person.or(rest.person);
+        let maybe = |n: &Next| Next { maybe: n.maybe || self.leaves, ..*n };
+        self.next.extend(rest.next.iter().take(room).map(maybe).collect::<Vec<_>>());
+        if !self.surely {
+            let room = MOST_ASKING.saturating_add(1).saturating_sub(self.asking.len());
+            self.asking.extend(rest.asking.iter().take(room));
+            self.surely = rest.surely && !self.leaves;
+        }
+        self.leaves |= rest.leaves;
         self.way = rest.way;
         self
     }
@@ -323,17 +371,21 @@ impl Sum {
     /// The same where it may be left out, a `return` in it too.
     fn maybe(mut self) -> Sum {
         self.next.iter_mut().for_each(|n| n.maybe = true);
+        self.surely = false;
         if self.way == Way::Out {
             self.way = Way::On;
+            self.leaves = true;
         }
         self
     }
 
     fn ahead(&self) -> Ahead {
-        let person = match (self.person, self.way) {
-            (Some(i), _) => Person::NotBefore(i),
-            (None, Way::Lost) => Person::Unknown,
-            (None, _) => Person::Never,
+        let person = match self.way {
+            _ if self.asking.len() > MOST_ASKING => Person::Unknown,
+            _ if self.surely => Person::OneOf { steps: self.asking.clone(), surely: true },
+            Way::Lost => Person::Unknown,
+            _ if self.asking.is_empty() => Person::Never,
+            _ => Person::OneOf { steps: self.asking.clone(), surely: false },
         };
         Ahead { next: self.next.clone(), person }
     }
@@ -390,11 +442,12 @@ impl<'a> Walk<'a> {
         let index = self.index.get(&step.step_id).copied();
         match &step.kind {
             StepKind::Invoke { .. } | StepKind::Operator { .. } => {
-                let person = index.filter(|_| matches!(step.kind, StepKind::Operator { .. }));
+                let asks = matches!(step.kind, StepKind::Operator { .. });
                 Sum {
                     next: index.map(|index| Next { index, maybe: false }).into_iter().collect(),
-                    person,
-                    way: Way::On,
+                    asking: index.filter(|_| asks).into_iter().collect(),
+                    surely: asks,
+                    ..Sum::end(Way::On)
                 }
             }
             StepKind::If { branches, else_body } => {
@@ -413,6 +466,8 @@ impl<'a> Walk<'a> {
                 self.open.push(&sub.name);
                 let mut sum = self.sum(&sub.body);
                 self.open.pop();
+                // A `return` in it leads back here.
+                sum.leaves = false;
                 if sum.way == Way::Out {
                     sum.way = Way::On;
                 }
@@ -468,6 +523,7 @@ pub struct StepDone {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunClosed {
     pub run_id: Uuid7,
+    /// `Pending` if an error of the project kept the outcome from being written.
     pub outcome: crate::record::Outcome,
     pub steps_run: usize,
     /// The step it failed at.
@@ -528,6 +584,16 @@ mod tests {
         steps.iter().map(one).collect()
     }
 
+    /// The steps that can ask next, the last of which surely comes.
+    fn sure(steps: &[usize]) -> Person {
+        Person::OneOf { steps: steps.to_vec(), surely: true }
+    }
+
+    /// The steps that can ask next, if one does.
+    fn perhaps(steps: &[usize]) -> Person {
+        Person::OneOf { steps: steps.to_vec(), surely: false }
+    }
+
     fn row(next: &str, person: Person) -> (String, Person) {
         (next.to_owned(), person)
     }
@@ -537,14 +603,13 @@ mod tests {
         let note = other(2, "\"kind\":\"comment\",\"text\":\"## Datum\"");
         let main = [act(1), note, act(3), act(4), act(5), ask(6)].join(",");
         let p = program(&main, "");
-        use Person::*;
         let want = [
-            row("3 4 5", NotBefore(6)),
-            row("3 4 5", NotBefore(6)),
-            row("4 5 6", NotBefore(6)),
-            row("5 6", NotBefore(6)),
-            row("6", NotBefore(6)),
-            row("", Never),
+            row("3 4 5", sure(&[6])),
+            row("3 4 5", sure(&[6])),
+            row("4 5 6", sure(&[6])),
+            row("5 6", sure(&[6])),
+            row("6", sure(&[6])),
+            row("", Person::Never),
         ];
         assert_eq!(ahead(&p), want);
         let steps = plan_steps(&p, &manifest());
@@ -558,9 +623,12 @@ mod tests {
         let body = [act(2), ask(3)].join(",");
         let lp = format!(r#""kind":"loop","mode":"while","cond":"true","max_iterations":5,"body":[{body}]"#);
         let p = program(&[other(1, &lp), act(4)].join(","), "");
-        use Person::*;
-        let want =
-            [row("2? 3? 4", NotBefore(3)), row("3 2? 3?", NotBefore(3)), row("2? 3? 4", NotBefore(3)), row("", Never)];
+        let want = [
+            row("2? 3? 4", perhaps(&[3])),
+            row("3 2? 3?", sure(&[3])),
+            row("2? 3? 4", perhaps(&[3])),
+            row("", Person::Never),
+        ];
         assert_eq!(ahead(&p), want);
     }
 
@@ -572,8 +640,13 @@ mod tests {
             [ask(3), other(4, r#""kind":"return""#)].join(",")
         );
         let p = program(&[other(1, &iff), act(5)].join(","), "");
-        use Person::*;
-        let want = [row("2? 3? 5", NotBefore(3)), row("5", Never), row("", Never), row("", Never), row("", Never)];
+        let want = [
+            row("2? 3? 5?", perhaps(&[3])),
+            row("5", Person::Never),
+            row("", Person::Never),
+            row("", Person::Never),
+            row("", Person::Never),
+        ];
         assert_eq!(ahead(&p), want);
     }
 
@@ -584,18 +657,40 @@ mod tests {
         let label = other(5, r#""kind":"label","name":"l""#);
         let main = [act(1), call, act(3), jump, label, ask(6)].join(",");
         let p = program(&main, &[act(7), ask(8)].join(","));
-        use Person::*;
         let want = [
-            row("7 8 3", NotBefore(8)),
-            row("7 8 3", NotBefore(8)),
-            row("", Unknown),
-            row("", Unknown),
-            row("6", NotBefore(6)),
-            row("", Never),
-            row("8", NotBefore(8)),
-            row("", Unknown),
+            row("7 8 3", sure(&[8])),
+            row("7 8 3", sure(&[8])),
+            row("", Person::Unknown),
+            row("", Person::Unknown),
+            row("6", sure(&[6])),
+            row("", Person::Never),
+            row("8", sure(&[8])),
+            row("", Person::Unknown),
         ];
         assert_eq!(ahead(&p), want);
+    }
+
+    /// Whoever leaves the machine must not miss a step: every step that can be the next to ask is named.
+    #[test]
+    fn a_step_that_asks_behind_a_condition_does_not_hide_the_next_one() {
+        let call = |n: usize| other(n, r#""kind":"call","subroutine":"s","args":{}"#);
+        let iff = |n: usize, a: &str, b: &str| {
+            other(n, &format!(r#""kind":"if","branches":[{{"cond":"true","body":[{a}]}}],"else_body":[{b}]"#))
+        };
+        // The subroutine's step has a higher number than the one after the `if`.
+        let p = program(&[act(1), iff(2, &call(3), ""), ask(4)].join(","), &ask(5));
+        assert_eq!(ahead(&p)[0], row("5? 4", sure(&[5, 4])));
+        let p = program(&[act(1), iff(2, &call(3), &ask(4))].join(","), &ask(5));
+        assert_eq!(ahead(&p)[0], row("5? 4?", perhaps(&[5, 4])));
+        // A return in a branch makes everything after the `if` uncertain.
+        let back = other(3, r#""kind":"return""#);
+        let p = program(&[act(1), iff(2, &back, ""), act(4), ask(5)].join(","), "");
+        assert_eq!(ahead(&p)[0], row("4? 5?", perhaps(&[5])));
+        assert_eq!(ahead(&p)[3], row("5", sure(&[5])));
+        // Too many to name them all.
+        let many: Vec<String> = (0..9).map(|i| iff(10 + 2 * i, &ask(11 + 2 * i), "")).collect();
+        let p = program(&format!("{},{}", act(1), many.join(",")), "");
+        assert_eq!(ahead(&p)[0].1, Person::Unknown);
     }
 
     #[test]

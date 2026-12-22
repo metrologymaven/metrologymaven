@@ -127,6 +127,12 @@ pub struct Failure {
     pub step: Option<Uuid7>,
 }
 
+impl Failure {
+    pub(crate) fn said(&self) -> crate::Said {
+        crate::Said { code: self.code.clone(), text: self.text.clone(), advice: None }
+    }
+}
+
 /// The record of one run (module docs). Fields are private: a record comes from
 /// [`crate::prepare_run`] or from [`RunRecord::from_value`], and the only change after
 /// preparation is naming its branch ([`RunRecord::with_branch`]).

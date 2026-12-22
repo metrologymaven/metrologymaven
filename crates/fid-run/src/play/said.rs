@@ -44,11 +44,17 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             "This step needs an answer from a person, and no person has confirmed to be here.",
             Some("Confirm that you are here, then start the part again."),
         ),
-        "input_changed" => (
-            "A file of this part is not the one it was when the run started.",
-            Some("Check the file, then start again."),
-        ),
+        "input_changed" => {
+            ("A file of this part is not the one it was before.", Some("Check the file, then start again."))
+        }
         "input_unreadable" => ("A file that the run needs cannot be read.", Some("Check the name and the folder.")),
+        "element_unresolved" => ("The step needs something that no step before it has made.", None),
+        "eval_error" => ("A formula of the step cannot be computed.", None),
+        "expression_value_of_record" => {
+            ("The step would hand in a computed value where only a measured one may stand.", None)
+        }
+        "internal" => ("The project could not be read or written.", Some("Check the disk, then start again.")),
+        "iteration_limit" => ("A loop was run as often as the program allows, and was not finished.", None),
         "interrupted" => (
             "The program that ran it ended before the run did. What its steps recorded until then is kept.",
             Some("An interrupted run cannot be continued: start the part again."),
@@ -57,10 +63,15 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             "The step would move a machine, and nothing here can approve and watch a motion.",
             Some("Run the program where the machine is connected."),
         ),
+        "no_reply" => (
+            "The command of the step was started and did not report its end. It may still be running.",
+            Some("Look at the results before you start again."),
+        ),
+        "not_run" => ("The step could not be sent.", None),
         "no_outcome_yet" => ("The run has no outcome yet. Another program may still be running it.", None),
         "not_released" => ("The program is not released.", Some("Release it, or run it as a trial.")),
         "not_shareable" => ("The program shares a file that belongs to one part.", None),
-        "not_stage_bound" => ("The step uses a command that nobody has yet cleared for programs.", None),
+        "not_stage_bound" => ("The step cannot run in a program as it is written.", None),
         "operator_unavailable" => ("The step asks a person, and nobody can answer here.", None),
         "output_unusable" => ("A file that the program writes cannot be written.", None),
         "paused" => ("The run is paused before its next step.", None),
@@ -79,7 +90,8 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             "A file that all parts share, such as the nominal, is not the one the program was made with.",
             Some("Put the file back, or release a version made with the new one."),
         ),
-        "stage_read_only" => ("The step wrote into the results of something other than this run.", None),
+        "stage_read_only" => ("A step may write only into the results of its own run.", None),
+        "unbound_variable" => ("The step uses a variable that has no value yet.", None),
         "unpinned_file" => ("The program does not say what a shared file has to hold.", None),
         _ => return None,
     })
@@ -112,9 +124,26 @@ impl Said {
 /// The JSON Schema of [`Said::to_value`], or null.
 pub(crate) const SCHEMA: &str = r#"{"type":["object","null"],"additionalProperties":false,"required":["advice","code","text"],"properties":{"advice":{"type":["string","null"],"description":"What a person can do about it."},"code":{"type":"string"},"text":{"type":"string"}}}"#;
 
+/// The members of a detail without a message, such as `max_iterations: 20`.
+fn facts(detail: &CValue) -> String {
+    let CValue::Obj(o) = detail else { return String::new() };
+    let one = |(k, v): (&String, &CValue)| {
+        let v = match v {
+            CValue::Str(s) => s.clone(),
+            CValue::Num(n) => n.to_string(),
+            CValue::Bool(b) => b.to_string(),
+            _ => return None,
+        };
+        (k != "advice").then(|| format!("{}: {v}", k.replace('_', " ")))
+    };
+    o.iter().filter_map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// The reason `code` in words, with what `detail` adds: its `message` or `detail`, and its `advice`.
 pub fn said(code: &str, detail: &CValue) -> Said {
-    let message = member(detail, "message").or_else(|| member(detail, "detail")).unwrap_or_default();
+    let message = member(detail, "message").or_else(|| member(detail, "detail"));
+    let facts = facts(detail);
+    let message = message.unwrap_or(&facts);
     // The bus wraps the code of a command: `precondition/false`, and in the text `output_unusable: ..`.
     let (own, rest) = match message.split_once(": ") {
         Some((inner, rest)) if known(inner).is_some() => (inner, rest),
@@ -124,7 +153,7 @@ pub fn said(code: &str, detail: &CValue) -> Said {
     let (text, advice) = match known(own) {
         Some((sentence, advice)) if rest.is_empty() => (sentence.to_owned(), advice),
         Some((sentence, advice)) => (format!("{sentence} ({rest})"), advice),
-        None if rest.is_empty() => (format!("The step was refused, without a reason in words ({code})."), None),
+        None if rest.is_empty() => (format!("The run stopped, without a reason in words ({code})."), None),
         None => (rest.to_owned(), None),
     };
     let advice = member(detail, "advice").or(advice).map(cut);
@@ -185,7 +214,14 @@ mod tests {
         let author = said("validation/schema", &detail(&[("detail", "radius: is negative")]));
         assert_eq!((author.code.as_str(), author.text.as_str()), ("validation/schema", "radius: is negative"));
         let nothing = said("new_code", &CValue::Null);
-        assert!(nothing.text.contains("new_code") && nothing.text.contains("refused"));
+        assert_eq!(nothing.text, "The run stopped, without a reason in words (new_code).");
+        // What the interpreter gives has no message, but facts.
+        let many = CValue::Obj(BTreeMap::from([("max_iterations".to_owned(), CValue::Num(20.0))]));
+        let text = said("iteration_limit", &many).text;
+        assert!(text.starts_with("A loop was run") && text.ends_with("(max iterations: 20)"), "{text}");
+        let job = said("no_reply", &detail(&[("job_id", "j-7")]));
+        assert!(job.text.contains("may still be running") && job.text.contains("j-7"), "{job:?}");
+        assert!(said("eval_error", &detail(&[("kind", "div_zero")])).text.contains("div_zero"));
         let long = said("x", &detail(&[("message", &"é".repeat(900))]));
         assert_eq!(long.text.chars().count(), MAX_TEXT);
     }

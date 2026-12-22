@@ -41,8 +41,9 @@ use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, U
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
-use crate::play::said::{said, Said};
+use crate::play::said::{refusal, said, Said};
 use crate::prepare::RunPlan;
+use crate::record::Outcome;
 use crate::record::RunRecord;
 use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
@@ -540,7 +541,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let not_started = |desk: Desk<'_>, error: (String, CValue)| {
         let why = said(&error.0, &error.1);
-        finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Some((&why, None)))?;
+        if let Err(e) = finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Some((&why, None))) {
+            return Err(desk.broke(target.run_id(), 0, e));
+        }
         let out = RunOutcome {
             run_id: target.run_id(),
             outcome: FinalOutcome::Failed,
@@ -647,13 +650,16 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), failure),
         Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
-    let steps_missing = match listed {
+    let written = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
             let why = e.detail().as_untrusted_str();
-            finalise_with(bus, target, outcome, Some(Err(why)), failure)?;
-            Some(why.to_owned())
+            finalise_with(bus, target, outcome, Some(Err(why)), failure).map(|_| Some(why.to_owned()))
         }
-        listed => listed.map(|_| None)?,
+        listed => listed.map(|_| None),
+    };
+    let steps_missing = match written {
+        Ok(missing) => missing,
+        Err(e) => return Err(desk.broke(target.run_id(), steps_run, e)),
     };
     let out = RunOutcome {
         run_id: target.run_id(),
@@ -700,6 +706,24 @@ impl Desk<'_> {
             let entry = self.wrote.borrow_mut().take().filter(|(k, _)| k == key).map(|(_, e)| e);
             self.host.show(Live::Done(StepDone { index, iteration, entry, failed }));
         }
+    }
+
+    /// The outcome could not be written: the run ends without one, and so does what the screen shows.
+    fn broke(self, run_id: Uuid7, steps_run: usize, e: ExecError) -> ExecError {
+        let why = match &e {
+            ExecError::Bus(e) => refusal(e),
+            e => said(e.code(), &message(&e.to_string())),
+        };
+        self.host.show(Live::Ended(RunClosed {
+            run_id,
+            outcome: Outcome::Pending,
+            steps_run,
+            failed_index: None,
+            why: Some(why),
+            steps_missing: None,
+            unrecorded_files: 0,
+        }));
+        e
     }
 
     fn ended(self, out: &RunOutcome, why: Option<Said>) {

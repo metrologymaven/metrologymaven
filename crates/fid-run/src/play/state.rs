@@ -10,14 +10,15 @@
 //! `interrupted`. If the project is open for reading here, nobody can tell from the journal; the run is
 //! `running`, with the reason `no_outcome_yet`.
 
-use crate::batch::{batch_with_runs, batches_at};
+use crate::batch::{batch_with_runs, batches_at, resumable};
 use crate::bus::{invariant, schema, text, RunProject, NO_STEP};
-use crate::play::said::{said, Said};
+use crate::play::said::said;
 use crate::record::{run_branch, run_stage, Outcome, RunRecord};
 use fid_bus::error::{BusError, Detail, NotFoundReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::{parse, CValue};
 use fid_program::Uuid7;
+use fid_program_rec::bus::state_at;
 use fid_registry::{CommandDef, DefError};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -96,12 +97,16 @@ type Rows = BTreeMap<Uuid7, At>;
 
 fn rows(project: &dyn RunProject, view: &dyn StateView) -> Result<Rows, BusError> {
     let runs = project.runs()?;
+    let state = state_at(project, view)?;
     let mut out = Rows::new();
     for batch in batches_at(project, view)? {
+        let free = resumable(&state, &batch);
         let entries = batch.entries(&runs);
         for e in &entries {
             for run in e.attempts.iter().chain(&e.run_id) {
-                let again = e.run_id == Some(*run) && !e.is_final();
+                // The last run of a row that is not done, also if a later try could not start.
+                let last = e.run_id.as_ref().or(e.attempts.last());
+                let again = free && last == Some(run) && !e.is_final();
                 out.insert(*run, At { batch: batch.id, count: entries.len(), row: e.index.saturating_add(1), again });
             }
         }
@@ -123,7 +128,7 @@ fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<
     let again = rows.get(&id).is_some_and(|at| at.again) && reason != Some(NO_OUTCOME_YET);
     let failure = run.failure();
     let why = match (failure, reason) {
-        (Some(f), _) => Some(Said { code: f.code.clone(), text: f.text.clone(), advice: None }),
+        (Some(f), _) => Some(f.said()),
         (None, Some(code)) => Some(said(code, &CValue::Null)),
         (None, None) if state == "cancelled" => Some(said(state, &CValue::Null)),
         (None, None) => None,

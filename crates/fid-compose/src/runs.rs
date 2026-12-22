@@ -43,11 +43,11 @@ use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::CommandRef;
-use fid_run::batch::{batch_with_runs, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
+use fid_run::batch::{batch_with_runs, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::play::live::{noted, BatchNow};
-use fid_run::play::said::said;
+use fid_run::play::said::{refusal, said};
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, BatchPlace, FinalOutcome, Live, Progress, RunBus, RunCtx,
     RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
@@ -328,15 +328,28 @@ fn batch(
         found.ok_or_else(|| invariant("the batch is gone"))
     };
     let (batch, runs) = read()?;
-    let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
     let entries = batch.entries(&runs);
-    let mut now = BatchNow::new(&batch, &entries);
-    // Resumed: the rows that are run again are open again.
-    for e in entries.iter().filter(|e| !e.is_final()) {
-        now.set(e.index.saturating_add(1), State::Pending, None, None);
-    }
+    let mut now = BatchNow::new(&batch, &entries, &runs);
     desk.show(Live::Batch(now.clone()));
-    let count = entries.len();
+    if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now) {
+        now.broke(refusal(&e));
+        desk.show(Live::Batch(now));
+        return Err(e);
+    }
+    let (batch, runs) = read()?;
+    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs)) })
+}
+
+/// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
+fn rows(
+    place: &Place<'_>,
+    port: &mut LocalPort,
+    desk: &mut dyn RunDesk,
+    (batch, entries): (&Batch, Vec<Entry>),
+    now: &mut BatchNow,
+) -> Result<(), BusError> {
+    let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
+    let (id, count) = (batch.id, entries.len());
     for e in entries.into_iter().filter(|e| !e.is_final()) {
         let row = e.index.saturating_add(1);
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
@@ -398,8 +411,7 @@ fn batch(
             break;
         }
     }
-    let (batch, runs) = read()?;
-    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs)) })
+    Ok(())
 }
 
 /// Whether `e` refuses what was asked; every other error is one of the project or the program.

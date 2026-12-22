@@ -696,6 +696,12 @@ fn not_found() -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("batch_not_found"))
 }
 
+/// Whether the version that `batch` runs is still released, so that it can be resumed.
+pub(crate) fn resumable(state: &ProgramState, batch: &Batch) -> bool {
+    let version = state.life().by_digest(&ArtifactId::Program(batch.program), &batch.digest);
+    version.map(|v| v.state) == Some(LifeState::Released)
+}
+
 fn resume(
     project: &dyn RunProject,
     _: &CommandDef,
@@ -721,8 +727,7 @@ fn resume(
     if !left(&batch, &runs) {
         return Err(refuse("batch_complete: every entry has ended"));
     }
-    let version = state_at(project, view)?.life().by_digest(&ArtifactId::Program(batch.program), &batch.digest);
-    if version.map(|v| v.state) != Some(LifeState::Released) {
+    if !resumable(&state_at(project, view)?, &batch) {
         return Err(refuse("program_changed: the batch's program version is no longer released"));
     }
     let body = obj([("batch", s(&batch.id.to_string())), ("principal", s(principal.id().as_str()))]);

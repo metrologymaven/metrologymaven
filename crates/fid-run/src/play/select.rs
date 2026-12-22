@@ -19,7 +19,7 @@ use fid_program::check::check_program;
 use fid_program::flow::Severity;
 use fid_program::interp::links::Elements;
 use fid_program::stage::{is_known, NOT_STAGE_BOUND};
-use fid_program::{Family, ParamDecl, ParamType, Program, Uuid7};
+use fid_program::{Family, ParamDecl, ParamType, Program, Step, StepKind, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_registry::{CommandDef, DefError};
@@ -36,8 +36,8 @@ const DEF: &str = r#"{
  "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["not_released","programs"],"properties":{
   "not_released":{"type":"array","description":"Programs without a released version. Only their authors run them, as a trial.","items":{"type":"object","additionalProperties":false,"required":["program_id","title"],"properties":{"program_id":{"type":"string"},"title":{"x-untrusted":true}}}},
-  "programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["asks_person","blocked","needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
-  "asks_person":{"type":"boolean","description":"A step may ask a person. Such a run needs a confirmed person who starts it."},"blocked":{WHY},
+  "programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["asks_person","blocked","may_stop","needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
+  "asks_person":{"type":"boolean","description":"A step may ask a person. Such a run needs a confirmed person who starts it."},"blocked":{WHY},"may_stop":{WHY},
   "needs_serial":{"type":"boolean"},"program_digest":{"type":"string"},"program_id":{"type":"string"},
   "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","quantity_kind","type"],"properties":{"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
   "serial_pattern":{"type":["string","null"]},"title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
@@ -63,6 +63,8 @@ struct Entry {
     asks_person: bool,
     /// Why no run of it can succeed now, whatever its files.
     blocked: Option<Said>,
+    /// Why a run of it may stop, depending on the way it takes.
+    may_stop: Option<Said>,
 }
 
 fn s(v: &str) -> CValue {
@@ -89,6 +91,7 @@ impl Entry {
         obj([
             ("asks_person", CValue::Bool(self.asks_person)),
             ("blocked", self.blocked.as_ref().map_or(CValue::Null, Said::to_value)),
+            ("may_stop", self.may_stop.as_ref().map_or(CValue::Null, Said::to_value)),
             ("needs_serial", CValue::Bool(self.needs_serial)),
             ("program_digest", s(&self.digest)),
             ("program_id", s(&self.id.to_string())),
@@ -106,36 +109,65 @@ fn is_for(program: &Program, station: &str) -> bool {
     matches!(program.meta.get("stations"), Some(CValue::Arr(xs)) if xs.contains(&s(station)))
 }
 
-/// Why a run of the released `program` would fail whatever part it is for: the program has errors, a
-/// command of it is not cleared or moves a machine, or a file that all parts share is another by now.
+/// The steps of `program` that every run reaches which is not stopped before: those of the main program that
+/// stand in no `if`, loop or subroutine, up to the first way past them.
+fn certain(program: &Program) -> BTreeSet<Uuid7> {
+    fn leaves(s: &Step) -> bool {
+        match &s.kind {
+            StepKind::Return { .. } | StepKind::Jump { .. } => true,
+            StepKind::Loop { body, .. } => body.iter().any(leaves),
+            StepKind::If { branches, else_body } => {
+                branches.iter().any(|b| b.body.iter().any(leaves)) || else_body.iter().any(leaves)
+            }
+            _ => false,
+        }
+    }
+    program.main.iter().take_while(|s| !leaves(s)).map(|s| s.step_id).collect()
+}
+
+/// Why a run stops at one of `steps`: the first that no run gets past, as `blocked`, or else the first that
+/// a run may come to, as `may_stop`.
+fn stops(steps: &[PlanStep], certain: &BTreeSet<Uuid7>) -> (Option<Said>, Option<Said>) {
+    let why = |s: &PlanStep| {
+        let code = match s.command.as_deref() {
+            Some(c) if !is_known(c) => NOT_STAGE_BOUND,
+            _ if s.moves => MOTION_UNAVAILABLE,
+            _ => return None,
+        };
+        Some(said(code, &message(format!("step {}: {}", s.index, s.title))))
+    };
+    let first = |sure: bool| steps.iter().filter(|s| certain.contains(&s.step) == sure).find_map(why);
+    (first(true), first(false))
+}
+
+fn message(t: String) -> CValue {
+    obj([("message", CValue::Str(t))])
+}
+
+/// Why a run of the released `program` cannot succeed now whatever part it is for: the program has errors, a
+/// file that all parts share is another by now or cannot be read, or a step that every run reaches moves a
+/// machine or is not cleared. The second is such a step that a run may come to.
 fn blocked(
     project: &dyn RunProject,
     who: &Principal,
     (bytes, program): (&[u8], &Program),
     steps: &[PlanStep],
     known: &Known,
-) -> Result<Option<Said>, BusError> {
+) -> Result<(Option<Said>, Option<Said>), BusError> {
     let manifest = &*project.parsed_manifest()?;
     let force = project.manifest();
-    let message = |t: String| obj([("message", CValue::Str(t))]);
     let checked = check_program(bytes, manifest, force.export().digest, force.catalogue());
     if !checked.passed {
         let errors = checked.diagnostics.iter().filter(|d| d.severity == Severity::Error);
         let first: Vec<&str> = errors.take(3).map(|d| d.message.as_str()).collect();
-        return Ok(Some(said("program_check_failed", &message(first.join("; ")))));
+        return Ok((Some(said("program_check_failed", &message(first.join("; ")))), None));
     }
-    let uncleared = |s: &&PlanStep| s.command.as_deref().is_some_and(|c| !is_known(c));
-    if let Some(step) = steps.iter().find(uncleared) {
-        return Ok(Some(said(NOT_STAGE_BOUND, &message(format!("step {}: {}", step.index, step.title)))));
-    }
-    if let Some(step) = steps.iter().find(|s| s.moves) {
-        return Ok(Some(said(MOTION_UNAVAILABLE, &message(format!("step {}: {}", step.index, step.title)))));
-    }
+    let (sure, may) = stops(steps, &certain(program));
     let elements = Elements::read(&program.meta).map_err(|_| invariant("a released version has bad links"))?;
     match shared_files(project, who, program, manifest, &elements, known) {
-        Ok(_) => Ok(None),
-        Err(e @ BusError::Internal(..)) => Err(e),
-        Err(e) => Ok(Some(refusal(&e))),
+        Ok(_) => Ok((sure, may)),
+        // Of this program only: the others can be run all the same.
+        Err(e) => Ok((Some(refusal(&e)), may)),
     }
 }
 
@@ -173,10 +205,12 @@ fn list(
             Some(_) => p.ty == ParamType::DataHandle && used.contains(&p.name),
         };
         let steps = plan_steps(&program, &manifest);
+        let (blocked, may_stop) = blocked(project, who, (bytes, &program), &steps, &known)?;
         out.push(Entry {
             title: title_of(&program, program_id),
             asks_person: steps.iter().any(|s| s.person),
-            blocked: blocked(project, who, (bytes, &program), &steps, &known)?,
+            blocked,
+            may_stop,
             id: *program_id,
             version: v.version,
             needs_serial: fid_program::output::wants_serial(&program, &manifest),
@@ -227,5 +261,50 @@ impl Handler for List {
         list(self.0.as_ref(), view, ctx.principal(), station)
             .map(|v| (Vec::new(), Some(v)))
             .map_err(HandlerError::Refused)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_registry::Manifest;
+
+    /// A machine move blocks the program only where every run comes to it.
+    #[test]
+    fn a_step_that_may_be_left_out_does_not_block() {
+        let id = |n: usize| format!("0190d000-0000-7000-8000-{n:012}");
+        let go = |n: usize, command: &str| {
+            format!(r#"{{"kind":"invoke","step_id":"{}","command":"{command}","major":1,"args":{{}}}}"#, id(n))
+        };
+        let iff = |n: usize, body: &str| {
+            format!(
+                r#"{{"kind":"if","step_id":"{}","branches":[{{"cond":"true","body":[{body}]}}],"else_body":[]}}"#,
+                id(n)
+            )
+        };
+        let back = format!(r#"{{"kind":"return","step_id":"{}"}}"#, id(9));
+        let (known, moves) = (go(1, "fit.ls_plane"), go(2, "demo.move_axis"));
+        let mut manifest = Manifest::from_json(include_bytes!("../../../../fixtures/manifest/prog-demo.json")).unwrap();
+        // A move that somebody has cleared, so that only the move is left to stop it.
+        let axis = manifest.commands.values().find(|d| d.id == "demo.move_axis").cloned().unwrap();
+        let plane = fid_registry::CommandRef { id: "fit.ls_plane".into(), major: 1 };
+        let codes = |main: &str, manifest: &Manifest| {
+            let text = format!(
+                r#"{{"format":"fid-program","format_version":1,"main":[{main}],"meta":{{}},"params":[],"program_id":"{}","subroutines":[],"variables":[]}}"#,
+                id(99)
+            );
+            let bytes = fid_canon::to_canonical_bytes(&parse(text.as_bytes()).unwrap()).unwrap();
+            let p = Program::parse(&bytes).unwrap();
+            let (sure, may) = stops(&plan_steps(&p, manifest), &certain(&p));
+            (sure.map(|s| s.code), may.map(|s| s.code))
+        };
+        let motion = Some(MOTION_UNAVAILABLE.to_owned());
+        assert_eq!(codes(&known, &manifest), (None, None));
+        assert_eq!(codes(&moves, &manifest), (Some(NOT_STAGE_BOUND.to_owned()), None));
+        manifest.commands.insert(plane, axis);
+        assert_eq!(codes(&known, &manifest), (motion.clone(), None));
+        assert_eq!(codes(&iff(3, &known), &manifest), (None, motion.clone()));
+        assert_eq!(codes(&format!("{},{known}", iff(3, &back)), &manifest), (None, motion));
     }
 }

@@ -6,7 +6,7 @@
 mod common;
 
 use common::{prepare, read, World};
-use fid_bus::error::{BusError, Detail, PolicyReason, PreconditionReason, ValidationReason};
+use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{CancelSource, CancelToken, Event, EventType};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
@@ -157,6 +157,18 @@ fn id(n: usize) -> Uuid7 {
 
 /// Runs `program` as a person's trial.
 fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate>>, cancel: CancelToken) -> RunOutcome {
+    let out = try_go(program, bus, host, gates, cancel).unwrap();
+    assert_eq!(bus.record.borrow().as_ref().unwrap().outcome(), out.outcome.outcome(), "the outcome is recorded");
+    out
+}
+
+fn try_go(
+    program: &Program,
+    bus: &Bus,
+    host: &mut Host,
+    gates: Vec<Box<dyn StepGate>>,
+    cancel: CancelToken,
+) -> Result<RunOutcome, fid_run::ExecError> {
     let w = World::new();
     let flags = RunFlags { trial: true, ..RunFlags::default() };
     let none = BindingSource::Binding(Binding::new());
@@ -184,9 +196,7 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
         batch: Some(BatchPlace { batch_id: id(1), row: 4, count: 12 }),
         host,
     };
-    let out = execute_run(&plan, &target, ctx).unwrap();
-    assert_eq!(bus.record.borrow().as_ref().unwrap().outcome(), out.outcome.outcome(), "the outcome is recorded");
-    out
+    execute_run(&plan, &target, ctx)
 }
 
 fn sent(bus: &Bus) -> usize {
@@ -522,4 +532,19 @@ fn a_run_that_never_began_ends_on_the_screen() {
     let [Live::Run(_), Live::Ended(end)] = host.shown.as_slice() else { panic!("{:?}", host.shown) };
     assert_eq!((end.outcome, end.failed_index), (Outcome::Failed, None));
     assert!(end.why.is_some());
+}
+
+/// The project cannot take the outcome: the caller gets the error, and the screen an end without one.
+#[test]
+fn a_run_whose_outcome_cannot_be_written_ends_on_the_screen() {
+    let bus = Bus {
+        refuse_list: Some(BusError::Internal(InternalReason::Storage, Detail::new("the disk is full"))),
+        ..Bus::default()
+    };
+    let mut host = Host::default();
+    let e = try_go(&ten(), &bus, &mut host, vec![], CancelToken::never()).unwrap_err();
+    assert!(matches!(e, fid_run::ExecError::Bus(BusError::Internal(..))), "{e}");
+    let Some(Live::Ended(end)) = host.shown.last() else { panic!("{:?}", host.shown.last()) };
+    assert_eq!((end.outcome, end.steps_run), (Outcome::Pending, 10));
+    assert!(end.why.as_ref().unwrap().text.contains("the disk is full"));
 }

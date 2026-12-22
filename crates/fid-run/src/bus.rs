@@ -342,7 +342,13 @@ pub(crate) fn shared_files(
         let seen = known.shared.borrow().get(&r.file).copied();
         let now = match seen {
             Some(d) => d,
-            None => project.digest(principal, def, &r.param, &r.file)?,
+            None => project.digest(principal, def, &r.param, &r.file).map_err(|e| {
+                let what = Detail::new(&format!("input_unreadable: {}: {}", r.file, e.detail().as_untrusted_str()));
+                match e {
+                    BusError::Internal(reason, _) => BusError::Internal(reason, what),
+                    _ => BusError::Precondition(PreconditionReason::False, what),
+                }
+            })?,
         };
         known.shared.borrow_mut().insert(r.file.clone(), now);
         if now != *pinned {
