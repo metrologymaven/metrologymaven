@@ -2,6 +2,9 @@
 use super::*;
 use fid_shell::{AxRole, CheckedState, UiRole};
 
+/// The end of the ID of a list that lies over the viewport of its panel.
+const OVERLAY: &str = "/key";
+
 /// The parts a node is drawn as.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -57,7 +60,8 @@ impl Painter<'_> {
             }
         }
         if let Some(slot) = slot {
-            let rest: Vec<&UiNode> = nodes.iter().filter(|n| !n.is_viewport_slot).collect();
+            let (over, rest): (Vec<&UiNode>, Vec<&UiNode>) =
+                nodes.iter().filter(|n| !n.is_viewport_slot).partition(|n| n.widget_id.ends_with(OVERLAY));
             let inner = Rect::new(body.x + d.pad, body.y, (body.w - 2. * d.pad).max(0.), body.h);
             let used = if rest.is_empty() { 0. } else { self.stack(&rest, inner, body) + d.gap };
             let rect = Rect { y: body.y + used, h: (body.h - used).max(0.), ..body };
@@ -65,6 +69,9 @@ impl Painter<'_> {
             self.place(slot, rect, body);
             if let (Some(panel), false) = (self.panel.clone(), rect.is_empty()) {
                 self.viewports.push(ViewportSlot { panel, widget: slot.widget_id.clone(), rect });
+            }
+            for node in over {
+                self.overlay(node, rect, &panel.samples);
             }
             return [body.w, body.h];
         }
@@ -77,6 +84,42 @@ impl Painter<'_> {
         let width = self.widest.max(body.w);
         self.scrollbar(body, height, panel.scroll[1]);
         [width, height]
+    }
+
+    /// A list in a box at the lower left of a viewport, with a colour sample before each text.
+    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, Rgb8>) {
+        let d = self.dims;
+        let side = (d.font * 1.1).round();
+        let mut lines = vec![list];
+        lines.extend(&list.children);
+        let widest = lines.iter().map(|n| self.fonts.width(Face::Regular, d.font, &n.label).ceil()).fold(0., f32::max);
+        let size = [widest + side + 3. * d.pad, lines.len() as f32 * d.line + d.pad];
+        let at = Rect::new(slot.x + d.pad, slot.bottom() - size[1] - d.pad, size[0], size[1]);
+        // A viewport too small for the key shows the scene alone.
+        if at.y < slot.y + d.pad || at.right() > slot.right() {
+            return;
+        }
+        let (edge, under) = (self.colour(UiStyleToken::BorderSubtle), self.colour(UiStyleToken::SurfaceRaised));
+        self.canvas.fill(at.inset(-d.unit.max(1.)), edge, slot);
+        self.canvas.fill(at, under, slot);
+        self.place(list, at, slot);
+        let ink = self.colour(UiStyleToken::TextPrimary);
+        for (i, node) in lines.into_iter().enumerate() {
+            let row = Rect::new(at.x + d.pad, at.y + d.pad / 2. + i as f32 * d.line, at.w - 2. * d.pad, d.line);
+            let mut text = row;
+            if i > 0 {
+                self.place(node, row, slot);
+                if let Some(colour) = samples.get(&node.widget_id) {
+                    let sample = Rect::new(row.x, (row.y + (row.h - side) / 2.).round(), side, side);
+                    self.canvas.fill(sample, *colour, slot);
+                    self.canvas.frame(sample, d.unit.max(1.), edge, slot);
+                }
+                text.x += side + d.pad;
+                text.w -= side + d.pad;
+            }
+            let face = if i == 0 { Face::Bold } else { Face::Regular };
+            self.label(&node.label, face, d.font, text, ink, slot);
+        }
     }
 
     fn scrollbar(&mut self, body: Rect, content: f32, offset: f32) {

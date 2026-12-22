@@ -390,3 +390,40 @@ fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
     let view_only = |rgba: &[u8]| rgba[..1280 * 700 * 4].to_vec();
     assert_eq!(view_only(&whole), view_only(&shot(&mut session, "clip-undone")));
 }
+
+#[test]
+fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
+    let (_project, mut session) = project_with_map("key");
+    let mut view = View3d::cpu();
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    keep("key", &shown);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
+    assert_eq!(name("key"), "Deviation in mm");
+    // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
+    let texts: Vec<String> = (0..5).map(|i| name(&format!("bin_{i}"))).collect();
+    let ranges: Vec<&str> = texts.iter().map(|t| t.split(':').next().unwrap()).collect();
+    assert_eq!(
+        ranges,
+        ["Below -0.5000", "-0.5000 to -0.2000", "-0.2000 to 0.2000", "0.2000 to 0.5000", "Above 0.5000"]
+    );
+    let count =
+        |t: &str| -> u64 { t.split(": ").nth(1).unwrap().split(' ').next().unwrap().replace(',', "").parse().unwrap() };
+    let vertices: u64 = texts.iter().map(|t| count(t)).sum();
+    assert!(vertices > 400 && count(&texts[2]) > 0 && count(&texts[4]) > 0, "{texts:?}");
+    // Each sample is the colour of its bin, and the surface has that colour from above.
+    let bounds = shown.frame.bounds["viz.viewport/bin_2"];
+    let at = ((bounds.y + bounds.h / 2.) as usize * 1280 + bounds.x as usize + 8) * 4;
+    let sample = &shown.rgba[at..at + 3];
+    session.key(Key::Char('5'), Mods::default());
+    session.settle();
+    let above = still(&mut session, &mut view, [1280, 800]);
+    let slot = above.frame.viewports[0].rect;
+    let same = above.rgba.chunks(4).filter(|p| (0..3).all(|k| p[k].abs_diff(sample[k]) <= 2)).count();
+    assert!(same > 500, "{same} pixels like {sample:?} in {slot:?}");
+    // Without the measured surface there is nothing for a key to explain.
+    let mesh = session.scene().0.meshes[0].entity.to_string();
+    session.activate(&format!("viz.tree/{mesh}/visibility"));
+    let bare = still(&mut session, &mut view, [1280, 800]);
+    assert!(session.ax_tree(&bare.frame).unwrap().get_str("viz.viewport/key").is_none());
+}

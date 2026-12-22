@@ -3,6 +3,8 @@
 //! classifies a value.
 use super::*;
 use crate::scan::Snapshot;
+use fid_geo_frame::units::LengthUnit;
+use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_overlay::cmap::{
     lut::Lut,
     rebin::Command as _,
@@ -27,6 +29,63 @@ pub struct MappedField {
     pub counts: Vec<u64>,
     /// Samples without a deviation.
     pub no_data: u64,
+}
+
+/// One line of the key of a colour map. The edges are texts of the kernel's formatter
+/// (`KRN.NUM.FMT`) in the display unit of the map, and the counts are those of the kernel's bins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRow {
+    pub colour: [u8; 3],
+    /// Lower edge; none for the values below the first edge.
+    pub from: Option<String>,
+    /// Upper edge; none for the values above the last edge.
+    pub to: Option<String>,
+    /// Samples in the bin; none for a sample of a continuous ramp.
+    pub count: Option<u64>,
+}
+
+impl MappedField {
+    /// The display unit as it is written.
+    pub fn unit(&self) -> &'static str {
+        self.format().unit.symbol()
+    }
+    fn format(&self) -> FormatSpec {
+        let unit = match self.spec.input().display_unit {
+            LengthUnit::M => Unit::M,
+            LengthUnit::Um => Unit::Um,
+            LengthUnit::In => Unit::In,
+            // The formatter has no centimetres or feet; the key says which unit it uses.
+            _ => Unit::Mm,
+        };
+        FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision: Precision::Decimals(4), limits: None }
+    }
+
+    /// The key: one line per bin from the lowest to the highest, or five steps of a ramp.
+    pub fn key(&self) -> Result<Vec<KeyRow>, BusError> {
+        let fault = || invalid("InvalidColourMap");
+        let bands = to_band_set(&self.spec).map_err(|_| fault())?;
+        let edges = bands.boundaries();
+        let text = |x: f64| Ok::<_, BusError>(format(x, &self.format()).map_err(|_| fault())?.value);
+        let mut rows = Vec::new();
+        if self.spec.input().mode == Mode::Stepped {
+            for (i, &colour) in self.swatches.iter().enumerate() {
+                rows.push(KeyRow {
+                    colour,
+                    from: i.checked_sub(1).and_then(|i| edges.get(i)).map(|&x| text(x)).transpose()?,
+                    to: edges.get(i).map(|&x| text(x)).transpose()?,
+                    count: self.counts.get(i).copied(),
+                });
+            }
+            return Ok(rows);
+        }
+        let (lo, hi) = edges.first().zip(edges.last()).ok_or_else(fault)?;
+        for step in 0..=4_usize {
+            let at = text(lo + (hi - lo) * (step as f64 / 4.))?;
+            let colour = self.swatches.get(step * self.swatches.len().saturating_sub(1) / 4).ok_or_else(fault)?;
+            rows.push(KeyRow { colour: *colour, from: Some(at.clone()), to: Some(at), count: None });
+        }
+        Ok(rows)
+    }
 }
 
 /// The colours of a scene and the fields they come from.

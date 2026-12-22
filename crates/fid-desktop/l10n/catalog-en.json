@@ -4,6 +4,13 @@
   "messages": {
     "desktop.form.keys": "Tab: next field. Space: change. Ctrl+E: insert the selected element. Enter: run. Esc: cancel",
     "desktop.form.title": "Command",
+    "desktop.key.above": "Above {from}",
+    "desktop.key.at": "{from}",
+    "desktop.key.below": "Below {to}",
+    "desktop.key.between": "{from} to {to}",
+    "desktop.key.count": "{range}: {count} points",
+    "desktop.key.no_data": "No value: {count} points",
+    "desktop.key.title": "Deviation in {unit}",
     "desktop.view.canvas": "3D view",
     "desktop.view.commands": "Commands...",
     "desktop.view.cpu": "Drawn on the CPU: no graphics adapter can present",

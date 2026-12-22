@@ -31,7 +31,7 @@ mod colour;
 mod display;
 mod document;
 mod points;
-pub use colour::MappedField;
+pub use colour::{KeyRow, MappedField};
 pub use display::{DisplayFrame, Displays};
 
 struct Interactive {

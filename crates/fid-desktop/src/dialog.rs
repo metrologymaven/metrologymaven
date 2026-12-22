@@ -117,7 +117,15 @@ impl Dialogs {
             .ok_or_else(|| DesktopError::Shell(format!("{command} is not a command of this version")))?;
         let mut form = CommandForm::from_command_def(def, self.quantities.clone())
             .map_err(|e| DesktopError::Shell(e.to_string()))?;
-        prefill_command_form(&mut form, args);
+        // What the window knows: its viewport, and the selected elements for a list of entities.
+        let mut known = args.clone();
+        known.entry("viewport".into()).or_insert_with(|| CValue::Str(crate::session::VIEWPORT.into()));
+        let picked: Vec<CValue> =
+            fid_shell::SelectionSource::current(&self.selection).into_iter().map(|e| CValue::Str(e.id)).collect();
+        if !picked.is_empty() {
+            known.entry("entities".into()).or_insert(CValue::Arr(picked));
+        }
+        prefill_command_form(&mut form, &known);
         drop(palette);
         *lock(&self.form) = Some(form);
         Ok(())

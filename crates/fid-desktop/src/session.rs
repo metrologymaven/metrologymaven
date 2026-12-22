@@ -7,16 +7,16 @@ use crate::view3d::View3d;
 use crate::DesktopError;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, ProjectRef};
+use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef};
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
 use fid_shell::{
-    AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, EntityRef, FixActivation,
-    FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi, ProblemSeverity,
-    ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, ScriptFontTable, SelectMode, ShellBus, SplitAxis,
-    StatusBar, ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiStyleToken, UiText, WhyPanel, WidgetId,
-    WindowRect, WorkflowRail, EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID, RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID,
-    WHY_PANEL_ID,
+    Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, EntityRef,
+    FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi,
+    ProblemSeverity, ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, Rgb8, ScriptFontTable,
+    SelectMode, ShellBus, SplitAxis, StatusBar, ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiNumber,
+    UiStyleToken, UiText, WhyPanel, WidgetId, WindowRect, WorkflowRail, EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID,
+    RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
 };
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
@@ -31,7 +31,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// The panel with the 3D view.
 pub const VIEWPORT_PANEL_ID: &str = "viz.viewport";
 /// The viewport whose frames the bus publishes.
-const VIEWPORT: &str = "main";
+pub(crate) const VIEWPORT: &str = "main";
+/// The start of the IDs of the lines of the colour key.
+const KEY_BIN: &str = "viz.viewport/bin_";
 const HIGHLIGHT_CMD: &str = "view.highlight@1";
 /// Physical pixels that a drag turns by one radian.
 const PIXELS_PER_RADIAN: f64 = 220.;
@@ -47,11 +49,21 @@ fn panel(id: &str) -> Result<PanelId, DesktopError> {
 }
 
 /// What the viewport panel shows besides the scene.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct ViewportChrome {
     mode: MeshDisplayMode,
     cpu: bool,
     empty: bool,
+    /// The deviation field whose colours are shown.
+    key: Option<Key3d>,
+}
+
+/// The key of a colour map.
+#[derive(Debug, Clone, PartialEq)]
+struct Key3d {
+    unit: &'static str,
+    rows: Vec<KeyRow>,
+    no_data: u64,
 }
 
 /// How the pointer moves the camera.
@@ -70,6 +82,8 @@ struct ViewportText {
     empty: MessageId,
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
+    /// Title, above, at, below, between, with a count, no value.
+    key: [MessageId; 7],
 }
 
 /// An open project, its panels and its camera. It draws nothing on a screen itself:
@@ -341,6 +355,14 @@ impl Session {
         for mesh in &mut self.scene.meshes {
             mesh.mode = chrome.mode;
         }
+        // With several mapped fields the key is that of the last one, whose colours lie on top.
+        let field = self.frame.as_ref().and_then(|f| f.fields.last());
+        chrome.key = field.and_then(|f| {
+            let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
+                || self.scene.points.iter().any(|(e, _)| *e == f.element);
+            let rows = f.key().ok().filter(|_| shown)?;
+            Some(Key3d { unit: f.unit(), rows, no_data: f.no_data })
+        });
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
     }
@@ -565,7 +587,15 @@ impl Session {
             let title = text.message(&meta.title, &fid_shell::Args::empty()).into_owned();
             let nodes = self.dock.render_panel_with_l10n(&meta.id, context, Arc::clone(&text))?;
             let scroll = self.scroll.get(&meta.id).copied().unwrap_or_default();
-            panels.insert(meta.id, PanelContent { title, nodes, scroll });
+            let mut samples = BTreeMap::new();
+            if let Some(key) = lock(&self.chrome).key.as_ref().filter(|_| meta.id.as_str() == VIEWPORT_PANEL_ID) {
+                let sample = |(i, r): (usize, &KeyRow)| {
+                    let [r, g, b] = r.colour;
+                    Some((format!("{KEY_BIN}{i}"), Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()?))
+                };
+                samples = key.rows.iter().enumerate().filter_map(sample).collect();
+            }
+            panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
         }
         let status: Vec<UiNode> = lock(&self.status).render_chrome_nodes(context, text)?;
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
@@ -1080,6 +1110,15 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         cpu: msg("desktop.view.cpu")?,
         empty: msg("desktop.view.empty")?,
         buttons,
+        key: [
+            msg("desktop.key.title")?,
+            msg("desktop.key.above")?,
+            msg("desktop.key.at")?,
+            msg("desktop.key.below")?,
+            msg("desktop.key.between")?,
+            msg("desktop.key.count")?,
+            msg("desktop.key.no_data")?,
+        ],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
             ("edges", MeshDisplayMode::ShadedEdges, msg("desktop.view.mode_edges")?),
@@ -1092,11 +1131,11 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         default_area: DockArea::Center,
         is_viewport: true,
         redact_in_capture: false,
-        render: Box::new(move |ui| draw_viewport(ui, &text, *lock(&chrome))),
+        render: Box::new(move |ui| draw_viewport(ui, &text, &lock(&chrome))),
     })
 }
 
-fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: ViewportChrome) {
+fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome) {
     let raised = UiStyleToken::SurfaceRaised;
     ui.heading("title", text.title.clone(), None);
     ui.ax_group("tools", text.tools.clone(), "group", |ui| {
@@ -1121,4 +1160,45 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: ViewportChrome) 
         }
     });
     ui.viewport_slot("canvas", text.canvas.clone(), "active");
+    if let Some(key) = &chrome.key {
+        draw_key(ui, text, key);
+    }
+}
+
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
+    let [title, above, at, below, between, counted, no_data] = &text.key;
+    let title = ui.message(title, &Args::new().with_text("unit", key.unit));
+    let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
+    ui.ax_list("key", title, "legend", |ui| {
+        let line = |ui: &mut PanelUi, name: &str, label| {
+            ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
+        };
+        // The highest bin first, as on a scale that stands upright.
+        for (i, row) in key.rows.iter().enumerate().rev() {
+            let args = |mut args: Args| {
+                for (name, value) in [("from", &row.from), ("to", &row.to)] {
+                    if let Some(value) = value {
+                        args = args.with_text(name, value);
+                    }
+                }
+                args
+            };
+            let id = match (&row.from, &row.to) {
+                (None, _) => below,
+                (_, None) => above,
+                (Some(a), Some(b)) if a == b => at,
+                _ => between,
+            };
+            let mut label = ui.message(id, &args(Args::new()));
+            if let Some(count) = row.count {
+                let args = Args::new().with_text("range", label.as_str()).with_ui_number("count", whole(count));
+                label = ui.message(counted, &args);
+            }
+            line(ui, &format!("bin_{i}"), label);
+        }
+        if key.no_data > 0 {
+            let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
+            line(ui, "no_data", label);
+        }
+    });
 }

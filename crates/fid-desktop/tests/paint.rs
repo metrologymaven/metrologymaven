@@ -22,7 +22,7 @@ fn nodes(panel: &str, body: impl FnOnce(&mut PanelUi)) -> Vec<UiNode> {
     ui.finish()
 }
 fn content(title: &str, nodes: Vec<UiNode>) -> PanelContent {
-    PanelContent { title: title.into(), nodes, scroll: [0.; 2] }
+    PanelContent { title: title.into(), nodes, ..PanelContent::default() }
 }
 fn raw(s: &str) -> UntrustedText {
     UntrustedText::from_content(s)

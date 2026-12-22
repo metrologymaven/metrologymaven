@@ -177,3 +177,29 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     compared(&mut session);
     assert_eq!(states(&session), [Done, Done, Todo], "a comparison without a colour map is not known");
 }
+
+#[test]
+fn a_view_command_needs_only_what_the_window_does_not_know() {
+    let project = Project::new("known");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Cloud", sheet(4, |_, _| 0.));
+    session.activate(&format!("viz.tree/{cloud}"));
+    session.key(Key::Char('k'), COMMAND);
+    write(&mut session, "set transparency");
+    session.key(Key::Enter, Mods::default());
+    let shown = see(&mut session, "form-known");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.palette.form/ctrl/status").is_none(), "an incomplete form is not ready");
+    assert!(session.activate(&format!("{FORM}/view.set_transparency@1/opacity")));
+    write(&mut session, "0.4");
+    // The Run button takes the mouse as soon as the form is complete.
+    let shown = see(&mut session, "form-ready");
+    let run =
+        |h: &&fid_desktop::paint::Hit| matches!(&h.target, Target::Widget { id, .. } if id.ends_with("action/submit"));
+    let hit = shown.frame.hits.iter().find(run).expect("Run can be pressed").clone();
+    session.press(&hit, SelectMode::Replace).unwrap();
+    assert_eq!(session.dialog(), None);
+    let view = session.view_state([640, 480]);
+    assert_eq!(view.transparency.len(), 1);
+    assert_eq!((view.transparency[0].entity.to_string(), view.transparency[0].alpha), (cloud, 0.4));
+}
