@@ -9,6 +9,7 @@
 mod solids;
 
 use std::collections::BTreeSet;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use fid_geo_cad::{
     classify_uv, derive_pcurves, Body, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimCurve, TrimError, TrimIndex,
@@ -18,6 +19,9 @@ use fid_geo_nurbs::{AnalyticSurface, Surface};
 use solids::{turns, Rng, Shape, IDENTITY, SKEW};
 
 const TOL_M: f64 = 1e-7;
+
+/// The angles CAD systems write.
+const ANGLES: [f64; 4] = [0.0, FRAC_PI_6, FRAC_PI_2, PI];
 
 fn point(s: &SurfaceDef, uv: [f64; 2]) -> [f64; 3] {
     match s.as_analytic() {
@@ -116,6 +120,13 @@ fn check(shape: Shape, per_face: usize) {
     assert_eq!((wrong, refused), (0, 0), "{shape:?}, {done} points; {first}");
 }
 
+/// Unplaced, skewed and at four rotations.
+fn check_few(shape: Shape) {
+    let (done, wrong, refused, first) = sweep(shape, 40, 4, 0.0);
+    assert!(done > 200, "{done}");
+    assert_eq!((wrong, refused), (0, 0), "{shape:?}, {done} points; {first}");
+}
+
 #[test]
 fn drilled_plate() {
     check(Shape::Plate(60.0, 40.0, 8.0, 22.0, 17.0, 6.0), 20);
@@ -181,6 +192,74 @@ fn whole_balls() {
                 assert_eq!(classify_uv(&ix, uv[0], uv[1], TOL_M), Ok(TrimClass::Inside), "{shape:?} {at:?} {uv:?}");
             }
         }
+    }
+}
+
+/// Round angles and no placement, as CAD systems write their parts: seams along a meridian,
+/// through one pole and through both. There the azimuth turns by exactly half a period, and the
+/// two uses of the seam must turn the same way (they landed a period apart, and all of the ball
+/// but a strip was outside).
+#[test]
+fn seams_through_poles_in_special_positions() {
+    let mut shapes = vec![
+        Shape::Slit(17.0, -1.0, 2.0),
+        Shape::Slit(17.0, -2.0, 2.0),
+        Shape::Slit(17.0, -PI, FRAC_PI_2),
+        Shape::Slit(17.0, -FRAC_PI_2, PI),
+    ];
+    for tilt in ANGLES {
+        shapes.extend(ANGLES.map(|lean| Shape::Ball(17.0, tilt, lean)));
+    }
+    let mut rng = Rng::new("special");
+    for shape in shapes {
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+            let body = shape.body(at).unwrap().body;
+            let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+            assert!(pc.windings.is_empty(), "{shape:?} {at:?}: {:?}", pc.windings);
+            let ix = TrimIndex::build(&body, &pc, body.shells()[0].faces()[0]).unwrap();
+            assert_eq!(ix.undecidable(), None, "{shape:?} {at:?}");
+            for i in 0..40 {
+                // Seeded points and the round ones.
+                let round = [f64::from(i % 8) * FRAC_PI_4 - PI, f64::from(i / 8) * FRAC_PI_4 - FRAC_PI_2];
+                let uv = if i % 2 == 0 { [rng.within(-6.0, 12.0), rng.within(-1.57, 1.57)] } else { round };
+                let l = at.local(point(body.faces()[0].surface(), uv).map(|x| x * 1000.0));
+                // On the great circle of the seam.
+                if l[1].abs() < 1e-3 {
+                    continue;
+                }
+                assert_eq!(classify_uv(&ix, uv[0], uv[1], TOL_M), Ok(TrimClass::Inside), "{shape:?} {at:?} {uv:?}");
+            }
+        }
+    }
+    for tilt in ANGLES {
+        for lean in ANGLES {
+            check_few(Shape::Pin(5.0, 12.0, tilt, lean));
+        }
+    }
+    check_few(Shape::HalfCone(5.0, 9.0));
+}
+
+/// Two uses of a seam whose ends lie together, but of which one goes the other way round the
+/// pole: neither a slit nor a seam.
+#[test]
+fn uses_that_part_are_refused() {
+    let body = Shape::Ball(17.0, FRAC_PI_2, 0.0).body(IDENTITY).unwrap().body;
+    let mut pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+    let f = body.shells()[0].faces()[0];
+    let c = body.loops()[0].coedges()[1];
+    let whole = pc.curves[c.index()].clone();
+    assert_eq!(TrimIndex::build(&body, &pc, f).unwrap().undecidable(), None);
+    for half in [0, 1] {
+        pc.curves[c.index()] = whole.clone();
+        let Ok(TrimCurve::Derived { uv, .. }) = &mut pc.curves[c.index()] else { panic!("not derived") };
+        let pole = uv.iter().position(|q| q[1].abs() > 1.57).unwrap();
+        for (k, q) in uv.iter_mut().enumerate() {
+            if (k <= pole) == (half == 0) {
+                q[0] += TAU;
+            }
+        }
+        let ix = TrimIndex::build(&body, &pc, f).unwrap();
+        assert_eq!(ix.undecidable(), Some(Undecidable::SeamCoincident { coedge: c }), "{half}");
     }
 }
 

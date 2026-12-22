@@ -9,6 +9,7 @@ Writes, next to this script:
   cylinder_band_pcurve_off.json   imported pcurves, the top one 1 mm off in v (REQ-005)
   sphere_meridian.json            hemisphere bounded by one great circle through both poles (poles)
   sphere_pole_straddle.json       the same circle with its range shifted so no sample hits a pole
+  sphere_slit_poles.json          whole sphere with one edge through both poles, used both ways
   sphere_pole_miss.json           a circle that passes both poles 0.1 um off, between samples (REQ-003)
   cone_apex_sector.json           cone sector with two generators through the apex (apex)
   torus_tubes.json                torus sector bounded by two tube circles (periodic v)
@@ -39,8 +40,14 @@ Stdlib only; never runs the Rust code. Two independent parts:
    distance within 1e-15 m. The Rust tests compare against the oracle values (charted uv at
    the 17 initial samples, segment counts, max_dev, periods, disagreement) and the model digests.
    Where a curve passes a pole or an apex between two samples, the oracle finds the parameter
-   itself at 60 digits, requires the model's binary64 value to be within 1e-15 of it, and goes
-   on with that value, since every t is an exact binary64 input.
+   itself at 60 digits and rounds it to binary64; the model's may differ by 1e-15.
+   The oracle is independent in its arithmetic only. The chart rules themselves (a sample at a
+   pole is singular in u, the way round a pole, how a `reversed` use follows the forward one) are the
+   ones of the spec and the same in both, so a rule that is wrong would pass here.
+3. Trace. What those rules are for is therefore checked without them, on the model's polylines at 60
+   digits: the image of every chord lies within twice the tolerance of the edge curve at its
+   quarter points, and the two uses of an edge by one face are the same polyline, walked both
+   ways and whole periods apart.
 
 Digest text (pinned; every f64 is its bit pattern as 16 lowercase hex digits):
   derived coedge:  "D <vertices>\\n", "<t> <u> <v>\\n" per vertex, "m <max_dev_m>\\n"
@@ -175,6 +182,20 @@ def sphere(t0, name, desc, off=0.0):
     return name, body(desc, "5fe05fe05fe05fe05fe05fe05fe05fe0", verts, edges, coedges, loops, faces)
 
 
+def slit():
+    """A whole sphere whose only edge is an arc of its meridian through both poles, used twice."""
+    r, t0, t1 = 0.05, -2.0, 2.0
+    verts = [(r * math.cos(t), 0.0, r * math.sin(t)) for t in (t0, t1)]
+    edges = [(0, 1, (t0, t1), circle(O, (0.0, -1.0, 0.0), X, r), "e-slit")]
+    coedges = [(0, "reversed", None, "c-back"), (0, "same", None, "c-there")]
+    loops = [([0, 1], True, "l-slit")]
+    faces = [(dict(type="sphere", radius=r, **frame(O, Z, X)), [0], "f-sphere")]
+    return "sphere_slit_poles", body("whole sphere r 0.05 m with one edge, the arc t = -2 to 2 of the great circle "
+                                     "in the xz-plane, through both poles and used both ways: at each pole the "
+                                     "azimuth turns by exactly half a period",
+                                     "51175117511751175117511751175117", verts, edges, coedges, loops, faces)
+
+
 def cone():
     a = 0.5235987755982988  # pi/6
     sa, ca, ta = math.sin(a), math.cos(a), math.tan(a)
@@ -224,6 +245,7 @@ def fixtures():
         sphere(0.1, "sphere_pole_miss", "the circle in the plane y = 1e-7 m with range [0.1, 0.1 + 2 pi]: it "
                                         "misses both poles by more than the tolerance and by less than the "
                                         "smallest step, so refinement cannot converge there (REQ-003)", 1e-7),
+        slit(),
         cone(),
         torus(),
     ]
@@ -378,9 +400,7 @@ def m_sample(S, C, t, depth):
 
 
 def m_through_poles(S, C, rng, reversed_, init):
-    """Mirror of `through_poles` in pcurve.rs (analytic edge curves; no fixture has a NURBS one).
-    Returns the inserted parameters."""
-    added = []
+    """Mirror of `through_poles` in pcurve.rs (analytic edge curves; no fixture has a NURBS one)."""
     for uv, at in S.poles():
         def near(r):
             d = dist3(r.q, at)
@@ -406,8 +426,6 @@ def m_through_poles(S, C, rng, reversed_, init):
         init[:] = [r for r in init if not near(r)]
         place = next((i for i, r in enumerate(init) if (r.t > t) != reversed_), len(init))
         init.insert(place, Raw(t, q, uv, dist, [True, False], 0))
-        added.append(t)
-    return added
 
 
 def m_deviation(S, uv, q):
@@ -437,9 +455,25 @@ class MOut:
         self.t.append(t)
 
 
-def m_derive(S, C, rng, reversed_, ref, added=None):
-    """Mirror of `derive` in pcurve.rs; returns (uv, t, max_dev) or raises Fail. The parameters
-    of inserted poles go to the list `added`."""
+def m_derive(S, C, rng, reversed_, ref):
+    """Mirror of `derive` in pcurve.rs; returns (uv, t, max_dev) or raises Fail."""
+    uv, t, dev, turned = m_sweep(S, C, rng, reversed_, ref)
+    if turned and (reversed_ or ref is not None):
+        uv, t, dev, _ = m_sweep(S, C, rng, False, None)
+        if reversed_:
+            uv, t = uv[::-1], t[::-1]
+        turns = [0.0, 0.0]
+        if ref is not None:
+            for i in range(2):
+                p = S.periods[i]
+                if p is not None:
+                    turns[i] = float(math.floor((ref[i] - uv[0][i]) / p + 0.5)) * p
+        uv = [[x + k if k != 0.0 else x for x, k in zip(q, turns)] for q in uv]
+    return uv, t, dev
+
+
+def m_sweep(S, C, rng, reversed_, ref):
+    """Mirror of `sweep` in pcurve.rs."""
     periods = S.periods
     init, worst, unknown, fault = [], 0.0, False, None
     for k in range(INITIAL):
@@ -459,9 +493,7 @@ def m_derive(S, C, rng, reversed_, ref, added=None):
         raise Fail(fault, math.inf if unknown else worst)
     if worst > TOL:
         raise Fail("Tolerance", worst)
-    poles = m_through_poles(S, C, rng, reversed_, init)
-    if added is not None:
-        added.extend(poles)
+    m_through_poles(S, C, rng, reversed_, init)
     f0 = init[0]
     first = [0.0, 0.0]
     for i in range(2):
@@ -479,6 +511,7 @@ def m_derive(S, C, rng, reversed_, ref, added=None):
     out.emit(S, first, f0.t, f0.q)
     lt, lq, luv, lsing = f0.t, f0.q, list(first), f0.sing
     stack = list(reversed(init[1:]))
+    turned = False
     while stack:
         r = stack.pop()
         ruv = list(r.uv)
@@ -508,6 +541,7 @@ def m_derive(S, C, rng, reversed_, ref, added=None):
                 out.emit(S, a, lt, lq)
             out.emit(S, ruv, r.t, r.q)
             lt, lq, luv, lsing = r.t, r.q, ruv, r.sing
+            turned |= bool(stack) and any(lsing[i] and periods[i] is not None for i in range(2))
             continue
         best = larger(out.max_dev, dm)
         if r.depth >= MAX_DEPTH or tm == lt or tm == r.t:
@@ -520,7 +554,7 @@ def m_derive(S, C, rng, reversed_, ref, added=None):
             raise Fail("Tolerance", larger(best, m.dist))
         stack.append(Raw(r.t, r.q, r.uv, r.dist, r.sing, r.depth + 1))
         stack.append(m)
-    return out.uv, out.t, out.max_dev
+    return out.uv, out.t, out.max_dev, turned
 
 
 def pcurve_point(p, t):
@@ -819,9 +853,21 @@ class OFail(Exception):
         self.reason, self.best = reason, best
 
 
-def o_derive(S, C, rng, reversed_, ref, added):
-    """The pinned derivation at 60 digits (t values are the binary64 parameters, exactly).
-    `added` are the model's parameters of inserted poles, each checked against the exact one."""
+def o_derive(S, C, rng, reversed_, ref):
+    """The pinned derivation at 60 digits (t values are the binary64 parameters, exactly)."""
+    verts, ts, dev, turned = o_sweep(S, C, rng, reversed_, ref)
+    if turned and (reversed_ or ref is not None):
+        # The forward polyline, walked back or not, as near the reference as whole periods bring it.
+        verts, ts, dev, _ = o_sweep(S, C, rng, False, None)
+        if reversed_:
+            verts, ts = verts[::-1], ts[::-1]
+        if ref is not None:
+            turns = [D(0) if p is None else o_nearest(v, r, p) - v for v, r, p in zip(verts[0], ref, S.periods)]
+            verts = [[x + k for x, k in zip(v, turns)] for v in verts]
+    return verts, ts, dev
+
+
+def o_sweep(S, C, rng, reversed_, ref):
     tol = dv(TOL)
     periods = S.periods
 
@@ -838,7 +884,6 @@ def o_derive(S, C, rng, reversed_, ref, added):
     worst = max(s["d"] for s in init)
     if not clear(worst, tol, "sample distance"):
         raise OFail("Tolerance", worst)
-    added = list(added)
     for uv, at in S.poles():
         if any(clear(d_dist(s["q"], at), tol, "sample at a pole") for s in init):
             assert any(s["sing"][0] and d_dist(s["q"], at) <= tol for s in init), "oracle: unmodelled end at a pole"
@@ -846,13 +891,11 @@ def o_derive(S, C, rng, reversed_, ref, added):
         exact = C.closest(at, rng[0])
         if not dv(rng[0]) < exact < dv(rng[1]) or not clear(d_dist(C.point(exact), at), tol, "pole distance"):
             continue
-        t = added.pop(0)
-        assert abs(dv(t) - exact) <= D("1e-15"), f"pole at t {t} vs {exact}"
+        t = float(exact)  # correctly rounded
         q = C.point(t)
         s = {"t": t, "q": q, "uv": uv, "d": d_dist(q, at), "sing": [True, False]}
         init.append(s)
         init.sort(key=lambda s: s["t"], reverse=reversed_)
-    assert not added, "the model inserted a pole that the oracle does not have"
     f0 = init[0]
     first = list(f0["uv"])
     for i in range(2):
@@ -866,6 +909,7 @@ def o_derive(S, C, rng, reversed_, ref, added):
     verts, ts, max_dev = [list(first)], [f0["t"]], max(D(0), d_dist(S.point(first), f0["q"]))
     L = {"t": f0["t"], "q": f0["q"], "uv": list(first), "sing": f0["sing"]}
     stack = [dict(s, depth=0) for s in reversed(init[1:])]
+    turned = False
     while stack:
         r = stack.pop()
         ruv = list(r["uv"])
@@ -892,6 +936,7 @@ def o_derive(S, C, rng, reversed_, ref, added):
             ts.append(r["t"])
             max_dev = max(max_dev, d_dist(S.point(ruv), r["q"]))
             L = {"t": r["t"], "q": r["q"], "uv": ruv, "sing": r["sing"]}
+            turned = turned or bool(stack) and any(z and p is not None for z, p in zip(r["sing"], periods))
             continue
         if r["depth"] >= MAX_DEPTH or tm == L["t"] or tm == r["t"]:
             raise OFail("Tolerance", max(max_dev, dm))
@@ -899,7 +944,7 @@ def o_derive(S, C, rng, reversed_, ref, added):
         assert clear(m["d"], tol, "midpoint sample distance")
         stack.append(dict(r, depth=r["depth"] + 1))
         stack.append(dict(m, depth=r["depth"] + 1))
-    return verts, ts, max_dev
+    return verts, ts, max_dev, turned
 
 
 def o_body(b):
@@ -938,12 +983,7 @@ def o_body(b):
                     prev_end = ends[k][1]
                 else:
                     try:
-                        added = []
-                        try:
-                            m_derive(MSurf(f["surface"]), MCurve(e["curve"]), e["range"], rev, None, added)
-                        except Fail:
-                            pass
-                        verts, ts, md = o_derive(S, C, e["range"], rev, prev_end, added)
+                        verts, ts, md = o_derive(S, C, e["range"], rev, prev_end)
                         pts += verts
                         ends[k] = (verts[0], verts[-1])
                         res[cs[k]] = ("D", verts, ts, md)
@@ -988,6 +1028,13 @@ def o_body(b):
 
 # ================================================================ comparison and output
 
+HALF_PI = OR.TWO_PI / 4
+
+
+def muv_dec(uv):
+    return [[dv(x) for x in p] for p in uv]
+
+
 def compare(name, m, o):
     """The model must agree with the oracle (see the module docstring)."""
     mfaces, mloops, mco, mres, mcharts, _ = m
@@ -1011,7 +1058,10 @@ def compare(name, m, o):
         _, muv, mts, mmd = mr
         _, ouv, ots, omd = orr
         assert len(muv) == len(ouv), f"{name} {lab}: {len(muv)} vertices vs oracle {len(ouv)}"
-        assert all(bits(a) == bits(float(b)) for a, b in zip(mts, ots)), f"{name} {lab}: parameters differ"
+        # Every t is a binary64 input or a midpoint of two, but for the parameters of poles.
+        at_pole = any(abs(abs(v[1]) - HALF_PI) < D("1e-14") for v in muv_dec(muv))
+        off = max(abs(dv(a) - dv(float(b))) for a, b in zip(mts, ots))
+        assert off <= (D("1e-15") if at_pole else 0), f"{name} {lab}: parameters differ by {off}"
         assert abs(dv(mmd) - omd) <= D("1e-15"), f"{name} {lab}: max_dev {mmd} vs {omd}"
         fi, j = loop_of[ci]
         moff, ooff = mcharts[fi][1][j], ocharts[fi][0][j]
@@ -1022,6 +1072,37 @@ def compare(name, m, o):
     for fi in range(len(mcharts)):
         mp, op = mcharts[fi][2], ocharts[fi][1]
         assert mp == op, f"{name} face {fi}: periods {mp} vs oracle {op}"
+
+
+def trace(name, b, m):
+    """What the chart rules are for, checked without them: the image of the model's polyline
+    follows the edge curve (60 digits, at the quarter points of every chord), and the two uses
+    of an edge by one face are one polyline walked both ways, whole periods apart."""
+    faces, loops, coedges, res = m[0], m[1], m[2], m[3]
+    for f in faces:
+        S = OSurf(f["surface"])
+        seen = {}
+        for li in f["loops"]:
+            for ci in loops[li]["coedges"]:
+                r, ce = res[ci], coedges[ci]
+                if r[0] != "D":
+                    continue
+                C = OCurve(b["edges"][ce["edge"]]["curve"])
+                uv, ts = muv_dec(r[1]), [dv(t) for t in r[2]]
+                for (p, t), (q, u) in zip(zip(uv, ts), zip(uv[1:], ts[1:])):
+                    for w in (D("0.25"), D("0.5"), D("0.75")):
+                        at = [x + (y - x) * w for x, y in zip(p, q)]
+                        d = d_dist(S.point(at), C.point(t + (u - t) * w))
+                        assert d <= 2 * dv(TOL), f"{name} {ce['label']}: {d} m off its edge"
+                if ce["edge"] not in seen:
+                    seen[ce["edge"]] = (ce["sense"], uv)
+                    continue
+                sense, other = seen[ce["edge"]]
+                assert sense != ce["sense"] and len(uv) == len(other), f"{name} {ce['label']}: uses differ"
+                for i in range(2):
+                    gaps = [x[i] - y[i] for x, y in zip(uv, reversed(other))]
+                    whole = S.periods[i] * o_floor(gaps[0] / S.periods[i] + D("0.5"), "gap") if S.periods[i] else D(0)
+                    assert all(abs(g - whole) <= D("1e-12") for g in gaps), f"{name} {ce['label']}: uses part"
 
 
 def fnum(x):
@@ -1090,6 +1171,7 @@ def build():
         m = m_body(b)
         o = o_body(b)
         compare(name, m, o)
+        trace(name, b, m)
         per, total = digests(m)
         entry = expected_entry(o, per, total)
         finish_samples(b, entry)

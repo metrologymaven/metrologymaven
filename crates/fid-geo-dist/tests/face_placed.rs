@@ -9,7 +9,7 @@ mod solids;
 #[path = "../../fid-geo-cad/tests/common/torus.rs"]
 mod torus;
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 
 use fid_geo_cad::Sense;
 use fid_geo_dist::{
@@ -27,6 +27,7 @@ const TOL_MM: f64 = 1e-6;
 fn at_apex(shape: Shape, l: [f64; 3]) -> bool {
     match shape {
         Shape::Cone(r, 0.0, h) => l[0].hypot(l[1]) * r <= (l[2] - h) * h,
+        Shape::HalfCone(r, h) => l[0].hypot(l[1].max(0.0)) * r <= (l[2] - h) * h,
         _ => false,
     }
 }
@@ -298,4 +299,27 @@ fn whole_balls() {
     check(Shape::Ball(17.0, 0.0, 2.0));
     check(Shape::Ball(17.0, 1.1, 4.0));
     check(Shape::Ball(17.0, FRAC_PI_2, 0.7));
+}
+
+/// Round angles, first of all without a placement: seams that run through a pole, half cones.
+#[test]
+fn special_positions() {
+    let angles = [0.0, FRAC_PI_6, FRAC_PI_2, PI];
+    let mut shapes = vec![
+        Shape::HalfCone(5.0, 9.0),
+        Shape::Slit(17.0, -1.0, 2.0),
+        Shape::Slit(17.0, -2.0, 2.0),
+        Shape::Slit(17.0, -PI, FRAC_PI_2),
+        Shape::Pin(530.0, 600.0, FRAC_PI_6, 0.0),
+    ];
+    for tilt in angles {
+        for lean in angles {
+            shapes.extend([Shape::Ball(17.0, tilt, lean), Shape::Pin(5.0, 12.0, tilt, lean)]);
+        }
+    }
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(5)).collect();
+    for shape in shapes {
+        let bad = faults(shape, &places, 40);
+        assert!(bad.is_empty(), "{shape:?}: {} faults, first {}", bad.len(), bad[0]);
+    }
 }

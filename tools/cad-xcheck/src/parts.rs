@@ -100,7 +100,11 @@ impl Part {
                 let a = PI * (r + q) * (h * h + (r - q) * (r - q)).sqrt() + PI * (r * r + q * q);
                 ex(v, a, if q == 0.0 { [2, 2, 2] } else { [3, 3, 2] })
             }
-            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => {
+            Shape::HalfCone(r, h) => {
+                let a = PI * r * r / 2.0 + r * h + PI * r * r.hypot(h) / 2.0;
+                ex(PI * r * r * h / 6.0, a, [3, 4, 3])
+            }
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => {
                 ex(4.0 * PI * r * r * r / 3.0, 4.0 * PI * r * r, [1, 1, 2])
             }
             Shape::Torus(m, r) => ex(2.0 * PI * PI * m * r * r, 4.0 * PI * PI * m * r, [1, 2, 1]),
@@ -164,7 +168,15 @@ impl Part {
             Shape::Box(a, b, c) => primitive::block(&f, Vec3::new(a, b, c), "p"),
             Shape::Cylinder(r, h) => primitive::cylinder(&f, r, h, "p"),
             Shape::Cone(r, t, h) => primitive::cone(&f, r, t, h, "p"),
-            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => primitive::sphere(&f, r, "p"),
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => {
+                primitive::sphere(&f, r, "p")
+            }
+            Shape::HalfCone(r, h) => {
+                let cone = primitive::cone(&f, r, 0.0, h, "p").map_err(err)?;
+                let g = f.translated(f.dir_to_world(Vec3::new(-2.0 * r, -2.0 * r, -h)));
+                let cut = primitive::block(&g, Vec3::new(4.0 * r, 2.0 * r, 3.0 * h), "h").map_err(err)?;
+                boolean::difference(&cone, &cut)
+            }
             Shape::Torus(m, r) => primitive::torus(&f, m, r, "p"),
             Shape::Plate(a, b, c, cx, cy, r) => {
                 let plate = primitive::block(&f, Vec3::new(a, b, c), "p").map_err(err)?;

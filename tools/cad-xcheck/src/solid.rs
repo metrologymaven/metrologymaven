@@ -1,5 +1,7 @@
 //! Checks 3 (whole bodies: signed distance and rays) and 4 (tessellation).
 
+use std::f64::consts::{FRAC_PI_2, PI};
+
 use fid_geo_cad::{
     derive_pcurves, mesh_face, tessellate_edges, validate, Body, EdgeTessParams, FaceMeshParams, Sense, VertexRef,
     DEFAULT_TOL_M,
@@ -20,7 +22,7 @@ use crate::{
     parts::{
         metres,
         torus::{holds, torus_face, Rect},
-        v3, Part, Shape, IDENTITY, P3, SKEW,
+        turns, v3, Part, Shape, IDENTITY, P3, SKEW,
     },
     report::{dist, Report, Rng, Who, T_FACE, T_LIN},
     stepx::{compose, Refer},
@@ -284,18 +286,15 @@ pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
         let shape = match k % 4 {
             0 => Shape::Cone(10.0, 0.0, 10.0 * [0.1f64, 1.0, 5.0][k as usize / 4 % 3].to_radians().tan()),
             // The ball's poles on its rim.
-            1 => Shape::Pin(5.0, 12.0, std::f64::consts::FRAC_PI_2, rng.within(0.0, 6.0)),
+            1 => Shape::Pin(5.0, 12.0, FRAC_PI_2, rng.within(0.0, 6.0)),
             _ => Shape::Pin(5.0, 12.0, rng.within(0.1, 3.0), rng.within(0.0, 6.0)),
         };
         let part =
             Part { name: "part", shape, at: crate::parts::Place::turned([k % 5, 1 + k % 3, k % 7 - 3, 1 + k / 6]) };
-        let o = part.body()?;
-        let t = target(&o.body)?;
-        let own = part.springrep()?;
-        let (near, rays) = (Nearest::boundary(&own).map_err(err)?, Rays::new(&own).map_err(err)?);
         let top = part.local_box()[1][2];
+        let mut points = Vec::new();
         for i in 0..30 {
-            let l = if i % 3 == 0 {
+            points.push(if i % 3 == 0 {
                 // From 0.1 um to 10 mm above the tip, and as far below it as the part goes.
                 let by = 10f64.powf(rng.within(-4.0, 1.0));
                 [0.0, 0.0, if i % 6 == 0 || by > 0.9 * top { top + by } else { top - by }]
@@ -304,33 +303,79 @@ pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
                 [rng.within(0.0, 8.0), 0.0, top + rng.within(-5.0, 5.0)]
             } else {
                 rng.point(part.local_box(), 5.0)
-            };
-            let (p, x) = (part.at.point(l), part.sdf(l));
-            let here = || format!("{shape:?}, placement {k}, query local {l:?}, exact {x}");
-            let (dist_id, side_id) =
-                ("3 flat cones and ball ends: distance", "3 flat cones and ball ends: inside or outside, where stated");
-            match project(&t, p, None) {
-                Ok(Some(h)) => {
-                    r.diff(dist_id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
-                    let sign = match h.sign {
-                        HitSign::Cad(SignStatus::Outside) => Some(false),
-                        HitSign::Cad(SignStatus::Inside) => Some(true),
-                        _ => None,
-                    };
-                    if let (Some(inside), true) = (sign, x.abs() > T_FACE) {
-                        r.yes(side_id, Who::Ours, inside == (x < 0.0), here);
-                    }
+            });
+        }
+        beside_springrep(r, &part, "flat cones and ball ends", &points)?;
+    }
+    Ok(())
+}
+
+/// Our distance and side and springrep's at points of the part's own frame, against the exact ones.
+fn beside_springrep(r: &mut Report, part: &Part, name: &str, points: &[P3]) -> Res<()> {
+    let o = part.body()?;
+    let t = target(&o.body)?;
+    let own = part.springrep()?;
+    let (near, rays) = (Nearest::boundary(&own).map_err(err)?, Rays::new(&own).map_err(err)?);
+    let (dist_id, side_id) = (format!("3 {name}: distance"), format!("3 {name}: inside or outside, where stated"));
+    for &l in points {
+        let (p, x) = (part.at.point(l), part.sdf(l));
+        let here = || format!("{:?}, {:?}, query local {l:?}, exact {x}", part.shape, part.at);
+        match project(&t, p, None) {
+            Ok(Some(h)) => {
+                r.diff(&dist_id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
+                let sign = match h.sign {
+                    HitSign::Cad(SignStatus::Outside) => Some(false),
+                    HitSign::Cad(SignStatus::Inside) => Some(true),
+                    _ => None,
+                };
+                if let (Some(inside), true) = (sign, x.abs() > T_FACE) {
+                    r.yes(&side_id, Who::Ours, inside == (x < 0.0), here);
                 }
-                e => r.refused(dist_id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
             }
-            match near.to(v3(p)) {
-                Ok(c) => r.diff(dist_id, Who::Springrep, c.distance - x.abs(), T_FACE, "mm", here),
-                Err(e) => r.diff(dist_id, Who::Springrep, f64::NAN, T_FACE, "mm", || format!("{} {e}", here())),
+            e => r.refused(&dist_id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
+        }
+        match near.to(v3(p)) {
+            Ok(c) => r.diff(&dist_id, Who::Springrep, c.distance - x.abs(), T_FACE, "mm", here),
+            Err(e) => r.diff(&dist_id, Who::Springrep, f64::NAN, T_FACE, "mm", || format!("{} {e}", here())),
+        }
+        if x.abs() > T_FACE {
+            let want = if x < 0.0 { Side::Inside } else { Side::Outside };
+            r.yes(&side_id, Who::Springrep, rays.side(v3(p)) == want, here);
+        }
+    }
+    Ok(())
+}
+
+/// Balls, ball ends and half cones whose edges run through the poles of their surfaces or end
+/// there, unturned and with round angles, as CAD systems write them. Random placements miss the
+/// exact ties that these have.
+pub fn special_positions(r: &mut Report) -> Res<()> {
+    let angles = [0.0, PI / 6.0, FRAC_PI_2, PI];
+    let mut shapes = vec![
+        Shape::HalfCone(5.0, 9.0),
+        Shape::Slit(17.0, -1.0, 2.0),
+        // Through both poles.
+        Shape::Slit(17.0, -2.0, 2.0),
+        Shape::Slit(17.0, -PI, FRAC_PI_2),
+        Shape::Pin(530.0, 600.0, PI / 6.0, 0.0),
+    ];
+    for tilt in angles {
+        for lean in angles {
+            shapes.extend([Shape::Ball(17.0, tilt, lean), Shape::Pin(5.0, 12.0, tilt, lean)]);
+        }
+    }
+    let mut rng = Rng::new("special positions");
+    for shape in shapes {
+        // Turned, too: rounding then decides the ties.
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(4)) {
+            let part = Part { name: "part", shape, at };
+            let mut points = vec![[-0.811, 0.743, 8.9325]];
+            for i in 0..15 {
+                let l = rng.point(part.local_box(), 5.0);
+                // Every third one in the plane of the edges.
+                points.push(if i % 3 == 0 { [l[0], 0.0, l[2]] } else { l });
             }
-            if x.abs() > T_FACE {
-                let want = if x < 0.0 { Side::Inside } else { Side::Outside };
-                r.yes(side_id, Who::Springrep, rays.side(v3(p)) == want, here);
-            }
+            beside_springrep(r, &part, "special positions", &points)?;
         }
     }
     Ok(())

@@ -60,6 +60,12 @@
 //! reference is the coedge's first vertex instead. The first vertex of a coedge is unwrapped
 //! against the end of the previous coedge of its loop (see loops below), if any.
 //!
+//! A curve through a pole can turn half a period either way there, and rounding may decide which.
+//! So that the two uses of an edge agree, a coedge whose curve leaves a singular vertex between its
+//! ends is always the forward polyline of the curve (from its own first vertex, no reference),
+//! walked back for a `Reversed` use, and moved as a whole by the periods that bring its first
+//! vertex nearest the reference.
+//!
 //! **Refinement.** Segments are processed left to right from a stack. A segment `(L, R)` is
 //! accepted when the surface image of its uv midpoint `(A + R) * 0.5` lies within `tol_m` of
 //! `C((t_L + t_R) * 0.5)`; otherwise the midpoint parameter is sampled, inverted and the two
@@ -628,6 +634,44 @@ fn derive(
     tol: f64,
     reference: Option<[f64; DIM]>,
 ) -> Result<TrimCurve, Fail> {
+    let (mut out, turned) = sweep(s, c, range, reversed, tol, reference)?;
+    if turned && (reversed || reference.is_some()) {
+        // Every way across a pole is valid and the choice can hang on the last bit, so both uses
+        // of an edge take it from the same computation.
+        out = sweep(s, c, range, false, tol, None)?.0;
+        if reversed {
+            out.uv.reverse();
+            out.t.reverse();
+        }
+        let mut turns = [0.0; DIM];
+        if let (Some(r), Some(f)) = (reference, out.uv.first()) {
+            for (i, k) in turns.iter_mut().enumerate() {
+                if let Some(p) = s.periods()[i] {
+                    *k = floor((r[i] - f[i]) / p + 0.5) * p;
+                }
+            }
+        }
+        for q in out.uv.iter_mut() {
+            for (x, k) in q.iter_mut().zip(turns) {
+                if k != 0.0 {
+                    *x += k;
+                }
+            }
+        }
+    }
+    Ok(TrimCurve::Derived { uv: out.uv, t: out.t, max_dev_m: out.max_dev })
+}
+
+/// The polyline in the sweep direction, and whether it leaves a singular vertex inside the curve
+/// in a periodic direction (a pole or an apex).
+fn sweep(
+    s: Surf<'_>,
+    c: &CurveDef,
+    range: [f64; 2],
+    reversed: bool,
+    tol: f64,
+    reference: Option<[f64; DIM]>,
+) -> Result<(Out, bool), Fail> {
     let periods = s.periods();
     // 1. The 17 initial samples, all of them, so a failure reports the worst distance.
     let mut init: Vec<Raw> = Vec::with_capacity(INITIAL_SAMPLES);
@@ -695,6 +739,7 @@ fn derive(
     }
 
     // 3. Left-to-right refinement.
+    let mut turned = false;
     while let Some(r) = stack.pop() {
         let mut r_uv = r.uv;
         for i in 0..DIM {
@@ -725,6 +770,7 @@ fn derive(
             l_q = r.q;
             l_uv = r_uv;
             l_sing = r.sing;
+            turned |= !stack.is_empty() && (0..DIM).any(|i| l_sing[i] && periods[i].is_some());
             continue;
         }
         let best = larger(out.max_dev, dm);
@@ -744,7 +790,7 @@ fn derive(
         stack.push(Raw { depth: r.depth + 1, ..r });
         stack.push(m);
     }
-    Ok(TrimCurve::Derived { uv: out.uv, t: out.t, max_dev_m: out.max_dev })
+    Ok((out, turned))
 }
 
 /// Derives the pcurve of one coedge in its own chart (no loop context), ignoring any imported

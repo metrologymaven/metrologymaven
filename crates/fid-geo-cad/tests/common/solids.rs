@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use fid_geo_cad::{Body, BodyBuilder, CurveDef, CurveParams, Frame, Sense, SurfaceDef, SurfaceParams};
 use fid_geo_nurbs::{NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
@@ -148,10 +148,24 @@ pub enum Shape {
     Ball(f64, f64, f64),
     /// Ball without any edge.
     Whole(f64),
+    /// Ball on z whose only edge is an arc of its meridian y = 0, between two angles from +x
+    /// towards +z (radians). Beyond a right angle the arc runs through a pole.
+    Slit(f64, f64, f64),
+    /// The half `y >= 0` of a pointed cone: bottom radius, height. No seam; two edges and both
+    /// ends of the round face meet at the apex.
+    HalfCone(f64, f64),
     /// Pin on z from 0 with a ball end: radius, length to the ball's centre, and the angle from the
     /// pin's axis to that of the ball's surface and the direction in which it leans (radians). At 0
     /// the seam is a meridian of the ball.
     Pin(f64, f64, f64, f64),
+}
+
+/// [`Shape::HalfCone`] with the cone's frame at height `w` and its azimuth from `turn` radians.
+#[allow(dead_code)]
+pub fn half_cone(at: Place, r: f64, h: f64, w: f64, turn: f64) -> Res<Ours> {
+    let mut b = Topo::new(at);
+    b.half_cone(r, h, w, turn)?;
+    b.finish()
 }
 
 impl Shape {
@@ -164,7 +178,8 @@ impl Shape {
             }
             Shape::Cylinder(r, h) => r * q + h * d[2].max(0.0),
             Shape::Cone(r, t, h) => (r * q).max(t * q + h * d[2]),
-            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => r,
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => r,
+            Shape::HalfCone(r, h) => (r * if d[1] > 0.0 { q } else { d[0].abs() }).max(h * d[2]),
             Shape::Torus(m, r) => m * q + r,
             Shape::Fillet4(a, b, c, r, _) => {
                 a / 2.0 * d[0]
@@ -219,7 +234,18 @@ impl Shape {
             Shape::Box(a, b, c) => boxed([a / 2.0, b / 2.0, c / 2.0], [a / 2.0, b / 2.0, c / 2.0]),
             Shape::Cylinder(r, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [r, h], [0.0, h]]),
             Shape::Cone(r, t, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [t, h], [0.0, h]]),
-            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => len(p) - r,
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => len(p) - r,
+            Shape::HalfCone(r, h) => {
+                let cone = polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [0.0, h]]);
+                if y < 0.0 {
+                    // The nearest point lies in the cut, the triangle in y = 0.
+                    polygon([x.abs(), z], &[[0.0, 0.0], [r, 0.0], [0.0, h]]).max(0.0).hypot(y)
+                } else if cone < 0.0 {
+                    cone.max(-y)
+                } else {
+                    cone
+                }
+            }
             Shape::Torus(m, r) => (rho - m).hypot(z) - r,
             Shape::Plate(a, b, c, cx, cy, r) => {
                 let outer = boxed([a / 2.0, b / 2.0, c / 2.0], [a / 2.0, b / 2.0, c / 2.0]);
@@ -300,6 +326,8 @@ impl Shape {
             }
             Shape::Sphere(r) => b.ball(r, [0.0, 0.0])?,
             Shape::Ball(r, tilt, lean) => b.ball(r, [tilt, lean])?,
+            Shape::Slit(r, from, to) => b.slit(r, [from, to])?,
+            Shape::HalfCone(r, h) => b.half_cone(r, h, 0.0, 0.0)?,
             Shape::Whole(r) => {
                 let s = b.leaning_sphere([0.0; 3], r, [0.0, 0.0])?;
                 b.face(s, Same, &[], None);
@@ -675,6 +703,30 @@ impl Topo {
         let seam = self.arc([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], r, [-FRAC_PI_2, FRAC_PI_2], s, n)?;
         let sf = self.leaning_sphere([0.0; 3], r, axis)?;
         self.face(sf, Same, &[vec![(seam, Same), (seam, Reversed)]], None);
+        Ok(())
+    }
+
+    fn slit(&mut self, r: f64, range: [f64; 2]) -> Res<()> {
+        let [s, n] = range.map(|a| self.vertex([r * a.cos(), 0.0, r * a.sin()]));
+        let arc = self.arc([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], r, range, s, n)?;
+        let sf = self.leaning_sphere([0.0; 3], r, [0.0, 0.0])?;
+        self.face(sf, Same, &[vec![(arc, Same), (arc, Reversed)]], None);
+        Ok(())
+    }
+
+    /// The cone's frame stands at height `w`; its azimuth starts at `turn` radians from x.
+    fn half_cone(&mut self, r: f64, h: f64, w: f64, turn: f64) -> Res<()> {
+        let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (a, b, t) = (self.vertex([r, 0.0, 0.0]), self.vertex([-r, 0.0, 0.0]), self.vertex([0.0, 0.0, h]));
+        let arc = self.arc([0.0; 3], z, x, r, [0.0, PI], a, b)?;
+        let (base, at, bt) = (self.line(b, a)?, self.line(a, t)?, self.line(b, t)?);
+        self.plane([0.0; 3], [0.0, 0.0, -1.0], x, &[vec![(base, Reversed), (arc, Reversed)]])?;
+        self.plane([0.0; 3], [0.0, -1.0, 0.0], x, &[vec![(base, Same), (at, Same), (bt, Reversed)]])?;
+        let frame = self.frame([0.0, 0.0, w], [0.0, 0.0, -1.0], [turn.cos(), turn.sin(), 0.0]);
+        let cone = SurfaceParams::Cone { frame, radius: r * (1.0 - w / h) / 1000.0, half_angle: (r / h).atan() };
+        let s = SurfaceDef::analytic(cone).map_err(err)?;
+        let extent = Span::Axial((1e-6 - h + w) / 1000.0, w / 1000.0);
+        self.face(s, Same, &[vec![(arc, Same), (bt, Same), (at, Reversed)]], Some(extent));
         Ok(())
     }
 

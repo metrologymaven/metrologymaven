@@ -14,7 +14,7 @@ use fid_geo_cad::{
 };
 use fid_geo_nurbs::{invert_surface, Curve, NurbsSurface, NurbsSurfaceParts, Status, Surface};
 
-const FIXTURES: [&str; 10] = [
+const FIXTURES: [&str; 11] = [
     "plate_with_hole_nopcurve",
     "plate_with_hole_offset",
     "cylinder_band",
@@ -23,6 +23,7 @@ const FIXTURES: [&str; 10] = [
     "sphere_meridian",
     "sphere_pole_straddle",
     "sphere_pole_miss",
+    "sphere_slit_poles",
     "cone_apex_sector",
     "torus_tubes",
 ];

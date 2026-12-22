@@ -42,8 +42,14 @@
 //!   the second use is lifted one period to the side where the material lies: with material
 //!   on the left of the first use (on the right for a `Reversed` face), going `+v` puts it at
 //!   `-P` in `u`. A coincident use that does not move along the axis, or two uses that run the
-//!   same way, are [`Undecidable::SeamCoincident`]. A slit has the face on both sides, so its two
-//!   uses, one walked back on the other, cancel in every crossing count and are left out of the
+//!   same way, are [`Undecidable::SeamCoincident`]. Two uses that run opposite ways must be the same
+//!   curve, `k` periods apart from end to end: they are compared at the parameters of all their
+//!   vertices, each interpolated linearly between its own. Two derived uses may differ by 4 times
+//!   the curve tolerance in space (`|S_i| |d_i|`), a pair with an imported one by
+//!   [`SEAM_GAP_M`], and neither by more than a quarter period, except where that is within
+//!   the first bound (next to a pole). Any other pair is [`Undecidable::SeamCoincident`]: its
+//!   ends may agree although a part of it runs a period beside the other. A slit has the face on
+//!   both sides, so its two uses, one walked back on the other, cancel in every crossing count and are left out of the
 //!   counted cycle like a seam's: a ball whose seam is no meridian of its surface has nothing
 //!   else on its loop and is the whole sphere. The lift is carried
 //!   along the loop up to the next coedge that starts at a pole or an apex (`|S_p| <= 2^-40
@@ -207,6 +213,9 @@ use exact::Shifted;
 pub const DEFAULT_FLATTEN_TOL_M: f64 = DEFAULT_TOL_M / 4.0;
 /// Initial chords of a flattened NURBS pcurve.
 pub const FLATTEN_INITIAL: usize = 16;
+/// Largest distance in space between the two uses of a seam or slit when one of them is
+/// imported (metres) \[unverified as a survey of CAD writers\].
+pub const SEAM_GAP_M: f64 = 1e-5;
 /// Band resolution relative to `tol_m` (`2^-12`).
 pub const RESOLUTION_REL: f64 = 1.0 / 4096.0;
 /// Inflation of every Lipschitz bound (`1 + 2^-20`).
@@ -280,8 +289,8 @@ pub enum Undecidable {
     Winding { r#loop: LoopIx, periods: [i64; 2] },
     /// A seam on a doubly periodic surface.
     DoublyPeriodicSeam { coedge: CoedgeIx },
-    /// The two uses of a seam coincide and the first does not move along the ray, or both run
-    /// the same way.
+    /// The two uses of a seam coincide and the first does not move along the ray, both run the
+    /// same way, or they do not run the same number of periods apart from end to end.
     SeamCoincident { coedge: CoedgeIx },
     /// The loops wind more than once in total, or enclose an area too small for the accuracy of
     /// their curves, so the far end cannot be decided.
@@ -416,8 +425,13 @@ pub enum Rule {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Src {
-    Poly(Vec<[f64; DIM]>),
-    Nurbs { curve: Curve2, range: [f64; 2], reversed: bool },
+    /// Vertices and their edge parameters.
+    Poly(Vec<[f64; DIM]>, Vec<f64>),
+    Nurbs {
+        curve: Curve2,
+        range: [f64; 2],
+        reversed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,6 +441,7 @@ struct CoSrc {
     sense: Sense,
     /// Largest 3-D distance of the curve from its edge that PCURVE measured (0 when imported).
     dev: f64,
+    imported: bool,
     src: Src,
 }
 
@@ -647,7 +662,7 @@ fn flatten(
     reversed: bool,
     coedge: CoedgeIx,
     flat: f64,
-) -> Result<Vec<[f64; DIM]>, Undecidable> {
+) -> Result<(Vec<[f64; DIM]>, Vec<f64>), Undecidable> {
     let at = |t: f64| pcurve_point(p, t).map_err(|_| Undecidable::ImportedEval { coedge });
     let fail = Undecidable::Flatten { coedge };
     let n = FLATTEN_INITIAL;
@@ -661,7 +676,7 @@ fn flatten(
     let j0 = if reversed { n } else { 0 };
     let t0 = grid(range[0], range[1], j0, n);
     let mut left = (t0, at(t0)?);
-    let mut out = vec![left.1];
+    let (mut out, mut ts) = (vec![left.1], vec![left.0]);
     while let Some((tr, uvr, depth)) = stack.pop() {
         let tm = (left.0 + tr) * 0.5;
         let mid = [(left.1[0] + uvr[0]) * 0.5, (left.1[1] + uvr[1]) * 0.5];
@@ -670,6 +685,7 @@ fn flatten(
         let d = dist3(on, chord).ok_or(fail)?;
         if d <= flat {
             out.push(uvr);
+            ts.push(tr);
             left = (tr, uvr);
             continue;
         }
@@ -679,7 +695,7 @@ fn flatten(
         stack.push((tr, uvr, depth + 1));
         stack.push((tm, at(tm)?, depth + 1));
     }
-    Ok(out)
+    Ok((out, ts))
 }
 
 /// One coedge's trimming source.
@@ -690,16 +706,20 @@ fn coedge_source(body: &Body, pcurves: &Pcurves, cx: CoedgeIx) -> Result<CoSrc, 
     let reversed = ce.sense() == Sense::Reversed;
     let mut dev = 0.0;
     let src = match pcurves.curves.get(cx.index()).ok_or(missing)? {
-        Ok(TrimCurve::Derived { uv, max_dev_m, .. }) => {
+        Ok(TrimCurve::Derived { uv, t, max_dev_m }) => {
             dev = *max_dev_m;
-            Src::Poly(uv.clone())
+            Src::Poly(uv.clone(), t.clone())
         }
         Ok(TrimCurve::Imported(p)) => {
             let range = edge.param_range();
             if p.as_line().is_some() {
                 let at = |t: f64| pcurve_point(p, t).map_err(|_| Undecidable::ImportedEval { coedge: cx });
                 let (a, b) = (at(range[0])?, at(range[1])?);
-                Src::Poly(if reversed { vec![b, a] } else { vec![a, b] })
+                if reversed {
+                    Src::Poly(vec![b, a], vec![range[1], range[0]])
+                } else {
+                    Src::Poly(vec![a, b], range.to_vec())
+                }
             } else {
                 Src::Nurbs { curve: p.clone(), range, reversed }
             }
@@ -709,12 +729,16 @@ fn coedge_source(body: &Body, pcurves: &Pcurves, cx: CoedgeIx) -> Result<CoSrc, 
         }
         Err(_) => return Err(missing),
     };
-    Ok(CoSrc { cx, edge: ce.edge().index(), sense: ce.sense(), dev, src })
+    let imported = matches!(pcurves.curves.get(cx.index()), Some(Ok(TrimCurve::Imported(_))));
+    Ok(CoSrc { cx, edge: ce.edge().index(), sense: ce.sense(), dev, imported, src })
 }
 
 /// A coedge's chart vertices with its coedge, edge and seam flag.
 struct Part {
     pts: Vec<ChartPoint>,
+    /// Edge parameters of `pts`.
+    ts: Vec<f64>,
+    imported: bool,
     cx: CoedgeIx,
     edge: usize,
     sense: Sense,
@@ -724,6 +748,23 @@ struct Part {
     /// Second use of a seam or slit: the ends of the first use, walked back, for the counted cycle.
     from: Option<ChartPoint>,
     to: Option<ChartPoint>,
+}
+
+impl Part {
+    /// The chart point at edge parameter `t`, linear between the vertices.
+    fn at(&self, t: f64, per: &[Option<f64>; DIM]) -> Option<[f64; DIM]> {
+        let up = self.ts.first()? <= self.ts.last()?;
+        // The last segment that starts at or before `t` in the direction of travel.
+        let k = self.ts.partition_point(|&x| if up { x <= t } else { x >= t });
+        let j = k.clamp(1, self.ts.len().checked_sub(1)?.max(1));
+        let (a, b) = (self.pts.get(j - 1)?.approx(per), self.pts.get(j)?.approx(per));
+        let (ta, tb) = (*self.ts.get(j - 1)?, *self.ts.get(j)?);
+        if tb == ta {
+            return Some(b);
+        }
+        let w = (t - ta) / (tb - ta);
+        Some(core::array::from_fn(|i| a[i] + (b[i] - a[i]) * w))
+    }
 }
 
 /// Whether every vertex lies on a period line `lo + j P` (within `2^-40 P`) in each periodic
@@ -909,8 +950,8 @@ impl TrimIndex {
             let mut row: Vec<Part> = Vec::with_capacity(lp.coedges.len());
             let mut prev_end: Option<[f64; DIM]> = None;
             for c in &lp.coedges {
-                let mut base = match &c.src {
-                    Src::Poly(v) => v.clone(),
+                let (mut base, ts) = match &c.src {
+                    Src::Poly(v, t) => (v.clone(), t.clone()),
                     Src::Nurbs { curve, range, reversed } => {
                         flatten(s, &per, &self.domain, curve, *range, *reversed, c.cx, flat)?
                     }
@@ -942,7 +983,8 @@ impl TrimIndex {
                 // The continuity reference excludes the loop offset, like the shift itself.
                 prev_end = pts.last().map(|p| ChartPoint { x: p.x, k: kc }.approx(&per));
                 let (seam, slit, from, to) = (false, false, None, None);
-                row.push(Part { pts, cx: c.cx, edge: c.edge, sense: c.sense, seam, slit, from, to });
+                let imported = c.imported;
+                row.push(Part { pts, ts, imported, cx: c.cx, edge: c.edge, sense: c.sense, seam, slit, from, to });
             }
             parts.push(row);
         }
@@ -971,6 +1013,11 @@ impl TrimIndex {
                     }
                 }
                 let apart = away != [0, 0];
+                if pa.sense != pb.sense
+                    && !(self.beside(s, pa, pb, away) && self.beside(s, pb, pa, away.map(|k| 0 - k)))
+                {
+                    return Err(Undecidable::SeamCoincident { coedge: pb.cx });
+                }
                 // Coincident uses (k = 0) are a seam only when the edge lies on a period line
                 // (every vertex of the first use within 2^-40 P of the domain start plus whole
                 // periods): otherwise they are a slit, ordinary boundary on both uses.
@@ -1080,6 +1127,26 @@ impl TrimIndex {
         };
         let roots = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
         Ok(Asm { segments: segs, cycle, winds, lifts, roots, lo, hi, rule })
+    }
+
+    /// Whether `b` runs `away` periods beside `a` at every vertex of `a` (module docs, seams).
+    fn beside(&self, s: Surf<'_>, a: &Part, b: &Part, away: [i64; DIM]) -> bool {
+        let near = 4.0 * self.curve_tol();
+        let gap = if a.imported || b.imported { larger(near, SEAM_GAP_M) } else { near };
+        if a.pts.len() != a.ts.len() || b.pts.len() != b.ts.len() {
+            return false;
+        }
+        a.pts.iter().zip(&a.ts).all(|(p, &t)| {
+            let x = p.approx(&self.periods);
+            let Some(y) = b.at(t, &self.periods) else { return false };
+            let Some(speed) = s.speeds(clamped(&self.periods, &self.domain, x)) else { return false };
+            (0..DIM).all(|i| {
+                let period = self.periods[i];
+                let d = abs((y[i] - x[i]) - period.map_or(0.0, |p| away[i] as f64 * p));
+                let far = speed[i] * d;
+                far <= near || (far <= gap && period.is_none_or(|p| d <= 0.25 * p))
+            })
+        })
     }
 
     /// Carries the seam lifts of one loop along it, so that the loop only jumps a period where
