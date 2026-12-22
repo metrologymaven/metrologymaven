@@ -5,6 +5,7 @@
 //! field every colour comes from the committed field, the committed colour map and the kernel's
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
+mod export;
 use crate::{
     scan::{Host, Snapshot},
     sources::ProjectParts,
@@ -50,7 +51,7 @@ use fid_view::{
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, Projection, ViewState},
 };
-use fid_view_defs::capture::{ATTACH_SEGMENT, RENDER_ANIMATION};
+use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -160,25 +161,25 @@ struct Subject {
     about: BTreeMap<String, V>,
 }
 
+fn mean(of: &[Vertex]) -> Vertex {
+    let sum = |f: fn(&Vertex) -> Point| -> Point { std::array::from_fn(|k| of.iter().map(|v| f(v)[k]).sum::<f64>()) };
+    let n = of.len().max(1) as f64;
+    Vertex::at(sum(|v| v.position).map(|x| x / n), unit(sum(|v| v.normal)))
+}
+
 fn bounds(scene: &Scene) -> Option<BoundingSphere> {
-    let points = scene
+    let points: Vec<Point> = scene
         .meshes
         .iter()
         .flat_map(|m| m.vertices.iter().map(|v| v.position))
-        .chain(scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position)));
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in points {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    BoundingSphere::from_aabb(lo, hi)
+        .chain(scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position)))
+        .collect();
+    BoundingSphere::from_points(&points)
 }
 
 /// The actual geometry of a deviation field, placed by the alignment of the comparison and
-/// coloured by its committed colour map. A mesh triangle takes the middle one of the bands of its
-/// three measured vertices, and the colour of no value if any of them has none.
+/// coloured by its committed colour map. Every spot of a mesh has the band of the nearest of the
+/// three measured points of its triangle, so no colour is shown that no point has.
 fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx) -> Result<Subject, Refusal> {
     let refuse = |s: &str| Refusal(missing(s));
     let id = Uuid::parse(id).map_err(|_| Refusal(bad("unknown_field")))?;
@@ -229,20 +230,31 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
         let mut vertices = Vec::with_capacity(corners.len() * 3);
         let mut triangles = Vec::with_capacity(corners.len());
         for (i, (corner, normal)) in corners.iter().zip(normals).enumerate() {
+            let sub_id = narrow(i as u64)?;
             let mut of = [NO_DATA; 3];
-            let first = narrow(vertices.len() as u64)?;
-            for ((b, &c), n) in of.iter_mut().zip(corner).zip(normal) {
+            let mut v = [Vertex::at([0.; 3], [0.; 3]); 3];
+            for (((b, &c), n), v) in of.iter_mut().zip(corner).zip(normal).zip(&mut v) {
                 *b = *binned.bins.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?;
-                vertices.push(Vertex::at(*points.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?, n));
+                *v = Vertex::at(*points.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?, n);
             }
-            of.sort_unstable();
-            // The marker of no value sorts last.
-            let bin = if of[2] == NO_DATA { NO_DATA } else { of[1] };
-            triangles.push(Triangle {
-                id: [rid, narrow(i as u64)?],
-                corners: [first, first + 1, first + 2],
-                colour: colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?,
-            });
+            let mut face = |bin: u16, shown: [Vertex; 3]| {
+                let first = narrow(vertices.len() as u64)?;
+                vertices.extend(shown);
+                let colour = colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?;
+                triangles.push(Triangle { id: [rid, sub_id], corners: [first, first + 1, first + 2], colour });
+                Ok::<_, Refusal>(())
+            };
+            if of[0] == of[1] && of[1] == of[2] {
+                face(of[0], v)?;
+                continue;
+            }
+            // Each corner has the third of the triangle up to the middles of its two sides.
+            let centre = mean(&v);
+            for k in 0..3 {
+                let (before, after) = (mean(&[v[(k + 2) % 3], v[k]]), mean(&[v[k], v[(k + 1) % 3]]));
+                face(of[k], [v[k], after, centre])?;
+                face(of[k], [v[k], centre, before])?;
+            }
         }
         scene.meshes.push(Mesh {
             entity: *actual,
@@ -605,6 +617,8 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         let id = format!("{}@{}", def.id, def.major);
         let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
             Box::new(Attach(parts.scan.clone()))
+        } else if id == EXPORT_MEDIA {
+            Box::new(export::Export::new(parts))
         } else {
             Box::new(Animation {
                 viewer: Interactive::new(parts, id),

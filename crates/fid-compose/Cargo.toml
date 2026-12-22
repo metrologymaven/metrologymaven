@@ -16,8 +16,11 @@ path = "src/bin/fid.rs"
 fid-view = { path = "../fid-view" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
 fid-geo-types = { path = "../fid-geo-types" }
+fid-dep = { path = "../fid-dep" }
 fid-jobs = { path = "../fid-jobs" }
 fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
@@ -35,7 +38,6 @@ fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
-fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
@@ -94,6 +96,8 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 [dev-dependencies]
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
+# Reads a stored frame back in tests/capture.rs.
+png = "0.18"
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
 # AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).

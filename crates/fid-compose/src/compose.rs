@@ -515,7 +515,13 @@ impl Composition {
             load(namespace, &mut inputs)?;
         }
         let base = Arc::new(base);
-        let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
+        let scan_host = crate::scan::Host::new(
+            namespace,
+            inputs,
+            Arc::clone(&base),
+            Arc::clone(&scan),
+            Arc::clone(&self.free.inspection),
+        )?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {

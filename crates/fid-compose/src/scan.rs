@@ -1,7 +1,7 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, ProjectParts};
+use crate::{compose::invariant, scan_mesh, ProjectParts};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -15,6 +15,7 @@ use fid_geo_cmd::{
     scan_def::{obj, text},
     valued, TreeEntry,
 };
+use fid_geo_frame::Rigid;
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
@@ -73,6 +74,8 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    /// What committed alignments are read with.
+    inspection: Arc<crate::inspection::Inputs>,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -168,6 +171,7 @@ impl Host {
             principal: PrincipalKind::Script,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
+            poses: BTreeMap::new(),
         };
         state.restore(view)?;
         Ok(state)
@@ -178,11 +182,12 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
+        inspection: Arc<crate::inspection::Inputs>,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        Ok(Self { inputs, geometry, store, inspection, display: Mutex::new(None) })
     }
 }
 
@@ -259,6 +264,8 @@ struct Projection<'a> {
     principal: PrincipalKind,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
+    /// Poses of committed alignments, as bound by the call or its record.
+    poses: BTreeMap<Uuid, Rigid>,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -300,8 +307,10 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> =
-            ["cloud", "element", "actual", "reference"].iter().filter_map(|key| member(params, key)).collect();
+        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh"]
+            .iter()
+            .filter_map(|key| member(params, key))
+            .collect();
         if let Some(V::Arr(scans)) = member(params, "scans") {
             candidates.extend(scans);
         }
@@ -309,6 +318,10 @@ impl Projection<'_> {
         for value in candidates {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
+            if let Some(key) = scan_mesh::current(view, self.project.namespace, &handle)? {
+                bindings.insert(s.clone(), text(key.as_str()));
+                continue;
+            }
             let entity = EntityId::new(s)?;
             if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
                 continue;
@@ -319,14 +332,32 @@ impl Projection<'_> {
             let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
             bindings.insert(s.clone(), text(key.as_str()));
         }
+        // An alignment command's result is bound by its pose: a later change to that alignment
+        // must not change what this comparison was computed with.
+        if let Some(V::Str(s)) = member(params, "alignment") {
+            let handle = Uuid::parse(s).map_err(|_| invalid())?;
+            if !self.project.elements.contains_key(&handle) {
+                if let Some(pose) = scan_mesh::pose(view, &self.host.inspection, handle)? {
+                    bindings.insert(s.clone(), scan_mesh::pose_value(&pose));
+                }
+            }
+        }
         Ok(V::Obj(bindings))
     }
 
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
         for (handle, key) in bindings {
-            let V::Str(key) = key else { return Err(mismatch()) };
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
+            if let V::Arr(_) = key {
+                self.poses.insert(handle, scan_mesh::pose_of(key).ok_or_else(mismatch)?);
+                continue;
+            }
+            let V::Str(key) = key else { return Err(mismatch()) };
+            if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
+                self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
+                continue;
+            }
             let entity =
                 view.entity(&EntityId::new(key)?).filter(|e| e.kind == POINT_SET_VALUE_KIND).ok_or_else(mismatch)?;
             let frame = FrameRef::from_bytes(*id(entity.body, "frame")?.as_bytes());
@@ -367,6 +398,26 @@ impl Projection<'_> {
             };
             self.project.elements.insert(key, element);
         }
+        Ok(())
+    }
+
+    /// A bound pose maps the frame of the actual to that of the nominal, the two this call names.
+    fn placed(&mut self, params: &V) -> Result<(), HandlerError> {
+        let Some(V::Str(s)) = member(params, "alignment") else { return Ok(()) };
+        let handle = Uuid::parse(s).map_err(|_| invalid())?;
+        let Some(&pose) = self.poses.get(&handle) else { return Ok(()) };
+        let frame = |key: &str| -> Result<FrameRef, HandlerError> {
+            match self.project.elements.get(&id(params, key)?) {
+                Some(Element::Cloud(c)) => Ok(c.data.frame()),
+                Some(Element::Cad { frame, .. }) => Ok(*frame),
+                Some(Element::Mesh(m)) => Ok(m.frame()),
+                Some(Element::DerivedMesh(m)) => Ok(m.mesh().frame()),
+                _ => Err(invalid()),
+            }
+        };
+        let nominal = if member(params, "nominal").is_some() { "nominal" } else { "reference" };
+        let alignment = Element::Alignment { from: frame("actual")?, to: frame(nominal)?, pose };
+        self.project.elements.insert(handle, alignment);
         Ok(())
     }
 
@@ -453,6 +504,7 @@ impl Projection<'_> {
     fn apply(&mut self, command: &str, params: &V, publish: bool, manifest: Option<&V>) -> Result<V, HandlerError> {
         self.poll()?;
         self.imported(params)?;
+        self.placed(params)?;
         let name = command.strip_suffix("@1").ok_or_else(invalid)?;
         let tool = name.replace('.', "_");
         let raw = encoded(params)?;
@@ -703,6 +755,7 @@ impl Command {
                 principal: PrincipalKind::Script,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
+                poses: BTreeMap::new(),
             }
         } else {
             host.project(view, ctx.cancel())?

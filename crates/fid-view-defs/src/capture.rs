@@ -4,6 +4,7 @@ use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 
 pub const RENDER_ANIMATION: &str = "capture.render_animation@1";
+pub const EXPORT_MEDIA: &str = "capture.export_media@1";
 pub const ATTACH_SEGMENT: &str = "capture.attach_segment@1";
 
 fn s(t: &str) -> V {
@@ -36,6 +37,8 @@ struct Spec {
     about: &'static str,
     determinism: &'static str,
     surfaces: &'static [&'static str],
+    /// Writes files into an export root (W1); otherwise a project change (W2).
+    exports: bool,
     params: V,
     result: V,
 }
@@ -47,9 +50,9 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("title", s(d.title)),
         ("description", s(d.about)),
         ("determinism", s(d.determinism)),
-        ("side_effect", s("W2")),
+        ("side_effect", s(if d.exports { "W1" } else { "W2" })),
         ("idempotency", s("none")),
-        ("undo", s("head_move")),
+        ("undo", s(if d.exports { "not_undoable" } else { "head_move" })),
         ("effects", list(&["ProjectOperation"])),
         ("algorithms", list(&[])),
         ("preconditions", list(&[])),
@@ -59,7 +62,7 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("cli_bare", V::Bool(false)),
         ("network", s("none")),
         ("web", s("available")),
-        ("fs_effect", s("none")),
+        ("fs_effect", s(if d.exports { "write_root" } else { "none" })),
         ("params_schema", d.params),
         ("result_schema", d.result),
         ("lifecycle", obj([("since", s("2026-12-22")), ("state", s("active"))])),
@@ -82,6 +85,7 @@ fn animation() -> Spec {
                 Give either turntable with axis, angle and frames, or views with frames_per_segment.",
         determinism: "D1",
         surfaces: &["cli", "mcp"],
+        exports: false,
         params: record(
             &["width", "height"],
             [
@@ -139,6 +143,7 @@ fn attach() -> Spec {
         about: "Internal: written by the video pipeline for every stored segment. Never invoked by a surface.",
         determinism: "D0",
         surfaces: &[],
+        exports: false,
         params: record(
             &["recording_id", "seq", "segment", "manifest", "source"],
             [
@@ -159,6 +164,53 @@ fn attach() -> Spec {
         result: record(&["segment"], [("segment", field("string", "SHA-256 of the attached segment."))]),
     }
 }
+fn export() -> Spec {
+    let pattern = |kind: &str, pattern: &str, about: &str| {
+        obj([("type", s(kind)), ("pattern", s(pattern)), ("maxLength", V::Num(65536.)), ("description", s(about))])
+    };
+    Spec {
+        id: "capture.export_media",
+        title: "Export recorded media",
+        about: "Copies stored frames, video segments, their manifests and the journal into an approved local export \
+                root. Never overwrites a file.",
+        determinism: "D0",
+        surfaces: &["cli", "mcp"],
+        exports: true,
+        params: record(
+            &["root", "items"],
+            [
+                ("root", pattern("string", "^[A-Za-z0-9_-]{1,64}$", "ID of an approved export root. Never a path.")),
+                (
+                    "items",
+                    pattern(
+                        "string",
+                        "^(all|(journal|sha256:[0-9a-f]{64})(,(journal|sha256:[0-9a-f]{64}))*)$",
+                        "all, or a comma-separated list of journal, animation manifest digests and segment digests.",
+                    ),
+                ),
+            ],
+        ),
+        result: record(
+            &["files"],
+            [(
+                "files",
+                obj([
+                    ("type", s("array")),
+                    (
+                        "items",
+                        record(
+                            &["name", "digest"],
+                            [
+                                ("name", field("string", "File name in the root.")),
+                                ("digest", field("string", "SHA-256 of the file.")),
+                            ],
+                        ),
+                    ),
+                ]),
+            )],
+        ),
+    }
+}
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    [animation(), attach()].into_iter().map(def).collect()
+    [animation(), attach(), export()].into_iter().map(def).collect()
 }

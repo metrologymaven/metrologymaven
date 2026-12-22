@@ -33,6 +33,7 @@ mod quality;
 mod quality_io;
 mod reads;
 pub mod scan;
+mod scan_mesh;
 mod sources;
 mod views;
 

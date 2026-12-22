@@ -191,19 +191,28 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, ppap::command_defs(), reports::form)
 }
-fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
-    let mut ws = a.inputs.alignments.clone();
-    let sources = &a.inputs.measurements;
+/// The alignments that the commits up to this head made, each solved again from the inputs that
+/// its record names.
+pub(crate) fn committed_alignments(v: &dyn StateView, inputs: &Inputs) -> Result<workspace::Workspace, BusError> {
+    let mut ws = inputs.alignments.clone();
     for entry in history(v, "alignment") {
         let data = entry?;
         let bytes = to_canonical_bytes(data).map_err(invalid)?;
         if matches!(text(data, "command"), Some(ITERATIVE | VECTOR)) {
-            ws.replay_rps(&bytes, sources)
+            let sources = crate::scan_mesh::recorded(v, &inputs.measurements, data)?;
+            crate::scan_mesh::enter(&mut ws, &sources)?;
+            ws.replay_rps(&bytes, &sources)
         } else {
             ws.replay(&bytes)
         }
         .map_err(|e| bad(&e.code))?;
     }
+    Ok(ws)
+}
+fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
+    let mut ws = committed_alignments(v, &a.inputs)?;
+    let sources = &crate::scan_mesh::sources(v, a.namespace, &a.inputs.measurements, args)?;
+    crate::scan_mesh::enter(&mut ws, sources)?;
     let command = a.command.as_str();
     let id = if matches!(command, ITERATIVE | VECTOR | "align.create_frame@1" | "align.create_group@1") {
         let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;

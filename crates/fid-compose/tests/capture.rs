@@ -1,0 +1,450 @@
+//! `capture.render_animation@1` and `capture.attach_segment@1` on a real project: VIZ.CAPTURE.ANIM
+//! AC-1, AC-2, AC-5, the chain from two imported meshes to a drawn colour map, and the journal
+//! entries of a video. Pictures need a software Vulkan adapter; without one the tests that render
+//! say so and stop.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod common;
+use common::*;
+use fid_bus_api::PortKind;
+use fid_canon::CValue as V;
+use fid_capture::rec::policy::{Permission, Policy, Recording, RecordingPolicy};
+use fid_compose::{Composition, InProcessHost, ProjectRef};
+use fid_geo_cmd::scan_def::text;
+use fid_geo_cmd::{ElementFacts, GeoEntry, OriginKind, TreeEntry};
+use fid_geo_types::{FrameRef, GeometryElement, Mesh};
+use fid_io_mesh::tmf;
+use fid_io_reg::{Budget, Principal};
+use fid_project::Uuid;
+use fid_store::{OpenMode, Store};
+use fid_surface::{Envelope, Outcome};
+use fid_types::Digest;
+use std::path::{Path, PathBuf};
+
+fn n(v: f64) -> V {
+    V::Num(v)
+}
+fn adapter() -> bool {
+    let ok = fid_render::headless::Renderer::new(false).is_ok();
+    if !ok {
+        eprintln!("no Vulkan adapter: nothing is rendered or checked");
+    }
+    ok
+}
+/// The cube of `fixtures/viz/golden-cube`: corners at one metre from the origin on every axis.
+fn cube() -> Mesh {
+    let points: Vec<[f64; 3]> =
+        (0..8).map(|i| std::array::from_fn(|k| if i >> k & 1 == 1 { 1. } else { -1. })).collect();
+    let mut faces = vec![];
+    for axis in 0..3 {
+        for side in 0..2u64 {
+            let at = |a: u64, b: u64| side << axis | a << ((axis + 1) % 3) | b << ((axis + 2) % 3);
+            let q = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
+            let [a, b, c, d] = if side == 1 { q } else { [q[0], q[3], q[2], q[1]] };
+            faces.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap()
+}
+fn session(base: &Path, policy: Option<Policy>) -> Track {
+    let id = Uuid::from_u128(1);
+    let mut composition = Composition::workspace().unwrap().with_geometry_loader(move |_, state| {
+        let element = GeometryElement::Mesh(cube());
+        let facts = ElementFacts::of(&element).unwrap();
+        let entry = GeoEntry { element, facts, origin: OriginKind::Imported, source_id: None };
+        state.tree.insert(id, TreeEntry::Geometry(Box::new(entry)));
+        Ok(())
+    });
+    if let Some(p) = policy {
+        composition = composition.with_capture_policy(RecordingPolicy::from_policy(p));
+    }
+    let mut h =
+        InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+fn turntable(frames: f64, more: &[(&str, V)]) -> V {
+    let mut all = vec![
+        ("turntable", V::Bool(true)),
+        ("axis", text("0,0,0:0,0,1")),
+        ("angle", text("360")),
+        ("frames", n(frames)),
+        ("width", n(320.)),
+        ("height", n(240.)),
+        ("start_view", text("fit:isometric")),
+    ];
+    all.extend(more.iter().cloned());
+    obj(&all)
+}
+const RENDER: &str = "capture.render_animation@1";
+fn object(dir: &Path, key: &str) -> Vec<u8> {
+    Store::open(dir, OpenMode::Read).unwrap().blobs().read_object(&Digest::parse(key).unwrap(), 1 << 28).unwrap()
+}
+fn manifest(dir: &Path, e: &Envelope) -> std::collections::BTreeMap<String, V> {
+    let key = text_at(e.result.as_ref().unwrap(), &["manifest_digest"]).unwrap();
+    let V::Obj(m) = fid_canon::parse(&object(dir, &key)).unwrap() else { panic!() };
+    m
+}
+fn command_of(header: &V) -> Option<String> {
+    text_at(header, &["command", "id"])
+}
+
+#[test]
+fn ac1_ac2_a_36_frame_turntable_is_stored_once_per_frame_and_repeats() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-turntable");
+    let dir = new_project(&base);
+    let first = send(&mut session(&base, None), RENDER, turntable(36., &[]));
+    assert_eq!(first.outcome, Outcome::Committed, "{first:?}");
+    let m = manifest(&dir, &first);
+    let V::Arr(frames) = &m["frames"] else { panic!() };
+    assert_eq!((frames.len(), &m["frame_count"]), (36, &n(36.)));
+    let mut seen = std::collections::BTreeSet::new();
+    for f in frames {
+        let png = object(&dir, &text_at(f, &["image"]).unwrap());
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        seen.insert(text_at(f, &["image"]).unwrap());
+        let V::Obj(f) = f else { panic!() };
+        assert!(matches!(&f["camera"], V::Obj(c) if c.contains_key("eye_m")));
+    }
+    // Every quarter turn of a cube looks the same, to the pixel.
+    assert_eq!(seen.len(), 9);
+    assert_eq!(text_at(&frames[1], &["image"]), text_at(&frames[10], &["image"]));
+    // One entry for the whole sequence, and the same manifest again from a new session.
+    assert_eq!(journal_headers(&dir).len(), 1);
+    let again = send(&mut session(&base, None), RENDER, turntable(36., &[]));
+    assert_eq!(first.result, again.result);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ac5_refusals_journal_nothing() {
+    let base = temp_dir("capture-refusal");
+    let dir = new_project(&base);
+    let mut t = session(&base, None);
+    let refused = |t: &mut Track, params: V, reason: &str| {
+        let e = send(t, RENDER, params);
+        assert_eq!(e.outcome, Outcome::Failed, "{reason}: {e:?}");
+        assert!(format!("{e:?}").contains(reason), "{reason}: {e:?}");
+    };
+    refused(&mut t, turntable(5000., &[]), "AnimationTooLarge");
+    refused(&mut t, turntable(4., &[("axis", text("0,0,0:0,0,0"))]), "InvalidAxis");
+    refused(&mut t, turntable(4., &[("start_view", text("nowhere"))]), "UnknownView");
+    refused(&mut t, turntable(4., &[("width", n(9000.))]), "SizeExceedsAdapterLimit");
+    refused(&mut t, turntable(4., &[("legend", V::Bool(true))]), "legend needs field");
+    refused(&mut t, turntable(4., &[("field", text(&Uuid::from_u128(5).to_string()))]), "unknown_field");
+    refused(&mut t, turntable(4., &[("views", V::Arr(vec![text("main"), text("main")]))]), "either turntable or views");
+    drop(t);
+    let allowed = Policy {
+        recording: Some(Recording::Allowed),
+        window_capture: Some(Permission::Allowed),
+        screenshots: Some(Permission::Allowed),
+        retention_days: Some(0),
+    };
+    let forbidden = Policy { screenshots: Some(Permission::Forbidden), ..allowed };
+    refused(&mut session(&base, Some(forbidden)), turntable(4., &[]), "PolicyForbidden");
+    let forbidden = Policy { recording: Some(Recording::Forbidden), ..allowed };
+    refused(&mut session(&base, Some(forbidden)), turntable(4., &[("video_fps", n(4.))]), "PolicyForbidden");
+    refused(&mut session(&base, Some(Policy::default())), turntable(4., &[]), "PolicyForbidden");
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-video");
+    let dir = new_project(&base);
+    let small = [("width", n(64.)), ("height", n(48.)), ("video_fps", n(1.))];
+    // 12 frames at one per second: a segment closes at the first frame 10 s after its first.
+    let done = send(&mut session(&base, None), RENDER, turntable(12., &small));
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    let V::Obj(result) = done.result.clone().unwrap() else { panic!() };
+    let V::Arr(segments) = &result["segments"] else { panic!() };
+    assert_eq!(segments.len(), 2);
+    let headers = journal_headers(&dir);
+    let ids: Vec<_> = headers.iter().map(|h| command_of(h).unwrap()).collect();
+    assert_eq!(ids, ["capture.render_animation", "capture.attach_segment", "capture.attach_segment"]);
+    for (i, (s, frames)) in segments.iter().zip([10., 2.]).enumerate() {
+        let webm = object(&dir, &text_at(s, &["segment"]).unwrap());
+        assert_eq!(&webm[..4], [0x1A, 0x45, 0xDF, 0xA3]);
+        let V::Obj(m) = fid_canon::parse(&object(&dir, &text_at(s, &["manifest"]).unwrap())).unwrap() else { panic!() };
+        assert_eq!((&m["frame_count"], &m["seq"], &m["source"]), (&n(frames), &n(i as f64), &text("animation")));
+        assert_eq!(
+            (&m["recording_id"], m["segment_sha256"].clone()),
+            (&result["recording_id"], text(&text_at(s, &["segment"]).unwrap()))
+        );
+    }
+    // No surface offers the internal command, and it attaches nothing that is not there.
+    let def = fid_view_defs::capture::command_defs().unwrap().remove(1);
+    assert!(def.exposure.is_empty());
+    let fake = obj(&[
+        ("recording_id", result["recording_id"].clone()),
+        ("seq", n(0.)),
+        ("source", text("animation")),
+        ("segment", text(Digest::from_bytes([3; 32]).as_str())),
+        ("manifest", text(&text_at(&segments[0], &["manifest"]).unwrap())),
+    ]);
+    assert_eq!(send(&mut session(&base, None), "capture.attach_segment@1", fake).outcome, Outcome::Failed);
+    assert_eq!(journal_headers(&dir).len(), 3);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn media_and_journal_are_exported_once_into_a_named_root() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-export");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("out")).unwrap();
+    let open = || {
+        let root = |id: &str, path: &Path| {
+            obj(&[("id", text(id)), ("kind", text("export")), ("path", text(path.to_str().unwrap()))])
+        };
+        let all = V::Arr(vec![root("work", &base), root("exports", &base.join("out"))]);
+        let composition = Composition::workspace().unwrap().with_geometry_loader(|_, state| {
+            let element = GeometryElement::Mesh(cube());
+            let facts = ElementFacts::of(&element).unwrap();
+            let entry = GeoEntry { element, facts, origin: OriginKind::Imported, source_id: None };
+            state.tree.insert(Uuid::from_u128(1), TreeEntry::Geometry(Box::new(entry)));
+            Ok(())
+        });
+        let roots = fid_bus::policy::fs::Roots::from_value(&all).unwrap();
+        let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots, composition).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let export = |root: &str, items: &str| {
+        send(&mut open(), "capture.export_media@1", obj(&[("root", text(root)), ("items", text(items))]))
+    };
+    let small = [("width", n(64.)), ("height", n(48.)), ("video_fps", n(2.))];
+    assert_eq!(send(&mut open(), RENDER, turntable(3., &small)).outcome, Outcome::Committed);
+    let e = export("exports", "all");
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let V::Obj(result) = e.result.unwrap() else { panic!() };
+    let V::Arr(files) = &result["files"] else { panic!() };
+    let names: Vec<_> = files.iter().map(|f| text_at(f, &["name"]).unwrap()).collect();
+    // Three frames and their manifest, a segment and its manifest, the journal; nothing else.
+    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 7);
+    for f in files {
+        let bytes = std::fs::read(base.join("out").join(text_at(f, &["name"]).unwrap())).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        assert_eq!(text_at(f, &["digest"]).as_deref(), Some(digest.as_str()));
+    }
+    let journal = names.iter().find(|n| n.ends_with(".jsonl")).unwrap();
+    let journal = std::fs::read_to_string(base.join("out").join(journal)).unwrap();
+    let segment = names.iter().find_map(|n| n.strip_suffix(".webm")).unwrap();
+    assert_eq!(journal.lines().count(), 2, "the entries before the export");
+    let line = fid_canon::parse(journal.lines().nth(1).unwrap().as_bytes()).unwrap();
+    assert_eq!(text_at(&line, &["header", "command", "id"]).as_deref(), Some("capture.attach_segment"));
+    assert_eq!(text_at(&line, &["payload", "args", "segment"]), Some(format!("sha256:{segment}")));
+    // The export is one entry and lists the same files.
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), 3);
+    assert_eq!(command_of(&headers[2]).as_deref(), Some("capture.export_media"));
+
+    let refused = |e: Envelope, reason: &str| {
+        assert_eq!(e.outcome, Outcome::Failed, "{reason}");
+        assert!(format!("{e:?}").contains(reason), "{reason}: {e:?}");
+    };
+    refused(export("exports", "all"), "already exists");
+    refused(export("nowhere", "all"), "UnknownRoot");
+    refused(export("exports", Digest::from_bytes([9; 32]).as_str()), "UnknownMedia");
+    for raw in ["/tmp", "root:exports/x", "../out", "C:\\x"] {
+        refused(export(raw, "all"), "validation");
+    }
+    assert_eq!(journal_headers(&dir).len(), 3);
+    assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 7, "no temporary file is left");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+// ------------------------------------------------------------------ from files to a colour map
+
+/// The top, front and left of a 40 by 40 by 10 mm block with its corner at the origin. The top has
+/// `side * side` points, moved up by `lift` metres at each of them; the whole is then moved.
+fn corner(path: &Path, side: usize, lift: impl Fn(f64, f64) -> f64, moved: [f64; 3]) {
+    let mut points: Vec<[f64; 3]> = vec![];
+    let mut faces = vec![];
+    let mut patch = |wide: usize, high: usize, at: &dyn Fn(f64, f64) -> [f64; 3]| {
+        let first = points.len();
+        for j in 0..high {
+            for i in 0..wide {
+                let p = at(i as f64 / (wide - 1) as f64, j as f64 / (high - 1) as f64);
+                points.push(std::array::from_fn(|k| p[k] + moved[k]));
+            }
+        }
+        for j in 0..high - 1 {
+            for i in 0..wide - 1 {
+                let a = (first + j * wide + i) as u64;
+                let up = a + wide as u64;
+                faces.extend([[a, a + 1, up + 1], [a, up + 1, up]]);
+            }
+        }
+    };
+    patch(side, side, &|u, v| [0.04 * u, 0.04 * v, lift(0.04 * u, 0.04 * v)]);
+    patch(side, 5, &|u, v| [0.04 * u, 0., 0.01 * (v - 1.)]);
+    patch(5, side, &|u, v| [0., 0.04 * v, 0.01 * (u - 1.)]);
+    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), &points, &faces).unwrap();
+    // Through the project's own writer and reader.
+    let seed =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf")).unwrap();
+    let mut budget = Budget::new(Principal::Script, &Default::default()).unwrap();
+    let mut item = tmf::read(&seed, None, false, &mut budget).unwrap().items.remove(0);
+    let mut built = (*item.geometry).clone();
+    built.mesh = mesh;
+    item.geometry = built.into();
+    item.frames = vec![tmf::IDENTITY];
+    std::fs::write(path, tmf::write(&[item], None).unwrap()).unwrap();
+}
+fn files(base: &Path) -> Track {
+    let root = |id: &str, kind: &str, path: PathBuf| {
+        obj(&[("id", text(id)), ("kind", text(kind)), ("path", text(path.to_str().unwrap()))])
+    };
+    let roots = V::Arr(vec![root("work", "export", base.into()), root("in", "import", base.join("in"))]);
+    let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
+    // A confirmed person: `align.run_rps_vector@1` takes no script as the author of an alignment.
+    let mut h = host(confirming_host(), PortKind::Cli, roots);
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+fn done(base: &Path, command: &str, params: V) -> V {
+    // A new process each time, as on the command line: nothing is kept but the journal.
+    let e = send(&mut files(base), command, params);
+    assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+    e.result.unwrap()
+}
+/// Imports a file and returns the element that the project then lists and did not list before.
+fn import(base: &Path, name: &str) -> String {
+    let list = || {
+        let e = send(&mut files(base), "project.list_elements@1", obj(&[]));
+        let V::Obj(o) = e.result.unwrap() else { panic!() };
+        let V::Arr(rows) = &o["elements"] else { panic!() };
+        rows.iter().map(|r| text_at(r, &["id"]).unwrap()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = list();
+    done(base, tmf::IMPORT, obj(&[("source", text(&format!("root:in/{name}")))]));
+    let after = list();
+    let mut new = after.difference(&before);
+    let id = new.next().unwrap().clone();
+    assert!(new.next().is_none());
+    id
+}
+
+#[test]
+fn two_files_are_aligned_compared_and_drawn_from_the_committed_result() {
+    let base = temp_dir("capture-chain");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    // The scan is out of place on every axis; one corner region of its top is 0.2 mm too high.
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let high = |x, y| if x > 0.0299 && y > 0.0299 { 0.0002 } else { 0. };
+    corner(&base.join("in/scan.3mf"), 21, high, [0.0004, -0.0006, 0.0003]);
+    let nominal = import(&base, "nominal.3mf");
+    let scan = import(&base, "scan.3mf");
+    let point = |name: &str, nominal: [f64; 3], vector: [f64; 3]| {
+        obj(&[
+            ("name", text(name)),
+            ("nominal", V::Arr(nominal.map(V::Num).to_vec())),
+            ("vector", V::Arr(vector.map(V::Num).to_vec())),
+            ("locked", V::Bool(true)),
+            ("source", obj(&[("Surface", obj(&[("mesh", text(&scan))]))])),
+        ])
+    };
+    let rps = |points: Vec<V>| obj(&[("points", V::Arr(points)), ("unit", text("mm")), ("search_length", n(2.))]);
+    let (up, front, left) = ([0., 0., 1.], [0., -1., 0.], [-1., 0., 0.]);
+    let targets = vec![
+        point("Z1", [5., 5., 0.], up),
+        point("Z2", [20., 5., 0.], up),
+        point("Z3", [5., 20., 0.], up),
+        point("Y1", [10., 0., -5.], front),
+        point("Y2", [30., 0., -5.], front),
+        point("X1", [0., 20., -5.], left),
+    ];
+    let aligned = done(&base, "align.run_rps_vector@1", rps(targets));
+    assert_eq!(text_at(&aligned, &["status"]).as_deref(), Some("converged"), "{aligned:?}");
+    let alignment = text_at(&aligned, &["id"]).unwrap();
+    let compare = |scan: &str| {
+        obj(&[
+            ("actual", text(scan)),
+            ("nominal", text(&nominal)),
+            ("alignment", text(&alignment)),
+            ("method", text("shortest")),
+            ("max_distance", n(0.002)),
+            ("max_angle", n(1.)),
+        ])
+    };
+    let compared = done(&base, "compare.surface_cad@1", compare(&scan));
+    let V::Obj(o) = &compared else { panic!() };
+    let V::Arr(outputs) = &o["outputs"] else { panic!() };
+    let field = text_at(&outputs[0], &["element"]).unwrap();
+    let edges = ["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec();
+    let spec = obj(&[
+        ("mode", text("stepped")),
+        ("edges_m", V::Arr(edges)),
+        ("display_unit", text("mm")),
+        ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
+        ("out_of_range", text("clamp_hatch")),
+    ]);
+    done(&base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", spec)]));
+    // An element that is not an alignment, and one that is not there, are refused.
+    let mut wrong = compare(&scan);
+    if let V::Obj(o) = &mut wrong {
+        o.insert("alignment".into(), text(&nominal));
+    }
+    assert_eq!(send(&mut files(&base), "compare.surface_cad@1", wrong).outcome, Outcome::Failed);
+
+    if !adapter() {
+        return;
+    }
+    let shown = [
+        ("field", text(&field)),
+        ("legend", V::Bool(true)),
+        ("start_view", text("fit:top")),
+        ("background", text("solid:#000000")),
+    ];
+    let e = send(&mut files(&base), RENDER, turntable(1., &shown));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let m = manifest(&dir, &e);
+    // The legend says what was planted: 21 x 21 points on the top, 6 x 6 of them 0.2 mm high, and
+    // 105 on either side. So the pose was found as well.
+    let V::Arr(rows) = &m["legend"].clone().into_rows() else { panic!() };
+    let counts: Vec<_> = rows.iter().map(|r| text_at(r, &["count"]).unwrap()).collect();
+    assert_eq!(counts, ["0", "36", "615", "0", "0"]);
+    assert_eq!(m["field_digest"], text(&text_at(&outputs[0], &["digest"]).unwrap()));
+    // And the picture shows the two bands in the ratio of their triangles, in the right corner.
+    let V::Arr(frames) = &m["frames"] else { panic!() };
+    let png = object(&dir, &text_at(&frames[0], &["image"]).unwrap());
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    let hue = |want: [i32; 3]| -> Vec<usize> {
+        rgba.chunks_exact(4)
+            .enumerate()
+            .filter(|(i, p)| i % 320 > 150 && (0..3).all(|k| (i32::from(p[k]) - want[k]).abs() < 12))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let (high, fine) = (hue([0xe1, 0x99, 0x56]), hue([0xf5, 0xf5, 0xf5]));
+    assert!(high.len() > 300 && fine.len() > 10 * high.len(), "{} {}", high.len(), fine.len());
+    let mean = |v: &[usize], f: fn(usize) -> usize| v.iter().map(|&i| f(i)).sum::<usize>() / v.len();
+    // From above, up is +y and right is +x.
+    assert!(mean(&high, |i| i % 320) > mean(&fine, |i| i % 320) + 20);
+    assert!(mean(&high, |i| i / 320) + 20 < mean(&fine, |i| i / 320));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+trait Rows {
+    fn into_rows(self) -> V;
+}
+impl Rows for V {
+    fn into_rows(self) -> V {
+        let V::Obj(mut o) = self else { panic!() };
+        o.remove("rows").unwrap()
+    }
+}
