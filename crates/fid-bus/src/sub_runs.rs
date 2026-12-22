@@ -79,7 +79,9 @@ pub const RUN_BY_OTHERS: &[&str] = &[
 pub struct SubCall<'a> {
     /// Exactly this command and major.
     pub command: &'a CommandId,
-    /// Its parameters, as an entry holds them ([`fid_journal::append::RecordedCall`]).
+    /// Its parameters, as an entry holds them ([`fid_journal::append::RecordedCall`]). An optional `id`,
+    /// by which a caller chose the ID of the new element, is left out: that element is in the project,
+    /// and what the inner command makes is not kept.
     pub params: &'a CValue,
     pub seed: u64,
 }
@@ -94,6 +96,8 @@ pub struct SubOutcome {
 /// Runs commands inside the one whose handler has it (module docs).
 ///
 /// Use it on the thread of the handler: the order of the runs is the order of their readings in the entry.
+/// A record holds [`fid_journal::entry::MAX_OBSERVATIONS`] readings, and a command that draws an ID makes two.
+/// With more runs than that allows the entry has the gap `observations.limit` and no replay runs it.
 pub trait SubRuns {
     /// Runs `call` against `view`. The cancel token of the caller is asked before it: `cancelled`. Any
     /// other error is that of the inner command.
@@ -134,6 +138,23 @@ impl PredContext for ParamsOnly {
     }
 }
 
+/// `params` without the ID that the caller chose for the new element, if it is optional.
+fn without_own_id(def: &CommandDef, params: &CValue) -> CValue {
+    let required = match &def.params_schema {
+        CValue::Obj(schema) => match schema.get("required") {
+            Some(CValue::Arr(names)) => names.iter().any(|n| matches!(n, CValue::Str(n) if n == "id")),
+            _ => false,
+        },
+        _ => false,
+    };
+    match params {
+        CValue::Obj(all) if !required => {
+            CValue::Obj(all.iter().filter(|(k, _)| *k != "id").map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 impl SubRuns for Runner<'_> {
     fn run(&self, call: &SubCall<'_>, view: &dyn StateView) -> Result<SubOutcome, BusError> {
         let command = call.command;
@@ -153,11 +174,12 @@ impl SubRuns for Runner<'_> {
         if has_raw_path(def, call.params) {
             return Err(refused(command, "names a file of the computer, which the project does not keep"));
         }
-        let validated = resolved.validate_value(call.params, view).map_err(BusError::from)?;
+        let validated = resolved.validate_value(&without_own_id(def, call.params), view).map_err(BusError::from)?;
         if self.handlers.kept_params(command.as_str(), validated.params()).is_some() {
             return Err(refused(command, "has arguments that the project does not keep"));
         }
         resolved.check_preconditions(validated.params(), &ParamsOnly)?;
+        self.ctx.record().uses(validated.algorithms())?;
         let caps = ExecCaps::new(true, None, None);
         let ran = run_stage_extended(self.handlers, command.as_str(), view, validated.params(), &ctx, &caps);
         // Also of one that failed: a replay reads the same again.

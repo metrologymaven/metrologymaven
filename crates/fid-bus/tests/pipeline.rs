@@ -3782,7 +3782,14 @@ impl Handler for Outer {
         for (i, step) in self.steps.lock().unwrap().clone().into_iter().enumerate() {
             let command = cid(step.command);
             let call = fid_bus::sub_runs::SubCall { command: &command, params: &step.params, seed: step.seed };
-            let out = runs.run(&call, view)?;
+            let out = match runs.run(&call, view) {
+                // Goes on after what fails, as a recompute does.
+                Err(e) if step.params == json(r#"{"do":"fail and go on"}"#) => {
+                    assert_eq!((e.code().as_str(), e.reason()), ("conflict", "head_moved"));
+                    continue;
+                }
+                out => out?,
+            };
             assert_eq!(out.result, Some(json(r#"{"ok":true}"#)));
             told.extend(out.events.iter().map(|e| e.body().clone()));
             if let Some((_, source)) = self.cancel_after.lock().unwrap().as_ref().filter(|(n, _)| *n == i + 1) {
@@ -3824,7 +3831,12 @@ impl Handler for InnerHandler {
         let mut prepared: Vec<Box<dyn fid_bus::handler::PreparedFile>> = Vec::new();
         match what.as_str() {
             "gap" => ctx.record().gap("inner.gap")?,
-            "fail" => {
+            "many" => {
+                for _ in 0..fid_journal::entry::MAX_OBSERVATIONS {
+                    ctx.record().observe([("inner", CValue::Null)])?;
+                }
+            }
+            "fail" | "fail and go on" => {
                 return Err(
                     BusError::Conflict(fid_bus::error::ConflictReason::HeadMoved, Detail::new("of the inner")).into()
                 )
@@ -3861,7 +3873,7 @@ fn a_listed_command_runs_others_inside_its_own() {
     let dir = TempDir::new("inside");
     let schema = || {
         json(
-            r#"{"type":"object","properties":{"do":{"type":"string","maxLength":20},"file":{"type":"string","path_like":true}},"required":["do"]}"#,
+            r#"{"type":"object","properties":{"do":{"type":"string","maxLength":20},"far":{"type":"number","x-quantity":"length","x-unit":"m"},"file":{"type":"string","path_like":true}},"required":["do"]}"#,
         )
     };
     let result = || json(r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#);
@@ -3978,6 +3990,31 @@ fn a_listed_command_runs_others_inside_its_own() {
     assert_eq!(record.gaps, ["inner.gap".to_string()].into());
     assert!(record.values.is_empty(), "the entry does not make that element");
 
+    // One that fails has read and decided too, and the outer command may go on.
+    *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "fail and go on", 1), step("fit.ls_plane@1", "two", 2)];
+    done(run(&bus, outer, false).unwrap());
+    let record = fid_journal::ReplayRecord::from_value(&last().payload().values[&fid_journal::Field::Replay]).unwrap();
+    assert_eq!((record.observations.len(), record.gaps.len()), (4, 0));
+    assert_eq!(record.decisions, ["decided fail and go on", "decided two"]);
+    // Readings over the limit are dropped, those of the outer command as well.
+    *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "many", 1), step("fit.ls_plane@1", "two", 2)];
+    done(run(&bus, outer, false).unwrap());
+    let record = fid_journal::ReplayRecord::from_value(&last().payload().values[&fid_journal::Field::Replay]).unwrap();
+    assert!(record.observations.is_empty());
+    assert_eq!(record.gaps, [fid_bus::observe::OBSERVATIONS_LIMIT.to_string()].into());
+
+    // A length that somebody typed is normalised inside, and the entry names the algorithm.
+    let algorithms = |e: &fid_journal::VerifiedEntry| match &e.header().body {
+        fid_journal::HeaderBody::Command(c) => c.algorithms.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert!(algorithms(&last()).is_empty());
+    let mut typed = step("fit.ls_plane@1", "one", 1);
+    typed.params = json(r#"{"do":"one","far":{"unit":"mm","value":"5"}}"#);
+    *steps.lock().unwrap() = vec![typed.clone(), typed];
+    done(run(&bus, outer, false).unwrap());
+    assert_eq!(algorithms(&last()), ["core.unit.normalise@1.0.0"]);
+
     // Any other command has none of it.
     done(run(&bus, "test.other@1", false).unwrap());
 
@@ -4009,7 +4046,7 @@ fn a_listed_command_runs_others_inside_its_own() {
         *steps.lock().unwrap() = vec![inner];
         let e = run(&bus, outer, false).expect_err(&named);
         assert_eq!((e.code().as_str(), e.reason()), (code, reason), "{named}: {e:?}");
-        assert_eq!(count(), 2, "{named}");
+        assert_eq!(count(), 5, "{named}");
     }
 
     // A cancel is seen before the next one runs. A job runs them as well.
@@ -4032,11 +4069,11 @@ fn a_listed_command_runs_others_inside_its_own() {
     };
     *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "one", 7), step("fit.ls_plane@1", "two", 9)];
     job(&bus).unwrap();
-    assert_eq!(count(), 3);
+    assert_eq!(count(), 6);
     assert!(format!("{:?}", last().payload().values).contains("two system fid for human alice seed 9"));
     *cancel_after.lock().unwrap() = Some((1, source));
     *steps.lock().unwrap() = vec![step("fit.ls_plane@1", "one", 7), step("fit.ls_plane@1", "fail", 9)];
     let e = job(&bus).unwrap_err();
     assert_eq!((e.code().as_str(), e.reason()), ("cancelled", "requested"), "the second one has not run: {e:?}");
-    assert_eq!(count(), 3);
+    assert_eq!(count(), 6);
 }

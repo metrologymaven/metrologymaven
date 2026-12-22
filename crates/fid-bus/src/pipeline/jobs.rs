@@ -435,6 +435,7 @@ pub(crate) fn build_submitted_job(
                 draft.agent_coedited = cstate.coedited;
                 if let DraftBody::Command(c) = &mut draft.body {
                     c.replay = bus.replay_record(commit_ctx.record())?;
+                    commit_ctx.record().add_algorithms(&mut c.algorithms)?;
                 }
                 let mut target = TargetOwned {
                     route: cstate.route,

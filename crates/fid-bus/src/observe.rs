@@ -14,6 +14,7 @@ use crate::error::{BusError, Detail, InternalReason};
 use fid_canon::{to_canonical_bytes, CValue, Digest};
 use fid_journal::entry::{MAX_DECISIONS, MAX_INLINE_OBSERVATION_BYTES, MAX_OBSERVATIONS, MAX_OUTPUT_VALUES};
 use fid_journal::{ObservedInput, OutputValue, ReplayRecord};
+use fid_kci::AlgorithmId;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -35,6 +36,8 @@ struct Inner {
     record: ReplayRecord,
     inline_bytes: usize,
     contents: Contents,
+    /// Algorithms of commands inside the call, which its entry names as its own.
+    algorithms: Vec<AlgorithmId>,
 }
 
 /// Files that the call has read. They are not for the log.
@@ -115,7 +118,31 @@ impl CallRecord {
         }
         let mut own = self.lock()?;
         own.record.gaps.extend(record.gaps);
+        if own.record.gaps.contains(OBSERVATIONS_LIMIT) {
+            own.record.observations = Vec::new();
+        }
         own.contents.0.extend(contents);
+        Ok(())
+    }
+
+    /// Notes that a command inside this call has used `algorithms`.
+    pub(crate) fn uses(&self, algorithms: Vec<AlgorithmId>) -> Result<(), BusError> {
+        let mut inner = self.lock()?;
+        for algorithm in algorithms {
+            if !inner.algorithms.contains(&algorithm) {
+                inner.algorithms.push(algorithm);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the algorithms of the commands inside this call to those of its entry.
+    pub(crate) fn add_algorithms(&self, entry: &mut Vec<AlgorithmId>) -> Result<(), BusError> {
+        for algorithm in &self.lock()?.algorithms {
+            if !entry.contains(algorithm) {
+                entry.push(algorithm.clone());
+            }
+        }
         Ok(())
     }
 

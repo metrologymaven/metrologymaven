@@ -2329,6 +2329,7 @@ impl Bus {
         draft.agent_coedited = target.coedited;
         if let DraftBody::Command(c) = &mut draft.body {
             c.replay = self.handle.replay_record(ctx.record())?;
+            ctx.record().add_algorithms(&mut c.algorithms)?;
         }
         let hash = self.commit(
             &mut target,

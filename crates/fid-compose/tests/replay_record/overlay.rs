@@ -86,14 +86,19 @@ fn elements(params: &CValue, view: &dyn StateView) -> Vec<String> {
     found
 }
 
-/// The view with another value of `element`, and the digest of that value.
-fn over<'a>(view: &'a dyn StateView, element: &str) -> (Overlay<'a>, String) {
+/// The view with another value of each of `elements`, and the digests of those values.
+fn over<'a>(view: &'a dyn StateView, elements: &[String]) -> (Overlay<'a>, Vec<String>) {
+    let mut over = BTreeMap::new();
+    let digests = elements.iter().map(|element| lay_over(view, element, &mut over)).collect();
+    (Overlay { under: view, over }, digests)
+}
+
+fn lay_over(view: &dyn StateView, element: &str, over: &mut BTreeMap<String, (EntityId, String, CValue)>) -> String {
     let id = EntityId::new(element).unwrap();
     let entity = view.entity(&id).unwrap();
     let mut body = entity.body.clone();
     let Obj(o) = &mut body else { panic!() };
     let Obj(slots) = o.get_mut("slots").unwrap() else { panic!() };
-    let mut over = BTreeMap::new();
     let mut digest = None;
     for slot in slots.values_mut() {
         let Obj(slot) = slot else { panic!() };
@@ -107,7 +112,7 @@ fn over<'a>(view: &'a dyn StateView, element: &str) -> (Overlay<'a>, String) {
         digest = Some(at);
     }
     over.insert(element.to_string(), (id, entity.kind.to_string(), body));
-    (Overlay { under: view, over }, digest.expect("a current value"))
+    digest.expect("a current value")
 }
 
 /// The value that the only event of `out` makes.
@@ -180,7 +185,7 @@ impl Handler for Inside {
         let inputs = elements(&call.params, view);
         let mut follows = inputs.is_empty();
         for element in &inputs {
-            let (view, digest) = over(view, element);
+            let (view, digests) = over(view, std::slice::from_ref(element));
             let made = match run(&view) {
                 Ok(made) => made,
                 // Such as two circles that are no longer in one plane: it has seen that.
@@ -190,9 +195,13 @@ impl Handler for Inside {
                 }
                 Err(e) => panic!("{name} with another {element}: {e:?}"),
             };
-            assert!(format!("{made:?}").contains(&digest), "{name}: it did not take the value of the view");
+            assert!(format!("{made:?}").contains(&digests[0]), "{name}: it did not take the value of the view");
             follows |= alone(&made) != alone(&plain);
         }
+        // All of them moved together fit together still.
+        let (view, digests) = over(view, &inputs);
+        let made = format!("{:?}", run(&view).unwrap());
+        assert!(digests.iter().all(|d| made.contains(d)), "{name}: it did not take the values of the view");
         assert!(follows, "{name}: its result does not follow the view");
         SEEN.with_borrow_mut(|seen| seen.push(name.to_string()));
         // Nothing of the test is committed.
@@ -255,7 +264,9 @@ fn a_command_that_runs_others_replays_from_its_entry() {
     let mut lab = Lab::new("replay-inside");
     let points = lab.points("square", &[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]]);
     lab.fit("plane", &points);
-    lab.fit("circle3", &points);
+    // Its caller has chosen the ID, which is taken when the call runs again.
+    let own = "0190a3b2-0000-7000-8000-000000000077";
+    lab.run("fit.ls_circle3@1", &[("element", s(&points)), ("name", s("mine")), ("id", s(own))]);
     let dir = lab.base.join("p");
     let store = Store::open(&dir, OpenMode::Read).unwrap();
     let fits: Vec<_> = entries(&dir).iter().map(|e| e.header().hash).rev().take(3).collect();
