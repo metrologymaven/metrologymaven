@@ -23,11 +23,7 @@ pub fn compose(
     scale: f32,
 ) -> Result<Still, DesktopError> {
     let frame = session.paint(fonts, size, scale)?;
-    let clear = session
-        .theme()
-        .active_tokens()
-        .map(|t| t.color_of(fid_shell::UiStyleToken::SurfaceSunken))
-        .ok_or_else(|| DesktopError::Shell("no theme".into()))?;
+    let clear = session.backdrop()?;
     let mut rgba = frame.canvas.rgba().to_vec();
     for slot in &frame.viewports {
         let [w, h] = pixels(slot.rect);

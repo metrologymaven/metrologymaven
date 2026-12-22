@@ -8,7 +8,7 @@ use fid_desktop::input::{Key, Mods};
 use fid_desktop::session::{pixels, Drag};
 use fid_desktop::view3d::View3d;
 use fid_render::frame::graph::WgpuSource;
-use fid_shell::{ThemeId, UiStyleToken};
+use fid_shell::{SelectMode, ThemeId, UiStyleToken};
 use fid_store::OpenMode;
 
 #[test]
@@ -267,4 +267,38 @@ fn every_theme_and_scale_paints() {
         keep(&format!("theme-{}", theme.as_str()), &frame);
         assert!(frame.rgba.chunks_exact(4).all(|p| p[3] == 255));
     }
+}
+
+#[test]
+fn a_click_in_the_view_selects_what_is_under_it_on_the_gpu_and_the_cpu() {
+    let (project, mut session) = project_with_map("pick");
+    let entries = project.entries();
+    let gpu = View3d::new(&WgpuSource::new());
+    let views = if gpu.is_cpu() { vec![View3d::cpu()] } else { vec![gpu, View3d::cpu()] };
+    for mut view in views {
+        session.key(Key::Char('0'), Mods::default());
+        session.settle();
+        let shown = still(&mut session, &mut view, [1280, 800]);
+        session.key(Key::Char('5'), Mods::default());
+        session.settle();
+        let slot = pixels(shown.frame.viewports[0].rect);
+        let middle = slot.map(|v| f64::from(v) / 2.);
+        let passes = view.metrics().passes;
+        let hit = session.element_at(&mut view, middle).unwrap().expect("something in the middle");
+        assert!(session.tree().row(&hit).is_some(), "what is picked is listed");
+        assert_eq!(view.metrics().passes, passes + 1, "the turned view is drawn once");
+        session.element_at(&mut view, middle).unwrap();
+        assert_eq!(view.metrics().passes, passes + 1, "a second question draws nothing");
+        session.pick(&mut view, middle, SelectMode::Replace).unwrap();
+        assert_eq!(session.selection().into_iter().collect::<Vec<_>>(), std::slice::from_ref(&hit));
+        // Beside everything: Control keeps the selection, a plain click clears it.
+        let corner = [1., 1.];
+        assert_eq!(session.element_at(&mut view, corner).unwrap(), None);
+        session.pick(&mut view, corner, SelectMode::Toggle).unwrap();
+        assert_eq!(session.selection().len(), 1);
+        session.pick(&mut view, corner, SelectMode::Replace).unwrap();
+        assert!(session.selection().is_empty());
+        assert_eq!(session.element_at(&mut view, [1e9, 1e9]).unwrap(), None);
+    }
+    assert_eq!(project.entries(), entries, "a selection is not journaled");
 }

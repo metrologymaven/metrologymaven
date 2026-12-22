@@ -2,7 +2,10 @@
   "format": "fid-i18n-catalog@1",
   "locale": "en",
   "messages": {
+    "desktop.form.keys": "Tab: next field. Space: change. Ctrl+E: insert the selected element. Enter: run. Esc: cancel",
+    "desktop.form.title": "Command",
     "desktop.view.canvas": "3D view",
+    "desktop.view.commands": "Commands...",
     "desktop.view.cpu": "Drawn on the CPU: no graphics adapter can present",
     "desktop.view.empty": "Nothing to show",
     "desktop.view.fit": "Fit",

@@ -133,6 +133,9 @@ impl Painter<'_> {
             let band = Rect::new(at.x, y, at.w, d.row);
             if let Some(row) = row {
                 self.place(row, band, below);
+                // The whole row takes the pointer; the buttons in it lie on top.
+                let target = Target::Widget { id: row.widget_id.clone(), command: None };
+                self.hits.push(Hit { panel: self.panel.clone(), target, rect: band.intersect(below) });
             }
             if !band.intersect(below).is_empty() {
                 if cells.iter().any(|(_, c)| c.state_summary.split(", ").any(|s| s == "selected")) {

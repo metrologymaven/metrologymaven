@@ -27,6 +27,8 @@ pub enum Target {
     Expand(String),
     /// The tab of a panel.
     Tab(PanelId),
+    /// The window around an open dialog.
+    Outside,
 }
 
 /// A visible region that takes the pointer.
@@ -99,6 +101,19 @@ pub struct Look<'a> {
     pub hover: Option<&'a str>,
 }
 
+/// What a window shows, from the bottom up.
+#[derive(Debug, Clone, Copy)]
+pub struct Layers<'a> {
+    pub dock: Option<&'a DockTree>,
+    pub panels: &'a BTreeMap<PanelId, PanelContent>,
+    /// The bar above the panels.
+    pub top: &'a [UiNode],
+    /// The bar below them.
+    pub status: &'a [UiNode],
+    /// A panel over the others. While it is open, nothing under it takes the pointer.
+    pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
+}
+
 /// Sizes in physical pixels.
 #[derive(Debug, Clone, Copy)]
 struct Dims {
@@ -123,6 +138,28 @@ impl Dims {
     }
 }
 
+/// Takes the unit choices and pick buttons of a form out of its nodes, by the field they are for.
+/// The form emits them after all fields, as `<panel>/unit/<field>` and `<panel>/ctrl/pick/<field>`.
+fn take_beside(nodes: &mut Vec<UiNode>, panel: &str) -> BTreeMap<String, Vec<UiNode>> {
+    let mut fields = Vec::new();
+    nodes.iter().for_each(|n| table::leaves(n, &mut fields));
+    let fields: std::collections::BTreeSet<String> = fields.iter().map(|n| n.widget_id.clone()).collect();
+    let mut out: BTreeMap<String, Vec<UiNode>> = BTreeMap::new();
+    nodes.retain(|node| {
+        let rest = node.widget_id.strip_prefix(panel).unwrap_or_default();
+        let field = ["/unit/", "/ctrl/pick/"].iter().find_map(|p| rest.strip_prefix(p));
+        let owner = field.map(|f| format!("{panel}/{f}")).filter(|f| fields.contains(f));
+        match owner {
+            Some(owner) => {
+                out.entry(owner).or_default().push(node.clone());
+                false
+            }
+            None => true,
+        }
+    });
+    out
+}
+
 struct Painter<'a> {
     fonts: &'a mut Fonts,
     look: Look<'a>,
@@ -138,6 +175,10 @@ struct Painter<'a> {
     widest: f32,
     /// Chips of the tree being drawn show their sign only.
     short_chips: bool,
+    /// Fields are drawn under their names, as in a form.
+    named_fields: bool,
+    /// Controls that belong to a form field, by the ID of the field. They stand at its right end.
+    beside: BTreeMap<String, Vec<UiNode>>,
 }
 
 impl Painter<'_> {
@@ -212,6 +253,35 @@ impl Painter<'_> {
         Placed { rect, body, content }
     }
 
+    /// A panel in a box at the top centre of the window, as tall as its content if that fits.
+    fn dialog(&mut self, id: &PanelId, content: &PanelContent, window: Rect) -> Placed {
+        let d = self.dims;
+        let w = (640. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
+        let most = Rect::new(((window.w - w) / 2.).round(), 3. * d.row, w, (window.h - 5. * d.row).max(d.row));
+        let mut content = content.clone();
+        self.beside = take_beside(&mut content.nodes, id.as_str());
+        let content = &content;
+        // The first pass measures; nothing it draws or places is kept.
+        let kept = (self.canvas.clone(), self.hits.clone(), self.bounds.clone(), self.viewports.len());
+        self.panel = Some(id.clone());
+        self.named_fields = true;
+        let tall = self.panel(content, most)[1];
+        (self.canvas, self.hits, self.bounds) = (kept.0, kept.1, kept.2);
+        self.viewports.truncate(kept.3);
+
+        self.hits.push(Hit { panel: None, target: Target::Outside, rect: window });
+        let rect = Rect { h: tall.min(most.h).round(), ..most };
+        let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
+        self.canvas.fill(rect.inset(-2. * d.unit), edge, window);
+        self.canvas.fill(rect, under, window);
+        let size = self.panel(content, rect);
+        self.named_fields = false;
+        self.beside.clear();
+        self.panel = None;
+        self.bounds.insert(id.as_str().to_string(), rect);
+        Placed { rect, body: rect, content: size }
+    }
+
     fn tree(
         &mut self,
         tree: &DockTree,
@@ -253,11 +323,9 @@ pub fn paint_window(
     fonts: &mut Fonts,
     look: Look<'_>,
     size: [u32; 2],
-    dock: Option<&DockTree>,
-    panels: &BTreeMap<PanelId, PanelContent>,
-    top: &[UiNode],
-    status: &[UiNode],
+    layers: Layers<'_>,
 ) -> Result<Frame, DesktopError> {
+    let Layers { dock, panels, top, status, dialog } = layers;
     let dims = Dims::of(&look);
     let canvas = Canvas::new(size[0], size[1], look.tokens.color_of(UiStyleToken::SurfaceSunken))?;
     let window = canvas.bounds();
@@ -273,6 +341,8 @@ pub fn paint_window(
         scroll_x: 0.,
         widest: 0.,
         short_chips: false,
+        named_fields: false,
+        beside: BTreeMap::new(),
     };
     let mut area = window;
     if !top.is_empty() {
@@ -287,6 +357,10 @@ pub fn paint_window(
     let mut placed = BTreeMap::new();
     if let Some(tree) = dock {
         p.tree(tree, area, panels, &mut placed);
+    }
+    if let Some((id, content)) = dialog {
+        let rect = p.dialog(id, content, window);
+        placed.insert(id.clone(), rect);
     }
     if let Some(rect) = look.focus.and_then(|id| p.bounds.get(id)).copied() {
         let ring = p.colour(UiStyleToken::FocusRing);

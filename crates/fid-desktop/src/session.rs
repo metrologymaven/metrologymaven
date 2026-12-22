@@ -1,18 +1,21 @@
 //! One open project in the shell: its bus, its panels, the scene and the camera
 //! (REQ-VIZ.SHELL.DOCK.WINDOW-001, -002, -006, -008).
-use crate::paint::{paint_window, Fonts, Frame, Hit, Look, PanelContent, Rect, Target};
+use crate::dialog::{self, Dialogs, Step};
+use crate::input::{Key, Mods};
+use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Rect, Target};
 use crate::view3d::View3d;
 use crate::DesktopError;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, ProjectRef};
 use fid_geo_frame::{FrameId, FrameTree};
+use fid_render::scene::idtab::Slot;
 use fid_shell::{
-    AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, FixContext, LanguageTag,
-    MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi, ProblemSeverity, ProblemsPanel,
-    ResultOutcome, ResultsPanel, ScriptFontTable, SelectMode, ShellBus, SplitAxis, StatusBar, ThemeId, ThemeRuntime,
-    ThemeSetting, TreeRowModel, UiNode, UiStyleToken, UiText, WidgetId, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID,
-    TREE_PANEL_ID,
+    AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementTree, EntityRef, FixActivation,
+    FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext, PanelUi, ProblemSeverity,
+    ProblemsPanel, ResultOutcome, ResultRow, ResultsPanel, ScriptFontTable, SelectMode, ShellBus, SplitAxis, StatusBar,
+    ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiStyleToken, UiText, WhyPanel, WidgetId, WindowRect,
+    EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
 };
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
@@ -32,7 +35,7 @@ const HIGHLIGHT_CMD: &str = "view.highlight@1";
 /// Physical pixels that a drag turns by one radian.
 const PIXELS_PER_RADIAN: f64 = 220.;
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 fn msg(id: &str) -> Result<MessageId, DesktopError> {
@@ -92,7 +95,14 @@ pub struct Session {
     focus: Option<WidgetId>,
     /// The widgets of the last accessibility tree that take the focus, in order.
     focusable: Vec<WidgetId>,
+    /// The commands of its widgets.
+    commands: BTreeMap<WidgetId, CommandId>,
     hover: Option<String>,
+    dialogs: Dialogs,
+    /// The dialog over the window, which takes every key and press while it is open.
+    dialog: Option<PanelId>,
+    why: Arc<Mutex<WhyPanel>>,
+    read_only: bool,
     /// The camera waits for the first painted size to fit the scene.
     unfitted: bool,
 }
@@ -123,7 +133,9 @@ impl Session {
         let mut host = InProcessHost::for_process(PortKind::Cli).map_err(|e| open_error(&e))?;
         let mode = if write { OpenMode::Write } else { OpenMode::Read };
         host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
-        Self::over(host)
+        let mut session = Self::over(host)?;
+        session.read_only = !write;
+        Ok(session)
     }
 
     /// The application over a host that may have a project open.
@@ -132,6 +144,7 @@ impl Session {
         let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| fault("catalogue", &e))?;
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
         let (displays, namespace) = (host.displays(), host.project_namespace());
+        let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
         let bus = ShellBus::new(Box::new(host.into_port())).with_manifest_bytes(&manifest.bytes)?;
 
         let mut catalogs = CatalogSet::bundled_english();
@@ -150,6 +163,13 @@ impl Session {
         dock.register(ElementTree::panel_decl(Arc::clone(&tree))?)?;
         dock.register(ResultsPanel::panel_decl(Arc::clone(&results))?)?;
         dock.register(ProblemsPanel::panel_decl(Arc::clone(&problems))?)?;
+        let mut why = WhyPanel::new(Arc::clone(lock(&results).fix_service()));
+        why.set_branch(Some(fid_compose::WORKING_BRANCH.into()));
+        let why = Arc::new(Mutex::new(why));
+        dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
+        for panel in dialogs.panels()? {
+            dock.register(panel)?;
+        }
         dock.set_status_bar(Arc::clone(&status));
         dock.apply_dock_snapshot(Some(default_layout()?), Vec::new())?;
 
@@ -175,7 +195,12 @@ impl Session {
             scroll: BTreeMap::new(),
             focus: None,
             focusable: Vec::new(),
+            commands: BTreeMap::new(),
             hover: None,
+            dialogs,
+            dialog: None,
+            why,
+            read_only: false,
             unfitted: true,
         };
         session.look_along(StdView::Isometric);
@@ -386,6 +411,47 @@ impl Session {
         view
     }
 
+    /// The colour behind the scene.
+    pub(crate) fn backdrop(&self) -> Result<fid_shell::Rgb8, DesktopError> {
+        let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
+        Ok(tokens.color_of(UiStyleToken::SurfaceSunken))
+    }
+
+    /// The element shown at a point of the viewport, in its pixels, at the live camera.
+    pub fn element_at(&self, view: &mut View3d, at: [f64; 2]) -> Result<Option<String>, DesktopError> {
+        let size = self.viewport;
+        let pixel = at.map(|v| v.max(0.) as u32);
+        let id = view.pick(self.scene(), &self.view_state(size), size, self.backdrop()?, pixel)?;
+        let Some(([id, _], frame)) = id.zip(self.frame.as_ref()) else { return Ok(None) };
+        // A retired ID is a miss; a drawable made from an element, such as a glyph, stands for it.
+        let slot = frame.table.resolve(id).map_err(|e| DesktopError::Render(e.to_string()))?;
+        Ok(match slot {
+            Some(Slot::Live(identity)) => Some(identity.entity().to_string()),
+            _ => None,
+        })
+    }
+
+    /// Selects what a click in the viewport points at. A plain click beside everything clears
+    /// the selection.
+    pub fn pick(&mut self, view: &mut View3d, at: [f64; 2], mode: SelectMode) -> Result<(), DesktopError> {
+        self.dock.focus(&panel(VIEWPORT_PANEL_ID)?)?;
+        match self.element_at(view, at)? {
+            // A range of rows has no meaning between points of a picture: Shift adds.
+            Some(entity) if mode == SelectMode::Extend => {
+                if !self.selection().contains(&entity) {
+                    self.press_tree(&entity, false, SelectMode::Toggle)?;
+                }
+            }
+            Some(entity) => self.press_tree(&entity, false, mode)?,
+            None if mode == SelectMode::Replace && !self.selection().is_empty() => {
+                lock(&self.tree).set_selection([]);
+                self.publish();
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------------ painting
 
     pub fn theme(&self) -> &ThemeRuntime {
@@ -476,7 +542,9 @@ impl Session {
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
         let focus = self.focus.as_ref().map(WidgetId::as_str);
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
-        paint_window(fonts, look, size, self.dock.primary_tree(), &panels, &[], &status)
+        let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
+        let layers = Layers { dock: self.dock.primary_tree(), panels: &panels, top: &[], status: &status, dialog };
+        paint_window(fonts, look, size, layers)
     }
 
     /// The accessibility tree of the painted window.
@@ -487,6 +555,8 @@ impl Session {
         let (context, text) = (self.scale_context(), self.text.clone());
         let tree = self.dock.build_ax_tree_with_l10n(context, text, self.focus.as_ref(), &by_id, window)?;
         self.focusable = tree.focusable_order().into_iter().cloned().collect();
+        let command = |n: &fid_shell::AxNode| Some((n.id.clone(), n.attrs.command.clone()?));
+        self.commands = tree.iter().filter_map(command).collect();
         Ok(tree)
     }
 
@@ -496,7 +566,7 @@ impl Session {
     pub fn set_hover(&mut self, hit: Option<&Hit>) -> bool {
         let id = hit.and_then(|h| match &h.target {
             Target::Widget { id, .. } | Target::Expand(id) => Some(id.clone()),
-            Target::Tab(_) => None,
+            Target::Tab(_) | Target::Outside => None,
         });
         let changed = self.hover != id;
         self.hover = id;
@@ -547,6 +617,13 @@ impl Session {
         }
         let id = match &hit.target {
             Target::Tab(_) => return Ok(()),
+            Target::Outside => {
+                // A press beside a form does not throw away what was typed into it.
+                if self.dialog.as_ref().is_some_and(|d| d.as_str() == dialog::PALETTE) {
+                    self.close_dialog();
+                }
+                return Ok(());
+            }
             Target::Expand(id) => {
                 if let Some(entity) = tree_entity(id) {
                     let mut tree = lock(&self.tree);
@@ -558,18 +635,34 @@ impl Session {
             Target::Widget { id, .. } => id,
         };
         self.focus = WidgetId::parse(id).ok();
-        if let Some(name) = id.strip_prefix("viz.viewport/") {
+        let command = match &hit.target {
+            Target::Widget { command, .. } => command.clone(),
+            _ => None,
+        };
+        if let Some(part) = id.strip_prefix(&format!("{}/", dialog::FORM)) {
+            let done = self.dialogs.press_form(part, &mut self.bus, self.text.as_ref());
+            self.dialog_step(done);
+        } else if id.starts_with(dialog::PALETTE) {
+            if let Some(command) = command {
+                let done = self.dialogs.run(&command, &mut self.bus);
+                self.dialog_step(done);
+            }
+        } else if id.starts_with(PROBLEMS_PANEL_ID) || id.starts_with(WHY_PANEL_ID) {
+            self.press_action(id, command);
+        } else if let Some(name) = id.strip_prefix("viz.viewport/") {
             self.press_view(name);
         } else if let Some(entity) = tree_entity(id) {
             self.press_tree(entity, id.ends_with("/visibility"), mode)?;
         } else if let Some(name) = id.strip_prefix("viz.results/") {
-            self.press_results(name);
+            let name = name.to_string();
+            self.press_results(&name, command)?;
         }
         Ok(())
     }
 
     fn press_view(&mut self, name: &str) {
         let mode = match name {
+            "commands" => return self.open_palette(),
             "fit" => return self.fit(),
             "iso" => return self.look_along(StdView::Isometric),
             "top" => return self.look_along(StdView::Top),
@@ -604,13 +697,201 @@ impl Session {
         Ok(())
     }
 
-    fn press_results(&mut self, name: &str) {
+    fn press_results(&mut self, name: &str, command: Option<CommandId>) -> Result<(), DesktopError> {
         let mut results = lock(&self.results);
         if name == "filter_all" || name == "clear_filters" {
-            return results.clear_filters();
+            results.clear_filters();
+            return Ok(());
         }
         if let Some(outcome) = ResultOutcome::ALL.into_iter().find(|o| o.filter_widget_key() == name) {
             results.toggle_outcome_filter(outcome);
+            return Ok(());
+        }
+        // Everything else belongs to a row, which its first segment names.
+        let key = name.split('/').next().unwrap_or_default();
+        let row = results.visible_rows().position(|r| r.stable_key() == key);
+        let Some((at, row)) = row.and_then(|i| Some((i, results.visible_row_at(i)?.clone()))) else { return Ok(()) };
+        let _ = results.select_visible_row(at);
+        // The Why? panel follows the selected row.
+        lock(&self.why).open(row.clone());
+        match command.as_ref().map(CommandId::as_str) {
+            Some(EXPLAIN_RESULT_CMD) => {
+                drop(results);
+                self.show_why(row)?;
+            }
+            Some(_) if name.contains("/fix_") => {
+                let index = fix_number(name);
+                let palette = self.dialogs.palette_index();
+                let done = results.activate_fix(at, index, Some(&palette), None, self.text.as_ref(), &mut self.bus);
+                drop(results);
+                match done {
+                    Ok(done) => self.follow(done),
+                    Err(e) => self.report("results", &e.to_string()),
+                }
+            }
+            _ => {
+                let entity = row.entity_id().as_str().to_string();
+                drop(results);
+                if lock(&self.tree).row(&entity).is_some() {
+                    self.press_tree(&entity, false, SelectMode::Replace)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows where a result comes from, beside the problems.
+    pub fn show_why(&mut self, row: ResultRow) -> Result<(), DesktopError> {
+        lock(&self.why).open(row);
+        self.dock.focus(&panel(WHY_PANEL_ID)?)?;
+        Ok(())
+    }
+
+    /// Runs a fix or replay action of the problems panel or the Why? panel.
+    fn press_action(&mut self, id: &str, command: Option<CommandId>) {
+        if command.is_none() {
+            return;
+        }
+        let palette = self.dialogs.palette_index();
+        let text = Arc::clone(&self.text);
+        let done = if id == "viz.why/actions/replay" {
+            lock(&self.why).activate_replay(Some(&palette))
+        } else if id.starts_with(WHY_PANEL_ID) {
+            let index = fix_number(id);
+            lock(&self.why).activate_fix(index, Some(&palette), None, text.as_ref(), &mut self.bus)
+        } else {
+            // viz.problems/<row>/fix_<n>_<command>
+            let Some((key, _)) = id.strip_prefix("viz.problems/").and_then(|p| p.split_once("/fix_")) else { return };
+            let done = lock(&self.problems).activate_fix_by_key(
+                key,
+                fix_number(id),
+                Some(&palette),
+                None,
+                text.as_ref(),
+                &mut self.bus,
+            );
+            match done {
+                Ok(done) => Some(done),
+                Err(e) => return self.report("problems", &e.to_string()),
+            }
+        };
+        if let Some(done) = done {
+            self.follow(done);
+        }
+    }
+
+    /// What an activated action asks for: a form, or nothing more than its reply.
+    fn follow(&mut self, done: FixActivation) {
+        match done {
+            FixActivation::Submitted(reply) => self.after(&reply),
+            FixActivation::OpenForm { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
+            FixActivation::Disabled { command, reason } => {
+                self.report("command.disabled", &format!("{command}: {}", reason.text));
+            }
+            // The form tells the person what the command needs; the bus refuses it from here.
+            FixActivation::RequiresHuman { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
+            FixActivation::CommandNotInScope { command } => {
+                self.report("command.unavailable", &format!("{command} is not part of this version"));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dialogs
+
+    /// The kinds and IDs of the selected elements, for pickers and preconditions.
+    fn picked(&self) -> Vec<EntityRef> {
+        let tree = lock(&self.tree);
+        // Every row but a group is an element to the bus, whatever its geometry.
+        let rows = tree.selection().iter().filter_map(|id| tree.row(id));
+        rows.filter(|r| r.kind != "group").map(|r| EntityRef::new(r.entity_id.clone(), "element")).collect()
+    }
+    fn show_dialog(&mut self, id: &str) {
+        let shown = panel(id).and_then(|id| {
+            let rect = WindowRect { x: 0, y: 0, width: 640, height: 480 };
+            self.dock.float_panel(&id, 0, rect)?;
+            Ok(id)
+        });
+        match shown {
+            Ok(id) => {
+                self.focus = WidgetId::parse(&format!("{id}/query")).ok().filter(|_| id.as_str() == dialog::PALETTE);
+                self.dialog = Some(id);
+            }
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+    }
+    pub fn open_palette(&mut self) {
+        self.close_dialog();
+        let picked = self.picked();
+        self.dialogs.set_context(picked, self.read_only);
+        self.dialogs.open_palette(self.text.as_ref());
+        self.show_dialog(dialog::PALETTE);
+    }
+    /// Opens the form of a command with some of its arguments filled in.
+    pub fn open_form(&mut self, command: &CommandId, args: &BTreeMap<String, CValue>) {
+        self.close_dialog();
+        let picked = self.picked();
+        self.dialogs.set_context(picked, self.read_only);
+        match self.dialogs.open_form(command, args) {
+            Ok(()) => {
+                self.dialogs.check(self.text.as_ref());
+                self.show_dialog(dialog::FORM);
+            }
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+    }
+    pub fn close_dialog(&mut self) {
+        self.dialogs.close();
+        if let Some(id) = self.dialog.take() {
+            if let Err(e) = self.dock.close(&id) {
+                self.report("dock", &e.to_string());
+            }
+            self.focus = None;
+        }
+    }
+    /// The open dialog.
+    pub fn dialog(&self) -> Option<&str> {
+        self.dialog.as_ref().map(PanelId::as_str)
+    }
+    /// The form on show, for tests.
+    pub fn form(&self) -> Option<fid_shell::CommandForm> {
+        self.dialogs.form()
+    }
+
+    pub(crate) fn dialog_key(&mut self, key: Key, mods: Mods) {
+        if key == Key::Tab {
+            return self.focus_next(mods.shift);
+        }
+        let done = if self.dialog() == Some(dialog::PALETTE) {
+            self.dialogs.palette_key(key, &mut self.bus)
+        } else {
+            let focus = self.focus.as_ref().map(WidgetId::as_str);
+            self.dialogs.form_key(key, mods, focus, &mut self.bus, self.text.as_ref())
+        };
+        self.dialog_step(done);
+    }
+
+    fn dialog_step(&mut self, done: Result<Step, DesktopError>) {
+        match done {
+            Ok(Step::Stay) => {
+                if self.dialog() == Some(dialog::FORM) && self.form().is_some_and(|f| f.last_envelope().is_none()) {
+                    self.dialogs.check(self.text.as_ref());
+                }
+            }
+            Ok(Step::Close) => self.close_dialog(),
+            Ok(Step::Form) => {
+                if let Some(id) = self.dialog.take() {
+                    let _ = self.dock.close(&id);
+                }
+                self.show_dialog(dialog::FORM);
+            }
+            Ok(Step::Done(reply)) => {
+                self.close_dialog();
+                self.after(&reply);
+            }
+            Err(e) => {
+                self.close_dialog();
+                self.report(e.code(), &e.to_string());
+            }
         }
     }
 
@@ -627,18 +908,20 @@ impl Session {
     }
     /// Moves the keyboard focus to the next widget of the last accessibility tree.
     pub(crate) fn focus_next(&mut self, back: bool) {
-        let order = &self.focusable;
+        let within = self.dialog.as_ref().map(|d| d.as_str().to_string());
+        let order: Vec<&WidgetId> =
+            self.focusable.iter().filter(|w| within.as_deref().is_none_or(|d| w.panel_id() == d)).collect();
         if order.is_empty() {
             return;
         }
-        let at = self.focus.as_ref().and_then(|f| order.iter().position(|o| o == f));
+        let at = self.focus.as_ref().and_then(|f| order.iter().position(|o| *o == f));
         let next = match (at, back) {
             (None, false) => 0,
             (None, true) => order.len() - 1,
             (Some(i), false) => (i + 1) % order.len(),
             (Some(i), true) => (i + order.len() - 1) % order.len(),
         };
-        self.focus = order.get(next).cloned();
+        self.focus = order.get(next).map(|w| (*w).clone());
     }
     /// Does what a press on the focused widget does.
     pub(crate) fn press_focused(&mut self) -> bool {
@@ -651,7 +934,7 @@ impl Session {
     pub fn activate(&mut self, widget: &str) -> bool {
         let Ok(id) = WidgetId::parse(widget) else { return false };
         let panel = PanelId::parse(id.panel_id()).ok().filter(|p| self.dock.is_registered(p));
-        let target = Target::Widget { id: widget.to_string(), command: None };
+        let target = Target::Widget { id: widget.to_string(), command: self.commands.get(&id).cloned() };
         self.press(&Hit { panel, target, rect: Rect::default() }, SelectMode::Replace).is_ok()
     }
 
@@ -695,6 +978,12 @@ impl Session {
     }
 }
 
+/// The number in the last `fix_<n>` of a widget ID.
+fn fix_number(id: &str) -> usize {
+    let after = id.rsplit_once("fix_").map(|(_, n)| n).unwrap_or_default();
+    after.split('_').next().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+}
+
 /// The entity of a widget in the element tree.
 fn tree_entity(widget: &str) -> Option<&str> {
     let id = widget.strip_prefix("viz.tree/")?.split('/').next()?;
@@ -715,7 +1004,7 @@ fn setting(theme: ThemeId) -> ThemeSetting {
     }
 }
 
-/// Tree at the left; the 3D view over the results and the problems.
+/// Tree at the left; the 3D view over the results, and the problems with Why? behind them.
 fn default_layout() -> Result<DockTree, DesktopError> {
     let leaf = |id: &str| Ok::<_, DesktopError>(DockTree::single(panel(id)?));
     let split = |axis, ratio_bps, first, second| DockTree::Split {
@@ -724,14 +1013,15 @@ fn default_layout() -> Result<DockTree, DesktopError> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, leaf(PROBLEMS_PANEL_ID)?);
+    let beside = DockTree::Leaf { tabs: vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?], active: 0 };
+    let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, beside);
     let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
     Ok(split(SplitAxis::Horizontal, 2600, leaf(TREE_PANEL_ID)?, main))
 }
 
 fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, DesktopError> {
     let mut buttons = Vec::new();
-    for name in ["fit", "iso", "top", "front", "right"] {
+    for name in ["commands", "fit", "iso", "top", "front", "right"] {
         buttons.push((name, msg(&format!("desktop.view.{name}"))?));
     }
     let text = ViewportText {

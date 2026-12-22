@@ -17,6 +17,7 @@ path = "src/main.rs"
 fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 fid-compose = { path = "../fid-compose" }
+fid-registry = { path = "../fid-registry" }
 fid-registry-build = { path = "../fid-registry-build" }
 fid-store = { path = "../fid-store" }
 fid-surface = { path = "../fid-surface" }
@@ -29,6 +30,8 @@ fid-geo-frame = { path = "../fid-geo-frame" }
 fid-render = { path = "../fid-render" }
 fid-render-oracle = { path = "../fid-render-oracle" }
 fid-view = { path = "../fid-view" }
+# Preconditions and quantities of the registry for the command palette and its forms.
+fid-view-cmd = { path = "../fid-view-cmd" }
 # The same wgpu as fid-render, whose device the window presents with.
 wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
 # The OS window (D-068): no client-side decorations (they would bring in ttf-parser), a CPU surface

@@ -1,13 +1,16 @@
 //! The 3D view: one renderer, drawn again only when what it shows changes.
 use crate::DesktopError;
-use fid_render::frame::graph::{Backend, FrameGraph, FrameTargets, WgpuSource};
+use fid_render::frame::graph::{Backend, FrameGraph, FrameTargets, Rect as Pixels, WgpuSource};
 use fid_render::frame::tier::RenderInfo;
 use fid_render::headless::{HeadlessError, Options, Renderer};
 use fid_render::shade::oit::Quality;
 use fid_render_oracle::raster;
 use fid_shell::Rgb8;
-use fid_view::draw::Scene;
+use fid_view::draw::{Id, Scene};
 use fid_view::state::ViewState;
+
+/// How far from the pointer a click still finds an element, in physical pixels.
+pub const PICK_REACH: u32 = 3;
 
 /// How often the view was drawn and read back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct View3d {
     engine: Engine,
     drawn: Option<Key>,
     image: Option<(Key, Vec<u8>)>,
+    /// The IDs of the last image, where the CPU drew it.
+    ids: Option<(Key, Vec<Id>)>,
     metrics: Metrics,
 }
 
@@ -65,7 +70,7 @@ impl View3d {
         Self::with(Engine::Cpu)
     }
     fn with(engine: Engine) -> Self {
-        Self { engine, drawn: None, image: None, metrics: Metrics::default() }
+        Self { engine, drawn: None, image: None, ids: None, metrics: Metrics::default() }
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -125,6 +130,45 @@ impl View3d {
         }
     }
 
+    /// The render ID nearest to a pixel of the frame, at most [`PICK_REACH`] pixels away, or `None`
+    /// over the background. It reads a few pixels of the ID target back, only when asked.
+    pub fn pick(
+        &mut self,
+        scene: (&Scene, u64),
+        view: &ViewState,
+        size: [u32; 2],
+        clear: Rgb8,
+        at: [u32; 2],
+    ) -> Result<Option<Id>, DesktopError> {
+        let [x, y] = at;
+        if x >= size[0] || y >= size[1] {
+            return Ok(None);
+        }
+        let from = at.map(|v| v.saturating_sub(PICK_REACH));
+        let to = [0, 1].map(|k: usize| (at[k] + PICK_REACH).min(size[k] - 1));
+        let [w, h] = [to[0] - from[0] + 1, to[1] - from[1] + 1];
+        let near: Vec<Id> = if self.is_cpu() {
+            self.pixels(scene, view, size, clear)?;
+            let ids = self.ids.as_ref().map(|(_, ids)| ids.as_slice()).unwrap_or_default();
+            let row = |r: u32| (r as usize * size[0] as usize + from[0] as usize, w as usize);
+            (from[1]..=to[1])
+                .map(row)
+                .flat_map(|(start, n)| ids.get(start..start + n).unwrap_or_default().iter().copied())
+                .collect()
+        } else {
+            self.texture(scene, view, size, clear)?;
+            let Some((graph, targets)) = self.graph().zip(self.targets()) else { return Ok(None) };
+            let rect = Pixels { x: from[0], y: from[1], width: w, height: h };
+            graph.read_id(targets, rect).map_err(|e| DesktopError::Render(format!("{e:?}")))?
+        };
+        let away = |i: usize| {
+            let i = i as u32;
+            (from[0] + i % w).abs_diff(x).pow(2) + (from[1] + i / w).abs_diff(y).pow(2)
+        };
+        let hit = near.iter().enumerate().filter(|(_, id)| id[0] != 0).min_by_key(|(i, _)| away(*i));
+        Ok(hit.map(|(_, id)| *id))
+    }
+
     /// The frame as RGBA8 pixels, for an image file or a window without a GPU surface.
     pub fn pixels(
         &mut self,
@@ -154,6 +198,7 @@ impl View3d {
                             *px = [key.clear[0], key.clear[1], key.clear[2], 255];
                         }
                     }
+                    self.ids = Some((key.clone(), image.ids));
                     image.rgba.concat()
                 }
             };

@@ -38,6 +38,10 @@ const NUDGE: f64 = 40.;
 impl Session {
     /// Acts on a key. Returns whether anything may have changed.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
+        if self.dialog().is_some() {
+            self.dialog_key(key, mods);
+            return true;
+        }
         if mods.command {
             return self.shortcut(key, mods);
         }
@@ -63,6 +67,10 @@ impl Session {
     }
 
     fn shortcut(&mut self, key: Key, mods: Mods) -> bool {
+        if let Key::Char('k' | 'K' | 'p' | 'P') = key {
+            self.open_palette();
+            return true;
+        }
         let command = match key {
             Key::Char('z' | 'Z') if !mods.shift => "journal.undo@1",
             Key::Char('z' | 'Z' | 'y' | 'Y') => "journal.redo@1",

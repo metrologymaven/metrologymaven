@@ -1,6 +1,6 @@
 //! Layout of the nodes of a panel by their role.
 use super::*;
-use fid_shell::{AxRole, UiRole};
+use fid_shell::{AxRole, CheckedState, UiRole};
 
 /// The parts a node is drawn as.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,9 +25,14 @@ fn kind(node: &UiNode) -> Kind {
 /// What a leaf shows: a value of record shows its value.
 pub(super) fn text(node: &UiNode) -> &str {
     match (&node.ax.role_override, &node.ax.value) {
-        (Some(AxRole::ValueOfRecord | AxRole::TextField), Some(v)) if !v.is_empty() => v,
+        (Some(AxRole::ValueOfRecord | AxRole::TextField | AxRole::ComboBox), Some(v)) if !v.is_empty() => v,
         _ => &node.label,
     }
+}
+
+/// A control whose content does not say what it is for.
+fn is_field(node: &UiNode) -> bool {
+    matches!(node.ax.role_override, Some(AxRole::TextField | AxRole::ComboBox))
 }
 
 pub(super) fn is_button(node: &UiNode) -> bool {
@@ -134,6 +139,21 @@ impl Painter<'_> {
                 let inner: Vec<&UiNode> = node.children.iter().collect();
                 self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
             }
+            Kind::Leaf if self.named_fields && is_field(node) => {
+                let ink = self.colour(UiStyleToken::TextSecondary);
+                let name = if node.ax.required { format!("{} *", node.label) } else { node.label.clone() };
+                self.label(&name, Face::Regular, d.font, Rect { h: d.line, ..at }, ink, clip);
+                // The name is above the field, so an empty field shows nothing.
+                let value = UiNode { label: String::new(), ..node.clone() };
+                let mut line = Rect { y: at.y + d.line, h: d.row, ..at };
+                for side in self.beside.get(&node.widget_id).cloned().unwrap_or_default() {
+                    let w = self.natural(&side).max(3. * d.row).min(line.w / 2.);
+                    line.w -= w + d.gap;
+                    self.leaf_node(&side, Rect { x: line.right() + d.gap, w, ..line }, clip);
+                }
+                self.leaf_node(&value, line, clip);
+                d.line + d.row
+            }
             Kind::Leaf if is_button(node) || is_chip(node) => self.wrap(&[node], at, clip),
             Kind::Leaf if node.interactive => {
                 self.leaf_node(node, Rect { h: d.row, ..at }, clip);
@@ -150,7 +170,8 @@ impl Painter<'_> {
     /// The natural width of a leaf.
     pub(super) fn natural(&self, node: &UiNode) -> f32 {
         let d = self.dims;
-        let w = self.fonts.width(self.face(node), d.font, text(node)).ceil();
+        let mark = if node.ax.checked.is_some() { (d.font * 0.9).round() + d.gap } else { 0. };
+        let w = self.fonts.width(self.face(node), d.font, text(node)).ceil() + mark;
         if is_button(node) {
             (w + 2. * d.pad).max(d.row)
         } else if is_chip(node) {
@@ -245,6 +266,21 @@ impl Painter<'_> {
             let under = if hover { UiStyleToken::SurfaceSunken } else { UiStyleToken::BrandSubtle };
             let fill = self.colour(under);
             self.canvas.fill(rect, fill, clip);
+        }
+        if let Some(state) = node.ax.checked {
+            let side = (d.font * 0.9).round();
+            let at = Rect::new(inner.x, (rect.y + (rect.h - side) / 2.).round(), side, side);
+            let edge = self.colour(UiStyleToken::BorderStrong);
+            self.canvas.frame(at, d.unit.max(1.), edge, clip);
+            if state != CheckedState::False {
+                let mark = self.colour(UiStyleToken::BrandAccent);
+                // A bar for "not set", a full square for "on".
+                let full = at.inset(3. * d.unit);
+                let bar = Rect::new(full.x, full.y + full.h / 3., full.w, full.h / 3.);
+                self.canvas.fill(if state == CheckedState::True { full } else { bar }, mark, clip);
+            }
+            inner.x += side + d.gap;
+            inner.w = (inner.w - side - d.gap).max(0.);
         }
         let face = self.face(node);
         self.label(text(node), face, d.font, inner, ink, clip);

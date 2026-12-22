@@ -8,7 +8,7 @@ use crate::view3d::View3d;
 use crate::DesktopError;
 use accesskit_winit::{Adapter, Event as AxEvent, WindowEvent as AxWindowEvent};
 use fid_render::frame::graph::WgpuSource;
-use fid_shell::{SelectMode, UiStyleToken};
+use fid_shell::SelectMode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -153,9 +153,9 @@ impl App {
                     }
                 };
                 gpu.resize(&self.view, size);
-                let clear = self.session.theme().active_tokens().map(|t| t.color_of(UiStyleToken::SurfaceSunken));
+                let clear = self.session.backdrop()?;
                 let slot = frame.viewports.first().map(|v| v.rect);
-                if let (Some(rect), Some(clear)) = (slot, clear) {
+                if let Some(rect) = slot {
                     let state = self.session.view_state(pixels(rect));
                     self.view.texture(self.session.scene(), &state, pixels(rect), clear)?;
                 }
@@ -235,16 +235,24 @@ impl App {
         }
         let Some(press) = self.press.take().filter(|p| p.button == button) else { return Ok(()) };
         let far = (press.at[0] - self.cursor[0]).hypot(press.at[1] - self.cursor[1]) > CLICK_SLOP;
-        if press.in_view || far || button != MouseButton::Left {
+        if far || button != MouseButton::Left {
+            return Ok(());
+        }
+        let extra = match self.mods {
+            Mods { command: true, .. } => SelectMode::Toggle,
+            Mods { shift: true, .. } => SelectMode::Extend,
+            _ => SelectMode::Replace,
+        };
+        if press.in_view {
+            if let Some(at) = self.in_view() {
+                self.session.pick(&mut self.view, at, extra)?;
+                self.touch();
+            }
             return Ok(());
         }
         let hit = self.frame.as_ref().and_then(|f| f.hit(self.cursor[0] as f32, self.cursor[1] as f32)).cloned();
         if let Some(hit) = hit {
-            let mode = match (&hit.target, self.mods) {
-                (Target::Widget { .. }, Mods { command: true, .. }) => SelectMode::Toggle,
-                (Target::Widget { .. }, Mods { shift: true, .. }) => SelectMode::Extend,
-                _ => SelectMode::Replace,
-            };
+            let mode = if matches!(hit.target, Target::Widget { .. }) { extra } else { SelectMode::Replace };
             self.session.press(&hit, mode)?;
             self.touch();
         }

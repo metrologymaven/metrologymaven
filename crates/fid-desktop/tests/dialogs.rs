@@ -1,0 +1,148 @@
+//! The command palette, the argument forms and the Why? panel inside the window.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+use common::*;
+use fid_canon::CValue as V;
+use fid_desktop::dialog::{FORM, PALETTE};
+use fid_desktop::input::{Key, Mods};
+use fid_desktop::paint::Target;
+use fid_desktop::view3d::View3d;
+use fid_desktop::Session;
+use fid_shell::{ResultsPanel, SelectMode};
+use fid_store::OpenMode;
+use fid_types::CommandId;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const COMMAND: Mods = Mods { shift: false, command: true };
+
+fn write(session: &mut Session, text: &str) {
+    for c in text.chars() {
+        session.key(Key::Char(c), Mods::default());
+    }
+}
+fn see(session: &mut Session, name: &str) -> fid_desktop::still::Still {
+    let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+    keep(name, &shown);
+    session.ax_tree(&shown.frame).unwrap();
+    shown
+}
+
+#[test]
+fn a_command_is_found_filled_in_and_run_with_the_keys() {
+    let project = Project::new("palette");
+    let mut session = project.open(OpenMode::Write);
+    let before = project.entries();
+    session.key(Key::Char('k'), COMMAND);
+    assert_eq!(session.dialog(), Some(PALETTE));
+    write(&mut session, "create_point_set");
+    let shown = see(&mut session, "palette");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.palette/geo.create_point_set@1").is_some());
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.dialog(), Some(FORM));
+
+    // An empty form is not sent; the form says what is missing.
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.dialog(), Some(FORM));
+    assert!(!session.form().unwrap().field_errors().is_empty());
+    see(&mut session, "form-errors");
+    assert_eq!(project.entries(), before);
+
+    for (path, text) in [("name", "Typed"), ("coordinates", "0 0 0;1 0 0;0 1 0")] {
+        assert!(session.activate(&format!("{FORM}/geo.create_point_set@1/{path}")), "{path}");
+        write(&mut session, text);
+    }
+    let unit = format!("{FORM}/geo.create_point_set@1/unit");
+    session.activate(&unit);
+    if let Some(fid_shell::FieldValue::Text(text)) = session.form().unwrap().value_at("unit") {
+        assert!(text.is_empty());
+        write(&mut session, "mm");
+    }
+    see(&mut session, "form");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.dialog(), None, "{:?}", session.form().map(|f| f.form_errors().to_vec()));
+    assert_eq!(project.entries(), before + 1);
+    let names: Vec<String> = {
+        let tree = session.tree();
+        tree.shown().map(|id| tree.row(id).unwrap().name.clone()).collect()
+    };
+    assert!(names.contains(&"Typed".to_string()), "{names:?}");
+}
+
+#[test]
+fn an_open_dialog_takes_every_press_and_escape_closes_it() {
+    let project = Project::new("modal");
+    let mut session = project.open(OpenMode::Write);
+    points(&mut session, "A", sheet(3, |_, _| 0.));
+    assert!(session.activate("viz.viewport/commands"));
+    let shown = see(&mut session, "palette-empty-query");
+    for (x, y) in [(5., 60.), (700., 780.), (1270., 5.)] {
+        assert_eq!(shown.frame.hit(x, y).unwrap().target, Target::Outside, "{x} {y}");
+    }
+    let row = shown.frame.hits.iter().find(|h| matches!(&h.target, Target::Widget { id, .. } if id.contains("@1")));
+    assert!(row.is_some(), "commands take the pointer");
+    let outside = shown.frame.hit(5., 60.).unwrap().clone();
+    session.press(&outside, SelectMode::Replace).unwrap();
+    assert_eq!(session.dialog(), None);
+    session.key(Key::Char('k'), COMMAND);
+    session.key(Key::Escape, Mods::default());
+    assert_eq!(session.dialog(), None);
+    let shown = see(&mut session, "palette-closed");
+    assert!(shown.frame.hits.iter().all(|h| h.target != Target::Outside));
+}
+
+#[test]
+fn a_form_takes_the_selected_element_and_shows_a_refusal() {
+    let project = Project::new("picker");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Cloud", sheet(6, |_, _| 0.));
+    session.activate(&format!("viz.tree/{cloud}"));
+    let command = CommandId::parse("cloud.estimate_normals@1").unwrap();
+    session.open_form(&command, &BTreeMap::from([("k".to_string(), V::Num(8.))]));
+    assert_eq!(session.dialog(), Some(FORM));
+    session.activate(&format!("{FORM}/{command}/cloud"));
+    session.key(Key::Char('e'), COMMAND);
+    see(&mut session, "form-picked");
+    let entries = project.entries();
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(
+        session.dialog(),
+        None,
+        "{:?}",
+        session.form().map(|f| (f.field_errors().clone(), f.form_errors().to_vec()))
+    );
+    assert_eq!(project.entries(), entries + 1);
+
+    // An element that is not there: the bus refuses, and the form stays with the reason.
+    session.open_form(&command, &BTreeMap::from([("k".to_string(), V::Num(8.))]));
+    session.activate(&format!("{FORM}/{command}/cloud"));
+    write(&mut session, "018f0000-0000-7000-8000-000000000000");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.dialog(), Some(FORM));
+    let form = session.form().unwrap();
+    assert!(!form.form_errors().is_empty() || !form.field_errors().is_empty());
+    see(&mut session, "form-refused");
+}
+
+#[test]
+fn why_opens_from_a_row_of_the_results() {
+    let project = Project::new("why");
+    let mut session = project.open(OpenMode::Read);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viz/results-500/results-500.json");
+    session.results().set_rows(ResultsPanel::load_fixture_file(&file).unwrap()).unwrap();
+    let shown = see(&mut session, "results");
+    // The Why? action may be scrolled out of view; the row itself takes the press.
+    let row = |h: &&fid_desktop::paint::Hit| matches!(&h.target, Target::Widget { id, .. } if id.contains("char"));
+    let hit = shown.frame.hits.iter().find(row).expect("a row in view").clone();
+    session.press(&hit, SelectMode::Replace).unwrap();
+    let Target::Widget { id, .. } = &hit.target else { unreachable!() };
+    assert!(session.activate(&format!("{id}/value/why")), "{id}");
+    let shown = see(&mut session, "why");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let algorithm = ax.get_str("viz.why/provenance/algorithm").unwrap();
+    assert!(algorithm.name.contains("dim."), "{}", algorithm.name);
+    // The replay command is specified but not in the registry yet: it says so.
+    assert!(session.activate("viz.why/actions/replay"));
+    assert_eq!(session.problems().len(), 1);
+}
