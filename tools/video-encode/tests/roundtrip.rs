@@ -436,6 +436,44 @@ fn nothing_hides_beside_the_pictures() {
     std::fs::remove_dir_all(c.dir).unwrap();
 }
 
+/// The film of a reviewer: 24 right pictures, and in block 15 the size of the picture padded to six bytes.
+/// A player reads all six. A reader that stops at the fourth takes the picture for shorter than it is, and
+/// does not see the second sequence header behind it.
+#[test]
+fn a_header_behind_a_padded_size_in_the_middle_is_found() {
+    let c = capture("padded", &all());
+    let frames = c.frames();
+    let blocks = webm::read(&encode(&frames, 30).unwrap()).unwrap();
+    assert_eq!(blocks.len(), 24);
+    let track = file::track(W as u32, H as u32, 30, N);
+    let film = |change: &dyn Fn(&[u8]) -> Vec<u8>| {
+        let mut b = blocks.clone();
+        b[15].data = change(&blocks[15].data);
+        check::check(&webm::write(&track, &b), &frames, 30, &std::env::temp_dir())
+    };
+    film(&<[u8]>::to_vec).unwrap();
+    // Another size of the pictures, in a header that is well formed.
+    let other = sequence_header(W as u32, H as u32 - 2);
+    for bytes in [4, 5, 6, 8] {
+        let padded = |data: &[u8]| {
+            let (_, whole, at) = file::obu::unit(data).unwrap();
+            assert_eq!(whole.len(), data.len(), "one unit in this block");
+            let mut size = data[1..at].to_vec();
+            size.iter_mut().for_each(|b| *b |= 0x80);
+            size.resize(bytes - 1, 0x80);
+            size.push(0);
+            [&data[..1], &size, &data[at..]].concat()
+        };
+        for hidden in [&other[..], &[]] {
+            let said = film(&|data| [&padded(data)[..], hidden].concat()).unwrap_err();
+            assert!(said.to_string().contains("not one picture"), "{bytes} bytes: {said}");
+        }
+    }
+    // The same header without any padding.
+    assert!(film(&|data| [data, &other].concat()).is_err());
+    std::fs::remove_dir_all(c.dir).unwrap();
+}
+
 /// Every frame of the encoder is shown as it is coded, at the first picture and later. A header that names
 /// another size to be shown in is refused, though the decoder pays no attention to it.
 #[test]
