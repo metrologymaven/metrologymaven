@@ -312,6 +312,7 @@ impl Results for Project {
             known_as: vec![],
             part: String::new(),
             measurement: String::new(),
+            earlier: Vec::new(),
             uncertainty_reported: false,
             characteristic: self.characteristic("C-1")?,
             value: Ok(Si { nearest: decimal.to_f64().unwrap(), decimal }),

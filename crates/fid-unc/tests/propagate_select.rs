@@ -512,6 +512,22 @@ fn a_fitted_circle_is_linear_only_with_least_squares() {
     assert_eq!((get(&got, "bias_disclosed"), number(&got, "y").to_bits()), (&CValue::Bool(true), 0));
     let interval = made.interval().unwrap();
     assert!(made.bias().unwrap() > 1e-6 && interval.low > 0.0 && made.expanded().is_none(), "{:?}", made.bias());
+
+    // Which points carry any other circle depends on the form of the part, which no model has. Such a number holds back
+    // a release and says why, by every command.
+    assert!(texts(&got, "held_back_by").contains(&"form_not_in_model".to_owned()));
+    for method in [FitMethod::MinimumZone, FitMethod::Circumscribed, FitMethod::Inscribed] {
+        let w = model(method, Output::Diameter, "length");
+        for got in [auto(&w), ask(&w, PROPAGATE_MCM, 7).unwrap()] {
+            assert_eq!(texts(&got, "marks"), ["form_not_in_model"], "{method:?}");
+            assert_eq!(texts(&got, "held_back_by"), ["form_not_in_model"]);
+            let [advice] = texts(&got, "advice").try_into().unwrap();
+            assert!(advice.contains("form of the part") && advice.contains("unc.derive_circle_model@1"), "{advice}");
+        }
+        assert!(statement(&auto(&w)).marks().iter().all(|m| m.blocks_release()));
+    }
+    let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
+    assert!(texts(&got, "marks").is_empty());
 }
 
 /// `y = x + s x^2 / u`, with x of the standard uncertainty u around zero.

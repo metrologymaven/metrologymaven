@@ -2,7 +2,7 @@
 
 use super::declare::{statement, Authored, Declarations, DeclareEvent};
 use super::explain::{explain, Explanation, DEFAULT_TOP, MAX_TOP};
-use super::{InForce, UecError};
+use super::UecError;
 use crate::model_store::AuthorKind;
 use crate::propagate::InForceRow;
 use crate::results::{Results, MAX_ID_BYTES};
@@ -81,7 +81,9 @@ pub struct DeclareResult {
     pub by: String,
     #[fid(description = "What the author is: human, agent or script.")]
     pub author_kind: String,
-    #[fid(description = "The declaration that it takes the place of.")]
+    #[fid(
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
+    )]
     pub replaced: Option<InForceRow>,
     #[fid(
         description = "What to look at before relying on it, for example that it is much smaller than the one before."
@@ -154,6 +156,10 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     })?;
     let characteristic = ctx.results.characteristic(&params.char)?;
     let by = ctx.principal.id().as_str().to_owned();
+    let only = match characteristic.results.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
     let authored = Authored {
         characteristic: characteristic.id,
         u: params.u,
@@ -170,14 +176,11 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     event.to_canonical_bytes()?;
     ctx.journal.commit(&event).map_err(UecError::Journal)?;
     ctx.declarations.restore(&event)?;
-    let now = InForce {
-        statement: event.statement.clone(),
-        coverage_p: None,
-        k_assumed: false,
-        not_used: None,
-        declared_not_used: None,
-        replaced: before.map(|d| d.statement),
-    };
+    // Where the characteristic has one result, what was calculated for it and what its file claims count as well.
+    let of_result = only.and_then(|id| ctx.results.result(&id).ok());
+    let of_result = of_result.map(|r| ctx.declarations.in_force(&r)).transpose()?;
+    let now = of_result.filter(|now| now.statement == event.statement);
+    let now = now.unwrap_or_else(|| ctx.declarations.declared(event.characteristic(), event.statement.clone()));
     Ok(DeclareResult {
         characteristic: event.characteristic().to_owned(),
         class: event.statement.class().wire().to_owned(),
@@ -244,7 +247,7 @@ pub fn show_statement(ctx: &mut UecCtx<'_>, params: ShowParams) -> Result<Statem
 pub fn explain_result(ctx: &mut UecCtx<'_>, params: ExplainParams) -> Result<Explanation, UecError> {
     authorise(ctx.principal, &__fid_command_explain_result().def)?;
     let result = ctx.results.result(&params.result)?;
-    let in_force = ctx.declarations.in_force_with(&result, ctx.results)?;
+    let in_force = ctx.declarations.in_force(&result)?;
     let mut out = explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))?;
     let files = ctx.results.same_value_from(&result)?;
     out.same_value_from = files.iter().map(|d| d.as_str().to_owned()).collect();

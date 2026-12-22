@@ -228,6 +228,8 @@ wire_enum! {
         /// An input comes from repeated readings, and nobody says how many: with few of them the uncertainty is
         /// too small.
         DofUnknown => "dof_unknown",
+        /// The result of an operator depends on the form of the part, and the model starts from a perfect one.
+        FormNotInModel => "form_not_in_model",
         /// A program that has not been released calculated it (D-108).
         KernelUnreleased => "kernel_unreleased",
         /// An operator of the model is made for one size (rule 6).

@@ -37,7 +37,9 @@ use fid_unc::inputs::InputsError;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
 use fid_unc::model_store::ModelStore;
 use fid_unc::propagate::{self, Attached, CommitEvent, CommitJournal, PropagateCtx, PropagateError, PROPAGATE_COMMIT};
-use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
+use fid_unc::results::{
+    split_plan, to_si, Basis, Characteristic, Quantity, Removed, ResultFacts, Results, ResultsError, Si,
+};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,6 +102,8 @@ struct Planned {
 /// The transcribed results at the head of one call.
 struct Transcribed<'a> {
     rows: Vec<Row<'a>>,
+    /// The results in stages that were removed.
+    removed: Vec<Row<'a>>,
     by_characteristic: Index<'a>,
     /// A result ID is that of a file, a characteristic and a part label, so the same file imported into
     /// two stages gives two results with one ID.
@@ -120,28 +124,24 @@ struct Transcribed<'a> {
 /// own, under its own ID, also after a run took it over: what is in it was measured before anybody said
 /// for which part, and the plan of that run may be for another one.
 fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid, Uuid>, BusError> {
+    tree.live_stages().into_iter().map(|stage| Ok((stage, plan(tree, view, stage)?))).collect()
+}
+
+/// The plan of one stage, also of a removed one.
+fn plan(tree: &fid_project::Tree, view: &dyn StateView, stage: Uuid) -> Result<Uuid, BusError> {
     let default = tree.default_stage_id();
-    let mut out = BTreeMap::new();
-    for stage in tree.live_stages() {
-        let plan = match tree.stage(&stage) {
-            Some(record) if stage != default => {
-                let id = EntityId::new(&record.run().to_string()).map_err(|_| failed("bad run ID"))?;
-                match view.entity(&id) {
-                    Some(run) => match Container::from_value(run.body).map_err(failed)? {
-                        Container::Run(run) => run.plan,
-                        _ => return Err(failed("a stage has no run")),
-                    },
-                    // The stage of a program run in a project without containers names that run
-                    // (decision D-099): nobody has said for which plan it measures.
-                    None if record.label().as_untrusted_str() == format!("run/{}", record.run()) => default,
-                    None => return Err(failed("a stage has no run")),
-                }
-            }
-            _ => default,
-        };
-        out.insert(stage, plan);
+    let Some(record) = tree.stage(&stage).filter(|_| stage != default) else { return Ok(default) };
+    let id = EntityId::new(&record.run().to_string()).map_err(|_| failed("bad run ID"))?;
+    match view.entity(&id) {
+        Some(run) => match Container::from_value(run.body).map_err(failed)? {
+            Container::Run(run) => Ok(run.plan),
+            _ => Err(failed("a stage has no run")),
+        },
+        // The stage of a program run in a project without containers names that run
+        // (decision D-099): nobody has said for which plan it measures.
+        None if record.label().as_untrusted_str() == format!("run/{}", record.run()) => Ok(default),
+        None => Err(failed("a stage has no run")),
     }
-    Ok(out)
 }
 
 impl<'a> Transcribed<'a> {
@@ -152,6 +152,7 @@ impl<'a> Transcribed<'a> {
     ) -> Result<Transcribed<'a>, BusError> {
         let mut out = Transcribed {
             rows: Vec::new(),
+            removed: Vec::new(),
             by_characteristic: BTreeMap::new(),
             by_id: BTreeMap::new(),
             plans: plans(tree, view)?,
@@ -166,16 +167,26 @@ impl<'a> Transcribed<'a> {
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
             for (stage, slot) in element.slots() {
+                let Some(digest) = slot.digest else { continue };
                 // The data of a removed stage stays in the project, but it is no result any more.
-                let (Some(digest), Some(plan)) = (slot.digest, out.plans.get(stage).copied()) else { continue };
+                let live = out.plans.get(stage).copied();
+                let plan = match live {
+                    Some(plan) => plan,
+                    None => plan(tree, view, *stage)?,
+                };
                 let body = crate::interop::payload(view, &digest)?;
                 let (Some(id), Some(characteristic)) = (text(body, &["id"]), text(body, &["characteristic"])) else {
                     return Err(failed("a transcribed result has no ID or characteristic"));
                 };
+                let row = Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active };
+                if live.is_none() {
+                    out.removed.push(row);
+                    continue;
+                }
                 let at = out.rows.len();
                 out.by_characteristic.entry(characteristic).or_default().entry(plan).or_default().push(at);
                 out.by_id.entry(id).or_default().entry(plan).or_default().push(at);
-                out.rows.push(Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active });
+                out.rows.push(row);
             }
         }
         Ok(out)
@@ -283,17 +294,28 @@ impl<'a> Transcribed<'a> {
         to_si(value.trim(), unit, quantity, self.catalogue).map(Some)
     }
 
-    /// The statement of a result: the one that was attached to it here, else the one that came with it.
-    fn statement_of(&self, row: &Row<'_>) -> Result<Option<UncertaintyStatement>, ResultsError> {
+    /// The statement of a result: the one that was attached to it here, else the one that came with it. With it all
+    /// others there were, the oldest first.
+    fn statements_of(
+        &self,
+        row: &Row<'_>,
+    ) -> Result<(Option<UncertaintyStatement>, Vec<UncertaintyStatement>), ResultsError> {
         let is_stored = |id: &str, digest: &Digest| {
             let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
             let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
             rows.iter().any(|r| r.stage == row.stage && r.digest == *digest)
         };
-        match self.attached.of(&wide(&row.plan, row.id), &row.stage.to_string(), &is_stored) {
+        let (id, measurement) = (wide(&row.plan, row.id), row.stage.to_string());
+        match self.attached.of(&id, &measurement, &is_stored) {
             Err(why) => Err(ResultsError::Host(format!("the uncertainty attached to {}: {why}", row.id))),
-            Ok(Some(attached)) => Ok(Some(attached.clone())),
-            Ok(None) => self.statement(row),
+            Ok(Some(attached)) => {
+                // One of the file that cannot be read is no reason to withhold what is in force.
+                let mut earlier: Vec<_> = self.statement(row).ok().flatten().into_iter().collect();
+                let history = self.attached.history(&id, &measurement, &is_stored);
+                earlier.extend(history.into_iter().filter(|s| s != attached));
+                Ok((Some(attached.clone()), earlier))
+            }
+            Ok(None) => Ok((self.statement(row)?, Vec::new())),
         }
     }
 
@@ -348,7 +370,7 @@ impl<'a> Transcribed<'a> {
     }
 
     fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
-        let statement = self.statement_of(row)?;
+        let (statement, earlier) = self.statements_of(row)?;
         let limits = self
             .number(row, &["as_reported", "lower_limit"])
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
@@ -363,6 +385,7 @@ impl<'a> Transcribed<'a> {
             quantity: self.quantity(row),
             limits,
             statement,
+            earlier,
             uncertainty_reported: text(row.body, &["as_reported", "uncertainty"]).is_some_and(|u| !u.trim().is_empty()),
             missing: Uec0Reason::UMissing,
             basis: Basis::Transcribed { status: text(row.body, &["as_reported", "status"]).map(str::to_owned) },
@@ -526,6 +549,17 @@ impl Results for Transcribed<'_> {
             Some(attached) => Ok(Some(attached.clone())),
             None => find_statement(self.rows.iter().map(|row| self.statement(row)), digest),
         }
+    }
+
+    fn removed(&self) -> Result<Vec<Removed>, ResultsError> {
+        let of = |row: &Row<'_>| {
+            Ok(Removed {
+                characteristic: wide(&row.plan, row.characteristic),
+                id: wide(&row.plan, row.id),
+                known_as: vec![Self::measured(row)?, row.digest],
+            })
+        };
+        self.removed.iter().map(of).collect()
     }
 
     fn same_value_from(&self, result: &ResultFacts) -> Result<Vec<Digest>, ResultsError> {

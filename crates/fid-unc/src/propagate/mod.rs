@@ -306,8 +306,7 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
     if unit != Some(node.unit.as_str()) {
         return Err(PropagateError::UnitDiffers { output: node.id.clone() });
     }
-    let before =
-        ctx.declarations.in_force_with(&evaluated, ctx.results).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let before = ctx.declarations.in_force(&evaluated).map_err(|e| PropagateError::Inputs(e.into()))?;
     let in_force = (before.statement.class() != EvidenceClass::Uec0).then(|| InForceRow::of(&before.statement));
     let not_used = before.not_used.as_ref().map(InForceRow::of);
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;

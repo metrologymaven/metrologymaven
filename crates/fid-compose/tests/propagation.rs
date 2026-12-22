@@ -879,3 +879,48 @@ fn the_last_uncertainty_counts_and_the_one_before_is_shown() {
     assert_eq!(text(get(&e, "method"), "author_kind"), "human");
     assert_eq!(text(get(&e, "replaced"), "statement_digest"), first);
 }
+
+/// Attached again and again, the large one before stays in sight.
+#[test]
+fn another_calculation_does_not_hide_the_largest_one() {
+    let p = Project::empty("select-largest");
+    p.import("one", &[("C01", "10.0085")]);
+    let wide = [(1.0, input("indication", "length", normal(0.0, 4e-6, M)))];
+    let attach_it = |kind: &str, seed: f64| {
+        let command = if kind == "auto" { AUTO } else { "unc.compare_methods@1" };
+        let asked = [("result", s("C01")), ("seed", CValue::Num(seed))];
+        let digest = text(&p.done(false, command, &asked), "statement_digest");
+        let commit = [&asked[..], &[("statement", s(&digest)), ("kind", s(kind))]].concat();
+        p.done(false, COMMIT, &commit)
+    };
+    p.bound(false, &p.store(budget("wide", "C01", &wide, None)), &["indication:value"]);
+    let first = attach_it("auto", 7.0);
+    assert!(text_at(&first, &["replaced", "U"]).is_none());
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    for (kind, seed) in [("auto", 7.0), ("auto", 8.0), ("compared", 7.0)] {
+        let done = attach_it(kind, seed);
+        let decided = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+        for answer in [&done, &decided, &p.done(false, "unc.explain_result@1", &[("result", s("C01"))])] {
+            assert_eq!(text(get(answer, "replaced"), "U"), "8e-6", "{kind} {seed}");
+            assert_eq!(texts(answer, "warnings").len(), 1);
+        }
+    }
+}
+
+/// `UNC.MODEL.BIND` AC-3: a script stores the model, connects it, attaches the uncertainty and binds the rule. The
+/// decision can be released, and it says who did all that.
+#[test]
+fn what_a_script_connected_can_be_released() {
+    let p = Project::empty("select-script");
+    p.import("one", &[("C01", "10.004")]);
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    let chars = CValue::Arr(vec![s("C01")]);
+    let rule = [("chars", chars), ("rule", s("dr:guard-band(r=1)@1")), ("reason", s("drawing"))];
+    p.done(false, "decide.change_rule@1", &rule);
+    let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+    assert_eq!((text(&d, "outcome"), get(&d, "releasable")), ("CONFORMS".into(), &CValue::Bool(true)), "{d:?}");
+    assert_eq!((text(&d, "uncertainty_author_kind"), text(&d, "rule_author_kind")), ("script".into(), "script".into()));
+    assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
+}

@@ -35,8 +35,10 @@ pub struct Binding {
     pub id: String,
     /// The rule.
     pub rule: RuleRef,
-    /// Who made it.
+    /// What made it.
     pub author_kind: AuthorKind,
+    /// Who made it: the bus-derived principal identity.
+    pub by: String,
     /// Who adopted it.
     pub adopted_by: Option<String>,
 }
@@ -354,6 +356,8 @@ pub struct Change {
 pub struct Rules {
     bindings: BTreeMap<Target, Binding>,
     tenant: Option<RuleRef>,
+    /// Who chose the default of the tenant.
+    tenant_author: Option<(AuthorKind, String)>,
     marks: BTreeMap<String, Vec<ChangeMark>>,
     changes: BTreeMap<String, Vec<Change>>,
 }
@@ -377,6 +381,11 @@ impl Rules {
     /// The default of the tenant.
     pub fn tenant_default(&self) -> Option<&RuleRef> {
         self.tenant.as_ref()
+    }
+
+    /// Who chose the default of the tenant, by kind and name.
+    pub fn tenant_author(&self) -> Option<&(AuthorKind, String)> {
+        self.tenant_author.as_ref()
     }
 
     /// The marks of a result with this ID that is known by one of `digests`, oldest first.
@@ -467,8 +476,13 @@ impl Rules {
                     }
                 }
                 for (target, id) in bindings {
-                    let binding =
-                        Binding { id: id.clone(), rule: rule.clone(), author_kind: *author_kind, adopted_by: None };
+                    let binding = Binding {
+                        id: id.clone(),
+                        rule: rule.clone(),
+                        author_kind: *author_kind,
+                        by: by.clone(),
+                        adopted_by: None,
+                    };
                     self.bindings.insert(target.clone(), binding);
                 }
                 self.mark(change, rule, by);
@@ -481,7 +495,7 @@ impl Rules {
                 }
                 found.adopted_by = Some(by.clone());
             }
-            DecEvent::Default { previous, rule, change, by, .. } => {
+            DecEvent::Default { previous, rule, change, author_kind, by, .. } => {
                 if *previous != self.tenant {
                     return Err(DecError::BadEvent("the previous default is not the one in force"));
                 }
@@ -494,6 +508,7 @@ impl Rules {
                 }
                 self.mark(change, rule, by);
                 self.tenant = Some(rule.clone());
+                self.tenant_author = Some((*author_kind, by.clone()));
             }
         }
         Ok(())

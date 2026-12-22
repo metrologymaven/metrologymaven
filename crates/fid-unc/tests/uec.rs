@@ -135,6 +135,7 @@ impl Results for Project {
             known_as: vec![],
             part: String::new(),
             measurement: String::new(),
+            earlier: Vec::new(),
             uncertainty_reported: false,
             characteristic: self.characteristic(&format!("C-{id}"))?,
             value: to_si("25.01", "mm", Quantity::Length, &catalogue()),
@@ -514,6 +515,12 @@ fn journals_of_earlier_versions_still_load() {
             assert_eq!(outcome, ReplayOutcome::Identical, "{last_is_a_person} {beside}");
             let u = state.get("C-R0").unwrap().statement.expanded().unwrap().value;
             assert_eq!(u, if last_is_a_person { 2e-6 } else { 2e-7 });
+            // What the first one said is in sight whatever the later ones name.
+            let now = state.in_force(&Project.result("R0").unwrap()).unwrap();
+            let replaced = now.replaced.as_ref().unwrap();
+            assert_eq!(replaced.expanded().unwrap().value, 5e-6);
+            assert_eq!(replaced.provenance().principal_kind, Some(fid_kunc::PrincipalKind::Human));
+            assert_eq!(now.warnings().len(), 1);
             // One that names a statement nobody made before is still refused.
             if last_is_a_person || !beside {
                 old.swap(0, 2);
@@ -535,6 +542,13 @@ fn a_declaration_does_not_hide_a_claimed_uncertainty() {
         let now = w.declarations.in_force(&Project.result("R1").unwrap()).unwrap();
         assert_eq!((now.statement.expanded().unwrap().value, &now.replaced), (1e-7, &Some(claimed.clone())));
         assert!(now.not_used.is_none() && now.much_smaller());
+        // Declared again with another source: the claim is still the largest.
+        let done =
+            w.run(&principal(kind, "someone"), MAIN, DECLARE_UNCERTAINTY, &of.replace("\"s\"", "\"t\"")).unwrap();
+        let now = w.declarations.in_force(&Project.result("R1").unwrap()).unwrap();
+        assert_eq!(now.replaced.as_ref(), Some(&claimed));
+        assert!(now.much_smaller() && !now.warnings().is_empty());
+        assert_eq!(text(at(&done, "replaced"), "statement_digest"), claimed.digest().as_str());
     }
 }
 

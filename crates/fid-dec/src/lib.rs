@@ -52,7 +52,6 @@ pub enum DecError {
     BadParams { detail: &'static str },
     /// The class, author-kind or branch rule refuses the caller.
     PolicyRefused { reason: &'static str },
-    /// Only a person can do this.
     /// The project does not have the characteristic or result, or its value or limits cannot be read.
     Project(ResultsError),
     /// The rule is no catalog rule, or a guard band without its factor.
@@ -120,7 +119,7 @@ impl fmt::Display for DecError {
                 None => f.write_str(code),
             },
             DecError::ResultsExist { characteristic } => {
-                write!(f, "{code}: {characteristic} has results; decide.change_rule@1 changes its rule")
+                write!(f, "{code}: {characteristic} has results, or had some in a stage that was removed; decide.change_rule@1 changes its rule")
             }
             DecError::Journal(x) => write!(f, "{code}: {x}"),
             _ => f.write_str(code),

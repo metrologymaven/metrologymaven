@@ -38,6 +38,14 @@
 //! here. With points that are nearly opposite it depends on the size as well. Two points at nearly the same place can
 //! decide a minimum zone alone and leave its diameter open in the same way. So these are refused.
 //!
+//! # A part that is not round
+//!
+//! The operator returns the change from a perfect circle. For the least-squares diameter that is all there is to say,
+//! because the errors of the points add to the form. Everything else depends on which points carry the circle, and the
+//! form of the part decides that and not the errors: with 24 points and three lobes of 3 u the minimum-zone diameter
+//! has 0.76 u and not 0.59 u. The form is not in the deviations of a model, so [`needs_form`] says that the number is
+//! not to be relied on.
+//!
 //! Determinism: D0. KNP-1: no FMA, no `f64::min`/`max`.
 
 use core::cmp::Ordering;
@@ -579,6 +587,12 @@ pub fn together(a: f64, b: f64) -> Result<f64, CircleError> {
 pub fn scatters_more(scatter: f64, u: f64, n: usize) -> Result<bool, CircleError> {
     let root = f::sqrt(2.0 * n.saturating_sub(3) as f64).map_err(|_| CircleError::Numeric)?;
     Ok(scatter > u * (1.0 + 1.64 / root))
+}
+
+/// Whether the output for these parameters depends on the form of the part, which no model has: every one but the
+/// least-squares diameter. So do parameters that cannot be read.
+pub fn needs_form(params: &Json) -> bool {
+    !CircleParams::from_json(params).is_ok_and(|p| (p.method, p.output) == (FitMethod::LeastSquares, Output::Diameter))
 }
 
 /// The output for the deviations `d`, one for each point.

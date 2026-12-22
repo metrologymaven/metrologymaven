@@ -582,7 +582,7 @@ impl Selection {
 /// REQ-007: without a model the result is not evaluated, which is an answer and no failure.
 fn without_model(ctx: &PropagateCtx<'_>, result: &str, seed: u32) -> Result<SelectResult, PropagateError> {
     let facts = ctx.results.result(result).map_err(PropagateError::Project)?;
-    let now = ctx.declarations.in_force_with(&facts, ctx.results).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let now = ctx.declarations.in_force(&facts).map_err(|e| PropagateError::Inputs(e.into()))?;
     let statement = not_evaluated(Uec0Reason::ModelMissing).map_err(|e| PropagateError::Inputs(e.into()))?;
     Ok(SelectResult {
         result: facts.id,

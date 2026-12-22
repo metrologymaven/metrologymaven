@@ -82,9 +82,9 @@ fn marked(binding: &str, marks: Vec<Mark>) -> UncertaintyStatement {
 /// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-4, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 17] = [
-    "B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "M-5", "M-6", "N-1", "P-1", "T-1",
-    "X-1",
+const IDS: [&str; 19] = [
+    "B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "M-5", "M-6", "M-7", "M-8", "N-1",
+    "P-1", "T-1", "X-1",
 ];
 
 impl Results for Project {
@@ -133,6 +133,7 @@ impl Results for Project {
             known_as: vec![fid_types::Digest::from_bytes([0; 32])],
             part: String::new(),
             measurement: String::new(),
+            earlier: Vec::new(),
             uncertainty_reported: false,
             characteristic,
             value: mm(if id == "B-1" { "n/a" } else { "0.009" }),
@@ -146,6 +147,8 @@ impl Results for Project {
                 "M-3" => Some(marked("another-binding", vec![])),
                 "M-5" => Some(by_trials()),
                 "M-6" => Some(not_compared()),
+                "M-7" => Some(compared("unc-select@1")),
+                "M-8" => Some(compared(fid_kdec::eval::LPU_SELECTION_RULE)),
                 "M-4" => Some(marked(ANSWERED, vec![Mark::KernelUnreleased])),
                 _ => Some(stored("uec2_lpu.json")),
             },
@@ -535,6 +538,14 @@ fn not_compared() -> UncertaintyStatement {
     UncertaintyStatement::new(parts).unwrap()
 }
 
+/// Linear propagation that was compared with trials under this rule.
+fn compared(rule: &str) -> UncertaintyStatement {
+    let mut parts = not_compared().to_parts();
+    parts.selection_rule = Some(rule.to_owned());
+    parts.lpu_validated_by_mc = Some(true);
+    UncertaintyStatement::new(parts).unwrap()
+}
+
 /// A straight line says nothing about the shape of the distribution, so a probability from a normal one is shown
 /// with a flag and releases nothing until the comparison confirms it. The other rules do not need it.
 #[test]
@@ -549,7 +560,9 @@ fn a_probability_from_an_assumed_shape_releases_nothing() {
     };
     assert_eq!(of(ISO, "M-6"), (true, false));
     assert_eq!(of(SIMPLE, "M-6"), (true, true));
-    assert!(!of(SIMPLE, "F-1").0, "this one was compared");
+    // The comparison of an earlier rule was easier to pass, so it counts as none.
+    assert_eq!((of(ISO, "M-7"), of(ISO, "M-8")), ((true, false), (false, true)));
+    assert!(!of(SIMPLE, "M-8").0, "this one was compared");
 }
 
 /// A guard band takes the farther end of the interval as U: 0.8 um, so 9 um is below 10 um - 0.8 um. A probability

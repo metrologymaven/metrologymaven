@@ -114,7 +114,9 @@ pub struct Explanation {
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "A declared uncertainty that was not used, because a calculated one goes before it.")]
     pub declared_not_used: Option<InForceRow>,
-    #[fid(description = "The uncertainty that it took the place of, with who stated it.")]
+    #[fid(
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
+    )]
     pub replaced: Option<InForceRow>,
     #[fid(description = "What to look at before relying on the uncertainty, one sentence each.")]
     pub warnings: Vec<String>,

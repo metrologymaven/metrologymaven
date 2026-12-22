@@ -34,7 +34,7 @@ use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
 use fid_types::Digest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A measured value that an input gets.
@@ -111,6 +111,8 @@ pub struct Inputs {
     pub correlated_shapes: Vec<String>,
     /// The operators that hold a size or correct the value, in the order of the model.
     pub operators: Vec<OperatorNote>,
+    /// The operators whose result depends on the form of the part, which is not in the model.
+    pub form_missing: Vec<String>,
 }
 
 impl Inputs {
@@ -121,6 +123,7 @@ impl Inputs {
             Mark::CorrelationNotDeclared => !self.correlation_not_declared.is_empty(),
             Mark::CorrectionsUnknown => self.operators.iter().any(|o| o.corrects_value),
             Mark::DofUnknown => !self.dof_unknown.is_empty(),
+            Mark::FormNotInModel => !self.form_missing.is_empty(),
             Mark::ShapeNotChecked => !self.correlated_shapes.is_empty(),
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
@@ -146,6 +149,11 @@ impl Inputs {
                 self.correlated_shapes.join(", ")
             ));
         }
+        out.extend(self.form_missing.iter().map(|id| {
+            format!(
+                "{id}: which points carry a minimum-zone, circumscribed or inscribed circle depends on the form of the part, and so does a roundness. The model starts from a perfect circle, so for a real part the uncertainty can be too small and the interval in the wrong place. Use the diameter of a least-squares circle (unc.derive_circle_model@1), or declare the uncertainty from another source"
+            )
+        }));
         out
     }
 
@@ -315,6 +323,7 @@ pub fn inputs_for(
             }
         }
     }
+    let lengths = Lengths::of(model, &inputs);
     Ok(Inputs {
         result: own.id,
         characteristic: evaluated,
@@ -327,8 +336,9 @@ pub fn inputs_for(
         operators: model
             .operators()
             .iter()
-            .filter_map(|op| note(op).or_else(|| length_inside(op, model, &inputs)))
+            .filter_map(|op| note(op).or_else(|| lengths.inside(op, model, &inputs)))
             .collect(),
+        form_missing: model.operators().iter().filter(|op| needs_form(op)).map(|op| op.id.clone()).collect(),
         inputs,
     })
 }
@@ -365,25 +375,69 @@ fn note(op: &OperatorNode) -> Option<OperatorNote> {
     })
 }
 
-/// A product with a length of the model in it, such as `L alpha dT` with L as an input that stays as the model has it:
-/// made for one size like an operator that holds it as a parameter. A length with the mean zero is a deviation.
-fn length_inside(op: &OperatorNode, model: &UncertaintyModel, inputs: &[Input]) -> Option<OperatorNote> {
+/// Whether the result of the operator depends on the form of the part, which the model does not have.
+fn needs_form(op: &OperatorNode) -> bool {
     let algorithm = format!("{}@{}", op.algorithm_id, op.algorithm_version);
-    if Operator::find(&algorithm) != Some(Operator::Product) || op.ports_in.len() < 2 {
-        return None;
+    Operator::find(&algorithm) == Some(Operator::FitCircle) && fid_kunc::contrib::circle::needs_form(&op.params)
+}
+
+/// Which nodes of a model a length reaches, whatever operators it goes through.
+struct Lengths<'a> {
+    /// The nodes that a length of the model reaches which stays as the model has it, with that input. One with the mean
+    /// zero is a deviation and no length.
+    fixed: BTreeMap<&'a str, usize>,
+    /// The nodes that a measured length reaches. Their size follows the part.
+    measured: BTreeMap<&'a str, usize>,
+}
+
+impl<'a> Lengths<'a> {
+    fn of(model: &'a UncertaintyModel, inputs: &[Input]) -> Lengths<'a> {
+        let mut after: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for e in model.edges() {
+            after.entry(&e.from.node).or_default().push(&e.to.node);
+        }
+        let reached = |from: &dyn Fn(&Input) -> bool| {
+            let mut found = BTreeMap::new();
+            for (i, (node, input)) in model.inputs().iter().zip(inputs).enumerate() {
+                if node.unit != UnitCode::Metre || !from(input) {
+                    continue;
+                }
+                let mut open = vec![node.id.as_str()];
+                while let Some(node) = open.pop() {
+                    // What was reached before was followed before.
+                    if let std::collections::btree_map::Entry::Vacant(e) = found.entry(node) {
+                        e.insert(i);
+                        open.extend(after.get(node).into_iter().flatten());
+                    }
+                }
+            }
+            found
+        };
+        Lengths {
+            fixed: reached(&|i| i.measured.is_none() && i.mean != 0.0),
+            measured: reached(&|i| i.measured.is_some()),
+        }
     }
-    let lengths = op.ports_in.iter().filter(|p| p.unit == UnitCode::Metre);
-    let from =
-        |port: &str| model.edges().iter().find(|e| e.to.node == op.id && e.to.port == port).map(|e| &e.from.node);
-    let fixed = |id: &String| inputs.iter().find(|i| i.id == *id && i.measured.is_none() && i.mean != 0.0);
-    let input = lengths.filter_map(|p| from(&p.name)).find_map(fixed)?;
-    Some(OperatorNote {
-        id: op.id.clone(),
-        algorithm,
-        holds_size: true,
-        size: Some((input.id.clone(), input.mean)),
-        corrects_value: false,
-    })
+
+    /// A product with a length of the model in it, such as `L alpha dT` with L as an input that stays as the model has
+    /// it: made for one size like an operator that holds it as a parameter. It does not matter whether L goes into the
+    /// product itself or through other operators.
+    fn inside(&self, op: &OperatorNode, model: &UncertaintyModel, inputs: &[Input]) -> Option<OperatorNote> {
+        let algorithm = format!("{}@{}", op.algorithm_id, op.algorithm_version);
+        if Operator::find(&algorithm) != Some(Operator::Product) {
+            return None;
+        }
+        let sources = model.edges().iter().filter(|e| e.to.node == op.id).map(|e| e.from.node.as_str());
+        let mut sources = sources.filter(|node| !self.measured.contains_key(node));
+        let input = sources.find_map(|node| inputs.get(*self.fixed.get(node)?))?;
+        Some(OperatorNote {
+            id: op.id.clone(),
+            algorithm,
+            holds_size: true,
+            size: Some((input.id.clone(), input.mean)),
+            corrects_value: false,
+        })
+    }
 }
 
 fn declared(input: &InputNode) -> Result<(f64, f64), InputsError> {

@@ -150,14 +150,24 @@ pub struct DecisionView {
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "A declared uncertainty that was not used, because a calculated one goes before it.")]
     pub declared_not_used: Option<InForceRow>,
-    #[fid(description = "The uncertainty that the one in force took the place of, with who stated it.")]
+    #[fid(
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
+    )]
     pub replaced: Option<InForceRow>,
     #[fid(description = "What to look at before relying on the uncertainty, one sentence each.")]
     pub warnings: Vec<String>,
     #[fid(
-        description = "What chose the rule for the characteristic or its plan: human, agent or script. Missing for a default."
+        description = "What chose the rule: human, agent or script. Missing if nobody did, which is so for a default of the dialect or a status that was taken over."
     )]
     pub rule_author_kind: Option<String>,
+    #[fid(description = "Who chose the rule, as the bus knows them.")]
+    pub rule_by: Option<String>,
+    #[fid(
+        description = "What stated or attached the uncertainty in force: human, agent or script. Missing for one of the results file and if there is none."
+    )]
+    pub uncertainty_author_kind: Option<String>,
+    #[fid(description = "Who stated or attached the uncertainty in force, as the bus knows them.")]
+    pub uncertainty_by: Option<String>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
     #[fid(
@@ -243,6 +253,9 @@ impl DecisionView {
                 ("reason", &self.reason),
                 ("resolved_from", &self.resolved_from),
                 ("rule_author_kind", &self.rule_author_kind),
+                ("rule_by", &self.rule_by),
+                ("uncertainty_author_kind", &self.uncertainty_author_kind),
+                ("uncertainty_by", &self.uncertainty_by),
                 ("rule", &self.rule),
                 ("source_status", &self.source_status),
                 ("unit", &self.unit),
@@ -418,7 +431,7 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let now = inputs.declarations.in_force_with(result, inputs.results)?;
+    let now = inputs.declarations.in_force(result)?;
     let warnings = now.warnings();
     let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced } = now;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
@@ -481,7 +494,9 @@ pub fn evaluate(
     }
     // Linear propagation says nothing about the shape of the distribution; the comparison with trials does.
     let normal = record.as_ref().and_then(DecisionRecord::p_source) == Some(PSource::NormalApproximation);
-    let normal_assumed = normal && statement.lpu_validated_by_mc() != Some(true);
+    // One of an earlier rule was easier to pass, so it counts as none.
+    let earlier_rule = statement.selection_rule().is_some_and(|r| r != fid_kdec::eval::LPU_SELECTION_RULE);
+    let normal_assumed = normal && (statement.lpu_validated_by_mc() != Some(true) || earlier_rule);
     if normal_assumed {
         flags.push(NORMAL_ASSUMED.to_owned());
     }
@@ -543,7 +558,10 @@ pub fn evaluate(
         declared_not_used: declared_not_used.as_ref().map(InForceRow::of),
         replaced: replaced.as_ref().map(InForceRow::of),
         warnings,
-        rule_author_kind: resolution.author_kind.map(|k| k.as_str().to_owned()),
+        rule_author_kind: resolution.author.as_ref().map(|(kind, _)| kind.as_str().to_owned()),
+        rule_by: resolution.author.map(|(_, by)| by),
+        uncertainty_author_kind: statement.provenance().principal_kind.map(|k| k.wire().to_owned()),
+        uncertainty_by: statement.provenance().principal.clone(),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),

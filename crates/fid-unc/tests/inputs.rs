@@ -67,6 +67,7 @@ impl Results for Project {
             digest: fid_types::Digest::from_bytes([value.to_bits() as u8; 32]),
             known_as: vec![],
             measurement: String::new(),
+            earlier: Vec::new(),
             uncertainty_reported: id == "C-7",
             part: if id == "C-5" { "file-2/" } else { "file-1/" }.into(),
             characteristic: self.characteristic(characteristic)?,
@@ -260,6 +261,60 @@ fn a_length_of_the_model_inside_a_product_is_a_size() {
     assert_eq!(marks(0.025, &[]), (vec![Mark::OperatorSizeFixed], Some(("l".into(), 0.025))));
     assert_eq!(marks(0.025, &[("l", "value")]), (vec![], None));
     assert_eq!(marks(0.0, &[]), (vec![], None));
+}
+
+/// The same with the length on its way through a sum or through a product of its own, where a node of its own stands
+/// between the input and the product.
+#[test]
+fn a_length_that_goes_through_other_operators_is_still_a_size() {
+    use common::{budget, normal, PER_K};
+    use fid_kunc::contrib::linear::{LinearParams, Term};
+    use fid_kunc::contrib::product::{Power, ProductParams};
+    use fid_kunc::contrib::{linear, product};
+    use fid_kunc::model::{Edge, Endpoint, InPort, OperatorNode, OutPort};
+    let m = common::M;
+    let marks = |through: &str, own: &[(&str, &str)], mean: f64| {
+        let mut parts = budget(&[
+            ("l", "length", normal(mean, 1e-9, m)),
+            ("alpha", "cte", normal(1e-5, 1e-6, PER_K)),
+            ("dt", "temperature", normal(0.0, 0.1, common::K)),
+        ]);
+        let term = |port: &str, unit| Power { port: port.into(), unit, power: 1 };
+        let params = ProductParams::new(1.0, vec![term("l", m), term("alpha", PER_K), term("dt", common::K)], m);
+        let (id, version) = product::ALGORITHM_ID.split_once('@').unwrap();
+        let op = &mut parts.operators[0];
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.unwrap().to_json());
+        let (algorithm, params) = match through {
+            "sum" => {
+                let terms = vec![Term { port: "x".into(), unit: m, factor: 1.0 }];
+                (linear::ALGORITHM_ID, LinearParams::new(terms, m).unwrap().to_json())
+            }
+            _ => (product::ALGORITHM_ID, ProductParams::new(0.5, vec![term("x", m)], m).unwrap().to_json()),
+        };
+        let (id, version) = algorithm.split_once('@').unwrap();
+        let last = parts.operators[0].id.clone();
+        parts.operators.push(OperatorNode {
+            id: "between".into(),
+            algorithm_id: id.into(),
+            algorithm_version: version.into(),
+            params,
+            ports_in: vec![InPort { name: "x".into(), quantity_kind: "length".into(), unit: m, arity: 1 }],
+            ports_out: vec![OutPort { name: "y".into(), quantity_kind: "length".into(), unit: m }],
+        });
+        let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
+        parts.edges.retain(|e| e.from.node != "l");
+        parts.edges.push(Edge { from: at("l", "value"), to: at("between", "x") });
+        parts.edges.push(Edge { from: at("between", "y"), to: at(&last, "l") });
+        let model = UncertaintyModel::new(parts).unwrap();
+        let found = inputs_for(&model, &bound(&model, own), "r1", &Project, &Declarations::default()).unwrap();
+        (found.marks(), found.operators.iter().find(|o| o.id == last).and_then(|o| o.size.clone()))
+    };
+    for through in ["sum", "product"] {
+        let fixed = (vec![Mark::OperatorSizeFixed], Some(("l".into(), 0.025)));
+        assert_eq!(marks(through, &[], 0.025), fixed, "{through}");
+        assert_eq!(marks(through, &[("l", "value")], 0.025), (vec![], None), "{through}");
+        assert_eq!(marks(through, &[], 0.0), (vec![], None), "{through}");
+    }
 }
 
 /// Rule 7: a group states the correlation, also one with zeros.

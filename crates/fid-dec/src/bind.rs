@@ -5,8 +5,8 @@ use crate::store::{DecEvent, Marked, Rules, Target, MAX_TARGETS};
 use crate::DecError;
 use fid_kdec::rule::RuleRef;
 use fid_unc::model_store::AuthorKind;
-use fid_unc::results::{plan_of, Results, ResultsError};
-use std::collections::BTreeSet;
+use fid_unc::results::{plan_of, Characteristic, Removed, Results, ResultsError};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest reason of a change, in characters.
 pub const MAX_REASON_CHARS: usize = 2000;
@@ -79,6 +79,23 @@ fn affected(targets: &[Target], rules: &Rules, results: &dyn Results) -> Result<
     Ok(out)
 }
 
+/// The results of removed stages, by characteristic, that `reached` says the call decides.
+fn removed(results: &dyn Results, reached: &dyn Fn(&str) -> bool) -> Result<BTreeMap<String, Vec<Removed>>, DecError> {
+    let mut out: BTreeMap<String, Vec<Removed>> = BTreeMap::new();
+    for r in results.removed()?.into_iter().filter(|r| reached(&r.characteristic)) {
+        out.entry(r.characteristic.clone()).or_default().push(r);
+    }
+    Ok(out)
+}
+
+/// Whether the targets decide the rule of a characteristic. It need not have results now.
+fn reaches(targets: &[Target], rules: &Rules, id: &str) -> bool {
+    targets.iter().any(|t| match t {
+        Target::Characteristic(c) => c == id,
+        Target::Plan(plan) => plan_of(id) == plan && rules.of_characteristic(id).is_none(),
+    })
+}
+
 /// Draws one binding ID.
 pub type NewId<'a> = &'a mut dyn FnMut() -> Result<String, String>;
 
@@ -104,6 +121,9 @@ pub fn bind(
             return Err(DecError::ResultsExist { characteristic: id });
         }
     }
+    if let Some((characteristic, _)) = removed(results, &|id| reaches(&targets, rules, id))?.pop_first() {
+        return Err(DecError::ResultsExist { characteristic });
+    }
     let Author { kind, by, branch } = author;
     Ok(DecEvent::Bind { bindings: with_ids(targets, new_id)?, rule, change: None, author_kind: kind, by, branch })
 }
@@ -117,14 +137,16 @@ fn reason_of(reason: Option<&str>) -> Result<Option<&str>, DecError> {
     Ok(reason)
 }
 
-/// A mark for each result of `characteristics` that `rule` decides from now on and did not before.
+/// A mark for each result of `characteristics` that `rule` decides from now on and did not before, and for each of
+/// `gone`, which would be decided otherwise if it came back.
 fn marks(
     rules: &Rules,
     results: &dyn Results,
     characteristics: Vec<String>,
+    gone: BTreeMap<String, Vec<Removed>>,
     rule: &RuleRef,
 ) -> Result<Vec<Marked>, DecError> {
-    let mut out = Vec::new();
+    let mut out: Vec<Marked> = Vec::new();
     for id in characteristics {
         let characteristic = results.characteristic(&id)?;
         for result in &characteristic.results {
@@ -133,6 +155,32 @@ fn marks(
                 let digests = results.digests(result)?.into_iter().collect();
                 out.push(Marked { characteristic: id.clone(), result: result.clone(), old_rule: old, digests });
             }
+        }
+    }
+    let mut there: BTreeMap<String, usize> = out.iter().enumerate().map(|(i, m)| (m.result.clone(), i)).collect();
+    for (id, all) in gone {
+        // Only the ID and the origin choose a rule, and what is stored in a project comes from another program.
+        let characteristic = Characteristic {
+            id: id.clone(),
+            quantity: None,
+            dialect: None,
+            results: Vec::new(),
+            part_unclear: false,
+            limits_differ: false,
+        };
+        let old = resolve_for(rules, &characteristic, true)?.rule.map(|(rule, _)| rule);
+        if old.as_ref() == Some(rule) {
+            continue;
+        }
+        for r in all {
+            // The same result can be there in another stage. Then it has one mark that knows both.
+            if let Some(mark) = there.get(&r.id).and_then(|i| out.get_mut(*i)) {
+                mark.digests.extend(r.known_as);
+                continue;
+            }
+            there.insert(r.id.clone(), out.len());
+            let digests = r.known_as.into_iter().collect();
+            out.push(Marked { characteristic: id.clone(), result: r.id, old_rule: old.clone(), digests });
         }
     }
     Ok(out)
@@ -157,7 +205,8 @@ pub fn change(
     if targets.iter().all(unchanged) {
         return Err(DecError::RuleUnchanged);
     }
-    let marks = marks(rules, results, affected(&targets, rules, results)?, &rule)?;
+    let gone = removed(results, &|id| reaches(&targets, rules, id))?;
+    let marks = marks(rules, results, affected(&targets, rules, results)?, gone, &rule)?;
     let Author { kind, by, branch } = author;
     Ok(DecEvent::Bind {
         bindings: with_ids(targets, new_id)?,
@@ -195,9 +244,9 @@ pub fn set_default(
     }
     let reason = reason_of(reason)?;
     // A default of the plan goes before that of the tenant.
-    let own = |id: &String| rules.of_characteristic(id).is_some() || rules.plan_default(id).is_some();
+    let own = |id: &str| rules.of_characteristic(id).is_some() || rules.plan_default(id).is_some();
     let reached = results.characteristics()?.into_iter().filter(|id| !own(id)).collect();
-    let marks = marks(rules, results, reached, &rule)?;
+    let marks = marks(rules, results, reached, removed(results, &|id| !own(id))?, &rule)?;
     let change = match reason {
         Some(reason) => Some((reason.to_owned(), marks)),
         None if marks.is_empty() => None,

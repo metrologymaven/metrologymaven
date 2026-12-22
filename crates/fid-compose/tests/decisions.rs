@@ -746,3 +746,66 @@ fn a_missing_limit_is_another_limit() {
     // A decision with limits says what they were not compared with, whether they differ or not.
     assert_eq!(text(&decide(&first), "limits_checked"), "result_files_only");
 }
+
+/// A second small uncertainty after a small one does not hide the large one before it, nor does a way in small steps,
+/// and what the decision rests on has a name.
+#[test]
+fn the_largest_earlier_uncertainty_stays_in_sight() {
+    let p = Project::new("decide-largest");
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "10", "um"));
+    for (step, u) in ["5.1", "2.6", "1.4", "0.8", "0.8"].into_iter().enumerate() {
+        let mut params = declare("C01", u, "um");
+        params[3].1 = s(&format!("source {step}"));
+        let done = p.done(false, "unc.declare_uncertainty@1", &params);
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(GUARD))]);
+        for answer in [&done, &d, &p.done(false, "unc.explain_result@1", &[("result", s("C01"))])] {
+            let CValue::Obj(o) = answer else { panic!() };
+            assert_eq!(
+                (text(&o["replaced"], "U"), text(&o["replaced"], "author_kind")),
+                ("1e-5".into(), "human".into())
+            );
+            let CValue::Arr(warnings) = &o["warnings"] else { panic!() };
+            assert_eq!(warnings.len(), usize::from(step > 0), "{u}");
+        }
+    }
+    let d = p.decide("C01");
+    assert_eq!(text(&d, "uncertainty_author_kind"), "script");
+    assert!(!text(&d, "uncertainty_by").is_empty());
+}
+
+/// A rule that is changed while a stage is removed leaves the same trace as one that is changed before: the results
+/// can come back with the file.
+#[test]
+fn a_rule_changed_while_the_results_were_removed_is_marked() {
+    let p = Project::empty("decide-removed");
+    std::fs::write(p.0.join("in/map.json"), MAP).unwrap();
+    std::fs::write(p.0.join("in/results.csv"), CSV).unwrap();
+    let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
+    let part = make("project.create_part@1", &[("label", s("P"))], "part");
+    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let add = |label: &str| {
+        let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
+        p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+        stage
+    };
+    let of_plan = |rule: &str| vec![("plan_default", CValue::Bool(true)), ("rule", s(rule))];
+    let first = add("A");
+    p.done(true, "decide.bind_rule@1", &of_plan(GUARD));
+    p.import();
+    assert_eq!(text(&p.decide("C01"), "rule"), GUARD);
+    add("B");
+    p.done(true, "project.remove_stage@1", &[("stage", s(&first))]);
+    let (_, why) = refused(p.call(true, "decide.bind_rule@1", &of_plan(SIMPLE)));
+    assert!(why.contains("results_exist_use_change_rule") && why.contains("removed"), "{why}");
+    let reason = [of_plan(SIMPLE), vec![("reason", s("too strict"))]].concat();
+    p.done(true, "decide.change_rule@1", &reason);
+    p.import();
+    let d = p.decide("C01");
+    let CValue::Obj(o) = &d else { panic!() };
+    let count = |key: &str| if let CValue::Arr(a) = &o[key] { a.len() } else { panic!() };
+    assert_eq!((text(&d, "rule"), count("rule_changes"), count("characteristic_changes")), (SIMPLE.into(), 1, 1));
+    assert_eq!(text(&d, "rule_author_kind"), "human");
+    assert!(!text(&d, "rule_by").is_empty());
+}

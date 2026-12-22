@@ -151,12 +151,26 @@ pub struct ResultFacts {
     pub limits: Result<(Option<Si>, Option<Si>), ResultsError>,
     /// The stored uncertainty statement.
     pub statement: Option<UncertaintyStatement>,
+    /// The other statements there were for it, the oldest first: the one that came with it, and those that were attached
+    /// before the last one.
+    pub earlier: Vec<UncertaintyStatement>,
     /// The file that it comes from says something about its uncertainty, which is in no statement.
     pub uncertainty_reported: bool,
     /// Why there is no uncertainty, for a result without a statement.
     pub missing: Uec0Reason,
     /// Where it comes from.
     pub basis: Basis,
+}
+
+/// A result that was removed with its stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    /// The characteristic, as [`Characteristic::id`].
+    pub characteristic: String,
+    /// Its ID.
+    pub id: String,
+    /// What it was known by, as [`ResultFacts::known_as`].
+    pub known_as: Vec<Digest>,
 }
 
 /// What the host cannot answer.
@@ -251,6 +265,11 @@ pub trait Results {
     /// results with one ID.
     fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
         Ok(self.result(id)?.known_as)
+    }
+    /// The results of stages that were removed. They are decided no more, but somebody has seen them, and the same file
+    /// can be imported again.
+    fn removed(&self) -> Result<Vec<Removed>, ResultsError> {
+        Ok(Vec::new())
     }
     /// The files, by SHA-256 and in ascending order, from which the project has the same value of the characteristic of
     /// `result` for the same part under another ID. It can be another measurement or a file that was changed.

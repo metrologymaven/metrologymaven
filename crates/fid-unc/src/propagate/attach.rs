@@ -18,7 +18,7 @@ use crate::model_store::{AuthorKind, StoreError};
 use crate::results::MAX_ID_BYTES;
 use crate::uec::{token, InForce};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_kunc::{EvidenceClass, Mark, PrincipalKind, Provenance, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, PrincipalKind, Provenance, UncertaintyStatement};
 use fid_registry::{fid_command, fid_commands, CommandDef, FidSchema};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -258,6 +258,20 @@ impl Attached {
         Ok(self.events.get(&key).into_iter().flatten().rev().find(holds).map(|e| &e.statement))
     }
 
+    /// Every statement attached to `result` of `measurement` that holds, by the rule of [`Attached::of`], the oldest
+    /// first.
+    pub fn history(
+        &self,
+        result: &str,
+        measurement: &str,
+        is_stored: &dyn Fn(&str, &Digest) -> bool,
+    ) -> Vec<UncertaintyStatement> {
+        let key = (result.to_owned(), measurement.to_owned());
+        let holds =
+            |e: &&CommitEvent| is_stored(result, &e.result_digest) && e.others.iter().all(|(id, d)| is_stored(id, d));
+        self.events.get(&key).into_iter().flatten().filter(holds).map(|e| e.statement.clone()).collect()
+    }
+
     /// The statement with this digest, also one that another one replaced.
     pub fn by_digest(&self, digest: &Digest) -> Option<&UncertaintyStatement> {
         self.all.get(digest)
@@ -306,7 +320,9 @@ pub struct CommitResult {
     pub in_force: bool,
     #[fid(description = "That other uncertainty.")]
     pub goes_before: Option<InForceRow>,
-    #[fid(description = "The uncertainty that it takes the place of, with who stated it.")]
+    #[fid(
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
+    )]
     pub replaced: Option<InForceRow>,
     #[fid(
         description = "What to look at before relying on it, for example that it is much smaller than the one before."
@@ -413,13 +429,15 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
     CommitEvent::from_canonical_bytes(&bytes)?;
     ctx.go_on()?;
     ctx.journal.commit(&event).map_err(PropagateError::Journal)?;
-    let statement = &event.statement;
-    let replaced = made.prepared.attached.clone().filter(|s| s.class() != EvidenceClass::Uec0);
-    let declared = ctx.declarations.get(&event.characteristic).map(|d| d.statement.clone());
-    let marked = statement.marks().contains(&Mark::KernelUnreleased);
-    let (before, declared_not_used) = if marked { (declared, None) } else { (None, declared) };
-    let (statement, not_used) = (statement.clone(), None);
-    let now = InForce { statement, coverage_p: None, k_assumed: false, not_used, declared_not_used, replaced };
+    // The same rule as for every other reader, with the new statement in its place.
+    let mut facts = ctx.results.result(&params.result).map_err(PropagateError::Project)?;
+    facts.earlier.extend(facts.statement.replace(event.statement.clone()));
+    let in_force = ctx.declarations.in_force(&facts).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let (now, before) = if in_force.statement == event.statement {
+        (in_force, None)
+    } else {
+        (InForce::attached(event.statement.clone(), &facts.earlier), Some(in_force.statement))
+    };
     let statement = &now.statement;
     let attached = InForceRow::of(statement);
     Ok(CommitResult {
