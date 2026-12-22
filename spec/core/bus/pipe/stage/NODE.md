@@ -50,7 +50,7 @@ updated: 2026-12-15
 - **REQ-CORE.BUS.PIPE.STAGE-013** Where a bus has an output source, the commit stage shall record as the outputs of a command entry the entities that the source names for the entry's branch and events.
 - **REQ-CORE.BUS.PIPE.STAGE-014** When a handler returns a `HeadMoved` event, the commit stage shall write a `head_move` entry from its `from` to its `to`, with `to` as the logical parent.
 - **REQ-CORE.BUS.PIPE.STAGE-015** If the cancel token of a call is set before the handler starts, or under the commit lock before the append of a call or a filed request, then the bus shall return `cancelled` and commit nothing, except that it shall commit once the handler has said that it acted outside the project or has succeeded in the class X1, I1, D1, M1, S1 or A0 (D-093).
-- **REQ-CORE.BUS.PIPE.STAGE-016** Before a call of a commit class that is no dry run, no egress and no job waits for its branch, the bus shall call the handler's `ahead`, unless its idempotency key or `expected_head` has it refused or answered from an earlier entry; if the handler has then said that it acted outside the project, the bus shall commit the entry on the current head of the branch without a refusal for a moved head (D-093).
+- **REQ-CORE.BUS.PIPE.STAGE-016** Before a call of a commit class that is no dry run, no egress, no job and no use of an approval waits for its branch, the bus shall call the handler's `ahead`, unless its idempotency key or `expected_head` has it refused or answered from an earlier entry; if the handler has then said that it acted outside the project, the bus shall commit the entry on the current head of the branch without a refusal for a moved head (D-093).
 
 ## Acceptance criteria
 
