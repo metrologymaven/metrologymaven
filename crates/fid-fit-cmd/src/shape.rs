@@ -17,7 +17,7 @@ use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 use fid_types::Digest;
 
-use crate::{num, nums, FITS};
+use crate::{commands, more, num, nums};
 
 pub type Members = BTreeMap<String, CValue>;
 
@@ -59,7 +59,7 @@ fn count(o: &Members, key: &str) -> Result<f64, TreeError> {
     Ok(n)
 }
 
-fn numbers(o: &Members, key: &str) -> Result<Vec<f64>, TreeError> {
+pub(crate) fn numbers(o: &Members, key: &str) -> Result<Vec<f64>, TreeError> {
     let bad = || wrong(&format!("{key} is not a list of numbers"));
     let Some(CValue::Arr(a)) = o.get(key) else { return Err(bad()) };
     a.iter()
@@ -193,8 +193,19 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         },
         _ => return Err(wrong("it is not an object")),
     };
-    let known = FITS.iter().find(|c| c.primitive.slug() == kind);
-    let command = known.ok_or_else(|| wrong("the feature is of an unknown kind"))?;
+    if !commands().any(|c| c.primitive.slug() == kind) {
+        return Err(wrong("the feature is of an unknown kind"));
+    }
+    let CValue::Obj(all) = value else { return Err(wrong("it is not an object")) };
+    if !all.contains_key("algorithm") {
+        return Err(wrong("it must have exactly the keys of a fit, and has no algorithm"));
+    }
+    let algorithm = AlgorithmId::parse(text(all, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
+    if (algorithm.module.as_str(), algorithm.feature.as_str()) != ("fit", kind) {
+        return Err(wrong("the algorithm makes features of another kind"));
+    }
+    let known = commands().find(|c| c.primitive.slug() == kind && c.method.slug() == algorithm.method);
+    let command = known.ok_or_else(|| wrong("the algorithm is not one of a command"))?;
 
     let mut keys = vec![
         "algorithm",
@@ -211,13 +222,10 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.plane {
         keys.extend(["frame", "off_plane"]);
     }
+    keys.extend(more::keys(command));
     let o = exactly(Some(value), "it", &keys)?;
-    let algorithm = AlgorithmId::parse(text(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    if (algorithm.module.as_str(), algorithm.feature.as_str()) != ("fit", kind) {
-        return Err(wrong("the algorithm makes features of another kind"));
-    }
 
-    feature_of(o.get("feature"))?;
+    let feature = feature_of(o.get("feature"))?;
     if command.plane {
         let frame = exactly(o.get("frame"), "frame", &["origin", "u", "v"])?;
         for key in ["origin", "u", "v"] {
@@ -233,16 +241,26 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     digest(input, "digest")?;
     Uuid::parse(text(input, "element")?).map_err(|_| wrong("the element of the input is not a UUID"))?;
     digest(o, "output_digest")?;
-    let params = exactly(o.get("params"), "params", &["constraints", "method", "nlls", "thresholds", "weights"])?;
+    let mut keys = vec!["constraints", "method", "nlls", "thresholds", "weights"];
+    if command.trust() {
+        keys.push("trust_region");
+    }
+    if command.outline() {
+        keys.push("outline");
+    }
+    let params = exactly(o.get("params"), "params", &keys)?;
+    if command.trust() {
+        more::check_trust(params)?;
+    }
+    if command.outline() {
+        crate::outline::check(command.primitive, &feature, o, params)?;
+    }
     let params = digest_of(&CValue::Obj(params.clone()))?;
     if digest(o, "params_digest")? != params {
         return Err(wrong("params_digest is not the digest of params"));
     }
-    if o.get("seed") != Some(&CValue::Null) {
-        return Err(wrong("seed is not null"));
-    }
-
-    check_fit(command.primitive, o)?;
+    let stats = fit_stats(command.primitive, o)?;
+    more::check(command, o, stats.n, &stats)?;
     Ok(command.primitive)
 }
 
@@ -261,6 +279,10 @@ const STOPS: [StopReason; 6] = [
 /// [`ResidualStats`], so they are computed again. Whether the residuals are those of the points only a
 /// replay can tell.
 pub fn check_fit(p: Primitive, o: &Members) -> Result<usize, TreeError> {
+    fit_stats(p, o).map(|s| s.n)
+}
+
+fn fit_stats(p: Primitive, o: &Members) -> Result<ResidualStats, TreeError> {
     let diagnostics =
         exactly(o.get("diagnostics"), "diagnostics", &["cond", "grad_norm", "iterations", "rank", "stop"])?;
     for key in ["cond", "grad_norm"] {
@@ -290,5 +312,5 @@ pub fn check_fit(p: Primitive, o: &Members) -> Result<usize, TreeError> {
     if matches!(p, Primitive::Point | Primitive::Line3) && of.min < 0.0 {
         return Err(wrong("a distance from a point or a line in space is negative"));
     }
-    Ok(residuals.len())
+    Ok(of)
 }

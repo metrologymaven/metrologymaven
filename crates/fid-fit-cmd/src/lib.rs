@@ -1,5 +1,6 @@
 //! The least-squares fits as commands: `fit.ls_point@1`, `fit.ls_line2@1`, `fit.ls_line3@1`,
-//! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. Spec node
+//! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. The cylinder, the
+//! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`]. Spec node
 //! `KRN.LSQ.CMD` (CONSTITUTION C1: every number comes from the kernel, C3: the journal holds what
 //! was computed from what, §8 no panics).
 //!
@@ -38,6 +39,8 @@
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
 pub mod defs;
+pub mod more;
+mod outline;
 pub mod shape;
 
 use std::collections::BTreeMap;
@@ -72,7 +75,8 @@ pub const FEATURE_VALUE_KIND: &str = "value.feature";
 #[derive(Clone, Copy)]
 pub struct FitCommand {
     pub primitive: Primitive,
-    fit: &'static (dyn Fit + Sync),
+    pub method: Method,
+    fit: Runner,
     defaults: fn() -> FitParams,
     /// `direction` is a parameter.
     pub direction: bool,
@@ -80,11 +84,25 @@ pub struct FitCommand {
     pub plane: bool,
     /// `radius` is a parameter.
     pub radius: bool,
+    /// The fit draws random starts, and `seed` is a parameter.
+    pub seeded: bool,
+    /// `min_coverage` is a parameter.
+    pub coverage: bool,
+}
+
+/// How a fit is run.
+#[derive(Clone, Copy)]
+enum Runner {
+    Plain(&'static (dyn Fit + Sync)),
+    /// With the trust region of an inscribed fit.
+    Trust(fn(fid_fit::mic_cirsph::MicParams) -> Box<dyn Fit>),
+    /// A slot or a rectangle, with its own options and report.
+    Outline,
 }
 
 impl fmt::Debug for FitCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FitCommand").field(&self.primitive).finish()
+        f.debug_tuple("FitCommand").field(&self.method).field(&self.primitive).finish()
     }
 }
 
@@ -93,14 +111,24 @@ fn lin_defaults() -> FitParams {
 }
 
 const fn lin(primitive: Primitive, fit: &'static (dyn Fit + Sync), direction: bool, plane: bool) -> FitCommand {
-    FitCommand { primitive, fit, defaults: lin_defaults, direction, plane, radius: false }
+    FitCommand {
+        primitive,
+        method: Method::LeastSquares,
+        fit: Runner::Plain(fit),
+        defaults: lin_defaults,
+        direction,
+        plane,
+        radius: false,
+        seeded: false,
+        coverage: false,
+    }
 }
 
 const fn rnd(primitive: Primitive, fit: &'static (dyn Fit + Sync), plane: bool) -> FitCommand {
-    FitCommand { primitive, fit, defaults: ls_rnd::default_params, direction: false, plane, radius: true }
+    FitCommand { defaults: ls_rnd::default_params, radius: true, ..lin(primitive, fit, false, plane) }
 }
 
-/// Every fit that is a command, in the order of the rows of `fid-fit`.
+/// The fits of `KRN.LSQ.CMD`, in the order of the rows of `fid-fit`.
 pub const FITS: [FitCommand; 7] = [
     lin(Primitive::Point, &ls_lin::PointLs, false, false),
     lin(Primitive::Line2, &ls_lin::Line2Ls, true, true),
@@ -110,6 +138,11 @@ pub const FITS: [FitCommand; 7] = [
     rnd(Primitive::Circle3, &ls_rnd::Circle3Ls, false),
     rnd(Primitive::Sphere, &ls_rnd::SphereLs, false),
 ];
+
+/// Every fit that is a command.
+pub fn commands() -> impl Iterator<Item = &'static FitCommand> {
+    FITS.iter().chain(&more::MORE)
+}
 
 /// The type of the element that a fit of `p` makes. It starts with `feature.`, so that a parameter
 /// with `x-ref: feature` takes it.
@@ -171,6 +204,12 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::Coplanar { .. }
         | FitError::InsufficientCoverage { .. }
         | FitError::IllConditioned { .. }
+        | FitError::IllConditionedMeasure { .. }
+        | FitError::UnderSampled { .. }
+        | FitError::IllPosedCone { .. }
+        | FitError::ImplausibleFit { .. }
+        | FitError::UnboundedEnvelope { .. }
+        | FitError::FlaggedFit { .. }
         | FitError::NotConverged { .. } => unmet(&m),
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }
@@ -304,11 +343,12 @@ pub fn fit_members(r: &FitResult) -> [(&'static str, CValue); 3] {
 fn result_value(
     c: &FitCommand,
     pts: &PointsView<'_>,
-    r: &FitResult,
-    params: &FitParams,
+    found: &more::Found,
+    (params, extra): (&FitParams, &more::Extra),
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
+    let r = &found.result;
     let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
     let mut projection = Vec::new();
@@ -318,7 +358,8 @@ fn result_value(
         let (min, max) = ls_lin::off_plane(pts, params).map_err(|e| fit_error(&e))?;
         projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
     }
-    let params = params_value(params);
+    let mut params = params_value(params);
+    extra.add_params(&mut params);
     let mut value = obj([
         ("algorithm", text(&r.algorithm.to_string())),
         ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),
@@ -326,10 +367,16 @@ fn result_value(
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),
         ("params", params),
-        ("seed", CValue::Null),
+        ("seed", extra.seed_value()),
     ]);
     if let CValue::Obj(o) = &mut value {
-        o.extend(projection.into_iter().chain(fit_members(r)).map(|(k, v)| (k.to_string(), v)));
+        o.extend(
+            projection
+                .into_iter()
+                .chain(fit_members(r))
+                .chain(more::members(c, found).ok_or_else(no_form)?)
+                .map(|(k, v)| (k.to_string(), v)),
+        );
     }
     Ok(value)
 }
@@ -347,7 +394,8 @@ pub fn run_fit(
     let CValue::Obj(o) = call else { return Err(schema("parameters must be an object")) };
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
-    let params = fit_params(c, o)?;
+    let mut params = fit_params(c, o)?;
+    let extra = more::read(c, o, &mut params)?;
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
@@ -355,8 +403,8 @@ pub fn run_fit(
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
-    let result = c.fit.fit(&pts, &params, None).map_err(|e| fit_error(&e))?;
-    let value = result_value(c, &pts, &result, &params, &element, &input)?;
+    let found = c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?;
+    let value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
     place.event(FEATURE_FITTED, value).map_err(tree_error)
@@ -379,9 +427,10 @@ fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 
 /// Registers the element types and the event with the element tree.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    for c in &FITS {
+    let more = [Primitive::Cylinder, Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle];
+    for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
-        registry.register(ElementTypeDef::new(&element_type(c.primitive), schema, c.primitive.slug())?)?;
+        registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
     }
     registry.register_event(FEATURE_FITTED, translate)
 }
@@ -411,7 +460,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in ["frame", "off_plane"] {
+    for k in ["certificate", "frame", "local_optimum_only", "off_plane", "outline", "zone_width"] {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }
@@ -446,8 +495,8 @@ impl Handler for FitHandler {
 /// Registers every command with its handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("fit definitions: {e}")))?;
-    for (command, def) in FITS.into_iter().zip(defs) {
-        set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
+    for (command, def) in commands().zip(defs) {
+        set.register(def, Box::new(FitHandler { command: *command, namespace, source: Arc::clone(source) }))?;
     }
     Ok(())
 }
@@ -473,6 +522,7 @@ mod tests {
             (FitError::Coplanar { n: 4, rank: 2, cond: 1e20 }, "coplanar", "false"),
             (FitError::InsufficientCoverage { n: 4, coverage: 0.1, need: 0.5 }, "insufficient_coverage", "false"),
             (FitError::IllConditioned { cond: None }, "ill_conditioned", "false"),
+            (FitError::UnderSampled { segment: 1, required: 3, actual: 0 }, "under_sampled", "false"),
             (FitError::NotConverged { iterations: 200, reason, last: None }, "not_converged", "false"),
             (FitError::BadLength { len: 2 }, "bad_length", "handler_failed"),
             (FitError::SeqFailed { cause: "cert", starts: 1 }, "solver", "handler_failed"),

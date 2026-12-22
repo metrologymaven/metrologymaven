@@ -3,13 +3,13 @@
 //! determinism class. The rest, a title and a description among it, is here, since a row has none.
 
 use fid_canon::CValue;
-use fid_fit::contract::{CommandRow, Primitive, StopReason};
+use fid_fit::contract::{CommandRow, Method, Primitive, StopReason};
 use fid_fit::{ls_lin, ls_rnd};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
 use crate::shape::feature_keys;
-use crate::{obj, text, FitCommand, FEATURE_FITTED, FITS};
+use crate::{commands, more, obj, text, FitCommand, FEATURE_FITTED};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 /// Largest radius and largest coordinate of a vector in a call, in metres: far beyond any part, and
@@ -97,6 +97,9 @@ pub fn digest(d: &str) -> CValue {
 /// What a command is called, and what it says about itself.
 fn words(c: &FitCommand) -> (&'static str, &'static str) {
     use Primitive as P;
+    if c.says_more() {
+        return more::words(c);
+    }
     match c.primitive {
         P::Point => ("Fit point", "Fits a point to a point set by least squares: their centroid."),
         P::Line2 => (
@@ -127,6 +130,11 @@ pub fn residual(p: Primitive) -> &'static str {
         Primitive::Circle3 => {
             "the distance of a point from the circle in space, negative when the point is nearer to the axis than r"
         }
+        Primitive::Ellipse => "the distance of a point from the ellipse in the plane, positive outside of it",
+        Primitive::Slot => "the distance of a point from the slot in the plane, positive outside of it",
+        Primitive::Rectangle => "the distance of a point from the rectangle in the plane, positive outside of it",
+        Primitive::Cylinder => "the distance of a point from the cylinder, positive outside of it",
+        Primitive::Cone => "the distance of a point from the cone, positive outside of it",
         _ => "the distance of a point from the sphere, positive outside of it",
     }
 }
@@ -176,15 +184,38 @@ fn params_schema(c: &FitCommand) -> CValue {
     if c.radius {
         p.push(("radius", saying(limited(length()), "Fixed radius, positive; fitted too if omitted.")));
     }
-    object(if c.plane { &["element", "name", "plane_normal"] } else { &["element", "name"] }, p)
+    let mut required = vec!["element", "name"];
+    if c.plane {
+        required.push("plane_normal");
+    }
+    for (name, schema, must) in more::params(c) {
+        p.push((name, schema));
+        if must {
+            required.push(name);
+        }
+    }
+    object(&required, p)
 }
 
 fn result_schema(c: &FitCommand) -> CValue {
     let p = c.primitive;
-    let (n, place) = if c.plane { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
+    // These are given in space, though they are fitted in a plane.
+    let flat = c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle);
+    let (n, place) = if flat { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
     let sign = "The first component that is not 0 is positive.";
     let part = |key: &'static str| match key {
         "c" => coordinates(n, length(), &format!("Centre.{place}")),
+        "a" | "b" => saying(length(), "Half the longer (a) or the shorter (b) axis."),
+        "apex" => three(length(), "The apex."),
+        "half_angle" => saying(angle(), "Angle between the axis and the surface."),
+        "d" if p == Primitive::Cone => three(ratio(), "Unit direction from the apex into the cone."),
+        "d" if p == Primitive::Ellipse => three(ratio(), &format!("Unit direction of the longer axis. {sign}")),
+        "d" if matches!(p, Primitive::Slot | Primitive::Rectangle) => {
+            three(ratio(), &format!("Unit direction of the longer side. {sign}"))
+        }
+        "length" if p == Primitive::Slot => saying(length(), "Distance of the centres of the two ends."),
+        "length" => saying(length(), "Length of the longer sides."),
+        "width" => saying(length(), "Distance of the longer sides."),
         "d" => coordinates(n, ratio(), &format!("Unit direction. {sign}{place}")),
         "n" => three(ratio(), &format!("Unit normal. {sign}")),
         "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
@@ -193,7 +224,10 @@ fn result_schema(c: &FitCommand) -> CValue {
     };
     let keys = feature_keys(p);
     let feature = object(&keys, keys.iter().map(|k| (*k, part(k))).collect());
-    let diagnostics = diagnostics_schema(cond(p));
+    let diagnostics = match c.method {
+        Method::LeastSquares => diagnostics_schema(cond(p)),
+        _ => diagnostics_with(CONTACT_COND, &[StopReason::ClosedForm, StopReason::Exchange]),
+    };
     let stats = stats_schema(residual(p));
     let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
@@ -215,23 +249,38 @@ fn result_schema(c: &FitCommand) -> CValue {
         let d = "How far the points lie from the projection plane, positive on the side of u x v. The fit does not use these distances: when they differ by more than the points should, the plane does not suit them.";
         members.push(("off_plane", saying(object(&["max", "min"], off), d)));
     }
+    members.extend(more::result(c));
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
     object(&required, members)
 }
 
 /// What `cond` is for a fit of `p`.
 pub fn cond(p: Primitive) -> &'static str {
-    if matches!(p, Primitive::Circle2 | Primitive::Circle3 | Primitive::Sphere) {
+    use Primitive as P;
+    if matches!(p, P::Circle2 | P::Circle3 | P::Sphere | P::Ellipse | P::Cylinder | P::Cone | P::Slot | P::Rectangle) {
         "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
     } else {
         "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
     }
 }
 
+/// What `cond` is for a zone or an envelope.
+const CONTACT_COND: &str = "Estimated condition number of the equations of the deciding points; 0 when none was needed. 1 is best and large is bad.";
+
+/// An angle in radians.
+pub fn angle() -> CValue {
+    obj([("type", text("number")), ("x-quantity", text("angle")), ("x-unit", text("rad"))])
+}
+
 /// What the solver of a fit says; `cond` says what the number of that name is.
 pub fn diagnostics_schema(cond: &str) -> CValue {
     let stops =
         [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step, StopReason::Cost];
+    diagnostics_with(cond, &stops)
+}
+
+fn diagnostics_with(cond: &str, stops: &[StopReason]) -> CValue {
+    let stops: Vec<&str> = stops.iter().map(|s| s.as_str()).collect();
     object(
         &["cond", "grad_norm", "iterations", "rank", "stop"],
         vec![
@@ -241,11 +290,7 @@ pub fn diagnostics_schema(cond: &str) -> CValue {
             ("rank", described("integer", "Number of quantities that were fitted.")),
             (
                 "stop",
-                obj([
-                    ("type", text("string")),
-                    ("enum", strs(&stops.map(StopReason::as_str))),
-                    ("description", text("Why the fit ended.")),
-                ]),
+                obj([("type", text("string")), ("enum", strs(&stops)), ("description", text("Why the fit ended."))]),
             ),
         ],
     )
@@ -293,15 +338,17 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the fit commands, in the order of [`FITS`].
+/// The definitions of the fit commands, in the order of [`commands`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = |e: String| DefError::BadAlgorithm(e);
     let mut rows = ls_lin::command_rows().map_err(|e| bad(e.to_string()))?;
     rows.extend(ls_rnd::command_rows().map_err(|e| bad(e.to_string()))?);
-    FITS.iter()
+    rows.extend(more::rows().map_err(|e| bad(e.to_string()))?);
+    commands()
         .map(|c| {
-            let row = rows.iter().find(|r| r.algorithm.feature == c.primitive.slug());
-            def(c, row.ok_or_else(|| bad(format!("no row for {}", c.primitive.slug())))?)
+            let (feature, method) = (c.primitive.slug(), c.method.slug());
+            let row = rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method);
+            def(c, row.ok_or_else(|| bad(format!("no row for {method} {feature}")))?)
         })
         .collect()
 }
