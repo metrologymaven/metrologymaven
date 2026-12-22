@@ -284,8 +284,9 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
     })
 }
 
-/// Tags of the signature header with a signature of the packaging key: DSA and EdDSA, RSA, OpenPGP of rpm 6.
-const RPM_SIGNATURES: [u32; 3] = [267, 268, 278];
+/// Tags of the signature header with a signature of the packaging key: DSA and EdDSA, RSA. Not 278, where rpm 6
+/// has one: rpm 4 does not look at it, so it could hold anything. It comes in when the check runs with rpm 6.
+const RPM_SIGNATURES: [u32; 2] = [267, 268];
 /// Most bytes of one such signature.
 const RPM_SIGNATURE_BYTES: usize = 16 * 1024;
 
@@ -323,7 +324,7 @@ fn rpm_tags(index: &[u8], store: &[u8]) -> Option<Vec<u8>> {
                 return None;
             }
         } else if RPM_SIGNATURES.contains(&tag) {
-            if !matches!(kind, 7 | 8) || length > RPM_SIGNATURE_BYTES {
+            if kind != 7 || length > RPM_SIGNATURE_BYTES {
                 return None;
             }
         } else {
@@ -604,6 +605,8 @@ pub(crate) mod tests {
             &[SIZE],
             &[(273, 6, 1, b"diges7\0"), SIZE],
             &[DIGEST, DIGEST, SIZE],
+            &[(278, 8, 1, b"text\0"), SIZE],
+            &[DIGEST, (278, 8, 1, b"text\0"), SIZE],
             &[DIGEST, SIZE, (1008, 7, 4, &[0; 4])],
             &[(268, 0, 4, &[1; 4]), DIGEST, SIZE],
             // Zeros between two values are padding, but not many, and nothing else is.
