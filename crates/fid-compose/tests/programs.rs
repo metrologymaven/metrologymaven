@@ -1991,9 +1991,12 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let writes = |d: &&fid_registry::CommandDef| matches!(d.side_effect, SideEffect::W1 | SideEffect::W2);
     let steps: Vec<_> =
-        // No program holds the stage commands at all (D-099); `stage::unbound` refuses them.
+        // No program holds the stage commands at all (D-099); `stage::unbound` refuses them. An answer to a
+        // request and what only a window shows are no steps either, so nothing can follow from one.
         manifest.commands.values().filter(writes).filter(|d| {
             fid_program::check::run_may_issue(&d.id) && !fid_program::stage::STAGE_COMMANDS.contains(&d.id.as_str())
+                && !fid_program::stage::VIEW_ONLY.contains(&d.id.as_str())
+                && !d.id.starts_with("request.")
         }).collect();
     assert!(steps.len() > 100, "{}", steps.len());
     let made = "0190aaaa-0000-7000-8000-000000000001";
@@ -2026,7 +2029,8 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
         let events = format!(r#"[{{"body":{{"deep":[{{"x":1}},{{"outputs":["{made}"]}}]}},"type":"Made"}}]"#);
         let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
         for (name, schema) in &params {
-            if field(schema, "path_like") == Some(CValue::Bool(true)) {
+            // A file, or the name of one that the command writes: neither names an element.
+            if fid_program::output::takes_placeholder(d, name) {
                 continue;
             }
             uses += 1;
@@ -2041,7 +2045,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 };
                 assert_eq!(run(&path, 2).unwrap_err().code(), "foreign_element", "{what}");
                 assert_eq!(run(&[used], 2).unwrap_err().code(), "foreign_element", "{what}");
-                let mut p = run(&path, 1).unwrap().program;
+                let mut p = run(&path, 1).unwrap_or_else(|e| panic!("{what}: {e:?}")).program;
                 let codes = |p: &fid_program::Program| -> Vec<&str> {
                     let bytes = p.to_canonical().unwrap();
                     let r = fid_program::check::check_program(&bytes, &pair, hash(0), force.catalogue());
@@ -3799,7 +3803,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 103] = [
+const ARGUMENTS: [(&str, &str); 110] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3920,6 +3924,11 @@ const ARGUMENTS: [(&str, &str); 103] = [
     ("report.add_block", r#"{"kind":"text","page":"$PAGE","payload":{"text":"T"},"report":"$REP"}"#),
     ("report.add_page", r#"{"report":"$REP"}"#),
     ("report.create_report", r#"{"project":"$PROJ","title":"T"}"#),
+    ("report.export_csv", r#"{"base":"all-{run}","resolved":"$REP","root":"root:work"}"#),
+    ("report.export_html", r#"{"name":"all-{run}.html","resolved":"$REP","root":"root:work"}"#),
+    ("report.export_pdf", r#"{"name":"all-{run}.pdf","resolved":"$REP","root":"root:work"}"#),
+    ("report.export_spreadsheet", r#"{"name":"all-{run}.xlsx","resolved":"$REP","root":"root:work"}"#),
+    ("report.generate_report", r#"{"report":"$REP"}"#),
     ("report.remove_page", r#"{"page":"$PAGE","report":"$REP"}"#),
     ("report.save_template", r#"{"from_report":"$REP","template":"$E"}"#),
     ("report.set_block_style", r#"{"block":"$E","report":"$REP"}"#),
@@ -3930,6 +3939,8 @@ const ARGUMENTS: [(&str, &str); 103] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.propagate_lpu", r#"{"result":"C01"}"#),
+    ("unc.propagate_mcm", r#"{"result":"C01","seed":1}"#),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
     ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
     ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),
@@ -3993,10 +4004,13 @@ const NOT_SENT: [(&str, &str); 2] =
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 6] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 8] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    // The result of the run is found, and no model is bound to its characteristic.
+    ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
+    ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_contributor", "no such contributor"),
     ("unc.show_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.show_model", "model_not_found: um:x@1.0.0"),
@@ -4099,7 +4113,12 @@ fn every_command_inside_a_run(explicit: bool) {
                 let found = field(&ran, "error").and_then(|e| field(&e, "detail")).unwrap();
                 not_sent.push((name, text_in(&found, "diagnostics", "code").remove(0)));
             }
-            _ if own => with_results.push((name, why.unwrap_or_default().trim().to_owned())),
+            _ if own => {
+                // A characteristic is named with its plan, which is another in every project.
+                let why = why.unwrap_or_default();
+                let words = why.split_whitespace().map(|w| w.rsplit('/').next().unwrap_or(w));
+                with_results.push((name, words.collect::<Vec<_>>().join(" ")));
+            }
             _ => {
                 let direct = send(&mut t, command, same);
                 let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
@@ -4153,7 +4172,8 @@ fn every_file_a_command_reads_is_a_parts_unless_listed() {
                 listed.push((d.id.clone(), name.clone()));
             } else {
                 assert!(is_part_file(&d.id, name), "{p:?}");
-                let reads = !["target", "target_dir", "output", "out"].contains(&name.as_str());
+                let writes = d.fs_effect == fid_registry::FsEffect::WriteRoot;
+                let reads = !writes && !["target", "target_dir", "output", "out"].contains(&name.as_str());
                 if reads && wired.contains(&format!("{}@{}", d.id, d.major)) {
                     parts.push(format!("{}.{name}", d.id));
                 }

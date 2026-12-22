@@ -312,7 +312,8 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    ("request.file_request@1", "written by the bus itself, never called"),
+    // The bus writes this entry itself, and nobody calls it.
+    ("request.file_request@1", "no handler in fid-bus"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),
