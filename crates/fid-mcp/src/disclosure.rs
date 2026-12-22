@@ -362,6 +362,32 @@ pub fn search_tools(
     enabled_tools: Option<&BTreeSet<String>>,
     args: &CValue,
 ) -> Envelope {
+    search_tools_counted(catalog, profile, enabled_tools, args, &mut SearchWork::default())
+}
+
+/// What a search did, for tests: time depends on the machine, this does not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchWork {
+    /// Commands looked at.
+    pub commands: usize,
+    /// Bytes of ID, title and description that the keyword was looked for in.
+    pub searched_bytes: usize,
+    /// Matches folded into the tags of cursors.
+    pub folded: usize,
+    /// Commands put on the page.
+    pub listed: usize,
+    /// Bytes of names, IDs and titles copied for the page.
+    pub copied_bytes: usize,
+}
+
+/// [`search_tools`], and what it took.
+pub fn search_tools_counted(
+    catalog: &SessionCatalog,
+    profile: &ResolvedProfile,
+    enabled_tools: Option<&BTreeSet<String>>,
+    args: &CValue,
+    work: &mut SearchWork,
+) -> Envelope {
     let CValue::Obj(map) = args else {
         return validation_err(CMD_SEARCH_TOOLS, "arguments must be a JSON object");
     };
@@ -415,12 +441,14 @@ pub fn search_tools(
             .zip(haystacks.iter())
             .enumerate()
             .filter_map(|(idx, (entry, haystack))| {
+                work.commands = work.commands.saturating_add(1);
                 if let Some(d) = domain {
                     if domain_of(&entry.tool.command) != d {
                         return None;
                     }
                 }
                 if !needle_str.is_empty() {
+                    work.searched_bytes = work.searched_bytes.saturating_add(haystack.len());
                     let hit = if !needle_has_nul {
                         haystack.contains(needle_str.as_str())
                     } else {
@@ -441,7 +469,10 @@ pub fn search_tools(
 
     let offset = match cursor {
         None => 0usize,
-        Some(raw) => match parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched) {
+        Some(raw) => match {
+            work.folded = work.folded.saturating_add(matched.len());
+            parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched)
+        } {
             Some(off) => off,
             None => {
                 return Envelope::failed(
@@ -467,7 +498,14 @@ pub fn search_tools(
         })
         .collect();
 
+    work.listed = items.len();
+    work.copied_bytes = items
+        .iter()
+        .map(|i| i.tool.len().saturating_add(i.command.as_str().len()).saturating_add(i.title.len()))
+        .fold(0, usize::saturating_add);
+
     let next = if end < matched.len() {
+        work.folded = work.folded.saturating_add(matched.len());
         Some(format_cursor(catalog, profile, domain, needle_lower, &matched, end))
     } else {
         None

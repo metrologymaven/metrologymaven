@@ -7,17 +7,19 @@ use common::*;
 use fid_compose::app::{control_handler, AppSessions};
 use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
-use fid_ctrl::{Config, ExecHost, MemoryLog, Server};
+use fid_ctrl::{Config, ExecHandler, ExecHost, ExecSession, MemoryLog, Server};
 use fid_mcp::modes::select::AppClosedAction;
 use fid_store::settings::{FileStore, Scope, Sources};
 use fid_store::OpenMode;
 use fid_surface::jobs::{
     BusEvent, BusRequest, BusTransport, InstantClock, KeySource, Purpose, SendError, State, SystemKeySource, Tracker,
 };
-use fid_surface::{ErrorCode, Outcome};
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use fid_types::PrincipalKind;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,6 +94,95 @@ fn ac1_the_program_acts_in_the_running_app() {
         // The app's own session host could confirm a person; no connection becomes one.
         assert_eq!(text_at(header, &["principal", "kind"]).unwrap(), "agent");
     }
+}
+
+/// An app whose commands never end by themselves. It tells of every command and of every cancellation.
+struct Endless(Sender<Purpose>);
+
+struct EndlessSession {
+    told: Sender<Purpose>,
+    job: Option<(fid_surface::jobs::Uuid, fid_surface::jobs::Uuid)>,
+    events: std::collections::VecDeque<BusEvent>,
+}
+
+impl ExecHost for Endless {
+    fn open(&self) -> Result<Box<dyn ExecSession>, String> {
+        Ok(Box::new(EndlessSession { told: self.0.clone(), job: None, events: Default::default() }))
+    }
+}
+
+impl BusTransport for EndlessSession {
+    fn send(&mut self, request: &BusRequest) -> Result<(), SendError> {
+        match (request.purpose, self.job) {
+            (Purpose::Submit, None) => {
+                let job = SystemKeySource::new().next_key();
+                self.job = Some((request.key, job));
+                self.events.push_back(BusEvent::Accepted { key: request.key, job });
+            }
+            (Purpose::Cancel, Some((key, job))) => {
+                let ended = Envelope {
+                    job_id: Some(job.to_string()),
+                    ..Envelope::bare("project.create_group@1", Outcome::Cancelled)
+                };
+                self.events.push_back(BusEvent::Finished { key, job, envelope: Box::new(ended) });
+            }
+            other => panic!("{other:?}"),
+        }
+        self.told.send(request.purpose).map_err(|_| SendError::NotSent)
+    }
+
+    fn recv(&mut self) -> Option<BusEvent> {
+        self.events.pop_front()
+    }
+}
+
+impl ExecSession for EndlessSession {
+    fn principal_kind(&self) -> PrincipalKind {
+        PrincipalKind::Agent
+    }
+}
+
+/// REQ-AUTO.MCP.SESS-018 with the real program: its client stops reading while the app runs a job that has
+/// nothing to say. The program ends and has the job cancelled, although its input stays open.
+#[cfg(unix)]
+#[test]
+fn a_job_ends_when_the_client_no_longer_reads() {
+    let base = temp_dir("bridge-unread");
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap().bytes;
+    let (tell, told) = channel();
+    let handler = ExecHandler::new(Arc::new(Endless(tell)), fid_surface::project(&manifest).unwrap());
+    let config = Config::new("127.0.0.1", &base.join("run"), &base.join("profile").join("ctrl.token"));
+    let server = Server::start(config, Arc::new(handler), Arc::new(MemoryLog::default())).unwrap();
+
+    let mut child = fid(&["--bridge"], Some(&base));
+    let mut to = child.stdin.take().unwrap();
+    let mut from = BufReader::new(child.stdout.take().unwrap());
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    writeln!(to, r#"{{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{{{meta}}}}}"#).unwrap();
+    let mut hello = String::new();
+    from.read_line(&mut hello).unwrap();
+    assert!(hello.contains(r#""mode":"bridge""#), "{hello}");
+    let call = r#""name":"project_create_group","arguments":{"name":"g"}"#;
+    writeln!(to, r#"{{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{{{call},{meta}}}}}"#).unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(60)).unwrap(), Purpose::Submit);
+
+    drop(from);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            panic!("the program still runs 20 s after its client stopped reading");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!status.success(), "a broken output is a failure");
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)).unwrap(), Purpose::Cancel);
+    drop(to);
+    server.stop().unwrap();
 }
 
 /// AUTO.CTRL.EXEC-004 and -005 on the real bus, which runs a command inside the send: every call is

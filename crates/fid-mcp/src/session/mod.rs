@@ -122,7 +122,7 @@ const MAX_STUCK_TICKS: usize = 64;
 /// Sleep quantum used during bounded backoff once fast yields are exhausted.
 const WAIT_SLEEP_QUANTUM: Duration = Duration::from_millis(1);
 
-/// How often a session with a silent client looks at a transport that can end by itself.
+/// How often a session with a silent client looks at a transport that can end by itself, and at the client.
 const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy)]
@@ -471,7 +471,7 @@ pub struct SessionConfig {
     /// `AUTO.MCP.MODES.SELECT`). Reserved session keys (`agentPrincipal`, `branch`, `profile`,
     /// `sessionId`) cannot be overridden.
     pub init_meta: BTreeMap<String, CValue>,
-    /// Asked while a job or a call runs, so that neither runs on for a client that has gone
+    /// Asked while the session waits, so that no job runs on and no project stays locked for a client that has gone
     /// (REQ-AUTO.MCP.SESS-018).
     pub watch: ClientWatch,
 }
@@ -681,7 +681,7 @@ impl SessionCatalog {
     }
 
     /// Pre-lowercased ASCII search haystacks parallel to [`SessionCatalog::entries_by_command`].
-    pub(crate) fn search_haystacks(&self) -> &[String] {
+    pub fn search_haystacks(&self) -> &[String] {
         &self.search_haystacks
     }
 
@@ -1266,11 +1266,11 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 break;
             }
             let busy = self.has_active_jobs() || !self.pending.is_empty();
-            if busy && self.config.watch.is_gone() {
+            if self.config.watch.is_gone() {
                 // As the next write would find out, if there were one.
                 return Err(FrameWriteError::Io(std::io::ErrorKind::BrokenPipe.into()).into());
             }
-            let received = if busy || self.tracker.transport().watched() {
+            let received = if busy || self.tracker.transport().watched() || self.config.watch.is_on() {
                 let wait = if busy { poll } else { WATCH_INTERVAL.max(poll) };
                 rx.recv_timeout(wait)
             } else {

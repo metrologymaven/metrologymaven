@@ -1939,6 +1939,28 @@ fn fix2_broken_pipe_stdout_write_failure_still_cancels_active_jobs() {
     if cfg!(unix) {
         unread(true);
     }
+    // With nothing running the session would hold the project for nobody.
+    #[cfg(unix)]
+    {
+        let (to_srv, srv_stdin) = mem_pipe();
+        let (from_srv, srv_stdout) = std::io::pipe().unwrap();
+        let out = srv_stdout.try_clone().unwrap();
+        let watch = fid_mcp::watch::ClientWatch::new(move || fid_mcp::watch::reader_gone(&out));
+        let config = SessionConfig { watch, ..SessionConfig::default() };
+        let server = thread::spawn(move || {
+            let bus = FakeSessionBus::new(BusMode::Normal);
+            let (profile, catalog) = (full_test_profile(), load_session_catalog());
+            let mut session =
+                Session::new(profile, catalog, bus, InstantClock::new(), SystemKeySource::new(), config).unwrap();
+            session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5))
+        });
+        thread::sleep(Duration::from_millis(600));
+        assert!(!server.is_finished(), "a silent client that still reads is there");
+        drop(from_srv);
+        let res = join_soon(server, "an idle server after its client closed the output");
+        assert!(matches!(res, Err(SessionError::FrameWrite(_))), "{res:?}");
+        drop(to_srv);
+    }
 
     // B. Synchronous loop (`serve_stdio_sync`): BrokenPipe on 3rd line still cancels active job.
     let bus_sync = FakeSessionBus::new(BusMode::Normal);

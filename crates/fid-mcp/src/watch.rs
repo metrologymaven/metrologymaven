@@ -2,7 +2,7 @@
 //!
 //! A write to a closed pipe fails, but a session with a running job may have nothing to write for hours, and MCP
 //! gives a server no message to send in the meantime: progress has to rise, and a line that is no message is not
-//! allowed. So the session asks the operating system while a job runs.
+//! allowed. Without a job it holds the project for nobody. So the session asks the operating system.
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +24,11 @@ impl ClientWatch {
         return ClientWatch::new(|| reader_gone(&std::io::stdout()));
         #[cfg(not(unix))]
         ClientWatch::default()
+    }
+
+    /// Whether there is anything to ask.
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.is_some()
     }
 
     pub fn is_gone(&self) -> bool {
@@ -50,7 +55,8 @@ impl PartialEq for ClientWatch {
 
 impl Eq for ClientWatch {}
 
-/// Whether `out` is a pipe or socket whose reader has closed it. A file or a terminal in use never is.
+/// Whether `out` is a pipe or Unix socket whose other end is closed. A file or a terminal in use never is. A peer
+/// that has only stopped receiving, and a TCP peer that closed in order, are noticed with the next write.
 #[cfg(unix)]
 pub fn reader_gone<F: std::os::fd::AsFd>(out: &F) -> bool {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
