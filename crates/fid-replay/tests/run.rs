@@ -1448,7 +1448,11 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
     let e1 = mk_non_cmd(
         1,
         GENESIS_PREV,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s-1".into(), app_version: "0.1.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s-1".into(),
+            app_version: "0.1.0".into(),
+            profile_digest: None,
+        }),
     );
     let d_ok = sha_prefixed(b"demo.w@1:", &CValue::Obj(BTreeMap::new()));
     let mk_cmd = |seq: u64, prev: fid_canon::Digest, class: SideEffect| {
@@ -3364,7 +3368,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "sess-1".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "sess-1".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let e2 = build_synthetic_entry_with_body(2, e1.header.hash, "main", None, kernel, mk_cmd_body(2, "k1", "v1"));
     let e3 = build_synthetic_entry_with_body(
@@ -3373,7 +3381,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "sess-2".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "sess-2".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let e4 = build_synthetic_entry_with_body(
         4,
@@ -3475,7 +3487,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "agent/fork/1",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "fork-1".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "fork-1".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let f4 = build_synthetic_entry_with_body(
         4,
@@ -3568,7 +3584,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s3".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s3".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let c4 = build_synthetic_entry_with_body(
         4,
@@ -3700,7 +3720,11 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s3".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s3".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let forged_e5 = mk_cmd(5, fid_canon::Digest([0xDE; 32]), Some(fid_canon::Digest([0xAD; 32])), "k5", "forged");
     let res_2c = MemSpanSource::new(vec![s3, forged_e5]).entries(&Span::new("main", 3, 5).unwrap());

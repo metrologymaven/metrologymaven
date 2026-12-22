@@ -534,6 +534,7 @@ fn journal_error_to_bus(e: JournalError) -> BusError {
     match e {
         JournalError::HeadMoved { .. } => BusError::Conflict(ConflictReason::HeadMoved, d(e)),
         JournalError::ReadOnly(_) => BusError::Policy(PolicyReason::BadRoot, d(e)),
+        JournalError::Newer(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -1303,7 +1304,11 @@ pub fn make_project(
             j_prin.clone(),
             AiAssistance::None,
             manifests,
-            SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
+            SessionInfo {
+                session_id: sess_id,
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                profile_digest: None,
+            },
         );
         let mut s_req = AppendRequest::new(s_draft);
         s_req.expected_prev = Some(GENESIS_PREV);
@@ -1414,7 +1419,11 @@ pub fn open_project(
             PrincipalDraft { kind: fid_types::PrincipalKind::System, identity: text("fid"), on_behalf_of: None },
             AiAssistance::None,
             manifests,
-            SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
+            SessionInfo {
+                session_id: sess_id,
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                profile_digest: None,
+            },
         ))
     };
 
@@ -1658,7 +1667,11 @@ pub fn save_open_project_as(
                 j_prin.clone(),
                 AiAssistance::None,
                 manifests,
-                SessionInfo { session_id: copy_sess_id.clone(), app_version: env!("CARGO_PKG_VERSION").to_owned() },
+                SessionInfo {
+                    session_id: copy_sess_id.clone(),
+                    app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    profile_digest: None,
+                },
             );
             let mut s_req = AppendRequest::new(s_draft);
             s_req.expected_prev = Some(h0);

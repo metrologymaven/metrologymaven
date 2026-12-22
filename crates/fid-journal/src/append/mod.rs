@@ -243,6 +243,8 @@ pub enum JournalError {
     /// [`Journal::on_store`]: the lent store is not opened for writing, or no longer holds
     /// its project write lock.
     ReadOnly(String),
+    /// An entry was written by a newer version of the program, which the text says.
+    Newer(String),
 }
 
 impl JournalError {
@@ -259,6 +261,7 @@ impl JournalError {
             JournalError::InputLimit(_) => "input_limit",
             JournalError::EmptyStream(_) => "empty_stream",
             JournalError::ReadOnly(_) => "read_only",
+            JournalError::Newer(_) => "newer_version",
         }
     }
 }
@@ -283,6 +286,7 @@ impl fmt::Display for JournalError {
             JournalError::InputLimit(m) => write!(f, "input_limit: {m}"),
             JournalError::EmptyStream(s) => write!(f, "empty_stream: stream {s:?} has no entries"),
             JournalError::ReadOnly(m) => write!(f, "read_only: {m}"),
+            JournalError::Newer(m) => f.write_str(m),
         }
     }
 }
@@ -1938,7 +1942,10 @@ fn verify_stored_header(row: &TailRow, stream: &str) -> Result<EntryHeader, Jour
     if to_canonical_bytes(&value).ok().as_deref() != Some(header.as_slice()) {
         return Err(bad("header bytes are not canonical RFC 8785".into()));
     }
-    let parsed = EntryHeader::from_value(&value).map_err(|e| bad(format!("header: {e}")))?;
+    let parsed = EntryHeader::from_value(&value).map_err(|e| match e {
+        EntryError::Newer(_) => JournalError::Newer(e.to_string()),
+        e => bad(format!("header: {e}")),
+    })?;
     let column_hash = parse_digest(hash).ok_or_else(|| bad("hash column is not a digest".into()))?;
     if parsed.hash != column_hash {
         return Err(bad("hash column differs from header.hash".into()));
@@ -2225,7 +2232,10 @@ pub(crate) fn read_tail(store: &Store, stream: &str) -> Result<Option<Tail>, Jou
     let recomputed = if stream == ACCESS_LEDGER_STREAM {
         verify_ledger_entry_value(&value).map_err(|e| bad(format!("header: {e}")))?
     } else {
-        verify_header_value(&value).map_err(|e| bad(format!("header: {e}")))?
+        verify_header_value(&value).map_err(|e| match e {
+            EntryError::Newer(_) => JournalError::Newer(e.to_string()),
+            e => bad(format!("header: {e}")),
+        })?
     };
     let column_hash = parse_digest(&hash).ok_or_else(|| bad("hash column is not a digest".into()))?;
     if recomputed != column_hash {

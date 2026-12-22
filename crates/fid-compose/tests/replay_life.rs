@@ -8,7 +8,7 @@ use common::*;
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
-use fid_compose::ProjectRef;
+use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_journal::append::{AppendRequest, Journal};
 use fid_journal::{
     AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, OutputDigest, PrincipalDraft, ReplayRecord,
@@ -499,5 +499,117 @@ fn a_changed_label_is_no_match() {
     assert_eq!(at(&report, &["counts", "divergent"]), "0");
     let words = format!("{:?}", list(&report, "does_not_show"));
     assert!(words.contains("The check of the journal stopped at the damage"), "{words}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Appends the entry `header` as it is, but for its place. With `newer` it has a version that does not exist
+/// yet and a member that nobody knows here.
+fn append_as(dir: &Path, header: &CValue, newer: bool, seq: usize, prev: &str) -> String {
+    let mut header = header.clone();
+    let CValue::Obj(o) = &mut header else { panic!() };
+    o.remove("hash").unwrap();
+    if newer {
+        o.insert("schema_version".to_string(), CValue::Num(5.0));
+        o.insert("new".to_string(), s("x"));
+    }
+    o.insert("prev".to_string(), s(prev));
+    o.insert("seq".to_string(), s(&seq.to_string()));
+    let hash = fid_canon::digest_bytes(&to_canonical_bytes(&header).unwrap()).to_string();
+    let kind = at(&header, &["kind"]);
+    let CValue::Obj(o) = &mut header else { panic!() };
+    o.insert("hash".to_string(), s(&hash));
+    let store = Store::open(dir, OpenMode::Write).unwrap();
+    let mut txn = store.transaction();
+    let text = |t: &str| fid_store::Value::Text(t.to_string());
+    let bytes = to_canonical_bytes(&header).unwrap();
+    txn.insert(
+        "entries",
+        &[
+            ("seq", fid_store::Value::Integer(seq as i64)),
+            ("hash", text(&hash)),
+            ("stream", text("record")),
+            ("branch", text("main")),
+            ("kind", text(&kind)),
+            ("prev_hash", text(prev)),
+            ("header", fid_store::Value::Blob(bytes)),
+        ],
+    );
+    txn.commit().unwrap();
+    hash
+}
+
+/// CORE.JRN.ENTRY REQ-022: a project that a newer program wrote is no damaged one. Whoever opens it is told
+/// what to do, and nothing in it changes.
+#[test]
+fn a_project_of_a_newer_program_says_so() {
+    let base = lab("replay-life-newer");
+    run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+    let dir = base.join("p");
+    let headers = all_headers(&dir);
+    // The entry of a newer program is the last one, and then an older one follows it.
+    let newer = append_as(&dir, &headers[0], true, 3, &at(&headers[1], &["hash"]));
+    for more in [false, true] {
+        if more {
+            append_as(&dir, &headers[0], false, 4, &newer);
+        }
+        let database = || std::fs::read(dir.join("project.db")).unwrap();
+        let before = database();
+        let says = |said: &str| {
+            assert!(said.contains("this was written by a newer version of the program"), "{more}: {said}");
+            assert!(said.contains("update the program to open it"), "{more}: {said}");
+            for word in ["schema", "chain_invalid", "damaged"] {
+                assert!(!said.contains(word), "{more}: {word}: {said}");
+            }
+        };
+        for mode in [OpenMode::Write, OpenMode::Read] {
+            let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+            says(&h.open_project(ProjectRef::Handle("root:work/p".into()), mode).map(|_| ()).unwrap_err().to_string());
+        }
+        let opened = send(&mut session(&base, None), "project.open_project@1", obj(&[("source", s("root:work/p"))]));
+        says(&opened.error.as_ref().unwrap().message);
+        assert!(database() == before);
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// D-077: the session header names the profile that the host gives, every header without one is as before,
+/// and the report of a replay compares.
+#[test]
+fn a_session_names_the_profile_in_force() {
+    let base = lab("replay-life-profile");
+    run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+    let digest = |name: &str| fid_canon::digest_bytes(name.as_bytes());
+    let open = |profile: Option<&str>| {
+        let mut comp = Composition::workspace().unwrap();
+        if let Some(profile) = profile {
+            comp = comp.with_profile_digest(digest(profile));
+        }
+        let roots = roots("work", "export", &base);
+        let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots, comp).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let report = |profile: Option<&str>| {
+        let done = send(&mut open(profile), "journal.replay_exact@1", obj(&[]));
+        assert_eq!(done.outcome, Outcome::Computed, "{done:?}");
+        let report = done.result.unwrap();
+        assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
+        let CValue::Obj(o) = &report else { panic!() };
+        o["profile"].clone()
+    };
+    cloud(&mut open(None), "a", 0.0);
+    assert_eq!(report(None), obj(&[("recorded", CValue::Arr(vec![]))]), "nothing recorded and nothing claimed");
+    cloud(&mut open(Some("lean")), "b", 0.1);
+    let headers: Vec<_> =
+        all_headers(&base.join("p")).into_iter().filter(|h| at(h, &["kind"]) == "session_header").collect();
+    let profiles: Vec<_> = headers.iter().map(|h| text_at(h, &["session", "profile_digest"])).collect();
+    assert_eq!(profiles, [None, None, Some(digest("lean").to_string())]);
+    let lean = s(&digest("lean").to_string());
+    let recorded = ("recorded", CValue::Arr(vec![lean.clone()]));
+    assert_eq!(report(None), obj(std::slice::from_ref(&recorded)));
+    assert_eq!(report(Some("lean")), obj(&[recorded.clone(), ("used", lean)]));
+    let other = report(Some("regulated"));
+    assert_eq!(at(&other, &["used"]), digest("regulated").to_string());
+    assert_eq!(at(&other, &["note"]), fid_journal::replay::OTHER_PROFILE);
     std::fs::remove_dir_all(&base).unwrap();
 }

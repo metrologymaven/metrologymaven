@@ -24,7 +24,8 @@
       "enum": [
         1,
         2,
-        3
+        3,
+        4
       ]
     },
     "kind": {
@@ -284,6 +285,9 @@
         },
         "app_version": {
           "$ref": "#/$defs/text"
+        },
+        "profile_digest": {
+          "$ref": "#/$defs/digest"
         }
       }
     },
@@ -536,6 +540,46 @@
                   }
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 4
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited",
+          "session"
+        ],
+        "properties": {
+          "kind": {
+            "const": "session_header"
+          },
+          "agent_coedited": {
+            "const": false
+          },
+          "session": {
+            "required": [
+              "profile_digest"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "session": {
+            "properties": {
+              "profile_digest": false
             }
           }
         }

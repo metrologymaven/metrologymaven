@@ -28,6 +28,7 @@ pub(crate) struct Opening {
     found: Digest,
     session_id: String,
     manifests: Manifests,
+    profile: Option<Digest>,
 }
 
 fn tail(journal: &Journal) -> Result<Digest, JournalError> {
@@ -35,14 +36,18 @@ fn tail(journal: &Journal) -> Result<Digest, JournalError> {
 }
 
 impl Opening {
-    pub(crate) fn new(journal: Arc<Journal>, manifests: Manifests) -> Result<Opening, BusError> {
+    pub(crate) fn new(
+        journal: Arc<Journal>,
+        manifests: Manifests,
+        profile: Option<Digest>,
+    ) -> Result<Opening, BusError> {
         let failed = |e: fid_project::IdError| {
             BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("session id: {e}")))
         };
         let (ms, bits) = SystemSource.draw_v7().map_err(failed)?;
         let session_id = uuid_v7(ms, &bits).map_err(failed)?.to_string();
         let found = tail(&journal).map_err(|e| journal_error(&e))?;
-        Ok(Opening { journal, found, session_id, manifests })
+        Ok(Opening { journal, found, session_id, manifests, profile })
     }
 
     /// Stores a `close` checkpoint if this session has appended an entry and none of the last
@@ -66,8 +71,11 @@ impl Opening {
         if tail != self.found {
             return None;
         }
-        let session =
-            SessionInfo { session_id: self.session_id.clone(), app_version: env!("CARGO_PKG_VERSION").to_string() };
+        let session = SessionInfo {
+            session_id: self.session_id.clone(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            profile_digest: self.profile,
+        };
         // The caller replaces the time by the one at which it appends.
         let time = EntryTime { utc: String::new(), mono_ns: 0, sync: String::new() };
         let ai = AiAssistance::None;

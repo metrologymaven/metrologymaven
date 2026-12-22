@@ -510,6 +510,7 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
+        | JournalError::Newer(_)
         | JournalError::ReadOnly(_) => AppendOutcome::NotAppended,
     }
 }
@@ -535,6 +536,7 @@ pub fn journal_error(e: &JournalError) -> BusError {
             BusError::Precondition(PreconditionReason::False, Detail::new(&format!("clock: {e}")))
         }
         JournalError::ReadOnly(_) => BusError::Precondition(PreconditionReason::ProjectLocked, d),
+        JournalError::Newer(_) => BusError::Precondition(PreconditionReason::False, d),
         JournalError::AppendFailed(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)

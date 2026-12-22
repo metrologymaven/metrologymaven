@@ -492,8 +492,11 @@ fn head_path_agrees_with_the_tree() {
                     draft = head_move_draft(branch, head, to, n);
                 }
                 (2, _) => {
-                    draft.body =
-                        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "s-1".into() });
+                    draft.body = DraftBody::SessionHeader(SessionInfo {
+                        app_version: "0.1.0".into(),
+                        session_id: "s-1".into(),
+                        profile_digest: None,
+                    });
                 }
                 (3, _) => {
                     draft.body = DraftBody::PrincipalUpgrade(UpgradeDraft {

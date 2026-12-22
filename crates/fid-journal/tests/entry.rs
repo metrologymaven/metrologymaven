@@ -221,7 +221,7 @@ fn ac5_session_header_first() {
         PrincipalDraft { kind: PrincipalKind::Script, identity: CValue::Str("op-17".into()), on_behalf_of: None },
         AiAssistance::None,
         manifests,
-        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into() },
+        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into(), profile_digest: None },
     );
     let first = build(&draft, FIRST_SEQ, GENESIS_PREV, &mut OsSalts).unwrap();
     assert_eq!(first.header.kind(), EntryKind::SessionHeader);
@@ -491,10 +491,11 @@ fn ac12_replay_record_vectors_match_reference() {
 fn ac13_malformed_replay_records_and_headers_are_refused() {
     let fixture = replay_fixture();
     let headers = list(&fixture, "invalid_headers");
-    assert_eq!(headers.len(), 9);
+    assert_eq!(headers.len(), 10);
     for case in &headers {
         let name = st(case, "name");
-        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{name}");
+        let want = if name == "version_5" { "newer_version" } else { "schema" };
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), want, "{name}");
         assert!(EntryHeader::from_value(&case["header"]).is_err(), "{name}");
     }
     ReplayRecord::from_value(&fixture["valid_record"]).unwrap();
@@ -516,5 +517,67 @@ fn ac13_malformed_replay_records_and_headers_are_refused() {
         let code = built.map(|_| ()).unwrap_err().code();
         let want = if matches!(name, "value_infinite" | "value_nan") { "non_finite_number" } else { "schema" };
         assert_eq!(code, want, "{name}");
+    }
+}
+
+// ------------------------------------------------------------------ the profile of a session
+
+/// AC-14: a session header with a profile is version 4 and equals the reference; without one it is the
+/// version 1 header of before, and says that nothing was recorded.
+#[test]
+fn ac14_a_session_header_names_the_profile() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
+        panic!()
+    };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 3);
+    let profile = |e: &EntryHeader| match &e.body {
+        fid_journal::HeaderBody::SessionHeader(s) => s.profile_digest,
+        other => panic!("{other:?}"),
+    };
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 4, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let session = ob(ob(vec, "draft"), "session");
+        assert_eq!(profile(&entry.header), Some(digest(st(session, "profile_digest"))), "{name}");
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::SessionHeader(s) = &mut draft.body else { panic!() };
+        s.profile_digest = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!((plain.header.schema_version(), profile(&plain.header)), (1, None), "{name}");
+    }
+
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 12);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
+    }
+}
+
+/// AC-15: an entry of a version that this program does not know is said to be from a newer program, also
+/// if it has members that nobody knows here.
+#[test]
+fn ac15_a_newer_version_is_named_as_that() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
+        panic!()
+    };
+    for (case, version) in list(&fixture, "newer").iter().zip(["5", "1000"]) {
+        let mut header = ob(case, "header").clone();
+        for _ in 0..2 {
+            let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
+            assert_eq!(e.code(), "newer_version");
+            let said = e.to_string();
+            assert!(said.starts_with("this was written by a newer version of the program"), "{said}");
+            assert!(said.contains(&format!("entry version {version};")), "{said}");
+            header.insert("something_new".to_string(), CValue::Bool(true));
+            header.insert("kind".to_string(), CValue::Str("a_new_kind".to_string()));
+        }
     }
 }

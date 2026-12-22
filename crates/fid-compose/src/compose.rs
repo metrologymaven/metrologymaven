@@ -254,6 +254,8 @@ pub struct Composition {
     free: FreeParts,
     /// The program that `journal.replay_verify@1` starts as its worker.
     verifier: Option<Arc<PathBuf>>,
+    /// The digest of the profile in force, if the program says which one that is.
+    profile: Option<Digest>,
 }
 
 impl fmt::Debug for Composition {
@@ -322,6 +324,7 @@ impl Composition {
             unwired,
             free,
             verifier: None,
+            profile: None,
         })
     }
 
@@ -401,6 +404,14 @@ impl Composition {
     /// Use the same approved filesystem snapshot as the host that opened the project.
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
+        self
+    }
+
+    /// Names the profile that governs the project (`TRUST.PROFILE.GATE.STAMP`), by the digest of its
+    /// document. Each session header then records it, and the report of a replay compares it with the
+    /// recorded ones. Without it nothing is recorded, which says nothing about a profile.
+    pub fn with_profile_digest(mut self, digest: Digest) -> Self {
+        self.profile = Some(digest);
         self
     }
 
@@ -612,7 +623,9 @@ impl Composition {
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let opening = match &project.inner {
-            Inner::Writable { journal, .. } => Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests)?)),
+            Inner::Writable { journal, .. } => {
+                Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests, self.profile)?))
+            }
             Inner::ReadOnly { .. } => None,
         };
         let life = LifeParts {
@@ -1113,7 +1126,12 @@ fn origin_of(store: &Store, entry: &Digest) -> Result<EventOrigin, BusError> {
         .map_err(storage)?;
     let bad = |e: &dyn fmt::Display| invariant(&format!("header of {entry}: {e}"));
     let value = parse_with_limits(&bytes, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).map_err(|e| bad(&e))?;
-    let header = fid_journal::EntryHeader::from_value(&value).map_err(|e| bad(&e))?;
+    let header = fid_journal::EntryHeader::from_value(&value).map_err(|e| match e {
+        fid_journal::EntryError::Newer(_) => {
+            BusError::Precondition(fid_bus::error::PreconditionReason::False, Detail::new(&e.to_string()))
+        }
+        e => bad(&e),
+    })?;
     if header.hash != *entry {
         return Err(bad(&"it is the header of another entry"));
     }

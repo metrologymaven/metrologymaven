@@ -829,7 +829,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     1,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "s1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "s1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h2 = journal.append(AppendRequest::new(mk_draft("main", None, 2, mk_cmd("k1", "v1", 2)))).unwrap();
@@ -838,7 +842,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     3,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "s2".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "s2".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h4 = journal.append(AppendRequest::new(mk_draft("main", Some(h2), 4, mk_cmd("k2", "v2", 4)))).unwrap();
@@ -945,7 +953,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     1,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "m1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "m1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h2 = journal.append(AppendRequest::new(mk_draft("main", None, 2, mk_cmd("k1", "v1", 2)))).unwrap();
@@ -954,7 +966,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "agent/fork/1",
                     None,
                     3,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "f1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "f1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h4 = journal

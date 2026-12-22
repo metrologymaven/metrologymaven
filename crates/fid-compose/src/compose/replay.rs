@@ -823,6 +823,8 @@ struct Findings {
     skipped: Vec<CValue>,
     registries: BTreeSet<String>,
     kernels: BTreeSet<String>,
+    /// The profiles that session headers name.
+    profiles: BTreeSet<String>,
     attested: bool,
     any: bool,
     /// The kinds of principal that the entries with a change name.
@@ -942,6 +944,10 @@ impl Findings {
             self.kernels.insert(m.kernel.to_string());
             self.attested &= fid_journal::same_attested_kernel(&m.kernel, kernel);
             self.any = true;
+            if let HeaderBody::SessionHeader(fid_journal::SessionInfo { profile_digest: Some(d), .. }) = &e.header.body
+            {
+                self.profiles.insert(d.to_string());
+            }
             if matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
                 self.kinds.insert(e.header.principal.kind.as_str());
             }
@@ -1630,6 +1636,7 @@ impl Replayer {
                     ("attested", CValue::Bool(found.any && found.attested)),
                 ]),
             ),
+            ("profile", profile(all(&found.profiles), self.composition.profile)),
             // A replay shows that the results follow from what was recorded, not that the recording is
             // true. Nothing here checks a signature (D-076).
             ("signature", text("not_checked")),
@@ -1658,6 +1665,20 @@ impl Replayer {
         }
         object(report)
     }
+}
+
+/// What session headers say of the profile, and what this program runs under if it knows. No command reads
+/// the profile, so another one changes no outcome.
+pub(super) fn profile(recorded: CValue, used: Option<Digest>) -> CValue {
+    let mut o = vec![("recorded", recorded)];
+    if let Some(used) = used {
+        let used = text(&used.to_string());
+        if matches!(&o[..], [(_, CValue::Arr(all))] if all.iter().any(|d| *d != used)) {
+            o.push(("note", text(fid_journal::replay::OTHER_PROFILE)));
+        }
+        o.push(("used", used));
+    }
+    object(o)
 }
 
 impl ReplayHost for Replayer {

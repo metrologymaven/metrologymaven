@@ -180,7 +180,14 @@ impl Replayer {
             ran = run(plain, &task, cancel)?;
         }
         if let Ran::Report(bytes) = ran {
-            if let Ok(report) = parse_with_limits(&bytes, MAX_REPORT as usize, MAX_DEPTH) {
+            if let Ok(mut report) = parse_with_limits(&bytes, MAX_REPORT as usize, MAX_DEPTH) {
+                // The worker does not know under which profile this process runs.
+                if let CValue::Obj(o) = &mut report {
+                    if let Some(CValue::Obj(mut said)) = o.remove("profile") {
+                        let recorded = said.remove("recorded").unwrap_or(CValue::Arr(Vec::new()));
+                        o.insert("profile".to_string(), super::replay::profile(recorded, self.composition.profile));
+                    }
+                }
                 return Ok(report);
             }
         }
@@ -370,6 +377,7 @@ mod tests {
             body: fid_journal::DraftBody::SessionHeader(fid_journal::SessionInfo {
                 session_id: "s".into(),
                 app_version: "1".into(),
+                profile_digest: None,
             }),
         };
         journal.append(AppendRequest::new(header)).unwrap();

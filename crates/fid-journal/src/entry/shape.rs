@@ -36,7 +36,7 @@ pub const HEADER_SHAPE: ObjectShape = ObjectShape {
     ],
     optional: &["reason_commit", "human_assertion", "agent_coedited", "command", "session", "upgrade", "head_move"],
     props: &[
-        ("schema_version", r##"{"enum":[1,2,3]}"##),
+        ("schema_version", r##"{"enum":[1,2,3,4]}"##),
         ("kind", r##"{"enum":["command","session_header","principal_upgrade","head_move"]}"##),
         ("stream", r##"{"$ref":"#/$defs/ident"}"##),
         ("seq", r##"{"$ref":"#/$defs/seq"}"##),
@@ -155,8 +155,12 @@ pub const OUTPUT_SHAPE: ObjectShape = ObjectShape {
 pub const SESSION_SHAPE: ObjectShape = ObjectShape {
     pointer: "/properties/session",
     required: &["session_id", "app_version"],
-    optional: &[],
-    props: &[("session_id", r##"{"$ref":"#/$defs/text"}"##), ("app_version", r##"{"$ref":"#/$defs/text"}"##)],
+    optional: &["profile_digest"],
+    props: &[
+        ("session_id", r##"{"$ref":"#/$defs/text"}"##),
+        ("app_version", r##"{"$ref":"#/$defs/text"}"##),
+        ("profile_digest", r##"{"$ref":"#/$defs/digest"}"##),
+    ],
     extra: r##"{}"##,
 };
 

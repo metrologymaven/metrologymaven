@@ -13,6 +13,9 @@ pub const REPLAY_VERIFY: &str = "journal.replay_verify";
 /// What a report says next to its outcome when entries name a person (D-107).
 pub const NOT_CHECKED: &str = "The file says a person made these entries. This was not checked. IDENTICAL confirms \
                                the calculation, not an approval.";
+/// What a report says when a session ran under another profile than the replay.
+pub const OTHER_PROFILE: &str = "A session was recorded under another profile than the one this program runs under. \
+                                 No command reads the profile, so this changes no outcome.";
 /// What decides which sentences [`does_not_show`] gives.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NotShown {
@@ -225,6 +228,7 @@ fn result() -> CValue {
             "to_seq",
             "registry",
             "kernel",
+            "profile",
             "signature",
             "trusted_head",
             "journal",
@@ -249,6 +253,24 @@ fn result() -> CValue {
             ("to_seq", number("Last sequence of the span.")),
             ("registry", digests("registry")),
             ("kernel", kernel),
+            (
+                "profile",
+                object(
+                    &["recorded"],
+                    obj([
+                        (
+                            "recorded",
+                            list(
+                                "Every profile that the session headers in the span name. An empty list says that \
+                                 none was recorded, not that there was none.",
+                                string("Digest."),
+                            ),
+                        ),
+                        ("used", string("The profile under which this program runs, if it knows.")),
+                        ("note", string("That a recorded profile is not the one in use.")),
+                    ]),
+                ),
+            ),
             (
                 "signature",
                 status(

@@ -95,7 +95,11 @@ fn the_whole_call_and_what_is_not_whole() {
     let gap = ReplayRecord { gaps: ["external_file.size".to_string()].into(), ..ReplayRecord::default() };
     let kept = ReplayRecord { gaps: ["arguments.kept".to_string()].into(), ..ReplayRecord::default() };
     let whole = Some(ReplayRecord::default());
-    let info = SessionInfo { session_id: "0190a3b2-0000-7000-8000-000000000001".into(), app_version: "1".into() };
+    let info = SessionInfo {
+        session_id: "0190a3b2-0000-7000-8000-000000000001".into(),
+        app_version: "1".into(),
+        profile_digest: None,
+    };
     let header = session_start("record", "main", time(), person(), AiAssistance::None, manifests(), info);
     let (dir, hashes) = project(
         "whole",

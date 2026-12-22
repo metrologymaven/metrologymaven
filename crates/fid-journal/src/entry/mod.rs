@@ -36,6 +36,7 @@ mod json;
 mod replay;
 mod shape;
 
+pub(crate) use json::known_version;
 pub use json::{
     validate_header_value, verify_header_value, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN,
     DIGEST_PATTERN, IDENT_PATTERN, SEQ_PATTERN, U64_PATTERN, UTC_PATTERN,
@@ -51,13 +52,15 @@ pub use shape::{
 };
 
 /// The highest header schema version this module reads and writes (module docs).
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 /// Schema version 1: no `agent_coedited`, no `event_sources` (every event from the handler).
 pub const SCHEMA_V1: u32 = 1;
 /// Schema version 2: `agent_coedited` and, on a `command` entry, `event_sources`.
 pub const SCHEMA_V2: u32 = 2;
 /// Schema version 3: `command.replay_commit`, with both fields of version 2 (D-076).
 pub const SCHEMA_V3: u32 = 3;
+/// Schema version 4: `session.profile_digest`, on a `session_header` only.
+pub const SCHEMA_V4: u32 = 4;
 /// Reserved output digest of a deleted entity: `sha256:` followed by 64 zeros (REQ-012).
 /// Only an output that names its entity may carry it.
 pub const TOMBSTONE: Digest = Digest([0; 32]);
@@ -95,6 +98,8 @@ pub enum EntryError {
     RngUnavailable,
     /// A header's `hash` field does not equal the recomputed entry hash.
     HashMismatch,
+    /// The entry has this schema version, which is higher than any that this program knows.
+    Newer(u64),
 }
 
 impl EntryError {
@@ -106,6 +111,7 @@ impl EntryError {
             EntryError::MissingSalt(_) => "missing_salt",
             EntryError::RngUnavailable => "rng_unavailable",
             EntryError::HashMismatch => "hash_mismatch",
+            EntryError::Newer(_) => "newer_version",
         }
     }
 }
@@ -115,6 +121,11 @@ impl fmt::Display for EntryError {
         match self {
             EntryError::Schema(m) => write!(f, "schema: {m}"),
             EntryError::MissingSalt(field) => write!(f, "missing_salt: {field}"),
+            EntryError::Newer(version) => write!(
+                f,
+                "this was written by a newer version of the program (entry version {version}; this one reads up to \
+                 {SCHEMA_VERSION}); update the program to open it"
+            ),
             other => f.write_str(other.code()),
         }
     }
@@ -436,6 +447,9 @@ impl OutputDigest {
 pub struct SessionInfo {
     pub session_id: String,
     pub app_version: String,
+    /// The profile that governed the project when the session started (`TRUST.PROFILE.GATE.STAMP`). `None`
+    /// means that it was not recorded, and never that there was none.
+    pub profile_digest: Option<Digest>,
 }
 
 /// A head move between two logical states (the rules belong to `CORE.JRN.UNDO`).
@@ -655,12 +669,15 @@ impl EntryHeader {
         }
     }
 
-    /// The schema version this header is written in: 3 when it commits to a replay record, else
+    /// The schema version this header is written in: 4 when it records a profile, 3 when it commits to a replay record, else
     /// 2 when it records a non-handler event source or `agent_coedited: true` (or holds
     /// `event_sources` at all), else 1.
     pub fn schema_version(&self) -> u32 {
         if matches!(&self.body, HeaderBody::Command(c) if c.replay_commit.is_some()) {
             return SCHEMA_V3;
+        }
+        if matches!(&self.body, HeaderBody::SessionHeader(s) if s.profile_digest.is_some()) {
+            return SCHEMA_V4;
         }
         let sources = matches!(&self.body, HeaderBody::Command(c) if c.event_sources.is_some());
         if self.agent_coedited || sources {
@@ -749,7 +766,11 @@ impl EntryHeader {
         let (key, body) = match &self.body {
             HeaderBody::Command(c) => ("command", command_value(c)),
             HeaderBody::SessionHeader(si) => {
-                ("session", obj([("session_id", s(&si.session_id)), ("app_version", s(&si.app_version))]))
+                let mut o = obj([("session_id", s(&si.session_id)), ("app_version", s(&si.app_version))]);
+                if let Some(d) = &si.profile_digest {
+                    o.insert("profile_digest".into(), dg(d));
+                }
+                ("session", o)
             }
             HeaderBody::PrincipalUpgrade(u) => (
                 "upgrade",

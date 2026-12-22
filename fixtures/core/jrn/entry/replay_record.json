@@ -2538,7 +2538,7 @@
    }
   },
   {
-   "name": "version_4",
+   "name": "v4_command",
    "header": {
     "schema_version": 4,
     "kind": "command",
@@ -2606,6 +2606,77 @@
     },
     "agent_coedited": false,
     "hash": "sha256:b82275da0b464553a6bc06eae3a788395251e998095115b6e2f06f21adcd54d7"
+   }
+  },
+  {
+   "name": "version_5",
+   "header": {
+    "schema_version": 5,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:7038cb6b14c086dfb817d911a3e6bc488d0dc5dcdb2c1a75ea4cf26f7e424dc4"
    }
   }
  ],

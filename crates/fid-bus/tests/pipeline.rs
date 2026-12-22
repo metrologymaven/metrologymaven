@@ -778,7 +778,8 @@ struct FromEmpty;
 impl SessionStart for FromEmpty {
     fn pending(&self, tail: Digest) -> Result<Option<fid_journal::EntryDraft>, BusError> {
         let time = EntryTime { utc: String::new(), mono_ns: 0, sync: String::new() };
-        let info = fid_journal::SessionInfo { session_id: "s-1".into(), app_version: "1.2.3".into() };
+        let info =
+            fid_journal::SessionInfo { session_id: "s-1".into(), app_version: "1.2.3".into(), profile_digest: None };
         let ai = AiAssistance::None;
         let principal =
             PrincipalDraft { kind: PrincipalKind::System, identity: CValue::Str("fid".into()), on_behalf_of: None };
@@ -3153,7 +3154,11 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
         },
         AiAssistance::None,
         manifests(),
-        fid_journal::SessionInfo { session_id: "sess-agent-1".into(), app_version: "0.1.0".into() },
+        fid_journal::SessionInfo {
+            session_id: "sess-agent-1".into(),
+            app_version: "0.1.0".into(),
+            profile_digest: None,
+        },
     );
     journal.append(AppendRequest::new(agent_sess)).unwrap();
 
@@ -3186,7 +3191,7 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
         PrincipalDraft { kind: PrincipalKind::Human, identity: CValue::Str("alice".into()), on_behalf_of: None },
         AiAssistance::None,
         manifests(),
-        fid_journal::SessionInfo { session_id: "sess-2".into(), app_version: "0.1.0".into() },
+        fid_journal::SessionInfo { session_id: "sess-2".into(), app_version: "0.1.0".into(), profile_digest: None },
     );
     upgrade.body = fid_journal::DraftBody::PrincipalUpgrade(fid_journal::UpgradeDraft {
         session_id: "sess-2".into(),
@@ -3212,7 +3217,11 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
         },
         AiAssistance::None,
         manifests(),
-        fid_journal::SessionInfo { session_id: "sess-forged".into(), app_version: "0.1.0".into() },
+        fid_journal::SessionInfo {
+            session_id: "sess-forged".into(),
+            app_version: "0.1.0".into(),
+            profile_digest: None,
+        },
     );
     forged.agent_coedited = true;
     journal.append(AppendRequest::new(forged)).unwrap();

@@ -1,0 +1,837 @@
+{
+ "license": "CC-BY-4.0",
+ "vectors": [
+  {
+   "name": "0_lean",
+   "seq": "1",
+   "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "draft": {
+    "kind": "session_header",
+    "stream": "record",
+    "branch": "main",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:00:00Z",
+     "mono_ns": "17",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "identity": {
+      "user": "op-17",
+      "name": "Ana Müller"
+     }
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "session": {
+     "session_id": "sess-000",
+     "app_version": "0.0.0",
+     "profile_digest": "sha256:92e89a1ed0d392158c9144cd57e48a1545e46928d65d2e4a382f7af577e38190"
+    }
+   },
+   "salts": {
+    "identity": "8c54713cc0d84d6a81c2308d82b2090d"
+   },
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "main",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:00:00Z",
+     "mono_ns": "17",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "commit": "sha256:f2787e1662567a3b2de1dbb5ac790fd5b8d67a15f5fcc99549bf3f3b4f34b439"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "session": {
+     "session_id": "sess-000",
+     "app_version": "0.0.0",
+     "profile_digest": "sha256:92e89a1ed0d392158c9144cd57e48a1545e46928d65d2e4a382f7af577e38190"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46"
+   },
+   "payload": {
+    "identity": {
+     "user": "op-17",
+     "name": "Ana Müller"
+    },
+    "salts": {
+     "identity": "8c54713cc0d84d6a81c2308d82b2090d"
+    }
+   },
+   "commitments": {
+    "identity": "sha256:f2787e1662567a3b2de1dbb5ac790fd5b8d67a15f5fcc99549bf3f3b4f34b439"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "main",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:00:00Z",
+     "mono_ns": "17",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "commit": "sha256:f2787e1662567a3b2de1dbb5ac790fd5b8d67a15f5fcc99549bf3f3b4f34b439"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "session": {
+     "session_id": "sess-000",
+     "app_version": "0.0.0"
+    },
+    "hash": "sha256:216cc7ea6c807a15a845cdec96ae17811be287fd03d444f5ef3317ce94105f8f"
+   }
+  },
+  {
+   "name": "1_regulated",
+   "seq": "2",
+   "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+   "draft": {
+    "kind": "session_header",
+    "stream": "record",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "identity": {
+      "client": "claude-code",
+      "session": "a7"
+     }
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    }
+   },
+   "salts": {
+    "identity": "f2aa848491f743b2e0e014e4c7893221"
+   },
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:6195473d4c784af364bdd3150f10698ae1581fa1080689c742c776f9a1b80ccb"
+   },
+   "payload": {
+    "identity": {
+     "client": "claude-code",
+     "session": "a7"
+    },
+    "salts": {
+     "identity": "f2aa848491f743b2e0e014e4c7893221"
+    }
+   },
+   "commitments": {
+    "identity": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0"
+    },
+    "hash": "sha256:cf1622e3773f7af9b2df4924572939d81f064a8a20a8b0567d750c92f0b7398d"
+   }
+  },
+  {
+   "name": "2_lean",
+   "seq": "3",
+   "prev": "sha256:6195473d4c784af364bdd3150f10698ae1581fa1080689c742c776f9a1b80ccb",
+   "draft": {
+    "kind": "session_header",
+    "stream": "record",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "identity": {
+      "user": "op-17",
+      "argv0": "fid",
+      "pid": 4412
+     },
+     "on_behalf_of": {
+      "user": "op-17"
+     }
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "session": {
+     "session_id": "sess-002",
+     "app_version": "0.2.0",
+     "profile_digest": "sha256:92e89a1ed0d392158c9144cd57e48a1545e46928d65d2e4a382f7af577e38190"
+    }
+   },
+   "salts": {
+    "identity": "3ac8d62cbeb215aae9980ea9c7961a19",
+    "on_behalf_of": "b8be15cd56e24b4bb053f0f0940135c3"
+   },
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "3",
+    "prev": "sha256:6195473d4c784af364bdd3150f10698ae1581fa1080689c742c776f9a1b80ccb",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:8cce5c596ef2cd945e3d1ec50f189611e727d03df9f5f055e5f6543f8286058c",
+     "on_behalf_of_commit": "sha256:17734fca98a6d219bc56614fc4158ae19d73b7d7baaef1555e276fc6164c36ac"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "session": {
+     "session_id": "sess-002",
+     "app_version": "0.2.0",
+     "profile_digest": "sha256:92e89a1ed0d392158c9144cd57e48a1545e46928d65d2e4a382f7af577e38190"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:c5b93141e62ac8fa60ba59be7b8b494982bf25c3e098d56dc59182c29eee4efb"
+   },
+   "payload": {
+    "identity": {
+     "user": "op-17",
+     "argv0": "fid",
+     "pid": 4412
+    },
+    "on_behalf_of": {
+     "user": "op-17"
+    },
+    "salts": {
+     "identity": "3ac8d62cbeb215aae9980ea9c7961a19",
+     "on_behalf_of": "b8be15cd56e24b4bb053f0f0940135c3"
+    }
+   },
+   "commitments": {
+    "identity": "sha256:8cce5c596ef2cd945e3d1ec50f189611e727d03df9f5f055e5f6543f8286058c",
+    "on_behalf_of": "sha256:17734fca98a6d219bc56614fc4158ae19d73b7d7baaef1555e276fc6164c36ac"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "3",
+    "prev": "sha256:6195473d4c784af364bdd3150f10698ae1581fa1080689c742c776f9a1b80ccb",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:8cce5c596ef2cd945e3d1ec50f189611e727d03df9f5f055e5f6543f8286058c",
+     "on_behalf_of_commit": "sha256:17734fca98a6d219bc56614fc4158ae19d73b7d7baaef1555e276fc6164c36ac"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "session": {
+     "session_id": "sess-002",
+     "app_version": "0.2.0"
+    },
+    "hash": "sha256:9f27bd5e1287c1f98878d885ce3de07ac565b2180ad2046af51db9703de13193"
+   }
+  }
+ ],
+ "invalid_headers": [
+  {
+   "name": "v1_with_profile_digest",
+   "header": {
+    "schema_version": 1,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "hash": "sha256:cf738c03194f9de3ed60d4b3c5aacde6f999520ac9529007b4c186e08ea534eb"
+   }
+  },
+  {
+   "name": "v2_with_profile_digest",
+   "header": {
+    "schema_version": 2,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": true,
+    "hash": "sha256:d842ae98aefede79bf8f92b5309041c65d3bea552ce0d5b344dae13dc93f0692"
+   }
+  },
+  {
+   "name": "v3_with_profile_digest",
+   "header": {
+    "schema_version": 3,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:dd633b909dc172a205884b42b203c95949873dc3027f8b9d9b3ed1b1a820ef74"
+   }
+  },
+  {
+   "name": "v4_without_profile_digest",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:b4fc6ac59ea8f4e739da90ea4e700f03aee416ee936db1a36d2784ecb25cdea7"
+   }
+  },
+  {
+   "name": "v4_profile_digest_null",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": null
+    },
+    "agent_coedited": false,
+    "hash": "sha256:7bfaef950cce69909d61f58494a1f1b4cf7727a26bbbd9bc8756181f03814a93"
+   }
+  },
+  {
+   "name": "v4_not_a_digest",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "lean"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:f043c4048848d1cff69acb048b2c76c69fddea6ecffe6ba5f223b7afe7024f74"
+   }
+  },
+  {
+   "name": "v4_without_agent_coedited",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "hash": "sha256:ab28d3d2f606d9ab1a57d0e7b1b95e2defb390bbe6641a047e2dd1df43804d0e"
+   }
+  },
+  {
+   "name": "v4_coedited",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": true,
+    "hash": "sha256:e2c93a3af85135add30df9e2470551d1f0c6ab4845ad373fd54ca5d55c57ad67"
+   }
+  },
+  {
+   "name": "v4_other_name",
+   "header": {
+    "schema_version": 4,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2",
+     "profile": "lean"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:6ae3cfbec2c17c858e3689f8d1b5862fc1ed7c492000ccf7d38c0aff8bfafb30"
+   }
+  },
+  {
+   "name": "v4_command",
+   "header": {
+    "schema_version": 4,
+    "kind": "command",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:1e6f447e626816bc1560ab4b3822b187a5da1a4bd0504b8c77e612afa2526432",
+     "on_behalf_of_commit": "sha256:81d5ac1909043ad552339c9619b8aca76182fdcba7f3cf2cd2babc85b93742f4"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:05fdc5633c9c13173180b30d643e7d06ef92cbb61de7d2d1d3de00ee592230a7",
+     "events_commit": "sha256:33a989b656071d376fd82c1b5213ef799b84462d592e73578fac6cf1c7d07dce",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": []
+    },
+    "agent_coedited": false,
+    "hash": "sha256:8c19748b5225bd2c2d5048b71d2308bc79f971c4a2689976cb99d9690fc9d259"
+   }
+  },
+  {
+   "name": "version_4_and_a_half",
+   "header": {
+    "schema_version": 4.5,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:1ace80d7324a145e0631254b505bc9c3f94f57fb5b379714900b10f08f1e1aab"
+   }
+  },
+  {
+   "name": "version_as_text",
+   "header": {
+    "schema_version": "5",
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:7f3d4ef5a5ba76ef4634c9594798a45b715fc92988461c46c42d8de5035a1bd3"
+   }
+  }
+ ],
+ "newer": [
+  {
+   "name": "version_5",
+   "header": {
+    "schema_version": 5,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:90267c7b1dbea504410c6b40aced60358f16ff21985ebe6ba917151e14999f07"
+   }
+  },
+  {
+   "name": "version_1000",
+   "header": {
+    "schema_version": 1000,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:9b1bc1417d1b7221e6cebd3c6578d417985aa08faac905dbc501d71302a82c46",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:7c6f8c3828bd3e8abf1801bc8e345396d28c029c36fce57751eeb6d85cee6444"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "session": {
+     "session_id": "sess-001",
+     "app_version": "0.1.0",
+     "profile_digest": "sha256:3b1e3a30095e22fd0250aca8fd4fa8e64eb0f0e822f4931d6cee53c738db13d2"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:16d84394192378c8c832507ad1a8e08592fd9e1f9d68ee381c1c34e3be83f083"
+   }
+  }
+ ]
+}

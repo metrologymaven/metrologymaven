@@ -1715,8 +1715,11 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
 
     let mut req2 = w2("main", "2026-11-19T10:00:01Z", 2, 0);
     req2.draft.logical_parent = Some(h1);
-    req2.draft.body =
-        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "sess-1".into() });
+    req2.draft.body = DraftBody::SessionHeader(SessionInfo {
+        app_version: "0.1.0".into(),
+        session_id: "sess-1".into(),
+        profile_digest: None,
+    });
     let h2 = j.append(req2).unwrap();
 
     let mut req3 = w2("main", "2026-11-19T10:00:02Z", 3, 0);

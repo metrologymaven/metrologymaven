@@ -285,7 +285,7 @@ fn writes_and_external_reads_are_not_written_here() {
         PrincipalDraft { kind: PrincipalKind::Human, identity: CValue::Str("u".to_string()), on_behalf_of: None },
         AiAssistance::None,
         manifests(),
-        SessionInfo { session_id: "s".to_string(), app_version: "0.0.1".to_string() },
+        SessionInfo { session_id: "s".to_string(), app_version: "0.0.1".to_string(), profile_digest: None },
     );
     assert_eq!(streams.complete_call(Locality::Local, None, &session).unwrap_err(), CallError::NotACommand);
 }
@@ -499,7 +499,7 @@ fn append_refuses_committed_classes() {
         PrincipalDraft { kind: PrincipalKind::Human, identity: CValue::Str("u".to_string()), on_behalf_of: None },
         AiAssistance::None,
         manifests(),
-        SessionInfo { session_id: "s".to_string(), app_version: "0.0.1".to_string() },
+        SessionInfo { session_id: "s".to_string(), app_version: "0.0.1".to_string(), profile_digest: None },
     );
     assert_eq!(log.append(&session).unwrap_err().code, CLASS_REFUSED);
     assert!(!dir.join(CURRENT_FILE).exists(), "nothing was written");

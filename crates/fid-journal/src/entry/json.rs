@@ -6,7 +6,7 @@ use super::{
     parse_digest, parse_principal_kind, AiAssistance, CommandDraft, CommandHeader, ConfirmMethod, DraftBody,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryTime, EventSource, HeadMove, HeaderBody, Manifests,
     OutputDigest, PrincipalCommit, PrincipalDraft, ReplayRecord, SessionInfo, TaggedDigest, UpgradeDraft,
-    UpgradeHeader, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, TOMBSTONE,
+    UpgradeHeader, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, TOMBSTONE,
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_kci::AlgorithmId;
@@ -222,13 +222,22 @@ fn event_sources(c: &Obj, at: &str) -> Result<Vec<EventSource>, EntryError> {
     Ok(out)
 }
 
-/// The schema version of a header: 1, 2 or 3.
+/// The schema version of a header: 1 to 4. A higher one is of a newer program.
 fn version(o: &Obj, at: &str) -> Result<u32, EntryError> {
-    match get(o, "schema_version", at)? {
+    known_version(get(o, "schema_version", at)?, at)
+}
+
+pub(crate) fn known_version(version: &CValue, at: &str) -> Result<u32, EntryError> {
+    match version {
         CValue::Num(f) if *f == f64::from(SCHEMA_V1) => Ok(SCHEMA_V1),
         CValue::Num(f) if *f == f64::from(SCHEMA_V2) => Ok(SCHEMA_V2),
         CValue::Num(f) if *f == f64::from(SCHEMA_V3) => Ok(SCHEMA_V3),
-        _ => Err(err(at, "schema_version must be 1, 2 or 3")),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V4) => Ok(SCHEMA_V4),
+        // Exact in an f64, and so in a u64.
+        CValue::Num(f) if *f > f64::from(SCHEMA_V4) && *f <= 9_007_199_254_740_992.0 && f.fract() == 0.0 => {
+            Err(EntryError::Newer(*f as u64))
+        }
+        _ => Err(err(at, "schema_version must be 1, 2, 3 or 4")),
     }
 }
 
@@ -282,7 +291,11 @@ fn session(o: &Obj, at: &str) -> Result<SessionInfo, EntryError> {
     let here = format!("{at}.session");
     let s = obj(get(o, "session", at)?, &here)?;
     shaped(s, &here, &SESSION_SHAPE)?;
-    Ok(SessionInfo { session_id: text(s, "session_id", &here)?, app_version: text(s, "app_version", &here)? })
+    Ok(SessionInfo {
+        session_id: text(s, "session_id", &here)?,
+        app_version: text(s, "app_version", &here)?,
+        profile_digest: opt_digest(s, "profile_digest", &here)?,
+    })
 }
 
 /// `logical_parent`: a digest or `null`, never the zero digest (one encoding for "none").
@@ -342,13 +355,14 @@ pub const BODY_KEYS: [&str; 4] = ["command", "session", "upgrade", "head_move"];
 pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
     let at = "header";
     let o = obj(v, at)?;
+    // First: what else a newer version has is not known here, and is no damage.
+    let version = version(o, at)?;
     let kind = EntryKind::parse(string(o, "kind", at)?)?;
     let body = body_key(kind);
     let mut required = HEADER_SHAPE.required.to_vec();
     required.push(body);
     let optional: Vec<&str> = HEADER_SHAPE.optional.iter().copied().filter(|k| !BODY_KEYS.contains(k)).collect();
     fields(o, at, &required, &optional)?;
-    let version = version(o, at)?;
     let coedited = match v2_field(o, "agent_coedited", version, at)? {
         None | Some(CValue::Bool(false)) => false,
         Some(CValue::Bool(true)) => true,
@@ -411,7 +425,9 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
             }
         }
         EntryKind::SessionHeader => {
-            session(o, at)?;
+            if session(o, at)?.profile_digest.is_some() != (version == SCHEMA_V4) {
+                return Err(err(&here, "profile_digest is a field of schema version 4, and required there"));
+            }
         }
         EntryKind::PrincipalUpgrade => {
             let u = obj(get(o, body, at)?, &here)?;
@@ -427,6 +443,9 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
     }
     if version == SCHEMA_V3 && kind != EntryKind::Command {
         return Err(err(at, "only a command header has schema version 3"));
+    }
+    if version == SCHEMA_V4 && (kind != EntryKind::SessionHeader || coedited) {
+        return Err(err(at, "only a session_header that no agent has co-edited has schema version 4"));
     }
     // One encoding per content: a version 2 header records something version 1 cannot.
     if version == SCHEMA_V2 && !coedited && !bus_added {
