@@ -72,8 +72,14 @@ fn a_sum_is_propagated_linearly() {
     let kernel = text(get(&got, "lpu"), "kernel_manifest_digest");
     assert_eq!(made.kernel_manifest().map(Digest::as_str), Some(kernel.as_str()));
     assert_eq!(number(&got, "y"), V);
-    // The seed is only for the trials.
-    assert_eq!(text(&ask(&sum(), PROPAGATE_AUTO, 8).unwrap(), "statement_digest"), text(&got, "statement_digest"));
+    // The seed changes no number here, but the statement says what it was calculated from.
+    let other = ask(&sum(), PROPAGATE_AUTO, 8).unwrap();
+    assert_eq!(get(&other, "uncertainty"), &{
+        let CValue::Obj(mut o) = get(&got, "uncertainty").clone() else { panic!() };
+        o.insert("statement_digest".into(), CValue::Str(text(&other, "statement_digest")));
+        CValue::Obj(o)
+    });
+    assert_ne!(text(&other, "statement_digest"), text(&got, "statement_digest"));
 }
 
 /// AC-1 and AC-2, the kink: `y = |a + b|` at 0 with u = 0.5 um. The mean of the size of a normal variable is
@@ -108,6 +114,9 @@ fn a_straight_line_near_zero_is_run_as_trials() {
     let near = auto(&World::new(model(), &[]));
     assert_eq!((texts(&near, "why"), statement(&near).method()), (vec!["near_zero".to_owned()], Some(Method::Mcm)));
     assert!(statement(&near).bias().is_some());
+    // A straight line has no bias, and the answer lets one see that this is what was found.
+    let (bias, u) = (number(&near, "mean_minus_y"), number(&near, "mean_minus_y_u"));
+    assert!(bias.abs() < 4.0 * u && u < 3e-9, "{bias} {u}");
     assert_eq!(statement(&auto(&World::new(model(), &["a"]))).method(), Some(Method::Lpu));
 }
 
@@ -262,10 +271,12 @@ fn what_is_attached_is_what_was_shown() {
     assert_eq!(CommitEvent::from_canonical_bytes(&bytes).unwrap(), event);
     assert_eq!(w.with(|ctx| replay(ctx, &bytes)), ReplayOutcome::Identical);
     let changed = String::from_utf8(bytes.clone()).unwrap().replace(r#""seed":"7""#, r#""seed":"8""#);
-    assert_eq!(w.with(|ctx| replay(ctx, changed.as_bytes())), ReplayOutcome::Divergent);
+    assert_eq!(w.with(|ctx| replay(ctx, changed.as_bytes())), ReplayOutcome::NotReplayable);
 
     // Once is enough.
     w.statement = Some(attached.clone());
+    // On another state something else comes out: there it would replace a statement.
+    assert_eq!(w.with(|ctx| replay(ctx, &bytes)), ReplayOutcome::Divergent);
     assert_eq!(commit(&w, 7, "auto", &digest).unwrap_err().code(), "already_attached");
     // Another one replaces it and names it.
     let next = commit(&w, 8, "auto", &other).unwrap();
@@ -286,6 +297,8 @@ fn a_changed_event_is_refused() {
         (event.calculated.as_str(), &format!("sha256:{}", "0".repeat(64)), "not the one that was calculated"),
         (r#""seed":"7""#, r#""seed":"07""#, "canonical"),
         (r#""kind":"auto""#, r#""kind":"best""#, "bad kind"),
+        (r#""kind":"auto""#, r#""kind":"compared""#, "something else"),
+        (r#""seed":"7""#, r#""seed":"8""#, "something else"),
         ("UEC-1", "UEC-0", ""),
     ] {
         assert!(bytes.contains(from), "{from}");
@@ -312,15 +325,25 @@ fn an_attached_statement_ends_with_its_results() {
     let mut attached = Attached::default();
     attached.restore(event.clone());
     let stored = |a: Digest, b: Digest| move |id: &str, d: &Digest| *d == if id == "R-1" { a } else { b };
-    assert_eq!(attached.of("R-1", "", &stored(own, other)), Some(&made));
-    assert_eq!(attached.of("R-1", "", &stored(other, other)), None);
-    assert_eq!(attached.of("R-1", "", &stored(own, own)), None);
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&made)));
+    assert_eq!(attached.of("R-1", "", &stored(other, other)), Ok(None));
+    assert_eq!(attached.of("R-1", "", &stored(own, own)), Ok(None));
     // The same file in another stage is another measurement.
-    assert_eq!(attached.of("R-1", "another", &stored(own, other)), None);
-    // A decision names a statement by its digest, also after another one took its place.
+    assert_eq!(attached.of("R-1", "another", &stored(own, other)), Ok(None));
+    // A proposal does not push aside what a person attached, whichever came last. (Without a principal it counts as
+    // answered for here.)
+    let proposal = event.clone();
     event.statement = statement(&auto(&w));
+    let answered = event.statement.clone();
     attached.restore(event);
+    attached.restore(proposal);
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&answered)));
+    // A decision names a statement by its digest, also after another one took its place.
     assert_eq!(attached.by_digest(&made.digest()), Some(&made));
+    // What cannot be read stops its own result only.
+    attached.restore_unreadable("R-1", "", "unknown_mark".into());
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Err("unknown_mark"));
+    assert_eq!(attached.of("R-2", "", &stored(own, other)), Ok(None));
 }
 
 /// Of the fits of this workspace, those with a kink are in the table, and the least-squares fits are not.
@@ -350,4 +373,14 @@ fn the_least_stable_uncertainty_has_a_statement() {
     let got = auto(&w);
     assert!((statement(&got).u_std().unwrap() - 9.9e-7).abs() < 5e-9);
     assert!(number(get(&got, "mcm"), "trials") > 1e6);
+}
+
+/// Of a normal output the comparison holds for every seed. When the run stopped as soon as it was stable, about one
+/// seed in seven failed at 0.3 um.
+#[test]
+fn a_good_straight_line_does_not_fail_by_chance() {
+    let w = World::new(budget(&[("a", "length", normal(0.0, 3e-7, M))]), &["a"]);
+    let failed = (0..30)
+        .filter(|seed| get(&ask(&w, COMPARE_METHODS, *seed).unwrap(), "lpu_validated_by_mc") != &CValue::Bool(true));
+    assert_eq!(failed.count(), 0);
 }

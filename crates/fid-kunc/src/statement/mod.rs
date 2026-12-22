@@ -10,7 +10,7 @@
 //!
 //! 1. **Class.** A UEC-0 statement carries no evaluation output: the first of `method`,
 //!    `u_std`, `expanded`, `interval`, `contributors` (non-empty), `lpu_validated_by_mc`,
-//!    `nonlinearity`, `samples_digest`, `binding`, `marks` (non-empty), `bias` and `kernel_manifest` that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
+//!    `nonlinearity`, `samples_digest`, `binding`, `marks` (non-empty), `bias`, `kernel_manifest` and `evaluation` that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
 //!    carrying a `uec0_reason` fails with `class_mismatch{uec0_reason}`.
 //! 2. **Numbers**, in declaration order, with `invalid_number{field}`: `u_std`,
 //!    `expanded.U`, `expanded.k`, `interval.low`, `interval.high`, `interval.p`, then per
@@ -30,7 +30,7 @@
 //!    REQ-UNC.UEC-005) none of them marked `unverified` (`class_mismatch{sources.unverified}`).
 //!    UEC-1..3 with any method but `DECLARED` need at least one source
 //!    (`SPEC_DERIVED` cites its specification). A claimed method carries no `contributors`, `lpu_validated_by_mc`
-//!    or `nonlinearity`, `binding`, `marks` or `kernel_manifest`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` and `bias` only with
+//!    or `nonlinearity`, `binding`, `marks`, `kernel_manifest` or `evaluation`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` and `bias` only with
 //!    `MCM` (`class_mismatch{samples_digest}`, `class_mismatch{bias}`), so no claim or non-Monte-Carlo value ever
 //!    points at a sample set. Provenance: `principal` and
 //!    `principal_kind` together; `DECLARED` needs a `principal`; an agent principal or an
@@ -392,6 +392,9 @@ pub struct StatementParts {
     /// Digest of the manifest of the kernel that calculated it, released or not (D-108 rule 2). Only for an evaluated
     /// uncertainty; statements from before it was recorded have none.
     pub kernel_manifest: Option<Digest>,
+    /// Digest of what it was calculated from beside model and kernel: the results that were read, the estimates of the
+    /// inputs bit for bit, the seed and how the method was chosen (D-089 rule 1). Only for an evaluated uncertainty.
+    pub evaluation: Option<Digest>,
     pub selection_rule: Option<String>,
     pub estimate_convention: Option<String>,
     pub provenance: Provenance,
@@ -418,6 +421,7 @@ impl StatementParts {
             marks: Vec::new(),
             bias: None,
             kernel_manifest: None,
+            evaluation: None,
             selection_rule: None,
             estimate_convention: None,
             provenance: Provenance::default(),
@@ -682,7 +686,6 @@ impl UncertaintyStatement {
     pub fn marks(&self) -> &[Mark] {
         &self.parts.marks
     }
-    /// The selection-rule version.
     /// The disclosed bias ([`StatementParts::bias`]).
     pub fn bias(&self) -> Option<f64> {
         self.parts.bias
@@ -693,6 +696,12 @@ impl UncertaintyStatement {
         self.parts.kernel_manifest.as_ref()
     }
 
+    /// Digest of what it was calculated from ([`StatementParts::evaluation`]).
+    pub fn evaluation(&self) -> Option<&Digest> {
+        self.parts.evaluation.as_ref()
+    }
+
+    /// The selection-rule version.
     pub fn selection_rule(&self) -> Option<&str> {
         self.parts.selection_rule.as_deref()
     }
@@ -751,7 +760,7 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         }
         return Ok(());
     }
-    let set: [(&'static str, bool); 12] = [
+    let set: [(&'static str, bool); 13] = [
         ("method", p.method.is_some()),
         ("u_std", p.u_std.is_some()),
         ("expanded", p.expanded.is_some()),
@@ -764,6 +773,7 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         ("marks", !p.marks.is_empty()),
         ("bias", p.bias.is_some()),
         ("kernel_manifest", p.kernel_manifest.is_some()),
+        ("evaluation", p.evaluation.is_some()),
     ];
     match set.into_iter().find(|(_, s)| *s) {
         Some((field, _)) => Err(StmtError::Uec0HasValue { field }),
@@ -925,6 +935,7 @@ fn check_consistency(p: &StatementParts) -> Result<(), StmtError> {
             mismatch(p.binding.is_none(), "binding")?;
             mismatch(p.marks.is_empty(), "marks")?;
             mismatch(p.kernel_manifest.is_none(), "kernel_manifest")?;
+            mismatch(p.evaluation.is_none(), "evaluation")?;
         }
         mismatch(p.lpu_validated_by_mc.is_none() || m == Method::Lpu, "lpu_validated_by_mc")?;
         // Only a Monte Carlo evaluation has a sample set; a claim never points at one.

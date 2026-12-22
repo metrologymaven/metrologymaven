@@ -82,8 +82,10 @@ fn marked(binding: &str, marks: Vec<Mark>) -> UncertaintyStatement {
 /// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-4, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 15] =
-    ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "N-1", "P-1", "T-1", "X-1"];
+const IDS: [&str; 17] = [
+    "B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "M-5", "M-6", "N-1", "P-1", "T-1",
+    "X-1",
+];
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
@@ -141,6 +143,8 @@ impl Results for Project {
                 "M-1" => Some(stored("uec1_lpu_marks.json")),
                 "M-2" => Some(marked(ANSWERED, vec![Mark::ReachesBelowZero])),
                 "M-3" => Some(marked("another-binding", vec![])),
+                "M-5" => Some(by_trials()),
+                "M-6" => Some(not_compared()),
                 "M-4" => Some(marked(ANSWERED, vec![Mark::KernelUnreleased])),
                 _ => Some(stored("uec2_lpu.json")),
             },
@@ -505,6 +509,52 @@ fn marks_of_the_uncertainty_hold_back_a_release() {
     assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_answered_for".to_owned()]));
 }
 
+/// A Monte Carlo statement for 9 um: the interval from 8.2 um to 9.6 um covers 95 %.
+fn by_trials() -> UncertaintyStatement {
+    let mut parts = stored("uec1_mcm_bias.json").to_parts();
+    parts.interval = parts.interval.map(|i| fid_kunc::CoverageInterval { low: 8.2e-6, high: 9.6e-6, ..i });
+    UncertaintyStatement::new(parts).unwrap()
+}
+
+/// Linear propagation that nobody compared with trials.
+fn not_compared() -> UncertaintyStatement {
+    let mut parts = stored("uec1_lpu.json").to_parts();
+    parts.binding = Some(ANSWERED.to_owned());
+    (parts.u_std, parts.expanded) = (Some(4e-7), Some(Expanded { value: 8e-7, k: 2.0 }));
+    UncertaintyStatement::new(parts).unwrap()
+}
+
+/// A straight line says nothing about the shape of the distribution, so a probability from a normal one is shown
+/// with a flag and releases nothing until the comparison confirms it. The other rules do not need it.
+#[test]
+fn a_probability_from_an_assumed_shape_releases_nothing() {
+    let mut w = World::default();
+    let mut of = |rule: &str, result: &str| {
+        w.person(CHANGE_RULE, &format!(r#"{{"chars":["{result}"],"rule":"{rule}","reason":"x"}}"#)).unwrap();
+        let d = w.decide(result);
+        let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+        assert!(at(&d, "p").is_some());
+        (flags.contains(&CValue::Str("normal_assumed".into())), yes(&d, "releasable"))
+    };
+    assert_eq!(of(ISO, "M-6"), (true, false));
+    assert_eq!(of(SIMPLE, "M-6"), (true, true));
+    assert!(!of(SIMPLE, "F-1").0, "this one was compared");
+}
+
+/// A guard band takes the farther end of the interval as U: 0.8 um, so 9 um is below 10 um - 0.8 um. A probability
+/// still needs the trials.
+#[test]
+fn a_guard_band_works_after_a_monte_carlo_run() {
+    let mut w = World::default();
+    let d = w.decide_as("M-5", GUARD);
+    assert_eq!(text(&d, "outcome"), "CONFORMS");
+    assert!((text(&d, "u_used").parse::<f64>().unwrap() - 0.8e-6).abs() < 1e-20);
+    let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+    assert!(flags.contains(&CValue::Str("u_from_interval".into())), "{flags:?}");
+    assert_eq!(text(&w.decide_as("M-5", "dr:guard-band(r=1)@1"), "outcome"), "CONFORMS");
+    assert_eq!(text(&w.decide_as("M-5", ISO), "reason"), "pdf_unavailable");
+}
+
 /// D-108: the uncertainty of a program that has not been released decides nothing under any rule, also not under one
 /// that does not look at it. The numbers are there with the sentence, and no word or risk stands for a verdict.
 #[test]
@@ -705,7 +755,7 @@ fn declared(value: f64, k: f64) -> UncertaintyStatement {
 /// u = 2 um throughout, so U for k = 2 is 4 um.
 #[test]
 fn u_is_taken_for_k_2_where_the_declaration_allows_it() {
-    let used = |k: f64, p: Option<f64>| match guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+    let used = |k: f64, p: Option<f64>| match guard_uncertainty(&declared(2e-6 * k, k), p, None).unwrap() {
         GuardU::Known { statement, decimal } => {
             let u = statement.expanded().unwrap().value;
             assert_eq!(decimal.unwrap().to_f64().unwrap(), u);
@@ -745,7 +795,7 @@ fn no_way_to_state_u_makes_the_guard_band_narrower() {
     for i in 1..400_u32 {
         let k = f64::from(i) / 40.0;
         for p in [None, Some(0.68), Some(0.90), Some(0.95), Some(0.99), Some(0.997)] {
-            if let GuardU::Known { statement, .. } = guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+            if let GuardU::Known { statement, .. } = guard_uncertainty(&declared(2e-6 * k, k), p, None).unwrap() {
                 let used = statement.expanded().unwrap().value;
                 assert!(used >= 4e-6 * (1.0 - 1e-14), "k = {k}, p = {p:?}: {used}");
             }

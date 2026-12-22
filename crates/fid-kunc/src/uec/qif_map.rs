@@ -192,6 +192,12 @@ pub const QIF_UNC_MAP: &[QifMapRow] = &[
         iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
     },
     QifMapRow {
+        statement_field: "evaluation",
+        qif_native_element: None,
+        extension_element: "fx:UncertaintyStatement/fx:Evaluation",
+        iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
+    },
+    QifMapRow {
         statement_field: "selection_rule",
         qif_native_element: None,
         extension_element: "fx:UncertaintyStatement/fx:SelectionRule",
@@ -515,6 +521,9 @@ pub fn to_qif(statement: &UncertaintyStatement) -> UncQifFragment {
     }
     if let Some(kernel) = statement.kernel_manifest() {
         push_elem(&mut xml, "fx:KernelManifest", kernel.as_str());
+    }
+    if let Some(evaluation) = statement.evaluation() {
+        push_elem(&mut xml, "fx:Evaluation", evaluation.as_str());
     }
     if let Some(rule) = statement.selection_rule() {
         push_elem(&mut xml, "fx:SelectionRule", rule);
@@ -862,6 +871,7 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
     let mut seen_marks = false;
     let mut seen_bias = false;
     let mut seen_kernel = false;
+    let mut seen_evaluation = false;
     let mut seen_sel = false;
     let mut seen_est = false;
     let mut seen_prov = false;
@@ -1185,6 +1195,13 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
                 }
                 seen_kernel = true;
                 members.push(("kernel_manifest".to_owned(), Json::Str(leaf_text(child)?.to_owned())));
+            }
+            "Evaluation" => {
+                if seen_evaluation {
+                    return Err(QifMapError::MalformedXml("duplicate fx:Evaluation"));
+                }
+                seen_evaluation = true;
+                members.push(("evaluation".to_owned(), Json::Str(leaf_text(child)?.to_owned())));
             }
             "SelectionRule" => {
                 if seen_sel {

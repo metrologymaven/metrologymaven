@@ -7,11 +7,12 @@
 //!
 //! **Who answers.** The statement that is stored names who attached it, so its digest is another one; the event has
 //! both. What an agent or a script attaches is a proposal, which a person takes over by attaching the same.
+//! Until then it does not push aside what a person attached or declared.
 //!
 //! **How long it holds.** A host gives it to its result while the result, and every other result whose value the
 //! model took, is stored as it was ([`Attached::of`]). A later binding changes nothing: the statement names its own.
 
-use super::select::{document, seed_of, select, Kind, Selection};
+use super::select::{bits, document, seed_of, select, Evaluation, Kind, Selection};
 use super::{bad, object, only, texts, InForceRow, PropagateCtx, PropagateError};
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{AuthorKind, StoreError};
@@ -49,6 +50,8 @@ pub struct CommitEvent {
     pub characteristic: String,
     /// The results of the same measurement whose values the model took as well, with their digests.
     pub others: BTreeMap<String, Digest>,
+    /// The value of every input of the model, in its order.
+    pub estimates: Vec<f64>,
     /// The value of the model.
     pub y: f64,
     /// The seed.
@@ -84,6 +87,7 @@ impl CommitEvent {
             ("calculated", text(self.calculated.as_str())),
             ("characteristic", text(&self.characteristic)),
             ("command", text(PROPAGATE_COMMIT)),
+            ("estimates", CValue::Arr(self.estimates.iter().map(|x| text(&bits(*x))).collect())),
             ("kind", text(self.kind.as_str())),
             ("measurement", text(&self.measurement)),
             ("others", CValue::Obj(others.collect())),
@@ -91,7 +95,7 @@ impl CommitEvent {
             ("result_digest", text(self.result_digest.as_str())),
             ("seed", text(&self.seed.to_string())),
             ("statement", document(&self.statement)?),
-            ("y", text(&format!("{:016x}", self.y.to_bits()))),
+            ("y", text(&bits(self.y))),
         ];
         Ok(CValue::Obj(pairs.map(|(k, v)| (k.to_owned(), v)).into()))
     }
@@ -121,6 +125,10 @@ impl CommitEvent {
             let CValue::Str(value) = value else { return Err(BROKEN) };
             others.insert(id.clone(), digest(value)?);
         }
+        let number = |s: &str| u64::from_str_radix(s, 16).map(f64::from_bits).map_err(|_| bad("bad number"));
+        let Some(CValue::Arr(rows)) = o.get("estimates") else { return Err(BROKEN) };
+        let estimates = rows.iter().map(|x| if let CValue::Str(x) = x { number(x) } else { Err(BROKEN) });
+        let estimates = estimates.collect::<Result<_, _>>()?;
         let stored = to_canonical_bytes(o.get("statement").ok_or(BROKEN)?).map_err(|_| BROKEN)?;
         // An unknown mark is told in the words of the statement.
         let statement = UncertaintyStatement::parse_canonical(&stored)
@@ -131,7 +139,8 @@ impl CommitEvent {
             result_digest: digest(&s("result_digest")?)?,
             characteristic: s("characteristic")?,
             others,
-            y: u64::from_str_radix(&s("y")?, 16).map(f64::from_bits).map_err(|_| bad("bad number"))?,
+            estimates,
+            y: number(&s("y")?)?,
             seed: s("seed")?.parse().map_err(|_| bad("bad seed"))?,
             kind: Kind::parse(&s("kind")?).ok_or(bad("bad kind"))?,
             calculated: digest(&s("calculated")?)?,
@@ -163,11 +172,29 @@ impl CommitEvent {
         if *made.provenance() != signed(made.provenance(), &event.by, event.author_kind, made.provenance().supersedes) {
             return Err(bad("the statement names another principal"));
         }
+        let from = Evaluation {
+            result: &event.result,
+            measurement: &event.measurement,
+            result_digest: &event.result_digest,
+            others: &event.others,
+            estimates: &event.estimates,
+            y: event.y,
+            seed: event.seed,
+            kind: event.kind,
+        };
+        if made.evaluation() != Some(&from.digest()?) {
+            return Err(bad("the statement was calculated from something else"));
+        }
         if event.to_canonical_bytes()? != bytes {
             return Err(bad("not the canonical form of an event"));
         }
         Ok(event)
     }
+}
+
+/// Whether nobody answers for `statement` yet.
+fn is_open(statement: &UncertaintyStatement) -> bool {
+    statement.provenance().proposal && statement.provenance().adopted_by.is_none()
 }
 
 /// `statement` with another provenance.
@@ -196,8 +223,10 @@ fn signed(rules: &Provenance, by: &str, kind: AuthorKind, supersedes: Option<Dig
 /// The statements that are attached to the results of one branch, rebuilt from its committed events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Attached {
-    /// By result and measurement.
-    last: BTreeMap<(String, String), CommitEvent>,
+    /// By result and measurement, the oldest first.
+    events: BTreeMap<(String, String), Vec<CommitEvent>>,
+    /// Why the last event for a result and measurement cannot be read.
+    unreadable: BTreeMap<(String, String), String>,
     /// Every statement there was: a decision or a report names one by its digest.
     all: BTreeMap<Digest, UncertaintyStatement>,
 }
@@ -206,20 +235,34 @@ impl Attached {
     /// Takes over a committed event.
     pub fn restore(&mut self, event: CommitEvent) {
         self.all.insert(event.statement.digest(), event.statement.clone());
-        self.last.insert((event.result.clone(), event.measurement.clone()), event);
+        let key = (event.result.clone(), event.measurement.clone());
+        self.unreadable.remove(&key);
+        self.events.entry(key).or_default().push(event);
     }
 
-    /// The statement attached to `result` of `measurement`. `is_stored` says whether a result of that measurement is
+    /// Notes an event that this version cannot read, such as one with a mark of a later version. Only its result has
+    /// no uncertainty that can be told then.
+    pub fn restore_unreadable(&mut self, result: &str, measurement: &str, why: String) {
+        self.unreadable.insert((result.to_owned(), measurement.to_owned()), why);
+    }
+
+    /// The statement attached to `result` of `measurement`: the last one that a person answers for, else the last
+    /// proposal, or why it cannot be read. `is_stored` says whether a result of that measurement is
     /// stored with this digest; if one of those that were used is not, the statement is of something else.
     pub fn of(
         &self,
         result: &str,
         measurement: &str,
         is_stored: &dyn Fn(&str, &Digest) -> bool,
-    ) -> Option<&UncertaintyStatement> {
-        let event = self.last.get(&(result.to_owned(), measurement.to_owned()))?;
-        let holds = is_stored(result, &event.result_digest) && event.others.iter().all(|(id, d)| is_stored(id, d));
-        holds.then_some(&event.statement)
+    ) -> Result<Option<&UncertaintyStatement>, &str> {
+        let key = (result.to_owned(), measurement.to_owned());
+        if let Some(why) = self.unreadable.get(&key) {
+            return Err(why);
+        }
+        let holds =
+            |e: &&CommitEvent| is_stored(result, &e.result_digest) && e.others.iter().all(|(id, d)| is_stored(id, d));
+        let all = || self.events.get(&key).into_iter().flatten().rev().filter(holds).map(|e| &e.statement);
+        Ok(all().find(|s| !is_open(s)).or_else(|| all().next()))
     }
 
     /// The statement with this digest, also one that another one replaced.
@@ -267,11 +310,11 @@ pub struct CommitResult {
     #[fid(description = "Everything else that keeps a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
     #[fid(
-        description = "False when a declared uncertainty goes before it, because a version that is not released calculated it."
+        description = "False when another uncertainty goes before it: one that a person answers for before a proposal, and a declared one before that of a version that is not released."
     )]
     pub in_force: bool,
-    #[fid(description = "That declared uncertainty.")]
-    pub declared: Option<InForceRow>,
+    #[fid(description = "That other uncertainty.")]
+    pub goes_before: Option<InForceRow>,
     #[fid(description = "SHA-256 of the statement that it replaces.", pattern = Digest::PATTERN)]
     pub supersedes: Option<String>,
 }
@@ -287,7 +330,7 @@ impl CommitResult {
         out.insert("proposal".to_owned(), CValue::Bool(self.proposal));
         out.insert("held_back_by".to_owned(), texts(&self.held_back_by));
         out.insert("in_force".to_owned(), CValue::Bool(self.in_force));
-        out.extend(self.declared.as_ref().map(|d| ("declared".to_owned(), d.to_value())));
+        out.extend(self.goes_before.as_ref().map(|d| ("goes_before".to_owned(), d.to_value())));
         CValue::Obj(out)
     }
 }
@@ -301,15 +344,19 @@ fn event(
     author_kind: AuthorKind,
     branch: &str,
 ) -> Result<CommitEvent, PropagateError> {
-    let before = made.prepared.attached.as_ref().map(UncertaintyStatement::digest);
+    // A proposal takes the place of nothing that a person answers for. What was not evaluated is no uncertainty.
+    let before = made.prepared.attached.as_ref();
+    let before =
+        before.filter(|s| s.class() != EvidenceClass::Uec0 && (author_kind == AuthorKind::Human || is_open(s)));
+    let before = before.map(UncertaintyStatement::digest);
     let inputs = &made.prepared.inputs;
-    let measured = inputs.inputs.iter().filter_map(|i| i.measured.as_ref()).filter(|m| !m.own);
     Ok(CommitEvent {
         result: inputs.result.clone(),
         measurement: made.prepared.measurement.clone(),
         result_digest: made.prepared.result_digest,
         characteristic: inputs.characteristic.clone(),
-        others: measured.map(|m| (m.result.clone(), m.result_digest)).collect(),
+        others: made.prepared.others(),
+        estimates: made.prepared.estimates.values().to_vec(),
         y: made.y,
         seed,
         kind,
@@ -357,7 +404,7 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
         return Err(PropagateError::StaleStatement { now });
     }
     if let Some(attached) = &made.prepared.attached {
-        let taken_over = attached.provenance().proposal && author_kind == AuthorKind::Human;
+        let taken_over = is_open(attached) && author_kind == AuthorKind::Human;
         // Only an evaluated one of this program can be the same.
         let same = attached.class() == EvidenceClass::Uec1
             && with(attached, made.statement.provenance().clone())?.digest() == now;
@@ -367,14 +414,18 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
     }
     let event = event(&made, params.seed, kind, ctx.principal.id().as_str(), author_kind, ctx.branch)?;
     let bytes = event.to_canonical_bytes()?;
-    if bytes.len() > MAX_EVENT_BYTES {
-        return Err(PropagateError::Internal("the event is too large"));
-    }
+    // What could not be read back would take the uncertainty of this result away.
+    CommitEvent::from_canonical_bytes(&bytes)?;
     ctx.go_on()?;
     ctx.journal.commit(&event).map_err(PropagateError::Journal)?;
     let statement = &event.statement;
-    let declared = ctx.declarations.get(&event.characteristic);
-    let declared = declared.filter(|_| statement.marks().contains(&Mark::KernelUnreleased));
+    let open = is_open(statement);
+    let kept = made.prepared.attached.as_ref();
+    let kept = kept.filter(|s| open && s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !is_open(s));
+    let declared = ctx.declarations.get(&event.characteristic).map(|d| &d.statement);
+    let marked = statement.marks().contains(&Mark::KernelUnreleased);
+    let declared = declared.filter(|d| marked || (open && !is_open(d)));
+    let before = kept.or(declared);
     let attached = InForceRow::of(statement);
     Ok(CommitResult {
         result: event.result.clone(),
@@ -384,8 +435,8 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
         attached,
         proposal: statement.provenance().proposal,
         held_back_by: made.held_back_by(),
-        in_force: declared.is_none(),
-        declared: declared.map(|d| InForceRow::of(&d.statement)),
+        in_force: before.is_none(),
+        goes_before: before.map(InForceRow::of),
         supersedes: statement.provenance().supersedes.map(|d| d.as_str().to_owned()),
     })
 }

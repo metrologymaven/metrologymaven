@@ -60,6 +60,9 @@ pub(super) struct Plan<'a> {
     /// Ordinal of the output that the rule looks at.
     pub output: usize,
     pub threads: usize,
+    /// The run goes on until its ends scatter by less than a third of the tolerance ([`steady`]), so that they can be
+    /// compared with others by that tolerance.
+    pub steady: bool,
     /// One failed trial is too many.
     pub all_have_to_work: bool,
 }
@@ -150,13 +153,23 @@ impl<'a> Collected<'a> {
         }
         let u = pooled_u(&self.parts).map_err(engine)?;
         let step = decide(plan.profile, &self.summaries, u).map_err(engine)?;
-        Ok((step.decision != Decision::Continue).then_some(step))
+        let early = step.decision == Decision::Stop && plan.steady && !steady(&step, u, trials);
+        Ok((step.decision != Decision::Continue && !early).then_some(step))
     }
 
     fn done(self, step: AdaptStep) -> Result<Run, PropagateError> {
         let summary = summarize(&self.values, self.plan.profile.p(), self.fx).map_err(engine)?;
         Ok(Run { fx: self.fx, summary, step, blocks: self.blocks, failed: self.failed })
     }
+}
+
+/// Whether the ends of the interval scatter by less than a third of the tolerance. The end of a 95 % interval of `n`
+/// trials of a normal distribution has a standard deviation of `sqrt(0.025 * 0.975 / n) / 0.0584 = 2.67 / sqrt(n)`
+/// standard uncertainties, so that takes `(8 u / tolerance)^2` trials: 26 000 to 2.6 million. A distribution with
+/// longer tails would need more [unverified].
+fn steady(step: &AdaptStep, u: f64, trials: u64) -> bool {
+    let ratio = step.tolerance.map_or(f64::INFINITY, |t| 8.0 * u / t.delta());
+    trials as f64 >= ratio * ratio
 }
 
 /// Evaluates block `index` in pieces. `None` if `stop` said so.

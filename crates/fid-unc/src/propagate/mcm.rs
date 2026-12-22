@@ -128,7 +128,7 @@ pub struct PropagateMcmResult {
     )]
     pub in_force: Option<InForceRow>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(
@@ -205,7 +205,7 @@ pub fn propagate_mcm(
         None => auto_threads(),
     };
     let prepared = prepare(ctx, &params.result)?;
-    report(&prepared, &run(ctx, &prepared, u64::from(params.seed), profile, threads)?)
+    report(&prepared, &run(ctx, &prepared, u64::from(params.seed), profile, false, threads)?)
 }
 
 /// The number of threads if nobody says.
@@ -224,6 +224,7 @@ pub(super) fn run(
     prepared: &Prepared,
     seed: u64,
     profile: AdaptProfile,
+    steady: bool,
     threads: usize,
 ) -> Result<Found, PropagateError> {
     let sampling = SamplingPlan::at(&prepared.model, &prepared.estimates).map_err(engine)?;
@@ -237,12 +238,13 @@ pub(super) fn run(
         profile: &profile,
         output: prepared.output,
         threads,
+        steady,
         // Leaving trials out would cut the distribution off after all (D-089 rule 5).
         all_have_to_work: prepared.inputs.marks().contains(&Mark::ReachesBelowZero),
     };
     let run = trials::run(&plan, ctx.cancelled)?;
     ctx.go_on()?;
-    let profile_digest = digest_of(&profile_document(&profile))?;
+    let profile_digest = digest_of(&profile_document(&profile, steady))?;
     let outputs = prepared.model.model().outputs();
     let header = SampleSetHeader {
         model_digest: sampling.model_digest(),
@@ -287,8 +289,8 @@ fn digest_of(document: &CValue) -> Result<Digest, PropagateError> {
 }
 
 /// All that decides how many trials there are and how they are put together.
-fn profile_document(profile: &AdaptProfile) -> CValue {
-    document([
+fn profile_document(profile: &AdaptProfile, steady: bool) -> CValue {
+    let mut out = document([
         ("block_size", text(profile.block_size())),
         ("cap", text(profile.cap())),
         ("failure_limit", text(trials::FAILURE_LIMIT)),
@@ -297,7 +299,11 @@ fn profile_document(profile: &AdaptProfile) -> CValue {
         ("p", hex(profile.p())),
         ("rule", text(profile.version())),
         ("version", text(PROFILE)),
-    ])
+    ]);
+    if let (CValue::Obj(o), true) = (&mut out, steady) {
+        o.insert("ends_within".to_owned(), text("a third of the tolerance"));
+    }
+    out
 }
 
 /// A run and what it was made from.

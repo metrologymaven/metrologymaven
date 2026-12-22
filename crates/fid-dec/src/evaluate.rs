@@ -3,12 +3,12 @@
 //! Numbers are those of the kernel, in the coherent SI unit, as the shortest decimal that reads
 //! back as the same binary64; the limits are exact decimals.
 
-use crate::coverage::{guard_uncertainty, GuardU};
+use crate::coverage::{guard_uncertainty, GuardU, U_FROM_INTERVAL};
 use crate::resolve::{resolve, Level, RuleBook};
 use crate::store::{ChangeMark, Rules};
 use crate::DecError;
 use fid_canon::CValue;
-use fid_kdec::eval::DEFAULT_WARN_RATIO;
+use fid_kdec::eval::{PSource, DEFAULT_WARN_RATIO};
 use fid_kdec::rule::RuleRef;
 use fid_kdec::{
     compute_risk, Authored, Catalog, Decision, DecisionRecord, DecisionRule, EvalInput, EvidenceBasis, Flag,
@@ -109,7 +109,7 @@ pub struct DecisionView {
     )]
     pub notice: Option<String>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
@@ -346,7 +346,8 @@ pub fn evaluate(
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
     let InForce { statement, coverage_p, k_assumed, not_used } = inputs.declarations.in_force(result)?;
-    let guard = guard_uncertainty(&statement, coverage_p)?;
+    let measured = result.value.as_ref().ok().map(|v| v.nearest);
+    let guard = guard_uncertainty(&statement, coverage_p, measured)?;
     let resolution = resolve(inputs.rules, result)?;
     let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
         (Some(rule), _) => (Some(rule.clone()), None),
@@ -399,7 +400,15 @@ pub fn evaluate(
     if not_used.is_some() {
         flags.push("calculated_not_used".to_owned());
     }
-    let measured = result.value.as_ref().ok().map(|v| v.nearest);
+    if statement.expanded().is_none() && matches!(guard, GuardU::Known { .. }) {
+        flags.push(U_FROM_INTERVAL.to_owned());
+    }
+    // Linear propagation says nothing about the shape of the distribution; the comparison with trials does.
+    let normal = record.as_ref().and_then(DecisionRecord::p_source) == Some(PSource::NormalApproximation);
+    let normal_assumed = normal && statement.lpu_validated_by_mc() != Some(true);
+    if normal_assumed {
+        flags.push(NORMAL_ASSUMED.to_owned());
+    }
     let not_above = not_used.as_ref().is_some_and(|c| not_above(&statement, c, measured));
     if not_above {
         flags.push(NOT_ABOVE_CALCULATED.to_owned());
@@ -427,6 +436,7 @@ pub fn evaluate(
             && !part_unclear
             && inputs_clear
             && !not_above
+            && !(normal_assumed && rule.as_ref().is_some_and(|r| r.kind() == RuleKind::ConformanceProbability))
             && !limits_differ
             && model_answered
             && !resolution.proposal
@@ -465,6 +475,8 @@ pub fn evaluate(
 const KERNEL_UNRELEASED: &str = "kernel_unreleased";
 /// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
 const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";
+/// The flag of a probability from a normal distribution that nothing has confirmed. `unc.compare_methods@1` does.
+pub const NORMAL_ASSUMED: &str = "normal_assumed";
 /// The flag of a declared uncertainty that is not larger than a calculated one that was passed over.
 pub const NOT_ABOVE_CALCULATED: &str = "declared_not_above_calculated";
 

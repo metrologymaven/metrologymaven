@@ -393,6 +393,7 @@ fn only_a_monte_carlo_statement_discloses_a_bias() {
     let stored = UncertaintyStatement::parse_canonical(&read("valid/uec1_mcm_bias.json")).unwrap();
     assert_eq!(stored.bias(), Some(3e-7));
     assert_eq!(stored.kernel_manifest(), Some(&digest_of("kernel-manifest:fixture")));
+    assert_eq!(stored.evaluation(), Some(&digest_of("evaluation:fixture")));
     for (method, bias, want) in [
         (Method::Mcm, -1e-9, None),
         (Method::Mcm, f64::NAN, Some(StmtError::InvalidNumber { field: "bias" })),
@@ -717,6 +718,7 @@ impl Gen {
                 p.marks = Mark::ALL.iter().copied().filter(|_| self.coin()).collect();
                 p.marks.reverse();
                 p.kernel_manifest = Some(self.digest());
+                p.evaluation = Some(self.digest());
             }
             if !claimed && self.coin() {
                 p.nonlinearity = Some(Nonlinearity {

@@ -183,7 +183,7 @@ impl fmt::Display for PropagateError {
             }
             PropagateError::NotConverged { trials } => write!(
                 f,
-                "{code}: {trials} trials were not enough for stable numbers, so there is no statement; unc.propagate_mcm@1 shows them and takes more trials"
+                "{code}: {trials} trials were not enough for stable numbers, so there is no statement; unc.propagate_mcm@1 shows them. A distribution of the model with very long tails does this; without another model, declare the uncertainty"
             ),
             PropagateError::Statement(e) => write!(f, "the numbers make no uncertainty statement: {e}"),
             PropagateError::StaleStatement { now } => write!(
@@ -244,6 +244,12 @@ pub fn notice_of(statement: &UncertaintyStatement) -> Option<String> {
 }
 
 impl Prepared {
+    /// The results of the same measurement whose values the model takes as well, with their digests.
+    fn others(&self) -> BTreeMap<String, Digest> {
+        let measured = self.inputs.inputs.iter().filter_map(|i| i.measured.as_ref()).filter(|m| !m.own);
+        measured.map(|m| (m.result.clone(), m.result_digest)).collect()
+    }
+
     fn notice(&self) -> Option<String> {
         self.released.is_unreleased().then(|| UNRELEASED.to_owned())
     }

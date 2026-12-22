@@ -11,8 +11,13 @@
 //! - `not_validated`, only for `unc.compare_methods@1`: the two coverage intervals differ by more than half a unit
 //!   of the second digit of the standard uncertainty (`UNC.PROP.VALID`).
 //!
-//! **What a failed validation means.** The run stops when its ends are stable to the same tolerance, so in a few of
-//! a hundred seeds a good straight line fails too. The statement is then that of the trials, which is right as well.
+//! **What a failed validation means.** The ends of a run scatter with the seed. A run that stops when they are just
+//! stable to the tolerance fails one in ten good straight lines, because they are compared with the same tolerance. So
+//! a comparison goes on until they scatter by less than a third of it, and fails less than one in a hundred.
+//!
+//! **What the rule does not see.** A straight line says nothing about the shape of the distribution. With one
+//! rectangular input that is larger than all others, linear propagation is chosen though a comparison would fail; its
+//! U is then larger than needed. That is why a decision by a probability is not released without the comparison.
 //!
 //! **The policy `est-policy@1`.** The value of a result is that of the model at the measured values and never the
 //! mean of the trials. The bias is disclosed and corrects nothing.
@@ -174,6 +179,8 @@ pub(super) struct Selection {
     lpu: Option<PropagateLpuResult>,
     mcm: Option<PropagateMcmResult>,
     validation: Option<Validation>,
+    /// Standard uncertainty of the mean of the trials.
+    bias_u: Option<f64>,
 }
 
 /// The code of an error that only says that a straight line cannot be used here.
@@ -249,7 +256,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
     let (mut found, mut validation) = (None, None);
     if !why.is_empty() || kind == Kind::Compared {
         let profile = mcm::profile(MAX_TRIALS).map_err(|e| PropagateError::Engine(LpuError::Kernel(e)))?;
-        let run = mcm::run(ctx, &prepared, u64::from(seed), profile, mcm::auto_threads())?;
+        let run = mcm::run(ctx, &prepared, u64::from(seed), profile, kind == Kind::Compared, mcm::auto_threads())?;
         if run.run.step.not_converged() {
             return Err(PropagateError::NotConverged { trials: run.run.step.trials });
         }
@@ -280,6 +287,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
             parts.u_std = Some(out.u_c);
             parts.expanded = Some(Expanded { value: out.u_expanded, k: out.k });
             parts.nonlinearity = Some(linear.to_statement());
+            parts.evaluation = Some(evaluation(&prepared, out.y, seed, kind)?);
             parts.contributors = contributors(prepared.model.model(), &prepared, &out.sensitivities);
             parts.lpu_validated_by_mc = (kind == Kind::Compared).then_some(true);
             (assigned(&prepared, Basis::ModelledLpu, parts)?, out.y)
@@ -289,6 +297,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
             let mut parts = parts(&prepared, Method::Mcm, y, mcm::PROFILE)?;
             parts.u_std = Some(summary.u);
             parts.interval = Some(summary.sym);
+            parts.evaluation = Some(evaluation(&prepared, y, seed, kind)?);
             let near_zero = non_negative && y < CLEAR_OF_ZERO * summary.u;
             // The sum turns a negative zero into a positive one.
             parts.bias = near_zero.then_some(summary.mean_minus_fx + 0.0);
@@ -297,7 +306,59 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
         _ => return Err(PropagateError::Internal("no method")),
     };
     ctx.go_on()?;
-    Ok(Selection { y, statement, why, lpu, mcm, validation, prepared })
+    let bias_u = found.as_ref().map(|f| f.run.summary.u / (f.run.summary.m as f64).sqrt());
+    Ok(Selection { y, statement, why, lpu, mcm, validation, bias_u, prepared })
+}
+
+/// The bits of a number.
+pub(super) fn bits(x: f64) -> String {
+    format!("{:016x}", (x + 0.0).to_bits())
+}
+
+/// What a statement was calculated from, beside the model, the binding and the kernel that it names.
+pub(super) struct Evaluation<'a> {
+    pub(super) result: &'a str,
+    pub(super) measurement: &'a str,
+    pub(super) result_digest: &'a Digest,
+    pub(super) others: &'a BTreeMap<String, Digest>,
+    pub(super) estimates: &'a [f64],
+    pub(super) y: f64,
+    pub(super) seed: u32,
+    pub(super) kind: Kind,
+}
+
+impl Evaluation<'_> {
+    pub(super) fn digest(&self) -> Result<Digest, PropagateError> {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        let others = self.others.iter().map(|(id, d)| (id.clone(), text(d.as_str())));
+        let doc = [
+            ("estimates", CValue::Arr(self.estimates.iter().map(|x| text(&bits(*x))).collect())),
+            ("kind", text(self.kind.as_str())),
+            ("measurement", text(self.measurement)),
+            ("others", CValue::Obj(others.collect())),
+            ("result", text(self.result)),
+            ("result_digest", text(self.result_digest.as_str())),
+            ("seed", text(&self.seed.to_string())),
+            ("y", text(&bits(self.y))),
+        ];
+        let bytes = fid_canon::to_canonical_bytes(&CValue::Obj(doc.map(|(k, v)| (k.to_owned(), v)).into()));
+        let bytes = bytes.map_err(|_| PropagateError::Internal("no canonical form"))?;
+        Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
+    }
+}
+
+fn evaluation(prepared: &Prepared, y: f64, seed: u32, kind: Kind) -> Result<Digest, PropagateError> {
+    let made = Evaluation {
+        result: &prepared.inputs.result,
+        measurement: &prepared.measurement,
+        result_digest: &prepared.result_digest,
+        others: &prepared.others(),
+        estimates: prepared.estimates.values(),
+        y,
+        seed,
+        kind,
+    };
+    made.digest()
 }
 
 /// What a statement has under both methods.
@@ -432,6 +493,10 @@ pub struct SelectResult {
     pub bias_disclosed: bool,
     #[fid(description = "That bias: how much the mean of the trials is above y. Nothing is corrected by it.")]
     pub mean_minus_y: Option<String>,
+    #[fid(
+        description = "The standard uncertainty of that bias from the number of trials. A bias that is not clearly larger may be none."
+    )]
+    pub mean_minus_y_u: Option<String>,
     #[fid(description = "Everything that would keep a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
     #[fid(description = "What to change in the model, one sentence for each input that needs it.")]
@@ -447,7 +512,7 @@ pub struct SelectResult {
     #[fid(description = "The uncertainty that the result has now.")]
     pub in_force: Option<InForceRow>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "The seed.")]
@@ -483,6 +548,7 @@ impl Selection {
             uncertainty: Some(InForceRow::of(statement)),
             bias_disclosed: statement.bias().is_some(),
             mean_minus_y: statement.bias().map(shortest),
+            mean_minus_y_u: statement.bias().and(self.bias_u).map(shortest),
             held_back_by,
             advice: self.prepared.inputs.advice(),
             lpu_validated_by_mc: self.validation.as_ref().map(|v| v.validated),
@@ -517,6 +583,7 @@ fn without_model(ctx: &PropagateCtx<'_>, result: &str, seed: u32) -> Result<Sele
         why: Vec::new(),
         bias_disclosed: false,
         mean_minus_y: None,
+        mean_minus_y_u: None,
         held_back_by: Vec::new(),
         advice: Vec::new(),
         lpu_validated_by_mc: None,
@@ -619,6 +686,7 @@ impl SelectResult {
                 ("unit", &self.unit),
                 ("reason", &self.reason),
                 ("mean_minus_y", &self.mean_minus_y),
+                ("mean_minus_y_u", &self.mean_minus_y_u),
             ],
         );
         let rows = [

@@ -286,8 +286,9 @@ impl<'a> Transcribed<'a> {
             rows.iter().any(|r| r.stage == row.stage && r.digest == *digest)
         };
         match self.attached.of(&wide(&row.plan, row.id), &row.stage.to_string(), &is_stored) {
-            Some(attached) => Ok(Some(attached.clone())),
-            None => self.statement(row),
+            Err(why) => Err(ResultsError::Host(format!("the uncertainty attached to {}: {why}", row.id))),
+            Ok(Some(attached)) => Ok(Some(attached.clone())),
+            Ok(None) => self.statement(row),
         }
     }
 
@@ -590,10 +591,23 @@ fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
 fn attached(view: &dyn StateView) -> Result<Attached, BusError> {
     let mut out = Attached::default();
     for bytes in committed(view, |kind| kind == PROPAGATE_COMMIT)? {
-        let event = CommitEvent::from_canonical_bytes(&bytes).map_err(|e| propagate_error(&e))?;
+        let event = match CommitEvent::from_canonical_bytes(&bytes) {
+            Ok(event) => event,
+            // Only its own result has to do without.
+            Err(why) => {
+                let body = fid_canon::parse_with_limits(&bytes, bytes.len(), fid_canon::MAX_DEPTH).map_err(failed)?;
+                let (Some(result), Some(of)) = (text(&body, &["result"]), text(&body, &["measurement"])) else {
+                    return Err(propagate_error(&why));
+                };
+                out.restore_unreadable(result, of, why.to_string());
+                continue;
+            }
+        };
         // The kernel of this build is known, so its number without the mark was changed by somebody.
         if crate::unreleased::lacks_its_mark(&event.statement) {
-            return Err(failed("an attached uncertainty of this unreleased program does not have its mark"));
+            let why = "this unreleased program calculated it, and its mark is missing".to_owned();
+            out.restore_unreadable(&event.result, &event.measurement, why);
+            continue;
         }
         out.restore(event);
     }

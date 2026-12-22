@@ -250,7 +250,8 @@ pub struct InForce {
     pub coverage_p: Option<f64>,
     /// For a declaration, that nobody gave its coverage factor.
     pub k_assumed: bool,
-    /// For a declaration, the calculated uncertainty that it goes before (D-108). Whoever shows the declared one
+    /// For a declaration, the calculated uncertainty that it goes before: a proposal, or one of a program that is
+    /// not released (D-108). Whoever shows the declared one
     /// has to show this one too, so that nobody picks the smaller of two without a word.
     pub not_used: Option<UncertaintyStatement>,
 }
@@ -287,8 +288,8 @@ impl Declarations {
         Ok(())
     }
 
-    /// The statement of `result`: its own evaluated one, else the declaration for its
-    /// characteristic, else its own claimed one, else UEC-0 with the reason of the project.
+    /// The statement of `result`: its own evaluated one, unless that is a proposal or of a program that is not
+    /// released and a person declared another one, else the declaration for its characteristic, else its own claimed one, else UEC-0 with the reason of the project.
     pub fn statement_of(&self, result: &ResultFacts) -> Result<UncertaintyStatement, UecError> {
         self.in_force(result).map(|f| f.statement)
     }
@@ -306,10 +307,14 @@ impl Declarations {
         let evaluated = |s: &UncertaintyStatement| {
             s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
         };
-        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s)) {
+        // Nobody answers for a proposal yet, so it does not push aside what a person states.
+        let open = |s: &UncertaintyStatement| s.provenance().proposal && s.provenance().adopted_by.is_none();
+        let declared = self.get(&result.characteristic.id);
+        let stated = declared.is_some_and(|d| !open(&d.statement));
+        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s) && !(stated && open(s))) {
             return Ok(plain(own));
         }
-        if let Some(declared) = self.get(&result.characteristic.id) {
+        if let Some(declared) = declared {
             return Ok(InForce {
                 statement: declared.statement.clone(),
                 coverage_p: declared.coverage_p,

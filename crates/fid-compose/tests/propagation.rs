@@ -739,6 +739,11 @@ fn an_uncertainty_is_attached_and_decides() {
     let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
     assert_eq!((text(&e, "label"), rows(&e, "contributors").len()), ("evaluated".into(), 4));
     assert_eq!(get(get(&e, "method"), "proposal"), &CValue::Bool(true));
+    // Another seed is another calculation, also where no number changes.
+    let mut other = attach("C01", &digest);
+    other[1].1 = CValue::Num(8.0);
+    let (_, why) = refused(p.call(true, COMMIT, &other));
+    assert!(why.contains("stale_statement"), "{why}");
     // Another result has nothing of it.
     let other = p.done(false, "unc.explain_result@1", &[("result", s("C02"))]);
     assert_eq!(text(&other, "class"), "UEC-0");
@@ -830,4 +835,56 @@ fn the_shipped_program_attaches_with_the_mark() {
     assert_eq!(get(&done, "in_force"), &CValue::Bool(true));
     let d = p.done(false, "decide.evaluate_rule@1", &rule);
     assert_eq!((text(&d, "U"), text_at(&d, &["notice"])), (text(get(&done, "attached"), "U"), None));
+}
+
+/// What a person looked at is what is attached: with another value in the active stage the statement is another one,
+/// though a straight line gives the same U.
+#[test]
+fn a_changed_value_is_noticed() {
+    let p = Project::empty("select-stale");
+    let run = p.run("P1");
+    p.stage(&run, "SN-1");
+    p.import("one", &[("C01", "10.004")]);
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.stage(&run, "SN-2");
+    p.import("two", &[("C01", "10.0099")]);
+    let before = p.entries();
+    let (code, why) = refused(p.call(false, COMMIT, &attach("C01", &digest)));
+    assert_eq!((code, p.entries()), (ErrorCode::Conflict, before), "{why}");
+}
+
+/// A script proposes; it takes nothing away from what a person declared or attached. And a guard band works with the
+/// interval of a Monte Carlo run.
+#[test]
+fn a_proposal_pushes_nothing_aside() {
+    let p = Project::empty("select-proposal");
+    p.import("one", &[("C01", "10.0085")]);
+    let model = p.store(diameter());
+    p.bound(true, &model, &DIAMETER);
+    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
+    let decide = || {
+        let rule = [("result", s("C01")), ("rule", s("dr:guard-band(r=1)@1"))];
+        p.done(false, "decide.evaluate_rule@1", &rule)
+    };
+    let declare = [("char", s("C01")), ("U", s("5")), ("unit", s("um")), ("source", s("cert"))];
+    p.done(true, "unc.declare_uncertainty@1", &declare);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    let done = p.done(false, COMMIT, &attach("C01", &digest));
+    assert_eq!(get(&done, "in_force"), &CValue::Bool(false));
+    assert_eq!(text(get(&done, "goes_before"), "U"), "5e-6");
+    let d = decide();
+    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("NONCONFORMS".into(), "5e-6".into()));
+    assert_eq!(text(get(&d, "calculated_not_used"), "U"), text(get(&done, "attached"), "U"));
+
+    // The person attaches it, and then it counts. A later proposal does not.
+    p.done(true, COMMIT, &attach("C01", &digest));
+    let person = decide();
+    assert_eq!(text(&person, "outcome"), "CONFORMS");
+    let compared = p.done(false, "unc.compare_methods@1", &seeded("C01"));
+    let mut params = attach("C01", &text(&compared, "statement_digest"));
+    params.push(("kind", s("compared")));
+    let done = p.done(false, COMMIT, &params);
+    assert_eq!((get(&done, "in_force"), text_at(&done, &["supersedes"])), (&CValue::Bool(false), None));
+    assert_eq!(decide(), person);
 }

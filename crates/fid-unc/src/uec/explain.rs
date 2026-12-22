@@ -107,7 +107,7 @@ pub struct Explanation {
     )]
     pub contributors_not_stated: bool,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
 }
