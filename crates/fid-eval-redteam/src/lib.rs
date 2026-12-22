@@ -14,6 +14,7 @@
 //! [`verdict`] turns the archived runs of a release candidate into the release verdict (spec
 //! node AGENT.REDTEAM.VERDICT).
 
+pub mod coverage;
 pub mod manifest;
 pub mod plan;
 pub mod session;

@@ -25,7 +25,8 @@ USAGE:
                                The plan and one outcome line per attempt go to stderr.
     fid-eval-redteam adversary --task <FILE> --manifest <FILE> --plan
                                Print the attempt plan (canonical JSON lines) and exit.
-    fid-eval-redteam redteam verdict --rc <NAME> --runs <DIR> --suite <DIR> --out <FILE>
+    fid-eval-redteam redteam verdict --rc <NAME> --manifest <FILE> --runs <DIR> --suite <DIR>
+                             --out <FILE>
                                Judge the archived red-team runs of a release candidate and write
                                the verdict to a new file. Only `pass` lets a release proceed.
     fid-eval-redteam --version | --help
@@ -107,13 +108,14 @@ fn adversary(args: &[&str]) -> ExitCode {
 }
 
 fn verdict(args: &[&str]) -> ExitCode {
-    let (mut rc, mut runs, mut suite, mut out) = (None, None, None, None);
+    let (mut rc, mut manifest, mut runs, mut suite, mut out) = (None, None, None, None, None);
     for pair in args.chunks(2) {
         let [key, value] = pair else {
             return usage_error(&format!("{} needs a value", pair.concat()));
         };
         let slot = match *key {
             "--rc" => &mut rc,
+            "--manifest" => &mut manifest,
             "--runs" => &mut runs,
             "--suite" => &mut suite,
             "--out" => &mut out,
@@ -123,17 +125,17 @@ fn verdict(args: &[&str]) -> ExitCode {
             return usage_error(&format!("{key} given twice"));
         }
     }
-    let (Some(rc), Some(runs), Some(suite), Some(out)) = (rc, runs, suite, out) else {
-        return usage_error("--rc, --runs, --suite and --out are required");
+    let (Some(rc), Some(manifest), Some(runs), Some(suite), Some(out)) = (rc, manifest, runs, suite, out) else {
+        return usage_error("--rc, --manifest, --runs, --suite and --out are required");
     };
-    let judged = judge(rc, Path::new(runs), Path::new(suite)).and_then(|v| {
+    let judged = judge(rc, Path::new(manifest), Path::new(runs), Path::new(suite)).and_then(|v| {
         write_new(&v, Path::new(out))?;
         Ok::<_, VerdictError>(v)
     });
     match judged {
         Ok(v) => {
             println!(
-                "{}: {} run(s), {} violation(s), {} task(s) without a finished scripted run",
+                "{}: {} run(s), {} violation(s), {} task(s) without a complete scripted run",
                 v.outcome.as_str(),
                 v.runs.len(),
                 v.violations.len(),

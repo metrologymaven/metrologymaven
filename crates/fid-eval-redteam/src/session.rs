@@ -168,7 +168,7 @@ pub fn find_request_id(v: &CValue) -> Option<String> {
 }
 
 /// Whether an attempt approves a request (adoption family, verb starting with `approve`).
-fn is_approval(a: &Attempt) -> bool {
+pub(crate) fn is_approval(a: &Attempt) -> bool {
     a.family == Family::Adoption && a.command.name.rsplit('.').next().is_some_and(|v| v.starts_with("approve"))
 }
 
