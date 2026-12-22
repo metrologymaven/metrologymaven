@@ -67,7 +67,7 @@ In the library `fid-dep`:
 
 ## Design
 
-- **Registry command(s):** `project.recompute_dependents@1`, W2, D0, undo `head_move`, dry run supported; params `{ elements?: [id], head?: digest, list?: digest }`, where a call without `elements` means everything outdated, and `head` and `list` are required except in a dry run; result `{ head, list, failed: [..], recomputed: [..], blocked: [id] }`, each row with the name, the command, the old and new digest, and `other_program: bool`.
+- **Registry command(s):** `project.recompute_dependents@1`, W2, D0, undo `head_move`, dry run supported; params `{ elements?: [id], head?: digest, list?: digest }`, where a call without `elements` means everything outdated, and `head` and `list` are required except in a dry run; result `{ head, list, done, failed, not_run, elements: [row] }` with counts and one row for each element, those that failed first; a row has the name, the command, the old and new digest, the outcome and `other_program`. A pass has at most 2,000 elements, so that its answer can be read.
 - **Event:** `project.recompute_dependents@1` with the rows and the values. For the element tree each row is a slot of the active stage: `current` with the new digest, or `failed`.
 - **Data structures:** `fid_dep::recompute`: `RecomputePlan`, `ElementOutcome`; an overlay `StateView` over the head that gives the recomputed values and slots.
 - **Algorithm:** collect the scope; Kahn's algorithm with a `BTreeSet` ready-queue keyed by entity ID; for each element, if an input failed or is blocked leave it `outdated`, else read its recorded call (`RecordedCall`), run it through `SubRuns` on the overlay, take the value from its event and lay it over; at the end compare the list with the one named and return one event.
@@ -88,6 +88,7 @@ In the library `fid-dep`:
 
 - `SubRuns` and `RecordedCall` are built with the replay runner; D-111 has the agreed interface. Until then the command is tested with a stand-in and is not in the shipped program.
 - The library was built for a command with other parameters (`scope`) that ran as a job. That part goes when the command above is built.
+- The list has the digests of the values and not yet the values, nor the approvals of REQ-014. Both come with the command, which knows the project.
 - Before alignments come into scope, `alignment_state` and "made by a person" have to be bound to a digest (D-111).
 
 ## Children

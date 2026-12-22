@@ -66,13 +66,14 @@ PREF (settings and presets), PREC (precision mapping data and tests), INPUT (dis
 
 ## Split rationale
 
-Divided by **what a user gains with each step**. PREF alone lets an inch shop read every result, and it is independent of the rest. PRESET adds the finer choices (a unit of its own for small lengths, degrees-minutes-seconds, presets, a mapping of precisions), which need decisions about defaults that PREF does not. INPUT is about what a user types and never touches the output. CMD makes the choices visible to programs and agents. INVAR is a test over all of them and belongs to none. The alternative, a split by layer (settings, data, formatting), would have given no step that a user can use.
+Divided by **what a user gains with each step**. PREF lets an inch shop read what results say is a length, and it is independent of the rest. EVERY brings in what does not say it yet, the app and the reports. PRESET adds the finer choices (a unit of its own for small lengths, degrees-minutes-seconds, presets, a mapping of precisions), which need decisions about defaults that PREF does not. INPUT is about what a user types and never touches the output. CMD makes the choices visible to programs and agents. INVAR is a test over all of them and belongs to none. The alternative, a split by layer (settings, data, formatting), would have given no step that a user can use.
 
 ## Children
 
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
-| I18N.UNITS.PREF | Lengths and angles in the units of the user | REQ-I18N.UNITS-001, REQ-I18N.UNITS-003, REQ-I18N.UNITS-004, REQ-I18N.UNITS-007 | none |
+| I18N.UNITS.PREF | Lengths and angles in the units of the user | REQ-I18N.UNITS-001, REQ-I18N.UNITS-004 | none |
+| I18N.UNITS.EVERY | Every shown length and angle in the display unit | REQ-I18N.UNITS-003, REQ-I18N.UNITS-007 | none |
 | I18N.UNITS.PRESET | Small lengths, angle style, presets and precision mapping | REQ-I18N.UNITS-001, REQ-I18N.UNITS-005 | none |
 | I18N.UNITS.INPUT | Values typed in a display unit | REQ-I18N.UNITS-006 | none |
 | I18N.UNITS.CMD | Commands that list the display units and the choice | REQ-I18N.UNITS-001 | none |
