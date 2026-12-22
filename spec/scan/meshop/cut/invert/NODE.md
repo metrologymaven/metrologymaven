@@ -9,7 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
-built_in: [fid-scan-mesh, fid-scan-mesh-cmd]
+built_in: [fid-scan-mesh, fid-scan-cmd]
 built_pr: 582
 satisfies: [REQ-SCAN.MESHOP.CUT-001, REQ-SCAN.MESHOP.CUT-006, REQ-SCAN.MESHOP.CUT-007]
 covers: [GOM.MSH.09, PW.PCL.04]
@@ -73,6 +73,7 @@ Reverses the orientation of a whole mesh or of a selected set of triangles by re
 - **Crate-private attribute setters.** The `SCAN.MESHOP.PROV` builder gained `pub(crate)` `set_vertex_attrs` and `set_triangle_attrs` so this operation keeps vertex normals (REQ-002) and the other channels; the public `MeshOp` contract is unchanged and neither setter can set a `synthesized` flag. Other `fid-scan-mesh` operations may use them; a public channel API would be a PROV change.
 - **A selection is bound to one mesh version.** A selection made on a version and reused on the new version an inversion creates fails with `scan.mesh.selection_target` (it targets the old entity ID); one whose target ID matches but whose stored target digest is not the mesh's element digest fails with `scan.mesh.stale_selection`.
 - Built 2026-11-24: the kernel operation is in `fid-scan-mesh` (`cut::invert`); the registry definition, CLI and MCP are in the engine-layer adapter `fid-scan-mesh-cmd`, because a kernel crate cannot depend on the registry. AC-2's misoriented pairs are read from the GEO.TYPES topology facts of the output mesh: the `SCAN.POLY.QUAL` report has no orientation field.
+- As built: `fid mesh invert-normals` runs through `fid-scan-cmd` like the other mesh commands, so its result is `{outputs, report}` with the numbers of turned triangles and negated normals in the report; `fid-scan-mesh-cmd` keeps the library form with a store of its own. Both use the same operation.
 
 ## Children
 

@@ -138,6 +138,8 @@ fid-canon = { path = "../fid-canon" }
 [dev-dependencies]
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
+# The synthetic parts of fid-scan-cmd's tests.
+fid-uuid = { path = "../fid-uuid" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }

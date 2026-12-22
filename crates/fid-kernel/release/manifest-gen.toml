@@ -43,6 +43,7 @@ allowlist = [
     "fid-scan-mesh",
     "fid-scan-poly",
     "fid-scan-sect",
+    "fid-scan-thk",
     "fid-solv",
     "fid-stats",
     "fid-types",

@@ -42,9 +42,21 @@ pub(crate) fn kind(kind: &str) -> &'static str {
         "scan.field" => "desktop.kind.field",
         "scan.alignment" => "desktop.kind.alignment",
         "scan.cad" => "desktop.kind.cad",
+        "scan.section" => "desktop.kind.section",
+        "scan.slice" => "desktop.kind.slice",
+        "scan.thickness" => "desktop.kind.thickness",
+        "scan.selection" => "desktop.kind.selection",
+        "scan.label" => "desktop.kind.label",
+        "scan.extremes" => "desktop.kind.extremes",
+        "scan.result" => "desktop.kind.result",
         "element.point_set" => "desktop.kind.points",
         _ => "desktop.kind.other",
     }
+}
+
+/// Whether nothing is drawn for a type.
+pub(crate) fn shapeless(kind: &str) -> bool {
+    fid_shell::tree::eltree::NO_SHAPE.contains(&kind)
 }
 
 pub(crate) fn say(text: &dyn UiText, id: &str, args: &Args) -> String {

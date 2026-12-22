@@ -559,7 +559,26 @@ fn texts(all: &[String]) -> CValue {
 
 /// The command definitions, for the registry build.
 pub fn command_defs() -> Vec<CommandDef> {
-    [lpu::command_defs(), mcm::command_defs(), select::command_defs(), attach::command_defs()].concat()
+    let mut defs = [lpu::command_defs(), mcm::command_defs(), select::command_defs(), attach::command_defs()].concat();
+    for def in &mut defs {
+        if let CValue::Obj(schema) = &mut def.params_schema {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example(&def.id)]));
+        }
+    }
+    defs
+}
+
+/// A first call of the command, for its help. The words in capitals stand for the caller's own values.
+fn example(id: &str) -> CValue {
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let mut call = BTreeMap::from([("result".to_owned(), text("RESULT_ID"))]);
+    if id != "unc.propagate_lpu" {
+        call.insert("seed".to_owned(), CValue::Num(1.0));
+    }
+    if id == "unc.propagate_commit" {
+        call.insert("statement".to_owned(), text("STATEMENT_DIGEST"));
+    }
+    CValue::Obj(call)
 }
 
 fn bad<T>(detail: &'static str) -> Result<T, PropagateError> {
