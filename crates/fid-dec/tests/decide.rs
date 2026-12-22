@@ -530,6 +530,7 @@ fn by_trials() -> UncertaintyStatement {
 fn not_compared() -> UncertaintyStatement {
     let mut parts = stored("uec1_lpu.json").to_parts();
     parts.binding = Some(ANSWERED.to_owned());
+    parts.selection_rule = Some(fid_kdec::eval::LPU_SELECTION_RULE.to_owned());
     (parts.u_std, parts.expanded) = (Some(4e-7), Some(Expanded { value: 8e-7, k: 2.0 }));
     UncertaintyStatement::new(parts).unwrap()
 }

@@ -523,6 +523,23 @@ impl Results for Transcribed<'_> {
         }
     }
 
+    fn same_value_from(&self, result: &ResultFacts) -> Result<Vec<Digest>, ResultsError> {
+        let own = self.rows.iter().find(|r| r.digest == result.digest && wide(&r.plan, r.id) == result.id);
+        let own = own.ok_or(ResultsError::ResultNotFound)?;
+        let of = |r: &Row<'_>| (member(r.body, &["value"]).cloned(), text(r.body, &["part"]).map(str::to_owned));
+        let mut files = BTreeSet::new();
+        for row in self.rows_at(&self.by_characteristic, (own.plan, own.characteristic)) {
+            if row.id != own.id && of(row) == of(own) {
+                let broken = || ResultsError::Host("a transcribed result without its import record".to_owned());
+                let record = text(row.body, &["record", "digest"]).and_then(|d| Digest::parse(d).ok());
+                let record = crate::interop::payload(self.view, &record.ok_or_else(broken)?);
+                let record = record.map_err(|_| broken())?;
+                files.insert(text(record, &["file_sha256"]).and_then(|d| Digest::parse(d).ok()).ok_or_else(broken)?);
+            }
+        }
+        Ok(files.into_iter().collect())
+    }
+
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
         Ok(true)
     }

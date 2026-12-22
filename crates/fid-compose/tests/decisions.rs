@@ -450,7 +450,19 @@ fn a_file_imported_again_keeps_the_mark_of_a_changed_rule() {
     activate("C");
     std::fs::write(p.0.join("in/map.json"), open.replace("example.results", "example.open")).unwrap();
     p.import();
-    assert_eq!((decided().0, decided().2), (id, 2));
+    assert_eq!((decided().0, decided().2), (id.clone(), 2));
+    let same_value = || {
+        let CValue::Obj(e) = p.done(false, "unc.explain_result@1", &[("result", s("C02"))]) else { panic!() };
+        e["same_value_from"].clone()
+    };
+    assert_eq!(same_value(), CValue::Arr(vec![]));
+    // Another word for the status makes another file and another result. The explanation says that the value was there before.
+    activate("D");
+    std::fs::write(p.0.join("in/results.csv"), csv.replace("OK", "ok")).unwrap();
+    p.import();
+    assert!(decided().0 != id && decided().2 == 0);
+    let before = fid_kci::kci::sha256_digest(csv.as_bytes());
+    assert_eq!(same_value(), CValue::Arr(vec![s(before.as_str())]));
 }
 
 /// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says

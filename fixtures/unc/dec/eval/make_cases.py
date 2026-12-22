@@ -327,6 +327,8 @@ def all_cases():
     a(case("cp_lpu_not_validated", ISO, 0.01, nlin="use_mcm", lpu="false", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_no_selection", ISO, 0.01, sel="", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_other_selection", ISO, 0.01, sel="other-select@1", hand="NOT_DECIDABLE"))
+    # Version 1 did not look at the shapes of the inputs (D-118 rule 4).
+    a(case("cp_lpu_first_selection", ISO, 0.01, sel="unc-select@1", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_nlin_second_order", ISO, 0.01, nlin="second_order_needed", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_no_nlin", ISO, 0.01, nlin="", hand="NOT_DECIDABLE"))
     a(case("cp_strict_center", STRICT, 0.01, hand="CONFORMS"))

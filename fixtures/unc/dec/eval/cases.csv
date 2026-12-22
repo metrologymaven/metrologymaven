@@ -11,6 +11,7 @@ cp_lpu_validated,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LP
 cp_lpu_not_validated,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,false,use_mcm,unc-select@2,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
 cp_lpu_no_selection,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,linear_adequate,,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
 cp_lpu_other_selection,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,linear_adequate,other-select@1,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
+cp_lpu_first_selection,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,linear_adequate,unc-select@1,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
 cp_lpu_nlin_second_order,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,second_order_needed,unc-select@2,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
 cp_lpu_no_nlin,dr:iso14253-1:2017/default@1,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,,unc-select@2,,,y,,NOT_DECIDABLE,pdf_unavailable,,,,4e-06,provisional_uncertainty,
 cp_strict_center,dr:customer/acme/strict@1|cp|0.99|mc_or_validated_normal,0.00999,0.01001,si:m,0.01,UEC-1,LPU,dcc,2e-06,4e-06,,linear_adequate,unc-select@2,,,y,,CONFORMS,,0.9999994266968563,0.9999994266968473,0.9999994266968653,4e-06,provisional_uncertainty,

@@ -231,7 +231,10 @@ pub fn explain_result(ctx: &mut UecCtx<'_>, params: ExplainParams) -> Result<Exp
     authorise(ctx.principal, &__fid_command_explain_result().def)?;
     let result = ctx.results.result(&params.result)?;
     let in_force = ctx.declarations.in_force(&result)?;
-    explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))
+    let mut out = explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))?;
+    let files = ctx.results.same_value_from(&result)?;
+    out.same_value_from = files.iter().map(|d| d.as_str().to_owned()).collect();
+    Ok(out)
 }
 
 fid_commands![declare_uncertainty, show_statement, explain_result];

@@ -114,6 +114,10 @@ pub struct Explanation {
         description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
     )]
     pub proposed: Option<InForceRow>,
+    #[fid(
+        description = "The files, by SHA-256, from which the same value of this characteristic is stored for the same part as well. That can be another measurement, or a file that was changed and imported again. What is noted at the one result, such as a changed decision rule, is then not at the other."
+    )]
+    pub same_value_from: Vec<String>,
 }
 
 fn text(s: &str) -> CValue {
@@ -171,6 +175,7 @@ impl Explanation {
             ("fixes".to_owned(), CValue::Arr(fixes.collect())),
             ("label".to_owned(), text(&self.label)),
             ("result".to_owned(), text(&self.result)),
+            ("same_value_from".to_owned(), CValue::Arr(self.same_value_from.iter().map(|d| text(d)).collect())),
         ]);
         put(&mut o, "reason", &self.reason);
         if let Some(m) = &self.method {
@@ -226,6 +231,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
             && statement.contributors().is_empty(),
         calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
         proposed: in_force.proposed.as_ref().map(InForceRow::of),
+        same_value_from: Vec::new(),
     };
     if class == EvidenceClass::Uec0 {
         let reason = statement.uec0_reason().ok_or(UecError::Internal("UEC-0 without a reason"))?;

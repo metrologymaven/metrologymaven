@@ -252,6 +252,11 @@ pub trait Results {
     fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
         Ok(self.result(id)?.known_as)
     }
+    /// The files, by SHA-256 and in ascending order, from which the project has the same value of the characteristic of
+    /// `result` for the same part under another ID. It can be another measurement or a file that was changed.
+    fn same_value_from(&self, _result: &ResultFacts) -> Result<Vec<Digest>, ResultsError> {
+        Ok(Vec::new())
+    }
     /// Whether the result with exactly this ID comes from another program. A host with many results
     /// answers this without reading the result.
     fn is_transcribed(&self, id: &str) -> Result<bool, ResultsError> {
