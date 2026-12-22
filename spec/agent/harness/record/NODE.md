@@ -50,6 +50,8 @@ Writes one canonical run record per run and one suite report per evaluation, wit
 - **REQ-AGENT.HARNESS.RECORD-005** Means of counts shall be exact fractions of integer sums, and when any run of a group has tokens `not_reported`, the token statistics of that group shall be `not_reported`.
 - **REQ-AGENT.HARNESS.RECORD-006** Every record and report shall be RFC 8785 canonical JSON, and building the report twice from the same run records shall give byte-identical output.
 - **REQ-AGENT.HARNESS.RECORD-007** The report shall list, for each agent and series of runs, the planned repeats, the tasks of the suite without runs, those with fewer runs than planned and those that the harness refused with the reason, and shall be `publishable` only if every agent has a plan and none of these lists has a task.
+- **REQ-AGENT.HARNESS.RECORD-008** Each run of a series shall name its plan, and the plan each run from before its agent starts. The report shall list runs that a plan names and that are not there, runs that no plan names, tasks with more runs than planned and runs that began before their plan, and shall not be `publishable` with any of them.
+- **REQ-AGENT.HARNESS.RECORD-009** The report shall give the number of runs whose score cannot be recomputed from the archive, and shall not be `publishable` with any.
 
 ## Acceptance criteria
 
@@ -81,6 +83,8 @@ Project-authored archived runs under `fixtures/agent/harness/runs/`.
 
 - The minimum of 3 runs needs a measured variance study (LLM agents are determinism class N).
 - **The plan of a series (2026-12-22).** `fid-eval run` writes `run-plan-<id>.json` (`run-plan/v1`) beside the runs, with every task of the suite, also those that nobody chose, and which ones were chosen. The repeats of several series add up, so a lost run of any of them shows. Without a plan nobody can say what is missing, so such a report is never publishable. Three good runs of one easy task were publishable before.
+- **What stays undetectable (2026-12-22).** Plan and runs name each other, and their IDs carry their times. That finds what was lost, added or planned afterwards by somebody who does not rewrite the files. It does not find a whole series that was deleted together with its plan, nor files that somebody has made anew with other IDs and times: nothing in the folder is signed. Who publishes results has to say how many series were run.
+- **No score is publishable yet.** Every scored run rests on `branch-diff.json` and `show-brief.json` (see `AGENT.BOARD.RECOMP`). The brief can now be derived from the kept project; the ResultRecords of a branch cannot, since no command lists them.
 
 ## Children
 
