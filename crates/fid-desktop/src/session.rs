@@ -260,6 +260,8 @@ pub struct Session {
     /// The scale of the last painting.
     scale: f32,
     focus: Option<WidgetId>,
+    /// When other lines last took the place of those that were pressed.
+    pub(crate) replaced: Option<Instant>,
     /// The keys moved the focus, and the next frame scrolls to it.
     follow_focus: bool,
     /// The widgets of the last accessibility tree that take the focus, in order.
@@ -451,6 +453,7 @@ impl Session {
             scale: 1.,
             focus: None,
             follow_focus: false,
+            replaced: None,
             focusable: Vec::new(),
             commands: BTreeMap::new(),
             hover: None,
@@ -539,10 +542,17 @@ impl Session {
     /// The journal head that the window shows from now on.
     fn read_head(&mut self) {
         let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
-        let Ok(reply) = self.bus.query(command, CValue::Obj(BTreeMap::new())) else { return };
+        let Ok(reply) = self.bus.query(command, CValue::Obj(BTreeMap::new())) else {
+            lock(&self.findings).project_checked(false);
+            return;
+        };
         let head = head_in(&reply);
-        if self.head != head {
-            lock(&self.findings).project_changed();
+        {
+            let mut findings = lock(&self.findings);
+            findings.project_checked(head.is_some());
+            if head.is_some() && self.head != head {
+                findings.project_changed();
+            }
         }
         self.head = head;
         lock(&self.status).apply_journal_head(self.head.as_deref().and_then(|h| Digest::parse(h).ok()));
@@ -571,14 +581,15 @@ impl Session {
     /// Reads the project again when its head is not the one shown. While the head cannot be read,
     /// what is shown is marked: it may be old. Returns whether there is something new to show.
     fn compare_head(&mut self, reply: &Envelope) -> bool {
+        let changed = lock(&self.findings).project_checked(head_in(reply).is_some());
         match head_in(reply) {
             Some(head) if self.head.as_ref() == Some(&head) => {
                 // Only the look itself had failed.
-                self.unseen && {
-                    self.unseen = false;
+                if std::mem::take(&mut self.unseen) {
                     lock(&self.chrome).stale = false;
-                    true
+                    return true;
                 }
+                changed
             }
             Some(_) => {
                 self.refresh();
@@ -593,7 +604,7 @@ impl Session {
                 if news {
                     self.note(reply);
                 }
-                news
+                news || changed
             }
         }
     }
@@ -1311,11 +1322,8 @@ impl Session {
                 frame = self.paint_once(fonts, size, scale)?;
             }
         }
-        for (id, placed) in &frame.panels {
-            if let Some(at) = self.scroll.get_mut(id) {
-                at[0] = at[0].clamp(0., (placed.content[0] - placed.body.w).max(0.));
-                at[1] = at[1].clamp(0., (placed.content[1] - placed.body.h).max(0.));
-            }
+        if self.scrolled_past(&frame) {
+            frame = self.paint_once(fonts, size, scale)?;
         }
         if let Some(slot) = frame.viewports.first() {
             self.viewport = pixels(slot.rect);
@@ -1329,6 +1337,30 @@ impl Session {
             }
         }
         Ok(frame)
+    }
+
+    /// Brings panels back that are scrolled past their end. Returns whether there was one: what was
+    /// painted of it is empty.
+    fn scrolled_past(&mut self, frame: &Frame) -> bool {
+        let mut any = false;
+        for (id, placed) in &frame.panels {
+            if let Some(at) = self.scroll.get_mut(id) {
+                let to = [0, 1].map(|i| {
+                    let room = [placed.content[0] - placed.body.w, placed.content[1] - placed.body.h];
+                    at.get(i).copied().unwrap_or(0.).clamp(0., room.get(i).copied().unwrap_or(0.).max(0.))
+                });
+                any |= *at != to;
+                *at = to;
+            }
+        }
+        any
+    }
+
+    /// Whether other lines took the place of those on show so shortly ago that a click was still
+    /// meant for the old ones.
+    pub(crate) fn just_replaced(&self) -> bool {
+        const DOUBLE_CLICK: Duration = Duration::from_millis(600);
+        self.replaced.is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
     }
 
     fn fill_details(&mut self) {
@@ -2095,6 +2127,7 @@ impl Session {
             Action::Click => self.activate(widget),
             Action::Focus => {
                 self.focus = WidgetId::parse(widget).ok();
+                self.follow_focus = true;
                 if let Some(entity) = tree_entity(widget) {
                     let _ = lock(&self.tree).select(entity, SelectMode::Replace);
                     self.publish();
@@ -2560,15 +2593,22 @@ mod tests {
         let command = CommandId::parse(HEADS_CMD).unwrap();
         let mut reply = session.bus.submit(command, CValue::Obj(BTreeMap::new()));
         reply.result = None;
+        assert!(session.show_findings(&fid_canon::parse(br#"{"results":[{"id":"a"}]}"#).unwrap()));
+        let mut fonts = Fonts::bundled().unwrap();
+        let mut unsure = |session: &mut Session| {
+            let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
+            frame.bounds.contains_key("viz.findings/unsure")
+        };
+        assert!(!unsure(&mut session));
         assert!(session.compare_head(&reply), "marked");
-        assert!(lock(&session.chrome).stale);
+        assert!(lock(&session.chrome).stale && unsure(&mut session), "the results say it too");
         assert!(!session.compare_head(&reply), "nothing new");
         session.head = Some("sha256:1".into());
         let row = [("name", fid_compose::WORKING_BRANCH), ("head", "sha256:1")];
         let row = CValue::Obj(row.map(|(k, v)| (k.to_string(), CValue::Str(v.into()))).into());
         reply.result = Some(CValue::Obj([("branches".to_string(), CValue::Arr(vec![row]))].into()));
         assert!(session.compare_head(&reply), "the mark goes");
-        assert!(!lock(&session.chrome).stale);
+        assert!(!lock(&session.chrome).stale && !unsure(&mut session));
         assert!(!session.compare_head(&reply), "nothing new");
         // A mark for another reason stays.
         session.out_of_date("test", "the read failed");

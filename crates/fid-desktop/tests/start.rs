@@ -404,6 +404,36 @@ fn the_list_says_where_it_is_and_what_each_answer_means() {
     session.activate("viz.files/as_0");
     assert_eq!(session.tree().len(), 0);
 
+    // Whoever opens a folder with a double click does not import what stands there after the first one.
+    use fid_desktop::pointer::{Button, Pointer};
+    let mut view = View3d::cpu();
+    let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
+    let mut pointer = Pointer::default();
+    let mut click = |session: &mut Session, id: &str| {
+        let frame = session.paint(&mut fonts, [1000, 700], 1.).unwrap();
+        let at = *frame.bounds.get(&format!("viz.files/{id}")).unwrap();
+        let mut twice = |session: &mut Session, frame: &fid_desktop::paint::Frame| {
+            pointer.moved([f64::from(at.x + 9.), f64::from(at.bottom() - 9.)], Mods::default(), session, frame);
+            pointer.pressed(Button::Left, session, frame);
+            pointer.released(Button::Left, Mods::default(), session, &mut view, frame).unwrap();
+        };
+        twice(session, &frame);
+        let frame = session.paint(&mut fonts, [1000, 700], 1.).unwrap();
+        // Only a second click that comes soon belongs to the first; a slow machine proves nothing here.
+        let hit = frame.hit(at.x + 9., at.bottom() - 9.).cloned();
+        twice(session, &frame);
+        hit
+    };
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let under = click(&mut session, "below_1");
+    let under = format!("{under:?}");
+    assert!(under.contains("viz.files/file_1"), "a file stands where the folder was: {under}");
+    assert_eq!(session.tree().len(), 0, "the second click imported no file");
+    assert!(line(&mut session, "folder_0").contains("tuesday"));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    click(&mut session, "up");
+    assert!(!line(&mut session, "folder_0").contains("tuesday"));
+
     // In a low window the keys bring what they lead to into view.
     let mut seen = 0;
     for _ in 0..30 {

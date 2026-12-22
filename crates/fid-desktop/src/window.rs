@@ -351,8 +351,9 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mut changed = false;
                 for key in keys(&event.logical_key) {
-                    // A key that is held down moves and writes, but it presses nothing twice.
-                    if event.repeat && key == Key::Enter {
+                    // A key that is held down moves and writes, but it confirms nothing twice, and it
+                    // undoes one step.
+                    if event.repeat && (key == Key::Enter || self.mods.command) {
                         continue;
                     }
                     changed |= self.session.key(key, self.mods);

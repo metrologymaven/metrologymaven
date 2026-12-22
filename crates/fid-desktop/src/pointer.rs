@@ -87,7 +87,8 @@ impl Pointer {
     ) -> Result<Redraw, DesktopError> {
         let Some(press) = self.press.take_if(|p| p.button == button) else { return Ok(Redraw::Nothing) };
         let far = (press.at[0] - self.at[0]).hypot(press.at[1] - self.at[1]) > CLICK_SLOP;
-        if far || button != Button::Left {
+        // The second half of a double click would act on a line that the first one put there.
+        if far || button != Button::Left || session.just_replaced() {
             return Ok(Redraw::Nothing);
         }
         let mode = match mods {

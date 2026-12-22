@@ -216,7 +216,10 @@ impl Painter<'_> {
             // Lines to read, which take the height they need.
             Kind::List if node.state_summary == LINES => {
                 let inner: Vec<&UiNode> = node.children.iter().collect();
-                self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
+                let before = std::mem::replace(&mut self.whole, true);
+                let h = self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip);
+                self.whole = before;
+                h
             }
             Kind::List => {
                 let mut y = at.y;
@@ -298,10 +301,17 @@ impl Painter<'_> {
             let w = self.natural(node).min(at.w);
             // The last text takes the rest of its line instead of a new one.
             let rest = at.right() - x;
-            let cut = !node.interactive && !is_chip(node) && rest >= w.min(160. * d.unit);
+            let cut = !self.whole && !node.interactive && !is_chip(node) && rest >= w.min(160. * d.unit);
             if x > at.x && w > rest && !cut {
                 x = at.x;
                 y += d.row + d.gap;
+            }
+            // What is wider than a whole line takes several: its end can be what tells it from others.
+            if self.natural(node) > at.w && (is_button(node) || (self.whole && !is_chip(node))) {
+                let h = self.tall(node, Rect { x: at.x, y, ..at }, clip);
+                y += h - d.row;
+                x = at.right();
+                continue;
             }
             let w = w.min(at.right() - x);
             self.leaf_node(node, Rect::new(x, y, w, d.row), clip);
@@ -310,39 +320,23 @@ impl Painter<'_> {
         y + d.row - at.y
     }
 
+    /// A leaf with its text in as many lines as it needs. Returns the height.
+    fn tall(&mut self, node: &UiNode, at: Rect, clip: Rect) -> f32 {
+        let d = self.dims;
+        let (pad, mark) = (self.natural(node), self.fonts.width(self.face(node), d.font, text(node)).ceil());
+        let lines = self.fonts.lines(self.face(node), d.font, text(node), (at.w - (pad - mark)).max(d.font));
+        let more = lines.len().saturating_sub(1) as f32;
+        let h = d.row + more * d.line;
+        self.leaf_lines(node, Rect { h, ..at }, clip, &lines);
+        h
+    }
+
     /// Text that may take several lines.
     fn paragraph(&mut self, node: &UiNode, at: Rect, clip: Rect) -> f32 {
         let d = self.dims;
         let face = self.face(node);
         let ink = self.ink(node);
-        let at_most = at.w;
-        let mut lines = vec![String::new()];
-        for word in text(node).split_whitespace() {
-            let Some(line) = lines.last_mut() else { continue };
-            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if line.is_empty() || self.fonts.width(face, d.font, &next) <= at.w {
-                *line = next;
-            } else {
-                lines.push(word.to_string());
-            }
-            // A word that is wider than the line goes on in the next one: scripts without spaces, long
-            // names. Nothing of a paragraph is cut.
-            while let Some(line) = lines.last_mut() {
-                let mut fits = 0;
-                for (at, c) in line.char_indices() {
-                    let end = at + c.len_utf8();
-                    if at > 0 && self.fonts.width(face, d.font, line.get(..end).unwrap_or_default()) > at_most {
-                        break;
-                    }
-                    fits = end;
-                }
-                if fits >= line.len() {
-                    break;
-                }
-                let rest = line.split_off(fits);
-                lines.push(rest);
-            }
-        }
+        let lines = self.fonts.lines(face, d.font, text(node), at.w);
         let mut y = at.y;
         for line in &lines {
             self.label(line, face, d.font, Rect { y, h: d.line, ..at }, ink, clip);
@@ -358,6 +352,10 @@ impl Painter<'_> {
 
     /// One leaf in a given rectangle.
     pub(super) fn leaf_node(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
+        self.leaf_lines(node, rect, clip, &[]);
+    }
+    /// The same with its text in lines that were broken before; without any, on one line.
+    fn leaf_lines(&mut self, node: &UiNode, rect: Rect, clip: Rect, lines: &[String]) {
         self.place(node, rect, clip);
         if rect.intersect(clip).is_empty() {
             return;
@@ -402,7 +400,14 @@ impl Painter<'_> {
             inner.w = (inner.w - side - d.gap).max(0.);
         }
         let face = self.face(node);
-        self.label(text(node), face, d.font, inner, ink, clip);
+        if lines.is_empty() {
+            return self.label(text(node), face, d.font, inner, ink, clip);
+        }
+        let mut y = inner.y + (inner.h - lines.len() as f32 * d.line) / 2.;
+        for line in lines {
+            self.label(line, face, d.font, Rect { y, h: d.line, ..inner }, ink, clip);
+            y += d.line;
+        }
     }
 
     /// Where the name of a tree item starts.

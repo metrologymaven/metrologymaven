@@ -1234,7 +1234,7 @@ fn results_say_what_was_decided_why_and_what_next() {
     let lines = all_lines(&mut session);
     for text in [
         "Bore 3 (c-1)",
-        "1.5 (no unit given); limits 1.0 to (cannot be read); uncertainty U 0.0010 (calculated 0.0046)",
+        "1.5 (no unit given); limits 1.0 to (cannot be read); uncertainty U 0.0010 (where it comes from cannot be read; calculated 0.0046)",
         "A part of this result cannot be read",
         "their number cannot be read",
         "Bore 3 (c-2)",
@@ -1253,12 +1253,35 @@ fn results_say_what_was_decided_why_and_what_next() {
         let texts = [("characteristic", "Bore 1"), ("decision", "NOT_DECIDABLE"), ("reason", reason)];
         obj(&[("results", V::Arr(vec![row(&texts, &[])]))])
     };
+    let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
     let mut height = |reason: &str| {
         session.show_findings(&one(reason));
-        let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
-        shown.frame.bounds.get("viz.findings/r0_reason").unwrap().h
+        let frame = session.paint(&mut fonts, [1280, 2400], 1.).unwrap();
+        frame.bounds.get("viz.findings/r0_reason").unwrap().h
     };
     assert!(height(&long) >= 2. * height("short"));
+
+    // A name too long for its line goes on too, so the ID after it is seen.
+    let name = "Position of the bore in the left bracket ".repeat(6);
+    let named = |id: &str| row(&[("characteristic", &name), ("id", id), ("decision", "NOT_DECIDABLE")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr(vec![named("c-1"), named("c-2")]))]));
+    let frame = session.paint(&mut fonts, [1280, 2400], 1.).unwrap();
+    let line = |id: &str| frame.bounds.get(&format!("viz.findings/{id}")).unwrap().h;
+    assert!(line("r0_name") > line("r0_status"), "the name takes more than one line");
+
+    // A decision that is not shown is not explained as if it were.
+    let old = row(
+        &[("characteristic", "Bore 5"), ("value", "1"), ("decision", "CONFORMS"), ("reason", "There is room.")],
+        &[("outdated", V::Bool(true))],
+    );
+    let answer = [("results", V::Arr(vec![old])), ("complete", V::Bool(false))];
+    session.show_findings(&obj(&answer));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The project said about that decision: There is room.").is_some(), "{lines:?}");
+    assert!(at(&lines, "Why:").is_none() && at(&lines, "These are not all results").is_some());
+    session.show_findings(&obj(&[("results", V::Arr(vec![])), ("results_total", V::U64(2))]));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "These are not all results").is_some() && at(&lines, "The project has no results").is_none());
 
     // More than one page of them is reached with a button, and none is out of reach.
     let bad = |i: usize| row(&[("characteristic", &format!("Hole {i}")), ("decision", "NONCONFORMS")], &[]);
@@ -1269,12 +1292,28 @@ fn results_say_what_was_decided_why_and_what_next() {
     let lines = all_lines(&mut session);
     assert!(at(&lines, "Hole 202").is_some() && at(&lines, "Show more").is_none());
 
+    // The window paints once for a key. The end of the list is there at once, and a shorter list after
+    // it begins at its top.
+    let mut painted = |session: &mut fid_desktop::Session, line: &str| {
+        let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
+        frame.bounds.contains_key(&format!("viz.findings/{line}"))
+    };
+    session.key(Key::End, Mods::default());
+    assert!(painted(&mut session, "r202_numbers"));
+    session.show_findings(&obj(&[("results", V::Arr((0..203).map(bad).collect()))]));
+    assert!(painted(&mut session, "r0_name"));
+    session.activate("viz.findings/more");
+    session.key(Key::End, Mods::default());
+    painted(&mut session, "");
+
+    seen(&mut session, "findings-203");
     // When the project changes, what was decided about it is shown no longer.
     session.refresh();
     assert!(at(&all_lines(&mut session), "Hole 0").is_some(), "nothing has changed");
     let tree_before = session.tree().len();
     commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
     assert!(session.tree().len() > tree_before);
+    assert!(painted(&mut session, "changed"), "the sentence is on the screen at once");
     let lines = all_lines(&mut session);
     assert!(at(&lines, "The project has changed since").is_some() && at(&lines, "Hole 0").is_none(), "{lines:?}");
 }

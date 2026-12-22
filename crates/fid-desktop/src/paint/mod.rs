@@ -197,6 +197,8 @@ struct Painter<'a> {
     viewports: Vec<ViewportSlot>,
     panel: Option<PanelId>,
     focus: Option<(PanelId, Rect)>,
+    /// Whether no text of the list being drawn may be cut.
+    whole: bool,
     /// Horizontal scroll of the panel being drawn, for its tables.
     scroll_x: f32,
     /// The widest content of the panel being drawn.
@@ -374,6 +376,7 @@ pub fn paint_window(
         viewports: Vec::new(),
         panel: None,
         focus: None,
+        whole: false,
         scroll_x: 0.,
         widest: 0.,
         short_chips: false,

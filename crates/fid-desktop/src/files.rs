@@ -1,6 +1,7 @@
 //! Choosing a file to import (VIZ.SHELL.DOCK.WINDOW): a folder that was approved for imports, by its
 //! approved name, and then a file from the list that `import.list_files@1` gives. The window sees
 //! handles and never a path, and it reads no folder itself.
+use crate::findings::whole;
 use crate::session::{lock, Session};
 use crate::{names, DesktopError};
 use fid_canon::CValue;
@@ -9,6 +10,7 @@ use fid_surface::Outcome;
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 pub const FILES_PANEL_ID: &str = "viz.files";
 /// The files on show at once.
@@ -66,7 +68,7 @@ struct Listing {
     below: Vec<Below>,
     /// Sentences to show: that the folder is empty, or that there are more files.
     notes: Vec<String>,
-    /// The answer says that it is not the whole folder, and no sentence of it does.
+    /// The answer is not the whole folder.
     cut: bool,
     /// Rows without a name, which cannot be shown.
     unnamed: usize,
@@ -134,6 +136,17 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
         if let Some(CValue::Arr(others)) = member("other_kinds") {
             kinds.extend(others.iter().filter_map(|k| if let CValue::Str(k) = k { Some(k.clone()) } else { None }));
         }
+        // A format that cannot be read is one more that the file can have, so the person is asked.
+        let odd = matches!(member("kind"), Some(k) if !matches!(k, CValue::Str(_) | CValue::Null))
+            || match member("other_kinds") {
+                None | Some(CValue::Null) => false,
+                Some(CValue::Arr(others)) => others.iter().any(|k| !matches!(k, CValue::Str(_))),
+                Some(_) => true,
+            }
+            || (member("kind").is_none() && !kinds.is_empty());
+        if odd {
+            kinds.push("?".into());
+        }
         let mut before = BTreeSet::new();
         kinds.retain(|k| before.insert(k.clone()));
         let handle = handle(row, "handle");
@@ -157,7 +170,14 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
     let below: Vec<_> = folders.iter().filter_map(below).collect();
     let notes: Vec<_> = list("notes").unwrap_or_default().iter().filter_map(note).collect();
     let unnamed = (rows.len() + folders.len()).saturating_sub(files.len() + below.len());
-    let cut = notes.is_empty() && !matches!(o.get("complete"), None | Some(CValue::Bool(true)));
+    // A total that cannot be read may be a larger one.
+    let short = |key: &str, rows: usize| match o.get(key) {
+        None | Some(CValue::Null) => false,
+        total => whole(total).is_none_or(|n| usize::try_from(n).is_ok_and(|n| n > rows)),
+    };
+    let cut = !matches!(o.get("complete"), None | Some(CValue::Bool(true)))
+        || short("files_total", rows.len())
+        || short("folders_total", folders.len());
     Some(Listing { files, below, notes, cut, unnamed })
 }
 
@@ -167,6 +187,7 @@ fn holds(kind: &str) -> &'static str {
         "cloud" => "desktop.files.holds_points",
         "mesh" => "desktop.files.holds_surface",
         "cad" | "step" | "iges" => "desktop.files.holds_cad",
+        "?" => "desktop.files.holds_unknown",
         "results" | "qif" => "desktop.files.holds_values",
         _ => "desktop.files.holds_other",
     }
@@ -261,8 +282,10 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                     let line = say(ui, "below", &args);
                     ui.button(&format!("below_{i}"), line, None, "enabled");
                 } else {
-                    let reason = below.reason.as_deref().unwrap_or_default();
-                    let line = say(ui, "below_closed", &args.with_text("reason", reason));
+                    let line = match &below.reason {
+                        Some(reason) => say(ui, "below_closed", &args.with_text("reason", reason)),
+                        None => say(ui, "below_no_reason", &args),
+                    };
                     ui.text(&format!("below_{i}"), line, soft, ground);
                 }
             }
@@ -286,6 +309,7 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 // What cannot be read is in the list, so that nobody looks for it in vain.
                 let line = match (&file.reason, file.kinds.first()) {
                     (Some(reason), _) => say(ui, "file_closed", &args.with_text("reason", reason)),
+                    (None, Some(_)) if file.handle.is_none() => say(ui, "file_no_handle", &args),
                     (None, Some(kind)) => say(ui, "file_not_read", &args.with_text("kind", kind)),
                     (None, None) => say(ui, "file_unknown", &args),
                 };
@@ -405,6 +429,7 @@ impl Session {
     fn another_list(&mut self) {
         self.scroll_panel(FILES_PANEL_ID, [0., f32::MAX]);
         self.clear_focus();
+        self.replaced = Some(Instant::now());
     }
 
     pub(crate) fn press_files(&mut self, widget: &str) {
@@ -461,6 +486,7 @@ impl Session {
         // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
         self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
         self.key(crate::input::Key::Enter, Default::default());
+        self.replaced = Some(Instant::now());
     }
 }
 
@@ -489,10 +515,23 @@ mod tests {
         assert_eq!(list.below.iter().map(|b| b.folder.is_some()).collect::<Vec<_>>(), [true, false]);
         assert_eq!(
             (list.notes.as_slice(), list.cut, list.unnamed),
-            (["There are more files.".to_string()].as_slice(), false, 1)
+            (["There are more files.".to_string()].as_slice(), true, 1)
         );
         let cut = read(&fid_canon::parse(br#"{"files":[],"complete":false}"#).unwrap(), known).unwrap();
         assert!(cut.cut, "an answer that is not whole says so");
+        // Also when a note says something else, or only the total tells.
+        for answer in [
+            r#"{"files":[],"complete":false,"notes":["Two links were skipped."]}"#,
+            r#"{"files":[],"files_total":3}"#,
+            r#"{"files":[],"folders":[],"folders_total":"1"}"#,
+        ] {
+            assert!(read(&fid_canon::parse(answer.as_bytes()).unwrap(), known).unwrap().cut, "{answer}");
+        }
+        // A format that cannot be read leaves a question, and a file without a handle is no button.
+        let odd = br#"{"files":[{"name":"a","handle":"root:in/a","kind":7,"other_kinds":["mesh-3mf"]},
+            {"name":"b","handle":"root:in/b","other_kinds":["mesh-3mf"]}]}"#;
+        let odd = read(&fid_canon::parse(odd).unwrap(), known).unwrap();
+        assert!(odd.files.iter().all(|f| f.kinds.len() == 2 && f.commands.len() == 1));
         // Formats that read alike are told apart, and one that cannot be imported has no command.
         let ways = list.files[1].ways(|id, args| match args.get("what") {
             Some(what) => format!("{what:?}+"),

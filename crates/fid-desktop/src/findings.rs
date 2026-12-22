@@ -34,12 +34,23 @@ impl Field {
     }
 }
 
+/// Where an uncertainty comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Unsaid,
+    /// Something is said, and this version does not know it.
+    Unreadable,
+    Declared,
+    Calculated,
+}
+
 /// Why this window does not take a decision for what it says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Doubt {
     Outdated,
     Unreadable,
     NoValue,
+    NoLimits,
     NoDecision,
     UnknownDecision(String),
 }
@@ -59,8 +70,7 @@ struct Finding {
     uncertainty: Field,
     /// The uncertainty that was calculated, which can stand beside a declared one.
     calculated: Field,
-    /// Whether a person declared the uncertainty; None when the answer does not say.
-    declared: Option<bool>,
+    origin: Origin,
     reason: Field,
     next: Field,
     size_from: Field,
@@ -73,7 +83,13 @@ impl Finding {
     /// Whether someone must look at it: everything but a result in tolerance that holds without a
     /// reservation.
     fn needs_attention(&self) -> bool {
-        self.outcome != ResultOutcome::Conforms || self.claimed || self.provisional || self.left_out != Some(0)
+        let no_u = self.uncertainty == Field::Missing && self.calculated == Field::Missing;
+        self.outcome != ResultOutcome::Conforms
+            || self.claimed
+            || self.provisional
+            || self.left_out != Some(0)
+            || self.unit == Field::Missing
+            || no_u
     }
     /// The order of the list: outside, then without a decision, then out of date, then in tolerance,
     /// with a reservation first.
@@ -98,12 +114,18 @@ enum Known {
     Unreadable,
     /// The project changed after they were listed.
     Changed,
-    Listed(Vec<Finding>),
+    Listed {
+        all: Vec<Finding>,
+        /// The answer is not all of them.
+        cut: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Findings {
     known: Known,
+    /// The project could not be asked whether it is still the same.
+    unsure: bool,
     everything: bool,
     /// How often more of them were asked for.
     more: usize,
@@ -114,6 +136,10 @@ impl Findings {
         if !matches!(self.known, Known::NotListed) {
             self.known = Known::Changed;
         }
+    }
+    /// Whether the project could be asked for its state. Returns whether that changed.
+    pub(crate) fn project_checked(&mut self, could: bool) -> bool {
+        std::mem::replace(&mut self.unsure, !could) == could
     }
 }
 
@@ -145,7 +171,8 @@ fn number(v: &CValue, key: &str) -> Field {
 fn flag(v: &CValue, key: &str) -> bool {
     !matches!(member(v, key), None | Some(CValue::Bool(false)))
 }
-fn whole(v: Option<&CValue>) -> Option<u64> {
+/// A whole number that is not negative, 0 when there is none; None when it cannot be read.
+pub(crate) fn whole(v: Option<&CValue>) -> Option<u64> {
     match v {
         None => Some(0),
         Some(CValue::U64(n)) => Some(*n),
@@ -165,8 +192,20 @@ fn read_one(row: &CValue) -> Finding {
         Field::Text(d) => ResultOutcome::parse(d),
         _ => None,
     };
+    let [name, id, unit, reason, next, size_from, kind] =
+        ["characteristic", "id", "unit", "reason", "next_step", "size_from", "uncertainty_kind"]
+            .map(|k| string(row, k));
+    let origin = match &kind {
+        Field::Missing => Origin::Unsaid,
+        Field::Text(kind) if kind == "declared" => Origin::Declared,
+        Field::Text(kind) if kind == "calculated" => Origin::Calculated,
+        Field::Text(_) | Field::Unreadable => Origin::Unreadable,
+    };
+    let fields = [&value, &nominal, &lower, &upper, &uncertainty, &calculated, &decision];
+    let words = [&name, &id, &unit, &reason, &next, &size_from];
     let unreadable = !matches!(row, CValue::Obj(_))
-        || [&value, &nominal, &lower, &upper, &uncertainty, &calculated, &decision].contains(&&Field::Unreadable);
+        || origin == Origin::Unreadable
+        || fields.into_iter().chain(words).any(|f| *f == Field::Unreadable);
     let (outcome, doubt) = match (told, decision) {
         // An old decision is none, whatever it was.
         _ if flag(row, "outdated") => (ResultOutcome::Stale, Some(Doubt::Outdated)),
@@ -174,30 +213,29 @@ fn read_one(row: &CValue) -> Finding {
         (Some(outcome), _) if outcome != ResultOutcome::Conforms => (outcome, unreadable.then_some(Doubt::Unreadable)),
         _ if unreadable => (ResultOutcome::NotEvaluated, Some(Doubt::Unreadable)),
         (Some(_), _) if value == Field::Missing => (ResultOutcome::NotEvaluated, Some(Doubt::NoValue)),
+        (Some(_), _) if lower == Field::Missing && upper == Field::Missing => {
+            (ResultOutcome::NotEvaluated, Some(Doubt::NoLimits))
+        }
         (Some(outcome), _) => (outcome, None),
         (None, Field::Text(d)) => (ResultOutcome::NotEvaluated, Some(Doubt::UnknownDecision(d))),
         (None, _) => (ResultOutcome::NotEvaluated, Some(Doubt::NoDecision)),
     };
     Finding {
-        name: string(row, "characteristic"),
-        id: string(row, "id"),
+        name,
+        id,
         outcome,
         doubt,
-        unit: string(row, "unit"),
+        unit,
         value,
         nominal,
         lower,
         upper,
         uncertainty,
         calculated,
-        declared: match string(row, "uncertainty_kind") {
-            Field::Text(kind) if kind == "declared" => Some(true),
-            Field::Text(kind) if kind == "calculated" => Some(false),
-            _ => None,
-        },
-        reason: string(row, "reason"),
-        next: string(row, "next_step"),
-        size_from: string(row, "size_from"),
+        origin,
+        reason,
+        next,
+        size_from,
         left_out: whole(member(row, "left_out")),
         claimed: flag(row, "claimed"),
         provisional: flag(row, "provisional"),
@@ -205,11 +243,14 @@ fn read_one(row: &CValue) -> Finding {
 }
 
 /// The results of an answer, those that need attention first and otherwise in its order.
-fn read(answer: &CValue) -> Option<Vec<Finding>> {
+fn read(answer: &CValue) -> Option<(Vec<Finding>, bool)> {
     let Some(CValue::Arr(rows)) = member(answer, "results") else { return None };
     let mut all: Vec<_> = rows.iter().map(read_one).collect();
     all.sort_by_key(Finding::rank);
-    Some(all)
+    let more = member(answer, "results_total")
+        .is_some_and(|n| whole(Some(n)).is_none_or(|n| usize::try_from(n).is_ok_and(|n| n > rows.len())));
+    let cut = more || !matches!(member(answer, "complete"), None | Some(CValue::Bool(true)));
+    Some((all, cut))
 }
 
 fn count(n: usize) -> UiNumber {
@@ -232,21 +273,27 @@ pub(crate) fn panel(findings: Arc<Mutex<Findings>>) -> Result<PanelDecl, Desktop
             let (soft, ground) = (UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
             ui.heading("title", title.clone(), None);
             let warn = UiStyleToken::StatusStale;
-            let all = match &findings.known {
+            let (all, cut) = match &findings.known {
                 Known::NotListed => return ui.text("none", none.clone(), soft, ground),
                 Known::Unreadable => return ui.text("no_list", no_list.clone(), warn, ground),
                 Known::Changed => return ui.text("changed", changed.clone(), warn, ground),
-                Known::Listed(all) if all.is_empty() => {
+                Known::Listed { all, cut: false } if all.is_empty() => {
                     let line = say(ui, "empty", &Args::new());
                     return ui.text("empty", line, soft, ground);
                 }
-                Known::Listed(all) => all,
+                Known::Listed { all, cut } => (all, *cut),
             };
+            for (id, _) in [("unsure", findings.unsure), ("not_all", cut)].into_iter().filter(|(_, on)| *on) {
+                let line = say(ui, id, &Args::new());
+                ui.text(id, line, warn, ground);
+            }
             let open = all.iter().filter(|f| f.needs_attention()).count();
             let everything = findings.everything || open == 0;
             let filter = say(ui, "filter", &Args::new());
             ui.ax_group("filter", filter, "enabled", |ui| {
-                for (id, n, on) in [("attention", open, !everything), ("all", all.len(), everything)] {
+                let buttons = [("attention", open, !everything), ("all", all.len(), everything)];
+                // Without anything to look at there is one list.
+                for (id, n, on) in buttons.into_iter().filter(|(id, n, _)| *id == "all" || *n > 0) {
                     let label = say(ui, id, &Args::new().with_ui_number("count", count(n)));
                     let (ink, under) = if on {
                         (UiStyleToken::BrandOnAccent, UiStyleToken::BrandAccent)
@@ -330,15 +377,24 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     let with_unit = |v: &str| if unit.is_empty() { v.to_string() } else { format!("{v} {unit}") };
     let args = |v: String| Args::new().with_text("u", with_unit(&v));
     // Whoever reads one that was not calculated must see what the calculation gives.
-    let uncertainty = match (f.uncertainty.words(ui), f.declared, f.calculated.words(ui)) {
+    let uncertainty = match (f.uncertainty.words(ui), f.origin, f.calculated.words(ui)) {
         (None, _, None) => say(ui, "no_u", &Args::new()),
         (None, _, Some(c)) => say(ui, "u", &args(c)),
-        (Some(u), Some(false), None) => say(ui, "u", &args(u)),
-        (Some(u), Some(false), Some(c)) if c == u => say(ui, "u", &args(u)),
-        (Some(u), Some(true), Some(c)) => say(ui, "u_declared_and", &args(u).with_text("calculated", with_unit(&c))),
-        (Some(u), Some(true), None) => say(ui, "u_declared", &args(u)),
-        (Some(u), _, Some(c)) => say(ui, "u_unsaid_and", &args(u).with_text("calculated", with_unit(&c))),
-        (Some(u), None, None) => say(ui, "u_unsaid", &args(u)),
+        (Some(u), Origin::Calculated, None) => say(ui, "u", &args(u)),
+        (Some(u), Origin::Calculated, Some(c)) if c == u => say(ui, "u", &args(u)),
+        (Some(u), Origin::Declared, Some(c)) => {
+            say(ui, "u_declared_and", &args(u).with_text("calculated", with_unit(&c)))
+        }
+        (Some(u), Origin::Declared, None) => say(ui, "u_declared", &args(u)),
+        (Some(u), Origin::Calculated, Some(c)) => {
+            say(ui, "u_calculated_twice", &args(u).with_text("calculated", with_unit(&c)))
+        }
+        (Some(u), Origin::Unsaid, Some(c)) => say(ui, "u_unsaid_and", &args(u).with_text("calculated", with_unit(&c))),
+        (Some(u), Origin::Unreadable, Some(c)) => {
+            say(ui, "u_unreadable_and", &args(u).with_text("calculated", with_unit(&c)))
+        }
+        (Some(u), Origin::Unreadable, None) => say(ui, "u_unreadable", &args(u)),
+        (Some(u), Origin::Unsaid, None) => say(ui, "u_unsaid", &args(u)),
     };
     let value = match f.value.words(ui) {
         Some(v) if unit.is_empty() => say(ui, "value_no_unit", &Args::new().with_text("value", v)),
@@ -361,11 +417,15 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::Outdated) => line("doubt_outdated", Args::new(), ink),
         Some(Doubt::Unreadable) => line("doubt_unreadable", Args::new(), ink),
         Some(Doubt::NoValue) => line("doubt_no_value", Args::new(), ink),
+        Some(Doubt::NoLimits) => line("doubt_no_limits", Args::new(), ink),
         Some(Doubt::NoDecision) => line("doubt_no_decision", Args::new(), ink),
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
     }
+    // What the project says about a decision that is not shown does not explain what is shown.
+    let refused = f.doubt.is_some() && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
     match reason {
+        Some(reason) if refused => line("reason_before", Args::new().with_text("reason", reason), soft),
         Some(reason) => line("reason", Args::new().with_text("reason", reason), ink),
         // A missing reason is a gap in the answer, and the person learns of it.
         None if f.doubt.is_none() && !matches!(f.outcome, ResultOutcome::Conforms | ResultOutcome::Nonconforms) => {
@@ -374,7 +434,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         None => {}
     }
     if let Some(next) = next {
-        line("next", Args::new().with_text("next", next), ink);
+        line(if refused { "next_before" } else { "next" }, Args::new().with_text("next", next), ink);
     }
     match f.left_out {
         Some(0) => {}
@@ -395,8 +455,10 @@ impl Session {
         let all = read(answer);
         let known = all.is_some();
         let mut findings = lock(&self.findings);
-        findings.known = all.map_or(Known::Unreadable, Known::Listed);
+        findings.known = all.map_or(Known::Unreadable, |(all, cut)| Known::Listed { all, cut });
         findings.more = 0;
+        drop(findings);
+        self.scroll_panel(FINDINGS_PANEL_ID, [0., f32::MAX]);
         known
     }
 
@@ -422,53 +484,77 @@ mod tests {
 
     #[test]
     fn a_good_result_needs_a_value_a_known_decision_and_to_be_current() {
-        let answer = br#"{"results":[
-            {"characteristic":"good","value":"1","decision":"CONFORMS","new_field":7},
-            {"characteristic":"old","value":"1","decision":"CONFORMS","outdated":true},
-            {"characteristic":"old in words","value":"1","decision":"CONFORMS","outdated":"true"},
-            {"characteristic":"old by elements","value":"1","decision":"CONFORMS","outdated":["a"]},
-            {"characteristic":"empty","decision":"CONFORMS"},
-            {"characteristic":"dash","value":"-","decision":"CONFORMS"},
-            {"characteristic":"no number","value":"NaN","decision":"CONFORMS"},
-            {"characteristic":"number","value":1,"decision":"CONFORMS"},
-            {"characteristic":"odd limit","value":"1","lower":"0","upper":2,"decision":"CONFORMS"},
-            {"characteristic":"claimed","value":"1","decision":"CONFORMS","claimed":"yes"},
-            {"characteristic":"points","value":"1","decision":"CONFORMS","left_out":"3"},
-            {"characteristic":"points unread","value":"1","decision":"CONFORMS","left_out":["a"]},
-            {"characteristic":"bad gauge","decision":"NONCONFORMS"},
-            {"characteristic":"bad unread","value":9,"decision":"NONCONFORMS"},
-            {"characteristic":"strange","value":"1","decision":"PROBABLY"},
-            {"characteristic":"open","value":"1","decision":"NOT_DECIDABLE"},
-            {"characteristic":"bad","value":"9","decision":"NONCONFORMS"}]}"#;
-        let text = |f: &Field| if let Field::Text(t) = f { t.clone() } else { String::new() };
-        let all = read(&fid_canon::parse(answer).unwrap()).unwrap();
-        let seen: Vec<_> = all.iter().map(|f| (text(&f.name), f.outcome.as_str())).collect();
-        let expected = [
-            ("bad gauge", "NONCONFORMS"),
-            ("bad unread", "NONCONFORMS"),
-            ("bad", "NONCONFORMS"),
-            ("open", "NOT_DECIDABLE"),
-            ("old", "STALE"),
-            ("old in words", "STALE"),
-            ("old by elements", "STALE"),
-            ("empty", "NOT_EVALUATED"),
-            ("dash", "NOT_EVALUATED"),
-            ("no number", "NOT_EVALUATED"),
-            ("number", "NOT_EVALUATED"),
-            ("odd limit", "NOT_EVALUATED"),
-            ("strange", "NOT_EVALUATED"),
-            ("claimed", "CONFORMS"),
-            ("points", "CONFORMS"),
-            ("points unread", "CONFORMS"),
-            ("good", "CONFORMS"),
+        // Whole but for what is named, which each time makes it something to look at.
+        let row = |name: &str, change: &[(&str, &str)]| {
+            let whole = [("value", "\"1\""), ("unit", "\"mm\""), ("upper", "\"2\""), ("uncertainty", "\"0.1\"")];
+            let mut all = BTreeMap::from(whole);
+            all.extend([("uncertainty_kind", "\"calculated\""), ("decision", "\"CONFORMS\"")]);
+            all.extend(change.iter().copied());
+            let pairs = all.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect::<Vec<_>>().join(",");
+            read_one(&fid_canon::parse(format!("{{\"characteristic\":\"{name}\",{pairs}}}").as_bytes()).unwrap())
+        };
+        let good = row("good", &[("new_field", "7"), ("outdated", "false"), ("left_out", "0")]);
+        assert!(good.outcome == ResultOutcome::Conforms && !good.needs_attention());
+        let cases: [(&str, &str, &str); 28] = [
+            ("outdated", "true", "STALE"),
+            ("outdated", "\"true\"", "STALE"),
+            ("outdated", "[\"a\"]", "STALE"),
+            ("value", "null", "NOT_EVALUATED"),
+            ("value", "\"-\"", "NOT_EVALUATED"),
+            ("value", "\"NaN\"", "NOT_EVALUATED"),
+            ("value", "1", "NOT_EVALUATED"),
+            ("lower", "0", "NOT_EVALUATED"),
+            ("nominal", "0", "NOT_EVALUATED"),
+            ("upper", "null", "NOT_EVALUATED"),
+            ("uncertainty", "0.1", "NOT_EVALUATED"),
+            ("uncertainty_calculated", "0.1", "NOT_EVALUATED"),
+            ("uncertainty_kind", "\"DECLARED\"", "NOT_EVALUATED"),
+            ("unit", "7", "NOT_EVALUATED"),
+            ("reason", "7", "NOT_EVALUATED"),
+            ("next_step", "7", "NOT_EVALUATED"),
+            ("size_from", "7", "NOT_EVALUATED"),
+            ("id", "7", "NOT_EVALUATED"),
+            ("decision", "null", "NOT_EVALUATED"),
+            ("decision", "\"PROBABLY\"", "NOT_EVALUATED"),
+            ("decision", "\"NOT_DECIDABLE\"", "NOT_DECIDABLE"),
+            ("decision", "\"NONCONFORMS\"", "NONCONFORMS"),
+            ("claimed", "\"yes\"", "CONFORMS"),
+            ("provisional", "true", "CONFORMS"),
+            ("left_out", "\"3\"", "CONFORMS"),
+            ("left_out", "[\"a\"]", "CONFORMS"),
+            ("unit", "null", "CONFORMS"),
+            ("uncertainty", "null", "CONFORMS"),
         ];
-        assert_eq!(seen, expected.map(|(name, outcome)| (name.to_string(), outcome)));
-        assert_eq!(all.iter().filter(|f| f.needs_attention()).count(), all.len() - 1);
-        let of = |name: &str| all.iter().find(|f| text(&f.name) == name).unwrap();
-        assert_eq!((of("points").left_out, of("points unread").left_out), (Some(3), None));
-        assert_eq!(whole(Some(&CValue::U64(3))), Some(3));
-        assert_eq!(of("odd limit").upper, Field::Unreadable);
-        assert_eq!(of("strange").doubt, Some(Doubt::UnknownDecision("PROBABLY".into())));
+        for (key, v, outcome) in cases {
+            let f = row("case", &[(key, v)]);
+            assert_eq!((f.outcome.as_str(), f.needs_attention()), (outcome, true), "{key}: {v}");
+        }
+        // Bad news stays bad news with a part missing or unreadable.
+        for (key, v) in [("value", "null"), ("value", "9"), ("unit", "7"), ("upper", "null")] {
+            assert_eq!(row("bad", &[("decision", "\"NONCONFORMS\""), (key, v)]).outcome, ResultOutcome::Nonconforms);
+        }
+        assert_eq!(row("points", &[("left_out", "\"3\"")]).left_out, Some(3));
+        assert_eq!((whole(Some(&CValue::U64(3))), whole(Some(&CValue::Num(0.5)))), (Some(3), None));
+
+        // What needs attention is on top, and an answer that is not whole says so.
+        let list = |more: &str| {
+            let answer = format!(
+                r#"{{"results":[{{"id":"a","decision":"PROBABLY"}},{{"id":"b","outdated":true}},
+                {{"id":"c","decision":"NOT_DECIDABLE"}},{{"id":"d","decision":"NONCONFORMS"}}]{more}}}"#
+            );
+            read(&fid_canon::parse(answer.as_bytes()).unwrap()).unwrap()
+        };
+        let ids: Vec<_> = list("").0.into_iter().map(|f| f.id).collect();
+        assert_eq!(ids, ["d", "c", "b", "a"].map(|id| Field::Text(id.into())));
+        let cut = [
+            ("", false),
+            (r#","complete":true,"results_total":4"#, false),
+            (r#","complete":false"#, true),
+            (r#","results_total":"5""#, true),
+        ];
+        for (more, cut) in cut {
+            assert_eq!(list(more).1, cut, "{more}");
+        }
         assert!(read(&CValue::Null).is_none());
     }
 }
