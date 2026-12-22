@@ -8,14 +8,22 @@ Projects and settings stay as they are, on an upgrade and on a removal. That inc
 
 ## Windows
 
-In PowerShell or a command prompt, as an administrator:
+Every program has its own `.msi`. Which programs a computer gets is chosen by which files you roll out, and each one is upgraded and removed by itself. In a batch file, run as an administrator, this installs or upgrades two programs and then removes one of them; the other goes on working:
 
 ```text
-msiexec /i <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v install.log
-msiexec /x <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v remove.log
+msiexec /i <fid file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v fid.log
+msiexec /i <fid-verify file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v verify.log
+msiexec /x <fid-verify file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v remove.log
 ```
 
-The first line installs or upgrades, the second removes. PowerShell does not wait for `msiexec`: start it with `Start-Process msiexec -Wait -PassThru` there and read `ExitCode` of the result.
+A batch file waits until one line is done; two installations at once are refused. PowerShell and a command prompt do not wait for `msiexec`: start it with `Start-Process msiexec -Wait -PassThru` in PowerShell and read `ExitCode` of the result.
+
+Two options can be added to the line that installs. Give them again when you upgrade; the installer does not remember them.
+
+| Option, for example | Meaning |
+|---|---|
+| `INSTALLDIR="D:\Tools\fid"` | the folder of this program; without it `%ProgramFiles%\Fiducial\<program>` |
+| `FID_SHORTCUTS=0` | no entry in the Start menu; `1`, the default, makes one for an app. `fid` and `fid-verify` have none |
 
 | Exit code | Meaning |
 |---|---|

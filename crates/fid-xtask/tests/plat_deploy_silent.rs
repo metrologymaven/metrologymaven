@@ -88,6 +88,8 @@ fn a_contract_of_another_shape_is_refused() {
         ("root = true", "root = 1", "`root`"),
         ("os = \"macos\"", "os = \"windows\"", "`linux` or `macos`"),
         ("format = \"rpm\"", "format = \"deb\"", "listed twice"),
+        ("worked = true", "worked = 1", "`worked`"),
+        ("name = \"INSTALLDIR\"", "name = \"InstallDir\"", "public property"),
         ("systems = \"Ubuntu\"", "system = \"Ubuntu\"", "unknown key"),
         ("\"--log\", \"{log}\"]", "\"--log\"]", "{log}"),
     ] {
@@ -96,6 +98,20 @@ fn a_contract_of_another_shape_is_refused() {
         let errors = format!("{:?}", parse(&text.replace(from, to), &need).unwrap_err());
         assert!(errors.contains(why), "{from}: {errors}");
     }
+}
+
+/// PLAT.DEPLOY.SILENT.WIN: what the script for Windows gets.
+#[test]
+fn the_windows_table_is_there_as_json() {
+    let out = xtask(&["plat-deploy", "silent-contract", "--msi-json"]);
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains(r#""properties":["INSTALLDIR","FID_SHORTCUTS"]"#), "{said}");
+    assert!(said.contains(r#""worked":[0,3010]"#), "{said}");
+    assert!(
+        said.contains(r#""uninstall":["msiexec","/x","{file}","ALLUSERS=1","MSIINSTALLPERUSER=\"\"","/qn""#),
+        "{said}"
+    );
 }
 
 #[test]
@@ -175,6 +191,8 @@ fn every_tier_1_row_has_a_job() {
             "macos-26-aarch64-silent-unattended tier1",
             "ubuntu-24.04-x86_64-silent-unattended tier1",
             "ubuntu-26.04-x86_64-silent-unattended tier1",
+            "windows-10.0.19041-x86_64-silent-msi tier1",
+            "windows-10.0.22000-x86_64-silent-msi tier1",
         ]
     );
     let matrix = fs::read(repo().join("platform/support-matrix.toml")).unwrap();

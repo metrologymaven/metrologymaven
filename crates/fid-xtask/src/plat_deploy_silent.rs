@@ -1,9 +1,10 @@
 //! `cargo xtask plat-deploy silent-contract [--check]` and `silent-jobs`: the contract of unattended
 //! installs (`platform/silent-contract.toml`), its page and its CI jobs (spec node
-//! `PLAT.DEPLOY.SILENT.UNIX`; the Windows table is there for `PLAT.DEPLOY.SILENT.WIN`).
+//! `PLAT.DEPLOY.SILENT.UNIX`, and `PLAT.DEPLOY.SILENT.WIN` for the Windows table).
 //!
 //! The page `docs/deploy/silent-install.md` is a pure function of the contract (D0). What does the
-//! commands and checks them is [`crate::plat_deploy_silent_unix`].
+//! commands and checks them is [`crate::plat_deploy_silent_unix`], and on Windows `packaging/windows/silent.ps1`,
+//! which gets the Windows table from `silent-contract --msi-json`.
 
 use crate::rel::pkg::{self, write_file};
 use fid_canon::{to_canonical_bytes, CValue};
@@ -20,6 +21,7 @@ const MATRIX: &str = "platform/support-matrix.toml";
 const SCHEMA: i64 = 1;
 
 pub const USAGE: &str = "usage: cargo xtask plat-deploy silent-contract [--check] [--contract <file>] [--plan <file>] [--page <file>]\n       \
+     cargo xtask plat-deploy silent-contract --msi-json [--contract <file>]\n       \
      cargo xtask plat-deploy silent-jobs --phase <P> [--matrix <file>] [--runners <file>]";
 
 /// What `rel pkg-linux` and `rel pkg-mac` build: OS family and format.
@@ -66,11 +68,28 @@ pub struct Row {
     pub uninstall: Vec<String>,
 }
 
+/// A property of every `.msi`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: String,
+    pub example: String,
+    pub meaning: String,
+}
+
+/// An exit code of Windows Installer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsiCode {
+    pub code: u32,
+    pub worked: bool,
+    pub meaning: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contract {
     pub msi_install: Vec<String>,
     pub msi_uninstall: Vec<String>,
-    pub msi_codes: Vec<(i64, String)>,
+    pub msi_properties: Vec<Property>,
+    pub msi_codes: Vec<MsiCode>,
     pub wrapper: Vec<String>,
     pub unpack: Vec<String>,
     pub rows: Vec<Row>,
@@ -139,13 +158,28 @@ pub fn parse(source: &str, formats: &BTreeSet<(String, String)>) -> Result<Contr
         argv(t, key, at)?.ok_or_else(|| ContractError::MissingCommand { format: format.to_string(), kind: key })
     };
     let msi = table(&doc, "msi").map_err(one)?;
-    only(msi, &["install", "uninstall", "exit_code"], "msi").map_err(one)?;
+    only(msi, &["install", "uninstall", "exit_code", "property"], "msi").map_err(one)?;
+    let mut properties = Vec::new();
+    for row in rows(msi, "property", "msi").map_err(one)? {
+        only(row, &["name", "example", "meaning"], "msi.property").map_err(one)?;
+        let field = |key: &str| text(row, key, "msi.property").map_err(one);
+        let p = Property { name: field("name")?, example: field("example")?, meaning: field("meaning")? };
+        // Windows Installer takes only those in capital letters from a command line.
+        let public = p.name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+        if !public || !p.example.starts_with(&format!("{}=", p.name)) {
+            return Err(one(bad(format!("msi.property: {} is not a public property with an example", p.name))));
+        }
+        properties.push(p);
+    }
     let mut codes = Vec::new();
     for row in rows(msi, "exit_code", "msi").map_err(one)? {
-        only(row, &["code", "meaning"], "msi.exit_code").map_err(one)?;
-        let code = row.get("code").and_then(toml::Value::as_integer);
-        let code = code.ok_or_else(|| one(bad("msi.exit_code: `code` must be a number")))?;
-        codes.push((code, text(row, "meaning", "msi.exit_code").map_err(one)?));
+        only(row, &["code", "worked", "meaning"], "msi.exit_code").map_err(one)?;
+        let code = row.get("code").and_then(toml::Value::as_integer).and_then(|c| u32::try_from(c).ok());
+        codes.push(MsiCode {
+            code: code.ok_or_else(|| one(bad("msi.exit_code: `code` must be a number")))?,
+            worked: flag(row, "worked", "msi.exit_code").map_err(one)?,
+            meaning: text(row, "meaning", "msi.exit_code").map_err(one)?,
+        });
     }
     let unix = table(&doc, "unix").map_err(one)?;
     only(unix, &["wrapper", "unpack", "row"], "unix").map_err(one)?;
@@ -197,6 +231,7 @@ pub fn parse(source: &str, formats: &BTreeSet<(String, String)>) -> Result<Contr
     Ok(Contract {
         msi_install: words(msi, "install", "windows msi")?,
         msi_uninstall: words(msi, "uninstall", "windows msi")?,
+        msi_properties: properties,
         msi_codes: codes,
         wrapper,
         unpack: words(unix, "unpack", "unix")?,
@@ -275,16 +310,34 @@ pub fn render(c: &Contract) -> String {
          wrote for the whole computer.\n\n\
          ## Windows\n\n",
     );
-    let msi = |words: &[String], log: &str| words.join(" ").replace("{file}", "<file>.msi").replace("{log}", log);
-    out.push_str("In PowerShell or a command prompt, as an administrator:\n\n```text\n");
-    out.push_str(&format!("{}\n{}\n```\n\n", msi(&c.msi_install, "install.log"), msi(&c.msi_uninstall, "remove.log")));
+    let msi = |words: &[String], file: &str, log: &str| words.join(" ").replace("{file}", file).replace("{log}", log);
     out.push_str(
-        "The first line installs or upgrades, the second removes. PowerShell does not wait for `msiexec`: start it \
-         with `Start-Process msiexec -Wait -PassThru` there and read `ExitCode` of the result.\n\n\
-         | Exit code | Meaning |\n|---|---|\n",
+        "Every program has its own `.msi`. Which programs a computer gets is chosen by which files you roll out, and \
+         each one is upgraded and removed by itself. In a batch file, run as an administrator, this installs or \
+         upgrades two programs and then removes one of them; the other goes on working:\n\n```text\n",
     );
-    for (code, meaning) in &c.msi_codes {
-        out.push_str(&format!("| {code} | {meaning} |\n"));
+    for (words, file, log) in [
+        (&c.msi_install, "<fid file>.msi", "fid.log"),
+        (&c.msi_install, "<fid-verify file>.msi", "verify.log"),
+        (&c.msi_uninstall, "<fid-verify file>.msi", "remove.log"),
+    ] {
+        out.push_str(&format!("{}\n", msi(words, file, log)));
+    }
+    out.push_str(
+        "```\n\n\
+         A batch file waits until one line is done; two installations at once are refused. PowerShell and a command \
+         prompt do not wait for `msiexec`: start it with `Start-Process msiexec -Wait -PassThru` in PowerShell and read \
+         `ExitCode` of the result.\n\n\
+         Two options can be added to the line that installs. Give them again when you upgrade; the installer does \
+         not remember them.\n\n\
+         | Option, for example | Meaning |\n|---|---|\n",
+    );
+    for p in &c.msi_properties {
+        out.push_str(&format!("| `{}` | {} |\n", p.example, p.meaning));
+    }
+    out.push_str("\n| Exit code | Meaning |\n|---|---|\n");
+    for c in &c.msi_codes {
+        out.push_str(&format!("| {} | {} |\n", c.code, c.meaning));
     }
     out.push_str(
         "\n## Linux and macOS\n\n\
@@ -310,7 +363,23 @@ pub fn render(c: &Contract) -> String {
     out
 }
 
-/// One CI job per Tier 1 row for Linux and macOS, in the form of `plat-matrix jobs`, so that
+/// The Windows table for `packaging/windows/silent.ps1`: the commands, the names of the properties and the
+/// exit codes of success.
+pub fn msi_json(c: &Contract) -> Result<Vec<u8>, String> {
+    let list = |words: &[String]| CValue::Arr(words.iter().cloned().map(CValue::Str).collect());
+    let names: Vec<String> = c.msi_properties.iter().map(|p| p.name.clone()).collect();
+    let worked = c.msi_codes.iter().filter(|c| c.worked).map(|c| CValue::Num(f64::from(c.code))).collect();
+    let rows = [
+        ("install", list(&c.msi_install)),
+        ("uninstall", list(&c.msi_uninstall)),
+        ("properties", list(&names)),
+        ("worked", CValue::Arr(worked)),
+    ];
+    let doc = CValue::Obj(rows.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    to_canonical_bytes(&doc).map_err(|e| e.code().to_string())
+}
+
+/// One CI job per Tier 1 row, in the form of `plat-matrix jobs`, so that
 /// `plat-matrix gate` blocks a release when one did not pass.
 pub fn jobs(matrix: &[u8], runners: &str, phase: Phase) -> Result<Vec<u8>, String> {
     let matrix = matrix::parse(matrix).map_err(|e| format!("{e:?}"))?;
@@ -318,7 +387,7 @@ pub fn jobs(matrix: &[u8], runners: &str, phase: Phase) -> Result<Vec<u8>, Strin
     let runners = runners.get("runner").and_then(toml::Value::as_array).ok_or("no [[runner]]")?;
     let mut out = Vec::new();
     for row in &matrix.rows {
-        if row.effective(phase) != EffectiveTier::Tier(Tier::Tier1) || family(row.os).is_none() {
+        if row.effective(phase) != EffectiveTier::Tier(Tier::Tier1) {
             continue;
         }
         let field = |r: &toml::Value, k: &str| r.get(k).and_then(toml::Value::as_str).map(str::to_string);
@@ -331,7 +400,7 @@ pub fn jobs(matrix: &[u8], runners: &str, phase: Phase) -> Result<Vec<u8>, Strin
         });
         let (os, arch) = (row.os.as_str(), row.arch.as_str());
         let (version, runner) = found.ok_or_else(|| format!("MissingRunner {{ os: {os}, arch: {arch} }}"))?;
-        let kind = "silent-unattended";
+        let kind = if row.os == OsFamily::Windows { "silent-msi" } else { "silent-unattended" };
         let id = format!("{os}-{version}-{arch}-{kind}");
         let fields = [
             ("arch", arch),
@@ -381,11 +450,15 @@ pub fn cli(cmd: &str, args: &[String]) -> ExitCode {
     };
     let (mut contract, mut page) = (PathBuf::from(CONTRACT), PathBuf::from(PAGE));
     let (mut matrix, mut runners) = (PathBuf::from(MATRIX), PathBuf::from(RUNNERS));
-    let (mut plan, mut phase, mut check) = (None, None, false);
+    let (mut plan, mut phase, mut check, mut for_msi) = (None, None, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if cmd == "silent-contract" && a == "--check" {
             check = true;
+            continue;
+        }
+        if cmd == "silent-contract" && a == "--msi-json" {
+            for_msi = true;
             continue;
         }
         match (cmd, a.as_str(), it.next()) {
@@ -398,7 +471,12 @@ pub fn cli(cmd: &str, args: &[String]) -> ExitCode {
             _ => return usage(),
         }
     }
-    let done = if cmd == "silent-contract" {
+    let done = if for_msi {
+        let json = |c: &Contract| {
+            msi_json(c).and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())).map_err(|e| vec![bad(e)])
+        };
+        load(&contract, None).and_then(|c| json(&c))
+    } else if cmd == "silent-contract" {
         contract_run(&contract, plan.as_deref(), &page, check)
     } else {
         let Some(phase) = phase else { return usage() };

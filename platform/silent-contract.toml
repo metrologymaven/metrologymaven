@@ -9,27 +9,42 @@
 # it did not, and writes a log to the file that the caller names.
 schema_version = 1
 
-# PLAT.DEPLOY.SILENT.WIN is not finished. One .msi holds one program, so "which apps" is which .msi files
-# are installed; properties for a set of apps and for shortcuts do not exist and are not promised here.
+# One .msi holds one program: which programs a computer gets is which .msi files are rolled out (D-117).
+# packaging/windows/silent.ps1 runs these commands in CI.
 [msi]
 install = ["msiexec", "/i", "{file}", "ALLUSERS=1", "MSIINSTALLPERUSER=\"\"", "/qn", "/norestart", "/l*v", "{log}"]
 uninstall = ["msiexec", "/x", "{file}", "ALLUSERS=1", "MSIINSTALLPERUSER=\"\"", "/qn", "/norestart", "/l*v", "{log}"]
 
-# From the documentation of Windows Installer. 0 and 1603 are what the package tests see.
+# The same in every .msi. The installer does not remember them for an upgrade.
+[[msi.property]]
+name = "INSTALLDIR"
+example = 'INSTALLDIR="D:\Tools\fid"'
+meaning = 'the folder of this program; without it `%ProgramFiles%\Fiducial\<program>`'
+
+[[msi.property]]
+name = "FID_SHORTCUTS"
+example = "FID_SHORTCUTS=0"
+meaning = "no entry in the Start menu; `1`, the default, makes one for an app. `fid` and `fid-verify` have none"
+
+# From the documentation of Windows Installer. The tests see 0 and 1603.
 [[msi.exit_code]]
 code = 0
+worked = true
 meaning = "it worked"
 
 [[msi.exit_code]]
 code = 3010
+worked = true
 meaning = "it worked, and Windows has to be restarted"
 
 [[msi.exit_code]]
 code = 1603
+worked = false
 meaning = "it failed; also: a newer version is installed"
 
 [[msi.exit_code]]
 code = 1618
+worked = false
 meaning = "another installation is running; try again later"
 
 # On Linux and macOS the commands run through packaging/fid-unattended.sh, which writes the log.

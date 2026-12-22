@@ -34,6 +34,7 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
                      --settings <settings-manifest.json> [--json <out>] [--md <out>] [--check]\n       \
                      cargo xtask plat-deploy silent-contract [--check] [--contract <file>] [--plan <file>] \
                      [--page <file>]\n       \
+                     cargo xtask plat-deploy silent-contract --msi-json [--contract <file>]\n       \
                      cargo xtask plat-deploy silent-jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
                      cargo xtask plat-deploy silent-unix --package <file> --logs <dir> [--contract <file>] \
                      [--wrapper <file>] [--timeout <seconds>] [--machine-dir <dir>]\n       \
