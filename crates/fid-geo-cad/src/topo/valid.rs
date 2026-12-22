@@ -51,8 +51,10 @@
 //!   retraced side made of two edges, and any contact of two loops are still reported.
 //!   *Slits.* An edge that a loop runs out and back along (a sphere's seam through a pole, a
 //!   cut into a face) touches itself all along: contacts of its two uses do not count, and
-//!   where such an edge ends, neither does a contact of two segments that both end at that vertex
-//!   and, cut back to the tolerance, no longer touch.
+//!   where such an edge ends, neither does a contact of two segments that reach coedge ends joined
+//!   there (the loop goes from one to the other, or they are the same end of a slit, step by
+//!   step) and, cut back to the tolerance, no longer touch. Another edge that passes there, or a
+//!   second visit of the loop to the vertex, is still reported.
 //! - **DanglingEdge** (REQ-003). A body is *declared solid* when at least one of its shells is
 //!   declared closed. In a solid body an edge with fewer than two coedges is dangling; `uses`
 //!   is its coedge count. (Such an edge lies in an open shell of the body: the builder refuses
@@ -581,54 +583,98 @@ impl Metric<'_> {
         !(beyond_i || beyond_j)
     }
 
-    /// Whether both segments end at `vertex` and meet nowhere farther from it than the
-    /// tolerance.
-    fn only_at(&self, vertex: [f64; 3], g: &Seg, h: &Seg) -> bool {
+    /// Whether segments `i` and `j` reach the given ends of their coedges, which lie at `vertex`,
+    /// and meet nowhere farther from it than the tolerance.
+    fn only_at(&self, vertex: [f64; 3], segs: &[Seg], i: (usize, bool), j: (usize, bool)) -> bool {
+        let (Some(g), Some(h)) = (segs.get(i.0), segs.get(j.0)) else { return false };
         // The part of a segment beyond the vertex, or no such end.
-        let beyond = |s: &Seg| {
-            if self.close(vertex, &s.b, &s.b) {
-                Some(self.cut(vertex, &s.a, &s.b).map(|m| (s.a, m)))
-            } else if self.close(vertex, &s.a, &s.a) {
-                Some(self.cut(vertex, &s.b, &s.a).map(|m| (s.b, m)))
-            } else {
-                None
-            }
+        let beyond = |(k, end): (usize, bool), s: &Seg| {
+            let (far, near) = if end { (&s.a, &s.b) } else { (&s.b, &s.a) };
+            let rest: &mut dyn Iterator<Item = &Seg> =
+                if end { &mut segs.iter().skip(k + 1) } else { &mut segs.iter().take(k).rev() };
+            let reaches = self.close(vertex, near, near)
+                && rest.take_while(|t| t.coedge == s.coedge).all(|t| self.close(vertex, &t.a, &t.b));
+            reaches.then(|| self.cut(vertex, far, near).map(|m| (*far, m)))
         };
-        let (Some(x), Some(y)) = (beyond(g), beyond(h)) else { return false };
+        let (Some(x), Some(y)) = (beyond(i, g), beyond(j, h)) else { return false };
         !(x.is_some_and(|(p, q)| segments_meet(&p, &q, &h.a, &h.b))
             || y.is_some_and(|(p, q)| segments_meet(&g.a, &g.b, &p, &q)))
     }
 }
 
-/// The edges that a loop of the face uses twice.
+/// The edges that a loop of the face uses twice, and what joins at their ends.
 #[derive(Default)]
 struct Slits {
     /// The two coedges, smaller first.
     uses: BTreeSet<(CoedgeIx, CoedgeIx)>,
-    /// Loop position and point of their ends.
-    ends: Vec<(usize, [f64; 3])>,
+    /// The coedge ends (`true`: the end) that join at an end of such an edge, by the joint: the
+    /// loop goes from one to the next, or both are the same end of a slit.
+    ends: BTreeMap<(CoedgeIx, bool), usize>,
+    /// Where each joint lies.
+    at: Vec<[f64; 3]>,
 }
 
 impl Slits {
     fn of(body: &Body, loops: &[LoopIx]) -> Slits {
         let mut out = Slits::default();
-        for (pos, l) in loops.iter().enumerate() {
-            let mut first: BTreeMap<EdgeIx, CoedgeIx> = BTreeMap::new();
-            for &c in body.r#loop(*l).map_or(&[][..], |l| l.coedges()) {
+        for l in loops {
+            let cs = body.r#loop(*l).map_or(&[][..], |l| l.coedges());
+            // The other use of the edge at each position.
+            let mut twin: Vec<Option<usize>> = vec![None; cs.len()];
+            let mut first: BTreeMap<EdgeIx, usize> = BTreeMap::new();
+            for (k, &c) in cs.iter().enumerate() {
                 let Some(e) = body.coedge(c).map(|c| c.edge()) else { continue };
-                let Some(o) = first.insert(e, c) else { continue };
-                out.uses.insert(if o < c { (o, c) } else { (c, o) });
-                out.ends.extend([false, true].into_iter().filter_map(|end| Some((pos, coedge_point(body, c, end)?))));
+                let Some(o) = first.insert(e, k) else { continue };
+                if let (Some(&d), Some(x)) = (cs.get(o), twin.get_mut(o)) {
+                    *x = Some(k);
+                    out.uses.insert(if d < c { (d, c) } else { (c, d) });
+                }
+                if let Some(x) = twin.get_mut(k) {
+                    *x = Some(o);
+                }
+            }
+            let sense = |k: usize| cs.get(k).and_then(|&c| body.coedge(c)).map(|c| c.sense());
+            for (k, &c) in cs.iter().enumerate() {
+                if twin.get(k).copied().flatten().is_none() {
+                    continue;
+                }
+                for end in [false, true] {
+                    if out.ends.contains_key(&(c, end)) {
+                        continue;
+                    }
+                    let Some(at) = coedge_point(body, c, end) else { continue };
+                    // Everything that hangs together here.
+                    let mut todo = vec![(k, end)];
+                    while let Some((k, end)) = todo.pop() {
+                        let Some(&c) = cs.get(k) else { continue };
+                        if out.ends.insert((c, end), out.at.len()).is_some() {
+                            continue;
+                        }
+                        let n = cs.len();
+                        todo.push(if end { ((k + 1) % n, false) } else { ((k + n - 1) % n, true) });
+                        if let Some(t) = twin.get(k).copied().flatten() {
+                            todo.push((t, end == (sense(t) == sense(k))));
+                        }
+                    }
+                    out.at.push(at);
+                }
             }
         }
         out
     }
 
-    /// Whether a contact of the segments is a slit's own (module docs).
-    fn allow(&self, m: &Metric<'_>, g: &Seg, h: &Seg) -> bool {
+    /// Whether a contact of segments `i` and `j` is a slit's own (module docs).
+    fn allow(&self, m: &Metric<'_>, segs: &[Seg], i: usize, j: usize) -> bool {
+        let (Some(g), Some(h)) = (segs.get(i), segs.get(j)) else { return false };
         let pair = if g.coedge < h.coedge { (g.coedge, h.coedge) } else { (h.coedge, g.coedge) };
+        let ends = |c: CoedgeIx| [false, true].map(|end| self.ends.get(&(c, end)).map(|&at| (at, end)));
         self.uses.contains(&pair)
-            || (g.loop_pos == h.loop_pos && self.ends.iter().any(|&(pos, at)| pos == g.loop_pos && m.only_at(at, g, h)))
+            || ends(g.coedge).iter().flatten().any(|&(at, x)| {
+                ends(h.coedge)
+                    .iter()
+                    .flatten()
+                    .any(|&(b, y)| at == b && self.at.get(at).is_some_and(|&p| m.only_at(p, segs, (i, x), (j, y))))
+            })
     }
 }
 
@@ -681,7 +727,7 @@ fn face_intersections(ix: &TrimIndex, metric: Option<&Metric<'_>>, slits: &Slits
                 segments_meet(&g.a, &g.b, &s.a, &s.b)
             };
             let corner = |m: &Metric<'_>| m.corner(&segs, &next, i, j) || m.corner(&segs, &next, j, i);
-            if meet && !metric.is_some_and(|m| corner(m) || slits.allow(m, g, s)) {
+            if meet && !metric.is_some_and(|m| corner(m) || slits.allow(m, &segs, i, j)) {
                 hit.insert(g.loop_pos);
                 hit.insert(s.loop_pos);
             }
