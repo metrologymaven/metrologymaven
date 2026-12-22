@@ -167,21 +167,29 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
     edit = tomllib.loads((root / "edit.toml").read_text(encoding="utf-8"))["op"]
     need(len(edit) == 1 and edit[0]["kind"] == "cut", "The edit list is more than one cut.")
     segment = edit[0]["segment"].removeprefix("sha256:")
-    record = root / "segments" / f"{segment}.segment.json"
-    need(sha(root / "media.webm") == segment, "The video is not the recorded segment.")
-    need(sha(root / "segments" / f"{segment}.webm") == segment, "The stored segment is damaged.")
-    pair = {"segment": f"sha256:{segment}", "manifest": f"sha256:{sha(record)}"}
-    recordings = [b["recording_id"] for b in events("capture.attach_segment")
-                  if {k: b[k] for k in pair} == pair]
-    need(len(recordings) == 1, "The journal does not attach this segment once.")
-
     track = root / "viewtrack" / "animation.json"
+    record = root / "encoding.json"
+    outside = record.exists()  # encoded by tools/video-encode (D-073), not a segment of the journal
+    need(sha(root / "media.webm") == segment, "The video is not the file that the edit list names.")
+    if outside:
+        need(not (root / "segments").exists(), "The package has a recorded segment and an encoded file.")
+        out += encoding_faults(root, track, json.loads(record.read_text(encoding="utf-8")))
+    else:
+        record = root / "segments" / f"{segment}.segment.json"
+        need(sha(root / "segments" / f"{segment}.webm") == segment, "The stored segment is damaged.")
+        pair = {"segment": f"sha256:{segment}", "manifest": f"sha256:{sha(record)}"}
+        recordings = [b["recording_id"] for b in events("capture.attach_segment")
+                      if {k: b[k] for k in pair} == pair]
+        need(len(recordings) == 1, "The journal does not attach this segment once.")
+
     shown = json.loads(track.read_text(encoding="utf-8"))
     # The very command that made this frame manifest must have made this segment, and no other one.
     made = [b for b in events("capture.render_animation") if b["manifest_digest"] == f"sha256:{sha(track)}"]
-    need(len(made) == 1 and [made[0].get("recording_id")] == recordings
-         and [{k: s[k] for k in pair} for s in made[0]["segments"]] == [pair],
-         "The journal does not say that this frame manifest and this segment are one recording.")
+    need(len(made) == 1, "The journal does not name this frame manifest once.")
+    if not outside:
+        need(len(made) == 1 and [made[0].get("recording_id")] == recordings
+             and [{k: s[k] for k in pair} for s in made[0]["segments"]] == [pair],
+             "The journal does not say that this frame manifest and this segment are one recording.")
     need(f"sha256:{sha(root / 'poster.png')}" in {f["image"] for f in shown["frames"]},
          "The poster is not a frame of the video.")
     whole = about(track, record)
@@ -193,13 +201,42 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
     return out
 
 
+# What tools/video-encode is allowed to have been (D-073). Its limits are part of the claim on the page.
+ENCODER = {"name": "rav1e", "version": "0.8.1"}
+LIMITS = {"limit_min_psnr_db": "40.00", "limit_worst_block": "12.00"}
+
+
+def encoding_faults(root: Path, track: Path, r: dict) -> list[str]:
+    """Whether encoding.json is about this file and these frames. The comparison of the pictures is
+    the tool's: it needs the frames themselves, which are too large for the package."""
+    out = []
+    media, shown = root / "media.webm", json.loads(track.read_text(encoding="utf-8"))
+    listed = "\n".join(f["image"] for f in shown["frames"])
+    if r["format"] != "video-encoding@1" or {k: r["encoder"][k] for k in ENCODER} != ENCODER:
+        out.append("The encoding record is of another tool.")
+    if r["output"] != {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size}:
+        out.append("The encoding record is of another file.")
+    if r["input"] != {"manifest": f"sha256:{sha(track)}", "frame_count": len(shown["frames"]),
+                      "frames_sha256": digest(listed.encode()), "fps": r["input"]["fps"]}:
+        out.append("The encoding record is of other frames.")
+    c = r["compared"]
+    if {k: c[k] for k in LIMITS} != LIMITS or not c["decoder"].startswith("dav1d ") or not (
+            float(c["min_psnr_db"]) >= 40 and 0 <= float(c["worst_block"]) <= 12):
+        out.append("The encoding record does not show that the video matches its frames.")
+    return out
+
+
 def about(track: Path, record: Path) -> dict:
-    """What the page shows, taken from the frame manifest and the segment manifest."""
-    shown = json.loads(track.read_text(encoding="utf-8"))
-    times = [int(t) for t in json.loads(record.read_text(encoding="utf-8"))["frame_mono_ns"]]
-    if len(times) != shown["frame_count"] or len(times) < 2:
-        raise ValueError("the segment does not hold every frame")
-    fps = round((len(times) - 1) * 1e9 / (times[-1] - times[0]))
+    """What the page shows, taken from the frame manifest and the record of the encoded file: the
+    segment manifest or encoding.json."""
+    shown, r = json.loads(track.read_text(encoding="utf-8")), json.loads(record.read_text(encoding="utf-8"))
+    if r["format"] == "video-encoding@1":
+        fps, count = r["input"]["fps"], r["input"]["frame_count"]
+    else:
+        times = [int(t) for t in r["frame_mono_ns"]]
+        fps, count = round((len(times) - 1) * 1e9 / (times[-1] - times[0])), len(times)
+    if count != shown["frame_count"] or count < 2 or fps < 1:
+        raise ValueError("the video does not hold every frame")
     out = {"fps": fps, "animation_sha256": sha(track),
            **{k: shown[k] for k in ["width", "height", "frame_count", "adapter"]}}
     result = ["legend", "field_digest", "colormap_digest"]
@@ -338,6 +375,21 @@ def index(videos: list[dict], page, fcf, d) -> tuple[str, str]:
     return page("/videos/", "Videos", "Videos rendered by the software itself, with the journal and files behind them.", body, d)
 
 
+def made_by(root: Path) -> str:
+    """Who compressed the frames, when it was not Metrology Maven, and how the file was checked."""
+    record = root / "encoding.json"
+    if not record.exists():
+        return ""
+    r = json.loads(record.read_text(encoding="utf-8"))
+    c = r["compared"]
+    return (f'<p>Every frame comes from Metrology Maven. The video file was compressed with {e(r["encoder"]["name"])} '
+            f'{e(r["encoder"]["version"])}, a separate tool that is not part of the software. The finished file was then '
+            "decoded by another program and every picture compared with its frame: compression changes a picture a "
+            f'little, here to {e(c["min_psnr_db"])} dB at worst, and at least 40 dB was asked for. The record of this is '
+            "encoding.json in the ZIP. Repeating the comparison takes the frames, which the software renders again from "
+            "the journal.</p>")
+
+
 def left_out(root: Path, fields: dict) -> str:
     """Says which entries of the journal are there without their data."""
     entries = [read_canonical(x) for x in (root / fields["journal"]).read_text(encoding="utf-8").splitlines()]
@@ -384,7 +436,8 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 {tables}</section>
 <section class="sheet" id="transcript"><h2>Transcript</h2>{transcript}</section>
 <section class="sheet"><h2>Files</h2><ul>{files}<li><a href="{base}/package.zip" download>Everything, as a ZIP</a> (@@PACKAGE_SIZE@@)</li></ul>
-<p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p>
+<p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, {"the record of the encoding" if (root / "encoding.json").exists() else "the recorded segment"}, and the camera of every frame.</p>
+{made_by(root)}
 {left_out(root, f)}
 <p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. You can: replay the journal yourself.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
