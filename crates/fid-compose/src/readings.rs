@@ -38,6 +38,7 @@ impl GaugeRegister for Gauges {
             calibration_due: state.calibration_due().and_then(Date::parse),
             model: state.profile().map(|model_ref| ModelLink { model_ref, accepted: None }),
             entered_by: state.by().0.to_owned(),
+            state: *state.digest(),
         })
     }
 }

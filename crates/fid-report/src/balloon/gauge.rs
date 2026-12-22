@@ -124,6 +124,8 @@ pub struct GaugeRecordView {
     pub model: Option<ModelLink>,
     /// Who entered this state: `human`, `agent` or `script`.
     pub entered_by: String,
+    /// The digest of this state of the entry.
+    pub state: Digest,
 }
 
 /// The gauge register of `UNC.INST.LIB.REG`, read-only.
@@ -154,6 +156,9 @@ pub struct GaugeCheckResult {
     pub calibrated_until: Option<Date>,
     /// Who entered what this answer rests on.
     pub entered_by: String,
+    /// The digest of the state that this answer rests on. If the register is corrected later, a kept answer
+    /// shows it by naming a state that is no longer valid.
+    pub state: Digest,
     /// `None` when no unit was asked for.
     pub max_decimals: Option<u8>,
     pub uncertainty: GaugeUncertainty,
@@ -173,6 +178,7 @@ impl GaugeCheckResult {
             ("entered_by", text(&self.entered_by)),
             ("gauge", text(self.gauge.as_str())),
             ("max_decimals", self.max_decimals.map_or(CValue::Null, |d| CValue::Str(d.to_string()))),
+            ("state", CValue::Str(self.state.to_string())),
             ("status", text(self.status.as_str())),
             ("uncertainty", obj([("class", text(class.as_str())), ("model_ref", model_ref)])),
         ])
@@ -240,6 +246,7 @@ pub fn check(
         calibrated_on: gauge.calibrated_on,
         calibrated_until: gauge.calibration_due,
         entered_by: gauge.entered_by,
+        state: gauge.state,
         max_decimals: unit.map(|u| max_decimals(&gauge.resolution, u, units)).transpose()?,
         uncertainty: match gauge.model {
             Some(ModelLink { model_ref, accepted: Some(class) }) => GaugeUncertainty::Model { model_ref, class },
@@ -393,7 +400,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         (
             "result_schema",
             object(
-                &["calibrated_on", "calibrated_until", "calibration", "entered_by", "gauge", "max_decimals", "status", "uncertainty"],
+                &["calibrated_on", "calibrated_until", "calibration", "entered_by", "gauge", "max_decimals", "state", "status", "uncertainty"],
                 obj([
                     (
                         "calibrated_on",
@@ -415,6 +422,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ]),
                     ),
                     ("entered_by", one_of(&["human", "agent", "script"])),
+                    (
+                        "state",
+                        obj([
+                            ("type", text("string")),
+                            ("pattern", text("^sha256:[0-9a-f]{64}$")),
+                            (
+                                "description",
+                                text("Digest of the state of the register that this answer rests on, as show-instrument lists it."),
+                            ),
+                        ]),
+                    ),
                     ("calibration", one_of(&Calibration::ALL.map(Calibration::as_str))),
                     ("gauge", gauge()),
                     ("max_decimals", obj([("type", strs(&["string", "null"])), ("pattern", text("^[0-9]$"))])),

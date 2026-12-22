@@ -180,7 +180,8 @@ impl Input<'_> {
         let (rows, units_filled, warnings) = self.units(rows, place)?;
         let transcription = transcribe_with_fields(&rows, &source, &ids, raw).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
-            return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));
+            let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
+            return Err(Error::malformed(line, drop.reason.as_str()));
         }
         Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, units_filled, map: None })
     }

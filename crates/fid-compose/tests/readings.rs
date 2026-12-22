@@ -180,6 +180,47 @@ fn gauges_are_taken_over_from_a_list_with_their_origin() {
     assert!(!by_hand.contains_key("origin") && !by_hand.contains_key("taken_on"));
 }
 
+/// The same list again does not bring back what was corrected in the project, unless it is asked to.
+#[test]
+fn a_list_does_not_undo_a_correction() {
+    let lab = Lab::new("gauges-corrected");
+    let list_text = "id;kind;resolution;calibrated_on;cal_due\nM-7;hand_gauge;0.001mm;2026-06-01;2027-06-01\n";
+    std::fs::write(lab.0.join("in/gauges.csv"), list_text).unwrap();
+    let take = [("file", s("root:src/gauges.csv")), ("origin", s("List")), ("taken_on", s("2026-12-20"))];
+    lab.ok("unc.import_instrument@1", &take);
+    let last = || {
+        let all = lab.ok("unc.show_instrument@1", &[("id", s("M-7"))]);
+        list(&all, &["history"]).last().unwrap().clone()
+    };
+    let wrong = at(&last(), &["digest"]).clone();
+    let check =
+        || at(&lab.ok("report.check_gauge@1", &[("gauge", s("M-7")), ("date", s("2026-06-15"))]), &["state"]).clone();
+    assert_eq!(check(), wrong);
+    let right = [
+        ("id", s("M-7")),
+        ("kind", s("hand_gauge")),
+        ("resolution", s("0.001mm")),
+        ("calibrated_on", s("2026-05-01")),
+        ("cal_due", s("2027-05-01")),
+        ("corrects", wrong.clone()),
+    ];
+    let why = lab.refused("unc.update_instrument@1", &right);
+    assert!(why.contains("effective_required") && why.contains("2026-06-01"), "{why}");
+    lab.ok("unc.update_instrument@1", &[&right[..], &[("effective", s("2026-05-01"))]].concat());
+    assert_ne!(check(), wrong);
+    let corrected = check();
+    let again = lab.ok("unc.import_instrument@1", &take);
+    assert_eq!((list(&again, &["corrected"]), list(&again, &["updated"])), (&[s("M-7")][..], &[][..]));
+    assert_eq!(check(), corrected);
+    let forced = [&take[..], &[("replace_corrections", CValue::Bool(true))]].concat();
+    assert_eq!(list(&lab.ok("unc.import_instrument@1", &forced), &["updated"]), [s("M-7")]);
+    assert_eq!(at(&last(), &["calibrated_on"]), &s("2026-06-01"));
+    assert_eq!(list(&lab.ok("unc.import_instrument@1", &take), &["corrected"]), []);
+    // A really new calibration goes in without being asked.
+    std::fs::write(lab.0.join("in/gauges.csv"), list_text.replace("2026-06-01;2027", "2027-06-01;2028")).unwrap();
+    assert_eq!(list(&lab.ok("unc.import_instrument@1", &take), &["updated"]), [s("M-7")]);
+}
+
 /// An entry can name an imported instrument model. That alone gives its readings no uncertainty.
 #[test]
 fn a_gauge_can_name_an_imported_instrument_model() {

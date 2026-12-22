@@ -11,87 +11,164 @@ use crate::{
 const TIME: &str = "K0004";
 /// Longest time text.
 const MAX_TIME: usize = 64;
+/// Times that a warning names.
+const NAMED: usize = 5;
 
-/// The times of a file. Each one is given to its reading, or named.
+/// Why a time is given to no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lost {
+    /// Longer than [`MAX_TIME`] or empty, or with a key that is not that of one reading.
+    Unusable,
+    /// No reading has its number.
+    NoReading,
+    /// It has no number, although the readings have, or some of them.
+    NoNumber,
+    /// It has no number and does not stand directly after a reading.
+    NotAfter,
+    /// Several readings have its number.
+    Repeated,
+    /// Another time is stated for the same reading.
+    Twice,
+}
+
+impl Lost {
+    fn why(self) -> &'static str {
+        match self {
+            Lost::Unusable => "cannot be read as the time of a value",
+            Lost::NoReading => "have the number of no value",
+            Lost::NoNumber => "have no number, and the values have, or some of them",
+            Lost::NotAfter => "have no number and do not all stand directly after their values",
+            Lost::Repeated => "have a number that several values have",
+            Lost::Twice => "contradict another time of the same value",
+        }
+    }
+}
+
+/// A reading of a characteristic as the file writes it.
+struct Place {
+    characteristic: u32,
+    /// Its number, or that of its place among those of the characteristic.
+    occurrence: u32,
+    numbered: bool,
+}
+
+/// The times of a file. Each one is given to its reading if that is certain, or named.
 #[derive(Default)]
 struct Times {
-    /// By characteristic, 0 for all of them, and occurrence.
-    placed: BTreeMap<(u32, u32), String>,
-    /// Two times for one reading.
-    twice: BTreeSet<(u32, u32)>,
-    /// Those without a number, by the reading that they follow.
-    unnumbered: BTreeSet<(u32, u32)>,
-    /// Characteristics whose times without a number do not follow their readings, so that none can be placed.
-    unclear: BTreeSet<u32>,
-    unplaced: Vec<String>,
-    /// Characteristics with a time that is not used, 0 for all.
-    lost: BTreeSet<u32>,
+    /// Characteristic, 0 for all of them, number and time.
+    numbered: Vec<(u32, u32, String)>,
+    /// Characteristic, how many of its readings stood before, and time.
+    following: Vec<(u32, u32, String)>,
+    lost: Vec<(Lost, u32, String)>,
 }
 
 impl Times {
     fn line(&mut self, line: &str, repetitions: &BTreeMap<u32, u32>) {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
         let index: Option<Vec<u32>> = key.split('/').skip(1).map(|i| i.parse().ok()).collect();
-        let at = match index.as_deref() {
-            Some([i, n]) => Some((*i, *n)),
-            // It follows its reading, in a file that numbers neither.
-            Some([i]) if *i > 0 => match repetitions.get(i).map(|n| (*i, *n)) {
-                Some(at) if !self.placed.contains_key(&at) => {
-                    self.unnumbered.insert(at);
-                    Some(at)
-                }
-                _ => {
-                    self.unclear.insert(*i);
-                    None
-                }
-            },
-            _ => None,
-        };
-        let usable = value.len() <= MAX_TIME && !value.trim().is_empty();
-        match at.filter(|_| usable) {
-            Some(at) => {
-                if self.placed.get(&at).is_some_and(|other| other != value) {
-                    self.twice.insert(at);
-                    self.lose(at.0, key);
-                } else {
-                    self.placed.insert(at, value.to_owned());
-                }
+        let usable = value.len() <= MAX_TIME && !value.trim().is_empty() && !value.contains(['\r', '\0']);
+        match index.as_deref().filter(|_| usable) {
+            Some([i, n]) => self.numbered.push((*i, *n, value.to_owned())),
+            Some([i]) if *i > 0 => {
+                self.following.push((*i, repetitions.get(i).copied().unwrap_or(0), value.to_owned()));
             }
-            None => self.lose(index.and_then(|i| i.first().copied()).unwrap_or(0), key),
+            _ => self.lose(Lost::Unusable, index.and_then(|i| i.first().copied()).unwrap_or(0), key.to_owned()),
         }
     }
 
-    fn lose(&mut self, characteristic: u32, key: &str) {
-        self.lost.insert(characteristic);
-        self.unplaced.push(key.chars().take(MAX_TIME).collect());
+    fn lose(&mut self, why: Lost, characteristic: u32, key: String) {
+        self.lost.push((why, characteristic, key.chars().take(MAX_TIME).collect()));
     }
 
-    /// Gives each row its time, and returns the keys of the times that belong to no row for certain.
-    fn place(mut self, rows: &mut [crate::trans::model::SourceRow], places: &[(u32, u32)]) -> Vec<String> {
-        for (at, time) in std::mem::take(&mut self.placed) {
-            let unclear = self.unnumbered.contains(&at) && self.unclear.contains(&at.0);
-            if unclear || self.twice.contains(&at) {
-                self.lose(at.0, &format!("{TIME}/{}/{}", at.0, at.1));
-            } else {
-                self.placed.insert(at, time);
+    /// Gives each row its time where that is certain, and returns what to say about the others.
+    fn place(mut self, rows: &mut [crate::trans::model::SourceRow], places: &[Place]) -> Vec<String> {
+        // How many readings have a number, by characteristic, and of each characteristic which kinds there are.
+        let mut count: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let mut kinds: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
+        for place in places {
+            *count.entry((place.characteristic, place.occurrence)).or_default() += 1;
+            let kind = kinds.entry(place.characteristic).or_default();
+            *(if place.numbered { &mut kind.0 } else { &mut kind.1 }) = true;
+        }
+        let mut in_general: BTreeMap<u32, u32> = BTreeMap::new();
+        for ((_, n), times) in &count {
+            let most = in_general.entry(*n).or_default();
+            *most = (*most).max(*times);
+        }
+        // Readings with and without a number in one characteristic cannot be counted together.
+        let mixed: BTreeSet<u32> = kinds.iter().filter(|(_, k)| k.0 && k.1).map(|(i, _)| *i).collect();
+
+        let mut found: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
+        for (i, n, time) in std::mem::take(&mut self.numbered) {
+            let have = if i == 0 { in_general.get(&n) } else { count.get(&(i, n)) };
+            let why = match have {
+                None => Some(Lost::NoReading),
+                Some(1) if if i == 0 { !mixed.is_empty() } else { mixed.contains(&i) } => Some(Lost::NoNumber),
+                Some(1) => None,
+                Some(_) => Some(Lost::Repeated),
+            };
+            match why {
+                Some(why) => self.lose(why, i, format!("{TIME}/{i}/{n}")),
+                None => found.entry((i, n)).or_default().push(time),
             }
         }
-        let mut used = BTreeSet::new();
-        for (row, (i, n)) in rows.iter_mut().zip(places) {
-            let found = [(*i, *n), (0, *n)].into_iter().find_map(|at| Some((at, self.placed.get(&at)?)));
-            if let Some((at, time)) = found {
-                row.measured_at = Some(time.clone());
-                used.insert(at);
+        let mut following: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
+        for (i, after, time) in std::mem::take(&mut self.following) {
+            following.entry(i).or_default().push((after, time));
+        }
+        for (i, times) in following {
+            // One in front of its reading makes the others doubtful too, and so do two behind one.
+            let ordered = times.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) && times.iter().all(|t| t.0 > 0);
+            let why = match kinds.get(&i) {
+                None => Some(Lost::NoReading),
+                Some((true, _)) => Some(Lost::NoNumber),
+                Some(_) if !ordered => Some(Lost::NotAfter),
+                Some(_) => None,
+            };
+            for (n, time) in times {
+                match why {
+                    Some(why) => self.lose(why, i, format!("{TIME}/{i}")),
+                    None => found.entry((i, n)).or_default().push(time),
+                }
             }
         }
-        let unused: Vec<_> = self.placed.keys().copied().filter(|at| !used.contains(at)).collect();
-        for (i, n) in unused {
-            self.lose(i, &format!("{TIME}/{i}/{n}"));
+        found.retain(|(i, n), times| {
+            let same = times.windows(2).all(|w| matches!(w, [a, b] if a == b));
+            if !same {
+                let key: String = format!("{TIME}/{i}/{n}");
+                self.lost.extend(times.iter().map(|_| (Lost::Twice, *i, key.clone())));
+            }
+            same
+        });
+        for (row, place) in rows.iter_mut().zip(places) {
+            let of = |i: u32| found.get(&(i, place.occurrence)).and_then(|t| t.first());
+            match (of(place.characteristic), of(0)) {
+                (Some(own), Some(general)) if own != general => {
+                    let key = format!("{TIME}/{}/{}", place.characteristic, place.occurrence);
+                    self.lost.push((Lost::Twice, place.characteristic, key));
+                }
+                (own, general) => row.measured_at = own.or(general).cloned(),
+            }
         }
-        for (row, (i, _)) in rows.iter_mut().zip(places) {
-            row.time_unplaced = row.measured_at.is_none() && (self.lost.contains(i) || self.lost.contains(&0));
+        let without: BTreeSet<u32> = self.lost.iter().map(|(_, i, _)| *i).collect();
+        let mut missing = 0_usize;
+        for (row, place) in rows.iter_mut().zip(places) {
+            row.time_unplaced =
+                row.measured_at.is_none() && (without.contains(&place.characteristic) || without.contains(&0));
+            missing += usize::from(row.time_unplaced);
         }
-        self.unplaced
+        let mut reasons: BTreeMap<Lost, Vec<&str>> = BTreeMap::new();
+        for (why, _, key) in &self.lost {
+            reasons.entry(*why).or_default().push(key);
+        }
+        reasons
+            .into_iter()
+            .map(|(why, keys)| {
+                let more = if keys.len() > NAMED { ", ..." } else { "" };
+                let shown = keys.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+                format!("{} times {} ({shown}{more}); {missing} values have no time for certain", keys.len(), why.why())
+            })
+            .collect()
     }
 }
 pub const COMMAND: &str = "import.results_aqdef@1";
@@ -121,13 +198,16 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let data = crate::csv::map::decode_utf8(bytes).map_err(|_| "malformed")?;
     for (line, s) in data.lines().enumerate() {
         let malformed = || Error::malformed(line + 1, "dfq");
-        if s.len() > exchange::LINE || s.contains(['\r', '\0']) {
-            return Err(malformed());
-        }
+        let sound = s.len() <= exchange::LINE && !s.contains(['\r', '\0']);
         if s.strip_prefix(TIME).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ' '])) {
-            raw.push(SourceText::new(s));
+            if sound {
+                raw.push(SourceText::new(s));
+            }
             times.line(s, &repetitions);
             continue;
+        }
+        if !sound {
+            return Err(malformed());
         }
         let (key, value) = s.split_once(' ').ok_or_else(malformed)?;
         let mut pieces = key.split('/');
@@ -182,7 +262,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             let n = repetitions.entry(i).or_default();
             *n = n.checked_add(1).ok_or_else(malformed)?;
             let n = stage.unwrap_or(*n);
-            places.push((i, n));
+            places.push(Place { characteristic: i, occurrence: n, numbered: stage.is_some() });
             read.push((value, part.clone(), u32::try_from(line + 1).ok()));
         } else if row.level == "char" {
             // Which of two statements about a characteristic holds is not guessed.
@@ -195,7 +275,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     // Which part a value belongs to is only clear if every part stands before its values, or there is one.
     let unclear = several_parts && read.iter().any(|(_, part, _)| part.is_none());
     // What a file states about a characteristic can also come after its values.
-    for ((i, n), (value, earlier_part, line)) in places.iter().zip(read) {
+    for (Place { characteristic: i, occurrence: n, .. }, (value, earlier_part, line)) in places.iter().zip(read) {
         let fields = fields.get(i).ok_or("malformed")?;
         let id = input.link(
             fields.get(&Field::CharacteristicId).map(String::as_str),

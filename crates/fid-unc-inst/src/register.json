@@ -251,7 +251,7 @@
     },
     "effective": {
      "type": "string",
-     "description": "First date on which the change is in force; the date of the new calibration if it is left out.",
+     "description": "First date on which the change is in force; the date of the new calibration if it is left out. A correction needs it: usually the date from which the wrong state counted.",
      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
     },
     "corrects": {
@@ -955,6 +955,11 @@
      "type": "string",
      "description": "Date of the list.",
      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "replace_corrections": {
+     "type": "boolean",
+     "default": false,
+     "description": "Take a calibration from the list again although a person has corrected it in this project. Without it such entries stay as they are and are named."
     }
    }
   },
@@ -963,6 +968,7 @@
    "additionalProperties": false,
    "required": [
     "added",
+    "corrected",
     "differs",
     "kept",
     "origin_digest",
@@ -991,6 +997,13 @@
      "type": "string",
      "description": "SHA-256 of the file it was taken over from.",
      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "corrected": {
+     "type": "array",
+     "description": "The kept entries for which the list still has a calibration that was corrected here.",
+     "items": {
+      "type": "string"
+     }
     },
     "differs": {
      "type": "array",

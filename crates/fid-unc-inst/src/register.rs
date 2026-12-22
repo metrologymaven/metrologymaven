@@ -78,6 +78,8 @@ pub enum RegisterError {
     EffectiveTooEarly(String),
     /// A correction would begin after the next state.
     EffectiveTooLate(String),
+    /// A correction does not say from when on it counts; the day of the mistake.
+    CorrectionWithoutDate(String),
     /// The entry is retired.
     Retired(String),
     /// A stored event does not follow from the ones before it.
@@ -97,6 +99,7 @@ impl RegisterError {
             Self::TextTooLong(_) => "text_too_long",
             Self::EffectiveTooEarly(_) => "effective_too_early",
             Self::EffectiveTooLate(_) => "effective_too_late",
+            Self::CorrectionWithoutDate(_) => "effective_required",
             Self::Retired(_) => "entry_retired",
             Self::StoreInvalid(_) => "store_invalid",
         }
@@ -123,6 +126,11 @@ impl fmt::Display for RegisterError {
                 f,
                 "{code}: the entry has a state from {last}, and a change cannot go before it; give that date or a later \
                  one as effective, or name the state with corrects if it is wrong"
+            ),
+            Self::CorrectionWithoutDate(day) => write!(
+                f,
+                "{code}: a correction needs effective, the day from which on it counts; the state that is corrected \
+                 counts from {day}, which is the usual answer"
             ),
             Self::EffectiveTooLate(next) => {
                 write!(f, "{code}: the next state of the entry begins on {next}, and a correction cannot begin after it")
@@ -180,6 +188,11 @@ fn get<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
 }
 
 impl EntryState {
+    /// The digest that corrections and answers name this state by.
+    pub fn digest(&self) -> &Digest {
+        &self.digest
+    }
+
     fn new(id: &str, effective: &str, by: (String, String), fields: Fields, corrects: Option<Digest>) -> Result<Self> {
         let whole = obj([
             ("id", text(id)),
@@ -388,6 +401,8 @@ pub struct Origin<'a> {
     pub digest: Digest,
     /// The date of the list, `YYYY-MM-DD`.
     pub taken_on: &'a str,
+    /// Whether the list may bring back a calibration that was corrected.
+    pub replace_corrections: bool,
 }
 
 /// What became of one entry of a list.
@@ -401,6 +416,8 @@ pub enum Taken {
     Kept {
         differs: bool,
     },
+    /// The list still has a calibration that a person has corrected in the register. Nothing is changed.
+    Corrected,
 }
 
 impl InstrumentRegister {
@@ -439,7 +456,15 @@ impl InstrumentRegister {
             }));
         };
         let newer = date(given, "calibrated_on")?.is_some_and(|on| get(&last.fields, "calibrated_on") < Some(on));
-        if last.is_retired() || !newer {
+        let calibration = get(given, "calibrated_on");
+        let was_corrected = calibration.is_some()
+            && get(&last.fields, "calibrated_on") != calibration
+            && self.history(id)?.iter().any(|s| s.corrected && get(&s.fields, "calibrated_on") == calibration);
+        if was_corrected && !last.is_retired() && !from.replace_corrections {
+            Self::fill(&mut Fields::from([("status".into(), text("active"))]), given, env)?;
+            return Ok(Taken::Corrected);
+        }
+        if last.is_retired() || !(newer || was_corrected) {
             // The row is read all the same: a shorter interval or a wrong line must not go by in silence.
             let mut row = Fields::from([("status".into(), text("active"))]);
             Self::fill(&mut row, given, env)?;
@@ -661,8 +686,10 @@ impl InstrumentRegister {
         let mut state = Fields::from([("status".into(), text("active"))]);
         Self::fill(&mut state, given, env)?;
         let before = self.beside(id, mistake.place)?[0];
-        // Without a date it begins with its calibration, or where the mistake did.
-        let begin = date(given, "effective")?.or(date(given, "calibrated_on")?).unwrap_or(&mistake.effective);
+        // Neither the day of the mistake nor that of the calibration is taken in silence: one of them could
+        // hide the state before.
+        let begin =
+            date(given, "effective")?.ok_or_else(|| RegisterError::CorrectionWithoutDate(mistake.effective.clone()))?;
         if before.is_some() {
             Self::check_start(&state, given, begin)?;
         }

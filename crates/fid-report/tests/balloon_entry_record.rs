@@ -148,6 +148,7 @@ impl Gauges {
                     accepted: opt(&s["accepted"]).map(|c| EvidenceClass::parse(c).unwrap()),
                 }),
                 entered_by: "human".into(),
+                state: fid_types::Digest::from_bytes([7; 32]),
             };
             (Date::parse(st(&s["since"])).unwrap(), view)
         };

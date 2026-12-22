@@ -350,39 +350,72 @@ fn a_dfq_keeps_times_and_nominals() {
     assert!(!json.contains("measured_at") && !json.contains("nominal"), "{json}");
 }
 
-/// What cannot be placed is named and stops nothing: the meaning of the field is not verified.
+/// A time goes to a value only where its place is certain. The others are counted with their reason, and stop
+/// nothing: the meaning of the field is not verified.
 #[test]
-fn a_dfq_time_without_its_reading_is_named() {
+fn a_dfq_time_goes_only_where_its_place_is_certain() {
     let read = |lines: &str| {
-        let text =
-            format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\n{lines}");
-        let batch = dfq::import(text.as_bytes(), &input()).unwrap();
+        let head = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK2001/2 B\nK2142/2 mm\n";
+        let batch = dfq::import(format!("{head}{lines}K0001/2 1\n").as_bytes(), &input()).unwrap();
         let of = |r: &fid_io_res::trans::model::TranscribedResult| {
-            r.as_reported().measured_at.as_ref().map_or(String::new(), |t| t.escaped())
+            r.as_reported().measured_at.as_ref().map_or("-".to_owned(), |t| t.escaped())
         };
-        let times: Vec<_> = batch.transcription.results().iter().map(of).collect();
-        let warned: Vec<_> = batch.warnings.into_iter().map(|(code, at)| format!("{code} {at}")).collect();
-        (times.join(","), warned.join(","))
+        let mut times: Vec<_> = batch.transcription.results().iter().map(of).collect();
+        times.pop();
+        assert!(batch.warnings.iter().all(|w| w.0 == "time_unplaced"), "{:?}", batch.warnings);
+        (times.join(" "), batch.warnings.into_iter().map(|w| w.1).collect::<Vec<_>>().join("; "))
     };
-    let all = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-    assert_eq!(read("K0001/1/1 1\nK0001/1/2 1\n"), all(",first", ""));
-    // Neither numbered: each time follows its reading.
-    let follows = "K0001/1 1\nK0004/1 t1\nK0001/1 1\nK0001/1 1\nK0004/1 t3\n";
-    assert_eq!(read(follows), all("t1,first,t3", ""));
-    // In front of the readings nothing says which one is meant.
-    let before = "K0004/1 t1\nK0001/1 1\nK0004/1 t2\nK0001/1 1\n";
-    assert_eq!(read(before), all(",first", "time_unplaced K0004/1,time_unplaced K0004/1/1"));
-    // Two times for one reading: neither is taken. The same one twice is one.
-    let twice = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/1 a\nK0004/1/1 b\nK0004/1/2 first\n";
-    assert_eq!(read(twice), all(",first", "time_unplaced K0004/1/1,time_unplaced K0004/1/1"));
-    let odd = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/7 late\nK0004/0 all\nK0004/1/1\nK0004/1/1/1 x\nK0004/x x\nK0004\n";
-    let (times, named) = read(odd);
-    assert_eq!((times.as_str(), named.split(',').count()), (",first", 6), "{named}");
-    // The result says that its file has times, so that nobody says there are none.
-    let text = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK0004/1 t\nK0001/1 1\n";
+    for (lines, times, why) in [
+        // Numbers on both sides, in front of the values and behind them.
+        ("K0004/1/2 b\nK0001/1/1 1\nK0001/1/2 1\nK0004/1/1 a\n", "a b", ""),
+        // No numbers: each time follows its value, and a value can have none.
+        ("K0001/1 1\nK0004/1 a\nK0001/1 1\nK0001/1 1\nK0004/1 c\n", "a - c", ""),
+        // A number counts the values that have none.
+        ("K0001/1 1\nK0001/1 1\nK0004/1/2 b\n", "- b", ""),
+        // The same time twice is one.
+        ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/1 a\n", "a", ""),
+        // Numbered values out of order, times without a number: which one is meant?
+        ("K0001/1/2 1\nK0004/1 b\nK0001/1/1 1\nK0004/1 a\n", "- -", "2 times have no number, and the values have"),
+        ("K0001/1/1 1\nK0001/1 1\nK0004/1/1 a\n", "- -", "have no number, and the values have, or some of them"),
+        // A second part that starts to count again.
+        (
+            "K0001/1/1 1\nK0004/1/1 a\nK1001 Q\nK0001/1/1 1\nK0001/1/2 1\nK0004/1/2 b\n",
+            "- - b",
+            "1 times have a number that several values have (K0004/1/1); 2 values",
+        ),
+        ("K0001/1/1 1\nK0004/0/1 a\nK1001 Q\nK0001/1/1 1\n", "- -", "a number that several values have"),
+        // In front of the values nothing says which one is meant.
+        ("K0004/1 a\nK0001/1 1\nK0004/1 b\nK0001/1 1\n", "- -", "do not all stand directly after"),
+        ("K0001/1 1\nK0004/1 a\nK0004/1 b\nK0001/1 1\n", "- -", "do not all stand directly after"),
+        ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/1 b\n", "-", "2 times contradict another time"),
+        ("K0001/1/1 1\nK0004/1/7 a\n", "-", "the number of no value"),
+        ("K0001/1/1 1\nK0004/0 a\nK0004/1\nK0004/1/1/1 x\nK0004/x x\nK0004\n", "-", "5 times cannot be read"),
+        ("K0001/1/1 1\nK0004/1/1 a\0b\n", "-", "cannot be read as the time"),
+    ] {
+        let (found, said) = read(lines);
+        assert_eq!(found, times, "{lines}");
+        assert!(if why.is_empty() { said.is_empty() } else { said.contains(why) }, "{lines}: {said}");
+    }
+    let long = format!("K0001/1/1 1\nK0004/1/1 {}\n", "9".repeat(70_000));
+    assert!(read(&long).1.contains("cannot be read as the time"));
+    // The general time holds for the other characteristic, and the contradiction is named all the same.
+    let text = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2001/2 B\nK0001/1/1 1\nK0001/2/1 1\n\
+                K0004/0/1 a\nK0004/1/1 b\n";
     let batch = dfq::import(text.as_bytes(), &input()).unwrap();
+    let times: Vec<_> = batch.transcription.results().iter().map(|r| r.as_reported().measured_at.is_some()).collect();
+    assert_eq!(times, [false, true]);
+    assert!(batch.warnings.iter().any(|w| w.1.contains("contradict another time")), "{:?}", batch.warnings);
+    // The result says that its file has times, so that nobody says there are none.
     let json = batch.transcription.results()[0].to_canonical_json().unwrap();
     assert!(String::from_utf8(json).unwrap().contains(r#""time_unplaced":true"#));
+}
+
+/// A row that is there twice is named by its line in the file.
+#[test]
+fn a_row_that_is_there_twice_is_named_by_its_line() {
+    let text = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK0001/1/1 1\nK0001/1/1 1\n";
+    let e = dfq::import(text.as_bytes(), &input()).err().unwrap();
+    assert_eq!((e.at.as_str(), e.column.as_str()), ("7", "duplicate_row_key"));
 }
 
 /// A value before the first part number belongs to the file's part only if there is one alone. A tolerance

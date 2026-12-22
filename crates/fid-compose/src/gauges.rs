@@ -37,6 +37,7 @@ fn refused(e: &RegisterError) -> BusError {
         | RegisterError::Retired(_) => not_now(e),
         RegisterError::StoreInvalid(_) => failed(e),
         RegisterError::BadParams(_)
+        | RegisterError::CorrectionWithoutDate(_)
         | RegisterError::InvalidResolution
         | RegisterError::InvalidRange
         | RegisterError::TextTooLong(_) => invalid(e),
@@ -130,9 +131,11 @@ impl Adapter {
             return Err(invalid("a list of gauges of more than 4 MiB is not read"));
         }
         let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
-        let origin = Origin { name: given("origin")?, digest, taken_on: given("taken_on")? };
+        let replace_corrections =
+            matches!(params, CValue::Obj(o) if o.get("replace_corrections") == Some(&CValue::Bool(true)));
+        let origin = Origin { name: given("origin")?, digest, taken_on: given("taken_on")?, replace_corrections };
         let (mut added, mut updated, mut kept, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut differs = Vec::new();
+        let (mut differs, mut corrected) = (Vec::new(), Vec::new());
         let mut seen = BTreeSet::new();
         for (line, entry) in entries(&bytes)? {
             if ctx.cancel().is_cancelled() {
@@ -156,13 +159,18 @@ impl Adapter {
                     differs.push(id.clone());
                     (&mut kept, None)
                 }
+                Taken::Corrected => {
+                    corrected.push(id.clone());
+                    (&mut kept, None)
+                }
             };
             list.push(id);
             if let Some((kind, body)) = event {
                 events.push(Event::new(EventType::new(kind)?, body));
             }
         }
-        let lists = [("added", added), ("updated", updated), ("kept", kept), ("differs", differs)];
+        let lists =
+            [("added", added), ("updated", updated), ("kept", kept), ("differs", differs), ("corrected", corrected)];
         let mut result: BTreeMap<_, _> = lists.into_iter().map(|(k, v)| (k.to_owned(), CValue::Arr(v))).collect();
         result.insert("origin_digest".into(), CValue::Str(origin.digest.to_string()));
         Ok((CValue::Obj(result), events))
