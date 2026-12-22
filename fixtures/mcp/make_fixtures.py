@@ -373,6 +373,10 @@ def params_described():
             "shift": {"type": "array", "items": {"type": "number", "x-quantity": "length"}},
             "where": {"description": "A name or a point.", "oneOf": [{"type": "string", "const": "origin"}, point]},
             "frame": {"$ref": "#/$defs/frame", "description": "The frame."},
+            "limits": {"type": "object", "minProperties": 1, "maxProperties": 4, "additionalProperties": {
+                "type": "number", "x-quantity": "length", "x-unit": "m", "description": "A limit."}},
+            "range": {"allOf": [{"type": "array", "minItems": 2, "maxItems": 2}, {"type": "array", "prefixItems": [
+                {"type": "integer", "description": "The first."}, {"type": "integer", "description": "The last."}]}]},
             "file": {"type": "string", "path_like": True, "description": "A file to read."},
             "options": {"type": "object", "additionalProperties": False, "required": ["mode"], "x-ui": {"a": 1},
                         "x-extensions": {"b": 2}, "properties": {
