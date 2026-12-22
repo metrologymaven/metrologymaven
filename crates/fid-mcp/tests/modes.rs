@@ -15,7 +15,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn fixture(path: &str) -> Vec<u8> {
     std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(path)).unwrap()
@@ -236,6 +236,25 @@ fn ac4_read_only_refuses_every_write_class() {
     assert_eq!(*seen.sent.lock().unwrap(), [(Purpose::Submit, "project.list_features@1".to_string())]);
 }
 
+/// An output that can be read while the session still writes to it.
+#[derive(Clone, Default)]
+struct Shown(Arc<Mutex<Vec<u8>>>);
+
+impl Shown {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl Write for Shown {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// AC-6, the jobs: a running job is cancelled when the session is stopped, before the transport,
 /// which holds the lock, is dropped.
 #[test]
@@ -248,17 +267,19 @@ fn ac6_a_stop_cancels_running_jobs() {
     let (input, stop) = stoppable(input).unwrap();
     let enable = call(5, "tools_enable_tools", r#"{"commands":["sim.run_program@1"]}"#);
     write!(to, "{HELLO}{enable}{}", call(6, "sim_run_program", "{}")).unwrap();
-    let session = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        headless::run(host, &surface, &options(&[]).unwrap(), "flag", input, &mut out).map(|()| out)
-    });
-    while seen.sent.lock().unwrap().is_empty() {
+    let shown = Shown::default();
+    let mut out = shown.clone();
+    let session =
+        std::thread::spawn(move || headless::run(host, &surface, &options(&[]).unwrap(), "flag", input, &mut out));
+    // A stop before the client is told of its job is answered with `cancelled` alone, which is another case.
+    let start = Instant::now();
+    while !shown.text().contains(r#""outcome":"accepted""#) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", shown.text());
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(!seen.dropped.load(Ordering::SeqCst));
     assert!(stop.stop());
-    let out = String::from_utf8(session.join().unwrap().unwrap()).unwrap();
-    assert!(out.contains(r#""outcome":"accepted""#), "{out}");
+    session.join().unwrap().unwrap();
     let run = "sim.run_program@1".to_string();
     let sent = seen.sent.lock().unwrap();
     assert_eq!(sent.first(), Some(&(Purpose::Submit, run)));
