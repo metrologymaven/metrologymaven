@@ -231,6 +231,8 @@ struct Index {
     /// Shape-aspect relationships, relating to related and back.
     fwd: BTreeMap<u64, Vec<u64>>,
     rev: BTreeMap<u64, Vec<u64>>,
+    /// Datum feature to the aspects that it is.
+    same: BTreeMap<u64, Vec<u64>>,
     /// Datum target to its shape representations.
     shapes: BTreeMap<u64, Vec<u64>>,
     /// Unit entity to the lowest context assigning it, and every (context, unit) pair.
@@ -248,6 +250,7 @@ impl Index {
             assocs: Vec::new(),
             fwd: BTreeMap::new(),
             rev: BTreeMap::new(),
+            same: BTreeMap::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
             qualified: BTreeMap::new(),
@@ -329,6 +332,12 @@ impl Index {
                 let a = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 2, "relationship_relating")?;
                 let b = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 3, "relationship_related")?;
                 meter.charge(INDEX_COST.saturating_mul(2))?;
+                let said = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 1);
+                let same = matches!(said, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE);
+                if same && idx.classes.get(&a) == Some(&Class::Supported(PmiKind::DatumFeature)) {
+                    meter.charge(INDEX_COST)?;
+                    idx.same.entry(a).or_default().push(b);
+                }
                 idx.fwd.entry(a).or_default().push(b);
                 idx.rev.entry(b).or_default().push(a);
             }
@@ -785,7 +794,7 @@ impl Ctx<'_> {
                 }
                 continue;
             };
-            let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { None };
+            let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { idx.same.get(&a) };
             self.meter.step(members.map_or(0, |m| len64(m.len())))?;
             // A group that is a datum feature is tied to its datum in the same way as to its members.
             let is_member =

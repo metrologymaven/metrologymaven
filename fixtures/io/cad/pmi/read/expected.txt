@@ -19,8 +19,11 @@ item 53 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=32 un
 item 56 class=semantic kind=datum reason=- types=DATUM links=30,31,32 unresolved=- refs=- presented_by=- values=- defined_by=50,70,71 placements=- other=-
 item 70 class=semantic kind=datum_target reason=- types=PLACED_DATUM_TARGET_FEATURE links=32 unresolved=- refs=- presented_by=- values=80:LENGTH_MEASURE:10.:10:14:mm;81:LENGTH_MEASURE:5.0:10:14:mm defined_by=53 placements=84:1.5/2.E1/3:0./0./1.:-:14:mm other=85
 item 71 class=semantic kind=datum_target reason=- types=PLACED_DATUM_TARGET_FEATURE links=- unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=90
-count 7
-scan 7
+item 100 class=semantic kind=datum_feature reason=- types=DATUM_FEATURE links=33 unresolved=- refs=- presented_by=- values=-
+item 101 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=33 unresolved=- refs=- presented_by=- values=-
+item 105 class=semantic kind=datum reason=- types=DATUM links=33 unresolved=- refs=- presented_by=- values=- defined_by=100 placements=- other=-
+count 10
+scan 10
 == datums_dims.stp
 item 74 class=graphic_only kind=presentation reason=- types=ANNOTATION_CURVE_OCCURRENCE links=- unresolved=- refs=- presented_by=- values=-
 item 100 class=semantic kind=datum_feature reason=- types=DATUM_FEATURE links=31 unresolved=- refs=- presented_by=- values=-

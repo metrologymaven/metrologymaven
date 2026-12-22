@@ -102,6 +102,9 @@ pub const MODIFIER_WITH_VALUE: &str = "DATUM_REFERENCE_MODIFIER_WITH_VALUE";
 /// Entities that tie one shape aspect to another. The attributes sit in the first part named here.
 pub const RELATIONSHIPS: &[&str] = &["SHAPE_ASPECT_RELATIONSHIP", "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP"];
 
+/// How a relationship is described that leads from a datum feature to the aspect it is.
+pub const SAME_FEATURE: &str = "datum feature";
+
 /// Shape-aspect names whose members (related aspects of a `SHAPE_ASPECT_RELATIONSHIP`)
 /// contribute their geometry.
 pub const COMPOSITE_ASPECTS: &[&str] =

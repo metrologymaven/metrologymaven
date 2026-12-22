@@ -363,6 +363,15 @@ d[93] = simple("SHAPE_DEFINITION_REPRESENTATION", Ref(92), Ref(91))
 d[94] = simple("PROPERTY_DEFINITION", "pmi validation property", "", Ref(70))
 d[95] = simple("REPRESENTATION", "", [Ref(81)], Ref(14))
 d[96] = simple("PROPERTY_DEFINITION_REPRESENTATION", Ref(94), Ref(95))
+# Datum B, whose feature is another aspect; a relationship with other words adds nothing.
+d[33] = simple("ADVANCED_FACE", "", [], Ref(5), Enum("T"))
+d[100] = simple("DATUM_FEATURE", "", "", Ref(40), Enum("T"))
+d[101] = simple("SHAPE_ASPECT", "", "", Ref(40), Enum("T"))
+d[102] = gisu(101, Ref(33))
+d[103] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "datum feature", Ref(100), Ref(101))
+d[104] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "other", Ref(100), Ref(53))
+d[105] = simple("DATUM", "", "", Ref(40), Enum("F"), "B")
+d[106] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "datum feature", Ref(100), Ref(105))
 FIXTURES["datum_targets.stp"] = ("A datum with a group as its feature and two targets.", d)
 
 # ---------------------------------------------------------------- oracle rules
@@ -590,7 +599,7 @@ def oracle(data):
     pairs = set()
     usages = {}
     assocs = []
-    fwd, rev = {}, {}
+    fwd, rev, same = {}, {}, {}
     for n in sorted(data):
         if n in classes:
             continue
@@ -608,6 +617,8 @@ def oracle(data):
             a = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 2).n
             b = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 3).n
             fwd.setdefault(a, []).append(b)
+            if attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 1) == "datum feature":
+                same.setdefault(a, []).append(b)
             rev.setdefault(b, []).append(a)
         if "GLOBAL_UNIT_ASSIGNED_CONTEXT" in names:
             for u in unit_list(inst):
@@ -728,6 +739,8 @@ def oracle(data):
                 if any(x in COMPOSITE for x in ai.names()):
                     todo.extend(x for x in fwd.get(a, []) if classes.get(x, ("",))[1:] not in (
                         ("datum",), ("datum_target",)))
+                elif ca[1] == "datum_feature":
+                    todo.extend(x for x in same.get(a, []) if classes.get(x, ("",))[1:] != ("datum",))
                 if ca[1] in ("datum", "datum_target"):
                     todo.extend(rev.get(a, []))
 
