@@ -1,9 +1,15 @@
-//! The libraries a Windows program needs to start.
+//! What a Windows program file says about itself: the libraries it needs, and whether it is signed.
 //!
-//! A program built with the defaults of the MSVC toolchain needs `VCRUNTIME140.dll`, which Windows
+//! **Libraries.** A program built with the defaults of the MSVC toolchain needs `VCRUNTIME140.dll`, which Windows
 //! does not have: it comes with other software, so the program starts on the computers of developers
 //! and not on a new one. The packages carry no libraries, so such a program is refused; build it with
 //! `-C target-feature=+crt-static`.
+//!
+//! **Signature.** Authenticode writes into the program, and the install manifest holds the digest of the
+//! program as it was packaged. So the programs are signed first and packaged then; the other way round
+//! `fid doctor --check-install` calls every one modified. With `--require-signed yes` the package build
+//! refuses a program that carries no signature. It sees that one is there, not that it is valid: that is
+//! for the tools of Windows (`ECO.REL.SIGN.OSSIGN`).
 
 /// Beginnings of the names of libraries that are part of a compiler and not of Windows.
 const NOT_WINDOWS: [&str; 8] =
@@ -22,6 +28,25 @@ pub fn check(program: &[u8]) -> Result<(), String> {
         Some(n) => Err(format!("needs {n}, which is not part of Windows; build with -C target-feature=+crt-static")),
         None => Ok(()),
     }
+}
+
+/// Whether an Authenticode signature is attached: a `WIN_CERTIFICATE` of type PKCS #7 in the
+/// certificate table, which lies outside the sections at a place in the file.
+pub fn is_signed(b: &[u8]) -> bool {
+    let look = || {
+        let array = |at: usize| b.get(at..at.checked_add(4)?)?.try_into().ok();
+        let le32 = |at: usize| Some(u32::from_le_bytes(array(at)?) as usize);
+        let optional = le32(0x3c)?.checked_add(24)?;
+        if le32(optional - 24)? != 0x4550 || le32(optional)? & 0xffff != 0x20b || le32(optional + 108)? <= 4 {
+            return None;
+        }
+        let (at, size) = (le32(optional + 144)?, le32(optional + 148)?);
+        let own = le32(at)?;
+        let whole = at.checked_add(size)? <= b.len() && own <= size;
+        // Longer than its header of 8 bytes; then revision (any) and type 2.
+        Some(at > 0 && own > 8 && whole && le32(at.checked_add(4)?)? >> 16 == 2)
+    };
+    b.starts_with(b"MZ") && look().unwrap_or(false)
 }
 
 /// The names in the import and delay-import tables of a 64-bit PE file; `None` if it is malformed.
@@ -113,15 +138,30 @@ mod tests {
         assert_eq!(check(b"#!/bin/sh\n"), Ok(()));
     }
 
+    #[test]
+    fn a_signature_is_seen() {
+        let mut b = program("KERNEL32.dll", "d3d12.dll");
+        assert!(!is_signed(&b));
+        let at = b.len();
+        b.extend([&16u32.to_le_bytes()[..], &[0, 2, 2, 0], &[0x30; 8]].concat());
+        b[0x98 + 144..0x98 + 148].copy_from_slice(&(at as u32).to_le_bytes());
+        b[0x98 + 148..0x98 + 152].copy_from_slice(&16u32.to_le_bytes());
+        assert!(is_signed(&b) && check(&b).is_ok());
+        assert!(!is_signed(&b[..b.len() - 1]), "cut off");
+        b[at + 6] = 1;
+        assert!(!is_signed(&b), "another type");
+        assert!(!is_signed(b"#!/bin/sh\n") && !is_signed(b"MZ"));
+    }
+
     /// Cut or changed anywhere, a file is refused or read, never more.
     #[test]
     fn malformed_files_do_no_harm() {
         let b = program("KERNEL32.dll", "d3d12.dll");
         for n in 0..b.len() {
-            let _ = check(&b[..n]);
+            let _ = (check(&b[..n]), is_signed(&b[..n]));
             let mut changed = b.clone();
             changed[n] = 0xff;
-            let _ = libraries(&changed);
+            let _ = (libraries(&changed), is_signed(&changed));
         }
         assert!(check(&b[..0x90]).is_err());
     }

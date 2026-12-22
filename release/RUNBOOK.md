@@ -89,8 +89,10 @@ workspace Cargo.toml; it never creates, moves or pushes tags and needs no networ
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` is evaluated from the file this step writes.
+The builders exist: `cargo xtask rel pkg-linux`, `pkg-win` and `pkg-mac` (spec nodes
+ECO.REL.PKG.LINUX, WIN and MAC). Planned: the workflow that runs them. The gate `pkg-plan` is
+evaluated from the file this step writes. The Windows and macOS packages of this step hold unsigned
+programs, for the gates and the approval; step `os-sign` builds the ones that are published.
 
 ### 3. `build-web`: Build the web bundle
 
@@ -282,6 +284,20 @@ builds need no approval: they are signed with a separate nightly key.
 
 Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
 
+The order inside this step matters, because signing changes a program and each package lists the
+digests of its files:
+
+1. Sign the programs (Windows: every .exe with a timestamp; macOS: the command-line programs and app
+   bundles).
+2. Build the packages from the signed programs, on Windows with `--require-signed yes`, which refuses
+   a program without a signature.
+3. Sign the packages themselves (.msi, .rpm), and notarise and staple the .dmg.
+4. Install one of each and run `fid doctor --check-install`: it must find the install intact. A
+   program that was signed after packaging shows up here as modified.
+
+The digests of the packages change with it, so whatever names them (the SBOMs, SHA256SUMS, the release
+manifest) is written or written again after this step.
+
 ### 19. `gates-publication`: Evaluate every gate again after the signing
 
 - Performer: `ci`
@@ -338,7 +354,8 @@ release-gates-publication.json enables (step `gates-publication`).
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PROC.CHANNEL is not built yet.
+`cargo xtask rel feed` writes the feed (spec node ECO.REL.PROC.CHANNEL). Planned: the job that signs
+and publishes it.
 
 ### 24. `rebuild-compare`: Rebuild independently and compare the artefacts
 

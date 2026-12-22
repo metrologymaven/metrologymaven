@@ -16,8 +16,8 @@
 //! same bytes (D1). Nothing here uses the network and nothing is signed.
 
 pub mod archive;
-mod imports;
 mod notices;
+mod pe;
 
 use crate::rel::sbom::is_valid_time;
 use crate::rel::sums::is_valid_name;
@@ -284,6 +284,8 @@ pub struct Build {
     /// `--metadata`: the output of `cargo metadata` to use instead of asking Cargo, for packages of
     /// programs that are not in the workspace, such as the stubs of the tests.
     pub metadata: Option<PathBuf>,
+    /// `--require-signed yes`: refuse a Windows program without an Authenticode signature.
+    pub require_signed: bool,
     /// One target only, so a flat `--bin` folder is unambiguous.
     single_target: bool,
 }
@@ -329,7 +331,10 @@ impl Build {
             Some(Ok(a)) if a != entry.arch => Err(format!("{}: built for {}", path.display(), a.as_str())),
             Some(Err(())) => Err(format!("{}: unknown architecture", path.display())),
             _ if entry.os == OsFamily::Windows => {
-                imports::check(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                pe::check(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                if self.require_signed && !pe::is_signed(&bytes) {
+                    return Err(format!("PKG-UNSIGNED {}: sign the programs before they are packaged", path.display()));
+                }
                 Ok(bytes)
             }
             _ => Ok(bytes),
@@ -351,7 +356,17 @@ impl Build {
     pub(crate) fn for_tests(plan: Plan, workspace: PathBuf, bin: PathBuf) -> Build {
         let metadata = Some(workspace.join("fixtures/rel/notices/metadata.json"));
         let out = PathBuf::new();
-        Build { plan, workspace, bin, out, time: 951_827_696, toolset: None, metadata, single_target: true }
+        Build {
+            plan,
+            workspace,
+            bin,
+            out,
+            time: 951_827_696,
+            toolset: None,
+            metadata,
+            require_signed: false,
+            single_target: true,
+        }
     }
 
     /// The files of `entry` below its install root: `bin/`, `licences/`, `docs/`, for `fid` also
@@ -529,7 +544,7 @@ pub struct Command<'a> {
 /// Runs a builder: `--plan <json> --bin <dir> --out <dir>`, optionally `--workspace <dir>`,
 /// `--registration <toml>`, `--results <dir>` (default `<out>/results`), `--commit-time <time>`,
 /// `--arch <arch>`, `--package <id>` and `--toolset <name>` (Windows: `wix3` or
-/// `wixl`) and `--metadata <json>` (see [`Build::metadata`]). Writes one result record per package. Exit 0: all built;
+/// `wixl`), `--metadata <json>` (see [`Build::metadata`]) and, on Windows entries, `--require-signed yes`. Writes one result record per package. Exit 0: all built;
 /// 1: a package failed; 2: bad usage or input.
 pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     match try_run(cmd, args) {
@@ -542,7 +557,7 @@ pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     }
 }
 
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 12] = [
     "--plan",
     "--bin",
     "--out",
@@ -554,6 +569,7 @@ const FLAGS: [&str; 11] = [
     "--package",
     "--toolset",
     "--metadata",
+    "--require-signed",
 ];
 
 fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
@@ -592,8 +608,13 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
     let toolset = opts.get("--toolset").map(|s| (*s).to_string());
     let single_target = targets.len() == 1;
     let metadata = opts.get("--metadata").map(PathBuf::from);
+    let require_signed = match opts.get("--require-signed").copied() {
+        None => false,
+        Some("yes") if entries.iter().all(|e| e.os == OsFamily::Windows) => true,
+        Some(_) => return Err("--require-signed takes yes, and only for Windows packages".into()),
+    };
     let bin = PathBuf::from(need("--bin")?);
-    let build = Build { plan, workspace, bin, out, time, toolset, metadata, single_target };
+    let build = Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, single_target };
     let mut all = true;
     for e in &entries {
         let done = (cmd.build)(&build, e, &registration);
