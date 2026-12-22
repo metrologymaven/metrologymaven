@@ -988,7 +988,13 @@ fn a_unit_is_shown_as_it_is_stored() {
     assert_eq!(units, [Some("mm".to_owned()), None]);
 
     let table = |line: &str| format!("Units: mm\nFeature;Actual\nA;1.5\n{line}\nD;0.4\n");
-    for line in ["Units: inches (all)", "Note: next block in inch", "Units;inch", "Note: mm above, inch below"] {
+    for line in [
+        "Units: inches (all)",
+        "Note: next in inch not mm",
+        "Note: next block in inch",
+        "Units;inch",
+        "Note: mm above, inch below",
+    ] {
         for skip in [false, true] {
             let e = csv::import(table(line).as_bytes(), None, None, skip, &shop()).unwrap_err();
             assert!(e.code == "headings_unclear" && e.at == "4" && e.column.contains("inch"), "{line}: {e:?}");
@@ -1043,4 +1049,10 @@ fn an_earlier_reading_does_not_hide_a_doubt() {
     assert!(read(&both, &[]).is_err());
     let said = format!("{:?}", read(&both, &[first]).unwrap().warnings);
     assert!(said.contains("this table would be refused") && said.contains("allowed deviations"), "{said}");
+}
+
+#[test]
+fn a_remark_in_micrometres_is_seen() {
+    let table = "Units: mm\nFeature;Actual\nA;1.5\nNote: next values in \u{b5}m\nD;0.4\n";
+    assert_eq!(csv::import(table.as_bytes(), None, None, false, &shop()).unwrap_err().code, "headings_unclear");
 }

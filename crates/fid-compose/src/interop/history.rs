@@ -661,7 +661,7 @@ impl Groups {
         groups
     }
 
-    /// The tables of each of `readings`. One with `file=` is for the tables that it was shown for: those have all its
+    /// The tables of each of `readings`. One with `file=` is for the tables that it was shown for: those have its unit and all its
     /// columns and are recognised in the same way as the first clear one of them. Without it a reading is for every
     /// table with its headings.
     fn by(names: &[&String], bytes_of: Bytes<'_>, sheet: Option<&str>, readings: &[Reading]) -> Groups {
@@ -687,6 +687,13 @@ impl Groups {
                                 are limits; import it by itself"
                             .to_owned(),
                     );
+                }
+                // Its unit above all: the table is read by the reading, whatever its own lines say.
+                if !by.same_way(reading) {
+                    return Err(format!(
+                        "it does not fit the reading of these headings ({}); import it by itself",
+                        reading.other_than(&by)
+                    ));
                 }
                 ways = Some((alone, by));
             }

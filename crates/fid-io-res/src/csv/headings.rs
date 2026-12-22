@@ -286,10 +286,13 @@ pub(super) fn unit_in(row: &Row) -> Option<String> {
 /// English and German, `um` one of German, and `Probe: 3 mm` says how large something else is.
 pub(super) fn lengths_in(text: &str) -> Vec<String> {
     const LENGTHS: &str = "mm|cm|inch|inches|zoll|millimeter|millimeters|millimetre|millimetres";
+    const SMALL: &str = "\u{b5}m|\u{3bc}m|um|micron|microns";
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let size = |i: usize| i.checked_sub(1).and_then(|i| words.get(i)).is_some_and(|w| w.parse::<u64>().is_ok());
-    let named = words.iter().enumerate().filter(|(i, w)| is_one_of(w, LENGTHS) && !size(*i));
+    let after_in = |i: usize| i.checked_sub(1).and_then(|i| words.get(i)) == Some(&"in");
+    let is_length = |i: usize, w: &str| is_one_of(w, LENGTHS) && !size(i) || is_one_of(w, SMALL) && after_in(i);
+    let named = words.iter().enumerate().filter(|(i, w)| is_length(*i, w));
     named.map(|(_, w)| (*w).to_owned()).collect()
 }
 

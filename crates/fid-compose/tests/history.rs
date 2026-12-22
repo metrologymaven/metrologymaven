@@ -611,3 +611,32 @@ fn notices_of_many_files_are_not_lost() {
     let said = format!("{:?}", at(&list(&seen, &["readings"])[0], &["warnings"]));
     assert!(said.contains("not a number of thousands") && said.contains("Inspector: Ada"), "{said}");
 }
+
+/// The unit of a table is its own, also where another table with these headings has more columns.
+#[test]
+fn a_table_in_inch_does_not_become_one_in_mm() {
+    let command = "stats.import_history@1";
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM")), ("skip_faulty", Bool(true))];
+    let tables =
+        [("a", "inch", "A;0.394;"), ("b", "mm", "B;10.01;OK"), ("c", "inch", "C;0.395;"), ("d", "mm", "D;9.99;OK")];
+    for order in [[0, 1, 2, 3], [1, 0, 3, 2]] {
+        let h = History::new(&format!("history-inch-{}", order[0]));
+        for (i, table) in order.iter().enumerate() {
+            let (_, unit, row) = tables[*table];
+            h.write(&format!("{i}.csv"), &format!("Units: {unit}\nFeature;Actual;Result\n{row}\n"));
+        }
+        let seen = h.0.ok(command, &folder);
+        assert_eq!(files(&seen, "faulty").len(), 2, "{seen:?}");
+        let readings = list(&seen, &["readings"]).iter().map(|k| at(k, &["reading"]).clone()).collect();
+        h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
+        let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
+        let set = text_at(&h.0.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+        let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+        let stored = |c: &CValue| {
+            let name = text_at(c, &["char"]).unwrap().rsplit('/').next().unwrap().to_owned();
+            (name, text_at(c, &["entries", "0", "unit"]).unwrap())
+        };
+        let stored: Vec<_> = list(&data, &["chars"]).iter().map(stored).collect();
+        assert_eq!(stored, [("B".into(), "mm".into()), ("D".into(), "mm".into())]);
+    }
+}
