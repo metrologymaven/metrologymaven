@@ -905,21 +905,35 @@ fn a_database_without_its_last_bytes_is_refused() {
         std::fs::write(&db, [&whole[..], &[0; 4096]].concat()).unwrap();
         assert_eq!(Store::open(&project, OpenMode::Write).unwrap_err().code(), "schema_invalid");
 
-        // With a log the length alone says nothing, so the indexes are compared with their tables.
+        // With a log the length alone says nothing: the missing page may be in the log.
         std::fs::write(&db, &whole).unwrap();
-        if owner.contains("entry_blobs") {
+        let log = project.join("project.db-wal");
+        let logged = |change: &str| {
             let writer = rusqlite::Connection::open(&db).unwrap();
-            writer.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA user_version=0;").unwrap();
-            let log = std::fs::read(project.join("project.db-wal")).unwrap();
+            writer.execute_batch(&format!("PRAGMA wal_autocheckpoint=0; {change}")).unwrap();
+            let bytes = std::fs::read(&log).unwrap();
             drop(writer);
-            assert!(!log.is_empty());
-            std::fs::write(&db, &whole[..whole.len() - 1]).unwrap();
-            std::fs::write(project.join("project.db-wal"), &log).unwrap();
-            for mode in [OpenMode::Read, OpenMode::Write] {
-                assert_eq!(Store::open(&project, mode).unwrap_err().code(), "schema_invalid", "{owner}, with a log");
-            }
-            std::fs::remove_file(project.join("project.db-wal")).unwrap();
+            assert!(!bytes.is_empty());
             std::fs::write(&db, &whole).unwrap();
+            bytes
+        };
+        let without = logged("PRAGMA user_version=0;");
+        for lost in [1, 100, 1000, 4096] {
+            std::fs::write(&db, &whole[..whole.len() - lost]).unwrap();
+            std::fs::write(&log, &without).unwrap();
+            for mode in [OpenMode::Read, OpenMode::Write] {
+                let e = Store::open(&project, mode).unwrap_err();
+                assert_eq!(e.code(), "schema_invalid", "{owner}, {lost}, {mode:?}, with a log: {e}");
+            }
+        }
+        // Every page is in this one, as after a crash before the log was merged.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&db, &whole).unwrap();
+        let all = logged("VACUUM;");
+        std::fs::write(&db, &whole[..whole.len() - 4096 - 1]).unwrap();
+        std::fs::write(&log, &all).unwrap();
+        for mode in [OpenMode::Read, OpenMode::Write] {
+            assert_eq!(entries(&Store::open(&project, mode).unwrap()).len() as u64, i + 1, "{owner}, {mode:?}");
         }
     }
     for table in ["entries", "entry_blobs"] {

@@ -305,7 +305,11 @@ impl fmt::Display for StoreError {
             }
             StoreError::NetworkFsUnsupported => write!(f, "network_fs_unsupported: write opens need a local disk"),
             StoreError::LayoutTooNew { found, supported } => {
-                write!(f, "layout_too_new: layout {found}, this build supports up to {supported}")
+                write!(
+                    f,
+                    "layout_too_new: the project has layout {found}, and this fid knows layouts up to {supported}. \
+                     Nothing was changed. Open it with a newer fid, or use a copy from before a newer fid opened it"
+                )
             }
             StoreError::PathTooLong { chars } => {
                 write!(f, "path_too_long: {chars} characters, limit {MAX_PATH_CHARS}")

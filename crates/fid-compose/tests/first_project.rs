@@ -176,7 +176,9 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(pc.refused(None, &create).0, ErrorCode::PolicyRefused);
     let (mut args, inside) = (create, "root:in/housing");
     args[3] = inside;
-    assert_eq!(pc.refused(None, &args).0, ErrorCode::PolicyRefused, "an import root is not written");
+    let (code, why) = pc.refused(None, &args);
+    assert_eq!(code, ErrorCode::PolicyRefused, "an import root is not written");
+    assert!(why.contains("root in is an import root") && why.contains("kind export: root:work/..."), "{why}");
 
     // Work in it.
     let project = Some("root:work/housing");
@@ -553,6 +555,7 @@ fn a_project_that_does_not_open_says_why() {
         ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
         ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
         ("echo x > $p/format", false, "format_invalid: ".to_owned()),
+        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
         ("rm -r $p/*", false, "not_a_project: ".to_owned()),
         ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
         ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
@@ -589,6 +592,10 @@ fn a_project_that_does_not_open_says_why() {
             let said = envelope.error.unwrap().message;
             assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
             assert_eq!(code, 4, "{change}, {args:?}: {said}");
+            // What to do is at the end.
+            for (cause, end) in [("leftover_journal", "for it"), ("layout_too_new", "opened it")] {
+                assert!(!said.contains(cause) || said.ends_with(end), "{change}, {args:?}: {said}");
+            }
         }
         assert_eq!(files(&name), before, "{change}");
     }
@@ -629,6 +636,11 @@ fn the_first_look_at_the_results() {
     };
     keep("a file of somebody else in an unfinished store");
     std::fs::remove_dir_all(folder).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    let bytes = std::fs::read(&db).unwrap();
+    std::fs::write(&db, &bytes[..bytes.len() - 1]).unwrap();
+    keep("a store without its last byte");
+    std::fs::write(&db, &bytes).unwrap();
     pc.done(Some("root:work/p"), &query);
     std::fs::remove_dir_all(folder.join("blobs")).unwrap();
     keep("a store without its objects");
