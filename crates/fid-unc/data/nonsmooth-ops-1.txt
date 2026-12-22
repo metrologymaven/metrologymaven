@@ -7,9 +7,11 @@ fit.*.mz
 fit.*.mz_*
 # Minimum circumscribed.
 fit.*.mc
+fit.*.mc_*
 fit.*.mcc*
 # Maximum inscribed.
 fit.*.mi
+fit.*.mi_*
 fit.*.mic*
 # Planes in contact with the points.
 fit.*.tan_*
