@@ -451,6 +451,7 @@ fn a_project_that_does_not_open_says_why() {
         ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
         ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
         ("echo x > $p/format", false, "format_invalid: ".to_owned()),
+        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
         ("rm -r $p/*", false, "not_a_project: ".to_owned()),
         ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
         ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
@@ -487,6 +488,10 @@ fn a_project_that_does_not_open_says_why() {
             let said = envelope.error.unwrap().message;
             assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
             assert_eq!(code, 4, "{change}, {args:?}: {said}");
+            // What to do is at the end.
+            for (cause, end) in [("leftover_journal", "for it"), ("layout_too_new", "opened it")] {
+                assert!(!said.contains(cause) || said.ends_with(end), "{change}, {args:?}: {said}");
+            }
         }
         assert_eq!(files(&name), before, "{change}");
     }

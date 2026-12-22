@@ -801,7 +801,7 @@ fn open_settings(root: &Path) -> Result<OpenedProject, HostError> {
                 "an earlier fid was interrupted while it made the folder. It holds no settings yet: delete it, and \
                  the next command makes it again ({detail})"
             ),
-            "schema_invalid" | "part_missing" | "not_a_project" => format!(
+            "schema_invalid" | "part_missing" | "not_a_project" | "schema_too_new" => format!(
                 "{detail}. Put an earlier copy of the folder in its place; or rename the folder, and the next \
                  command makes an empty one"
             ),

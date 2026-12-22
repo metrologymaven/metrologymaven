@@ -598,6 +598,7 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         | StoreError::PartMissing(_)
         | StoreError::PartEmpty(_)
         | StoreError::FormatInvalid(_)
+        | StoreError::LayoutTooNew { .. }
         | StoreError::LeftoverJournal(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }

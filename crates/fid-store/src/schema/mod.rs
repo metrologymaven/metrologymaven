@@ -226,7 +226,12 @@ impl fmt::Display for SchemaError {
         match self {
             SchemaError::AppendOnly => write!(f, "append_only: rows of this table cannot be changed or removed"),
             SchemaError::SchemaTooNew { found, supported } => {
-                write!(f, "schema_too_new: database is at version {found}, this build supports up to {supported}")
+                write!(
+                    f,
+                    "schema_too_new: the database is at version {found}, and this fid knows versions up to \
+                     {supported}. Nothing was changed. Open it with a newer fid, or use a copy from before a newer \
+                     fid opened it"
+                )
             }
             SchemaError::MigrationFailed { from, to, detail } => {
                 write!(f, "migration_failed: {from} -> {to}: {detail}")
@@ -485,20 +490,15 @@ impl Content {
                 }
             }
             Content::WithLog(path) => {
-                let whole = || -> Result<u64, StoreError> {
-                    Ok(std::fs::symlink_metadata(&path).map_err(StoreError::Io)?.len().checked_div(page).unwrap_or(0))
-                };
-                if whole()? >= count {
-                    return Ok(());
-                }
-                // The log before the file, because a page that another program moves from the one to the other
-                // meanwhile is then seen in one of them.
-                let logged = pages_in_log(&path, page).map_err(StoreError::Io)?;
-                let whole = whole()?;
-                if let Some(lost) = (whole + 1..=count).find(|n| !logged.contains(n)) {
-                    return Err(SchemaError::SchemaInvalid(format!(
-                        "page {lost} of {count} is neither whole in the database file nor in its log"
-                    )));
+                // Another program may cut the file or begin the log again while this looks at them. The second
+                // look then finds what it left.
+                if lost_page(&path, page, count).map_err(StoreError::Io)?.is_some() {
+                    let count = number("page_count")?;
+                    if let Some(lost) = lost_page(&path, page, count).map_err(StoreError::Io)? {
+                        return Err(SchemaError::SchemaInvalid(format!(
+                            "page {lost} of {count} is neither whole in the database file nor in its log"
+                        )));
+                    }
                 }
             }
         }
@@ -506,8 +506,29 @@ impl Content {
     }
 }
 
+/// The first page of the database at `path`, with `count` pages of `page` bytes, that is neither whole in the
+/// file nor in the log beside it.
+fn lost_page(path: &Path, page: u64, count: u64) -> std::io::Result<Option<u64>> {
+    let whole = || Ok::<_, std::io::Error>(std::fs::symlink_metadata(path)?.len().checked_div(page).unwrap_or(0));
+    if whole()? >= count {
+        return Ok(None);
+    }
+    // The log before the file, because a page that another program moves from the one to the other meanwhile is
+    // then seen in one of them.
+    let logged = pages_in_log(path, page)?;
+    Ok(first_lost(page, whole()?, count, &logged))
+}
+
+/// The first of `count` pages that is not among the first `whole` ones nor in `logged`. The page with the byte
+/// 2^30 is never lost: SQLite puts its locks there and writes that page neither to the file nor to the log.
+fn first_lost(page: u64, whole: u64, count: u64, logged: &BTreeSet<u64>) -> Option<u64> {
+    let locks = (1u64 << 30).checked_div(page).map(|before| before + 1);
+    (whole + 1..=count).find(|n| !logged.contains(n) && Some(*n) != locks)
+}
+
 /// The pages of which the log beside the database at `path` holds a committed version, as SQLite reads it: the
-/// frames that carry the salts of the header, up to the last one that ends a commit.
+/// frames that carry the salts of the header, up to the last one that ends a commit. A log that another program
+/// cuts meanwhile ends there.
 fn pages_in_log(path: &Path, page: u64) -> std::io::Result<BTreeSet<u64>> {
     let mut name = path.as_os_str().to_owned();
     name.push("-wal");
@@ -524,12 +545,17 @@ fn pages_in_log(path: &Path, page: u64) -> std::io::Result<BTreeSet<u64>> {
     if end < at {
         return Ok(committed);
     }
-    log.read_exact(&mut header)?;
+    let read = |log: &mut std::fs::File, bytes: &mut [u8]| match log.read_exact(bytes) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        done => done.map(|()| true),
+    };
+    if !read(&mut log, &mut header)? {
+        return Ok(committed);
+    }
     let word = |bytes: &[u8], at: usize| bytes.iter().skip(at).take(4).fold(0u64, |n, b| n << 8 | u64::from(*b));
     while at.saturating_add(size) <= end {
         log.seek(std::io::SeekFrom::Start(at))?;
-        log.read_exact(&mut frame)?;
-        if frame.get(8..16) != header.get(16..24) {
+        if !read(&mut log, &mut frame)? || frame.get(8..16) != header.get(16..24) {
             break;
         }
         open.push(word(&frame, 0));
@@ -1014,6 +1040,18 @@ mod tests {
     use super::*;
 
     /// rusqlite names the path when it cannot open a file; the errors of this crate do not.
+    /// A database that grows past 1 GiB in its log: that SQLite skips the page of its locks is no loss.
+    #[test]
+    fn the_page_of_the_locks_is_not_lost() {
+        for (page, locks) in [(512, 2_097_153), (4096, 262_145), (65536, 16_385)] {
+            let logged = |skipped: &[u64]| (locks - 9..=locks + 9).filter(|n| !skipped.contains(n)).collect();
+            let lost = |skipped: &[u64]| first_lost(page, locks - 10, locks + 9, &logged(skipped));
+            assert_eq!(lost(&[locks]), None);
+            assert_eq!(lost(&[locks, locks + 1]), Some(locks + 1));
+            assert_eq!(lost(&[locks - 1, locks]), Some(locks - 1));
+        }
+    }
+
     #[test]
     fn an_open_error_does_not_name_the_path() {
         let path = std::env::temp_dir().join("fid-no-such-folder").join(DB_FILE);

@@ -36,9 +36,10 @@ pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
 const CONFIRM: &str = "--confirm-human";
 /// The read that writes a checkpoint (`CORE.PRJ.CONT.LIFE` REQ-003).
 const CLOSE_PROJECT: &str = "project.close_project@1";
-/// Longest text of the storage layer or of a lock record that a message repeats, in characters.
+/// Longest text of the system or of a lock record that a message repeats, in characters.
 const DETAIL_CHARS: usize = 300;
-/// Longest advice shown with a lock, which has the name of a computer in it.
+/// Longest text of the storage layer that a message repeats: at its end it says what to do. A name of the
+/// computer that has a lock can be in it.
 const ADVICE_CHARS: usize = 1200;
 
 /// Where a command runs.
@@ -223,7 +224,7 @@ impl OpenError {
                 Envelope::failed(id, ErrorCode::Conflict, &m, d)
             }
             OpenError::Store { code, detail } => {
-                let m = format!("the project could not be opened: {}", escaped(&detail, DETAIL_CHARS));
+                let m = format!("the project could not be opened: {}", escaped(&detail, ADVICE_CHARS));
                 let d = details([("cli_error", text("project_not_opened")), ("store_error", text(&code))]);
                 Envelope::failed(id, ErrorCode::PreconditionFailed, &m, d)
             }
