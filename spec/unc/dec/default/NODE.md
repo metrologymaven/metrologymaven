@@ -59,7 +59,7 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **AC-4** Given `P-1` from AC-1, when `fid decide explain-decision --result P-1 --json` runs, then the reason is `rule_missing` and the fix names `decide.bind_rule@1`.
 - **AC-5** Given a transcribed result with basis `RESULTS_ONLY` and source status "OK", then the record uses `dr:as-reported-by-source@1` with `NOT_DECIDABLE(label_only)` and the source status as a label.
 - **AC-6** (replay) Given a journal of the calls above, when replayed in exact mode, then the outcome is `IDENTICAL`.
-- **AC-7** Given a decision that conforms, when the model of its uncertainty, or the map of the binding that its statement names, was chosen by an agent or a script only, then the decision has the flag `model_not_answered_for` and is not releasable. For a statement that names no binding, this holds for every map that ever connected this model to the characteristic.
+- **AC-7** Given a decision that conforms, when the project does not connect the model of its uncertainty to the characteristic, then it has the flag `model_not_connected` and is not releasable; when a script chose the model, the binding or the rule, then it is releasable.
 - **AC-9** Given a statement with a mark of D-089, then the mark is a flag of the decision, and with any mark but `reaches_below_zero` the decision is not releasable.
 - **AC-8** Given two files of one plan of which one has no lower limit, when a part is decided that only the other file fails, then the decision has the flag `limits_differ` and is not releasable.
 

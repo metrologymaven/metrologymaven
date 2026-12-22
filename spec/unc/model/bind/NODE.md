@@ -32,7 +32,7 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 - `unc.bind_model@1` (W2): bind `um:<name>@<semver>#<digest>` to one or more characteristic IDs in a plan, with input mapping (model input ID to plan quantity or contributor parameter)
 - `unc.adopt_model@1` (W2): record that somebody accepts a specific model digest
 - Provenance of model versions: author principal kind, adoption record
-- Release check function `model_releasable(digest) -> bool` used by the release gate
+- The check whether the project connects a model to a characteristic (`connects`), used by decisions
 
 **Out:**
 - Model creation and validation (owned by `UNC.MODEL.GRAPH`)
@@ -60,10 +60,10 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 
 - **Registry command(s):**
   - `unc.bind_model@1`, W2. Params: `model: ModelRef`, `chars: Vec<EntityId>`, `map: Vec<(input_id, QuantityPath)>`. Result: `{ binding_id, model_digest }`.
-  - `unc.adopt_model@1`, W2 with registry flag `human_only` (excluded from MCP projection; agents get `principal_not_human`). Params: `model: ModelRef` with digest. Result: `{ adopted_by, adopted_at }`.
+  - `unc.adopt_model@1`, W2. Params: `model: ModelRef` with digest. Result: `{ adopted_by, adopted_at }`.
 - **Data structures:** `ModelBinding { binding_id (UUIDv7), plan_id, chars, model: ModelRef, map }`; `ModelProvenance { author_kind: Human | Agent, adopted_by: Option<Principal>, adopted_at: Option<JournalTime> }`.
 - **Algorithm:** validate references and mapping against the plan and model input list (sorted by input ID), store binding, commit. Adoption checks principal kind from the bus context, then records adoption keyed by digest.
-- **Errors:** `model_not_valid`, `char_not_found`, `input_unmapped`, `principal_not_human`, `digest_mismatch`.
+- **Errors:** `model_not_valid`, `char_not_found`, `input_unmapped`, `digest_mismatch`.
 - **Determinism:** D0.
 - **Performance budget:** bind 1,000 characteristics in under 100 ms excluding fsync [unverified until measured].
 - **Crate:** `fid-unc`.
