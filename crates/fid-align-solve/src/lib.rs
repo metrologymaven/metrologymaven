@@ -146,8 +146,8 @@ pub use matrix::{
     MATRIX_ALGORITHM_ID, ORTHONORMAL_TOL, QUAT_UNIT_TOL,
 };
 pub use pairs::{
-    point_pairs_rigid, PairResidual, PairSolution, PairsError, AMBIGUOUS_GAP_MIN, COLLINEAR_RATIO_MIN,
-    MAX_LOCKED_ITERS, PAIRS_ALGORITHM_ID,
+    point_pairs_rigid, point_pairs_similarity, PairResidual, PairSolution, PairsError, SimilaritySolution,
+    AMBIGUOUS_GAP_MIN, COLLINEAR_RATIO_MIN, MAX_LOCKED_ITERS, PAIRS_ALGORITHM_ID, SIMILARITY_ALGORITHM_ID,
 };
 pub use pre_ambig::{
     filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,

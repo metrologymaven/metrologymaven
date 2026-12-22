@@ -148,6 +148,12 @@ fn exact_replay_restore_and_reports_on_demand() {
         restored.restore_run(event).unwrap();
     }
     assert_eq!(replayed.journal(), live.journal());
+    // The same bytes on another platform: written on x86-64, checked on aarch64 too.
+    let written = live.journal().concat();
+    assert_eq!(
+        fid_canon::digest_bytes(&written).to_string(),
+        "sha256:b7bcc754cc076f54254fa4adbaf0edc4d7db7d1e1cfd20aba07d5087e47be7f8"
+    );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
     for a in live.model.iter() {

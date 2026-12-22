@@ -569,6 +569,7 @@ fn features_are_fitted_to_their_nominals() {
     let pair = obj(&[("measured", s("top actual")), ("nominal", s("top nominal"))]);
     let one = [("pairs", V::Arr(vec![pair]))];
     refused(&base, "align.run_bestfit_features@1", &one, "underdetermined_feature_set");
+
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -675,6 +676,36 @@ fn a_saved_method_aligns_the_next_part() {
     activate(0);
     let again = ran(&base, &recall);
     assert_eq!(at(&again, &["run", "transform"]), at(&first, &["transform"]));
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// ALN.XFM.SCALE AC-1 to AC-3 as typed.
+#[test]
+fn point_pairs_with_a_scale_from_the_command_line() {
+    let base = temp_dir("align-scale");
+    new_project(&base);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/xfm/pairs-similarity.json");
+    let doc = fid_canon::parse(&std::fs::read(file).unwrap()).unwrap();
+    // The case with the scale 0.999988.
+    let case = &arr(at(&doc, &["cases"]))[1];
+    let sides = arr(at(case, &["measured"])).iter().zip(arr(at(case, &["reference"])));
+    let pairs: Vec<String> = sides
+        .map(|(m, r)| {
+            let pair = obj(&[("measured", m.clone()), ("reference", r.clone())]);
+            String::from_utf8(fid_canon::to_canonical_bytes(&pair).unwrap()).unwrap()
+        })
+        .collect();
+    let mut argv = vec!["align", "run-point-pairs", "--scale", "true"];
+    argv.extend(pairs.iter().flat_map(|p| ["--pairs", p.as_str()]));
+    let made = ran(&base, &argv);
+    assert!((num(at(&made, &["scale"])) / 0.999988 - 1.0).abs() <= 1e-14);
+    assert!((num(at(&made, &["scale_ppm"])) + 12.0).abs() < 1e-6);
+    assert!(num(at(&made, &["max_len_m"])) <= 1e-12);
+    let before = journal_headers(&base.join("p")).len();
+    let (exit, env) = typed(&base, &[&argv[..], &["--dof-locks", "rz"]].concat());
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("scale_with_locks_unsupported"), "{env:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

@@ -8,7 +8,7 @@ use crate::{
     workspace::{missing, text, EditError, Fields, R},
     AlignmentStatus, ElementRef, ParamSet, Transform,
 };
-use fid_align_solve::{MATRIX_ALGORITHM_ID, PAIRS_ALGORITHM_ID, RPS321_ALGORITHM_ID};
+use fid_align_solve::{MATRIX_ALGORITHM_ID, PAIRS_ALGORITHM_ID, RPS321_ALGORITHM_ID, SIMILARITY_ALGORITHM_ID};
 use fid_canon::CValue as V;
 
 /// The principal goes into the provenance of the alignment, never into a solution.
@@ -80,12 +80,28 @@ pub(super) fn set_matrix(call: &Call<'_>) -> R<Solved> {
 
 pub(super) fn point_pairs(call: &Call<'_>) -> R<Solved> {
     let fail = |e: pairs::RunPointPairsError| refused(e.code(), &e.to_string());
-    let (resolved, inputs) = super::pick::resolve_refs(call)?;
+    let (mut resolved, inputs) = super::pick::resolve_refs(call)?;
+    let similar = match resolved.remove("scale") {
+        None | Some(V::Bool(false)) => false,
+        Some(V::Bool(true)) => true,
+        _ => return Err(refused("bad_params", "scale is true or false")),
+    };
     let mut params = pairs::parse_params_value(&V::Obj(resolved), NOBODY.0, NOBODY.1).map_err(fail)?;
     // The parent alignment is resolved by the project already.
     params.parent = None;
     if params.lock_frame.is_some() && call.place.parent.is_some() {
         return Err(refused("bad_params", "lock_frame cannot be combined with parent"));
+    }
+    if similar {
+        if !params.dof_locks.is_empty() {
+            return Err(refused("scale_with_locks_unsupported", "a scale is solved with all degrees of freedom free"));
+        }
+        let solution = pairs::solve_similarity(&params).map_err(fail)?;
+        let mut out = super::pick::solved(SIMILARITY_ALGORITHM_ID, inputs, solution.pairs);
+        out.local = Transform::Similarity(solution.transform);
+        out.result.insert("scale".into(), V::Num(solution.transform.s()));
+        out.result.insert("scale_ppm".into(), V::Num(solution.scale_ppm));
+        return Ok(out);
     }
     let (tree, _) = call.place.frames(params.lock_frame.as_deref().unwrap_or("locks"))?;
     let (solution, _) = pairs::solve(&tree, &params).map_err(fail)?;

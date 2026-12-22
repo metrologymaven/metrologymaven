@@ -606,10 +606,11 @@
   },
   {
    "id": "align.run_point_pairs",
-   "title": "Solve rigid point-pair alignment",
-   "description": "The rigid transform that maps measured points onto reference points in weighted least squares, with optional locks of single degrees of freedom.",
+   "title": "Align by corresponding points",
+   "description": "The rigid transform that maps measured points onto reference points in weighted least squares, with optional locks of single degrees of freedom, or with a uniform scale.",
    "algorithms": [
-    "align.xfm.pairs@1.0.0"
+    "align.xfm.pairs@1.0.0",
+    "align.xfm.similarity@1.0.0"
    ],
    "params": {
     "pairs": {
@@ -733,6 +734,10 @@
     "parent": {
      "type": "string",
      "description": "The alignment this one is placed in, by ID."
+    },
+    "scale": {
+     "type": "boolean",
+     "description": "Solve a uniform scale too, for instance for shrinkage or for a scanner that is out of calibration (default false; not with dof_locks)."
     }
    },
    "required": [
@@ -757,6 +762,17 @@
     },
     "iterations": {
      "type": "integer"
+    },
+    "scale": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "scale_ppm": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1",
+     "description": "The scale relative to 1, in parts per million."
     }
    }
   },
