@@ -48,6 +48,8 @@ The user-facing `import.cad_pmi@1` command. Given a STEP source it imports geome
 - **REQ-IO.CAD.PMI.CMD-005** For each NIST MBE PMI test model entry in the STEP-PMI corpus manifest, the report's mapped characteristic list shall be comparable entry by entry with the manifest's expected list, and the import shall not fail on any such model [unverified: availability and licence of the models].
 - **REQ-IO.CAD.PMI.CMD-006** If a tolerance value is larger than the part, or smaller than one millionth of its extent, then the report shall warn with the value, its unit and the extent of the part, and the value shall stay as the file has it.
 - **REQ-IO.CAD.PMI.CMD-007** Where the caller states a unit for the tolerance values, the command shall use it instead of the unit in the file and record both units and that the caller stated it.
+- **REQ-IO.CAD.PMI.CMD-008** Where a diameter or a radius belongs to faces whose radius the body knows, and the nominal value differs from it by more than one part in a thousand, then the report shall warn with both values.
+- **REQ-IO.CAD.PMI.CMD-009** If one dimension or tolerance is linked to several callouts, or a callout is linked to nothing, then the report shall say so with the names of the callouts, since what they show may not be in the file as data.
 
 ## Acceptance criteria
 
@@ -78,7 +80,7 @@ Fixtures of sibling leaves under `fixtures/io/cad/pmi/`; `corpus/step-pmi.toml` 
 
 ## Open questions
 
-- 2026-12-22: REQ-006 and REQ-007 answer an exporter that writes 0.05 mm as 0.05 m (`fixtures/io/cad/pmi/occt/README.md`). The lower bound of REQ-006 is a choice [unverified]. Their acceptance criteria are written before this leaf is built.
+- 2026-12-22: REQ-006 and REQ-007 answer an exporter that writes 0.05 mm as 0.05 m (`fixtures/io/cad/pmi/occt/README.md`). The lower bound of REQ-006 is a choice [unverified]. REQ-008 and REQ-009 answer the NIST MBE PMI files: one says 8 inch for a hole of 8 mm, and one links the texts of four depths to a radius. Their acceptance criteria are written before this leaf is built.
 
 - None beyond the parent's.
 
