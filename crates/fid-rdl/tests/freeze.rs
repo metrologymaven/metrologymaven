@@ -249,7 +249,7 @@ fn the_directory_is_the_reviewed_one() {
 #[test]
 fn a_release_that_is_too_large() {
     let digest = suite_digest();
-    let id = |i: usize| format!("rdl:G/fit.line.ls/{}/{:04}", format!("{:064}", i / 10_000), i % 10_000);
+    let id = |i: usize| format!("rdl:G/fit.line.ls/{:064}/{:04}", i / 10_000, i % 10_000);
     let ids: Vec<String> = (0..60_000).map(id).collect();
     let members: Vec<String> = ids.iter().map(|id| format!(r#"{{"digest":"{digest}","id":"{id}"}}"#)).collect();
     let body = format!(r#""members":[{}],"name":"{NAME}","schema":"rdl-release/v1""#, members.join(","));
