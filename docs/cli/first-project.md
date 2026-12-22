@@ -33,14 +33,28 @@ If the file exists already, add your folder to its list.
 
 The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
 
-**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. Files that `root` creates are like that as a rule. If they are not (on macOS write `/Library/Application Support` in place of `/etc`):
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
 
 ```sh
-sudo chown root /etc/fiducial /etc/fiducial/settings.json
-sudo chmod go-w /etc/fiducial /etc/fiducial/settings.json
+sudo mkdir /etc/fiducial
+sudo nano /etc/fiducial/settings.json
 ```
 
-**Windows:** this version does not read the settings file on Windows, because it cannot check yet that only an administrator can change it. So `fid` cannot create or open a project there. A file in `C:\ProgramData` will not be used later either: ordinary users can put files there.
+**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew:
+
+1. Move the old folder away: `sudo mv /etc/fiducial /etc/fiducial.old`
+2. Create the folder and the file as above. Look at the old file, and take over only the folders and destinations that you know and want. Do not copy or move the file itself.
+3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
+4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
+
+**Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
+
+```bat
+mkdir "C:\Program Files\Fiducial"
+notepad "C:\Program Files\Fiducial\settings.json"
+```
+
+Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
 
 ## 2. Create the project
 

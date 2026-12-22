@@ -456,7 +456,7 @@ impl Destination {
 }
 
 /// Why the destinations could not be read. Fail closed: the caller must then use
-/// [`Destinations::default`] (none), so every send gets `bad_destination`.
+/// [`Destinations::refused`] (none, with the reason), so every send gets `bad_destination`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DestinationsError(String);
 
@@ -626,7 +626,7 @@ impl Destinations {
 }
 
 /// Source of administrator-configured egress destinations for long-lived bus instances
-/// (`CORE.BUS.PIPE.STAGE`). On error callers fail closed to [`Destinations::default`].
+/// (`CORE.BUS.PIPE.STAGE`). On error callers fail closed to [`Destinations::refused`].
 pub trait DestinationsSource: Send + Sync {
     fn load(&self) -> Result<Destinations, DestinationsError>;
 }

@@ -13,7 +13,7 @@ updated: 2026-12-22
 **Status: ACCEPTED 2026-12-22** under [D-052](D-052-autonomous-zero-human-bottlenecks.md), after two independent reviews. The second one moved the Windows file from `ProgramData` to `Program Files`; the reason is in the context.
 
 - **Linux and macOS: built** (point 7).
-- **Windows: not built.** The settings are refused there with a plain sentence, so nobody can use a project folder on Windows. That stays so until points 1 to 6 are built and their tests have passed on a real Windows.
+- **Windows: built and switched off** (points 1 to 5). `fid` still refuses there with a plain sentence, so nobody can use a project folder on Windows. The constant `READ_ON_WINDOWS` in `crates/fid-store/src/settings/machine.rs` turns it on. It may be turned on after the tests have passed on a real Windows, as administrator and with nothing skipped.
 
 ## Question
 
@@ -41,7 +41,7 @@ May the shim crate `fid-ctrl-acl` (D-048) also check who can write the machine s
 Option A.
 
 1. **`unsafe` code: none is added.** `mod ffi` stays as it is. The check uses `ffi::security`, which copies the owner and the access list of an open handle (`GetSecurityInfo`, `IsValidSid`, `GetLengthSid`, `GetAce`, `LocalFree`).
-2. **The file on Windows** is `Fiducial\settings.json` in the `Program Files` folder. The system names that folder (known folder API), and no variable of the process does. It is the folder of the 64-bit programs. A 32-bit `fid`, which the project does not ship, would refuse if it cannot get that one.
+2. **The file on Windows** is `Fiducial\settings.json` in the `Program Files` folder. The system names that folder (known folder API), and no variable of the process does. It is the folder of the 64-bit programs. A 32-bit `fid`, which the project does not ship, does not get that folder from the system `[unverified]` and then refuses.
 3. **One new safe function** in `fid-ctrl-acl`, `(&File) -> io::Result<Access>`. It gives `Access::OwnerOnly` only if all of this holds:
    - The owner is BUILTIN\Administrators (S-1-5-32-544), LocalSystem (S-1-5-18) or TrustedInstaller (`NT SERVICE\TrustedInstaller`), which owns `Program Files`.
    - There is an access list, and every entry that applies to the object itself is a plain allow or deny entry.
@@ -52,9 +52,10 @@ Option A.
    **The caller** is `FileStore::machine` in `fid-store` (`settings::machine`).
    - It opens `Program Files`, then `Fiducial`, then the file, and checks each handle with that same function. So `Program Files` itself is refused if others can create entries in it.
    - Any reparse point is refused.
+   - std cannot open an entry relative to a handle on Windows, so each is opened by its path. That is safe because nobody but an administrator can replace an entry of a folder that has passed. The handles of the folders stay open until the file is open, and do not share deleting, so that a folder cannot be renamed meanwhile.
    - The bytes are read from the checked file handle; the path is never reopened. A missing file or folder gives empty settings, not a path.
    - Only "not found" means absent. Any other error is reported as unreadable, never as empty.
-   - `ProgramData` is not read. If a settings file is there, one sentence says where it belongs.
+   - `ProgramData` is not read. If a settings file is there and none in the new place, the refusal is one sentence that says where it belongs. Once there is a file in the new place, the old one has no effect: anybody may have put it there.
    - The refusal is: "`<path>` is not used: users who are not administrators can change it. See docs/cli/first-project.md." A link and an unreadable file have a text of their own with the same ending.
    - A link is refused on every system. The message says that it is a link, where it points, and that the administrator has to put a real file there.
    - No command writes the machine settings through this store.
@@ -65,6 +66,8 @@ Option A.
 7. **Linux and macOS** follow the same rule with the same function. `/etc` (macOS: `/Library/Application Support`), the folder `fiducial` and the file are opened one inside the other without following a link. Each has to belong to `root`, with no write permission for a group or for others. Until now the file was read by path and nothing was checked.
    - Not covered: an access list of macOS, which the permission bits do not show.
    - Not covered, and not meant to be: a program that runs as the user can start `fid` where `/etc` is another folder, for example in a mount namespace. It gains nothing that it does not have, because it can read and write the files of that user itself. The setting limits a caller that has only the commands of `fid`, such as an agent on the MCP channel.
+
+**Rights that came before the check.** The check says who can change the file from now on. It cannot say who wrote what is in it, and a program that opened the file while it could may still write. So the guide tells an administrator to make a refused folder and file anew after looking at the contents, and not only to correct the owner and the permissions.
 
 ## Tests
 
@@ -82,7 +85,7 @@ On Linux and macOS, with the user of the test in place of `root`:
 
 On Windows, before the settings are read there, in one file (`crates/fid-store/tests/windows_machine_settings.rs`):
 
-- The attack from the context, as an ordinary user, against the new place: creating or moving a folder to `Program Files\Fiducial` fails.
+- The attack from the context, as an ordinary user whom the test creates. It works in a folder where users can create entries, and that place is refused. It fails in a folder with the rights of `Program Files`, and in the real `Program Files` folder, there with a name of the test's own.
 - A parent in which users can create entries is refused.
 - A folder or file that users own, or may change in any way: refused. The process user as owner: refused.
 - A link as the file and a junction as the folder: refused, also when the target passes.
@@ -93,7 +96,7 @@ On Windows, before the settings are read there, in one file (`crates/fid-store/t
 
 ## Consequences
 
-- Until the Windows part is built, no project folder and no destination can be used on Windows. Afterwards they come from the same settings file as on Linux and macOS.
+- Until the Windows part is switched on, no project folder and no destination can be used on Windows. Afterwards they come from the same settings file as on Linux and macOS.
 - On Windows an administrator needs no command for the rights: a new folder in `Program Files` inherits them `[unverified]`.
-- With the Windows part, `fid-store` gets a Windows-only dependency on `fid-ctrl-acl`.
+- `fid-store` has a Windows-only dependency on `fid-ctrl-acl`.
 - **Not supported yet:** NixOS and Kubernetes ConfigMaps put the settings file there as a link, so it is refused. Accepting links in folders that belong to `root` can be a later decision with its own review.
