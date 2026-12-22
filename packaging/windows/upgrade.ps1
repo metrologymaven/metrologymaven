@@ -18,12 +18,28 @@ function Find([string]$Dist) {
     Assert ($msi.Count -eq 1) "expected one MSI of $Package in $Dist"
     @{ Path = $msi[0].FullName; Version = [regex]::Match($msi[0].Name, "^metrologymaven-$Package-(\d.*)-windows-").Groups[1].Value }
 }
-# The versions of the package that Windows Installer knows, for this user and for the machine.
+# What Windows Installer has installed of the package, for this user and for the machine.
 function Installed {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $ask = { param($Name, $Values) $installer.GetType().InvokeMember($Name, 'GetProperty', $null, $installer, $Values) }
     foreach ($code in (& $ask 'Products' $null)) {
-        if ((& $ask 'ProductInfo' @($code, 'ProductName')) -eq "Metrology Maven $Package") { & $ask 'ProductInfo' @($code, 'VersionString') }
+        if ((& $ask 'ProductInfo' @($code, 'ProductName')) -eq "Metrology Maven $Package") {
+            [pscustomobject]@{ Code = $code; Version = (& $ask 'ProductInfo' @($code, 'VersionString')) }
+        }
+    }
+}
+# What the list of installed programs shows: the entries Windows Installer keeps for each user (S-1-5-18
+# is the machine) and those below the Uninstall keys. A hidden one has SystemComponent = 1.
+function Listed {
+    $version = 'SOFTWARE\Microsoft\Windows\CurrentVersion'
+    $places = @("HKLM:\$version\Installer\UserData\*\Products\*\InstallProperties", "HKCU:\$version\Uninstall\*", "HKLM:\$version\Uninstall\*")
+    foreach ($place in $places) {
+        foreach ($entry in @(Get-ItemProperty $place -ErrorAction SilentlyContinue)) {
+            $value = { param($Name) if ($entry.PSObject.Properties[$Name]) { $entry.$Name } }
+            if ((& $value 'DisplayName') -eq "Metrology Maven $Package" -and (& $value 'SystemComponent') -ne 1) {
+                [pscustomobject]@{ Version = (& $value 'DisplayVersion'); Remove = (& $value 'UninstallString'); Place = ($place -replace '\\\*.*') }
+            }
+        }
     }
 }
 $from = Find $Old
@@ -49,8 +65,11 @@ foreach ($scope in 'user', 'machine') {
         $said = (& $exe --version) -join ' '
         Assert ($said -match "^$([regex]::Escape("$Package $Version"))(\D|$)") "expected $Version, the program says: $said"
         Assert ((Get-ItemProperty $key).version -eq $Version) "the registry says $((Get-ItemProperty $key).version), not $Version"
-        $listed = @(Installed)
-        Assert ($listed.Count -eq 1 -and $listed[0] -eq $Version) "Windows Installer lists: $($listed -join ', ')"
+        $known = @(Installed)
+        Assert ($known.Count -eq 1 -and $known[0].Version -eq $Version) "Windows Installer has: $($known | Out-String)"
+        $listed = @(Listed)
+        Assert ($listed.Count -ge 1 -and @($listed | Where-Object Version -ne $Version).Count -eq 0) "installed programs: $($listed | Out-String)"
+        $listed | ForEach-Object { "  $scope`: listed as $($_.Version) in $($_.Place)" } | Out-Host
         $entries = @([Environment]::GetEnvironmentVariable('PATH', $target) -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $exe) })
         Assert ($entries.Count -eq 1) "PATH has the program folder $($entries.Count) times"
         if ($Package -eq 'fid') {
@@ -64,9 +83,14 @@ foreach ($scope in 'user', 'machine') {
     Check $to.Version
     $code = Msi '/i' $from.Path; Assert ($code -eq 1603) "the way back to $($from.Version): $code, not 1603"
     Check $to.Version
-    $code = Msi '/x' $to.Path; Assert ($code -eq 0) "removal: $code"
+    # As from the list of installed programs, which knows no .msi file: with the command in its entry.
+    $remove = @(Listed)[0].Remove
+    $product = @(Installed)[0].Code
+    Assert ($remove -match '(?i)^msiexec(\.exe)? +/[ix] *(\{[0-9A-F-]+\})$' -and $Matches[2] -eq $product) "the command to remove it: $remove"
+    $code = (Start-Process msiexec.exe -ArgumentList "/x $product /qn /norestart" -Wait -PassThru).ExitCode
+    Assert ($code -eq 0) "removal with $remove`: $code"
     Assert (-not (Test-Path $base) -and -not (Test-Path $key)) 'something is left after the removal'
-    Assert (@(Installed).Count -eq 0) 'Windows Installer still lists it'
+    Assert (@(Installed).Count -eq 0 -and @(Listed).Count -eq 0) 'Windows still lists it'
     Assert ([Environment]::GetEnvironmentVariable('PATH', $target).Trim(';') -eq "$path".Trim(';')) 'PATH is not as before'
     "upgrade.ps1: $Package $($from.Version) to $($to.Version), $scope`: passed"
 }
