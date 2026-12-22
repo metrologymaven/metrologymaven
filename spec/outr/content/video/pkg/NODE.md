@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # OUTR.CONTENT.VIDEO.PKG: Video package, self-hosting and outdated marker check
@@ -49,12 +49,13 @@ Defines the published video package (media, captions, transcript, edit list, jou
 - **AC-3** Given fixture `pkg-cdn` (`video.md` poster pointing to `https://cdn.example.org/p.jpg`), when the check runs, then it reports `off_origin_url`.
 - **AC-4** Given `pkg-ok` and a content status file marking it `outdated`, when `fid-outreach video-embed --package pkg-ok --status content-status-v0.4.0.json --out embed.html` runs, then the snippet contains the marker text and every `src` in it is relative.
 - **AC-5** Given `pkg-ok` and a status file marking it `current`, when `video-embed` runs, then the snippet has no marker.
+- **AC-7** Given a package whose edit list names the media of its `encoding.json`, when the check runs, then a missing `segments/` is no finding, and without a comparison it reports `comparison_not_run`.
 - **AC-6** (determinism) Given AC-4 run twice, then the snippets are byte-identical.
 
 ## Design
 
-- **Commands:** `fid-outreach video-package --package <dir> --roster <file> --author <id> [--json]` (R0) and `fid-outreach video-embed --package <dir> --status <file> --out <file>` (nearest class W1: writes one snippet file locally). Not registry commands.
-- **Layout:** `video.md`, `media.webm` or `media.mp4` [unverified: container choice made in the procedure], `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, `segments/`.
+- **Commands:** `fid-outreach video-package --package <dir> --roster <file> --author <id> [--frames <dir> --compare <program> --timeout <s>] [--json]` (R0; the options in brackets go to the edit-list check, see `OUTR.CONTENT.VIDEO.REC`) and `fid-outreach video-embed --package <dir> --status <file> --out <file>` (nearest class W1: writes one snippet file locally). Not registry commands.
+- **Layout:** `video.md`, `media.webm` or `media.mp4` [unverified: container choice made in the procedure], `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, and `segments/` or, for a file that `tools/video-encode` made, `encoding.json` (D-073).
 - **Snippet:** `<figure>` with `<video controls preload="metadata">`, `<source src="./media...">`, `<track kind="captions" default src="./captions.vtt">`, a transcript link, and an optional `<p class="outdated">` marker; no scripts.
 - **Errors:** findings `file_missing`, `off_origin_url`, plus REC and CAP findings; fatal `InputUnreadable`, `StatusParse`.
 - **Determinism:** D0.
@@ -68,7 +69,7 @@ Synthetic packages under `fixtures/outr/video/` (`pkg-ok`, `pkg-no-track`, `pkg-
 
 > Build two subcommands in the Rust outreach tooling crate `fid-outreach`, reusing its `content_check`, `video_edl` and `video_captions` modules.
 >
-> `fid-outreach video-package --package <dir> --roster <file> --author <id> [--json]`: require `video.md` (manifest, `kind: video`), one media file (`media.webm` or `media.mp4`), `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, `segments/`; report `file_missing` for each absent item; run the edit-list and caption checks and include their findings; report `off_origin_url` for any absolute or protocol-relative URL in media, track or poster sources in `video.md`. Exit 0/1/2.
+> `fid-outreach video-package --package <dir> --roster <file> --author <id> [--json]`: require `video.md` (manifest, `kind: video`), one media file (`media.webm` or `media.mp4`), `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, and `segments/` unless there is an `encoding.json`; report `file_missing` for each absent item; run the edit-list and caption checks and include their findings; report `off_origin_url` for any absolute or protocol-relative URL in media, track or poster sources in `video.md`. Exit 0/1/2.
 >
 > `fid-outreach video-embed --package <dir> --status <content-status json> --out <file>`: write a script-free HTML snippet: `<figure>`, `<video controls preload="metadata">` with a relative `<source>`, a default captions `<track>`, a transcript link, and, if the status file marks this package `outdated`, its marker text in `<p class="outdated">`.
 >

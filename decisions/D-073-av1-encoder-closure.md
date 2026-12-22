@@ -63,7 +63,7 @@ On 2026-12-22 the first command reported advisories, bans and sources as ok, and
 
 ## Consequences
 
-- **Publishing still needs a change elsewhere.** `fid-outreach video-package` accepts only cuts of segments that `capture.attach_segment` put into the journal (REQ-OUTR.CONTENT.VIDEO.REC-003). A file from this tool is not such a segment, so the check refuses the package. That is for the nodes under `OUTR.CONTENT.VIDEO` to decide, not for this record.
+- **Publishing.** `fid-outreach video-package` accepts a cut either of a segment that `capture.attach_segment` put into the journal, or of a file from this tool whose frame sequence is in the journal, after it had this tool compare them (REQ-OUTR.CONTENT.VIDEO.REC-006 to 009).
 - A crate of the root workspace cannot depend on the tool by mistake: Cargo refuses the whole workspace with "multiple workspace roots found" (tried on 2026-12-22), and every CI job with it. A direct dependency on `rav1e` would be stopped by the licence check.
 - Speed: without assembly code `rav1e` encoded 1920x1080 at 3.1 frames per second in its fastest preset on a four-core cloud machine. `VIZ.CAPTURE.VIDEO` asks for 30 for live capture, so this tool is no answer to that.
 - Whether AV1 is royalty-free in practice stays `[unverified]`, as the leaf says.
