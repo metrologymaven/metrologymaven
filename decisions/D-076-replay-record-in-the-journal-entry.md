@@ -39,7 +39,9 @@ A handler draws IDs, clock readings and file contents that the journal does not 
    - `gaps` names, sorted and without duplicates, inputs that the command read and the journal does not hold. An entry with a gap is not replayable.
    - `decisions` are conformance decisions in order. `values` are scalar output values, at most one per entity of the header's outputs, as IEEE 754 bit patterns.
 5. **Bounds.** At most 4,096 observations, 1 MiB of inline observation bytes, 64 gaps, 65,536 decisions and 65,536 values. A command over the bound on observations still commits: its observations are dropped and the gap `observations.limit` is recorded. A replay then reports it as not replayable.
-6. **Old journals.** No entry is rewritten. Versions 1 and 2 keep their bytes and still verify. Replaying them from a store gives `NOT_REPLAYABLE`, with the missing item `record <entry hash>`, never `IDENTICAL`.
+   More decisions or values than that are left out and the gap `results.limit` is recorded.
+6. **Salts are observations too.** A command can put the salted commitment of its entry's principal in an event (imports do, as provenance). A replay therefore gives the handler the salts of the recorded payload, besides the observations.
+7. **Old journals.** No entry is rewritten. Versions 1 and 2 keep their bytes and still verify. Replaying them from a store gives `NOT_REPLAYABLE`, with the missing item `record <entry hash>`, never `IDENTICAL`.
 
 ## Alternatives rejected
 
@@ -52,6 +54,9 @@ A handler draws IDs, clock readings and file contents that the journal does not 
 
 - **Hash chain.** The commitment is hashed with the header, so the record is covered by the chain and by every checkpoint. Verification checks it like any other commitment.
 - **Privacy.** The record can hold file digests, clock readings and IDs. It is detached with the rest of the payload, after which the header still verifies and the entry is not replayable. A file observation keeps a copy of the source file in the project; removing that blob makes the entry not replayable and breaks nothing else in the payload.
-- **Size.** A header grows by about 190 bytes (the commitment, `agent_coedited`, `event_sources`), and a payload by about 230 bytes plus about 160 bytes for each ID drawn. These are estimates until measured by a test.
+- **Size.** A header grows by about 140 bytes (the commitment, `agent_coedited`, `event_sources`), and a payload by about 230 bytes plus 100 to 170 bytes for each ID drawn. `crates/fid-journal/tests/append.rs` measures the header and the ID.
 - **Older programs** refuse a version 3 header (`schema`, `hash/unknown_version`). They cannot open a project that a newer program has written to, which is what the version number is for.
+- **Which bus writes records.** Only a bus whose composition sets a replay context (`Bus::set_replay_context`). `fid-compose` does, because it runs every handler inside a call that records its readings. Any other bus writes version 1 and 2 entries, so it claims nothing.
+- **What is still a gap in `fid-compose`:** inputs the host supplies when it opens the project (`host.geometry`, `host.scan`, `host.viewports`, `host.inspection`), other projects read for the catalog (`host.projects`), the answer of `egress.send@1` (`egress.response`) and an input file over 8 MiB (`external_file.size`). The `fid` program supplies none of the first four.
+- **What the record does not cover:** every entry still attests no kernel manifest, so the pre-flight scan of `CORE.RPL.EXEC.SUBST` lists the kernel for each step. The commands of `CORE.PRJ.CONT.LIFE` append their entries themselves and write no record yet.
 - The one-encoding rule holds: version 3 exactly when a replay record is present, version 2 and 1 as before.

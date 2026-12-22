@@ -19,7 +19,7 @@ REQ-CORE.JRN-014 wants a header at the start of every session, and `CORE.PRJ.CON
 ## Decision
 
 1. **A session is one opening of a project with the write lock.** It starts with its first entry. The `session_header` entry is appended directly before that entry, under the same commit lock. A `principal_upgrade` entry counts as a first entry.
-2. **A session that appends nothing leaves the journal as it was.** That covers a project opened for reading, a refused command and a dry run.
+2. **A session that appends nothing leaves the journal as it was.** That covers a project opened for reading, a refused command and a dry run. One case is left: the journal itself refuses the command after the header is appended, for example because its payload is too large. The header then stays, and it is the header of the next entry.
 3. **The header is on the working branch**, has no logical parent, carries the principal of the entry that follows it and draws its own salts. It is not a state: the logical parent of the following command is still the last state.
 4. **Closing the project writes a `close` checkpoint** if the session appended an entry. A checkpoint that fails is reported by an explicit close. When the project is only dropped, nothing can be reported; the journal then ends without a checkpoint for its last entry, exactly as after a crash, and a reader sees that.
 
@@ -30,5 +30,5 @@ REQ-CORE.JRN-014 wants a header at the start of every session, and `CORE.PRJ.CON
 
 ## Consequences
 
-- `fid` writes two entries for each command that commits. A header without identity change is about 900 bytes [unverified until measured].
+- `fid` writes two entries for each command that commits. A header entry is about 900 bytes [unverified until measured].
 - `project.open_project@1` of `CORE.PRJ.CONT.LIFE` keeps its own rule (a header at open). It is not wired into the composition yet; whoever wires it must not write two headers for one session.
