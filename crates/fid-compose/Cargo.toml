@@ -39,6 +39,9 @@ fid-num = { path = "../fid-num" }
 fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
+# `fid kernel-call` (D-090): the call protocol of the kernel and which kernel is in the program.
+fid-kernel = { path = "../fid-kernel" }
+fid-kernel-wasm = { path = "../fid-kernel-wasm" }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
 fid-bus = { path = "../fid-bus" }

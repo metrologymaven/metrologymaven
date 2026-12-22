@@ -8,6 +8,8 @@
 //! (`AUTO.CLI.TARGET.HEADLESS`). What needs no project is answered without one: help, the version
 //! and the two diagnostics. `fid canon` exposes the canonical-JSON crate (CORE.JRN.CANON) so
 //! people, agents and CI can hash journal-style JSON exactly the way the kernel will.
+//! `fid kernel-call` answers one call of the kernel (D-090), so that a release can check which kernel
+//! this very file has in it; it opens no project and is no registry command.
 //! `fid ctrl status` / `fid ctrl ping` are control-channel diagnostics (AUTO.CTRL.CLIENT).
 //! The registry-driven command surface (AUTO.SURF) replaces this hand-written parser later.
 //! Exit codes and `--json` output follow AUTO.CLI.OUT (`fid_cli::ExitCode`, `fid_cli::Output`):
@@ -25,11 +27,17 @@ use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
 const CANON: &str = "canon.canonicalize@1";
+const KERNEL_CALL: &str = "kernel-call";
+/// Below the help of the command tree: it is no command of a project.
+const RELEASE_CHECKS: &str = "
+RELEASE CHECKS:
+    kernel-call      answer one kernel call from standard input (fid kernel-call --help)
+";
 const MCP_HELP: &str = "\
 fid mcp: Model Context Protocol host subcommand (AUTO.MCP)
 
@@ -41,6 +49,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some(KERNEL_CALL) {
+        return kernel_call(&args[1..]);
     }
     let full = match workspace_tree() {
         Ok(t) => t,
@@ -72,7 +83,7 @@ fn main() -> ExitCode {
             }
         },
         ResolveOutcome::RootHelp { json: false } => {
-            print!("{}", tree.render_root_help(version));
+            print!("{}{RELEASE_CHECKS}", tree.render_root_help(version));
             ExitCode::SUCCESS
         }
         ResolveOutcome::DomainHelp { domain } => match tree.render_domain_help(&domain) {
@@ -129,6 +140,52 @@ fn main() -> ExitCode {
                 eprintln!("error: {message}");
                 Fx::Usage.into()
             }
+        }
+    }
+}
+
+/// The kernel of this program, as `fid-kernel-wasm` is the kernel alone: the same call, answer and exit
+/// codes.
+fn kernel_call(args: &[String]) -> ExitCode {
+    match args {
+        [] => {
+            // A person who only typed the name is not left with a program that waits.
+            if std::io::stdin().is_terminal() {
+                eprintln!("error: a kernel call is read from standard input; see `fid kernel-call --help`");
+                return Fx::Usage.into();
+            }
+            ExitCode::from(fid_kernel_wasm::shim::serve(std::io::stdin().lock(), std::io::stdout().lock()))
+        }
+        [a] if a == "--help" || a == "-h" => {
+            let kernel = fid_kernel::identity().map_or_else(|e| e.to_string(), |i| i.to_string());
+            println!(
+                "\
+fid kernel-call: answer one kernel call (a tool for release checks)
+
+USAGE:
+    fid kernel-call < call.json
+
+Reads one canonical kernel call from standard input and writes the canonical result to
+standard output. It opens no project and changes nothing.
+
+KERNEL:
+    {kernel}
+
+EXIT CODES:
+    0  the kernel gave a result
+    1  the kernel refused the call; the reason is on standard output
+    2  the input is no call, or is too long
+    3  standard output could not be written"
+            );
+            ExitCode::SUCCESS
+        }
+        [a, ..] => {
+            let msg = format!("unknown kernel-call option `{a}`");
+            if args.iter().any(|a| a == "--json") {
+                return emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None));
+            }
+            eprintln!("error: {msg}");
+            Fx::Usage.into()
         }
     }
 }

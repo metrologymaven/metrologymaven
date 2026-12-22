@@ -218,7 +218,7 @@ pub struct AlgorithmSource {
 /// workspace = "."                  # checkout whose tracked files are hashed
 /// tracked = "tracked-files.txt"    # optional: tracked paths, one per line (default: git ls-files)
 /// metadata = "metadata.json"       # cargo metadata --format-version 1 (needed with algorithms)
-/// constant = "crates/fid-kernel-wasm/src/manifest_core_digest.rs"   # relative to workspace
+/// constant = "crates/fid-kernel/src/manifest_core_digest.rs"   # relative to workspace
 /// toolchain_record = "toolchain-record.json"
 /// replay_runtime = "crates/fid-kernel-wasm/wasm-runtime.toml"
 /// solver_limits = "crates/fid-solv/solver-limits.json"
@@ -737,6 +737,11 @@ pub fn core(config: &Config) -> Result<StageOne, GenError> {
 
 // ------------------------------------------------------------------------------ stage two
 
+/// Role of a program that contains the kernel beside other things, and the argument with which it answers
+/// one call as the kernel alone does (D-090).
+pub const HOST_ROLE: &str = "host";
+pub const HOST_ARGUMENT: &str = "kernel-call";
+
 /// The default program of the pinned WASM runner (KRN.MAN.WASM).
 pub const DEFAULT_WASM_CHECK: &str = "fid-wasm-check";
 
@@ -745,7 +750,8 @@ pub const DEFAULT_WASM_CHECK: &str = "fid-wasm-check";
 /// hashed is the file that answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactSpec {
-    /// `^[a-z][a-z0-9_-]{0,63}$`; role `wasm` is the WASM module, any other role a native build.
+    /// `^[a-z][a-z0-9_-]{0,63}$`; role `wasm` is the WASM module, `host` a program that has the kernel in
+    /// it and more (`fid`, D-090), any other role a native build of the kernel alone.
     pub role: String,
     /// `^[a-z0-9][a-z0-9_.-]{0,63}$` without `..`.
     pub target: String,
@@ -792,10 +798,14 @@ impl ArtifactSpec {
         }
     }
 
-    /// The command that answers one call on stdin: `[file]` for a native artifact, and
+    /// The command that answers one call on stdin: `[file]` for a native artifact, `[file, "kernel-call"]`
+    /// for a host, and
     /// `<wasm_check> run <runtime> <allow> <file>` for the WASM module, with `file` exactly as
     /// listed. `None` for a WASM artifact when the list names no runtime or allowlist.
     pub fn command(&self, list: &ArtifactList) -> Option<Vec<String>> {
+        if self.role == HOST_ROLE {
+            return Some(vec![self.file.clone(), HOST_ARGUMENT.to_string()]);
+        }
         if self.kind() == "native" {
             return Some(vec![self.file.clone()]);
         }

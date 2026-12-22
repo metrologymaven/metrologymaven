@@ -140,3 +140,30 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
         assert!(err.message.starts_with("no_project_selected"), "{args:?} {err:?}");
     }
 }
+
+/// D-090: `fid kernel-call` answers the golden calls of the kernel as the kernel alone does, to the byte, and
+/// says which kernel it is without a project.
+#[test]
+fn kernel_calls() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/man/asm/golden-v1.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut n = 0;
+    for row in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = row.split('\t').collect();
+        let r = fid_with(Some("root:no-such-root/p"), &["kernel-call"], f[2].as_bytes());
+        assert_eq!((r.code.to_string().as_str(), r.stdout.as_str(), r.stderr.as_str()), (f[3], f[4], ""), "{}", f[0]);
+        n += 1;
+    }
+    assert!(n > 20, "{n}");
+    let query = br#"{"algorithm":"kernel.manifest.core_digest@1.0.0","inputs":[],"params":""}"#;
+    let r = fid(&["kernel-call"], query);
+    assert_eq!((r.code, r.stdout.as_str()), (1, r#"{"error":"manifest_core_digest_unset"}"#));
+    let r = fid(&["kernel-call"], b"nonsense");
+    assert_eq!((r.code, r.stdout.as_str()), (2, r#"{"error":"malformed_call"}"#));
+
+    let help = fid(&["kernel-call", "--help"], b"");
+    assert!(help.code == 0 && help.stdout.contains("unreleased kernel, described by no manifest"), "{}", help.stdout);
+    assert!(fid(&["--help"], b"").stdout.contains("RELEASE CHECKS:\n    kernel-call "));
+    failed_with(&fid(&["kernel-call", "--bogus", "--json"], b""), ErrorCode::UsageError, 2);
+    assert_eq!(fid(&["kernel-call", "a.json"], b"").code, 2);
+}
