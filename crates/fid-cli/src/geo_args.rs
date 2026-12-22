@@ -32,9 +32,38 @@ fn positionals(cmd: &str) -> Option<&'static [&'static str]> {
 /// Flags without a value.
 const SWITCHES: [&str; 5] = ["--json", "--dry-run", "--app", "--confirm-human", "--version"];
 
-/// The object parameters that may name an approved JSON file instead.
+/// The parameters that may name an approved JSON file instead.
 pub(crate) fn from_file(cmd: &str, flag: &str) -> bool {
-    cmd == "geo.resolve_selection@1" && matches!(flag, "--camera" | "--lasso" | "--pick")
+    match cmd {
+        "geo.resolve_selection@1" => matches!(flag, "--camera" | "--lasso" | "--pick"),
+        "geo.query_knn@1" | "geo.query_radius@1" => flag == "--points",
+        _ => false,
+    }
+}
+
+/// Takes the query points of a file: a list of `[x, y, z]` in metres, or an object with that list as
+/// `points` and the `frame` they are in.
+pub(crate) fn points(document: CValue, values: &mut BTreeMap<String, CValue>) -> Result<(), String> {
+    let (points, frame) = match document {
+        CValue::Obj(mut o) => {
+            let taken = (o.remove("points"), o.remove("frame"));
+            if !o.is_empty() {
+                return Err("the file holds more than points and frame".to_string());
+            }
+            taken
+        }
+        list => (Some(list), None),
+    };
+    let Some(points @ CValue::Arr(_)) = points else { return Err("the file holds no list of points".to_string()) };
+    if values.insert("points".to_string(), points).is_some() {
+        return Err("give the points once".to_string());
+    }
+    if let Some(frame) = frame {
+        if values.insert("frame".to_string(), frame.clone()).is_some_and(|given| given != frame) {
+            return Err("the frame in the file is not the one of --frame".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// The arguments with every shorthand written out, or `None` for a command without any.
@@ -80,11 +109,20 @@ pub(crate) fn expand(cmd: &str, rest: &[String]) -> Result<Option<Vec<String>>, 
             ("geo.create_frame@1" | "geo.set_transform@1", "--rotation-euler") => {
                 out.push(format!("--rotation={}", object([("angles", value), ("kind", "euler")])?));
             }
+            ("geo.query_box@1", "--min" | "--max") => {
+                for part in value.split(',') {
+                    out.push(format!("{flag}={}", part.trim()));
+                }
+            }
             ("geo.grow_selection@1", "--radius") if !value.starts_with('{') => {
                 out.push(format!("--radius={}", length(value)?));
             }
             _ => out.push(format!("{flag}={value}")),
         }
+    }
+    // The index of the points is the one that every element has.
+    if cmd == "geo.build_index@1" && !out.iter().any(|arg| arg.starts_with("--kind")) {
+        out.push("--kind=point".to_string());
     }
     Ok(Some(out))
 }

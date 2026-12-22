@@ -289,3 +289,38 @@ fn what_is_in_another_frame_is_not_mixed_with_world() {
         .contains("stale_selection"));
     assert_eq!(journal_headers(&base.join("p")).len(), entries);
 }
+
+/// GEO.INDEX.CMD on the host: the index is kept for the next call, a selection of an element that
+/// has changed gives no points, and an answer that is too large for the way back is refused.
+#[test]
+fn indexes_are_kept_and_large_answers_are_refused() {
+    let base = fresh("index-host");
+    let mut t = open(&base, OpenMode::Write);
+    let element = points(&mut t, 5000);
+    let build = [("element", s(&element)), ("kind", s("point"))];
+    let hit = |v: CValue| matches!(v, CValue::Obj(o) if o["hit"] == CValue::Bool(true));
+    assert!(!hit(ok(&mut t, "geo.build_index", &build)));
+    assert!(hit(ok(&mut t, "geo.build_index", &build)));
+
+    let far = |count: usize| {
+        let queries = CValue::Arr(vec![CValue::Arr(vec![CValue::Num(0.123_456_789_012_345_6); 3]); count]);
+        [("element", s(&element)), ("points", queries), ("radius", s("10000m"))]
+    };
+    let CValue::Obj(all) = ok(&mut t, "geo.query_radius", &far(40)) else { panic!() };
+    let CValue::Arr(rows) = &all["results"] else { panic!() };
+    assert!(rows.len() == 40 && rows.iter().all(|r| matches!(r, CValue::Arr(hits) if hits.len() == 5000)));
+    assert_eq!(all["truncated"], CValue::Bool(false));
+    let refusal = no(&mut t, "geo.query_radius", &far(41));
+    assert!(refusal.contains("205000 neighbours are more than the 200000"), "{refusal}");
+
+    // A selection on what was placed in a frame that has moved gives no points.
+    let part = frame(&mut t, "part", "world", "1");
+    let placed = id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s("part"))]), "id");
+    let chosen = [("domain", s("points")), ("indices", nums([1, 2])), ("target", s(&placed))];
+    let chosen = id(&ok(&mut t, "geo.create_selection", &chosen), "id");
+    let by = |element: &str| [("element", s(element)), ("k", CValue::Num(1.0)), ("selection", s(&chosen))];
+    ok(&mut t, "geo.query_knn", &by(&placed));
+    assert!(no(&mut t, "geo.query_knn", &by(&element)).contains("frame_mismatch"));
+    ok(&mut t, "geo.set_transform", &[("frame", s(&part)), ("translation", at("2", "mm"))]);
+    assert!(no(&mut t, "geo.query_knn", &by(&element)).contains("stale_selection"));
+}

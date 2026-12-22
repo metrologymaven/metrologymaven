@@ -309,9 +309,9 @@ pub trait ArgParser {
     /// Reads the `--params` document named by `source` (`-` is stdin) as an object keyed by
     /// property name, with the bounded reader of REQ-AUTO.CLI.ARGS-004.
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>>;
-    /// Reads an object parameter from the approved JSON file that `source` names.
-    fn read_file(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
-        self.read_params(source)
+    /// Reads the approved JSON file that `source` names, for a parameter that may name one.
+    fn read_file(&mut self, source: &str) -> Result<CValue, Box<Envelope>> {
+        self.read_params(source).map(CValue::Obj)
     }
 }
 
@@ -531,7 +531,10 @@ fn map_flags(
                 None,
             )));
         };
-        if array {
+        if array && crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('[') {
+            let document = args.read_file(&raw).map_err(|e| answering(id, e))?;
+            crate::geo_args::points(document, &mut values).map_err(|why| usage_box(id, format!("`{flag}`: {why}")))?;
+        } else if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
             let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
             let parse = |token: &str| {
@@ -561,7 +564,10 @@ fn map_flags(
                     let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
                     CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
                 } else if crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('{') {
-                    CValue::Obj(args.read_file(&raw).map_err(|e| answering(id, e))?)
+                    match args.read_file(&raw).map_err(|e| answering(id, e))? {
+                        document @ CValue::Obj(_) => document,
+                        _ => return Err(usage_box(id, format!("the file for `{flag}` does not hold a JSON object"))),
+                    }
                 } else {
                     read_object(id, flag, &raw)?
                 }

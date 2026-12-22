@@ -117,10 +117,10 @@ impl ArgParser for Args<'_> {
         }
     }
 
-    fn read_file(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
+    fn read_file(&mut self, source: &str) -> Result<CValue, Box<Envelope>> {
         if !is_handle(source) {
             return Err(usage(format!(
-                "give the object as JSON, or a file as a handle such as `root:in/camera.json`, not {}",
+                "give the value as JSON, or a file as a handle such as `root:in/value.json`, not {}",
                 shown(source)
             )));
         }
@@ -128,11 +128,7 @@ impl ArgParser for Args<'_> {
         let mut bytes = Vec::new();
         let limit = u64::try_from(MAX_OBJECT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
         file.take(limit).read_to_end(&mut bytes).map_err(|e| cannot_read(source, &e.to_string()))?;
-        match read_json(&bytes) {
-            Ok(CValue::Obj(document)) => Ok(document),
-            Ok(_) => Err(Fault::Parse("must be a JSON object".to_string()).refusal(CLI_COMMAND_ID, source)),
-            Err(fault) => Err(fault.refusal(CLI_COMMAND_ID, source)),
-        }
+        read_json(&bytes).map_err(|fault| fault.refusal(CLI_COMMAND_ID, source))
     }
 
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {

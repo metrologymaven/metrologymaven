@@ -31,16 +31,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason};
+use fid_bus::error::{
+    BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason,
+};
 use fid_bus::handler::{
     EntityId, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams,
 };
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates, RecomputeMode};
 use fid_geo_frame::{transform_element, FrameId, Transform};
-use fid_geo_sel::{IndexSet, Selection, SelectionBody};
+use fid_geo_index::{IndexCache, MemoryBudget};
+use fid_geo_sel::{Domain, IndexSet, Selection, SelectionBody};
 use fid_geo_types::{digest as element_digest, ElementDigest, FrameRef, GeometryElement, PointSet};
 use fid_project::{
     ElementTypeDef, ElementTypeRegistry, ReplaySource, StageListing, TreeError, TreeEvent, Uuid, ELEMENT_SLOT_SET,
@@ -56,6 +59,7 @@ use crate::frame_cmds::{
 };
 use crate::geometry::bus::{GeometryHost, GeometryState};
 use crate::given::{framed_points_of, framed_value, POINT_SET_TYPE};
+use crate::index_cmds::{self, SelectionPoints, MAX_INLINE_QUERIES};
 use crate::sel_cmds::{self, from_sel_entity, parse_domain, sel_content_digest, to_sel_entity, StoredSelection};
 use crate::valued::{self, current_value};
 use crate::{
@@ -467,6 +471,83 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     Ok((vec![Event::new(EventType::new(SELECTION_CREATED)?, body)], result))
 }
 
+// ------------------------------------------------------------------ neighbour queries
+
+/// Most memory for the indexes that one open project keeps, in bytes.
+const INDEX_MEMORY: u64 = 512 * 1024 * 1024;
+/// Most neighbours that an answer of the bus has room for (`fid_bus::validate`: 2^20 values of 16
+/// MiB; a neighbour counts as five with its two names). It is less than the limit of the command, so a larger
+/// answer is refused here and not cut: a caller could not tell it from one cut at that limit.
+const MAX_ANSWER: usize = 200_000;
+
+/// The index and neighbour commands. They write nothing; the indexes stay in `cache` for the next
+/// call of the process, under the digest of the element they belong to.
+fn neighbours(
+    scene: &mut Scene<'_>,
+    command: &str,
+    params: &CValue,
+    cache: &Mutex<IndexCache>,
+) -> Result<CValue, BusError> {
+    let o = fields(params)?;
+    if let Some(id) = given_id(o, "element") {
+        scene.load(&id)?;
+    }
+    let mut points = BTreeMap::new();
+    if let Some(id) = given_id(o, "selection") {
+        if let Some(stored) = scene.state.selections.get(&id) {
+            points.insert(id, selected_points(scene, &id, &stored.selection)?);
+        }
+    }
+    let mut cache = cache.lock().map_err(|_| broken("the index lock is poisoned"))?;
+    let found = index_cmds::dispatch(&scene.tree, &points, &mut cache, command, params).map_err(|e| refusal(&e))?;
+    if let CValue::Obj(o) = &found {
+        if let Some(CValue::Arr(rows)) = o.get("results") {
+            let count: usize = rows.iter().map(|r| if let CValue::Arr(hits) = r { hits.len() } else { 0 }).sum();
+            if count > MAX_ANSWER {
+                let d =
+                    format!("{count} neighbours are more than the {MAX_ANSWER} of one answer; ask for less at once");
+                return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&d)));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The points that a selection holds, as they are now.
+fn selected_points(scene: &mut Scene<'_>, id: &Uuid, selection: &Selection) -> Result<SelectionPoints, BusError> {
+    let target = from_sel_entity(selection.target());
+    match scene.load(&target) {
+        Err(BusError::Precondition(..)) => return Err(refusal(&GeoCmdError::StaleSelection(*id))),
+        done => done?,
+    }
+    let Some(TreeEntry::Geometry(entry)) = ElementTree::get(&scene.tree, &target) else {
+        return Err(refusal(&GeoCmdError::StaleSelection(*id)));
+    };
+    if entry.facts.digest != selection.target_digest() {
+        return Err(refusal(&GeoCmdError::StaleSelection(*id)));
+    }
+    let SelectionBody::IndexSet(set) = selection.body() else {
+        return Err(refusal(&GeoCmdError::BadParams("the selection has no points to query with")));
+    };
+    let buffer = match &entry.element {
+        GeometryElement::PointSet(p) if set.domain() == Domain::Points => p.buffer(),
+        GeometryElement::PointCloud(p) if set.domain() == Domain::Points => p.buffer(),
+        _ => return Err(refusal(&GeoCmdError::BadParams("only a selection of points can be queried with"))),
+    };
+    let count: u64 = set.ranges().iter().map(|(start, end)| end.saturating_sub(*start)).sum();
+    if count > MAX_INLINE_QUERIES as u64 {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        return Err(refusal(&GeoCmdError::TooManyQueries { count, max: MAX_INLINE_QUERIES }));
+    }
+    let point = |i: u64| {
+        let i = usize::try_from(i).ok()?;
+        Some([*buffer.x.get(i)?, *buffer.y.get(i)?, *buffer.z.get(i)?])
+    };
+    let points: Option<Vec<_>> = set.ranges().iter().flat_map(|(start, end)| *start..*end).map(point).collect();
+    let points = points.ok_or_else(|| broken("a selection holds a point that its element has not"))?;
+    Ok(SelectionPoints { frame: entry.facts.frame, points })
+}
+
 // ------------------------------------------------------------------ frames
 
 struct Usage<'a>(&'a GeometryState);
@@ -816,6 +897,7 @@ struct Command {
     host: Arc<dyn GeometryHost>,
     ids: SharedSource,
     decode: Decode,
+    indexes: Arc<Mutex<IndexCache>>,
 }
 
 impl Handler for Command {
@@ -839,6 +921,8 @@ impl Handler for Command {
             let wanted = describe::DescribeParams::from_value(params.value()).map_err(|e| refusal(&e))?;
             scene.load(&wanted.element)?;
             (Vec::new(), describe::describe_element(&scene.tree, &wanted).map_err(|e| refusal(&e))?)
+        } else if index_cmds::COMMANDS.contains(&command) {
+            (Vec::new(), neighbours(&mut scene, command, params.value(), &self.indexes)?)
         } else if frame_cmds::command_ids().contains(&command) {
             frame(&mut scene, command, params.value(), &self.ids)?
         } else {
@@ -858,10 +942,14 @@ pub fn register(
     host: &Arc<dyn GeometryHost>,
     decode: Decode,
 ) -> Result<(), BusError> {
-    for defs in [describe::command_defs(), sel_cmds::command_defs(), frame_cmds::command_defs()] {
+    let indexes = Arc::new(Mutex::new(IndexCache::new(MemoryBudget::new(INDEX_MEMORY))));
+    for defs in
+        [describe::command_defs(), sel_cmds::command_defs(), frame_cmds::command_defs(), index_cmds::command_defs()]
+    {
         for def in defs.map_err(broken)? {
             let id = format!("{}@{}", def.id, def.major);
-            let command = Command { id, host: Arc::clone(host), ids: Arc::clone(ids), decode };
+            let command =
+                Command { id, host: Arc::clone(host), ids: Arc::clone(ids), decode, indexes: Arc::clone(&indexes) };
             set.register(def, Box::new(command))?;
         }
     }

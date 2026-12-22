@@ -747,6 +747,30 @@ fn encode_value(v: &CValue) -> Result<Vec<u8>, GeoCmdError> {
     to_canonical_bytes(v).map_err(|_| GeoCmdError::Internal("canonical json"))
 }
 
+/// The four commands.
+pub const COMMANDS: [&str; 4] = [BUILD_INDEX, QUERY_KNN, QUERY_RADIUS, QUERY_BOX];
+
+/// Runs one of [`COMMANDS`] on its parameter object.
+pub fn dispatch(
+    tree: &dyn ElementTree,
+    selections: &dyn SelectionStore,
+    cache: &mut IndexCache,
+    command: &str,
+    params: &CValue,
+) -> Result<CValue, GeoCmdError> {
+    let found = match command {
+        BUILD_INDEX => {
+            let built = build_index(tree, cache, &BuildIndexParams::from_value(params)?)?;
+            return Ok(build_result_to_value(&built));
+        }
+        QUERY_KNN => query_knn(tree, selections, cache, &QueryKnnParams::from_value(params)?)?,
+        QUERY_RADIUS => query_radius(tree, selections, cache, &QueryRadiusParams::from_value(params)?)?,
+        QUERY_BOX => query_box(tree, cache, &QueryBoxParams::from_value(params)?)?,
+        _ => return Err(GeoCmdError::BadParams("not an index command")),
+    };
+    Ok(query_result_to_value(&found))
+}
+
 // ------------------------------------------------------------------ MCP dispatch
 
 /// Runs one of the four `GEO.INDEX.CMD` MCP tools (`geo_build_index`, `geo_query_knn`,
