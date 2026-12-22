@@ -142,8 +142,8 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
     let mut position = (wanted == fid_journal::GENESIS_PREV).then_some(0);
     if position.is_none() {
         a.entries.visit(&mut |entry| {
-            if entry.header.hash == wanted {
-                position = Some(entry.header.seq)
+            if entry.header().hash == wanted {
+                position = Some(entry.header().seq)
             }
             Ok(())
         })?;

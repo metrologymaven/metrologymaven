@@ -94,7 +94,7 @@ fn entries(dir: &Path) -> Vec<VerifiedEntry> {
 }
 
 fn record_of(entry: &VerifiedEntry) -> ReplayRecord {
-    ReplayRecord::from_value(&entry.payload.values[&Field::Replay]).unwrap()
+    ReplayRecord::from_value(&entry.payload().values[&Field::Replay]).unwrap()
 }
 
 struct Step {
@@ -182,8 +182,8 @@ fn restore_files(step: &Step, record: &ReplayRecord, project: &Path) {
 
 /// The parts of an entry that a replay has to give again.
 fn produced(e: &VerifiedEntry) -> (Vec<u8>, CValue) {
-    let bytes = |f: Field| e.payload.values.get(&f).map(|v| to_canonical_bytes(v).unwrap()).unwrap_or_default();
-    let body = match &e.header.body {
+    let bytes = |f: Field| e.payload().values.get(&f).map(|v| to_canonical_bytes(v).unwrap()).unwrap_or_default();
+    let body = match &e.header().body {
         HeaderBody::Command(c) => {
             // The seed of a D2 command is one of its arguments.
             assert!(matches!(c.determinism.as_str(), "D0" | "D2"), "{} is {:?}", c.id, c.determinism);
@@ -211,12 +211,12 @@ fn again(step: &Step, record: &ReplayRecord, salts: &RecordedSalts) -> (Verified
 
 /// What the command of `entry` recorded of the journal must be true.
 fn check_tail(all: &[VerifiedEntry], entry: &VerifiedEntry, record: &ReplayRecord) {
-    let state = |e: &&VerifiedEntry| matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_));
-    let earlier = all.iter().take_while(|e| e.header.hash != entry.header.hash);
-    let before = earlier.filter(state).last().map_or(CValue::Null, |e| s(&e.header.hash.to_string()));
+    let state = |e: &&VerifiedEntry| matches!(e.header().body, HeaderBody::Command(_) | HeaderBody::HeadMove(_));
+    let earlier = all.iter().take_while(|e| e.header().hash != entry.header().hash);
+    let before = earlier.filter(state).last().map_or(CValue::Null, |e| s(&e.header().hash.to_string()));
     for read in record.observations.iter().filter(|o| o.kind() == JOURNAL_TAIL) {
         let ObservedInput::Inline { value, .. } = read else { panic!() };
-        assert_eq!(*value, before, "{:?}", entry.header.body);
+        assert_eq!(*value, before, "{:?}", entry.header().body);
     }
 }
 
@@ -228,15 +228,15 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     fs::remove_dir_all(lab.base.join("in")).unwrap();
     let all = entries(&project);
     let states: Vec<_> =
-        all.iter().filter(|e| matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_))).collect();
+        all.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_) | HeaderBody::HeadMove(_))).collect();
     assert_eq!(states.len(), lab.steps.len());
     let mut gaps = BTreeMap::new();
     for (step, entry) in lab.steps.iter().zip(states) {
         let name = &step.command;
-        let record = match &entry.header.body {
+        let record = match &entry.header().body {
             HeaderBody::Command(c) => {
                 assert_eq!(format!("{}@{}", c.id, c.major), *name);
-                assert_eq!(entry.header.schema_version(), SCHEMA_V3, "{name}");
+                assert_eq!(entry.header().schema_version(), SCHEMA_V3, "{name}");
                 record_of(entry)
             }
             // An undo or a redo moves the head: the two states are all there is to it.
@@ -248,11 +248,11 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
         }
         check_tail(&all, entry, &record);
         restore_files(step, &record, &project);
-        let (second, verdict) = again(step, &record, &entry.payload.recorded_salts());
+        let (second, verdict) = again(step, &record, &entry.payload().recorded_salts());
         assert_eq!(verdict, Ok(()), "{name}");
         let (new, old) = (produced(&second), produced(entry));
         assert!(new == old, "{name}: the second run gives something else\n{}\n{}", shown(&new), shown(&old));
-        if let HeaderBody::Command(_) = &entry.header.body {
+        if let HeaderBody::Command(_) = &entry.header().body {
             let redone = record_of(&second);
             assert!(redone.observations.is_empty(), "{name}: the second run read the host");
             // Its own entry must not pass for one with every input.
@@ -304,8 +304,8 @@ fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<Str
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), items.len(), wrong.join("\n"));
     let aggregate = if whole { "IDENTICAL" } else { "NOT_REPLAYABLE" };
     assert_eq!(text_at(&report, &["aggregate"]).unwrap(), aggregate);
-    let after: Vec<_> = entries(&lab.base.join("p")).iter().map(|e| e.header.hash).collect();
-    assert_eq!(after, all.iter().map(|e| e.header.hash).collect::<Vec<_>>());
+    let after: Vec<_> = entries(&lab.base.join("p")).iter().map(|e| e.header().hash).collect();
+    assert_eq!(after, all.iter().map(|e| e.header().hash).collect::<Vec<_>>());
 }
 
 /// Runs a command whose result is one ID, whatever it is called, and returns that.
@@ -334,7 +334,7 @@ fn imported(lab: &Lab, kind: &str) -> CValue {
         }
     }
     let last = entries(&lab.base.join("p")).pop().unwrap();
-    find(&last.payload.values[&Field::Events], kind).unwrap()
+    find(&last.payload().values[&Field::Events], kind).unwrap()
 }
 
 /// Containers, stages, groups, points, fits, constructions, branches, undo and redo.
@@ -358,7 +358,7 @@ fn commands_on_the_project_tree_replay_from_their_entries() {
     let floor = lab.fit("plane", &floor);
     let wall = lab.fit("plane", &wall);
     lab.run("construct.intersect_elements@1", &[("inputs", list(&[&floor, &wall])), ("name", s("edge"))]);
-    let head = entries(&lab.base.join("p")).last().unwrap().header.hash.to_string();
+    let head = entries(&lab.base.join("p")).last().unwrap().header().hash.to_string();
     lab.run("journal.create_branch@1", &[("name", s("trial")), ("from", s(&head))]);
     lab.run("view.save_view@1", &[("viewport", s("main")), ("name", s("V"))]);
     lab.run("view.set_viewports@1", &[("layout", s("quad"))]);
@@ -427,7 +427,7 @@ fn import_and_export_commands_replay_from_the_copies_of_their_files() {
     // The decision of each transcribed result is recorded, and only an import of results has any.
     let decisions: BTreeMap<String, usize> = entries(&lab.base.join("p"))
         .iter()
-        .filter_map(|e| match &e.header.body {
+        .filter_map(|e| match &e.header().body {
             HeaderBody::Command(c) => Some((c.id.clone(), record_of(e).decisions.len())),
             _ => None,
         })
@@ -457,8 +457,9 @@ fn a_replay_with_other_observations_is_noticed() {
             who: Who::Script,
         };
         let mut t = open(&step.before);
-        let (envelope, verdict) =
-            with_recorded(record, &entry.payload.recorded_salts(), || send(&mut t, &step.command, step.params.clone()));
+        let (envelope, verdict) = with_recorded(record, &entry.payload().recorded_salts(), || {
+            send(&mut t, &step.command, step.params.clone())
+        });
         drop(t);
         let last = entries(&step.before.join("p")).pop();
         fs::remove_dir_all(&step.before).unwrap();
@@ -817,7 +818,7 @@ fn commands_of_the_catalog_name_the_projects_as_a_gap() {
     run("stats.save_query_catalog@1", &[("name", s("all"))]);
     run("stats.unregister_catalog@1", &[("project_id", s(&text_at(&registered, &["project_id"]).unwrap()))]);
     let named: Vec<_> =
-        entries(&settings).iter().filter(|e| e.payload.values.contains_key(&Field::Replay)).map(record_of).collect();
+        entries(&settings).iter().filter(|e| e.payload().values.contains_key(&Field::Replay)).map(record_of).collect();
     assert_eq!(named.len(), 4);
     for record in named {
         assert_eq!(record.gaps, [OTHER_PROJECTS.to_string(), UNAUDITED.to_string()].into());

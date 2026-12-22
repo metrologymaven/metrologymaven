@@ -840,7 +840,7 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
         let mut last = None;
         h.journal
             .for_each_verified_entry::<()>(|e| {
-                last = Some((e.header.schema_version(), e.payload.values.get(&Field::Replay).cloned()));
+                last = Some((e.header().schema_version(), e.payload().values.get(&Field::Replay).cloned()));
                 Ok(())
             })
             .unwrap()
@@ -2113,8 +2113,8 @@ fn w3_release_on_main_protects_main_once_with_bus_release_and_matches_dry_run() 
         let mut verified_sources = Vec::new();
         journal
             .for_each_verified_entry::<()>(|ve| {
-                verified_sources.push(ve.header.event_source(0).unwrap());
-                verified_sources.push(ve.header.event_source(1).unwrap());
+                verified_sources.push(ve.header().event_source(0).unwrap());
+                verified_sources.push(ve.header().event_source(1).unwrap());
                 Ok(())
             })
             .unwrap()

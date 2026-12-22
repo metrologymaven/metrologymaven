@@ -360,7 +360,7 @@ fn an_entry_with_a_replay_record_is_stored_and_verified() {
     let j = reopen(&root);
     let mut seen = Vec::new();
     j.for_each_verified_entry::<()>(|e| {
-        seen.push((e.header.schema_version(), e.payload.values.get(&Field::Replay).cloned()));
+        seen.push((e.header().schema_version(), e.payload().values.get(&Field::Replay).cloned()));
         Ok(())
     })
     .unwrap()
@@ -1741,22 +1741,22 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
     .unwrap()
     .unwrap();
     assert_eq!(seen.len(), 4);
-    assert_eq!((seen[0].header.seq, seen[0].header.hash, seen[0].decided_at), (1, h1, GENESIS_PREV));
-    assert_eq!(seen[0].payload.values.get(&Field::Reason), Some(&CValue::Str("initial release".into())));
-    assert!(matches!(seen[0].header.body, HeaderBody::Command(_)));
-    assert_eq!((seen[1].header.seq, seen[1].header.hash, seen[1].decided_at), (2, h2, h1));
-    assert!(matches!(seen[1].header.body, HeaderBody::SessionHeader(_)));
-    assert_eq!((seen[2].header.seq, seen[2].header.hash, seen[2].decided_at), (3, h3, h2));
-    assert!(matches!(seen[2].header.body, HeaderBody::PrincipalUpgrade(_)));
-    assert_eq!(seen[2].payload.values.get(&Field::UpgradeIdentity), Some(&CValue::Str("alice".into())));
-    assert_eq!((seen[3].header.seq, seen[3].header.hash, seen[3].decided_at), (4, h4, h3));
-    assert!(matches!(seen[3].header.body, HeaderBody::HeadMove(_)));
+    assert_eq!((seen[0].header().seq, seen[0].header().hash, seen[0].decided_at()), (1, h1, GENESIS_PREV));
+    assert_eq!(seen[0].payload().values.get(&Field::Reason), Some(&CValue::Str("initial release".into())));
+    assert!(matches!(seen[0].header().body, HeaderBody::Command(_)));
+    assert_eq!((seen[1].header().seq, seen[1].header().hash, seen[1].decided_at()), (2, h2, h1));
+    assert!(matches!(seen[1].header().body, HeaderBody::SessionHeader(_)));
+    assert_eq!((seen[2].header().seq, seen[2].header().hash, seen[2].decided_at()), (3, h3, h2));
+    assert!(matches!(seen[2].header().body, HeaderBody::PrincipalUpgrade(_)));
+    assert_eq!(seen[2].payload().values.get(&Field::UpgradeIdentity), Some(&CValue::Str("alice".into())));
+    assert_eq!((seen[3].header().seq, seen[3].header().hash, seen[3].decided_at()), (4, h4, h3));
+    assert!(matches!(seen[3].header().body, HeaderBody::HeadMove(_)));
 
     // Visitor early abort stops immediately and propagates the visitor's error cleanly.
     let mut visited = 0u64;
     let res: Result<Result<(), &'static str>, _> = j.for_each_verified_entry(|entry| {
         visited += 1;
-        if entry.header.seq == 2 {
+        if entry.header().seq == 2 {
             return Err("stop-at-2");
         }
         Ok(())

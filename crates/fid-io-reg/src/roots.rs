@@ -361,6 +361,8 @@ struct Pins {
 pub struct RootSet {
     roots: BTreeMap<RootId, RootEntry>,
     fs_calls: AtomicU64,
+    /// See [`RootSet::seal`].
+    sealed: bool,
     pins: Mutex<Pins>,
     #[cfg(any(test, feature = "test-hooks"))]
     race_hook: Option<RaceHook>,
@@ -402,6 +404,13 @@ impl RootSet {
         let mut pins = self.pins();
         pins.others.remove(input);
         pins.files.insert(input.to_owned(), pin);
+    }
+
+    /// For a replay: from now on nothing is read but what is [pinned](RootSet::pin), and nothing is
+    /// written but below a root. Anything else fails `path_outside_root` for every principal, before it
+    /// is looked at.
+    pub fn seal(&mut self) {
+        self.sealed = true;
     }
 
     /// The inputs that [`RootSet::resolve_import`] has opened and that are not pinned.
@@ -474,6 +483,9 @@ impl RootSet {
         if let Some(pin) = pinned {
             return pin.open();
         }
+        if self.sealed {
+            return Err(IoError::PathOutsideRoot);
+        }
         let opened = self.open_import(principal, input)?;
         self.pins().others.insert(input.to_owned());
         Ok(opened)
@@ -536,6 +548,9 @@ impl RootSet {
     /// Resolves `input` (a handle, or for a human also a raw path) to the folder an export
     /// is written into and the file name inside it. The folder must exist.
     pub fn resolve_export(&self, principal: Principal, input: &str) -> Result<ExportTarget, IoError> {
+        if self.sealed && !input.starts_with(SCHEME) {
+            return Err(IoError::PathOutsideRoot);
+        }
         let handle = match RootSet::classify(principal, input)? {
             Some(h) => h,
             None => {

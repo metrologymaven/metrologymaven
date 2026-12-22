@@ -98,6 +98,7 @@ use crate::ledger::{
     build_ledger, validate_ledger_payload_value, verify_ledger_entry_value, LedgerAppendRequest, LedgerError,
     LedgerHeadProvider, ACCESS_LEDGER_KIND, ACCESS_LEDGER_STREAM,
 };
+use crate::CommitError;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
 use fid_store::{Locked, ProjectLocation, Store, Txn, TxnError, Value};
@@ -117,14 +118,59 @@ pub type EntryHash = Digest;
 
 /// One cryptographically verified journal entry streamed by
 /// [`Journal::for_each_verified_entry`] (used by `Bus::rebuild_hooks` on reopen).
+///
+/// Its fields are private: outside this crate one comes from a journal that was read, or from
+/// [`VerifiedEntry::check`]. It says that the parts belong together and not that anybody did what it
+/// says: whoever can write a journal can write such an entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedEntry {
+    header: EntryHeader,
+    payload: EntryPayload,
+    decided_at: Digest,
+}
+
+impl VerifiedEntry {
+    /// Checks that `header` has its canonical hash and that `payload` opens every commitment in it, and
+    /// nothing else. Where the entry is in a journal is not checked.
+    pub fn check(header: EntryHeader, payload: EntryPayload) -> Result<VerifiedEntry, CommitError> {
+        header.verify_hash().map_err(|_| CommitError::Mismatch)?;
+        for &field in Field::ALL {
+            let (salt, value) = (payload.salts.get(&field), payload.values.get(&field));
+            if header.commitment(field).is_some() || salt.is_some() || value.is_some() {
+                verify_commitment(&header, field, salt, value)?;
+            }
+        }
+        let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
+        Ok(VerifiedEntry { header, payload, decided_at })
+    }
+
     /// The verified entry header (monotonic `seq`, linked `prev`, columns, and canonical hash).
-    pub header: EntryHeader,
-    /// The verified payload openings reproducing every commitment in `header`.
-    pub payload: EntryPayload,
-    /// The branch head this entry was decided against (`header.logical_parent.unwrap_or(GENESIS_PREV)`).
-    pub decided_at: Digest,
+    pub fn header(&self) -> &EntryHeader {
+        &self.header
+    }
+
+    /// The verified payload openings reproducing every commitment in the header.
+    pub fn payload(&self) -> &EntryPayload {
+        &self.payload
+    }
+
+    /// The branch head this entry was decided against: its `logical_parent`, or [`GENESIS_PREV`].
+    pub fn decided_at(&self) -> Digest {
+        self.decided_at
+    }
+
+    /// The entry without its opening of `field`, as after a removal of the payload. What is left opens
+    /// its commitments as before.
+    pub fn without(mut self, field: Field) -> VerifiedEntry {
+        self.payload.salts.remove(&field);
+        self.payload.values.remove(&field);
+        self
+    }
+
+    /// The header and the payload.
+    pub fn into_parts(self) -> (EntryHeader, EntryPayload) {
+        (self.header, self.payload)
+    }
 }
 
 /// Most requests waiting for a commit; a caller beyond it waits for room.

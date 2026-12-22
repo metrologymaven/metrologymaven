@@ -92,6 +92,7 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
         for (id, folder) in folders {
             io.insert(RootId::new(&id).ok_or_else(|| bad("invalid root ID"))?, RootAccess::Export, folder);
         }
+        io.seal();
         return Ok(io);
     }
     for r in roots.iter() {

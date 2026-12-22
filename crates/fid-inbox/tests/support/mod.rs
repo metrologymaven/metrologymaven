@@ -87,7 +87,7 @@ impl Record {
         let agent = branch.starts_with("agent/");
         let seq = self.entries.len() as u64 + 1;
         let parent = canon(self.branches.head(branch).unwrap());
-        let prev = self.entries.last().map(|e| e.header.hash).unwrap_or(fid_journal::GENESIS_PREV);
+        let prev = self.entries.last().map(|e| e.header().hash).unwrap_or(fid_journal::GENESIS_PREV);
         let draft = EntryDraft {
             stream: "record".into(),
             branch: branch.to_string(),
@@ -123,7 +123,7 @@ impl Record {
         let replay = fid_journal::build(&draft, seq, prev, &mut entry.payload.recorded_salts()).unwrap();
         assert_eq!(entry, replay, "IDENTICAL");
         let head = Digest::from_bytes(entry.header.hash.0);
-        self.entries.push(VerifiedEntry { header: entry.header, payload: entry.payload, decided_at: parent });
+        self.entries.push(VerifiedEntry::check(entry.header, entry.payload).unwrap());
         self.branches.set_head(&BranchName::parse(branch).unwrap(), head).unwrap();
         head
     }

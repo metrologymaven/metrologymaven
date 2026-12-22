@@ -733,6 +733,30 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// D-107: a replay for a person reads no path of this computer, not even to find that it is another
+    /// file. Every reader gets the recorded bytes or nothing.
+    #[test]
+    fn a_replay_opens_no_file_that_is_not_recorded() {
+        let dir = std::env::temp_dir().join(format!("fid-observe-sealed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("here.txt").to_str().unwrap().to_string();
+        fs::write(&file, "of this computer").unwrap();
+        let none = fid_bus::policy::fs::Roots::default();
+        let outside = Outside::default();
+        let (roots, _) = replay(&ReplayRecord::default(), &RecordedSalts::default(), Some(outside), || {
+            crate::interop::root_set(&none).unwrap()
+        });
+        assert!(roots.resolve_import(Principal::Human, &file).is_err());
+        assert!(roots.resolve_export(Principal::Human, dir.join("new.txt").to_str().unwrap()).is_err());
+        assert_eq!((roots.fs_calls(), roots.unpinned().len()), (0, 0));
+        let pin = PinnedFile { root: None, path: "here.txt".into(), warnings: vec![], bytes: b"recorded"[..].into() };
+        roots.pin(&file, pin);
+        let mut got = String::new();
+        roots.resolve_import(Principal::Human, &file).unwrap().file.read_to_string(&mut got).unwrap();
+        assert_eq!((got.as_str(), roots.fs_calls()), ("recorded", 0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_reading_outside_a_command_is_refused() {
         assert_eq!(ids().now_ms(), Err(IdError::ObservationUnavailable));

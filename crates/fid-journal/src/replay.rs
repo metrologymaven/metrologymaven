@@ -235,7 +235,7 @@ fn result() -> CValue {
             ),
             (
                 "no_change",
-                list("Entries without a change: the header of a session and the confirmation of a person.", other()),
+                list("Entries without a change: the header of a session, and an entry that claims the confirmation of a person.", other()),
             ),
         ]),
     )
@@ -248,7 +248,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                  cannot be replayed is reported as NOT_REPLAYABLE, never as a match.";
     let verify =
         "Replays a branch like journal.replay_exact, in a process of its own that only reads the project and, \
-                  where the system allows it, has no network. For a project that somebody else sent.";
+                  where the system allows it, has no network. For a project that somebody else sent. It checks the \
+                  calculation, not who made the entries nor that anybody approved them.";
     Ok(vec![
         definition(REPLAY_EXACT, "Replay journal exactly", exact, params(false))?,
         definition(REPLAY_VERIFY, "Verify journal by replay", verify, params(true))?,
