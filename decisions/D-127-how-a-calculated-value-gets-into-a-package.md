@@ -20,7 +20,7 @@ Read in the code on 2026-12-22 (`fid-fit-cmd`, `fid-geo-cmd::given`, `fid-compos
 
 | What a kernel call needs or gives | Where a project has it |
 |---|---|
-| Algorithm ID | In the entry's header (`command.algorithms`, all that the command may use) and in the value of its event (`algorithm`, the one that ran) |
+| Algorithm ID | In the value of its event (`algorithm`, the one that ran). Not in the entry's header: `command.algorithms` has only what the bus itself calculated, such as a conversion of units (corrected on 2026-12-22, after the first real package) |
 | Parameters | In the value (`params`, defaults too, as JSON numbers). The kernel takes `fit-params@1`, the same numbers as bit patterns under partly other names |
 | Points | In the event of the entry that made the point set, up to 10,000 as JSON numbers. Larger ones, from meshes and scans, are blobs. The kernel takes `points@1` |
 | Which points | In the value (`input.element`, `input.digest`). The digest is that of the point set's value, not of `points@1` |

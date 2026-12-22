@@ -44,10 +44,10 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 
 ## Requirements
 
-- **REQ-TRUST.REPLAY.VALUE-001** For each row of `results/values.json` the module shall say exactly one of: the value was calculated again and is the same, it is another one, or it cannot be calculated again and why.
+- **REQ-TRUST.REPLAY.VALUE-001** For each row of `results/values.json` the module shall say exactly one of: the value was calculated again and is the same, it is another one, the package contradicts itself about it, or it cannot be calculated again and why.
 - **REQ-TRUST.REPLAY.VALUE-002** The module shall take the algorithm, the parameters, the seed and the points only from events that fulfil `events_commit` of their entry.
 - **REQ-TRUST.REPLAY.VALUE-003** A value shall count as the same only when the SHA-256 of the kernel's output is its `output_digest` and each number of its feature, residuals, statistics, diagnostics and certificate has the bits of the kernel's.
-- **REQ-TRUST.REPLAY.VALUE-004** If the row, the event, the point set and the value do not agree with each other, then the module shall say that the value is another one and name what does not agree.
+- **REQ-TRUST.REPLAY.VALUE-004** If the row, the event, the point set and the value do not agree with each other, then the module shall say that the package contradicts itself, name what does not agree, and not call the kernel.
 - **REQ-TRUST.REPLAY.VALUE-005** If a later entry of the segment sets the element's slot in that stage to another digest, then the module shall say that the project has another value since, and name the entry.
 - **REQ-TRUST.REPLAY.VALUE-006** The module shall give with each answer the last entry up to which it looked for a later value.
 - **REQ-TRUST.REPLAY.VALUE-007** If a value has a member or a parameter that this module does not know, or that the kernel does not take in one call, then the module shall not call the kernel and shall say so.
@@ -60,7 +60,7 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 - **AC-1** Given a journal that the application wrote for `geo.create_point_set` and `fit.ls_cylinder`, when the value is calculated again with the native kernel, then it is the same; the same holds for each fit of the kernel's table that a command offers, with and without its constraints.
 - **AC-2** Given the bytes that `fid_kernel` writes for the same points and parameters, then the module's `points@1` and `fit-params@1` are equal to them, byte for byte, also for `-0.0`, the smallest and the largest numbers.
 - **AC-3** (adversary) Given one changed number in the feature, in a residual or in a parameter, with every digest and commitment made anew, then the value is another one, and the first member that differs is named.
-- **AC-4** (adversary) Given a row that names another element, stage, entry or digest than the event, or a value that names another point set or a point set of a later entry, then the value is another one, and no kernel is called.
+- **AC-4** (adversary) Given a row that names another element, stage, entry or digest than the event, or a value that names another point set or a point set of a later entry, then the package contradicts itself, and no kernel is called.
 - **AC-5** (adversary) Given an event whose payload was changed without a new commitment, then it cannot be calculated again, and no kernel is called.
 - **AC-6** Given a later entry that sets the slot to another digest, then the project has another value since; given one that renames the element, then the value stays the same.
 - **AC-7** Given a value with an outlier policy, an axis bound, options of an outline or a trust region, then it cannot be calculated again because it comes from more than one call of the kernel. Given an unknown member, then because the value was written by a newer version.
