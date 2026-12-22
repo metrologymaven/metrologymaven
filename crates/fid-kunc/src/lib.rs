@@ -55,6 +55,7 @@ pub mod tangent_harness;
 pub mod uec;
 
 pub use statement::{
-    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Method, ModelRef, NlinVerdict, Nonlinearity,
-    PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason, UncertaintyStatement,
+    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Mark, Method, ModelRef, NlinVerdict,
+    Nonlinearity, PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason,
+    UncertaintyStatement,
 };

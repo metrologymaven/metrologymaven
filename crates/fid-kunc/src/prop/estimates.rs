@@ -13,15 +13,17 @@
 //!
 //! **A bounded distribution with an end at exactly zero is refused** (D-089 rule 5). It describes an effect
 //! in one direction only, and its mean is part of what it says; moving it would drop that. Other bounds that
-//! have a physical reason cannot be recognised. Whether a moved distribution reaches values that its quantity
-//! cannot have is for the caller to look at.
+//! have a physical reason cannot be recognised.
+//!
+//! **Values below zero** are not cut off (rule 5). [`reaches_below_zero`] says where a moved distribution has
+//! some though its quantity cannot.
 
 use std::fmt;
 
 use fid_types::Digest;
 
 use crate::dist::DistError;
-use crate::model::{UncertaintyModel, ValidModel};
+use crate::model::{InputNode, UncertaintyModel, ValidModel};
 
 /// Why there are no estimates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,27 @@ impl std::error::Error for EstimateError {}
 
 /// The code for a mapped input whose distribution has an end at exactly zero.
 pub const ONE_SIDED: &str = "one_sided_distribution_mapped";
+
+/// The quantity kinds that cannot be negative, of `est-policy@1`: form, runout and position deviation. The
+/// kind of an input is what the model calls it, so a form error that a model calls a `length` is not
+/// recognised.
+pub const NON_NEGATIVE_KINDS: [&str; 3] = ["form", "position_deviation", "runout"];
+/// How many standard uncertainties a value has to be above zero if its distribution has no end [unverified].
+const CLEAR_OF_ZERO: f64 = 3.0;
+
+/// Whether the distribution of `input`, moved to `value`, reaches below zero though the quantity cannot (a kind
+/// in [`NON_NEGATIVE_KINDS`]): a bounded one if its lower end does, another one if the value is less than
+/// three times its standard uncertainty.
+pub fn reaches_below_zero(input: &InputNode, value: f64) -> Result<bool, DistError> {
+    if !NON_NEGATIVE_KINDS.contains(&input.quantity_kind.as_str()) {
+        return Ok(false);
+    }
+    let d = &input.distribution;
+    Ok(match d.lower_end() {
+        Some(end) => placed(end, d.expectation()?, value) < 0.0,
+        None => value < CLEAR_OF_ZERO * d.std_uncertainty()?,
+    })
+}
 
 /// One estimate for each input of a model, in the order of its inputs (by ID).
 #[derive(Debug, Clone, PartialEq)]

@@ -337,6 +337,16 @@ impl Distribution {
         }
     }
 
+    /// The lower end, if it is bounded.
+    pub fn lower_end(&self) -> Option<f64> {
+        match self.params {
+            Params::Rect { a, .. } | Params::Tri { a, .. } | Params::Arcsine { a, .. } | Params::Trap { a, .. } => {
+                Some(a)
+            }
+            Params::Normal { .. } | Params::ScaledT { .. } => None,
+        }
+    }
+
     /// The expectation from the closed form (REQ-UNC.MODEL.DIST-003).
     pub fn expectation(&self) -> Result<f64, DistError> {
         const OP: &str = "unc.dist.expectation";

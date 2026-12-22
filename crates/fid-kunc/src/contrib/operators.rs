@@ -54,6 +54,14 @@ impl Operator {
         Operator::ALL.into_iter().find(|o| o.id() == id)
     }
 
+    /// The parameter that is the size it is made for, if it holds one.
+    pub const fn size_parameter(self) -> Option<&'static str> {
+        match self {
+            Operator::Linear | Operator::StylusRadius => None,
+            Operator::Thermal => Some("length"),
+        }
+    }
+
     /// Its entry in the table [`TABLE`].
     pub const fn traits(self) -> Traits {
         match self {
