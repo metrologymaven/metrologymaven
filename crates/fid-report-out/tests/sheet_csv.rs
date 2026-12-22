@@ -407,3 +407,18 @@ fn refusals_have_the_code_of_the_step() {
     }
     assert!(root.files().is_empty());
 }
+
+/// The notes that a table can have for each row change nothing for a table that has none. The digest is the one
+/// of the file before there were such notes.
+#[test]
+fn a_table_without_notes_of_its_rows_stays_as_it_was() {
+    let csv = csv_of(PLAIN);
+    assert_eq!(csv.lines().count(), 3, "{csv}");
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(csv.as_bytes()).0);
+    assert_eq!(digest.as_str(), "sha256:2359faf27354de9d12a9245eb966723d9b22970bef4176b7158b4d0223189e91");
+}
+
+/// A table with a value that has labels, a value without any and a missing one.
+const PLAIN: &str = r#"{"schema":"resolved_table@1","header":["Name","Measured",""],"rows":[
+    [{"kind":"text","text":"Bore"},{"kind":"value","value":{"canonical":"8.031","display":"8.031","formatter":"fmt.length@1","labels":["interpretation: provisional"],"markers":[],"side":"above","unit":"mm"}},{"kind":"missing","text":"not provided"}],
+    [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;

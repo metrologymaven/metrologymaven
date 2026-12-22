@@ -315,3 +315,18 @@ fn the_last_sheet_is_the_metadata_record() {
     let CValue::Obj(record) = record else { panic!() };
     assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.1.0"}"#);
 }
+
+/// The notes that a table can have for each row change nothing for a table that has none. The digest is the one
+/// of the file before there were such notes.
+#[test]
+fn a_table_without_notes_of_its_rows_stays_as_it_was() {
+    let mut report = bracket();
+    let block = report.pages.iter_mut().flat_map(|p| &mut p.blocks).find(|b| b.kind.as_str() == "table").unwrap();
+    // A value that has labels, one without any and a missing one.
+    let plain = r#"{"schema":"resolved_table@1","header":["Name","Measured",""],"rows":[
+        [{"kind":"text","text":"Bore"},{"kind":"value","value":{"canonical":"8.031","display":"8.031","formatter":"fmt.length@1","labels":["interpretation: provisional"],"markers":[],"side":"above","unit":"mm"}},{"kind":"missing","text":"not provided"}],
+        [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;
+    block.payload = parse(plain.as_bytes()).unwrap();
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false).unwrap()).0);
+    assert_eq!(digest.as_str(), "sha256:f88cad04da9312ce96dc6d68cc170c0e6099942dee177b68d6d8e4823e5beae2");
+}
