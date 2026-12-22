@@ -33,6 +33,7 @@
 pub mod command;
 pub mod event;
 pub mod model;
+pub mod observation;
 pub mod range;
 pub mod replay;
 pub mod store;

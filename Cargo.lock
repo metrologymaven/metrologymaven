@@ -3186,6 +3186,7 @@ dependencies = [
  "fid-hal-idl",
  "fid-kci",
  "fid-kunc",
+ "fid-num",
  "fid-registry",
  "fid-replay",
  "fid-store",
