@@ -1038,7 +1038,8 @@ pub struct Sbom {
     pub components: usize,
 }
 
-fn assigned(n: &Native, a: &PlanArtefact) -> bool {
+/// Whether a native component is assigned to an artefact, by file name or package.
+pub fn assigned(n: &Native, a: &PlanArtefact) -> bool {
     n.artefacts.iter().any(|x| *x == a.file_name || a.package.as_deref() == Some(x.as_str()))
 }
 

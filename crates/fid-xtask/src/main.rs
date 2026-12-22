@@ -165,6 +165,9 @@ fn main() -> ExitCode {
         {
             fid_xtask::qual::cra::class::status_cli(&args[3..])
         }
+        Some("qual") if args.get(1).map(String::as_str) == Some("sbom-check") => {
+            fid_xtask::qual::sbom_complete::cli(&args[2..])
+        }
         Some("qual") if args.get(1).map(String::as_str) == Some("vex") => fid_xtask::qual::vex::cli(&args[2..]),
         Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
             fid_xtask::qual::vuln_scan::cli(&args[2..])
@@ -211,6 +214,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::support::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::class::USAGE);
+            eprintln!("{}", fid_xtask::qual::sbom_complete::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
