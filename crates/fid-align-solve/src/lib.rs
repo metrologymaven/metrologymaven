@@ -68,6 +68,10 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.PRE.GLOBAL.HYPO`: [`pre_hypo`], pose hypotheses without a start: a seeded consensus over mutually
+//!   nearest descriptors and the 24 matches of the principal axes.
+//! - `ALN.PRE.GLOBAL.SCORE`: [`pre_score`], their refinement on the reference surface, the inlier score, the
+//!   merging of equal poses and the ranked candidates.
 //! - `ALN.BFIT.FEAT.SOLVE`: [`bestfit_features`] in [`feat_solve`], the weighted best-fit of features in 3D
 //!   or in a working plane, with the refusal of feature sets that leave a direction open.
 //! - `ALN.QA.CMP`: [`cmp`], how far two alignments are apart: the relative transform in closed form, the
@@ -88,7 +92,9 @@ pub mod matrix;
 pub mod pairs;
 mod pairs_locked;
 pub mod pre_ambig;
+pub mod pre_hypo;
 pub mod pre_sample;
+pub mod pre_score;
 pub mod report;
 pub mod rps321;
 pub mod rps_surface;

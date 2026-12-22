@@ -494,3 +494,81 @@ fn the_active_alignment_and_a_comparison() {
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// From a scan that lies anywhere to its pose with no point picked: search, then fit, then the comparison
+/// with the planted pose. This is the way the README of a first project would show.
+#[test]
+fn a_scan_is_aligned_without_a_start() {
+    let base = project("align-auto");
+    let truth = scan(24);
+    let moved = Pose::new([-0.4, 1.0, 0.7], 2.7, [-0.8, 0.35, 0.2]);
+    given(&base, "scan", &truth.iter().map(|p| moved.apply(*p)).collect::<Vec<_>>());
+    let pre = ["align", "run-prealign", "--measured", "scan", "--reference", REFERENCE, "--voxel-size", "6 mm"];
+    let rough = ran(&base, &[&pre[..], &["--seed", "1"]].concat());
+    assert_eq!(text_at(&rough, &["outcome"]).as_deref(), Some("unique"), "{:?}", at(&rough, &["candidates"]));
+    let start = Pose::of(&rough);
+    assert!(miss(&start, &moved, &truth) < 2e-3);
+    let parent = text_at(&rough, &["alignment"]).unwrap();
+    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", REFERENCE, "--metric", "point_to_plane"];
+    let fine = Pose::of(&ran(&base, &[&fit[..], &["--parent", &parent]].concat()));
+    for p in &truth {
+        let q = start.apply(fine.apply(moved.apply(*p)));
+        assert!((0..3).all(|k| (q[k] - p[k]).abs() < 1e-9), "{q:?} {p:?}");
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// ALN.BFIT.FEAT.CMD AC-1 and AC-3 as typed: three planes and a circle that were fitted to probed points,
+/// against the same features of the nominal part.
+#[test]
+fn features_are_fitted_to_their_nominals() {
+    let base = temp_dir("align-features");
+    new_project(&base);
+    let moved = Pose::new([0.2, -0.3, 1.0], 0.035, [0.002, 0.001, -0.002]);
+    let face = |o: P3, u: P3, v: P3| -> Vec<P3> {
+        let at = |a: f64, b: f64| std::array::from_fn(|k| o[k] + a * u[k] + b * v[k]);
+        vec![at(0.1, 0.1), at(0.9, 0.1), at(0.9, 0.8), at(0.1, 0.9), at(0.4, 0.6)]
+    };
+    let ring: Vec<P3> = (0..8)
+        .map(|i| {
+            let (s, c) = (f64::from(i) * 0.7).sin_cos();
+            [0.05 + 0.008 * c, 0.03 + 0.008 * s, 0.04]
+        })
+        .collect();
+    let (x, y, z) = ([0.1, 0., 0.], [0., 0.06, 0.], [0., 0., 0.04]);
+    let shapes = [
+        ("top", "plane", face(z, x, y)),
+        ("front", "plane", face([0.; 3], x, z)),
+        ("side", "plane", face([0.; 3], y, z)),
+        ("hole", "circle3", ring),
+    ];
+    let mut argv = vec!["align".to_string(), "run-bestfit-features".into(), "--mode".into(), "3d".into()];
+    for (name, kind, points) in &shapes {
+        for (what, points) in
+            [("nominal", points.clone()), ("actual", points.iter().map(|p| moved.apply(*p)).collect())]
+        {
+            let id = given(&base, &format!("{name} {what} points"), &points);
+            done(&base, &format!("fit.ls_{kind}@1"), &[("element", s(&id)), ("name", s(&format!("{name} {what}")))]);
+        }
+        argv.extend(["--pairs".into(), format!(r#"{{"measured":"{name} actual","nominal":"{name} nominal"}}"#)]);
+    }
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let before = journal_headers(&base.join("p")).len();
+    ran(&base, &[&argv[..], &["--dry-run"]].concat());
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let made = ran(&base, &argv);
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 1);
+    assert_eq!(text_at(&made, &["status"]).as_deref(), Some("ok"));
+    let points: Vec<P3> = shapes.iter().flat_map(|(.., p)| p.clone()).collect();
+    assert!(miss(&Pose::of(&made), &moved, &points) < 1e-9);
+    // The length that a radian of a plane counts is the reach of its points.
+    let scale = num(at(&arr(at(&made, &["record", "pairs"]))[0], &["length_scale_m"]));
+    assert!((0.04..0.06).contains(&scale), "{scale}");
+    let pair = obj(&[("measured", s("top actual")), ("nominal", s("hole nominal"))]);
+    refused(&base, "align.run_bestfit_features@1", &[("pairs", V::Arr(vec![pair]))], "pair_type_mismatch");
+    let pair = obj(&[("measured", s("top actual")), ("nominal", s("top nominal"))]);
+    let one = [("pairs", V::Arr(vec![pair]))];
+    refused(&base, "align.run_bestfit_features@1", &one, "underdetermined_feature_set");
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}

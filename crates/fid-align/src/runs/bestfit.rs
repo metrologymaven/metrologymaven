@@ -83,7 +83,11 @@ impl ScopeView for View<'_> {
 }
 
 fn indices(p: &Fields, key: &str) -> R<Vec<u64>> {
-    let Some(v) = p.get(key) else { return Ok(Vec::new()) };
+    p.get(key).map_or(Ok(Vec::new()), |v| indices_of(v, key))
+}
+
+/// A list of indexes.
+pub(super) fn indices_of(v: &V, key: &str) -> R<Vec<u64>> {
     arr(v)?
         .iter()
         .map(|v| match v {

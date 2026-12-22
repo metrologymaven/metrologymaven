@@ -90,6 +90,8 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("align.run_bestfit_features", "/params_schema/properties/objective_rel_tol/x-quantity"),
         unknown("align.run_bestfit_features", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
         unknown("align.run_point_pairs", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_prealign", "/params_schema/properties/symmetry/properties/axis/items/x-quantity"),
+        unknown("align.run_prealign", "/params_schema/properties/up/items/x-quantity"),
         unknown("compare.surface_actual", "/params_schema/properties/min_valid_normal_fraction/x-quantity"),
         unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
         unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),

@@ -227,7 +227,10 @@ fn a_changed_scan_recomputes_its_alignment_in_place() {
 fn the_definitions_are_sorted_and_state_the_stopping_criteria() {
     let defs = runs::command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(ids.iter().filter(|id| runs::is_run(id)).collect::<Vec<_>>(), runs::COMMANDS.iter().collect::<Vec<_>>());
+    // Every definition is that of a solver command or of one of the two that solve nothing.
+    let others = [fid_align::COMPARE_ALIGNMENTS, fid_align::SET_ACTIVE];
+    let solvers: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !others.contains(id)).collect();
+    assert_eq!(solvers, runs::COMMANDS);
     let fit = defs.iter().find(|d| d.id == "align.run_bestfit").unwrap();
     let properties = at(&fit.params_schema, "properties");
     for c in fid_align_solve::STOP_CRITERIA_DECL {

@@ -39,7 +39,7 @@ fn bad_point(pair: usize) -> EditError {
 }
 
 /// One side of pair `n`, and the element it comes from.
-fn side(sources: &Sources, v: &V, n: usize) -> R<(P3, Option<ElementRef>)> {
+pub(super) fn side(sources: &Sources, v: &V, n: usize) -> R<(P3, Option<ElementRef>)> {
     let V::Obj(o) = v else {
         let point = lengths(v, "m", &mut Vec::new()).map_err(|_| bad_point(n))?;
         return Ok((point, None));

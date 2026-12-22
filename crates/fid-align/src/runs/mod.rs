@@ -17,10 +17,12 @@ mod bestfit;
 mod closed;
 mod features;
 mod pick;
+mod prealign;
 
 pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
 pub use features::FEATURES_CMD;
 pub use pick::{COARSE_WARNING, PICK_PAIRS};
+pub use prealign::{prealign, CandidateSet, PrealignParams, PREALIGN_ALGORITHM_ID, PREALIGN_CMD};
 
 use crate::{
     element::{id_value, obj, parse_id, transform_from, transform_value},
@@ -47,7 +49,15 @@ use std::{
 };
 
 /// The commands that go through [`Workspace::run_solver`], sorted.
-pub const COMMANDS: [&str; 5] = [crate::RUN_321, BESTFIT_CMD, PICK_PAIRS, crate::RUN_POINT_PAIRS, crate::SET_MATRIX];
+pub const COMMANDS: [&str; 7] = [
+    crate::RUN_321,
+    BESTFIT_CMD,
+    FEATURES_CMD,
+    PICK_PAIRS,
+    crate::RUN_POINT_PAIRS,
+    PREALIGN_CMD,
+    crate::SET_MATRIX,
+];
 
 /// Whether `command` goes through [`Workspace::run_solver`].
 pub fn is_run(command: &str) -> bool {
@@ -70,7 +80,7 @@ pub(crate) struct Call<'a> {
 pub(crate) struct Place {
     /// The parent alignment composed to the root; `None` without a parent.
     pub parent: Option<Transform>,
-    /// The frame that the parameter `lock_frame` or `working_plane` names, in the root frame.
+    /// The frame that the parameter `lock_frame`, `working_plane` or `rps_frame` names, in the root frame.
     pub lock: Option<Transform>,
 }
 
@@ -106,7 +116,11 @@ impl Place {
 
 /// The frame a call names for its locks or its working plane, as `tree` has it.
 fn lock_frame(p: &Fields, tree: &FrameTree) -> R<Option<Transform>> {
-    let Some(name) = p.get("lock_frame").or(p.get("working_plane")).map(string).transpose()? else { return Ok(None) };
+    let Some(name) =
+        ["lock_frame", "working_plane", "rps_frame"].iter().find_map(|k| p.get(*k)).map(string).transpose()?
+    else {
+        return Ok(None);
+    };
     let frame = tree.find_by_name(name).ok_or_else(|| EditError::with("frame_not_found", text(name)))?;
     tree.resolve(frame, tree.world()).map(Some).map_err(graph)
 }
@@ -131,6 +145,7 @@ fn solve(command: &str, call: &Call<'_>) -> R<Solved> {
         crate::SET_MATRIX => closed::set_matrix(call),
         crate::RUN_POINT_PAIRS => closed::point_pairs(call),
         PICK_PAIRS => pick::run(call),
+        PREALIGN_CMD => prealign::run(call),
         BESTFIT_CMD => bestfit::run(call),
         FEATURES_CMD => features::run(call),
         _ => Err(invalid()),

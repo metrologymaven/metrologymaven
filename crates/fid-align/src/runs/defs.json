@@ -761,6 +761,177 @@
    }
   },
   {
+   "id": "align.run_prealign",
+   "title": "Bring a scan near its reference automatically",
+   "determinism": "D2",
+   "description": "Finds the pose of a scan on its reference mesh without a start and without picked points, as the start of a best-fit. When several poses fit alike, as on a symmetric part, the best one is stored with status ambiguous and all are listed; candidate_index or a hint settles it.",
+   "algorithms": [
+    "align.prealign.consensus@1.0.0",
+    "align.prealign.global@1.0.0",
+    "align.prealign.principal_axes@1.0.0"
+   ],
+   "params": {
+    "measured": {
+     "type": "string",
+     "description": "The scan, by ID or by its unique name: at least 100 points spread over the part."
+    },
+    "reference": {
+     "type": "string",
+     "description": "The reference mesh, by ID or by its unique name."
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Seed of the random draws (default 0). The same seed gives the same pose."
+    },
+    "k_candidates": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64,
+     "description": "Candidates to keep (default 8)."
+    },
+    "candidate_index": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Take the candidate of this rank in the list of an earlier run."
+    },
+    "voxel_size": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m",
+     "description": "Sampling distance (default: 1 percent of the diagonal of the reference)."
+    },
+    "up": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Hint: this direction of the reference is up in the scan too. Needs up_tolerance."
+    },
+    "up_tolerance": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad",
+     "description": "Hint: largest angle between up and its image."
+    },
+    "allowed_axes": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ]
+     },
+     "x-ui": {
+      "cli_array": "csv"
+     },
+     "description": "Hint: the scan may only be turned about these axes of the reference."
+    },
+    "symmetry": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "axis",
+      "kind",
+      "point"
+     ],
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "mirror",
+        "rotational"
+       ]
+      },
+      "order": {
+       "type": "integer",
+       "minimum": 2
+      },
+      "axis": {
+       "type": "array",
+       "items": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       },
+       "minItems": 3,
+       "maxItems": 3
+      },
+      "point": {
+       "type": "array",
+       "items": {
+        "type": "number",
+        "x-quantity": "length",
+        "x-unit": "m"
+       },
+       "minItems": 3,
+       "maxItems": 3
+      }
+     },
+     "description": "Hint: the symmetry of the part, so that its equal poses count as one. axis is the normal of a mirror."
+    },
+    "roi": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "Hint: use only these points of the scan."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "measured",
+    "reference"
+   ],
+   "result": {
+    "outcome": {
+     "type": "string",
+     "enum": [
+      "ambiguous",
+      "chosen_by_user",
+      "unique"
+     ]
+    },
+    "candidates": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "selected": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "provisional": {
+     "type": "boolean"
+    }
+   }
+  },
+  {
    "id": "align.set_matrix",
    "title": "Create alignment from known matrix or TRS",
    "description": "An alignment from a known 4x4 matrix, or from a translation and a rotation, in a stated convention. The rotation must be rigid; a uniform scale has to be declared.",
