@@ -42,6 +42,10 @@ impl Computer {
 
     /// One `fid` process on the project `root:work/p`: its exit code and its answer.
     pub fn try_fid(&self, args: &[&str]) -> (i32, Envelope) {
+        self.run(args, Stdio::null())
+    }
+
+    fn run(&self, args: &[&str], input: Stdio) -> (i32, Envelope) {
         let out = Command::new("unshare")
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
@@ -52,7 +56,7 @@ impl Computer {
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", self.base.join("home"))
             .env("FID_PROJECT", "root:work/p")
-            .stdin(Stdio::null())
+            .stdin(input)
             .output()
             .unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
@@ -64,6 +68,16 @@ impl Computer {
     /// The result of a step that must succeed.
     pub fn fid(&self, args: &[&str]) -> CValue {
         let (code, envelope) = self.try_fid(args);
+        assert_eq!(code, 0, "{args:?}: {envelope:?}");
+        envelope.result.unwrap_or(CValue::Null)
+    }
+
+    /// The result of a step that takes its parameters as JSON.
+    pub fn fid_with(&self, args: &[&str], params: &str) -> CValue {
+        let file = self.base.join("params.json");
+        std::fs::write(&file, params).unwrap();
+        let input = std::fs::File::open(file).unwrap();
+        let (code, envelope) = self.run(&[args, &["--params", "-"]].concat(), input.into());
         assert_eq!(code, 0, "{args:?}: {envelope:?}");
         envelope.result.unwrap_or(CValue::Null)
     }

@@ -35,6 +35,21 @@ impl Book {
             active: None,
         })
     }
+    /// The reports as the events at the head of `view` made them.
+    fn at(view: &dyn StateView, project: Uuid) -> Result<Self, BusError> {
+        let mut book = Self::new(project)?;
+        for old in history(view, "report") {
+            let old = old?;
+            let mut ids = replay(old)?;
+            let value = book.apply(
+                text(old, "command").ok_or_else(|| bad("missing command"))?,
+                field(old, "params")?,
+                &mut ids,
+            )?;
+            verify(old, &value, &ids)?;
+        }
+        Ok(book)
+    }
     fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
         let result = match cmd {
             doc::CREATE_REPORT
@@ -83,15 +98,15 @@ impl Book {
         Ok(result)
     }
 }
+/// The documents of the reports at the head of `view`, and the kinds of their blocks.
+pub(crate) fn documents(
+    view: &dyn StateView,
+    project: Uuid,
+) -> Result<(ver::MemoryTemplateBackend, doc::KindRegistry), BusError> {
+    Book::at(view, project).map(|book| (book.backend, book.kinds))
+}
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
-    let mut book = Book::new(a.namespace)?;
-    for old in history(view, "report") {
-        let old = old?;
-        let mut ids = replay(old)?;
-        let value =
-            book.apply(text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?, &mut ids)?;
-        verify(old, &value, &ids)?;
-    }
+    let mut book = Book::at(view, a.namespace)?;
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
     let result = book.apply(cmd, args, &mut ids)?;

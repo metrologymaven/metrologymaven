@@ -4,6 +4,7 @@
 mod kernel;
 pub(crate) mod registered;
 mod reports;
+pub(crate) use reports::documents;
 pub(crate) mod results;
 pub(crate) const SETTINGS_COMMANDS: [&str; 5] = [
     fid_catalog::register::REGISTER,
