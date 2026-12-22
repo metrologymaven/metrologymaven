@@ -194,7 +194,7 @@ fn ac3_the_reviewers_do_not_learn_the_model() {
     assert!(!Path::new(&p.at("other")).exists());
     assert_eq!((package("third", "key.json").0, Path::new(&p.at("third")).exists()), (1, false));
     // One file that names the model stops the whole package.
-    fs::write(p.at("runs/b/project/blobs/y"), b"\0made by EXAMPLE-MODEL 9.").unwrap();
+    fs::write(p.at("runs/b/project/blobs/y"), b"\0madebyEXAMPLE-MODEL 9command").unwrap();
     let (code, _, err) = package("named", "named.json");
     assert!(code == 1 && err.contains("model_named") && err.contains("project/blobs/y"), "{err}");
     assert!(!Path::new(&p.at("named")).exists() && !Path::new(&p.at("named.json")).exists());

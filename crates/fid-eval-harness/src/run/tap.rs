@@ -28,7 +28,8 @@ pub const BUDGET_EXHAUSTED: &str = "budget_exhausted";
 pub const SHIM_CONFIG: &str = "shim.json";
 /// Longest line that is parsed. A longer one is passed on all the same.
 const MAX_LINE: u64 = 64 * 1024 * 1024;
-const MAX_DEPTH: usize = 128;
+/// The server refuses a message beyond 64 levels. A log line adds one, and no reader goes beyond 128.
+const MAX_DEPTH: usize = 126;
 
 /// The shared count of one run.
 #[derive(Debug, Clone)]
@@ -205,9 +206,10 @@ pub fn relay(
         let (bare, msg) = message(line);
         // Logged first: what the agent has seen is always in the log.
         lock(&log).write("server_to_agent", bare, msg.is_some())?;
+        // An agent that has hung up reads no more. What the server still says goes to the log all the same.
         let mut out = lock(&out);
-        out.write_all(line)?;
-        out.flush()
+        let _ = out.write_all(line).and_then(|()| out.flush());
+        Ok(())
     });
     let status = child.wait()?;
     relayed?;

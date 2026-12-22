@@ -11,7 +11,9 @@ use crate::LaunchPlan;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LOOK: Duration = Duration::from_millis(20);
@@ -25,6 +27,8 @@ const LAST_ANSWER: Duration = Duration::from_millis(200);
 pub struct Ended {
     pub stop: StopReason,
     pub wall: Duration,
+    /// Taps and shims that had ended with an incomplete log before the harness ended anything.
+    pub cut: usize,
 }
 
 /// Starts the agent and waits for its end, its time or its budget. `calls` is the budget folder; what
@@ -35,9 +39,10 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let start = Instant::now();
     let mut child = command.spawn()?;
+    let closed = Arc::new(AtomicBool::new(false));
     let readers = [
-        child.stdout.take().map(|r| keep(r, &logs.join("agent-stdout.txt"), plan.limits.output_cap)),
-        child.stderr.take().map(|r| keep(r, &logs.join("agent-stderr.txt"), plan.limits.output_cap)),
+        child.stdout.take().map(|r| keep(r, &logs.join("agent-stdout.txt"), plan.limits.output_cap, &closed)),
+        child.stderr.take().map(|r| keep(r, &logs.join("agent-stderr.txt"), plan.limits.output_cap, &closed)),
     ];
     if let (Some(mut to), Some(prompt)) = (child.stdin.take(), plan.stdin.clone()) {
         // An agent that does not read its prompt must not hold the harness up.
@@ -51,6 +56,8 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
     if matches!(ended, Ok(Ended { stop: StopReason::AgentExit, .. })) {
         still_running(calls)?;
     }
+    // Before anything is killed here: later it could not be told who cut a log off.
+    let (_, cut) = presences(calls)?;
     end_group(&mut child)?;
     // One that left the group ends with the agent's side of its pipe. Until then the project may change.
     if still_running(calls)? > 0 {
@@ -64,7 +71,8 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
             std::thread::sleep(LOOK);
         }
     }
-    ended
+    closed.store(true, Ordering::Release);
+    ended.map(|e| Ended { cut, ..e })
 }
 
 /// Waits for the taps and shims, but not longer than [`GRACE`]; says how many are left.
@@ -93,7 +101,7 @@ fn watch(child: &mut Child, wall: Duration, start: Instant, calls: &Path) -> io:
             None
         };
         if let Some(stop) = stop {
-            return Ok(Ended { stop, wall: start.elapsed() });
+            return Ok(Ended { stop, wall: start.elapsed(), cut: 0 });
         }
         std::thread::sleep(LOOK);
     }
@@ -121,11 +129,46 @@ fn end_group(child: &mut Child) -> io::Result<()> {
 
 type Reader = io::Result<std::thread::JoinHandle<()>>;
 
-/// Keeps the first `cap` bytes of `from` in a file and reads the rest away.
-fn keep(mut from: impl Read + Send + 'static, to: &Path, cap: usize) -> Reader {
+/// Keeps the first `cap` bytes of `from` in a file and reads the rest away. Nothing is written any more once
+/// `closed` is set: by then the file has been counted among the artifacts of the run.
+fn keep(mut from: impl Read + Send + 'static, to: &Path, cap: usize, closed: &Arc<AtomicBool>) -> Reader {
     let mut file = File::create(to)?;
+    let closed = Arc::clone(closed);
     Ok(std::thread::spawn(move || {
-        let _ = io::copy(&mut from.by_ref().take(cap as u64), &mut file);
-        let _ = io::copy(&mut from, &mut io::sink());
+        let (mut left, mut part) = (cap, [0u8; 8192]);
+        while let Ok(n) = from.read(&mut part) {
+            if n == 0 || closed.load(Ordering::Acquire) {
+                return;
+            }
+            let keep = part.get(..n.min(left)).unwrap_or_default();
+            if file.write_all(keep).is_err() {
+                return;
+            }
+            left -= keep.len();
+        }
     }))
+}
+
+/// Runs `command` like [`Command::output`], but not longer than `time`.
+pub fn output(command: &mut Command, time: Duration) -> io::Result<Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut from = child.stdout.take().ok_or_else(|| io::Error::other("no pipe"))?;
+    let reader = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        from.read_to_end(&mut all).map(|_| all)
+    });
+    let end = Instant::now() + time;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time"));
+        }
+        std::thread::sleep(LOOK);
+    };
+    let stdout = reader.join().map_err(|_| io::Error::other("the reader ended early"))??;
+    Ok(Output { status, stdout, stderr: Vec::new() })
 }

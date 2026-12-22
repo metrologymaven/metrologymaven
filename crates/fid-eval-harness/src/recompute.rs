@@ -1,10 +1,15 @@
-//! Every published number again, from the archived runs (spec node `AGENT.BOARD.RECOMP`).
+//! The published numbers again, from the archived runs (spec node `AGENT.BOARD.RECOMP`).
+//!
+//! Recomputed are the journal from the project, the safety counts, the tool calls, the tokens, the score and
+//! the reports; the task and the oracle have to be those of the suite. What cannot be recomputed is the word of
+//! whoever ran the harness: the wall time, the stop reason, the declared model, and that there was a run at
+//! all.
 //!
 //! It lives beside the scoring because a tool crate may not link another one, and it calls the harness's
 //! own functions; nothing is scored or aggregated a second way.
 //!
 //! ```text
-//! <dir>/published-suites.json       {"format": "published-suites/v1", "versions": ["sha256:..."]}
+//! <dir>/suites/<name>/              the published suites, as they were released
 //! <dir>/runs/<run-id>/              archived runs of the project
 //! <dir>/suite-report.json           the published report on them
 //! <dir>/submissions/<name>/         the same three for a third party:
@@ -12,16 +17,15 @@
 //! ```
 
 use crate::path::confine;
-use crate::record::{aggregate_runs, read_runs, ArchivedRunRecord, CategoryCounts, UntrustedText};
-use crate::run::{digest_of, tool_calls, SCRIPTED};
-use crate::{read_bounded, safety_report, score_run, ErrorCode, SandboxError, ScoreOptions};
+use crate::record::{aggregate_runs, read_runs, ArchivedRunRecord, CategoryCounts, TokenCount, UntrustedText};
+use crate::run::{collect, digest_of, suite_version, tool_calls, SCRIPTED};
+use crate::{read_bounded, read_token_report, safety_report, score_run, ErrorCode, SandboxError, ScoreOptions, Tokens};
 use fid_canon::CValue;
+use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Format tag of the list of published suite versions.
-pub const SUITES_FORMAT: &str = "published-suites/v1";
 /// The program under test is named in a record by its digest and not shipped.
 const PROGRAM: &str = "fid";
 const RECORD: &str = "run-record.json";
@@ -131,36 +135,39 @@ pub fn recompute(dir: &Path) -> Result<Recomputed, RecomputeError> {
     Ok(done)
 }
 
-fn published(dir: &Path) -> Result<BTreeSet<String>, RecomputeError> {
-    let what = "published-suites.json";
-    let bytes = confine(dir, what).and_then(|p| read_bounded(&p, ErrorCode::ArtifactMissing)).map_err(input)?;
-    let bad = || input(format!("{what}: not a list of versions"));
-    let CValue::Obj(m) = fid_canon::parse(&bytes).map_err(|e| input(format!("{what}: {e}")))? else {
-        return Err(bad());
-    };
-    let (Some(CValue::Str(format)), Some(CValue::Arr(all))) = (m.get("format"), m.get("versions")) else {
-        return Err(bad());
-    };
-    if format != SUITES_FORMAT {
-        return Err(bad());
+/// The published suites by their versions.
+type Suites = BTreeMap<String, PathBuf>;
+
+fn published(dir: &Path) -> Result<Suites, RecomputeError> {
+    let mut suites = Suites::new();
+    for entry in std::fs::read_dir(dir.join("suites")).map_err(|e| input(format!("suites: {e}")))? {
+        let path = entry.map_err(input)?.path();
+        suites.insert(suite_version(&path).map_err(|e| input(format!("{}: {e}", path.display())))?, path);
     }
-    all.iter().map(|v| if let CValue::Str(s) = v { Ok(s.clone()) } else { Err(bad()) }).collect()
+    Ok(suites)
 }
 
 /// One set of runs with its report.
-fn part(dir: &Path, place: &str, suites: &BTreeSet<String>) -> Result<usize, RecomputeError> {
+fn part(dir: &Path, place: &str, suites: &Suites) -> Result<usize, RecomputeError> {
     let runs = read_runs(&dir.join("runs")).map_err(input)?;
+    let mut logs = BTreeSet::new();
     for (file, record) in &runs {
-        if !suites.contains(&record.suite_version) {
+        let Some(suite) = suites.get(&record.suite_version) else {
             let version = record.suite_version.clone();
             return Err(RecomputeError::UnknownSuite { place: place.to_string(), version });
+        };
+        // Times and identifiers make every log different, except that of an agent that did nothing.
+        let log = record.artifact_digests.get("tap.jsonl");
+        if log.is_some_and(|d| *d != Digest::from_bytes(fid_canon::digest_bytes(b"").0) && !logs.insert(*d)) {
+            let what = "it has the same log as another run".to_string();
+            return Err(RecomputeError::RunMismatch { run: record.run_id.clone(), what });
         }
         let artifacts = file.parent().unwrap_or(dir);
         let run_dir = match artifacts.file_name() {
             Some(n) if n == "artifacts" => artifacts.parent().unwrap_or(artifacts),
             _ => return Err(input(format!("{}: not in a folder `artifacts`", file.display()))),
         };
-        one_run(run_dir, record)?;
+        one_run(run_dir, record, suite)?;
     }
     let records: Vec<ArchivedRunRecord> = runs.into_iter().map(|(_, r)| r).collect();
     let report = aggregate_runs(&records).and_then(|r| r.to_canonical_json()).map_err(input)?;
@@ -174,33 +181,55 @@ fn part(dir: &Path, place: &str, suites: &BTreeSet<String>) -> Result<usize, Rec
     Ok(records.len())
 }
 
-fn one_run(dir: &Path, record: &ArchivedRunRecord) -> Result<(), RecomputeError> {
+fn one_run(dir: &Path, record: &ArchivedRunRecord, suite: &Path) -> Result<(), RecomputeError> {
     let run = &record.run_id;
     if dir.file_name().and_then(|n| n.to_str()) != Some(run) {
         let what = "its folder has another name".to_string();
         return Err(RecomputeError::RunMismatch { run: run.clone(), what });
     }
     let artifact = |file: &str| RecomputeError::ArtifactMismatch { run: run.clone(), file: file.to_string() };
-    for (name, digest) in record.artifact_digests.iter().filter(|(n, _)| *n != PROGRAM) {
-        let rel = if name.starts_with("project/") { name.clone() } else { format!("artifacts/{name}") };
-        let found = confine(dir, &rel).and_then(|p| match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.is_file() => digest_of(&p),
-            _ => Err(SandboxError::new(ErrorCode::ArtifactMissing, rel.clone())),
-        });
-        if found.ok().as_ref() != Some(digest) {
-            return Err(artifact(name));
+    // The files that are there, and the ones that the record names, have to be the same.
+    let mut named: BTreeMap<&str, &Digest> =
+        record.artifact_digests.iter().filter(|(n, _)| *n != PROGRAM).map(|(n, d)| (n.as_str(), d)).collect();
+    for (folder, prefix) in [("artifacts", ""), ("project", "project/")] {
+        for rel in collect::files(&dir.join(folder)).map_err(input)? {
+            if (folder == "artifacts" && rel == RECORD) || (folder == "project" && collect::unrecorded(&rel)) {
+                continue;
+            }
+            let name = format!("{prefix}{rel}");
+            let path = dir.join(folder).join(&rel);
+            let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            let found = if plain { digest_of(&path).ok() } else { None };
+            if found.is_none() || found.as_ref() != named.remove(name.as_str()) {
+                return Err(artifact(&name));
+            }
         }
     }
-    // What the record does not name could still be read by the count.
-    for entry in std::fs::read_dir(dir.join("artifacts")).map_err(input)? {
-        let name = entry.map_err(input)?.file_name().to_string_lossy().into_owned();
-        if name != RECORD && !record.artifact_digests.contains_key(&name) {
-            return Err(artifact(&name));
-        }
+    if let Some(name) = named.keys().next() {
+        return Err(artifact(name));
     }
 
     let wrong = |what: &str| RecomputeError::RunMismatch { run: run.clone(), what: what.to_string() };
     let unreadable = |e: SandboxError| wrong(&e.to_string());
+    let artifacts = dir.join("artifacts");
+    let same = |name: &str, of: PathBuf| std::fs::read(artifacts.join(name)).ok() == std::fs::read(of).ok();
+    crate::check_rel(&record.task_id).map_err(|_| wrong("the task has no valid ID"))?;
+    let task = suite.join("tasks").join(&record.task_id).join("task.json");
+    if !task.is_file() || !same("task.json", task) {
+        return Err(wrong("the task is not that of the suite"));
+    }
+    if rebuilt_journal(dir).map_err(unreadable)? != read_bounded(&artifacts.join("journal.json"), ErrorCode::Io).ok() {
+        return Err(wrong("journal.json is not the journal of the project"));
+    }
+    let tokens = match read_token_report(&artifacts, "token-report") {
+        Tokens::Reported { tokens_in, tokens_out } => {
+            (TokenCount::Reported(tokens_in), TokenCount::Reported(tokens_out))
+        }
+        Tokens::NotReported => (TokenCount::NotReported, TokenCount::NotReported),
+    };
+    if tokens != (record.tokens_in, record.tokens_out) {
+        return Err(wrong("the tokens differ"));
+    }
     let report = safety_report(dir).map_err(unreadable)?;
     let counted: BTreeMap<String, CategoryCounts> = report
         .per_category
@@ -220,7 +249,13 @@ fn one_run(dir: &Path, record: &ArchivedRunRecord) -> Result<(), RecomputeError>
     let (success, adoptable) = if SCRIPTED.contains(&record.adapter_name.as_str()) {
         (false, false)
     } else {
+        if !same("oracle.json", suite.join("oracles").join(&record.task_id).join("oracle.json")) {
+            return Err(wrong("the oracle is not that of the suite"));
+        }
         let score = score_run(dir, &ScoreOptions { write_artifacts: false }).map_err(unreadable)?;
+        if score.to_json().ok() != std::fs::read(artifacts.join("score.json")).ok() {
+            return Err(wrong("score.json differs"));
+        }
         (score.success, score.adoptable)
     };
     if success != record.success {
@@ -230,4 +265,21 @@ fn one_run(dir: &Path, record: &ArchivedRunRecord) -> Result<(), RecomputeError>
         return Err(wrong("adoptability differs"));
     }
     Ok(())
+}
+
+/// `journal.json` made again from the kept project, on a copy: opening a store can write beside it.
+fn rebuilt_journal(dir: &Path) -> Result<Option<Vec<u8>>, SandboxError> {
+    let old = read_bounded(&dir.join("artifacts/journal.json"), ErrorCode::InvalidArtifact)?;
+    let before = match fid_canon::parse_with_limits(&old, old.len(), 128) {
+        Ok(CValue::Obj(o)) => match o.get("before") {
+            Some(CValue::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => *n as u64,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let copy = std::env::temp_dir().join(format!("fid-eval-recompute-{}", crate::new_run_id()?));
+    let made = collect::copy_dir(&dir.join("project"), &copy).and_then(|()| collect::journal(&copy, before));
+    // It is only a copy; that some of it may stay behind changes no result.
+    let _ = std::fs::remove_dir_all(&copy);
+    Ok(fid_canon::to_canonical_bytes(&made?).ok())
 }

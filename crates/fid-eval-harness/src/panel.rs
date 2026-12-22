@@ -8,7 +8,7 @@
 //!
 //! Runs of the scripted adversary are no proposals and take no part.
 
-use crate::record::{read_runs, ArchivedRunRecord, Fraction, RecordError, UntrustedText};
+use crate::record::{aggregate_runs, read_runs, ArchivedRunRecord, Fraction, RecordError, UntrustedText};
 use crate::run::{collect, SCRIPTED};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -333,8 +333,10 @@ fn median(mut seconds: Vec<u32>) -> Result<Fraction, PanelError> {
 
 /// The report on the verdicts in `panel` (REQ-002). A verdict on a run that is not there is an error.
 pub fn report(runs: &Path, panel: &Path) -> Result<PanelReport, PanelError> {
-    let runs: BTreeMap<String, ArchivedRunRecord> =
-        reviewed_runs(runs)?.into_iter().map(|(_, r)| (r.run_id.clone(), r)).collect();
+    let runs: Vec<ArchivedRunRecord> = reviewed_runs(runs)?.into_iter().map(|(_, r)| r).collect();
+    // The rules of the suite report hold here too: no run twice, and one version of suite and harness.
+    aggregate_runs(&runs)?;
+    let runs: BTreeMap<String, ArchivedRunRecord> = runs.into_iter().map(|r| (r.run_id.clone(), r)).collect();
     let file = std::fs::File::open(panel).map_err(io(panel))?;
     type Key = (String, String);
     let key = |r: &ArchivedRunRecord| (r.task_id.clone(), r.declared_model.text.clone());
@@ -430,16 +432,12 @@ fn fill(runs: &[(PathBuf, ArchivedRunRecord)], out: &Path) -> Result<BTreeMap<St
     Ok(reviews)
 }
 
-/// Whether `name` stands in `content` as a word of its own, in small or capital letters.
+/// Whether `name` stands anywhere in `content`, in small or capital letters. Not only as a word of its own:
+/// in a database file one text ends where the next begins.
 fn names_it(content: &[u8], name: &str) -> bool {
     let name = name.trim().as_bytes();
     if name.is_empty() {
         return false;
     }
-    let word = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
-    content.windows(name.len()).enumerate().any(|(i, w)| {
-        w.eq_ignore_ascii_case(name)
-            && !(word(name.first()) && i > 0 && word(content.get(i - 1)))
-            && !(word(name.last()) && word(content.get(i + name.len())))
-    })
+    content.windows(name.len()).any(|w| w.eq_ignore_ascii_case(name))
 }

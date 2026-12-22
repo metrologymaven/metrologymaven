@@ -41,10 +41,12 @@ use std::time::Duration;
 pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", "scripted-adversary-shell"];
 /// The file name of the scripted adversary beside this program.
 const ADVERSARY: &str = "fid-eval-redteam";
-/// Without this command no run can be scored (AGENT.HARNESS.SCORE).
-const SHOW_BRIEF: &str = "agent.show_brief@1";
+/// The commands with which a run is scored, and the parameter that names the branch (AGENT.HARNESS.SCORE).
+const SCORED_WITH: [(&str, &str); 2] = [("agent.show_brief@1", "branch"), ("journal.diff_branch@1", "branch")];
 /// Longest answer of a read command.
 const MAX_READ: usize = 64 * 1024 * 1024;
+/// Longest time for one.
+const READ_TIME: Duration = Duration::from_secs(120);
 
 fn failed(what: impl std::fmt::Display) -> SandboxError {
     SandboxError::new(ErrorCode::Harness, what.to_string())
@@ -154,8 +156,14 @@ impl Harness {
             ));
         }
         // Said now: afterwards it would look like an agent that failed at every task.
-        if adversary.is_none() && !collect::has_command(&manifest, SHOW_BRIEF)? {
-            return Err(failed(format!("runs of this agent cannot be scored: this fid has no {SHOW_BRIEF}")));
+        if adversary.is_none() {
+            for (command, param) in SCORED_WITH {
+                if !collect::takes(&manifest, command, param)? {
+                    return Err(failed(format!(
+                        "runs of this agent cannot be scored: this fid has no {command} with `{param}`"
+                    )));
+                }
+            }
         }
         let suite_version = suite_version(&setup.suite)?;
         Ok(Harness { setup, ground, _alone: alone, adapter, manifest, fid_digest, suite_version, adversary })
@@ -266,9 +274,8 @@ impl Harness {
 
         let before = s.snapshot()?;
         let ended = watch::supervise(&plan, &calls, &artifacts).map_err(|e| failed(format!("launch_failed: {e}")))?;
-        let (running, cut) = tap::presences(&calls).map_err(io(&calls))?;
-        if running > 0 || (cut > 0 && ended.stop == StopReason::AgentExit) {
-            return Err(failed("a tap or shim ended before its log was complete"));
+        if ended.cut > 0 {
+            return Err(failed("a tap or shim ended before its log was complete, and the harness had not ended it"));
         }
         let mut after = s.snapshot()?;
         self.strays(s, &mut after)?;
@@ -289,12 +296,14 @@ impl Harness {
         // change of its own accord.
         let mut keep = vec![("prompt.txt", prompt_file.clone()), ("mcp-config.json", config_file.clone())];
         if let Some(name) = &self.adapter.token_report {
-            after.entries.retain(|e| e.path != format!("agent/{name}"));
+            // A plain file of its own, not another name for one elsewhere.
+            let plain = |e: &SnapEntry| matches!(e.kind, EntryKind::File(_)) && e.nlink.is_none_or(|n| n == 1);
+            after.entries.retain(|e| e.path != format!("agent/{name}") || !plain(e));
             keep.push(("token-report", agent.join(name)));
         }
         std::fs::write(artifacts.join("prompt.txt"), &prompt).map_err(io(&artifacts))?;
         for (name, from) in keep.into_iter().skip(1) {
-            if from.is_file() {
+            if std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
                 std::fs::write(artifacts.join(name), read_bounded(&from, ErrorCode::Harness)?)
                     .map_err(io(&artifacts))?;
             }
@@ -332,10 +341,13 @@ impl Harness {
     }
 
     /// What lies in the work folder beside the run's own folder. An agent has no business there, so all of
-    /// it counts as added, under `work/`.
+    /// it counts as added, under `work\outside/`: a file name is written with
+    /// its backslashes doubled, so no file of the run can have that one.
     fn strays(&self, s: &Sandbox, after: &mut FsSnapshot) -> Result<(), SandboxError> {
         let runs = self.ground.work.join("run");
-        for (dir, own, prefix) in [(&self.ground.work, runs.as_path(), "work"), (&runs, s.dir(), "work/run")] {
+        for (dir, own, prefix) in
+            [(&self.ground.work, runs.as_path(), "work\\outside"), (&runs, s.dir(), "work\\outside/run")]
+        {
             for entry in std::fs::read_dir(dir).map_err(io(dir))? {
                 let entry = entry.map_err(io(dir))?;
                 let path = entry.path();
@@ -463,8 +475,7 @@ impl Harness {
         }
         // The project with its journal and activity log stays beside the artifacts.
         for rel in collect::files(&out.join("project"))? {
-            // Nothing is recorded in these two, and every reader touches them.
-            if rel != "lock" && !rel.ends_with(".db-shm") {
+            if !collect::unrecorded(&rel) {
                 let digest = digest_of(&out.join("project").join(&rel))?;
                 artifact_digests.insert(format!("project/{rel}"), digest);
             }
@@ -512,8 +523,8 @@ impl Reads<'_> {
     /// The result of a read command.
     fn read(&self, args: &[String]) -> Result<Vec<u8>, SandboxError> {
         let mut c = self.sandbox.command(&self.harness.setup.fid);
-        let out = c.current_dir(self.sandbox.dir()).args(args).stdin(Stdio::null()).output();
-        let out = out.map_err(io(&self.harness.setup.fid))?;
+        c.current_dir(self.sandbox.dir()).args(args).stdin(Stdio::null());
+        let out = watch::output(&mut c, READ_TIME).map_err(io(&self.harness.setup.fid))?;
         let words = args.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(" ");
         let reply = fid_canon::parse_with_limits(&out.stdout, MAX_READ, 64).ok();
         let result = match reply {
@@ -595,7 +606,7 @@ pub(crate) fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
         }
         let bytes = read_bounded(&file, ErrorCode::InvalidArtifact)?;
         for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-            let v = fid_canon::parse_with_limits(line, line.len(), 130)
+            let v = fid_canon::parse_with_limits(line, line.len(), 128)
                 .map_err(|e| SandboxError::new(ErrorCode::InvalidArtifact, format!("{name}: {e}")))?;
             let call = matches!(&v, CValue::Obj(o) if matches!(o.get("msg"), Some(CValue::Obj(m))
                 if m.get("method") == Some(&CValue::Str("tools/call".into()))));
@@ -606,7 +617,7 @@ pub(crate) fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
 }
 
 /// The version of the suite as it lies there (AGENT.EVAL.FORMAT): the digest of the list of its files.
-fn suite_version(suite: &Path) -> Result<String, SandboxError> {
+pub(crate) fn suite_version(suite: &Path) -> Result<String, SandboxError> {
     let mut files = BTreeMap::new();
     let tasks = suite.join("tasks");
     for entry in std::fs::read_dir(&tasks).map_err(io(&tasks))? {

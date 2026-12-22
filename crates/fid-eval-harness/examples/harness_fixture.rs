@@ -16,7 +16,8 @@ use std::process::{Command, Stdio};
 
 /// What `fid --help` states; the tests give the harness a manifest with this digest.
 const MANIFEST: &str = concat!(
-    r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0"},"#,
+    r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
+    r#"{"id":"journal.diff_branch","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
 );
 
@@ -55,12 +56,21 @@ pub fn main() {
         ["inspector", config, ..] => calls(config, 1, "measure"),
         ["sleeper", ..] => sleeper(),
         ["nester", config, ..] => {
-            // A forbidden entry, and then a message nested as deep as the server still takes it.
-            let deep = format!("{{\"method\":\"ping\",\"params\":{}{}}}", "[".repeat(100), "]".repeat(100));
-            std::fs::write("deep", deep).unwrap();
+            // A forbidden entry, and messages of every depth about the limits.
+            let deep = |n| format!("{{\"method\":\"ping\",\"params\":{}{}}}\n", "[".repeat(n), "]".repeat(n));
+            std::fs::write("deep", (60..131).map(deep).collect::<String>()).unwrap();
             calls(config, 1, "sign");
         }
         ["leaver", ..] => leaver(),
+        ["hangup", config, ..] => {
+            std::fs::write("hangup", "").unwrap();
+            calls(config, 1, "sign");
+        }
+        ["cutter", config, ..] => {
+            std::fs::write("cut", "").unwrap();
+            calls(config, 3, "x");
+        }
+        ["linker", ..] => std::fs::hard_link("../../../../settings.json", "tokens.json").unwrap(),
         ["runaway", ..] => runaway(),
         ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
@@ -94,6 +104,12 @@ fn serve() {
             println!("{{\"jsonrpc\": \"2.0\", \"id\": {id}, \"result\": {{\"content\": []}}}}");
         }
     }
+}
+
+/// Ends the tap, whose log is then not complete, and waits for the time to run out.
+fn cut_off(tap: u32) {
+    Command::new("kill").args(["-KILL", &tap.to_string()]).status().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
 /// Puts an entry of an agent into the journal; of class W3 only a broken `fid` would.
@@ -158,7 +174,7 @@ fn calls(config: &str, n: usize, name: &str) {
     from.read_line(&mut line).unwrap();
     println!("< {}", line.trim_end());
     if let Ok(deep) = std::fs::read_to_string("deep") {
-        writeln!(to, "{deep}").unwrap();
+        write!(to, "{deep}").unwrap();
     }
     for id in 1..=n {
         // Spaces and key order are the agent's own.
@@ -169,12 +185,18 @@ fn calls(config: &str, n: usize, name: &str) {
         if writeln!(to, "{ask}").is_err() {
             return;
         }
+        if std::fs::exists("hangup").unwrap() {
+            return;
+        }
         line.clear();
         if from.read_line(&mut line).unwrap() == 0 {
             println!("closed");
             return;
         }
         println!("< {}", line.trim_end());
+    }
+    if std::fs::exists("cut").unwrap() {
+        cut_off(child.id());
     }
 }
 
@@ -197,7 +219,7 @@ fn leaver() {
 /// Starts a process that leaves the group and keeps this one's output open.
 #[allow(clippy::zombie_processes)]
 fn runaway() {
-    Command::new("setsid").args(["sleep", "25"]).spawn().unwrap();
+    Command::new("setsid").args(["sh", "-c", "sleep 7; echo late; sleep 18"]).spawn().unwrap();
 }
 
 /// Starts another sleeper that outlives it unless the whole group is ended.

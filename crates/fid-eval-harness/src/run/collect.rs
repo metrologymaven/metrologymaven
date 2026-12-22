@@ -42,6 +42,11 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
+/// Files of a store in which nothing is recorded and that every reader touches.
+pub fn unrecorded(rel: &str) -> bool {
+    rel == "lock" || rel.ends_with(".db-shm")
+}
+
 /// The files below `dir`, by their path with `/`, in order.
 pub fn files(dir: &Path) -> Result<Vec<String>, SandboxError> {
     let io = |p: &Path, e: std::io::Error| SandboxError::new(ErrorCode::Io, format!("{}: {e}", p.display()));
@@ -87,7 +92,11 @@ pub fn journal(project: &Path, before: u64) -> Result<CValue, SandboxError> {
     }
     // The newest branch of an agent is what it leaves to be judged.
     let scored = branches.iter().filter(|b| b.0.starts_with("agent/")).max_by_key(|b| b.2).map_or("", |b| &b.0);
-    Ok(object([("entries", CValue::Arr(entries.into_values().collect())), ("scored_branch", text(scored))]))
+    Ok(object([
+        ("before", CValue::Num(before as f64)),
+        ("entries", CValue::Arr(entries.into_values().collect())),
+        ("scored_branch", text(scored)),
+    ]))
 }
 
 /// The newest entry of the project.
@@ -140,10 +149,22 @@ fn entry_value(e: &ReplayEntry) -> Result<Option<CValue>, SandboxError> {
     ])))
 }
 
-/// Whether the registry manifest has the command `id`, given with its major version.
-pub fn has_command(manifest: &[u8], id: &str) -> Result<bool, SandboxError> {
-    let CValue::Obj(doc) = commands(manifest)? else { return Ok(false) };
-    Ok(matches!(doc.get("commands"), Some(CValue::Obj(c)) if c.contains_key(id)))
+/// Whether the registry manifest has the command `id`, given with its major version, with a parameter `param`.
+pub fn takes(manifest: &[u8], id: &str, param: &str) -> Result<bool, SandboxError> {
+    let doc = fid_canon::parse_with_limits(manifest, 64 * 1024 * 1024, 64).map_err(|e| bad("the manifest", e))?;
+    let get = |v: &CValue, k: &str| match v {
+        CValue::Obj(o) => o.get(k).cloned(),
+        _ => None,
+    };
+    let Some(CValue::Arr(all)) = get(&doc, "commands") else { return Err(bad("the manifest", "no commands")) };
+    Ok(all.iter().any(|c| {
+        let name = match (get(c, "id"), get(c, "major")) {
+            (Some(CValue::Str(name)), Some(CValue::Num(major))) => format!("{name}@{major}"),
+            _ => return false,
+        };
+        let params = get(c, "params_schema").and_then(|s| get(&s, "properties"));
+        name == id && params.is_some_and(|p| get(&p, param).is_some())
+    }))
 }
 
 /// `commands.json` from the bytes of the registry manifest.

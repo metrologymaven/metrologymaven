@@ -78,7 +78,9 @@ impl Ground {
             let path = entry.map_err(refuse)?.path();
             let dir = std::fs::symlink_metadata(&path).map_err(refuse)?.is_dir();
             let gone = if dir {
-                open_up(&path).and_then(|()| std::fs::remove_dir_all(&path))
+                // What cannot be opened up this way may still go; if not, that is the error.
+                let _ = open_up(&path);
+                std::fs::remove_dir_all(&path)
             } else {
                 std::fs::remove_file(&path)
             };
@@ -119,7 +121,10 @@ fn out_of_reach(path: &Path, out: &Path, skip: usize) -> Result<(), SandboxError
     }
     for (n, p) in real.ancestors().enumerate().skip(skip) {
         let m = meta(p)?;
-        let open = m.mode() & (GROUP | OTHERS) != 0 && !(n > 0 && m.mode() & STICKY != 0);
+        // In a sticky folder only the owner of an entry may move it. That does not help where this account
+        // owns the entry, as it does the work folder.
+        let sticky = m.mode() & STICKY != 0 && n > skip;
+        let open = m.mode() & (GROUP | OTHERS) != 0 && !sticky;
         if account == 0 || m.uid() == account || open {
             return Err(mine(p));
         }
