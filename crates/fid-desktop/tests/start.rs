@@ -105,7 +105,29 @@ fn a_new_project_is_made_opened_and_offered_again() {
         at("create").w < 200.
             && !shown.frame.hits.iter().any(|h| matches!(h.target, fid_desktop::paint::Target::Tab(_)))
     );
-    again.activate("viz.start/open_0");
+    // A long name is there to its end, also in a narrow window.
+    let long = "Gearbox housing upper half, machined, lot 2026-11";
+    typed(&mut again, long);
+    again.key(Key::Enter, Mods::default());
+    drop(again.open_chosen().unwrap());
+    let mut again = start(&base.0);
+    for size in [[1400, 800], [480, 700]] {
+        let shown = still(&mut again, &mut View3d::cpu(), size);
+        keep(&format!("start-long-{}", size[0]), &shown);
+        let at = |id: &str| *shown.frame.bounds.get(&format!("viz.start/{id}")).unwrap();
+        assert!(at("open_0").h > at("name").h + 10. && at("open_1").h == at("name").h, "{:?}", at("open_0"));
+    }
+    // The ring of the focus is apart from the fill of the main button.
+    for _ in 0..8 {
+        if again.focused_widget() != Some("viz.start/create") {
+            seen(&mut again, "start-tab");
+            again.key(Key::Tab, Mods::default());
+        }
+    }
+    assert_eq!(again.focused_widget(), Some("viz.start/create"));
+    let shown = still(&mut again, &mut View3d::cpu(), [1000, 700]);
+    keep("start-focus", &shown);
+    again.activate("viz.start/open_1");
     assert_eq!(again.open_chosen().unwrap().tree().len(), 1);
     // The same name again: nothing is overwritten, and it is said in words.
     typed(&mut again, "Flange 12");
@@ -327,6 +349,35 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert!(before_press > 0);
     look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
     assert!(told(&mut look) >= before_press);
+    // It is said right at the control, whole and over everything else, until the next action.
+    let notice = |s: &mut Session, name: &str| {
+        let shown = still(s, &mut View3d::cpu(), [1000, 700]);
+        keep(name, &shown);
+        let ax = s.ax_tree(&shown.frame).unwrap();
+        let said = ax.get_str("viz.notice/said").map(|n| (n.name.clone(), format!("{n:?}").contains("Assertive")));
+        (said, shown.frame.bounds.get("viz.notice").copied(), shown.frame)
+    };
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    let (said, at, frame) = notice(&mut look, "look-notice");
+    let ((said, urgent), at) = (said.unwrap(), at.unwrap());
+    assert!(said.starts_with("This project was opened only to look at") && urgent, "{said}");
+    let apart = (at.y - hit.rect.bottom()).max(hit.rect.y - at.bottom());
+    assert!((0. ..12.).contains(&apart) && at.x < hit.rect.right() && at.right() > hit.rect.x, "{at:?} {hit:?}");
+    assert!(at.x >= 0. && at.y >= 0. && at.right() <= 1000. && at.bottom() <= 700., "{at:?}");
+    let over = frame.hit(at.x + at.w / 2., at.y + at.h / 2.).unwrap();
+    assert_eq!(over.target, fid_desktop::paint::Target::Notice, "nothing under it takes the pointer");
+    look.press(&over.clone(), fid_shell::SelectMode::Replace).unwrap();
+    assert!(notice(&mut look, "look-notice-gone").0.is_none());
+    // Undo by the keys is refused where the keys act, and any other key ends it.
+    look.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
+    assert!(notice(&mut look, "look-notice-keys").0.is_some());
+    assert!(look.key(Key::Char('f'), Mods::default()));
+    assert!(notice(&mut look, "look-notice-gone").0.is_none());
+    // So is what the bus refuses.
+    look.submit("journal.undo@1", obj(&[])).unwrap();
+    let said = notice(&mut look, "look-notice-bus").0.unwrap().0;
+    assert!(said.ends_with(" was not done. Problems says why.") && !said.contains('@'), "{said}");
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
     // It is a sentence without a code, painted to its end.
     let shown = still(&mut look, &mut View3d::cpu(), [1000, 700]);
     keep("look-refused", &shown);

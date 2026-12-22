@@ -89,8 +89,14 @@ struct Finding {
     provisional: bool,
     /// The calculated uncertainty comes from a version that has not been released.
     unreleased: bool,
+    /// It has a mark that this version does not know, so its uncertainty is not shown.
+    unknown_mark: bool,
 }
 impl Finding {
+    /// Whether a person gave the uncertainty.
+    fn is_declared(&self) -> bool {
+        self.origin == Origin::Declared && self.uncertainty != Field::Missing
+    }
     /// Whether someone must look at it: everything but a result in tolerance that holds without a
     /// reservation.
     fn needs_attention(&self) -> bool {
@@ -99,6 +105,7 @@ impl Finding {
             || self.claimed
             || self.provisional
             || self.unreleased
+            || self.unknown_mark
             || self.left_out != Some(0)
             || self.unit == Field::Missing
             || no_u
@@ -251,7 +258,9 @@ fn read_one(row: &CValue) -> Finding {
     };
     let unreleased = reason_is_code || flag(row, UNRELEASED) || marks.iter().flatten().any(|m| *m == UNRELEASED);
     let unknown_mark = marks.is_none_or(|all| all.iter().any(|m| *m != UNRELEASED));
-    let has_calculated = calculated != Field::Missing || origin != Origin::Declared;
+    // Only a number that is there can be a declared one.
+    let declared = origin == Origin::Declared && uncertainty != Field::Missing;
+    let has_calculated = calculated != Field::Missing || !declared;
     let fields = [&value, &nominal, &lower, &upper, &uncertainty, &calculated, &decision];
     let words = [&name, &id, &unit, &reason, &next, &size_from];
     let unreadable = !matches!(row, CValue::Obj(_))
@@ -262,7 +271,7 @@ fn read_one(row: &CValue) -> Finding {
         _ if flag(row, "outdated") => (ResultOutcome::Stale, Some(Doubt::Outdated)),
         _ if unknown_mark => (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)),
         // Neither good nor bad news comes from such a number. One that was declared is not touched.
-        _ if unreleased && (reason_is_code || origin != Origin::Declared) => {
+        (told, _) if unreleased && (!declared || reason_is_code && told == Some(ResultOutcome::NotDecidable)) => {
             (ResultOutcome::NotDecidable, Some(Doubt::Unreleased))
         }
         // Bad news stays bad news, also where a part of it is missing.
@@ -297,6 +306,7 @@ fn read_one(row: &CValue) -> Finding {
         claimed: flag(row, "claimed"),
         provisional: flag(row, "provisional"),
         unreleased: unreleased && has_calculated,
+        unknown_mark,
     };
     // The window decides nothing, but it does not show a decision as good that its own numbers deny.
     if finding.outcome == ResultOutcome::Conforms && finding.excess().is_some_and(|e| e > 0.) {
@@ -457,7 +467,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     // Whoever reads one that was not calculated must see what the calculation gives.
     let uncertainty = match (f.uncertainty.words(ui), f.origin, f.calculated.words(ui)) {
         // Whether the number may be used is not known, so it is not shown.
-        _ if f.doubt == Some(Doubt::UnknownMark) => say(ui, "u_not_shown", &Args::new()),
+        _ if f.unknown_mark => say(ui, "u_not_shown", &Args::new()),
         (None, _, None) => say(ui, "no_u", &Args::new()),
         (None, _, Some(c)) => say(ui, "u", &args(c)),
         (Some(u), Origin::Calculated, None) => say(ui, "u", &args(u)),
@@ -478,8 +488,8 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     };
     // In the same line as the number, whatever form it has.
     let has_number = f.uncertainty != Field::Missing || f.calculated != Field::Missing;
-    let uncertainty = if f.unreleased && has_number && f.doubt != Some(Doubt::UnknownMark) {
-        let id = if f.origin == Origin::Declared { "u_unreleased_beside" } else { "u_unreleased" };
+    let uncertainty = if f.unreleased && has_number && !f.unknown_mark {
+        let id = if f.is_declared() { "u_unreleased_beside" } else { "u_unreleased" };
         say(ui, id, &Args::new().with_text("uncertainty", uncertainty.as_str()))
     } else {
         uncertainty
@@ -508,10 +518,14 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::NoLimits) => line("doubt_no_limits", Args::new(), ink),
         Some(Doubt::AgainstLimits) => line("doubt_against_limits", Args::new(), ink),
         Some(Doubt::Unreleased) => line("doubt_unreleased", Args::new(), ink),
-        Some(Doubt::UnknownMark) => line("doubt_unknown_mark", Args::new(), ink),
+        // Said below, for a result that is out of date too.
+        Some(Doubt::UnknownMark) => {}
         Some(Doubt::NoDecision) => line("doubt_no_decision", Args::new(), ink),
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
+    }
+    if f.unknown_mark {
+        line("doubt_unknown_mark", Args::new(), ink);
     }
     // What the project says about a decision that is not shown does not explain what is shown.
     let refused = matches!(f.doubt, Some(Doubt::Unreleased | Doubt::UnknownMark))
@@ -694,6 +708,14 @@ mod tests {
         let (alone, beside) = (declared(""), declared(r#""uncertainty_calculated":"0.2","#));
         assert_eq!((alone.outcome, alone.unreleased), (ResultOutcome::Conforms, false));
         assert_eq!((beside.outcome, beside.unreleased), (ResultOutcome::Conforms, true));
+        // What is called declared and is not there is none.
+        let empty = br#"{"id":"a","value":"1","unit":"mm","upper":"2","uncertainty_kind":"declared",
+            "uncertainty_calculated":"0.2","decision":"CONFORMS","marks":["kernel_unreleased"]}"#;
+        let empty = read_one(&fid_canon::parse(empty).unwrap());
+        assert_eq!((empty.outcome, empty.doubt.as_ref()), (ResultOutcome::NotDecidable, Some(&Doubt::Unreleased)));
+        assert!(!empty.is_declared() && empty.unreleased);
+        let old = row(r#""decision":"CONFORMS","outdated":true,"marks":["new"]"#);
+        assert!(old.outcome == ResultOutcome::Stale && old.unknown_mark, "its number is not shown either");
     }
 
     #[test]

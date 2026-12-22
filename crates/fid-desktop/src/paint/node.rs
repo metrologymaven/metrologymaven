@@ -14,6 +14,23 @@ enum Kind {
 
 /// The state of a list whose items are lines to read and not rows to choose from.
 pub(crate) const LINES: &str = "lines";
+/// The texts of a row, broken into lines.
+struct RowLines {
+    name: Vec<String>,
+    beside: Vec<String>,
+    last: String,
+    /// Where the second column begins; none when it stands below the first.
+    split: Option<f32>,
+}
+impl RowLines {
+    fn lines(&self) -> usize {
+        if self.split.is_some() {
+            1
+        } else {
+            self.name.len() + self.beside.len()
+        }
+    }
+}
 /// The width of a panel that stands alone, in logical pixels.
 const COLUMN: f32 = 600.;
 
@@ -277,8 +294,10 @@ impl Painter<'_> {
                 d.line + d.row
             }
             Kind::Leaf if self.rows.contains_key(&node.widget_id) => {
-                self.leaf_node(node, Rect { h: d.row, ..at }, clip);
-                d.row
+                let lines = self.row_lines(&node.widget_id, at.w - 2. * d.pad).map_or(1, |r| r.lines());
+                let h = d.row + lines.saturating_sub(1) as f32 * d.line;
+                self.leaf_node(node, Rect { h, ..at }, clip);
+                h
             }
             Kind::Leaf if is_button(node) || is_chip(node) => self.wrap(&[node], at, clip),
             Kind::Leaf if node.interactive => {
@@ -350,6 +369,24 @@ impl Painter<'_> {
         let h = d.row + more * d.line;
         self.leaf_lines(node, Rect { h, ..at }, clip, &lines);
         h
+    }
+
+    /// The texts of a button that is a row of columns, in a width: side by side where they fit, and
+    /// otherwise the name above the other two, whole. Its end can be what tells it from others.
+    fn row_lines(&self, id: &str, w: f32) -> Option<RowLines> {
+        let d = self.dims;
+        let [name, beside, last] = self.rows.get(id)?;
+        let width = |face, text: &str| self.fonts.width(face, d.font, text).ceil();
+        let end = width(Face::Regular, last);
+        let split = ((w - end - d.pad) * 0.55).round();
+        let fits = width(Face::Bold, name) <= split - d.pad && width(Face::Regular, beside) <= w - end - d.pad - split;
+        let broken = |face, text: &str, w: f32| self.fonts.lines(face, d.font, text, w.max(d.font));
+        Some(if fits {
+            RowLines { name: vec![name.clone()], beside: vec![beside.clone()], last: last.clone(), split: Some(split) }
+        } else {
+            let beside = broken(Face::Regular, beside, w - end - d.pad);
+            RowLines { name: broken(Face::Bold, name, w), beside, last: last.clone(), split: None }
+        })
     }
 
     /// Text that may take several lines.
@@ -425,18 +462,20 @@ impl Painter<'_> {
             inner.w = (inner.w - side - d.gap).max(0.);
         }
         let face = self.face(node);
-        if let Some([name, beside, last]) = self.rows.get(&node.widget_id).cloned() {
+        if let Some(row) = self.row_lines(&node.widget_id, inner.w) {
             let soft = self.colour(UiStyleToken::TextSecondary);
-            let end = self.fonts.width(Face::Regular, d.font, &last).ceil().min(inner.w / 3.);
-            let rest = inner.w - end - d.pad;
-            let split = (rest * 0.55).round();
-            let columns = [
-                (name, Face::Bold, ink, inner.x, split - d.pad),
-                (beside, Face::Regular, soft, inner.x + split, rest - split),
-                (last, Face::Regular, soft, inner.right() - end, end),
-            ];
-            for (text, face, ink, x, w) in columns {
-                self.label(&text, face, d.font, Rect { x, w: w.max(0.), ..inner }, ink, clip);
+            let mut line = Rect { h: d.line, y: inner.y + (inner.h - row.lines() as f32 * d.line) / 2., ..inner };
+            for text in &row.name {
+                self.label(text, Face::Bold, d.font, line, ink, clip);
+                line.y += if row.split.is_some() { 0. } else { d.line };
+            }
+            let end = self.fonts.width(Face::Regular, d.font, &row.last).ceil().min(inner.w);
+            self.label(&row.last, Face::Regular, d.font, Rect { x: inner.right() - end, w: end, ..line }, soft, clip);
+            let x = row.split.unwrap_or(0.);
+            line = Rect { x: inner.x + x, w: (inner.w - x - end - d.pad).max(0.), ..line };
+            for text in &row.beside {
+                self.label(text, Face::Regular, d.font, line, soft, clip);
+                line.y += d.line;
             }
             return;
         }

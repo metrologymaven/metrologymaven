@@ -21,6 +21,7 @@ pub mod files;
 pub mod findings;
 pub mod input;
 mod names;
+mod notice;
 pub mod paint;
 pub mod pointer;
 pub mod present;

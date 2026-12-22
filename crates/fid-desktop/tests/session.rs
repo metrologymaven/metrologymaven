@@ -1322,6 +1322,7 @@ fn results_say_what_was_decided_why_and_what_next() {
     assert!(at(&lines, "The project has changed since").is_some() && at(&lines, "Hole 0").is_none(), "{lines:?}");
     // A calculation that is not released is said to be that, in the line of its number.
     let row = [("characteristic", "Lid"), ("value", "1"), ("unit", "mm"), ("upper", "2"), ("uncertainty", "0.1")];
+    let cells = row;
     let row = |mark: &str| {
         let kind = [("uncertainty_kind", s("calculated")), ("decision", s("CONFORMS"))];
         let marks = [("marks", V::Arr(vec![s(mark)]))];
@@ -1337,4 +1338,10 @@ fn results_say_what_was_decided_why_and_what_next() {
     assert!(session.show_findings(&row("something_new")));
     let lines = seen(&mut session, "findings-unknown-mark");
     assert!(lines.iter().all(|l| !l.contains("0.1") && !l.contains("something")), "{lines:?}");
+    let old = [("outdated", V::Bool(true)), ("marks", V::Arr(vec![s("something_new")]))];
+    let old = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(old).collect::<Vec<_>>());
+    assert!(session.show_findings(&obj(&[("results", V::Arr(vec![old]))])));
+    let lines = seen(&mut session, "findings-old-mark");
+    assert!(lines.iter().all(|l| !l.contains("0.1")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("This result has a mark")), "{lines:?}");
 }

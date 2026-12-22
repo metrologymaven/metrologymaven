@@ -5,6 +5,7 @@ use crate::dialog::{self, Dialogs, Step};
 use crate::files::FILES_PANEL_ID;
 use crate::findings::FINDINGS_PANEL_ID;
 use crate::input::{Key, Mods};
+use crate::notice::NOTICE_PANEL_ID;
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
 use crate::start::START_PANEL_ID;
 use crate::view3d::View3d;
@@ -260,6 +261,9 @@ pub struct Session {
     tree: Arc<Mutex<ElementTree>>,
     results: Arc<Mutex<ResultsPanel>>,
     problems: Arc<Mutex<ProblemsPanel>>,
+    /// What is said about the last action.
+    notice: Arc<Mutex<crate::notice::Notice>>,
+    notice_floats: bool,
     status: Arc<Mutex<StatusBar>>,
     chrome: Arc<Mutex<ViewportChrome>>,
     frame: Option<Arc<DisplayFrame>>,
@@ -385,6 +389,7 @@ impl Session {
     pub(crate) fn refuse_write(&self) -> bool {
         if self.read_only {
             let said = names::say(self.text.as_ref(), "desktop.read_only.reason", &Args::new());
+            self.say(&said);
             self.remark("read_only", &said);
         }
         self.read_only
@@ -458,6 +463,8 @@ impl Session {
         dock.register(crate::findings::panel(Arc::clone(&findings))?)?;
         let files = Arc::new(Mutex::new(files));
         dock.register(crate::files::panel(Arc::clone(&files))?)?;
+        let notice = Arc::new(Mutex::new(crate::notice::Notice::default()));
+        dock.register(crate::notice::panel(Arc::clone(&notice))?)?;
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
@@ -516,6 +523,8 @@ impl Session {
             start,
             opener: None,
             files,
+            notice,
+            notice_floats: false,
             findings,
             lister: None,
             why,
@@ -897,6 +906,20 @@ impl Session {
         let _ = lock(&self.problems).push_problem(note);
     }
 
+    /// Says something at the place where the person just acted.
+    fn say(&self, text: &str) {
+        lock(&self.notice).said = Some(text.into());
+    }
+    /// Ends it. Returns whether there was something.
+    pub(crate) fn end_notice(&mut self) -> bool {
+        std::mem::take(&mut *lock(&self.notice)).said.is_some()
+    }
+    /// What a person asked for did not work: it is said where they are, and the problems panel has why.
+    fn fail(&self, code: &str, detail: &str) {
+        self.report(code, detail);
+        self.say(&names::say(self.text.as_ref(), "desktop.not_done", &Args::new()));
+    }
+
     /// Submits a command and shows the project as it is afterwards.
     pub fn submit(&mut self, command: &str, params: CValue) -> Result<Envelope, DesktopError> {
         let command = CommandId::parse(command).map_err(|e| DesktopError::Shell(e.to_string()))?;
@@ -916,6 +939,12 @@ impl Session {
             }
             Outcome::Failed => {
                 self.note(reply);
+                // A form that came back says it itself.
+                if self.dialog.is_none() {
+                    let name = CommandId::parse(&reply.command_id).map(|c| self.dialogs.title(&c, self.text.as_ref()));
+                    let args = Args::new().with_text("name", name.unwrap_or_default());
+                    self.say(&names::say(self.text.as_ref(), "desktop.not_done_named", &args));
+                }
                 // After a fault inside the bus the entry may be written or not: read the project.
                 if reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError) {
                     self.refresh();
@@ -1370,11 +1399,29 @@ impl Session {
         self.theme.panel_scale_context().unwrap_or_default()
     }
 
+    /// The notice is a panel of its own while something is said, so that a screen reader has it too.
+    fn float_notice(&mut self) -> Result<(), DesktopError> {
+        let id = panel(NOTICE_PANEL_ID)?;
+        let (wanted, there) = (lock(&self.notice).said.is_some(), self.notice_floats);
+        if wanted && !there {
+            let before = self.dock.focused().cloned();
+            self.dock.float_panel(&id, 0, WindowRect { x: 0, y: 0, width: 420, height: 48 })?;
+            if let Some(before) = before {
+                self.dock.focus(&before)?;
+            }
+        } else if there && !wanted {
+            self.dock.close(&id)?;
+        }
+        self.notice_floats = wanted;
+        Ok(())
+    }
+
     /// Paints the window at a size and a scale. Panels that scroll by rows get as many rows as
     /// fit, so a second pass runs when the number changes.
     pub fn paint(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
         self.scale = scale;
         self.fill_details();
+        self.float_notice()?;
         let mut frame = self.paint_once(fonts, size, scale)?;
         // A coloured surface without its key can be misread, so the window says that it is missing.
         let missing = {
@@ -1619,7 +1666,11 @@ impl Session {
             let nodes = self.dock.render_panel_with_l10n(&meta.id, context, Arc::clone(&text))?;
             let scroll = self.scroll.get(&meta.id).copied().unwrap_or_default();
             let mut samples = BTreeMap::new();
-            let rows = if meta.id.as_str() == START_PANEL_ID { lock(&self.start).rows() } else { BTreeMap::new() };
+            let rows = if meta.id.as_str() == START_PANEL_ID {
+                lock(&self.start).rows(self.text.as_ref())
+            } else {
+                BTreeMap::new()
+            };
             if meta.id.as_str() == VIEWPORT_PANEL_ID {
                 for (k, key) in lock(&self.chrome).keys.iter().enumerate() {
                     let id = key_id(k);
@@ -1644,8 +1695,10 @@ impl Session {
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let layers =
-            Layers { dock: self.dock.primary_tree(), panels: &panels, top: &top, status: Some(&status), dialog };
+        let near = lock(&self.notice).near;
+        let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?).map(|(id, content)| (id, content, near));
+        let dock = self.dock.primary_tree();
+        let layers = Layers { dock, panels: &panels, top: &top, status: Some(&status), dialog, notice };
         let mut frame = paint_window(fonts, look, size, layers)?;
         // The title of the bar takes its whole width.
         if let Some(bar) = frame.bounds.get("viz.rail/title").copied() {
@@ -1675,7 +1728,7 @@ impl Session {
     pub fn set_hover(&mut self, hit: Option<&Hit>) -> bool {
         let id = hit.and_then(|h| match &h.target {
             Target::Widget { id, .. } | Target::Expand(id) => Some(id.clone()),
-            Target::Tab(_) | Target::Outside | Target::Locked(_) => None,
+            Target::Tab(_) | Target::Outside | Target::Locked(_) | Target::Notice => None,
         });
         let changed = self.hover != id;
         self.hover = id;
@@ -1735,12 +1788,15 @@ impl Session {
 
     /// Acts on a press on a region of the window.
     pub fn press(&mut self, hit: &Hit, mode: SelectMode) -> Result<(), DesktopError> {
+        self.end_notice();
+        lock(&self.notice).near = (hit.rect.w > 0.).then_some(hit.rect);
         if let Some(panel) = &hit.panel {
             self.dock.focus(panel)?;
         }
         let id = match &hit.target {
-            Target::Tab(_) => return Ok(()),
+            Target::Tab(_) | Target::Notice => return Ok(()),
             Target::Locked(why) => {
+                self.say(why);
                 self.remark("locked", why);
                 return Ok(());
             }
@@ -1836,7 +1892,7 @@ impl Session {
         if !eye {
             let picked = lock(&self.tree).select(entity, mode);
             if let Err(e) = picked {
-                self.report(e.code(), &e.to_string());
+                self.fail(e.code(), &e.to_string());
             }
             self.publish();
             return Ok(());
@@ -1873,7 +1929,7 @@ impl Session {
         });
         match reply {
             Ok(reply) => self.after(&reply),
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.fail(e.code(), &e.to_string()),
         }
         Ok(())
     }
@@ -1906,7 +1962,7 @@ impl Session {
         let reply = self.later(|s| lock(&s.tree).set_visible(&mut s.bus, VIEWPORT, &change, !visible));
         match reply {
             Ok(reply) => self.after(&reply),
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.fail(e.code(), &e.to_string()),
         }
         Ok(())
     }
@@ -1947,7 +2003,7 @@ impl Session {
                 self.worker.later(false);
                 match done {
                     Ok(done) => self.follow(done),
-                    Err(e) => self.report("results", &e.to_string()),
+                    Err(e) => self.fail("results", &e.to_string()),
                 }
             }
             _ => {
@@ -1997,7 +2053,7 @@ impl Session {
             match done {
                 Ok(done) => Some(done),
                 Err(e) => {
-                    self.report("problems", &e.to_string());
+                    self.fail("problems", &e.to_string());
                     None
                 }
             }
@@ -2014,12 +2070,12 @@ impl Session {
             FixActivation::Submitted(reply) => self.after(&reply),
             FixActivation::OpenForm { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
             FixActivation::Disabled { command, reason } => {
-                self.report("command.disabled", &format!("{command}: {}", reason.text));
+                self.fail("command.disabled", &format!("{command}: {}", reason.text));
             }
             // The form tells the person what the command needs; the bus refuses it from here.
             FixActivation::RequiresHuman { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
             FixActivation::CommandNotInScope { command } => {
-                self.report("command.unavailable", &format!("{command} is not part of this version"));
+                self.fail("command.unavailable", &format!("{command} is not part of this version"));
             }
         }
     }
@@ -2059,7 +2115,7 @@ impl Session {
                 self.focus = WidgetId::parse(&format!("{id}/query")).ok().filter(|_| id.as_str() == dialog::PALETTE);
                 self.dialog = Some(id);
             }
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.fail(e.code(), &e.to_string()),
         }
     }
     pub fn open_palette(&mut self) {
@@ -2085,7 +2141,7 @@ impl Session {
                 self.dialogs.check(self.text.as_ref());
                 self.show_dialog(dialog::FORM);
             }
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.fail(e.code(), &e.to_string()),
         }
     }
     pub fn close_dialog(&mut self) {
@@ -2095,7 +2151,7 @@ impl Session {
     fn hide_dialog(&mut self) {
         if let Some(id) = self.dialog.take() {
             if let Err(e) = self.dock.close(&id) {
-                self.report("dock", &e.to_string());
+                self.fail("dock", &e.to_string());
             }
             self.focus = None;
         }
@@ -2163,7 +2219,7 @@ impl Session {
             }
             Err(e) => {
                 self.close_dialog();
-                self.report(e.code(), &e.to_string());
+                self.fail(e.code(), &e.to_string());
             }
         }
     }
@@ -2282,12 +2338,13 @@ impl Session {
             let args = Args::new().with_text("name", tree.label(id).unwrap_or_default());
             let said = names::say(self.text.as_ref(), "desktop.no_rename", &args);
             drop(tree);
+            self.say(&said);
             return self.remark("rename", &said);
         }
         if let Some(id) = focused {
             if let Err(e) = tree.begin_rename(&id) {
                 drop(tree);
-                self.report(e.code(), &e.to_string());
+                self.fail(e.code(), &e.to_string());
             }
         }
     }
@@ -2303,7 +2360,7 @@ impl Session {
         match done {
             Ok(Some(reply)) => self.after(&reply),
             Ok(None) => {}
-            Err(e) => self.report(e.code(), &e.to_string()),
+            Err(e) => self.fail(e.code(), &e.to_string()),
         }
     }
     /// Shows a selection made with the keys: the focus follows it, and the view highlights it.

@@ -40,6 +40,11 @@ const NUDGE: f64 = 40.;
 impl Session {
     /// Acts on a key. Returns whether anything may have changed.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
+        // The next action ends what was said about the last one.
+        let ended = self.end_notice();
+        self.act_on_key(key, mods) || ended
+    }
+    fn act_on_key(&mut self, key: Key, mods: Mods) -> bool {
         if self.is_start() {
             self.start_key(key, mods);
             return true;
@@ -111,7 +116,6 @@ impl Session {
             Key::Char('z' | 'Z' | 'y' | 'Y') => "journal.redo@1",
             _ => return false,
         };
-        // A refusal shows in the problems panel.
         if !self.is_busy() && !self.refuse_write() {
             let _ = self.later(|s| s.submit(command, CValue::Obj(BTreeMap::new())));
         }

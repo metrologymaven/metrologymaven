@@ -32,6 +32,8 @@ pub enum Target {
     Outside,
     /// An action that cannot run now, with the reason in words.
     Locked(String),
+    /// What the window says about the last action. Nothing under it takes the pointer.
+    Notice,
 }
 
 /// A visible region that takes the pointer.
@@ -144,6 +146,8 @@ pub struct Layers<'a> {
     pub status: Option<&'a [UiNode]>,
     /// A panel over the others. While it is open, nothing under it takes the pointer.
     pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
+    /// What is said about the last action, over everything else, and the control that was pressed.
+    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<Rect>)>,
 }
 
 /// Sizes in physical pixels.
@@ -350,6 +354,30 @@ impl Painter<'_> {
         Placed { rect, body: rect, content: size }
     }
 
+    /// A box right below the control that was pressed, or above it where there is no room.
+    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<Rect>, window: Rect) {
+        let d = self.dims;
+        let w = (420. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
+        // The keys act on what has the focus.
+        let near = near.or_else(|| self.look.focus.and_then(|id| self.bounds.get(id)).copied());
+        let near = near.unwrap_or(Rect::new((window.w - w) / 2., d.row, w, d.row));
+        let x = near.x.min(window.right() - w - 2. * d.pad).max(2. * d.pad).round();
+        let kept = (self.canvas.clone(), self.hits.clone(), self.bounds.clone());
+        self.panel = Some(id.clone());
+        let h = self.panel(content, Rect::new(x, 0., w, window.h))[1].min(window.h).round();
+        (self.canvas, self.hits, self.bounds) = kept;
+        let below = near.bottom() + 4. * d.unit;
+        let above = (near.y - h - 4. * d.unit).max(0.);
+        let rect = Rect::new(x, if below + h <= window.bottom() { below } else { above }.round(), w, h);
+        let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
+        self.canvas.fill(rect.inset(-2. * d.unit), edge, window);
+        self.canvas.fill(rect, under, window);
+        self.panel(content, rect);
+        self.panel = None;
+        self.hits.push(Hit { panel: None, target: Target::Notice, rect });
+        self.bounds.insert(id.as_str().to_string(), rect);
+    }
+
     fn tree(
         &mut self,
         tree: &DockTree,
@@ -393,7 +421,7 @@ pub fn paint_window(
     size: [u32; 2],
     layers: Layers<'_>,
 ) -> Result<Frame, DesktopError> {
-    let Layers { dock, panels, top, status, dialog } = layers;
+    let Layers { dock, panels, top, status, dialog, notice } = layers;
     let dims = Dims::of(&look);
     let canvas = Canvas::new(size[0], size[1], look.tokens.color_of(UiStyleToken::SurfaceSunken))?;
     let window = canvas.bounds();
@@ -439,6 +467,12 @@ pub fn paint_window(
     if let Some(rect) = look.focus.and_then(|id| p.bounds.get(id)).copied() {
         let ring = p.colour(UiStyleToken::FocusRing);
         p.canvas.frame(rect, 2. * dims.unit, ring, window);
+        // A filled button has the colour of the ring, so there is a light line between them.
+        let apart = p.colour(UiStyleToken::SurfaceRaised);
+        p.canvas.frame(rect.inset(2. * dims.unit), dims.unit.max(1.), apart, window);
+    }
+    if let Some((id, content, near)) = notice {
+        p.notice(id, content, near, window);
     }
     Ok(Frame {
         canvas: p.canvas,

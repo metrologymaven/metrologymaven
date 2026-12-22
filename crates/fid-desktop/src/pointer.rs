@@ -48,14 +48,15 @@ impl Pointer {
     fn in_view(&self, session: &Session, frame: &Frame) -> Option<[f64; 2]> {
         let slot = frame.viewports.first()?.rect;
         let [x, y] = self.at.map(|v| v as f32);
-        let covered = session.dialog().is_some() || crate::session::key_bounds(frame).any(|r| r.contains(x, y));
+        let said = matches!(frame.hit(x, y), Some(crate::paint::Hit { target: Target::Notice, .. }));
+        let covered = said || session.dialog().is_some() || crate::session::key_bounds(frame).any(|r| r.contains(x, y));
         (slot.contains(x, y) && !covered).then(|| [self.at[0] - f64::from(slot.x), self.at[1] - f64::from(slot.y)])
     }
 
     /// Whether a click here would do something.
     pub fn over_widget(&self, frame: &Frame) -> bool {
         let hit = frame.hit(self.at[0] as f32, self.at[1] as f32);
-        hit.is_some_and(|h| !matches!(h.target, Target::Outside | Target::Locked(_)))
+        hit.is_some_and(|h| !matches!(h.target, Target::Outside | Target::Locked(_) | Target::Notice))
     }
 
     pub fn moved(&mut self, to: [f64; 2], mods: Mods, session: &mut Session, frame: &Frame) -> Redraw {
@@ -93,6 +94,8 @@ impl Pointer {
         if far || button != Button::Left || press.late || session.just_replaced() {
             return Ok(Redraw::Nothing);
         }
+        // The next action ends what was said about the last one.
+        let ended = session.end_notice();
         let mode = match mods {
             Mods { command: true, .. } => SelectMode::Toggle,
             Mods { shift: true, .. } => SelectMode::Extend,
@@ -103,9 +106,11 @@ impl Pointer {
                 session.pick(view, at, mode)?;
                 return Ok(Redraw::All);
             }
-            return Ok(Redraw::Nothing);
+            return Ok(if ended { Redraw::All } else { Redraw::Nothing });
         }
-        let Some(hit) = frame.hit(self.at[0] as f32, self.at[1] as f32) else { return Ok(Redraw::Nothing) };
+        let Some(hit) = frame.hit(self.at[0] as f32, self.at[1] as f32) else {
+            return Ok(if ended { Redraw::All } else { Redraw::Nothing });
+        };
         let mode = if matches!(hit.target, Target::Widget { .. }) { mode } else { SelectMode::Replace };
         session.press(hit, mode)?;
         Ok(Redraw::All)

@@ -218,10 +218,11 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
 }
 
 impl Start {
-    /// The recent projects as rows, by widget ID: the name, the folder and the day.
-    pub(crate) fn rows(&self) -> BTreeMap<String, [String; 3]> {
+    /// The recent projects as rows, by widget ID: the name, the folder and when it was opened.
+    pub(crate) fn rows(&self, words: &dyn fid_shell::UiText) -> BTreeMap<String, [String; 3]> {
         let row = |(i, r): (usize, &Recent)| {
-            let day = r.opened.get(..10).unwrap_or_default().to_string();
+            let day = Args::new().with_text("day", r.opened.get(..10).unwrap_or_default());
+            let day = names::say(words, "desktop.start.opened", &day);
             (format!("{START_PANEL_ID}/open_{i}"), [r.label.clone(), place(&r.handle), day])
         };
         self.recent.iter().enumerate().map(row).collect()
