@@ -305,6 +305,12 @@ pub fn import(
                 .filter_map(column)
                 .any(|i| !cell(i).is_empty() && !headings::is_summary(cell(i)));
             let named = names.iter().flatten().any(|i| headings::is_summary(cell(*i)));
+            // `Inspector: Ada` alone in its row.
+            let mut filled = row.cells.values().filter(|c| !c.trim().is_empty());
+            if let (Some(remark), None) = (filled.next().filter(|c| c.contains(':')), filled.next()) {
+                summaries.push(format!("{} ({})", row.line, remark.trim().chars().take(30).collect::<String>()));
+                return false;
+            }
             let summary = named && !more || column(Field::PartId).is_some_and(|i| headings::is_summary(cell(i)));
             if summary {
                 summaries.push(format!("{} ({})", row.line, cell(names.iter().flatten().copied().next().unwrap_or(0))));
@@ -316,7 +322,7 @@ pub fn import(
             return Err(Error { code: "headings_unclear", at: line.to_string(), column });
         }
         if let Some(first) = summaries.first() {
-            let text = format!("{} that sum up others, the first in line {first}", summaries.len());
+            let text = format!("{} that sum up others or are remarks, the first in line {first}", summaries.len());
             warnings.push(("lines_not_read", text));
         }
     }
@@ -406,17 +412,20 @@ pub fn import(
                 };
                 fields.insert(c.field, v);
             }
+            if let Some(feature) = feature {
+                // Below the first row of its block a feature is often left out, and the name would be another one.
+                let feature = row.cells.get(&feature).filter(|c| !c.trim().is_empty());
+                let feature = feature.ok_or_else(|| Error::malformed(row.line, "feature"))?;
+                let second = fields.get(&Field::CharacteristicName).map(String::as_str).unwrap_or_default();
+                let whole = format!("{} {second}", feature.trim()).trim().to_owned();
+                fields.insert(Field::CharacteristicName, whole);
+            }
             if let Some(unit) = &unit_of_headings {
                 // An angle in a table in mm is not in mm.
                 let angle = fields.get(&Field::CharacteristicName).is_some_and(|name| headings::is_angle(name));
                 if !angle {
                     fields.entry(Field::Unit).or_insert_with(|| unit.clone());
                 }
-            }
-            if let Some(feature) = feature.and_then(|i| row.cells.get(&i)) {
-                let second = fields.get(&Field::CharacteristicName).map(String::as_str).unwrap_or_default();
-                let whole = format!("{} {second}", feature.trim()).trim().to_owned();
-                fields.insert(Field::CharacteristicName, whole);
             }
             let named =
                 [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f).map(String::as_str));

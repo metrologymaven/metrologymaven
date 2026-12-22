@@ -33,8 +33,8 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
     let field = crate::csv::map::Field::parse(&e.column);
     Some(match e.code {
         "malformed" if e.column == "duplicate_row_key" => {
-            "another row has the same characteristic and the same part. If they are different parts, number them in a column \
-             Part; if they are different measurements of one feature, such as X and Y, give each its own characteristic"
+            "another row has the same characteristic and part. Number different parts in a column Part, and name what \
+             differs, such as X and Y, in a column Axis. Repeated readings of one part cannot be imported yet"
         }
         "malformed" if e.column == "utf8" => {
             "the file is not in UTF-8. In a spreadsheet save it as `CSV UTF-8`, or import the workbook itself"
@@ -44,6 +44,9 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         }
         "malformed" if e.column == "source_software" => {
             "the table names two programs. Make one table for each, or say with --map which column to read"
+        }
+        "malformed" if e.column == "feature" => {
+            "the row does not say its feature, and another column names a characteristic of it. Write the feature in every row"
         }
         "malformed" if e.column == "part_id" => {
             "the row does not say its part, and others do. Write it in every row, or leave such rows out with \

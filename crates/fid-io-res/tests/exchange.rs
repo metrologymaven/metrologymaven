@@ -631,7 +631,10 @@ fn a_table_never_says_more_than_it_does() {
     assert!(why("Part;Feature;Actual\nS1;A;10\n;B;20\n").contains("malformed 3 part_id"));
     // Sums below the table, and the headings once more.
     let (rows, said) = of("Feature;Actual\nD;1\nMean;1\nFeature;Actual\nE;2\nTotal;2\n");
-    assert!(rows.len() == 2 && said.contains("2 that sum up others, the first in line 3 (Mean)"), "{rows:?} {said}");
+    assert!(
+        rows.len() == 2 && said.contains("2 that sum up others or are remarks, the first in line 3 (Mean)"),
+        "{rows:?} {said}"
+    );
     assert!(why("Feature;Nominal;Actual\nD;1;2\nFeature;Actual;Nominal\nE;2;1\n").contains("in another order"));
     // A judgement of 1 and 0 is no measured value.
     assert!(why("Feature;Measured diameter;Result\nD;1.5;1\n").contains("no column has measured values"));
@@ -719,4 +722,27 @@ fn a_table_is_read_as_a_whole() {
     assert!(first("5. Char No.;9. Results\n5;1.5\n").starts_with("5 - 1.5"));
     assert!(first("Dim;Mesur\u{e9}\nD;1.5\n").starts_with("D - 1.5"));
     assert!(first("Feature;Actual;Status\nD;1;OK?\n").ends_with("NOT_DECIDABLE"));
+}
+
+/// The last pass of the same reviewer.
+#[test]
+fn a_table_with_blocks_and_remarks() {
+    let of = |text: &str| by_headings(text).unwrap();
+    let why = |text: &str| by_headings(text).unwrap_err();
+    let block = "Feature;Characteristic;Nominal;Actual\nCircle 1;Diameter;10;10.01\n;Roundness;0;0.01\n";
+    assert!(why(block).contains("malformed 3 feature"));
+    let (rows, said) = of("Feature;LSL;USL;Actual\nBore;-0.05;0.05;20.01\nFlatness;0;0.05;0.01\n");
+    assert!(rows[0].ends_with("- - - NOT_DECIDABLE") && said.contains("tolerances_not_read"), "{rows:?}");
+    assert!(why("Feature,Actual,Remark\nD,10,01\n").contains("may be its decimals"));
+    assert_eq!(of("Characteristic,Nominal,Actual\nA,10,10.01,\n").0.len(), 1);
+    let (rows, said) = of("Feature;Nominal;Lower limit;Upper limit;Actual\nB;10;-0.1;0.1;10\nC;0.2;-0.2;0.2;0.3\n");
+    assert!(rows.iter().all(|r| r.contains("- - NOT")) && said.contains("tolerances_not_read"), "{rows:?}");
+    let (rows, said) = of("Feature;Actual\nB;10\nInspector: Ada;\n");
+    assert!(rows.len() == 1 && said.contains("line 3 (Inspector: Ada)"), "{said}");
+    let unit = |table: &str| of(table).0.remove(0).contains(" mm ");
+    assert!(unit("Feature;Actual [mm]\nRectangle width;5\n") && unit("Feature;Actual [mm]\nRechtwinkligkeit;0.1\n"));
+    assert!(
+        !unit("Units: mm\nFeature;Axis;Actual\nAngle 1;A;90.1\n")
+            && !unit("Units: mm\nFeature;Actual\nKegelwinkel;30\n")
+    );
 }

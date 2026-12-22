@@ -299,10 +299,12 @@ pub(super) fn is_summary(text: &str) -> bool {
     NAMES.iter().any(|(name, list)| *name == Name::Summary && is_one_of(&words, list))
 }
 
-/// Whether a characteristic is an angle by its name, so that a unit for the whole table is not its own.
+/// Whether a characteristic is an angle by its name, so that a unit of length for the whole table is not its own.
+/// `Rectangle` and `Rechtwinkligkeit` are none.
 pub(super) fn is_angle(characteristic: &str) -> bool {
     let name = characteristic.to_lowercase();
-    ["angle", "winkel", "\u{e1}ngulo", "angolo"].iter().any(|word| name.contains(word))
+    let mut words = name.split(|c: char| !c.is_alphabetic());
+    words.any(|w| w.ends_with("winkel") || is_one_of(w, "angle|angles|neigung|\u{e1}ngulo|angulo|angolo"))
 }
 
 /// Whether the row has the headings once more, and whether they are the same.
@@ -337,7 +339,8 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let width = headings.iter().map(|h| h.column).max().unwrap_or(0);
     // With commas an empty cell counts too: `10,01,,` is one of four headings with a number that was split.
     let outside = |r: &&Row| {
-        delimiter == map::Delimiter::Comma && r.width > row.width
+        let pointed = || r.cells.values().any(|c| number(c) == Some(Some('.')));
+        delimiter == map::Delimiter::Comma && r.width > row.width && !pointed()
             || r.cells.iter().any(|(i, c)| *i > width && !c.trim().is_empty())
     };
     if let Some(wide) = data.iter().find(outside) {
@@ -471,8 +474,11 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
             // One limit alone, such as 1.6 for a nominal of 0.8, says little.
             return (given.len() == 2).then_some(false);
         }
-        let around = low.zip(high).is_some_and(|(l, h)| l < 0.0 && h > 0.0 && (n < l || n > h));
-        if around || given.iter().all(|l| l.abs() < (l - n).abs()) {
+        let around = low.zip(high).filter(|(l, h)| *l < 0.0 && *h > 0.0);
+        if around.is_some_and(|(l, h)| n > l && n < h) {
+            return None;
+        }
+        if around.is_some() || given.iter().all(|l| l.abs() < (l - n).abs()) {
             return Some(true);
         }
         Some(false)
@@ -488,13 +494,12 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         (deviation, _) => deviation.is_some(),
     };
     if nominal.is_none() && !limits.is_empty() {
-        // Without a nominal only the values can show it: each of them is far larger than its limits.
+        // Without a nominal only the values can show it: one is far larger than its limits.
         let far = |r: &Row| {
             let largest = limits.iter().filter_map(|h| value(r, h)).map(f64::abs).reduce(f64::max)?;
             Some(actual.and_then(|h| value(r, h))?.abs() > 10.0 * largest)
         };
-        let mut all = data.iter().filter_map(far).peekable();
-        are_deviations = all.peek().is_some() && all.all(|far| far);
+        are_deviations = data.iter().filter_map(far).any(|far| far);
     }
     if are_deviations {
         tolerances.extend(limits.iter().map(|h| h.text.clone()));
@@ -538,6 +543,21 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
                  example {} [{known}]",
                 actual.text
             )));
+        }
+    }
+
+    // `10,01` in a table with commas and an empty last cell that is not written has as many cells as headings.
+    if let Some(actual) = actual.filter(|_| delimiter == map::Delimiter::Comma && marked.is_empty()) {
+        let next = headings.iter().find(|h| h.column == actual.column + 1);
+        if let Some(next) = next.filter(|n| !columns.values().any(|h| h.column == n.column)) {
+            let digits = |c: &str| c.bytes().all(|b| b.is_ascii_digit());
+            if cells(next.column).next().is_some() && cells(next.column).all(digits) {
+                return Err(refused(format!(
+                    "no number has a decimal point, and \"{}\" behind the measured value has only digits: they may be its \
+                     decimals.\nExport the table with semicolons between the columns",
+                    next.text
+                )));
+            }
         }
     }
 
