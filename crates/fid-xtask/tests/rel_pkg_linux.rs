@@ -106,7 +106,7 @@ fn every_planned_file_is_built() {
     assert_eq!(built.keys().cloned().collect::<Vec<_>>(), want);
     assert_eq!(
         built["results/ubuntu-x86_64-report.json"],
-        br#"{"arch":"x86_64","os":"ubuntu","package":"report","status":"success"}"#
+        br#"{"arch":"x86_64","os":"ubuntu","package":"report","status":"success","version":"1.4.0-beta.1"}"#
     );
 }
 

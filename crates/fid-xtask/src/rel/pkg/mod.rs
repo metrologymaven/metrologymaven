@@ -599,6 +599,8 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
             ("os".to_string(), text(e.os.as_str())),
             ("package".to_string(), text(&e.package)),
             ("status".to_string(), text(status)),
+            // `rel pkg-gate` counts a success only for the release it names.
+            ("version".to_string(), text(&build.plan.version)),
         ]));
         let bytes = to_canonical_bytes(&record).map_err(|e| e.to_string())?;
         write_file(&results, &format!("{}-{}-{}.json", e.os.as_str(), e.arch.as_str(), e.package), &bytes)?;
