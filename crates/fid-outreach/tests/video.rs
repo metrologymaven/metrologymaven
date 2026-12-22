@@ -270,3 +270,155 @@ fn full_journal_rows_and_collection_relative_media() -> Test {
     assert!(check("video-package", &root, 1)?.contains("path_escape"));
     Ok(())
 }
+
+fn hex(bytes: &[u8]) -> String {
+    fid_canon::digest_bytes(bytes).0.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// A program with the interface of `tools/video-encode`, whose answer the test chooses.
+fn stub() -> Result<(tempfile::TempDir, PathBuf), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let program = dir.path().join(format!("compare{}", std::env::consts::EXE_SUFFIX));
+    let built =
+        Command::new("rustc").arg("--edition=2021").arg(fixture("compare-stub.rs")).arg("-o").arg(&program).status()?;
+    assert!(built.success());
+    Ok((dir, program))
+}
+fn encoded(cmd: &str, root: &Path, more: &[&std::ffi::OsStr]) -> Result<(i32, String), Box<dyn std::error::Error>> {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_fid-outreach"));
+    run.args([cmd, "--package"]).arg(root).arg("--json").args(more);
+    if cmd == "video-package" {
+        run.arg("--roster").arg(fixture("roster.txt")).args(["--author", "alice"]);
+    }
+    let output = run.output()?;
+    Ok((output.status.code().unwrap_or(-1), String::from_utf8(output.stdout)?))
+}
+
+#[test]
+fn rec_an_encoded_file_counts_only_after_it_was_compared() -> Test {
+    let (dir, program) = stub()?;
+    let sha = format!("sha256:{}", hex(&fs::read(&program)?));
+    let root = fixture("edl-encoded");
+    let (frames, compare) = ("--frames".as_ref(), "--compare".as_ref());
+    let folder = dir.path().as_os_str();
+    let with = |status: &str, timeout: &str| {
+        fs::write(dir.path().join("status"), status)?;
+        encoded(
+            "video-edl",
+            &root,
+            &[frames, folder, compare, program.as_os_str(), "--timeout".as_ref(), timeout.as_ref()],
+        )
+    };
+    let good = (0, format!("{{\"compared_by\":\"{sha}\",\"findings\":[],\"ok\":true}}"));
+    assert_eq!(with("0", "60")?, good);
+    assert_eq!(with("0", "60")?, good);
+    for (status, timeout, code) in [
+        ("1", "60", "picture_mismatch"),
+        ("2", "60", "comparison_not_run"),
+        ("101", "60", "comparison_not_run"),
+        ("sleep", "1", "comparison_not_run"),
+    ] {
+        let (exit, report) = with(status, timeout)?;
+        assert!(exit == 1 && report.contains(code) && report.contains("\"operation\":1"), "{status}: {report}");
+    }
+    // Nothing given, only one of the two, and a program that is not there.
+    let nowhere = dir.path().join("nowhere");
+    let absent: [&[&std::ffi::OsStr]; 4] =
+        [&[], &[frames, folder], &[compare, program.as_os_str()], &[frames, folder, compare, nowhere.as_os_str()]];
+    for more in absent {
+        let (exit, report) = encoded("video-edl", &root, more)?;
+        assert!(exit == 1 && report.contains("comparison_not_run"), "{more:?}: {report}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rec_an_encoded_file_belongs_to_the_journal_and_is_published_whole() -> Test {
+    let (dir, program) = stub()?;
+    fs::write(dir.path().join("status"), "0")?;
+    let all = ["--frames".as_ref(), dir.path().as_os_str(), "--compare".as_ref(), program.as_os_str()];
+    // Changes one file of a copy of the package and returns the codes that are found then.
+    let after = |file: &str,
+                 change: &dyn Fn(String) -> Option<String>|
+     -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        copy_tree(&fixture("edl-encoded"), tmp.path())?;
+        let path = tmp.path().join(file);
+        let old = fs::read(&path)?;
+        match change(String::from_utf8_lossy(&old).into_owned()) {
+            Some(new) => fs::write(&path, new)?,
+            None => fs::remove_file(&path)?,
+        }
+        let (_, report) = encoded("video-edl", tmp.path(), &all)?;
+        let fid_canon::CValue::Obj(report) = fid_canon::parse(report.as_bytes())? else { return Err("report".into()) };
+        let Some(fid_canon::CValue::Arr(found)) = report.get("findings") else { return Err("findings".into()) };
+        let code = |f: &fid_canon::CValue| match f {
+            fid_canon::CValue::Obj(f) => format!("{:?}", f.get("code")),
+            _ => String::new(),
+        };
+        Ok(found
+            .iter()
+            .map(code)
+            .map(|c| c.trim_start_matches("Some(Str(\"").trim_end_matches("\"))").to_owned())
+            .collect())
+    };
+    let journal = "journal/entries.jsonl";
+    let manifest = "viewtrack/animation.json";
+    assert_eq!(after(journal, &|_| Some(String::new()))?, ["sequence_not_journaled"]);
+    assert_eq!(
+        after(journal, &|s| Some(s.replace("render_animation", "take_screenshot")))?,
+        ["sequence_not_journaled"]
+    );
+    assert_eq!(after(manifest, &|s| Some(s.replace("160", "161")))?, ["sequence_digest_mismatch"]);
+    assert_eq!(after(manifest, &|_| None)?, ["sequence_missing"]);
+    assert_eq!(after("encoding.json", &|_| None)?, ["segment_not_journaled"]);
+    assert_eq!(after("encoding.json", &|s| Some(s.replace("encoding@2", "encoding@1")))?, ["segment_not_journaled"]);
+    assert_eq!(after("media.webm", &|s| Some(s + "x"))?, ["media_not_compared"]);
+    assert_eq!(after("media.webm", &|_| None)?, ["segment_missing"]);
+    let title = "\n[[op]]\nkind = \"title\"\ntext = \"More\"\nduration_s = 1\n";
+    assert_eq!(after("edit.toml", &|s| Some(s + title))?, ["encoding_not_whole"]);
+    assert_eq!(after("edit.toml", &|s| Some(s.replace("end_s = 2", "end_s = 1.5")))?, ["encoding_not_whole"]);
+    assert_eq!(after("edit.toml", &|s| Some(s.replace("start_s = 0", "start_s = 0.5")))?, ["encoding_not_whole"]);
+    // The full form of an entry: what the software made is in its events, what was asked for is not proof.
+    let full = |place: &str, s: String| {
+        let digest = s.split('"').find(|p| p.starts_with("sha256:")).unwrap_or_default().to_owned();
+        let header = r#""header":{"command":{"id":"capture.render_animation","major":1},"kind":"command"}"#;
+        Some(format!("{{{header},\"payload\":{}}}\n", place.replace("DIGEST", &digest)))
+    };
+    let event = r#"{"args":{},"events":[{"body":{"manifest_digest":"DIGEST"}}]}"#;
+    assert_eq!(after(journal, &|s| full(event, s))?, [""; 0]);
+    let asked = r#"{"args":{"manifest_digest":"DIGEST"},"events":[]}"#;
+    assert_eq!(after(journal, &|s| full(asked, s))?, ["sequence_not_journaled"]);
+    Ok(())
+}
+
+#[test]
+fn package_with_an_encoded_file_needs_no_segments_but_the_comparison() -> Test {
+    let (dir, program) = stub()?;
+    fs::write(dir.path().join("status"), "0")?;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    copy_tree(&fixture("pkg-ok"), root)?;
+    for old in ["segments", "viewtrack"] {
+        fs::remove_dir_all(root.join(old))?;
+    }
+    fs::remove_file(root.join("journal/entries.jsonl"))?;
+    copy_tree(&fixture("edl-encoded"), root)?;
+    let journal = hex(&fs::read(root.join("journal/entries.jsonl"))?);
+    let page = fs::read_to_string(root.join("video.md"))?;
+    let pinned = |line: &str| line.starts_with("journal_sha256:");
+    let page: Vec<_> =
+        page.lines().map(|l| if pinned(l) { format!("journal_sha256: {journal}") } else { l.into() }).collect();
+    fs::write(root.join("video.md"), page.join("\n") + "\n")?;
+    let (_, report) = encoded("video-package", root, &[])?;
+    assert!(report.contains("comparison_not_run") && !report.contains("segments"), "{report}");
+    let all = ["--frames".as_ref(), dir.path().as_os_str(), "--compare".as_ref(), program.as_os_str()];
+    let (_, report) = encoded("video-package", root, &all)?;
+    // The captions of the other package are longer than these two seconds; nothing else is wrong.
+    assert!(report.contains("compared_by") && report.contains("cue_beyond_end"), "{report}");
+    for code in ["comparison", "segment", "sequence", "file_missing", "journal"] {
+        assert!(!report.contains(code), "{code}: {report}");
+    }
+    fs::remove_file(root.join("encoding.json"))?;
+    assert!(encoded("video-package", root, &all)?.1.contains("segments"));
+    Ok(())
+}
