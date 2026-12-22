@@ -286,7 +286,21 @@ pub fn gpu_class(gpu: &GpuSelection) -> GpuClassFound {
 /// Assesses `snapshot` against the support matrix at `phase` and against every profile in
 /// `profiles` (`None` when no profile file is installed).
 pub fn assess(snapshot: &EnvSnapshot, matrix: &Matrix, profiles: Option<&HwProfiles>, phase: Phase) -> Assessment {
-    let tier = lookup_tier(snapshot, matrix, phase);
+    assess_installed(snapshot, Ok(matrix), profiles, phase)
+}
+
+/// [`assess`] for an install whose support matrix may be missing or invalid: with `Err(why)` the
+/// tier is `unknown(no_matrix)` with that detail, and the profiles are compared as usual.
+pub fn assess_installed(
+    snapshot: &EnvSnapshot,
+    matrix: Result<&Matrix, &str>,
+    profiles: Option<&HwProfiles>,
+    phase: Phase,
+) -> Assessment {
+    let tier = match matrix {
+        Ok(matrix) => lookup_tier(snapshot, matrix, phase),
+        Err(why) => Probed::unknown(UnknownReason::NoMatrix, why),
+    };
     let mut verdicts: BTreeMap<String, ProfileVerdict> = BTreeMap::new();
     match profiles {
         None => {

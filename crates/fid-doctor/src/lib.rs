@@ -7,12 +7,15 @@
 //!   overall outcome with its exit code (spec node `PLAT.DOCTOR.LOOKUP`).
 //! - [`report`]: the versioned report JSON, its text view, redaction of identifying strings
 //!   and bounded parsing (spec node `PLAT.DOCTOR.REPORT`).
+//! - [`cmd`]: the two commands `doctor.run_check@1` and `doctor.show_report@1` and the
+//!   `fid doctor` command line (spec node `PLAT.DOCTOR.CMD`).
 //!
 //! Constraints: CONSTITUTION §8 (no `unsafe`, no panics, bounded inputs), C7 (offline, zero
 //! network requests, no user name / host name / serial numbers / MAC addresses).
 
 #![forbid(unsafe_code)]
 
+pub mod cmd;
 pub mod lookup;
 pub mod probe;
 pub mod report;

@@ -1,0 +1,154 @@
+[
+  {
+    "id": "doctor.run_check",
+    "major": 1,
+    "title": "Check this computer",
+    "description": "Look at the operating system, processor, memory, storage, display and graphics of this computer and compare them with the support matrix and hardware profiles of this version. Names and folders of the user are left out.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessment",
+        "phase",
+        "redacted",
+        "schema_version",
+        "snapshot",
+        "tool_version"
+      ],
+      "properties": {
+        "assessment": {
+          "type": "object"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "schema_version": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "object"
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "R0",
+    "mcp_projection": "exposed",
+    "determinism": "N",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-22"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "unavailable",
+    "web_note": "The web build cannot look at the computer it runs on.",
+    "cli_bare": true
+  },
+  {
+    "id": "doctor.show_report",
+    "major": 1,
+    "title": "Show a saved doctor report",
+    "description": "Check a doctor report that was saved as JSON and return it in normal form with its text view.",
+    "params_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report"
+      ],
+      "properties": {
+        "report": {
+          "type": "object",
+          "description": "The report document, as doctor.run_check returned it."
+        }
+      }
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report",
+        "text"
+      ],
+      "properties": {
+        "report": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "assessment",
+            "phase",
+            "redacted",
+            "schema_version",
+            "snapshot",
+            "tool_version"
+          ],
+          "properties": {
+            "assessment": {
+              "type": "object"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "redacted": {
+              "type": "boolean"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "snapshot": {
+              "type": "object"
+            },
+            "tool_version": {
+              "type": "string"
+            }
+          }
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "side_effect": "R0",
+    "mcp_projection": "exposed",
+    "determinism": "D0",
+    "idempotency": "natural",
+    "fs_effect": "none",
+    "undo": "not_undoable",
+    "preconditions": [],
+    "effects": [],
+    "algorithms": [],
+    "exposure": [
+      "cli",
+      "mcp"
+    ],
+    "lifecycle": {
+      "state": "active",
+      "since": "2026-12-22"
+    },
+    "human_only": false,
+    "network": "none",
+    "web": "unavailable",
+    "web_note": "The web build cannot look at the computer it runs on.",
+    "cli_bare": false
+  }
+]

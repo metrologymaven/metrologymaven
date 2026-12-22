@@ -14,8 +14,10 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 9] = [
+const READS: [&str; 11] = [
     "accept.check_fixes@1",
+    "doctor.run_check@1",
+    "doctor.show_report@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
@@ -214,7 +216,15 @@ fn ac10_the_same_with_a_project() {
         open.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
         let with = send(&mut tracker(open.into_transport()), command, json(params));
         let without = ask(PortKind::Cli, command, params);
-        assert_eq!((&with.outcome, &with.result), (&without.outcome, &without.result), "{command}");
+        assert_eq!(with.outcome, without.outcome, "{command}");
+        if command == "doctor.run_check@1" {
+            // It measures this computer (determinism N): free memory and disk space change from one
+            // run to the next, what the report concludes does not.
+            let conclusion = |e: &Envelope| at(e.result.as_ref().unwrap(), "assessment").clone();
+            assert_eq!(conclusion(&with), conclusion(&without), "{command}");
+        } else {
+            assert_eq!(with.result, without.result, "{command}");
+        }
         assert_eq!(with.error.map(|e| e.message), without.error.map(|e| e.message), "{command}");
     }
     assert!(journal_headers(&dir).is_empty());

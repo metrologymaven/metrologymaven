@@ -23,6 +23,7 @@ mod parse;
 mod redact;
 mod text;
 
+pub(crate) use redact::os_host_names;
 pub use redact::{
     fold_char, Identity, IdentityPlatform, Redactor, PLACEHOLDER_HOME, PLACEHOLDER_HOST, PLACEHOLDER_PATH,
     PLACEHOLDER_USER,

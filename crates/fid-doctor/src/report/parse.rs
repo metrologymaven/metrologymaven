@@ -195,8 +195,11 @@ fn parse_tier(v: &CValue, ptr: &str) -> Result<Probed<EffectiveTier>, ReportErro
         "unknown" => {
             exact_keys(m, &["detail", "reason", "status"], ptr)?;
             let rp = format!("{ptr}/reason");
-            let reason = UnknownReason::parse(string(field(m, "reason", ptr)?, &rp)?)
-                .ok_or_else(|| invalid(&rp, "unknown reason"))?;
+            let reason = match string(field(m, "reason", ptr)?, &rp)? {
+                "no_matrix" => Some(UnknownReason::NoMatrix),
+                other => UnknownReason::parse(other),
+            };
+            let reason = reason.ok_or_else(|| invalid(&rp, "unknown reason"))?;
             let dp = format!("{ptr}/detail");
             let detail = string(field(m, "detail", ptr)?, &dp)?;
             if detail.chars().count() > MAX_DETAIL_CHARS {

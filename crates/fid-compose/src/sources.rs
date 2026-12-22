@@ -188,7 +188,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 37] = [
+pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -200,6 +200,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),
+    reads!("fid-doctor", |set, _| crate::doctor::register(set)),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),

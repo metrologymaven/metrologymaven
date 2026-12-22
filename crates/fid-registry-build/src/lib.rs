@@ -112,6 +112,16 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     Ok(model.chain(contrib).collect())
 }
 
+/// The two doctor commands of `PLAT.DOCTOR.CMD`, both R0. Their handlers are in `fid-doctor`, an
+/// app-layer crate this one cannot depend on.
+fn doctor_defs() -> Result<Vec<CommandDef>, DefError> {
+    let CValue::Arr(defs) = fid_canon::parse(include_bytes!("doctor.json")).map_err(|_| DefError::Json("doctor"))?
+    else {
+        return Err(DefError::Json("doctor"));
+    };
+    defs.into_iter().map(CommandDef::from_value).collect()
+}
+
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
 /// RPT.MODEL.TMPL.VER (`report.save_template@1`, `report.apply_template@1`,
 /// `report.show_template@1`, `report.list_template@1`), the six balloon register commands
@@ -153,7 +163,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 37] = [
+pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -175,6 +185,7 @@ pub const SOURCES: [Source; 37] = [
         },
     },
     Source { krate: "fid-dep", defs: dep_defs },
+    Source { krate: "fid-doctor", defs: doctor_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },

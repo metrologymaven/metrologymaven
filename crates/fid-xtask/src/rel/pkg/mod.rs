@@ -54,11 +54,13 @@ const COMMON_ASSETS: [(&str, &str); 6] = [
     ("KEYS.md", "docs/KEYS.md"),
 ];
 /// What the `fid` package also carries: its documentation and the data files `fid doctor` reads.
-const CLI_ASSETS: [(&str, &str); 4] = [
+const CLI_ASSETS: [(&str, &str); 6] = [
     ("docs/cli/exit-codes.md", "docs/exit-codes.md"),
     ("docs/platform/support-matrix.md", "docs/support-matrix.md"),
     ("platform/support-matrix.toml", "platform/support-matrix.toml"),
     ("platform/hw-profiles.toml", "platform/hw-profiles.toml"),
+    ("platform/gpu-policy.toml", "platform/gpu-policy.toml"),
+    ("platform/gpu-known-bad.toml", "platform/gpu-known-bad.toml"),
 ];
 
 /// Kind of a planned package.

@@ -1,0 +1,242 @@
+//! The doctor commands (spec node `PLAT.DOCTOR.CMD`): [`run_check`] (`doctor.run_check@1`: probe,
+//! assess, redact) and [`show_report`] (`doctor.show_report@1`: render a report somebody else
+//! made), and [`cli`], the `fid doctor` command line over both.
+//!
+//! `fid doctor` answers in its own process without opening a session: a diagnosis has to work when
+//! the rest of the program does not. The bus handlers of the two commands call the same
+//! functions, so an agent and a person get the same report. The definitions are in
+//! `fid-registry-build` (`doctor.json`), below this crate.
+//!
+//! Decision D-080: `fid doctor` prints the report itself, not a result envelope, and exits with
+//! the outcome of the assessment ([`Assessment::exit_code`]); 64 is a usage error or a report that
+//! cannot be read, 70 an internal error. Both commands write no file and make no network request.
+
+use crate::lookup::{assess_installed, Assessment};
+use crate::probe::{probe_all, Env, EnvSnapshot, RealEnv};
+use crate::report::{DoctorReport, Identity, IdentityPlatform, Redactor, ReportError, MAX_REPORT_BYTES};
+use fid_platform_core::hw_profile::{self, HwProfiles};
+use fid_platform_core::matrix::{self, Matrix, Phase};
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Phase of this build (a build-time constant; `PLAT.MATRIX.FILE` applies tiers from it on).
+pub const PHASE: Phase = Phase::P1a;
+/// Deadline of the probes, which run side by side: well inside the 8 s overall deadline of
+/// REQ-PLAT.DOCTOR.CMD-005.
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+/// Exit code of a usage error and of a report that cannot be read.
+pub const EXIT_USAGE: u8 = 64;
+/// Exit code of an internal error.
+pub const EXIT_INTERNAL: u8 = 70;
+/// Largest installed data file read.
+const MAX_DATA_BYTES: u64 = 1 << 20;
+
+const HELP: &str = "\
+fid doctor: checks whether this computer can run Metrology Maven
+
+USAGE:
+    fid doctor [run-check] [--json] [--include-identifying]
+    fid doctor show-report <file | -> [--json]
+
+    run-check      look at the operating system, processor, memory, storage, display and graphics,
+                   and compare them with the support matrix and hardware profiles of this version
+    show-report    print a report that somebody else saved with --json
+
+OPTIONS:
+    --json                   print the report as one JSON document
+    --include-identifying    keep the user name, computer name and folders in the report
+    --help                   print this help
+
+EXIT CODES (run-check):
+    0  meets the recommended profile      3  platform not supported
+    1  meets the minimum profile          4  could not be determined
+    2  below the minimum profile          64 usage error    70 internal error
+
+Nothing is written and nothing is sent anywhere.
+";
+
+/// The install a check runs for.
+#[derive(Debug, Clone)]
+pub struct Install {
+    /// The install root: the folder that holds `bin/` and `platform/`.
+    pub root: PathBuf,
+    /// Version of the program, stated in the report.
+    pub version: String,
+}
+
+impl Install {
+    /// The install the running program belongs to: the parent of the folder that holds it, links
+    /// resolved.
+    pub fn of_this_program(version: &str) -> Result<Install, ReportError> {
+        let exe = std::env::current_exe().and_then(|p| p.canonicalize());
+        let root = exe.ok().and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf));
+        let root = root.ok_or_else(|| ReportError::InvalidInstallDir { detail: "unknown program path".to_string() })?;
+        Ok(Install { root, version: version.to_string() })
+    }
+
+    fn data(&self, name: &str) -> PathBuf {
+        self.root.join("platform").join(name)
+    }
+
+    /// The probes of this machine, for this install.
+    pub fn real_env(&self) -> RealEnv {
+        RealEnv {
+            install_dir: Some(self.root.clone()),
+            data_dir: std::env::home_dir().filter(|d| d.is_dir()),
+            gpu_policy_path: Some(self.data("gpu-policy.toml")),
+            gpu_known_bad_path: Some(self.data("gpu-known-bad.toml")),
+        }
+    }
+
+    fn matrix(&self) -> Result<Matrix, String> {
+        read_data(&self.data("support-matrix.toml"), "support-matrix.toml")
+            .and_then(|b| matrix::parse(&b).map_err(|e| format!("support-matrix.toml: {e}")))
+    }
+
+    fn profiles(&self) -> Option<HwProfiles> {
+        read_data(&self.data("hw-profiles.toml"), "hw-profiles.toml").ok().and_then(|b| hw_profile::parse(&b).ok())
+    }
+
+    /// Assesses a snapshot against the installed files. A missing or invalid file makes the
+    /// verdicts it feeds indeterminate, with the reason (REQ-PLAT.DOCTOR.CMD-008).
+    pub fn assess(&self, snapshot: &EnvSnapshot) -> Assessment {
+        let matrix = self.matrix();
+        assess_installed(snapshot, matrix.as_ref().map_err(String::as_str), self.profiles().as_ref(), PHASE)
+    }
+}
+
+fn read_data(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let io = |e: std::io::Error| format!("{name}: {}", e.kind());
+    let mut out = Vec::new();
+    std::fs::File::open(path).map_err(io)?.take(MAX_DATA_BYTES + 1).read_to_end(&mut out).map_err(io)?;
+    if out.len() as u64 > MAX_DATA_BYTES {
+        return Err(format!("{name}: larger than {MAX_DATA_BYTES} bytes"));
+    }
+    Ok(out)
+}
+
+/// The identity to redact. Where the session states no user name (a service or a container), the
+/// last folder of the home directory stands in for it; without either the redaction fails closed.
+pub fn identity() -> Result<Identity, ReportError> {
+    let platform = if cfg!(windows) { IdentityPlatform::Windows } else { IdentityPlatform::Unix };
+    let get = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let env = |name: &str| -> Option<OsString> {
+        let user =
+            matches!((platform, name), (IdentityPlatform::Windows, "USERNAME") | (IdentityPlatform::Unix, "USER"));
+        get(name).or_else(|| {
+            let home =
+                get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|_| user && get("LOGNAME").is_none());
+            home.and_then(|h| Path::new(&h).file_name().map(OsString::from))
+        })
+    };
+    Identity::from_lookup(platform, env, crate::report::os_host_names)
+}
+
+/// `doctor.run_check@1`: probes `env`, assesses it for `install` and returns the report, redacted
+/// unless `include_identifying` is set. `identity` is asked for only when it redacts.
+pub fn run_check<E: Env>(
+    env: E,
+    install: &Install,
+    include_identifying: bool,
+    identity: impl FnOnce() -> Result<Identity, ReportError>,
+) -> Result<DoctorReport, ReportError> {
+    let snapshot = probe_all(env, PROBE_DEADLINE);
+    let assessment = install.assess(&snapshot);
+    let report = DoctorReport::new(&install.version, PHASE, snapshot, assessment)?;
+    if include_identifying {
+        return Ok(report);
+    }
+    report.redact(&Redactor::new(&identity()?, &install.root.to_string_lossy())?)
+}
+
+/// `doctor.show_report@1`: reads a report document.
+pub fn show_report(bytes: &[u8]) -> Result<DoctorReport, ReportError> {
+    DoctorReport::parse(bytes)
+}
+
+/// Whether `args` (without the program name) is a command line [`cli`] answers. The other verbs of
+/// the domain belong to the registry's own command line.
+pub fn is_cli(args: &[String]) -> bool {
+    let verb = args.get(1).map(String::as_str);
+    args.first().is_some_and(|a| a == "doctor")
+        && verb.is_none_or(|v| v.starts_with('-') || v == "run-check" || v == "show-report")
+}
+
+/// `fid doctor ...`: `args` without the program name. Returns the exit code.
+pub fn cli(
+    args: &[String],
+    install: &Install,
+    stdin: &mut dyn Read,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    cli_with(args, install, install.real_env(), identity, stdin, stdout, stderr)
+}
+
+/// [`cli`] over a given environment and identity.
+pub fn cli_with<E: Env>(
+    args: &[String],
+    install: &Install,
+    env: E,
+    identity: impl FnOnce() -> Result<Identity, ReportError>,
+    stdin: &mut dyn Read,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    let (mut json, mut identifying, mut names) = (false, false, Vec::new());
+    for a in args.iter().skip(1) {
+        match a.as_str() {
+            "--json" => json = true,
+            "--include-identifying" => identifying = true,
+            "--help" | "-h" => return print(stdout, HELP.as_bytes(), 0),
+            s if s.starts_with('-') && s != "-" => return usage(stderr, &format!("unknown option {s:?}")),
+            s => names.push(s),
+        }
+    }
+    let internal = |e: ReportError| (e.to_string(), EXIT_INTERNAL);
+    let (report, checked) = match names.as_slice() {
+        [] | ["run-check"] => (run_check(env, install, identifying, identity).map_err(internal), true),
+        ["show-report", source] if !identifying => {
+            let read = read_report(source, stdin).and_then(|b| show_report(&b).map_err(|e| e.to_string()));
+            (read.map_err(|e| (e, EXIT_USAGE)), false)
+        }
+        ["show-report"] => return usage(stderr, "show-report needs a file, or - for standard input"),
+        _ => return usage(stderr, "too many or unknown arguments"),
+    };
+    let text = |r: &DoctorReport| if json { r.to_json() } else { r.to_text().map(String::into_bytes) };
+    match report.and_then(|r| text(&r).map(|t| (r, t)).map_err(internal)) {
+        Ok((r, text)) => {
+            let outcome = u8::try_from(r.assessment.exit_code()).unwrap_or(EXIT_INTERNAL);
+            print(stdout, &text, if checked { outcome } else { 0 })
+        }
+        Err((why, code)) => {
+            let _ = writeln!(stderr, "error: {why}");
+            code
+        }
+    }
+}
+
+fn print(stdout: &mut dyn Write, text: &[u8], code: u8) -> u8 {
+    match stdout.write_all(text).and_then(|()| stdout.flush()) {
+        Ok(()) => code,
+        Err(_) => EXIT_INTERNAL,
+    }
+}
+
+fn usage(stderr: &mut dyn Write, why: &str) -> u8 {
+    let _ = writeln!(stderr, "error: {why}; see `fid doctor --help`");
+    EXIT_USAGE
+}
+
+fn read_report(source: &str, stdin: &mut dyn Read) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let cap = MAX_REPORT_BYTES as u64 + 1;
+    let read = if source == "-" {
+        stdin.take(cap).read_to_end(&mut out)
+    } else {
+        std::fs::File::open(source).and_then(|f| f.take(cap).read_to_end(&mut out))
+    };
+    read.map(|_| out).map_err(|e| format!("the report could not be read: {}", e.kind()))
+}

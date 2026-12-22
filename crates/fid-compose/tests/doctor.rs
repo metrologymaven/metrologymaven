@@ -1,0 +1,154 @@
+//! PLAT.DOCTOR.CMD on the real bus and the real program: AC-1 (a recorded environment through the
+//! command bus), AC-5 (the commands exist on every surface) and AC-3 (no file written, no
+//! connection, inside the time budget). The command line itself is tested in `fid-doctor`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::{parse, to_canonical_bytes};
+use fid_cli::{resolve_args, ResolveOutcome};
+use fid_compose::{unwired_list, workspace_defs, workspace_tree, Composition, InProcessHost, HANDLER_SOURCES};
+use fid_doctor::cmd::{run_check, Install};
+use fid_doctor::probe::FakeEnv;
+use fid_doctor::report::{DoctorReport, Identity};
+use fid_surface::{ErrorCode, Outcome};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+fn plat(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/plat").join(name)
+}
+
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(plat(name)).unwrap()
+}
+
+/// A folder laid out like an install, with the given matrix and profiles.
+fn install(name: &str, matrix: &Path, profiles: &Path) -> PathBuf {
+    let root = temp_dir(name);
+    std::fs::create_dir_all(root.join("platform")).unwrap();
+    std::fs::copy(matrix, root.join("platform/support-matrix.toml")).unwrap();
+    std::fs::copy(profiles, root.join("platform/hw-profiles.toml")).unwrap();
+    root
+}
+
+/// The check of the recorded Windows 11 computer.
+fn recorded() -> Result<DoctorReport, fid_doctor::report::ReportError> {
+    let root = install("doctor-recorded", &plat("matrix/valid.toml"), &plat("hw/profiles-valid.toml"));
+    let version = DoctorReport::parse(&read("doctor/report-win11.json")).unwrap().tool_version;
+    let env = FakeEnv::from_file(&plat("doctor/env-win11-discrete.json")).unwrap();
+    let text = |s: &str| s.to_string();
+    run_check(env, &Install { root, version }, false, || {
+        Ok(Identity {
+            user: text("nobody-7f3a"),
+            hosts: vec![text("host-7f3a")],
+            home: text("/home/nobody-7f3a"),
+            user_dirs: vec![],
+            domains: vec![],
+        })
+    })
+}
+
+/// AC-1: `doctor.run_check@1` through the command bus gives the golden report, to a script and to
+/// an agent.
+#[test]
+fn ac1_the_bus_returns_the_golden_report() {
+    let mut sources = HANDLER_SOURCES.to_vec();
+    let doctor = sources.iter_mut().find(|s| s.krate == "fid-doctor").unwrap();
+    doctor.free = Some(|set, _| fid_compose::doctor::register_with(set, recorded));
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    for kind in [PortKind::Cli, PortKind::Mcp] {
+        let comp =
+            Composition::new(workspace_defs().unwrap(), catalogue.clone(), sources.clone(), unwired_list()).unwrap();
+        let host = InProcessHost::with_host(plain_host(), kind, Roots::default(), comp).unwrap();
+        let env = send(&mut tracker(host.into_transport()), "doctor.run_check@1", obj(&[]));
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        assert_eq!(env.journal_entry_hash, None);
+        assert_eq!(to_canonical_bytes(&env.result.unwrap()).unwrap(), read("doctor/report-win11.json"));
+    }
+}
+
+/// `doctor.show_report@1` through the bus: the text view of the document, or a refusal.
+#[test]
+fn the_bus_shows_a_report() {
+    let ask = |file: &str| {
+        let params = obj(&[("report", parse(&read(file)).unwrap())]);
+        send(
+            &mut tracker(host(plain_host(), PortKind::Mcp, Roots::default()).into_transport()),
+            "doctor.show_report@1",
+            params,
+        )
+    };
+    let shown = ask("doctor/report-win11.json");
+    assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+    let text = text_at(&shown.result.unwrap(), &["text"]).unwrap();
+    assert_eq!(text.as_bytes(), read("doctor/report-win11.txt"));
+    let refused = ask("doctor/report-schema99.json");
+    assert_eq!(refused.outcome, Outcome::Failed);
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, ErrorCode::ValidationError);
+    assert!(error.message.contains("unsupported_schema"), "{}", error.message);
+}
+
+/// AC-5: the commands are on the command line and on MCP, and an agent is not offered
+/// `include_identifying`.
+#[test]
+fn ac5_the_commands_are_on_both_surfaces() {
+    let tree = workspace_tree().unwrap();
+    for verb in ["run-check", "show-report"] {
+        let args = ["doctor".to_string(), verb.to_string()];
+        assert!(matches!(resolve_args(&tree, &args), ResolveOutcome::Invoke { .. }), "{verb}");
+    }
+    let run_check = workspace_defs().unwrap().into_iter().find(|d| d.id == "doctor.run_check").unwrap();
+    assert!(run_check.cli_bare);
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap().bytes;
+    let tools = fid_mcp::tools(&fid_surface::projection::project(&manifest).unwrap()).unwrap();
+    let tool = |name: &str| tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("no {name}"));
+    tool("doctor_show_report");
+    let schema = to_canonical_bytes(&tool("doctor_run_check").input_schema).unwrap();
+    assert!(!String::from_utf8(schema).unwrap().contains("include_identifying"));
+}
+
+fn fid(program: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(program)
+        .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("USER", "doctor-test-user")
+        .env("USERNAME", "doctor-test-user")
+        .output()
+        .unwrap()
+}
+
+/// AC-3 on this machine: the installed program answers in its own folder layout, inside the budget,
+/// and writes nothing. That no connection is attempted is `net_guard_suite`'s to prove: it runs
+/// every wired command, these among them, in a sandbox without a network.
+#[test]
+fn ac3_the_program_checks_this_machine_and_writes_nothing() {
+    let platform = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platform");
+    let root = install("doctor-real", &platform.join("support-matrix.toml"), &platform.join("hw-profiles.toml"));
+    std::fs::create_dir(root.join("bin")).unwrap();
+    let program = root.join("bin").join(format!("fid{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_fid"), &program).unwrap();
+    let home = temp_dir("doctor-home");
+    let start = Instant::now();
+    let run = fid(&program, &home, &["doctor", "--json"]);
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    let report = DoctorReport::parse(&run.stdout).unwrap();
+    assert_eq!(run.status.code(), Some(report.assessment.exit_code()));
+    assert_eq!(report.to_json().unwrap(), run.stdout);
+    assert!(run.stderr.is_empty(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(report.redacted && !String::from_utf8_lossy(&run.stdout).contains("doctor-test-user"));
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the home folder was written to");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    let text = fid(&program, &home, &["doctor"]);
+    assert!(String::from_utf8_lossy(&text.stdout).starts_with("Metrology Maven doctor report\n"));
+    assert_eq!(fid(&program, &home, &["doctor", "--nope"]).status.code(), Some(64));
+    assert_eq!(fid(&program, &home, &["doctor", "--help"]).status.code(), Some(0));
+}

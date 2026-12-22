@@ -97,6 +97,27 @@
               "additionalProperties": false,
               "required": [
                 "status",
+                "reason",
+                "detail"
+              ],
+              "properties": {
+                "status": {
+                  "const": "unknown"
+                },
+                "reason": {
+                  "const": "no_matrix"
+                },
+                "detail": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
                 "value"
               ],
               "properties": {

@@ -42,6 +42,9 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
     }
+    if fid_doctor::cmd::is_cli(&args) {
+        return doctor(&args);
+    }
     let full = match workspace_tree() {
         Ok(t) => t,
         Err(e) => {
@@ -129,6 +132,22 @@ fn main() -> ExitCode {
                 eprintln!("error: {message}");
                 Fx::Usage.into()
             }
+        }
+    }
+}
+
+/// `fid doctor` (PLAT.DOCTOR.CMD, D-080): answered here, before the command tree and the session,
+/// so that it works when they do not.
+fn doctor(args: &[String]) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
+        Ok(install) => {
+            let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+            fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
+        }
+        Err(e) => {
+            let _ = writeln!(stderr, "error: {e}");
+            fid_doctor::cmd::EXIT_INTERNAL.into()
         }
     }
 }
