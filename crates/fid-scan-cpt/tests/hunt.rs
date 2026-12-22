@@ -695,6 +695,13 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
 #[derive(Default, Debug, Clone, Copy)]
 struct Tally {
     bad: usize,
+    /// Places with a defect anywhere on the face within the search radius, by a map of its spots; those where
+    /// the defect is larger than `could_miss`, and those of them where no other count points to it.
+    mapped: usize,
+    map_small: usize,
+    map_silent: usize,
+    /// The largest defect as a part of `could_miss`. Far below 1 the search would not have tried the claim.
+    closest: f64,
     /// Bad places with a defect wider than the distance of two points, which test the claim.
     tested: usize,
     /// Bad places where the defect is larger than `could_miss`, and those of them where no other count points to it.
@@ -1009,6 +1016,59 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
             (off.abs() > allowed + margin).then_some(off.abs())
         };
         let told = Told::of(row);
+        // What the claim leaves out.
+        let unclaimed =
+            matches!(KINDS[set.kind], "two passes that do not fit" | "a part that fits two ways") || set.kind == BEYOND;
+        if !set.good && !unclaimed {
+            // Six deviations of the noise, so that no point of a spot that is out can be read as within the limits.
+            let sure = pose + 6. * most + 0.002;
+            let out = |q: V3| {
+                let off = c.solid.distance(q);
+                off.abs() > if off > 0. { -lower } else { upper } + sure
+            };
+            // The points of a registered scan and of a moved one are a little off beside the line as well.
+            let beside = 2. * (pose + if set.kind == REGISTERED { 0.02 } else { 0. });
+            let angle = c.max_angle.unwrap_or(std::f64::consts::FRAC_PI_4);
+            let found = largest(&c.nominal, c.half, (*at, *normal), radius, angle, step, &out) - beside;
+            if found > 0. {
+                t.mapped += 1;
+                t.closest = t.closest.max(told.could_miss.map_or(0., |size| found / size));
+                if told.could_miss.is_some_and(|size| size < found) {
+                    t.map_small += 1;
+                    let silent = told.outside == 0. && told.unclear == 0.;
+                    t.map_silent += usize::from(silent);
+                    if show && std::env::var("HUNT_ONE").is_ok() {
+                        println!("   nominal {:.3?} solid {:.3?}", c.nominal, c.solid.profile);
+                        for h in &everything {
+                            let v = add(h.at, *at, -1.);
+                            let along = dot(v, *normal);
+                            let beside = (dot(v, v) - along * along).max(0.).sqrt();
+                            if beside < 0.6 * found + 2. * step {
+                                println!(
+                                    "   point beside {beside:.3} height {along:.3} at {:.3?} normal {:.2?}, {:.3} from \
+                                     the nominal",
+                                    h.at,
+                                    h.normal,
+                                    flat(&c.nominal, [h.at[0], h.at[2]])
+                                );
+                            }
+                        }
+                    }
+                    if show {
+                        println!(
+                            "MAP {} | {} | {:?} seed {seed} silent {silent}: at {at:.3?} normal {normal:.2?}, limits \
+                             {lower:.3} to {upper:.3}, radius {radius:.2}, spacing {step:.3}, noise {noise}, defect \
+                             {found:.3}, could miss {:.3?}: {}",
+                            KINDS[set.kind],
+                            FORMS[set.form],
+                            set.lay,
+                            told.could_miss,
+                            string(field(field(row, "statement"), "text"))
+                        );
+                    }
+                }
+            }
+        }
         let Some(off) = bad_by(*at) else {
             if set.good {
                 t.good += 1;
@@ -1027,6 +1087,16 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
                 }
                 t.unclear += usize::from(told.unclear > 0.);
                 t.nothing += usize::from(told.value.is_none());
+                if show && told.value.is_none() {
+                    println!(
+                        "NO VALUE {} | {} | {:?} | {} | measured at the place {:?}",
+                        KINDS[set.kind],
+                        FORMS[set.form],
+                        set.lay,
+                        if told.could_miss.is_some() { "points of the face around" } else { "no point of the face" },
+                        field(field(row, "statement"), "measured_at_the_place")
+                    );
+                }
                 for by in [KINDS[set.kind].to_owned(), FORMS[set.form].to_owned(), format!("{:?}", set.lay)] {
                     sizes.entry(by).or_default().push(told.could_miss.unwrap_or(f64::INFINITY) / step);
                 }
@@ -1084,6 +1154,79 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
         }
     }
     t
+}
+
+/// Where the line through `q` along `d` meets a face of the nominal that faces as `d` does, nearest to `q` and
+/// not further than `reach`.
+fn met(nominal: &Profile, half: f64, q: V3, d: V3, reach: f64, least: f64) -> Option<V3> {
+    let mut best: Option<f64> = None;
+    for ring in nominal {
+        for (i, a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            let e = [b[0] - a[0], b[1] - a[1]];
+            let len = e[0].hypot(e[1]);
+            let n = [e[1] / len, -e[0] / len];
+            let facing = n[0] * d[0] + n[1] * d[2];
+            if facing < least {
+                continue;
+            }
+            let t = ((a[0] - q[0]) * n[0] + (a[1] - q[2]) * n[1]) / facing;
+            let at = [q[0] + t * d[0] - a[0], q[2] + t * d[2] - a[1]];
+            let along = (at[0] * e[0] + at[1] * e[1]) / len;
+            if (0. ..=len).contains(&along) && t.abs() <= reach && best.is_none_or(|b: f64| t.abs() < b.abs()) {
+                best = Some(t);
+            }
+        }
+    }
+    best.map(|t| add(q, d, t)).filter(|q| q[1].abs() <= half)
+}
+
+/// The largest circle in which every spot of the face is `out`, its middle anywhere on the face within the search
+/// radius: its diameter, a little too small, or zero. Every spot is judged against the level of the nominal that
+/// lies there, so a step beside the place is no exception, and a circle may reach over the edge of the face.
+fn largest(
+    nominal: &Profile,
+    half: f64,
+    (at, d): (V3, V3),
+    radius: f64,
+    max_angle: f64,
+    step: f64,
+    out: &dyn Fn(V3) -> bool,
+) -> f64 {
+    let cell = (0.1 * step).max(radius / 40.);
+    let side = [d[2], 0., 0. - d[0]];
+    // Nothing is known beyond the map, so no circle is larger than what lies between.
+    let reach = radius + 4. * step;
+    let n = (reach / cell) as i64;
+    let (mut bad, mut sound) = (Vec::new(), std::collections::HashSet::new());
+    for (i, j) in (-n..=n).flat_map(|i| (-n..=n).map(move |j| (i, j))) {
+        let (u, v) = (i as f64 * cell, j as f64 * cell);
+        if u.hypot(v) > reach {
+            continue;
+        }
+        let q = add(add(at, side, u), [0., 1., 0.], v);
+        let Some(q) = met(nominal, half, q, d, radius, max_angle.cos()) else { continue };
+        if out(q) {
+            if u.hypot(v) <= radius {
+                bad.push([u, v]);
+            }
+        } else {
+            sound.insert((i, j));
+        }
+    }
+    if bad.is_empty() {
+        return 0.;
+    }
+    // The nearest sound spot is one at the rim of them.
+    let inner = |(i, j): (i64, i64)| (-1..=1).all(|a| (-1..=1).all(|b| sound.contains(&(i + a, j + b))));
+    let rim = sound.iter().filter(|s| !inner(**s)).map(|(i, j)| [*i as f64 * cell, *j as f64 * cell]);
+    let rim: Vec<[f64; 2]> = rim.collect();
+    let free = |[u, v]: [f64; 2]| {
+        let near = rim.iter().map(|s| (s[0] - u).hypot(s[1] - v)).fold(4. * step, f64::min);
+        near.min(reach - u.hypot(v))
+    };
+    // A sound spot can lie up to a cell nearer than those of the map.
+    2. * (bad.into_iter().map(free).fold(0., f64::max) - cell * std::f64::consts::SQRT_2)
 }
 
 /// What a result tells of a place, in millimetres.
@@ -1146,6 +1289,10 @@ fn hunt(seed: u64, rounds: u64, good: bool, show: bool, few: bool) -> Tally {
                     for by in ["all".to_owned(), KINDS[kind].into(), FORMS[form].into(), format!("{lay:?}")] {
                         let into = found.0.entry(by).or_default();
                         into.bad += t.bad;
+                        into.mapped += t.mapped;
+                        into.map_small += t.map_small;
+                        into.map_silent += t.map_silent;
+                        into.closest = into.closest.max(t.closest);
                         into.tested += t.tested;
                         into.small += t.small;
                         into.silent += t.silent;
@@ -1223,4 +1370,38 @@ fn one_part_again() {
 fn what_is_said_of_good_places() {
     let t = hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), true, true, false);
     assert!(200 * t.outside <= t.good, "{t:?}");
+}
+
+/// A step stands 0.9 mm too far over the lower face, 0.7 mm high, with limits of 0.29 mm. Every point over the lower
+/// face there is 0.7 mm off, also the row that lies `beside` the riser of the nominal, in millimetres. How many
+/// points are said to be within the limits, and what could be missed.
+fn beside_a_riser(beside: f64) -> (f64, Option<f64>) {
+    let nominal: Profile = vec![vec![[-4.5, -2.], [4.5, -2.], [4.5, -0.7], [0., -0.7], [0., 0.], [-4.5, 0.]]];
+    let rows = (-15..=20).flat_map(|i| (-20..=20).map(move |j| (f64::from(i), f64::from(j))));
+    let at: Vec<V3> = rows
+        .map(|(i, j)| {
+            let x = beside + 0.2 * i;
+            [x, 0.2 * j, if x < 0.9 { 0. } else { -0.7 }].map(|x| x * MM)
+        })
+        .collect();
+    let mut p = Project::default();
+    p.elements.insert(id(1), drawn(&nominal, 5., &|q| q));
+    p.elements.insert(id(2), oriented(&at, &vec![[0., 0., 1.]; at.len()]));
+    let mut w = World::new(p);
+    let limits = "--upper 0.29mm --lower -0.29mm --search-radius 0.33mm";
+    let point = w.create(&format!("{} {limits}", place([0.1, 0.02, -0.7].map(|x| x * MM), [0., 0., 1.]))).remove(0);
+    let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+    let row = &list(field(&report, "points"))[0];
+    let fid_canon::CValue::Num(within) = field(field(field(row, "statement"), "this_face"), "within_limits") else {
+        panic!("{row:?}")
+    };
+    (*within, Told::of(row).could_miss)
+}
+
+#[test]
+#[ignore = "fails: within 0.01 mm of a riser every deviation is read too small"]
+fn a_point_right_beside_a_riser_is_not_within_the_limits() {
+    let all = [0.02, 0.011, 0.009, 0.004, 0.001].map(|x| (x, beside_a_riser(x)));
+    println!("beside the riser, points within the limits and could_miss: {all:?}");
+    assert!(all.iter().all(|(_, (within, _))| *within == 0.), "{all:?}");
 }
