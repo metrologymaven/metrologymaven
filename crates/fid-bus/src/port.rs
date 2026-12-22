@@ -54,8 +54,8 @@ use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, U
 use crate::handler::{CancelSource, CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal, PrincipalId,
-    SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal,
+    PrincipalId, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -186,6 +186,9 @@ pub trait CallParts: Send + Sync {
     fn roots_of(&self, _principal: &Principal, _call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
         Ok(None)
     }
+
+    /// The session of `channel` is over: what was kept for it alone may go.
+    fn end_session(&self, _channel: &dyn Channel) {}
 }
 
 /// One composed [`Bus`] as ports use it: the bus, its per-call parts and, for a bus over a
@@ -290,14 +293,31 @@ impl SessionHost {
         let channel = LocalChannel {
             kind,
             os_user: self.os_user.clone(),
+            client: None,
             key,
             grant: None,
             review_branch: None,
-            #[cfg(any(test, feature = "test-support"))]
-            client: None,
             canceller: CallCanceller::default(),
         };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
+    }
+
+    /// Opens an `mcp` port, as [`SessionHost::open`] does, whose session is the agent configured
+    /// as `client` (CORE.BUS.ROUTE REQ-001: its commits go to `agent/<client>/<n>`). The trusted
+    /// host names the agent, from its own configuration and never from what a client says of
+    /// itself. A name that reduces to nothing is `validation/bad_branch_name` and opens no port.
+    pub fn open_agent(
+        self: &Arc<Self>,
+        label: SessionId,
+        client: ClientId,
+        bus: Arc<LocalBus>,
+    ) -> Result<LocalPort, ApiError> {
+        crate::route::reduce_client_name(client.as_str()).map_err(|e| self.api_error(&e, ApiStage::Session))?;
+        let mut port = self.open(PortKind::Mcp, label, bus)?;
+        if let Some(channel) = &mut port.channel {
+            channel.client = Some(client);
+        }
+        Ok(port)
     }
 
     /// The number of sessions of this host that hold a live upgrade grant.
@@ -353,11 +373,11 @@ impl CallCanceller {
 struct LocalChannel {
     kind: PortKind,
     os_user: OsUser,
+    /// The agent name the host configured, only on a port of [`SessionHost::open_agent`].
+    client: Option<ClientId>,
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
-    #[cfg(any(test, feature = "test-support"))]
-    client: Option<crate::principal::ClientId>,
     canceller: CallCanceller,
 }
 
@@ -373,10 +393,7 @@ impl Channel for LocalChannel {
     fn authenticated_identity(&self) -> Option<Identity> {
         let mut identity = Identity::new(PrincipalId::from(&self.os_user));
         identity.os_user = Some(self.os_user.clone());
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            identity.client_id = self.client.clone();
-        }
+        identity.client_id = self.client.clone();
         Some(identity)
     }
 
@@ -480,6 +497,13 @@ impl LocalPort {
         }
         self.bus = bus;
         Ok(())
+    }
+
+    /// The principal the bus derives for the port's channel now, as every call on it has. For a host
+    /// that issues a series of calls for one caller and has to name who that is.
+    pub fn principal(&self) -> Result<Principal, ApiError> {
+        let derived = self.chan().and_then(|channel| self.host.read()?.derive_principal(channel));
+        derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by
@@ -601,7 +625,9 @@ impl BusPort for LocalPort {
 impl Drop for LocalPort {
     fn drop(&mut self) {
         self.pending = None;
-        if let Some(LocalChannel { key, .. }) = self.channel.take() {
+        if let Some(channel) = self.channel.take() {
+            self.bus.parts.end_session(&channel);
+            let LocalChannel { key, .. } = channel;
             let mut table = self.host.sessions.write().unwrap_or_else(PoisonError::into_inner);
             table.end_session(key);
         }

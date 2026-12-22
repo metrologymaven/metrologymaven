@@ -546,6 +546,11 @@ fn req008_network_fs_classification() {
     for (minor, drive) in expected {
         assert_eq!(fuse_drive(mounts, 0, minor), drive);
     }
+    for (name, drive) in
+        [("mergerfs", Drive::ThisComputer), ("kio-fuse", Drive::OtherComputer), ("new", unknown("new"))]
+    {
+        assert_eq!(fuse_drive(&format!("60 29 0:60 / /mnt rw - fuse.{name} a rw"), 0, 60), drive);
+    }
     // Not in the list, or the list cannot be read: nobody knows.
     for (list, major, minor) in [(mounts, 0, 44), (mounts, 1, 40), ("", 0, 40)] {
         assert_eq!(fuse_drive(list, major, minor), unknown("fuse"));

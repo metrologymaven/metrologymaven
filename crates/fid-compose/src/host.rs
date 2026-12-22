@@ -35,17 +35,21 @@
 //! `AUTO.SURF.INPROC` transport over the port, then the project guard. Dropping it closes the
 //! port first and then releases the project and its lock (REQ-013).
 
-use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::managed::{Administrator, Stop};
+use crate::runs::{Quiet, RunDesk};
 use crate::settings::SettingsFiles;
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
+};
 use fid_bus::policy::fs::{resolve_folder, Root, RootKind, Roots, MAX_RAW_PATH_BYTES};
 use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
-    Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
-    UpgradeGrant,
+    Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
+    SessionTable, UpgradeGrant,
 };
+use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
@@ -341,6 +345,7 @@ pub struct InProcessHost {
     display_units: (Units, Vec<String>),
     /// Whether there is a way to confirm that a person is present.
     asks_a_person: bool,
+    desk: Box<dyn RunDesk>,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -363,6 +368,17 @@ impl InProcessHost {
     /// that a person needs to see and mend that (`PLAT.DEPLOY.MCONF`), and no project opens
     /// ([`crate::MACHINE_SETTINGS_ERROR`]).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(kind, None)
+    }
+
+    /// The host of a process that serves the agent `client`, as the person who configured it named
+    /// it: [`InProcessHost::for_process`] with an `mcp` port whose commits go to
+    /// `agent/<client>/<n>` (CORE.BUS.ROUTE).
+    pub fn for_agent(client: &str) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(PortKind::Mcp, Some(client))
+    }
+
+    fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
         let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
@@ -371,7 +387,7 @@ impl InProcessHost {
         if kind == PortKind::Cli {
             composition.set_one_command();
         }
-        let mut session = InProcessHost::with_host(Arc::new(host), kind, computer.roots(), composition)?;
+        let mut session = InProcessHost::build(Arc::new(host), kind, agent, computer.roots(), composition)?;
         // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
         let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
@@ -398,15 +414,45 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
+        InProcessHost::build(host, kind, None, roots, composition)
+    }
+
+    /// [`InProcessHost::with_host`] with the port of the agent `client` ([`InProcessHost::for_agent`]).
+    pub fn with_agent(
+        host: Arc<SessionHost>,
+        client: &str,
+        roots: Roots,
+        composition: Composition,
+    ) -> Result<InProcessHost, HostError> {
+        InProcessHost::build(host, PortKind::Mcp, Some(client), roots, composition)
+    }
+
+    fn build(
+        host: Arc<SessionHost>,
+        kind: PortKind,
+        agent: Option<&str>,
+        roots: Roots,
+        composition: Composition,
+    ) -> Result<InProcessHost, HostError> {
         let hidden = kind == PortKind::Mcp && roots.refusal().is_some();
         let roots = if hidden { Roots::refused(crate::managed::FOR_AN_AGENT) } else { roots };
         let mut composition = composition.with_roots(roots.clone());
         composition.set_port(kind);
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
+        let asks_a_person = host.asks_a_person();
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
-        let asks_a_person = host.asks_a_person();
-        let port = host.open(kind, label, Arc::clone(&no_project)).map_err(HostError::Bus)?;
+        let port = match agent {
+            Some(client) => {
+                let client = ClientId::new(client).map_err(|e| {
+                    let detail = Detail::new(&format!("the agent name: {}", e.code()));
+                    HostError::bus(&BusError::Validation(ValidationReason::Name, detail))
+                })?;
+                host.open_agent(label, client, Arc::clone(&no_project))
+            }
+            None => host.open(kind, label, Arc::clone(&no_project)),
+        }
+        .map_err(HostError::Bus)?;
         let os_user = OsUser::new(&port.channel().identity)
             .map_err(|e| HostError::bus(&invariant(&format!("port identity: {e:?}"))))?;
         let closed = to_api_error(&invariant(PORT_CLOSED), ApiStage::Session)
@@ -426,6 +472,7 @@ impl InProcessHost {
             machine_ignored: Vec::new(),
             display_units: Default::default(),
             asks_a_person,
+            desk: Box::new(Quiet),
         })
     }
 
@@ -473,6 +520,13 @@ impl InProcessHost {
         self.machine_not_read
     }
 
+    /// Who watches the programs this session runs and answers their operator steps; default:
+    /// nobody, so a program stops at an operator step.
+    pub fn with_run_desk(mut self, desk: Box<dyn RunDesk>) -> Self {
+        self.desk = desk;
+        self
+    }
+
     /// The principal kind the bus derives for the port now; for a closed port, the kind before
     /// any upgrade (never `human`).
     pub fn principal_kind(&self) -> PrincipalKind {
@@ -510,6 +564,17 @@ impl InProcessHost {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// The `<n>` that the first commit of the agent `client` gives its branch
+    /// `agent/<client>/<n>` in the open project (REQ-CORE.BUS.ROUTE-001); 1 with none open.
+    pub fn next_agent_branch(&self, client: &str) -> Result<u64, HostError> {
+        let names = match &self.project {
+            Some(project) => project.branch_names().map_err(|e| HostError::bus(&e))?,
+            None => Vec::new(),
+        };
+        let client = reduce_client_name(client).map_err(|e| HostError::bus(&e))?;
+        next_agent_branch_number(&client, names.iter().map(String::as_str)).map_err(|e| HostError::bus(&e))
     }
 
     /// The majors that run on the no-project bus, as `name@major`.
@@ -601,7 +666,8 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
-        self.composition.warnings().lock_taken(opened.lock_warnings());
+        let (uuid, found) = opened.lock_warnings();
+        self.composition.warnings().lock_taken(uuid, found);
         let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
@@ -707,19 +773,32 @@ impl InProcessHost {
 
     fn split(self) -> (Option<ScopedPort>, ClosedPort, Option<ProjectGuard>) {
         let InProcessHost {
-            port, kind, closed, os_user, project, composition, no_project, catalog_settings, stop, ..
+            port,
+            kind,
+            closed,
+            os_user,
+            project,
+            composition,
+            no_project,
+            catalog_settings,
+            stop,
+            desk,
+            ..
         } = self;
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
+        let open = project.as_ref().and_then(ProjectGuard::open).filter(|p| p.is_writable());
         let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
         let scoped = port.map(|port| ScopedPort {
             port,
             ordinary,
+            open,
             composition,
             directory: catalog_settings,
             settings: None,
             on_settings: false,
             stays: false,
             stop,
+            desk,
             unavailable: closed,
         });
         (scoped, unavailable, project)
@@ -735,6 +814,8 @@ const MAX_JOURNAL_WAIT: Duration = Duration::from_secs(5);
 struct ScopedPort {
     port: LocalPort,
     ordinary: Arc<LocalBus>,
+    /// The open project, if it can be written: what a program runs on.
+    open: Option<Arc<OpenProject>>,
     composition: Composition,
     directory: Option<PathBuf>,
     settings: Option<crate::compose::ComposedProject>,
@@ -742,6 +823,7 @@ struct ScopedPort {
     /// The whole session is one on the user's journal, for a person who confirmed there.
     stays: bool,
     stop: Option<Stop>,
+    desk: Box<dyn RunDesk>,
     unavailable: ApiError,
 }
 
@@ -844,7 +926,12 @@ impl BusPort for ScopedPort {
             );
         }
         let changes = crate::settings::goes_to_the_user(call, self.port.principal_kind());
-        let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str()) || changes;
+        // The catalog belongs to the person and holds the results of every project they registered. An agent
+        // works in the one project it was started for: its call stays there, where the bus does not know
+        // the command (D-035).
+        let user = self.port.principal_kind() != PrincipalKind::Agent
+            && crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str())
+            || changes;
         // What is refused, and a dry run, are answered where nothing is opened or made for them.
         if changes && !self.stays {
             let dry =
@@ -857,17 +944,6 @@ impl BusPort for ScopedPort {
                 Ok(reply) if call.dry_run => return reply,
                 Ok(_) => {}
             }
-        }
-        // The catalog belongs to the person and holds the results of every project they registered.
-        // An agent works in the one project it was started for: it neither changes nor reads it.
-        if user && self.port.principal_kind() == PrincipalKind::Agent {
-            let refused = BusError::Policy(
-                PolicyReason::OutsideRoot,
-                Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
-            );
-            return ApiReply::Failed(
-                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
-            );
         }
         if user != self.on_settings {
             let bus = if user {
@@ -888,6 +964,13 @@ impl BusPort for ScopedPort {
                 return ApiReply::Failed(error);
             }
             self.on_settings = user;
+        }
+        if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
+            let ran =
+                crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, self.desk.as_mut(), call);
+            return ran.unwrap_or_else(|e| {
+                ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
+            });
         }
         let reply = self.port.call(call);
         if changes && !self.stays {
@@ -997,7 +1080,7 @@ impl HostTransport {
     }
 
     /// What the user has to know and no answer says, each once: that the lock of a program that did not
-    /// close a project was taken over.
+    /// close a project was taken over, or that the project is on a drive of an unknown kind.
     pub fn take_warnings(&self) -> Vec<String> {
         self.warnings.take()
     }

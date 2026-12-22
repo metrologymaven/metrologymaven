@@ -17,6 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
+built_in: [fid-mcp, fid-surface, fid-surface-gen]
 updated: 2026-11-16
 ---
 
@@ -73,6 +74,8 @@ Generates agent Skills (folders with a `SKILL.md` and front matter) from task gu
 ## Open questions
 
 - The task-guide declaration field must be added to the registry schema by `CORE.REG`; until then the emitter reads an optional field and emits nothing when it is absent.
+
+- **Built 2026-12-22.** The emitter reads the optional manifest field `task_guides` (the name `AGENT.SKILLS.CATALOG` reads), whose guides have the shape of `CORE.REG.DEF.GUIDE`. The registry build does not write that field yet, so the shipped manifest has no guides and no Skills. A running server answers `tools.get_workflow@1` with the Skills of its profile. The generated header goes below the first line of the front matter, as comments.
 
 ## Children
 

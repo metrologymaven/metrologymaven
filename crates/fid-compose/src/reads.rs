@@ -12,11 +12,10 @@ use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, Sta
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
-use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams};
-use fid_registry::query::{
-    describe_command, diff_manifests, list_commands, DescribeParams, ListParams, QueryError, Registry,
-};
-use fid_registry::query::{Audience, DESCRIBE_COMMAND, DIFF_MANIFESTS, LIST_COMMANDS};
+use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams, MAX_MANIFEST_BYTES};
+use fid_registry::query::{describe_command, list_commands, DescribeParams, ListParams, QueryError, Registry};
+use fid_registry::query::{Audience, DESCRIBE_COMMAND, LIST_COMMANDS};
+use fid_registry::Manifest;
 use fid_types::PrincipalKind;
 use fid_unc::contrib::command::{list_contributor, show_contributor, LIST_CONTRIBUTOR, SHOW_CONTRIBUTOR};
 use fid_unc::contrib::command::{ContribCtx, ListContributorParams, ShowContributorParams};
@@ -33,11 +32,23 @@ const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON, THERMAL_JSON, THERMAL_NO_SCAL
 pub struct Commands {
     manifest: ManifestInForce,
     index: OnceLock<Result<Registry, String>>,
+    /// The manifest in force as read back from its bytes, for whoever looks up many commands.
+    parsed: OnceLock<Result<Arc<Manifest>, String>>,
 }
 
 impl Commands {
     pub fn new(manifest: ManifestInForce) -> Commands {
-        Commands { manifest, index: OnceLock::new() }
+        Commands { manifest, index: OnceLock::new(), parsed: OnceLock::new() }
+    }
+
+    pub(crate) fn manifest(&self) -> &ManifestInForce {
+        &self.manifest
+    }
+
+    /// Read once: it does not change while the program runs, and reading it takes longer than a step.
+    pub(crate) fn parsed(&self) -> Result<Arc<Manifest>, BusError> {
+        let read = || Manifest::from_json(&self.manifest.export().bytes).map(Arc::new).map_err(|e| e.to_string());
+        self.parsed.get_or_init(read).clone().map_err(|e| failed(&e))
     }
 
     fn index(&self) -> Result<&Registry, BusError> {
@@ -149,47 +160,57 @@ fn show(commands: &Commands, params: &CValue, principal: &Principal) -> Result<C
     show_manifest(&commands.manifest, audience(principal), &params).map_err(|e| manifest_error(&e))
 }
 
-/// The bytes of the manifest file that the parameter `name` is a handle of.
-fn manifest_file(
-    roots: &Roots,
-    def: &fid_registry::CommandDef,
-    who: &Principal,
-    name: &str,
-    params: &CValue,
-) -> Result<Vec<u8>, BusError> {
-    let value = text(params, name).ok_or_else(|| bad_params(&format!("{name} is required")))?;
-    let mut bytes = Vec::new();
-    let most = fid_registry::manifest::MAX_MANIFEST_BYTES as u64 + 1;
-    resolve(who, def, name, &value, roots)?
-        .open_read()?
-        .take(most)
-        .read_to_end(&mut bytes)
-        .map_err(|_| BusError::Internal(InternalReason::Storage, Detail::new("the manifest file cannot be read")))?;
-    Ok(bytes)
+/// The two manifests of `registry.diff_manifests@1`, which only a handle below an approved root names.
+struct ManifestFiles {
+    roots: Arc<Roots>,
+    def: fid_registry::CommandDef,
 }
 
-/// `fid-registry`: the reads of the manifest in force, and the one that compares two files.
+impl ManifestFiles {
+    fn read(&self, params: &CValue, principal: &Principal, name: &str) -> Result<Vec<u8>, BusError> {
+        let value = text(params, name).ok_or_else(|| bad_params(&format!("{name} is required")))?;
+        if !is_handle(&value) {
+            return Err(BusError::Policy(PolicyReason::BadHandle, Detail::new("a root: handle is required")));
+        }
+        let input = resolve(principal, &self.def, name, &value, &self.roots)?.open_read()?;
+        let mut bytes = Vec::new();
+        // One byte more than allowed, so that a file that is too large is refused and not cut.
+        input
+            .take(MAX_MANIFEST_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BusError::Internal(InternalReason::Storage, Detail::new("a manifest file cannot be read")))?;
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(query_error(&QueryError::InputTooLarge(bytes.len())));
+        }
+        Ok(bytes)
+    }
+
+    fn diff(&self, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+        let (a, b) = (self.read(params, principal, "a")?, self.read(params, principal, "b")?);
+        fid_registry::query::diff_manifests(audience(principal), &a, &b).map_err(|e| query_error(&e))
+    }
+}
+
+/// `fid-registry`: the reads of the manifest in force, and the comparison of two others.
 pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>, roots: &Arc<Roots>) -> Result<(), BusError> {
     type Ask = fn(&Commands, &CValue, &Principal) -> Result<CValue, BusError>;
     let read = |ask: Ask| -> ReadFn {
         let commands = Arc::clone(commands);
         Box::new(move |params, principal| ask(&commands, params, principal))
     };
+    let files = ManifestFiles {
+        roots: Arc::clone(roots),
+        def: fid_registry::query::diff_command_def().map_err(|e| failed(&e))?,
+    };
     let mut defs = fid_registry::query::command_defs().map_err(|e| failed(&e))?;
     defs.push(fid_registry::manifest::command_def().map_err(|e| failed(&e))?);
-    let compared = fid_registry::query::diff_command_def().map_err(|e| failed(&e))?;
-    let roots = Arc::clone(roots);
-    let diff = move |params: &CValue, who: &Principal| {
-        let file = |name| manifest_file(&roots, &compared, who, name, params);
-        diff_manifests(audience(who), &file("a")?, &file("b")?).map_err(|e| query_error(&e))
-    };
     register(
         set,
         defs,
         vec![
-            (DIFF_MANIFESTS, Box::new(diff)),
             (LIST_COMMANDS, read(list)),
             (DESCRIBE_COMMAND, read(describe)),
+            (fid_registry::query::DIFF_MANIFESTS, Box::new(move |params, principal| files.diff(params, principal))),
             (fid_registry::manifest::SHOW_MANIFEST, read(show)),
         ],
     )

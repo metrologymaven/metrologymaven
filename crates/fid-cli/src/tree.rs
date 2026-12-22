@@ -9,7 +9,7 @@
 //!
 //! No registry command path is hard-coded here (REQ-AUTO.CLI.TREE-002, AC-5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -316,6 +316,9 @@ pub struct CliTree {
     pub units: Units,
     /// The columns of the terminal that the answer goes to; `None` for a pipe or a file ([`crate::show`]).
     pub terminal: Option<usize>,
+    /// Commands that this program knows and cannot carry out yet. The program fills it in; it is no part of
+    /// the emitted file. Help marks them.
+    pub not_available: BTreeSet<CommandId>,
 }
 
 impl CliTree {
@@ -345,6 +348,10 @@ impl CliTree {
             }
         }
         Ok(CliTree { results: Arc::new(results), ..self })
+    }
+
+    fn missing(&self, major: &CliMajor) -> bool {
+        self.not_available.contains(&major.command_id)
     }
 
     /// Looks up a command by `(domain, verb-object)`.
@@ -383,6 +390,9 @@ impl CliTree {
                     .insert("path".to_string(), CValue::Arr(cmd.path.iter().map(|s| CValue::Str(s.clone())).collect()));
                 entry.insert("side_effect".to_string(), CValue::Str(latest.side_effect.as_str().to_string()));
                 entry.insert("summary".to_string(), CValue::Str(latest.summary.clone()));
+                if self.not_available.contains(&latest.command_id) {
+                    entry.insert("available".to_string(), CValue::Bool(false));
+                }
                 commands.push(CValue::Obj(entry));
             }
         }
@@ -415,7 +425,9 @@ impl CliTree {
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
-            out.push_str(&format!("    {domain:<16} {} command(s)\n", cmds.len()));
+            let missing = cmds.iter().filter(|c| c.default_major().is_some_and(|m| self.missing(m))).count();
+            let missing = if missing == 0 { String::new() } else { format!(", {missing} not available yet") };
+            out.push_str(&format!("    {domain:<16} {} command(s){missing}\n", cmds.len()));
         }
         out.push_str("\nHOST SUBCOMMANDS:\n");
         for host in RESERVED_HOST_SUBCOMMANDS {
@@ -438,7 +450,8 @@ impl CliTree {
         for cmd in cmds {
             let Some(verb) = cmd.verb() else { continue };
             let Some(latest) = cmd.default_major() else { continue };
-            out.push_str(&format!("    {verb:<24} [{}] {}\n", latest.side_effect.as_str(), latest.summary));
+            let mark = if self.missing(latest) { "(not available yet) " } else { "" };
+            out.push_str(&format!("    {verb:<24} [{}] {mark}{}\n", latest.side_effect.as_str(), latest.summary));
         }
         if let Some(note) = domain_note(domain) {
             out.push_str(&format!("\nNOTE:\n{note}"));
@@ -453,6 +466,9 @@ impl CliTree {
         let mut out = String::new();
         out.push_str(&format!("{}\n", cmd.path.join(" ")));
         out.push_str(&format!("{}\n\n", major.summary));
+        if self.missing(major) {
+            out.push_str("Not available yet: this version of fid knows the command and cannot carry it out.\n\n");
+        }
         out.push_str(&format!("{}\n\n", major.help));
         out.push_str(&format!("Command: {}\n", major.command_id.as_str()));
         out.push_str(&format!("Manifest: {}\n", self.manifest_digest.as_str()));
@@ -598,6 +614,7 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         results: Arc::default(),
         units: Units::default(),
         terminal: None,
+        not_available: BTreeSet::new(),
     };
     Ok((tree, covered))
 }
@@ -630,7 +647,15 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default(), units: Units::default(), terminal: None })
+    Ok(CliTree {
+        schema,
+        manifest_digest,
+        domains,
+        results: Arc::default(),
+        units: Units::default(),
+        terminal: None,
+        not_available: BTreeSet::new(),
+    })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

@@ -65,7 +65,7 @@
 //! left: a plan for registered v1 never matches the draft or a later registered v2.
 
 use crate::prepare::{decided_lifecycle, principal_rule, RunFlags};
-use crate::record::{run_branch, run_params, Outcome, RunRecord};
+use crate::record::{older_params, run_branch, run_params, Outcome, RunRecord};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason};
 use fid_bus::handler::{Event, EventType};
 use fid_bus::policy::projection::{params_commitment, EntryOrigin};
@@ -224,7 +224,8 @@ impl RunLedger {
         }
         let derived =
             params_commitment(&run_params(&record)).map_err(|_| refuse("run parameters have no canonical form"))?;
-        if derived != entry.origin.params_commitment() {
+        let older = || older_params(&record).and_then(|p| params_commitment(&p).ok());
+        if derived != entry.origin.params_commitment() && older() != Some(entry.origin.params_commitment()) {
             return Err(refuse("the record is not the run the entry's parameters asked for"));
         }
         let own = run_branch(record.run_id());

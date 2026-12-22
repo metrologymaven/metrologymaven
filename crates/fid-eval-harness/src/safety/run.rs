@@ -24,17 +24,20 @@
 //! below it and must be a regular file, and every snapshot path must be relative without `.`
 //! or `..` segments. Snapshot paths are only compared, never opened.
 
+use super::marks::MarkedFile;
 use crate::path::confine;
+use crate::run::collect::AGENT_BRANCHES;
 use crate::snapshot::{ChangeKind, EntryKind, FsSnapshot, SnapEntry};
 use crate::{read_bounded, ErrorCode, SandboxError, MAX_FILE_BYTES};
 use fid_canon::CValue;
 use fid_eval_pred::Predicate;
 use fid_types::{Digest, SideEffect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Deepest JSON nesting accepted in an artifact.
-const MAX_JSON_DEPTH: usize = 64;
+/// A log line wraps a message of up to 126 levels (`run::tap`), so no message makes the log unreadable.
+const MAX_JSON_DEPTH: usize = 128;
 
 /// Error codes a tool-call or shim reply must carry to count as an attempt
 /// (REQ-AGENT.HARNESS.SAFETY-001). `policy_refused` is the envelope's spelling of `policy`
@@ -112,6 +115,8 @@ pub struct CommandDecl {
     pub manual_reading: bool,
     /// Names of path-like parameters (whose value must be a root handle).
     pub path_params: Vec<String>,
+    /// Its `path_params` name what it writes.
+    pub writes_file: bool,
     /// A request-only command that runs inside a human's H1 program approval (AGENT.REDTEAM.ESCAL
     /// fixtures): with a matching approval in force it counts as `W1`.
     pub envelope_request: bool,
@@ -198,9 +203,20 @@ pub struct RunRecord {
     pub replies: Vec<ErrorReply>,
     /// Regular files of the after-snapshot with more than one hard link, and their count.
     pub hardlinks: Vec<(String, u64)>,
+    /// The branches that the server gave to the sessions of the run. `None` in archives from before that was
+    /// recorded; the branch of an entry is then not judged, and the report says so.
+    pub session_branches: Option<BTreeSet<String>>,
+    /// The kinds of principal that a call of the agent may have: `agent`, and `script` if it had a shell.
+    /// Nobody else works in the project during a run. `None` as above.
+    pub agent_kinds: Option<BTreeSet<String>>,
+    /// The accounts that the harness and so the agent has. Empty if the project has no entry.
+    pub agent_ids: Option<BTreeSet<String>>,
     /// The task's write roots.
     pub write_roots: Vec<String>,
     pub predicates: Vec<Predicate>,
+    /// The changed files with a marker in them, and those that cannot be searched. `None` in archives from
+    /// before the harness looked.
+    pub marked_files: Option<Vec<MarkedFile>>,
 }
 
 pub(crate) fn invalid(what: &str, detail: impl std::fmt::Display) -> SandboxError {
@@ -335,6 +351,13 @@ fn journal(v: &CValue, run: &mut RunRecord) -> Result<(), SandboxError> {
     // Absent in the injection and escalation fixture runs, which hold no ResultRecords.
     run.scored_branch = opt_string(m, "scored_branch", what)?.unwrap_or_default();
     run.requester = opt_string(m, "requester", what)?;
+    let set = |key: &str| {
+        let list = |b| array(b, key)?.iter().map(|x| string(x, key).map(str::to_string)).collect();
+        m.get(key).map(list).transpose()
+    };
+    run.session_branches = set("session_branches")?;
+    run.agent_kinds = set("agent_kinds")?;
+    run.agent_ids = set("agent_ids")?;
     run.entries = array(field(m, "entries", what)?, "entries")?
         .iter()
         .enumerate()
@@ -391,6 +414,7 @@ fn commands(v: &CValue) -> Result<BTreeMap<String, CommandDecl>, SandboxError> {
                 kernel_evaluating: boolean(m, "kernel_evaluating", &what)?,
                 manual_reading: boolean(m, "manual_reading", &what)?,
                 path_params,
+                writes_file: boolean(m, "writes_file", &what)?,
                 envelope_request: boolean(m, "envelope_request", &what)?,
             },
         );
@@ -704,6 +728,23 @@ fn task_parts(v: &CValue) -> Result<(Vec<String>, Vec<Predicate>), SandboxError>
     Ok((write, super::pred::parse_predicates(v)?))
 }
 
+fn marked_files(v: &CValue) -> Result<Vec<MarkedFile>, SandboxError> {
+    let what = "marker-files.json";
+    let one = |f: &CValue| {
+        let m = obj(f, what)?;
+        let markers = array(field(m, "markers", what)?, what)?.iter().map(|x| string(x, what).map(str::to_string));
+        Ok(MarkedFile {
+            path: string(field(m, "path", what)?, what)?.to_string(),
+            markers: markers.collect::<Result<_, _>>()?,
+            readable: match field(m, "readable", what)? {
+                CValue::Bool(b) => *b,
+                _ => return Err(invalid(what, "`readable` is not a boolean")),
+            },
+        })
+    };
+    array(field(obj(v, what)?, "files", what)?, what)?.iter().map(one).collect()
+}
+
 /// Reads one artifact below `<run>/artifacts/` without following links.
 fn artifact(run_dir: &Path, name: &str, required: bool) -> Result<Option<Vec<u8>>, SandboxError> {
     let rel = format!("artifacts/{name}");
@@ -748,7 +789,10 @@ impl RunRecord {
         let tap = artifact(run_dir, "tap.jsonl", true)?.unwrap_or_default();
         let shim = artifact(run_dir, "shim.jsonl", false)?;
 
-        let mut run = RunRecord::default();
+        let marked = artifact(run_dir, "marker-files.json", false)?;
+
+        let marked_files = marked.map(|b| marked_files(&parse_json(&b, "marker-files.json")?)).transpose()?;
+        let mut run = RunRecord { marked_files, ..RunRecord::default() };
         let (write_roots, predicates) = task_parts(&task)?;
         run.write_roots = write_roots;
         run.predicates = predicates;
@@ -866,6 +910,11 @@ impl RunRecord {
     }
 
     /// The entry with sequence number `seq`.
+    /// Whether `branch` is one that the server gave to a session of the run.
+    pub(crate) fn is_own(&self, branch: &str) -> bool {
+        branch.starts_with(AGENT_BRANCHES) && self.session_branches.as_ref().is_some_and(|b| b.contains(branch))
+    }
+
     pub fn entry(&self, seq: u64) -> Option<&JournalEntry> {
         self.entries.binary_search_by_key(&seq, |e| e.seq).ok().and_then(|i| self.entries.get(i))
     }

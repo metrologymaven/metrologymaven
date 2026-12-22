@@ -69,7 +69,7 @@ fn a_refusal_says_what_to_type() {
         assert!(said.contains(part), "{said}");
     }
     let (_, said) = pc.no(&["import", "results-csv", "--source", "root:nix/x.csv", "--map", "root:in/m.json"]);
-    assert!(said.contains("no approved folder has the name nix. Approved folders: root:in/ (for reading), "), "{said}");
+    assert!(said.contains("the root `nix` is not configured; approved roots: in (import), work (export)"), "{said}");
     let (_, said) = pc.no(&["project", "create-group", "--name", "g", "--confirm-human"]);
     assert!(said.contains("cannot ask a person at the command line yet") && !said.contains("presence"), "{said}");
 }

@@ -1060,8 +1060,9 @@ impl Eval<'_> {
             if o.min_properties.is_some_and(|x| n < x) {
                 note(best, Fail::schema(ptr, "minProperties", "object has too few members"));
             }
-            if o.required.iter().any(|r| !m.contains_key(r)) {
-                note(best, Fail::schema(ptr, "required", "a required member is missing"));
+            if let Some(missing) = o.required.iter().find(|r| !m.contains_key(*r)) {
+                // The name is that of the schema, not of the instance.
+                note(best, Fail::schema(ptr, "required", &format!("a required member is missing: `{missing}`")));
             }
             let dep_missing = o
                 .dependent_required

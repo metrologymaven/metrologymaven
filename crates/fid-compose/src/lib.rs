@@ -14,6 +14,8 @@
 //!   shipped code;
 //! - [`HostConnector`]: the targets of the command line (`AUTO.CLI.TARGET.HEADLESS`) over the
 //!   in-process host;
+//! - [`app`]: the control channel of an app over its open project (`AUTO.CTRL.EXEC`);
+//! - [`mcp`]: `fid mcp`, the sessions of AI clients (`AUTO.MCP.MODES`), over the in-process host;
 //! - the `fid` executable (bin target `fid`).
 //!
 //! Surfaces never compose a bus: `fid-cli` and `fid-mcp` link no CORE crate but the bus API
@@ -22,6 +24,7 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
+pub mod app;
 mod cli;
 mod compose;
 mod decisions;
@@ -33,16 +36,24 @@ pub mod inspection;
 mod interop;
 mod jobs;
 mod ledger;
+pub mod leftover;
 mod lifecycle;
 mod managed;
+pub mod mcp;
+mod pins;
 pub mod presence;
+mod programs;
+mod proposals;
 mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
 mod reporting;
+mod run_stage;
+mod runs;
 pub mod scan;
 mod scan_mesh;
+mod seen;
 mod settings;
 mod shown;
 mod sources;
@@ -66,6 +77,9 @@ pub use jobs::{job_owner, JobPool};
 pub use ledger::Ledger;
 pub use managed::{has_a_default_of_the_computer, machine_settings_findings, MACHINE_SETTINGS_ERROR};
 pub use reads::Commands;
+pub use runs::RunDesk;
+#[doc(hidden)]
+pub use seen::compare_with_full_reads;
 pub use settings::SettingsFiles;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
