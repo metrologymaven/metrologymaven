@@ -209,6 +209,7 @@ fn the_kernel_that_answers_is_not_compared() {
         assert_eq!(digest(unreleased, &format!("\"kernel\":\"sha256:{}\",", k.repeat(64))), same);
     }
     assert_ne!(digest(unreleased, &format!("{unreleased}\"optimum\":\"proven\",")), same);
+    fails_at(0, Some(0), first.replace(unreleased, "").as_bytes(), b"");
     fails_at(0, Some(0), first.replace("unreleased", "sha256:12").as_bytes(), b"");
 }
 

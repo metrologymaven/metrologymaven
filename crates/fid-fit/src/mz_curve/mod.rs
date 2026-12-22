@@ -9,8 +9,9 @@
 //!    is straight between them. A curve that crosses itself is not looked for: its sides are not defined.
 //! 2. **Distance** from the nearest piece, ties by the lower number. Outside of a closed curve is positive,
 //!    and the left side of an open one. At a corner the side is that of the mean of the two normals.
-//! 3. **Start.** Least-squares places, from where the nominal is given and from [`TURNS`] directions with
-//!    the centre of the curve on that of the points, each refined on [`START_POINTS`] points. A curve that
+//! 3. **Start.** Least-squares places, from where the nominal is given, from [`TURNS`] directions with
+//!    the centre of the curve on that of the points, and from the hollows of the least sum of squares for each of
+//!    [`SCAN`] turns, each refined on [`START_POINTS`] points. A curve that
 //!    is nearly symmetric has several that are nearly as good, and the one with the least squares need not
 //!    have the narrowest zone: every place whose root mean square is within [`NEARLY`] times the least one
 //!    is searched, at most [`MAX_PLACES`]: the place as it is given and the best of the others. Among equal zones the first place counts, so a symmetric curve
@@ -21,7 +22,8 @@
 //!    the part) by the root mean square of their share: below 1 / [`MAX_PLAY`] for some motion the result says
 //!    [`MzCurve::loose`], and the [`Fit`] trait, whose result cannot say so, refuses it (`ill_conditioned`, measure
 //!    `play`). The normals are those of the rounded curve: the corners that stand for a circle do not hold it. Loose
-//!    places whose least squares agree within [`SAME`] count as one.
+//!    places of one turn whose least squares agree within [`SAME`] count as one, and all turns of a curve count as one
+//!    where the least squares of all of them agree that well.
 //! 5. **Coverage.** At the start at least `min_coverage` of the nominal's length must be within `gate` of a
 //!    point (`insufficient_coverage`).
 //! 6. **Search** ([`crate::cheb`]) from each and from [`CurveOptions::starts`] starts about it.
@@ -60,6 +62,14 @@ pub const MAX_CORNERS: usize = 100_000;
 /// Directions of the start, and points on which it is chosen.
 pub const TURNS: u32 = 24;
 pub const START_POINTS: usize = 256;
+/// Turns at which the sum of squares is looked at, the hollows that are followed at most, the golden sections of each,
+/// and the steps of a shift.
+pub const SCAN: u32 = 360;
+pub const HOLLOWS: usize = 48;
+const SECTIONS: usize = 24;
+const FINE: u32 = 10;
+const SHIFTS: usize = 8;
+const GOLDEN: f64 = 0.618_033_988_749_894_9;
 /// Which least-squares places are searched, and how many at most.
 pub const NEARLY: f64 = 4.0;
 pub const MAX_PLACES: usize = 12;
@@ -149,7 +159,8 @@ pub struct MzCurve {
     pub agreed: u32,
     /// The curve can move along itself: the width holds, and the place is one of many.
     pub loose: bool,
-    /// Some start ended with another width, or a place was left out.
+    /// Some start ended with another width, or a place was left out; and always for a closed curve that is nearly, but
+    /// not quite, round for the points.
     pub local_optimum_only: bool,
     /// Part of the nominal's length within the gate of a point, at the start of the search.
     pub coverage: f64,
@@ -346,63 +357,186 @@ impl NllsProblem for Squares<'_> {
     }
 }
 
+/// A sum of squares and its place.
+type Hollow = (f64, [f64; 3]);
+
+/// The sum of the squares at a place.
+fn cost(q: &[V2], curve: &Curve, x: &[f64; 3]) -> Result<f64, FitError> {
+    let m = At { t: [x[0], x[1]], sn: f::sin(x[2])?, cs: f::cos(x[2])?, w: 1.0 };
+    let d = q.iter().map(|p| Ok(curve.near(local(*p, &m))?.d)).collect::<Result<Vec<_>, FitError>>()?;
+    Ok(red::sum_sq(&d)?)
+}
+
+/// The least sum of squares for the turn of `x`, by the shift alone from that of `x`, and its place.
+fn shifted(q: &[V2], curve: &Curve, x: [f64; 3]) -> Result<Hollow, FitError> {
+    let mut at = (cost(q, curve, &x)?, x);
+    let problem = Squares { q, curve, hold: None };
+    let (mut r, mut j) = (vec![0.0; q.len()], vec![0.0; 3 * q.len()]);
+    for _ in 0..SHIFTS {
+        problem.eval(&at.1, &mut r, &mut j)?;
+        let col = |k: usize| j.iter().skip(k).step_by(3).copied().collect::<Vec<_>>();
+        let (a, b) = (col(0), col(1));
+        let (aa, ab, bb) = (red::dot(&a, &a)?, red::dot(&a, &b)?, red::dot(&b, &b)?);
+        let (ra, rb) = (red::dot(&a, &r)?, red::dot(&b, &r)?);
+        // Along a line the shift is not held; a little of the mean holds it.
+        let ease = 1e-9 * (aa + bb);
+        let (aa, bb) = (aa + ease, bb + ease);
+        let det = aa * bb - ab * ab;
+        if det.is_nan() || det <= 0.0 {
+            break;
+        }
+        let next = [at.1[0] - (bb * ra - ab * rb) / det, at.1[1] - (aa * rb - ab * ra) / det, at.1[2]];
+        let then = cost(q, curve, &next)?;
+        if then.is_nan() || then >= at.0 {
+            break;
+        }
+        let little = then > at.0 * (1.0 - 1e-9);
+        at = (then, next);
+        if little {
+            break;
+        }
+    }
+    Ok(at)
+}
+
+/// The hollows of the sum of squares over the whole turn. The solver alone does not find them where the curve is nearly
+/// round: the sum hardly depends on the turn there, and it stops early.
+/// With them whether the curve is round as far as the points can tell.
+fn hollows(q: &[V2], curve: &Curve, pts: PointsView<'_>) -> Result<(Vec<Hollow>, bool), FitError> {
+    let step = core::f64::consts::TAU / f64::from(SCAN);
+    let mut all: Vec<Hollow> = Vec::with_capacity(SCAN as usize);
+    for k in 0..SCAN {
+        pts.go_on()?;
+        let angle = step * f64::from(k);
+        let mut here = shifted(q, curve, [0.0, 0.0, angle])?;
+        if let Some((_, x)) = all.last() {
+            let beside = shifted(q, curve, [x[0], x[1], angle])?;
+            here = if beside.0 < here.0 { beside } else { here };
+        }
+        all.push(here);
+    }
+    let n = all.len();
+    let (mut least, mut most) = (f64::INFINITY, 0.0);
+    for (c, _) in &all {
+        (least, most) = (total_min(least, *c)?, total_max(most, *c)?);
+    }
+    let round = most <= least * ((1.0 + SAME) * (1.0 + SAME)) + 1e-24 * q.len() as f64;
+    let mut low: Vec<Hollow> = (0..n)
+        .filter(|i| all[*i].0 <= all[(i + 1) % n].0 && all[*i].0 <= all[(i + n - 1) % n].0)
+        .map(|i| all[i])
+        .collect();
+    low.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1[2].total_cmp(&b.1[2])));
+    low.truncate(if round { 1 } else { HOLLOWS });
+    // The corners of a round curve make hollows of their own within a step: a closer look about each, and golden
+    // sections of every hollow that it shows.
+    let fine = step / f64::from(FINE);
+    let mut found: Vec<Hollow> = Vec::new();
+    for middle in low {
+        pts.go_on()?;
+        let mut look = Vec::with_capacity(2 * FINE as usize + 1);
+        for k in 0..=2 * FINE {
+            let angle = middle.1[2] + fine * (f64::from(k) - f64::from(FINE));
+            look.push(shifted(q, curve, [middle.1[0], middle.1[1], angle])?);
+        }
+        for w in look.windows(3).filter(|w| w[1].0 <= w[0].0 && w[1].0 <= w[2].0) {
+            let mut at = w[1];
+            let (mut a, mut b) = (at.1[2] - fine, at.1[2] + fine);
+            for _ in 0..SECTIONS {
+                let (l, r) = (b - GOLDEN * (b - a), a + GOLDEN * (b - a));
+                let left = shifted(q, curve, [at.1[0], at.1[1], l])?;
+                let right = shifted(q, curve, [at.1[0], at.1[1], r])?;
+                let better = if left.0 < right.0 { left } else { right };
+                if left.0 < right.0 {
+                    b = r;
+                } else {
+                    a = l;
+                }
+                if better.0 < at.0 {
+                    at = better;
+                }
+            }
+            found.push(at);
+        }
+        if round {
+            break;
+        }
+    }
+    Ok((found, round))
+}
+
 /// Step 3 for points `q`: shifts and angles, from the shift `given` of the nominal as it is, the first
-/// place first, and how many of the places that are good enough are left out.
+/// place first; how many of the places that are good enough are left out; and whether the curve is round for them.
 fn starts(
     q: &[V2],
     curve: &Curve,
     given: V2,
     params: &FitParams,
     pts: PointsView<'_>,
-) -> Result<(Vec<[f64; 3]>, u32), FitError> {
+) -> Result<(Vec<[f64; 3]>, u32, bool), FitError> {
     let some: Vec<V2> = crate::init::some_of(q.len(), START_POINTS)?.iter().map(|i| q[*i]).collect();
     let coarse = nlls::NllsConfig { max_iter: 30, ..params.nlls };
-    let problem = Squares { q: &some, curve, hold: None };
-    let mut all: Vec<(f64, [f64; 3])> = Vec::new();
+    let (low, round) = hollows(&some, curve, pts)?;
     // The centre of the points is the origin; that of the curve is its own.
     let turned = (0..TURNS).map(|k| [0.0, 0.0, core::f64::consts::TAU * f64::from(k) / f64::from(TURNS)]);
-    for x in core::iter::once([given[0], given[1], 0.0]).chain(turned) {
+    let mut all: Vec<(usize, f64, [f64; 3])> = Vec::new();
+    let from = core::iter::once([given[0], given[1], 0.0]).chain(low.iter().map(|l| l.1)).chain(turned);
+    for (k, x) in from.enumerate() {
         pts.go_on()?;
-        // Where the solver has not ended the start itself is judged.
-        let x = least_squares(&some, curve, &x, &coarse).unwrap_or(x);
-        let (mut r, mut j) = (vec![0.0; some.len()], vec![0.0; 3 * some.len()]);
-        problem.eval(&x, &mut r, &mut j)?;
-        all.push((red::sum_sq(&r)?, x));
+        // Where the solver has not ended, or ended higher, the start itself is judged.
+        let mut at = (cost(&some, curve, &x)?, x);
+        if let Ok(y) = least_squares(&some, curve, &x, &coarse) {
+            let then = cost(&some, curve, &y)?;
+            at = if then < at.0 { (then, y) } else { at };
+        }
+        all.push((k, at.0, at.1));
     }
     let mut least = f64::INFINITY;
-    for (cost, _) in &all {
+    for (_, cost, _) in &all {
         least = total_min(least, *cost)?;
     }
     // A perfect profile leaves the rounding only.
     let limit = NEARLY * NEARLY * least + 1e-24 * some.len() as f64;
     // The best ones count, so in the order of their costs; the place as it is given is always one.
-    let mut good: Vec<(usize, f64, [f64; 3])> =
-        all.into_iter().enumerate().filter(|(_, (c, _))| *c <= limit).map(|(k, (c, x))| (k, c, x)).collect();
-    good.sort_by(|a, b| (a.0 != 0).cmp(&(b.0 != 0)).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+    all.retain(|(k, c, _)| *k == 0 || *c <= limit);
+    all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     let mut out: Vec<(usize, [f64; 3])> = Vec::new();
     let mut left = 0u32;
     // Root mean squares of loose places.
-    let mut loose: Vec<f64> = Vec::new();
-    for (k, cost, x) in good {
+    let mut loose: Vec<(f64, f64)> = Vec::new();
+    for (k, cost, x) in all {
+        let turned = |a: f64| Ok::<_, FitError>(f::sin(0.5 * (x[2] - a))?.abs());
         let mut new = true;
         if play(&some, curve, &x)? > MAX_PLAY {
+            // The same place but for a slide along itself, or for a turn of a round curve.
             let rms = f::sqrt(cost / some.len() as f64)?;
-            new = !loose.iter().any(|r| (r - rms).abs() <= SAME * rms + FORM_FLOOR);
-            loose.push(rms);
+            for (r, a) in &loose {
+                let same = (r - rms).abs() <= SAME * rms + FORM_FLOOR;
+                new = new && !(same && (round || turned(*a)? < 1e-3));
+            }
+            loose.push((rms, x[2]));
         }
         for (_, y) in &out {
-            let turn = f::sin(0.5 * (x[2] - y[2]))?.abs();
-            new = new && !(turn < 1e-3 && (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-3);
+            new = new && !(turned(y[2])? < 1e-3 && (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-3);
         }
-        if new && out.len() < MAX_PLACES {
+        if !new {
+            continue;
+        }
+        if out.len() < MAX_PLACES {
             out.push((k, x));
-        } else if new {
-            left = left.saturating_add(1);
+            continue;
+        }
+        left = left.saturating_add(1);
+        if let Some(last) = out.last_mut().filter(|_| k == 0) {
+            *last = (k, x);
         }
     }
     // Among equal zones the first place counts: the given one, then that with the least turn.
-    out.sort_by_key(|(k, _)| *k);
-    Ok((out.into_iter().map(|(_, x)| x).collect(), left))
+    let mut keyed = Vec::with_capacity(out.len());
+    for (k, x) in out {
+        keyed.push((k != 0, 1.0 - f::cos(x[2])?, x));
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2[2].total_cmp(&b.2[2])));
+    Ok((keyed.into_iter().map(|(_, _, x)| x).collect(), left, round))
 }
 
 /// How far the curve can be from its place while the points move across it by one (step 4).
@@ -546,22 +680,20 @@ pub fn fit_mz_curve(
     let [u, v, _] = map.forward([g[0], g[1], 0.0])?;
     let points: Vec<V2> = q.chunks_exact(3).filter_map(|p| Some([*p.first()?, *p.get(1)?])).collect();
 
-    let (places, mut left_out) =
-        if free { starts(&points, &curve, [u, v], &lp, *pts)? } else { (vec![[u, v, 0.0]], 0) };
+    let (places, mut left_out, round) =
+        if free { starts(&points, &curve, [u, v], &lp, *pts)? } else { (vec![[u, v, 0.0]], 0, false) };
     let gate = map.forward_length(options.gate)?;
     let size = cheb::size(q)?;
     let mut best: Option<Tried> = None;
     let (mut refused, mut iterations, mut searched) = (None, 0u32, 0u32);
     for x in &places {
         let tried = if free {
-            least_squares(&points, &curve, x, &lp.nlls).or_else(|e| {
-                // On the corners of a round curve the solver does not end; the place is good enough to start from.
-                if play(&points, &curve, x)? > MAX_PLAY {
-                    Ok(*x)
-                } else {
-                    Err(e)
-                }
-            })
+            // Where the solver does not end, as on the corners of a round curve, or ends higher, the place from
+            // the part of the points is good enough to search from.
+            match least_squares(&points, &curve, x, &lp.nlls) {
+                Ok(y) if cost(&points, &curve, &y)? <= cost(&points, &curve, x)? => Ok(y),
+                _ => Ok(*x),
+            }
         } else {
             Ok(*x)
         };
@@ -598,7 +730,9 @@ pub fn fit_mz_curve(
     }
     let (starts, agreed) = found.as_ref().map_or((0, 0), |f| (f.ended, f.agreed));
     let (critical_points, certified) = found.map_or((Vec::new(), None), |f| (f.band.contacts, f.band.certified));
-    let local_optimum_only = agreed < starts || left_out > 0;
+    // A closed curve that is nearly round is hardly held against turning, and its hollows can be finer than the scan.
+    let nearly_round = loose && nominal.closed && !round;
+    let local_optimum_only = agreed < starts || left_out > 0 || nearly_round;
     let mut certificate = certified.map(|c| c.into_certificate());
     if let Some(c) = certificate.as_mut().filter(|_| local_optimum_only) {
         c.set_local_optimum_only().map_err(|_| failed("cert_flag"))?;

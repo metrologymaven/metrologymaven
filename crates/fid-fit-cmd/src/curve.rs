@@ -193,7 +193,7 @@ pub(crate) fn result() -> (&'static str, CValue) {
     let shift = "Shift of the curve in `frame`, after the turn about its origin.";
     let all = vec![
         ("covered", saying(ratio(), "Part of the length of the curve that is within `gate` of a point.")),
-        ("loose", described("boolean", "The curve can move along itself, such as a line or a circle: `zone_width` holds, and the place is one of many that are as good, so do not use it.")),
+        ("loose", described("boolean", "The curve can move along itself, such as a line or a circle: the place is one of many that are as good, so do not use it. `zone_width` can be used as `optimum` and `local_optimum_only` say.")),
         ("shift", coordinates(2.0, length(), shift)),
         ("turn", saying(angle(), "Turn of the curve from u to v.")),
     ];

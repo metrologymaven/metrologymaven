@@ -336,6 +336,11 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         for key in ["origin", "u", "v"] {
             vector::<3>(frame, key)?;
         }
+        let (u, v) = (vector::<3>(frame, "u")?, vector::<3>(frame, "v")?);
+        let dot = |a: &[f64; 3], b: &[f64; 3]| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+        if (dot(&u, &u) - 1.0).abs() > 1e-12 || (dot(&v, &v) - 1.0).abs() > 1e-12 || dot(&u, &v).abs() > 1e-12 {
+            return Err(wrong("the frame is not of two unit vectors square to each other"));
+        }
         let off = exactly(o.get("off_plane"), "off_plane", &["max", "min"])?;
         if number(off, "min")? > number(off, "max")? {
             return Err(wrong("off_plane has its limits the wrong way round"));

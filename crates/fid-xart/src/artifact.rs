@@ -164,7 +164,9 @@ fn check_result(call: &Call, stdout: &[u8]) -> Result<Digest, String> {
     if m.contains_key("optimum") {
         json::string(m, "optimum")?;
     }
-    if m.contains_key("kernel") && json::string(m, "kernel")? != UNRELEASED {
+    // The kernel's own query has its digest as the output.
+    let own = call.algorithm.starts_with("kernel.") && !m.contains_key("kernel");
+    if !own && json::string(m, "kernel")? != UNRELEASED {
         json::digest(m, "kernel")?;
     }
     let mut rest = m.clone();

@@ -219,6 +219,9 @@ pub fn fit_error(e: &FitError) -> BusError {
             fid_fit::ls_parab::DEFAULT_MAX_AXIS_U_RAD,
             fid_fit::ls_torus::DEFAULT_MAX_AXIS_U_RAD,
         )),
+        FitError::MultiStartFailed { .. } => {
+            unmet(&format!("{m}: a given value that does not suit the points is a usual reason"))
+        }
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
         FitError::NonFinite { .. }
         | FitError::Subnormal { .. }
@@ -238,7 +241,6 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::FlaggedFit { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }
-        | FitError::MultiStartFailed { .. }
         | FitError::NotConverged { .. } => unmet(&m),
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }

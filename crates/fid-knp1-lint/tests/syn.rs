@@ -482,6 +482,24 @@ fn a_name_of_another_module_is_no_cycle() {
         let out = one(src);
         assert!(out.findings.iter().any(|f| f.rule == Rule::ParseResolve), "{src}: {:?}", out.findings);
     }
+    // Such a name can be a float type that another file or module defines: its comparisons stay a finding.
+    for src in [
+        "use crate::S;\npub fn g(x: f64) -> f64 { S::max(x, 1.0) }\n",
+        "use crate::S;\npub fn g(x: f64) -> f64 { S::clamp(x, 0.0, 1.0) }\n",
+        "mod t { pub type F = f64; }\nmod a { use super::t::F as t; pub fn g(x: f64) -> f64 { t::max(x, 1.0) } }\n",
+    ] {
+        assert!(one(src).findings.iter().any(|f| f.line == 2), "{src}");
+    }
+    for (name, call, rule) in [
+        ("env", "e::var(\"X\")", Rule::Env),
+        ("fs", "e::read(\"X\")", Rule::IoFs),
+        ("time", "e::Instant::now()", Rule::Clock),
+        ("thread", "e::spawn(g)", Rule::Thread),
+    ] {
+        let src = format!("use std as e;\nmod a {{ use super::e::{name} as e;\nfn f() {{ {call}; }} }}\n");
+        let out = one(&src);
+        assert!(out.findings.iter().any(|f| f.rule == rule && f.line == 3), "{src}: {:?}", out.findings);
+    }
     // And so is what such a name stands for in the module that it comes from.
     for (src, rule) in [
         ("use std::f64 as S;\nmod a { use super::S; fn f(x: f64) -> f64 { S::sqrt(x) } }\n", Rule::Libm),

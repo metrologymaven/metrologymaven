@@ -544,13 +544,15 @@ impl Config {
     }
 }
 
-/// Whether the target of a binding `name` starts, in another module of the crate, with that name: `super::name`,
-/// `crate::name`, or `super::name::item` with a module named like the item. `self::name` is the binding itself: a cycle.
-fn names_itself_elsewhere(target: &[String], name: &str) -> bool {
+/// For a binding `name` whose target starts, in another module of the crate, with that name, what follows it:
+/// nothing in `super::name` and `crate::name`, and the item in `super::name::item`, with a module named like the item.
+/// `self::name` is the binding itself: a cycle.
+fn names_itself_elsewhere<'t>(target: &'t [String], name: &str) -> Option<&'t [String]> {
     let supers = target.iter().take_while(|x| *x == "super").count();
     let from =
         if supers > 0 { supers } else { usize::from(target.first().is_some_and(|x| x == "crate" || x == "$crate")) };
-    from > 0 && target.get(from).is_some_and(|x| x == name)
+    let (first, after) = target.get(from..)?.split_first()?;
+    (from > 0 && first == name).then_some(after)
 }
 
 fn plain_ident(s: &str) -> bool {
@@ -1467,9 +1469,15 @@ impl<'a> Scan<'a> {
                         // `use a::a;`: the root of the target is the module, not the binding.
                         if n == p || t.first() == Some(root) {
                             out.push(n);
-                        } else if names_itself_elsewhere(t, root) {
+                        } else if let Some(after) = names_itself_elsewhere(t, root) {
                             // `use super::S;` and `use crate::S;` name the `S` of another module. Should this file
-                            // bind that one too, its targets are among those of `root`, which are all followed.
+                            // bind that one too, the other targets of `root` are what it stands for there.
+                            let rest: Vec<String> = after.iter().chain(p.iter().skip(1)).cloned().collect();
+                            for other in ts.iter().filter(|o| *o != t && !after.is_empty()) {
+                                work.push((other.iter().chain(&rest).cloned().collect(), d + 1));
+                            }
+                            // It can be a float type that another file names, which nothing here shows.
+                            overflow |= rest.last().is_some_and(|l| patterns(P::FloatMethod).any(|(_, pat)| l == pat));
                             if n.first().is_some_and(|r| r == "super") {
                                 out.push(n);
                             } else {

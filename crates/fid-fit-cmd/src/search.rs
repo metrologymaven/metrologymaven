@@ -226,7 +226,9 @@ pub(crate) fn check(
         }
         let Some(CValue::Obj(start)) = one.get("start") else { return Err(wrong("a start has no parameters")) };
         for key in exactly(Some(&CValue::Obj(start.clone())), "the parameters of a start", &wanted)?.keys() {
-            number(start, key)?;
+            if number(start, key)? <= 0.0 && matches!(key.as_str(), "focal" | "major_r" | "minor_r") {
+                return Err(wrong("a start has a size that is not greater than 0"));
+            }
         }
     }
     let (keys, pair, free): (&[&str], _, &[(&str, &str, &str)]) = if c.torus() {
@@ -254,6 +256,10 @@ pub(crate) fn check(
     let n = stats.n as f64;
     if n <= fitted {
         return Err(wrong("there are too few points"));
+    }
+    let diagnostics = o.get("diagnostics");
+    if !matches!(diagnostics, Some(CValue::Obj(d)) if d.get("rank") == Some(&CValue::Num(fitted))) {
+        return Err(wrong("the rank is not the number of the parameters that were fitted"));
     }
     let sigma = stats.rms * (n / (n - fitted)).sqrt();
     if !near(number(u, "sigma")?, sigma, 1e-6 * sigma + 1e-9 * plane_rms) {

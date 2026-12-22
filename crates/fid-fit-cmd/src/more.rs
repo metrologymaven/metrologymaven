@@ -702,7 +702,9 @@ pub(crate) fn check_dish(feature: &fid_fit::contract::FittedFeature, params: &Me
     }
     if given.get("axis") != Some(&CValue::Null) {
         let axis = fid_fit::contract::unit_direction(vector(given, "axis")?).map_err(|_| wrong("no direction"))?;
-        if axis != *d && axis.map(|x| -x) != *d {
+        // The feature has it normalised once more, which can move the last bit.
+        let off = |sign: f64| axis.iter().zip(d).any(|(a, d)| (sign * a - d).abs() > 1e-15);
+        if off(1.0) && off(-1.0) {
             return Err(wrong("the axis is not the given one"));
         }
     }

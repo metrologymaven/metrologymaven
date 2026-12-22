@@ -608,6 +608,42 @@ fn more_places_than_are_searched() {
     }
 }
 
+/// Nearly round cams with lobes of some micrometres, turned by more and by less than a step of the scan: the zone is
+/// that at the planted place or narrower, or the fit says that it may not be.
+#[test]
+fn nearly_round_cams() {
+    let (n, count) = (720usize, 100usize);
+    let mut marked = 0;
+    for (lobes, e) in [(4.0, 3e-6), (3.0, 1e-5), (3.0, 3e-5), (2.0, 1e-4)] {
+        let corners: Vec<[f64; 2]> = (0..n)
+            .map(|i| TAU * i as f64 / n as f64)
+            .map(|a| (a, 0.05 + e * (lobes * a).cos() + 0.3 * e * a.sin()))
+            .map(|(a, r)| [r * a.cos(), r * a.sin()])
+            .collect();
+        for turn in [0.0f64, 0.01, 0.1, 1.0] {
+            let form = |j: usize| 0.03 * e * ((j * j) as f64).sin();
+            let p: Vec<f64> = (0..count)
+                .flat_map(|j| {
+                    let t = (j as f64 + 0.37) * n as f64 / count as f64;
+                    let (i, part) = (t as usize, t.fract());
+                    let (a, b) = (corners[i % n], corners[(i + 1) % n]);
+                    let at = TAU * t / n as f64;
+                    let x = a[0] + part * (b[0] - a[0]) + form(j) * at.cos();
+                    let y = a[1] + part * (b[1] - a[1]) + form(j) * at.sin();
+                    [turn.cos() * x - turn.sin() * y, turn.sin() * x + turn.cos() * y, 0.0]
+                })
+                .collect();
+            let planted = 2.0 * (0..count).map(|j| form(j).abs()).fold(0.0, f64::max);
+            let nominal = Nominal { corners: corners.clone(), closed: true };
+            let pts = PointsView::new(&p, None).unwrap();
+            let m = fit_mz_curve(&pts, &mz(), &nominal, &CurveOptions::new(3e-3), None).unwrap();
+            assert!(m.width <= planted * (1.0 + 1e-3), "{lobes} {e} {turn}: {:e} {planted:e}", m.width);
+            marked += usize::from(m.local_optimum_only);
+        }
+    }
+    assert!((1..16).contains(&marked), "{marked}");
+}
+
 /// Curves that move along themselves have a zone and no place; and a gate that is wide by mistake.
 #[test]
 fn curves_with_play() {
@@ -735,7 +771,7 @@ const PINS: [&str; 4] = [
     "sha256:895c0e8c78b7610f479c022a1d8d1b2f8f743067f8fc70ad6026a3c3e7ac4b10",
     "sha256:3c1c499636b44f176e788bc1bf6c08ac1d7cf651dac7977e0651c748cdbca309",
     "sha256:fa5f6a6b26def8c9d4169599cc804f7dced6dd32039efb2736ef30794787f84d",
-    "sha256:8d7f77bd891d6d6cdbf9056b5593441e057da6ca48722de4fd78cdb8399484c6",
+    "sha256:92ed35a6193c3ebc4fc120d986bb3a27f0ab3eac9e0a723a5e236129e8115fc0",
 ];
 
 /// `cargo test --release -p fid-fit --test mz_ext -- --ignored --nocapture`

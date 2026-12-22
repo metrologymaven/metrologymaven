@@ -908,6 +908,13 @@ fn dishes() {
         let e = fit(c, &st, &more).unwrap_err();
         assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
     }
+    // Any direction can be given: the feature has it but for the last bit, and the value passes its own check.
+    for k in 0..60 {
+        let k = f64::from(k);
+        let given = v3([0.003 * (k * 1.7).sin(), 0.016 * (k * 2.3).cos(), 1.0 + 0.01 * k]);
+        let body = fit(c, &st, &[("axis", given)]).unwrap();
+        value_of(&body).unwrap();
+    }
     // Given values that are far off are answered by the points: no fault of the program.
     for more in [
         vec![("focal", n(1e-4))],

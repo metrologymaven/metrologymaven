@@ -54,7 +54,7 @@ use crate::ls_cyl::CERT_MARGIN;
 pub const VERSION: (u32, u32, u32) = (1, 0, 0);
 /// The seed when the caller gives none.
 pub const DEFAULT_SEED: u64 = 0;
-/// Most points of the multi-start, an even stride; more are fitted once, from its best outcome.
+/// Most points of the multi-start ([`init::some_of`]); more are fitted once, from its best outcome.
 pub const START_POINTS: usize = 4096;
 /// Most points of the search for the direction.
 pub const SCAN_POINTS: usize = 256;
@@ -774,6 +774,7 @@ pub fn fit_paraboloid(
         let b = &out.best;
         let (e1, e2) = init::basis(b.d)?;
         let fr = Frame { p0: b.c, a: b.d, e1, e2 };
+        pts.go_on()?;
         Some(rounds(q, fr, layout, layout.free([0.0, 0.0, 0.0, 0.0, 0.0, b.k]), &params.nlls)?)
     } else {
         None
@@ -798,6 +799,11 @@ pub fn fit_paraboloid(
     let mut diagnostics = FitDiagnostics::from_nlls(&best.last);
     diagnostics.iterations = best.iterations;
     let result = FitResult::assemble(&feature, residuals, diagnostics, None, id())?;
+    // The one of the feature, which has been normalised once more: up to the last bit that of a given axis.
+    let axis = match result.feature {
+        FittedFeature::Paraboloid { d, .. } => d,
+        _ => axis,
+    };
 
     let normal = data_shape(&c)?.axes[2];
     let flat = q.chunks_exact(3).map(|p| red::dot(p, &normal)).collect::<Result<Vec<_>, _>>()?;
