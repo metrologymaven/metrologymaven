@@ -47,7 +47,8 @@ The registry commands that create a semantic selection from a JSON query and re-
 - **REQ-GEO.SEL.QUERY.CMD-004** If evaluation fails (`unresolved_reference`, `domain_mismatch`, `unsupported_predicate`, `frame_mismatch`), then the command shall fail with that error and journal nothing; a re-evaluation failure shall leave the selection stale with the error recorded.
 - **REQ-GEO.SEL.QUERY.CMD-005** Re-targeted replay of a program containing `geo.query_selection@1` on a new target shall re-evaluate the stored query on the new target and journal the new digests (CONSTITUTION §4 re-targeted mode).
 - **REQ-GEO.SEL.QUERY.CMD-006** If the answer has no members, or another number than expected, then both commands shall refuse with the numbers and journal nothing. Expected is the number that the caller names; without one, `geo.reevaluate_selection@1` expects as many as the selection has.
-- **REQ-GEO.SEL.QUERY.CMD-007** When a query is asked of another element, the system shall put the new element in the place of the old one wherever the query names it.
+- **REQ-GEO.SEL.QUERY.CMD-007** When a query is asked of another element, the system shall put the new element in the place of the old one wherever the query names it, by its element or by the ID of the body. If the query names a selection on the old element, then the system shall refuse and name that selection.
+- **REQ-GEO.SEL.QUERY.CMD-008** A selection that was made from other selections shall be stale when one of them is stale or holds other members than it did.
 
 ## Acceptance criteria
 
@@ -58,14 +59,17 @@ The registry commands that create a semantic selection from a JSON query and re-
 - **AC-5** (replay) Given the AC-1 journal, exact replay gives `IDENTICAL`; re-targeted replay on the second scan gives the AC-2 index set.
 - **AC-6** Given the generated manifest, then both tools are named tools (W2; agents write to their branch) and the `query` parameter schema is the GRAMMAR v1 schema.
 - **AC-7** (error path) Given a selection by a query on one part, when the same question finds another number on the next part, or nothing, then the refusal names both numbers, and naming the new number as expected makes the selection.
-- **AC-8** Given a CAD group in a query, when the group gets another face, then the selection is stale, no command uses it, and the group cannot be deleted.
+- **AC-8** Given a CAD group in a query, when the group gets another face, then the selection is stale, no command uses it, nothing that was made from it is fresh, and the group cannot be deleted.
+- **AC-9** Given selections that lead to one another in more than a million ways, then one call looks at each of them once.
 
 ## Design
 
 - **Registry command(s):** `geo.query_selection@1` W2 `{ target: ElementRef, query: SelectionQueryJson, expected_count? }` → `{ selection, target, target_digest, domain, query_digest, index_digest, count }`; `geo.reevaluate_selection@1` W2 `{ selection: SelectionRef, target?: ElementRef, expected_count? }` → same shape. The ID of a selection comes from its target and its query, so the same question of the same element is the same selection. A CAD predicate may name the body by its element or by the ID of the body itself. Lengths need a target in a frame without a scale.
 - **Data structures:** semantic selection element `{ query_canonical, query_digest, target, target_digest, index_set }` registered through GEO.TYPES.REG; providers implemented over CORE and GEO.CAD.GROUP state.
 - **Algorithm:** parse and canonicalise, resolve target, build `EvalContext` with providers, evaluate, register the selection and its dependency edges, journal.
-- **Errors:** `empty_answer`, `count_changed`, `no_query` (the selection was not made by a query), `bad_query`, `query_limit`, `bad_quantity`, `unresolved_reference`, `domain_mismatch`, `unsupported_predicate`, `frame_mismatch`, `stale_selection`, `not_found`.
+- **Fresh or stale:** one function decides it for every command that takes a selection. A selection by a query keeps a digest of what its answer was made from, one that was combined or grown a digest of its sources. Selections of older projects have no digest of their sources; they are stale when a source is.
+- **Size:** the canonical form of a query, which has the SI bits of every quantity, may have at most 64 KiB.
+- **Errors:** `names_old_part`, `empty_answer`, `count_changed`, `no_query` (the selection was not made by a query), `bad_query`, `query_limit`, `bad_quantity`, `unresolved_reference`, `domain_mismatch`, `unsupported_predicate`, `frame_mismatch`, `stale_selection`, `not_found`.
 - **Determinism:** D0.
 - **Performance budget:** adapter overhead under 5 ms plus evaluation time [unverified].
 - **Crate:** `fid-geo-cmd` (L2 command crate).
@@ -81,6 +85,7 @@ The registry commands that create a semantic selection from a JSON query and re-
 ## Open questions
 
 - As built (2026-12-22), without `built_in`: both commands run in the shipped program and on the composed host. Missing are the fixture `proj_cloud` with attributes (AC-1, AC-2: no command imports a point cloud yet), recomputing by `CORE.DEP` (REQ-003, D-111) and replay on another target (REQ-005, AC-5, `CORE.RPL`). CAD bodies come only from a host; no command of the shipped program imports one.
+- `invert` and growing by rings need the number of faces and are refused for selections of faces. `near` stops between two predicates when the caller cancels, not within one.
 - This P0 leaf depends on the P1b leaves GEO.SEL.QUERY.NEAR, GEO.SEL.QUERY.CAD, GEO.CAD.GROUP and GEO.CAD.TOPO.CMD for its CAD and distance wiring; in P0 it ships with those providers disabled. If reviewers prefer, the wiring could move to a separate P1b command leaf.
 - GEO.CAD.GROUP is implemented in `fid-geo-cmd` and depends on CORE, but its node ID does not end in `.CMD`; under the amended CONSTITUTION §2.1 its layer placement may need a review (not changed here).
 
