@@ -35,7 +35,7 @@ impl SettingsSchema for Declared {
         }
         // What the schema of a setting does not say; the reader of it would refuse the value later.
         if key == ROOTS_KEY {
-            Roots::from_value(value).map_err(|e| SchemaError::BadValue(e.to_string()))?;
+            Roots::check_value(value).map_err(|e| SchemaError::BadValue(e.to_string()))?;
         }
         if key == CATALOG_PATH_KEY {
             catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k))

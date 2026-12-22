@@ -1793,7 +1793,7 @@ mod tests {
         let s = state();
         let events = [group(&s, ID)];
         let err = s.outputs("agent/x/1", &events).unwrap_err();
-        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+        assert_eq!((err.code().as_str(), err.reason()), ("precondition", "capability_missing"));
         assert_eq!(s.outputs("agent/x/1", &[]).unwrap(), []);
         assert_eq!(s.outputs(WORKING_BRANCH, &events).unwrap().len(), 1);
 

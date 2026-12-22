@@ -565,6 +565,12 @@ pub struct Roots {
     roots: BTreeMap<RootId, Root>,
 }
 
+/// Whether `v` is a value of [`ROOTS_KEY`] that can be used, before somebody stores or locks it.
+/// It gives no roots: those come from the settings only.
+pub fn check_value(v: &CValue) -> Result<(), RootsError> {
+    Roots::parse_value(v).map(|_| ())
+}
+
 impl Roots {
     /// Reads the value of [`ROOTS_KEY`]: an array of `{id, kind, path, extensions?}`. The whole
     /// value is refused on any error: unknown field, malformed or duplicate ID, unknown kind, a
