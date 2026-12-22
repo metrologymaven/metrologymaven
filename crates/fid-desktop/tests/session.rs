@@ -575,7 +575,10 @@ fn every_coloured_scan_has_its_own_key() {
         keep(name, &shown);
         let ax = session.ax_tree(&shown.frame).unwrap();
         let text = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
-        let line = |id: &str| Some((text(id)?, text(&format!("{id}_bin_2"))?.split(':').next()?.to_string()));
+        // The middle of the scale, which every key has.
+        let middle = |id: &str| text(&format!("{id}_bin_8")).and(text(&format!("{id}_bin_4")));
+        let middle = |id: &str| middle(id).or_else(|| text(&format!("{id}_bin_2")));
+        let line = |id: &str| Some((text(id)?, middle(id)?.split(':').next()?.to_string()));
         assert!(text("key_missing").is_none());
         assert_eq!(text("key_sign").as_deref(), Some("Plus: outside the other scan. Minus: inside"));
         // Each key lies over the view, beside the others.
@@ -604,7 +607,7 @@ fn every_coloured_scan_has_its_own_key() {
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
     // Undo takes back showing, hiding and the second map, one after the other. Without its map the second scan has
     // the usual scale, to 2 mm here.
-    let usual = of("Right", "-1.5000 to -1.0000");
+    let usual = of("Right", "-0.5000 to 0.5000");
     for want in [vec![left.clone()], vec![own(&left), own(&right)], vec![own(&usual), own(&left)]] {
         session.submit("journal.undo@1", obj(&[])).unwrap();
         assert_eq!(keys(&mut session, "two-keys-undone"), want);

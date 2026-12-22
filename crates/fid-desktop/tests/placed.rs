@@ -175,11 +175,41 @@ fn the_key_says_where_a_sign_means_nothing() {
     let (sheet, _) = compared(&mut session);
     assert!(lines(&mut session, "placed-signed", "_unsigned").is_empty(), "the method normal has a sign everywhere");
     let smooth = commit(&mut session, "mesh.smooth@1", &[("mesh", s(&sheet)), ("max_displacement", V::Num(0.0002))]);
+    // Against another scan the direction of its surface gives the sign at the edge too.
     compare(&mut session, "compare.surface_actual@1", &sheet, &smooth, "none");
-    assert_eq!(
-        lines(&mut session, "placed-open", "_unsigned"),
-        ["At the edge of the other scan every value counts as plus"]
-    );
+    assert!(lines(&mut session, "placed-open-scan", "_unsigned").is_empty());
+    let field = compare(&mut session, COMPARE, &sheet, &smooth, "none");
+    let said = "At the edge of the open target every value counts as plus";
+    assert_eq!(lines(&mut session, "placed-open", "key_unsigned"), [said]);
+    session.activate(&format!("viz.tree/{field}"));
+    let sign = lines(&mut session, "placed-open-details", "details/sign");
+    assert!(sign[0].starts_with("Sign: Plus: ") && sign[0].ends_with(said), "{sign:?}");
+}
+
+/// Colours stay where they were computed, so a later fit does not move them: that is said, and what to do.
+#[test]
+fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
+    let (_project, mut session, [block, scan, _]) = parts("placed-held");
+    let smooth = |session: &mut Session, by: f64| {
+        commit(session, "mesh.smooth@1", &[("mesh", s(&scan)), ("max_displacement", V::Num(by))])
+    };
+    let (first, second) = (smooth(&mut session, 0.0002), smooth(&mut session, 0.0001));
+    compare(&mut session, COMPARE, &first, &block, "none");
+    let (before, other) = (lowest(&session, &first), lowest(&session, &second));
+    // A relative without colours goes with the newest fit.
+    fit(&mut session, &second, &block);
+    let ax = see(&mut session, "placed-held-relative");
+    assert!((lowest(&session, &first) - before).abs() < 1e-9);
+    is_at(&session, &second, other - 0.3);
+    let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
+    assert!(has(&ax, "was moved onto block.3mf") && has(&ax, "Made before the last fit: compare again"));
+    let own = fit(&mut session, &first, &block);
+    let ax = see(&mut session, "placed-held");
+    assert!(has(&ax, "The picture still shows the older comparison") && !has(&ax, "was moved onto"));
+    assert!((lowest(&session, &first) - before).abs() < 1e-9);
+    compare(&mut session, COMPARE, &first, &block, &own);
+    is_at(&session, &first, before - 0.3);
+    assert!(!has(&see(&mut session, "placed-held-again"), "Made before the last fit"));
 }
 
 /// One colour then means two things in one picture.

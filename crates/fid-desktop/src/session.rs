@@ -132,6 +132,10 @@ struct Key3d {
     /// The alignment of the comparison has changed since, and whether there were doubts about it.
     outdated: bool,
     doubtful: bool,
+    /// There is a newer alignment of the two.
+    newer_fit: bool,
+    /// Distances were taken straight out from the target, and not to its nearest place.
+    straight: bool,
     /// It was compared with a target, and not with another scan.
     against_target: bool,
     /// The highest and the lowest deviation as text, and their places.
@@ -154,7 +158,7 @@ fn fingerprint(scene: &Scene) -> u64 {
 
 /// Whether two sets of keys stand for the same colours on the same elements.
 fn same_colours(a: &[Key3d], b: &[Key3d]) -> bool {
-    let of = |k: &Key3d| (k.element.clone(), k.field.clone(), k.rows.clone(), k.outdated);
+    let of = |k: &Key3d| (k.element.clone(), k.field.clone(), k.rows.clone(), k.outdated, k.newer_fit);
     a.iter().map(of).eq(b.iter().map(of))
 }
 
@@ -280,18 +284,18 @@ struct ViewportText {
     small: MessageId,
     /// What plus and minus mean, against a target and against another scan.
     sign: [MessageId; 2],
-    /// Where the sign says nothing, against a target and against another scan.
-    unsigned: [MessageId; 2],
+    /// Where the sign says nothing.
+    unsigned: MessageId,
     /// The other keys have other scales, and what a key without room leaves out.
     other_scale: MessageId,
     more: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
     searching: MessageId,
-    /// A comparison that is out of date, and one in a doubtful alignment.
-    doubt: [MessageId; 2],
+    /// A comparison that is out of date, one in a doubtful alignment, and one with a newer alignment.
+    doubt: [MessageId; 3],
     /// What is said of points that found nothing of the target, and the names of the extremes beside them.
-    not_judged: [MessageId; 3],
+    not_judged: [MessageId; 4],
     judged: [MessageId; 2],
     /// The count outside the limits, the highest and the lowest deviation.
     worst: [MessageId; 3],
@@ -938,7 +942,7 @@ impl Session {
     fn tell_fit(&mut self) {
         let Some(frame) = &self.frame else { return };
         let Some(fit) = self.fitted.and_then(|id| frame.fits.iter().find(|f| f.id == id)) else { return };
-        let said = fits::told(fit, &lock(&self.tree), self.text.as_ref());
+        let said = fits::told(frame, fit, &lock(&self.tree), self.text.as_ref());
         self.fitted = None;
         self.say(&said);
     }
@@ -1032,6 +1036,8 @@ impl Session {
                     against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
                     limits,
+                    newer_fit: self.frame.iter().any(|w| w.fits.iter().any(|fit| fits::is_newer(w, &f, fit))),
+                    straight: f.straight,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
                     doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
                     // A point without a value is neither inside nor outside.
@@ -1677,7 +1683,7 @@ impl Session {
         // A key that hides much of the part, or does not fit, says less.
         let room = frame.viewports.first().map(|v| (pixels(v.rect), scale.to_bits()));
         let said = |k: &Key3d| {
-            let notes = [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.doubtful];
+            let notes = [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.newer_fit, k.doubtful];
             format!("{} {} {} {notes:?}", k.field, k.rows.len(), k.scan)
         };
         let keys = lock(&self.chrome).keys.iter().map(said).collect::<Vec<_>>();
@@ -1827,8 +1833,10 @@ impl Session {
             let extent = extent.and_then(|(_, _, e)| e.clone());
             let id = Uuid::parse(&row.entity_id).ok();
             let file = id.and_then(|id| self.frame.as_ref()?.files.get(&id).cloned());
-            let fit = id.and_then(|id| self.frame.as_ref()?.fits.iter().find(|f| f.id == id));
-            let fit = fit.map(|fit| fits::told(fit, &tree, self.text.as_ref()));
+            let fit = self.frame.as_ref().and_then(|frame| {
+                let fit = frame.fits.iter().find(|f| Some(f.id) == id)?;
+                Some(fits::told(frame, fit, &tree, self.text.as_ref()))
+            });
             Selected { row: row.clone(), label, file, fit, state, made, from, caveats, extent }
         });
         *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
@@ -1864,16 +1872,15 @@ impl Session {
                 };
                 lines.push(("tolerance", limits));
                 let count = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
-                if f.unsigned_edge {
-                    lines.push(("sign", say("desktop.key.unsigned_target", &Args::new())));
-                }
                 let args =
                     Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
                 lines.push(("missing", say("desktop.details.missing_of", &args)));
                 if f.no_match > 0 {
                     let args = Args::new().with_ui_number("count", count(f.no_match)).with_text("unit", f.unit());
                     let args = args.with_text("limit", f.text(f.search_m).unwrap_or_default());
-                    let both = ["desktop.key.not_judged", "desktop.key.search_further"].map(|id| say(id, &args));
+                    let straight = f.straight;
+                    let advice = if straight { "desktop.key.search_nearest" } else { "desktop.key.search_further" };
+                    let both = ["desktop.key.not_judged", advice].map(|id| say(id, &args));
                     lines.push(("not_judged", both.join(". ")));
                 }
                 // Also where the key is too small to say it.
@@ -1919,6 +1926,17 @@ impl Session {
         let limits = mapped.is_some_and(|f| f.limits.are_known());
         let id = if limits { "desktop.details.no_decision_limits" } else { "desktop.details.no_decision" };
         lines.push(("decision", say(id, &Args::new())));
+        // What a small key leaves out.
+        if let Some(f) = mapped {
+            let scans = made.is_some_and(|m| m.command.starts_with("compare.surface_actual"));
+            let mut sign = vec![if scans { "desktop.key.sign_scan" } else { "desktop.key.sign_target" }];
+            sign.extend(f.unsigned_edge.then_some("desktop.key.unsigned_target"));
+            let sign = sign.iter().map(|id| say(id, &Args::new())).collect::<Vec<_>>();
+            lines.push(("sign", sign.join(". ")));
+            for (name, e) in ["highest", "lowest"].into_iter().zip(&f.extremes) {
+                lines.extend(f.text(e.value).ok().map(|value| (name, value)));
+            }
+        }
         lines
     }
 
@@ -2941,16 +2959,17 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         nominal: msg("desktop.key.nominal")?,
         small: msg("desktop.key.small")?,
         sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
-        unsigned: [msg("desktop.key.unsigned_target")?, msg("desktop.key.unsigned_scan")?],
+        unsigned: msg("desktop.key.unsigned_target")?,
         other_scale: msg("desktop.key.other_scale")?,
         more: msg("desktop.key.more")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
-        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
+        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?, msg("desktop.key.newer_fit")?],
         not_judged: [
             msg("desktop.key.not_judged")?,
             msg("desktop.key.search_further")?,
             msg("desktop.key.not_judged_short")?,
+            msg("desktop.key.search_nearest")?,
         ],
         judged: [msg("desktop.key.highest_judged")?, msg("desktop.key.lowest_judged")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
@@ -3081,7 +3100,11 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
         };
         // Before the colours, what makes them unfit to judge by.
-        for (is, name, message) in [(key.outdated, "outdated", 0), (key.doubtful, "doubtful", 1)] {
+        for (is, name, message) in [
+            (key.outdated, "outdated", 0),
+            (key.newer_fit && !key.outdated, "newer_fit", 2),
+            (key.doubtful, "doubtful", 1),
+        ] {
             if let (true, Some(message)) = (is, text.doubt.get(message)) {
                 line(ui, &format!("{id}_{name}"), ui.message(message, &Args::new()));
             }
@@ -3115,8 +3138,10 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         // Points that found nothing can be the worst of the part, so they are never left out.
         if let Some((count, limit)) = &key.not_judged {
             let args = Args::new().with_ui_number("count", whole(*count)).with_text("limit", limit);
-            let said = if level < 3 { &text.not_judged[..2] } else { &text.not_judged[2..] };
-            for (i, message) in said.iter().enumerate() {
+            let [whole, further, short, nearest] = &text.not_judged;
+            let advice = if key.straight { nearest } else { further };
+            let said = if level < 3 { vec![whole, advice] } else { vec![short] };
+            for (i, message) in said.into_iter().enumerate() {
                 line(
                     ui,
                     &format!("{id}_not_judged_{i}"),
@@ -3136,7 +3161,7 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             let of = usize::from(!key.against_target);
             line(ui, &format!("{id}_sign"), ui.message(&text.sign[of], &Args::new()));
             if key.unsigned_edge {
-                line(ui, &format!("{id}_unsigned"), ui.message(&text.unsigned[of], &Args::new()));
+                line(ui, &format!("{id}_unsigned"), ui.message(&text.unsigned, &Args::new()));
             }
         }
         // Without limits no colour says that the part is good.
@@ -3230,6 +3255,8 @@ mod tests {
             limits: Some([Some("-0.1".into()), None]),
             outside: Some([3, 40]),
             outdated: true,
+            newer_fit: false,
+            straight: false,
             doubtful: true,
             extremes: Vec::new(),
         }];

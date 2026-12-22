@@ -25,6 +25,8 @@ pub struct Fit {
     /// It was made only to start from, or fits badly.
     pub coarse: bool,
     pub poor_fit: bool,
+    /// Its place in the history of the project, to tell what is newer.
+    pub at: usize,
 }
 
 fn text<'a>(v: &'a CValue, key: &str) -> Option<&'a str> {
@@ -67,8 +69,26 @@ impl Fit {
             max_abs_m: number("max_abs_m"),
             coarse: is("coarse"),
             poor_fit: is("poor_fit"),
+            at: 0,
         })
     }
+}
+
+/// The place in the history of the project of every comparison and alignment.
+pub(super) fn places(view: &dyn StateView) -> BTreeMap<Uuid, usize> {
+    let mut out = BTreeMap::new();
+    for (at, (_, event)) in view.project_events().iter().enumerate() {
+        let body = event.body();
+        if let Some(CValue::Arr(made)) = member(body, "project_outputs") {
+            out.extend(made.iter().filter_map(|o| Some((Uuid::parse(text(o, "element")?).ok()?, at))));
+        }
+        // An event of the alignments names the one that it made or changed.
+        if let Some(id) = member(body, "data").and_then(|d| text(d, "entity")).and_then(|id| Uuid::parse(id).ok()) {
+            // A later change of another kind does not make it newer.
+            out.entry(id).or_insert(at);
+        }
+    }
+    out
 }
 
 /// The file that each element of the project was read from, by its name.

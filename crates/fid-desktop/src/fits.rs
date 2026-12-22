@@ -55,6 +55,44 @@ enum Body {
     From(Uuid),
 }
 
+/// What each body was put onto and how; none for one whose place is not known any more.
+#[derive(Default)]
+struct Onto(BTreeMap<Body, Option<(Body, Transform)>>);
+
+impl Onto {
+    /// Puts a body somewhere, unless it has a place already or would stand on itself in the end.
+    fn put(&mut self, body: Body, place: Option<(Body, Transform)>) {
+        if self.0.contains_key(&body) {
+            return;
+        }
+        let mut at = place.map(|(target, _)| target);
+        while let Some(target) = at {
+            if target == body {
+                return;
+            }
+            at = self.0.get(&target).copied().flatten().map(|(next, _)| next);
+        }
+        self.0.insert(body, place);
+    }
+
+    /// Where each stands in the end, in the frame of the one that all others stand on.
+    fn places(&self) -> BTreeMap<Body, Transform> {
+        let still = Transform::Rigid(Rigid::IDENTITY);
+        let mut out = BTreeMap::new();
+        for body in self.0.keys() {
+            let (mut at, mut whole) = (*body, still);
+            while let Some((target, pose)) = self.0.get(&at).copied().flatten() {
+                let Ok(next) = pose.compose(&whole) else { break };
+                (at, whole) = (target, next);
+            }
+            if whole != still {
+                out.insert(*body, whole);
+            }
+        }
+        out
+    }
+}
+
 /// Where each scan is moved to: a coloured one as it was compared, any other by its newest usable alignment.
 /// Each stands where it was put on what it was put onto, wherever that stands itself.
 #[derive(PartialEq)]
@@ -68,45 +106,25 @@ impl Moves {
     pub fn of(frame: &DisplayFrame) -> Self {
         let coloured = frame.fields.iter().map(|f| f.element).collect();
         let mut out = Self { of: BTreeMap::new(), from: beginnings(&frame.made), coloured };
-        // What each body was put onto and how, the comparisons on show first and the newest of each first. None
-        // for one whose place is not known any more.
-        let mut onto: BTreeMap<Body, Option<(Body, Transform)>> = BTreeMap::new();
-        let mut put = |body: Body, onto_: Option<(Body, Transform)>| {
-            if onto.contains_key(&body) {
-                return;
-            }
-            // Two that were put onto each other: the newer one says which of them stands still.
-            let mut at = onto_.map(|(target, _)| target);
-            while let Some(target) = at {
-                if target == body {
-                    return;
-                }
-                at = onto.get(&target).copied().flatten().map(|(next, _)| next);
-            }
-            onto.insert(body, onto_);
-        };
-        for field in frame.fields.iter().rev() {
+        let mut onto = Onto::default();
+        // Colours belong to the place in which they were computed. Of two parts that were put onto each other the
+        // newer comparison or alignment says which stands still.
+        let mut places: Vec<_> = Vec::new();
+        for field in frame.fields.iter() {
             let against = frame.made.iter().rfind(|m| m.element == field.field).and_then(|m| m.from.get(1));
             let place = against.zip(field.placed).map(|(target, pose)| (out.body(target), pose));
-            put(Body::Coloured(field.element), place);
-            put(Body::From(out.start(&field.element)), place);
+            places.push(((true, field.at), Body::Coloured(field.element), place));
+            places.push(((false, field.at), Body::From(out.start(&field.element)), place));
         }
-        for fit in frame.fits.iter().rev().filter(|f| is_usable(f)) {
+        for fit in frame.fits.iter().filter(|f| is_usable(f)) {
             if let (Some(measured), Some(target), Some(pose)) = (&fit.measured, &fit.reference, fit.pose) {
-                put(Body::From(out.start(measured)), Some((out.body(target), pose)));
+                places.push(((false, fit.at), Body::From(out.start(measured)), Some((out.body(target), pose))));
             }
         }
-        let bodies: Vec<Body> = onto.keys().copied().collect();
-        for body in bodies {
-            let (mut at, mut whole) = (body, Transform::Rigid(Rigid::IDENTITY));
-            while let Some((target, pose)) = onto.get(&at).copied().flatten() {
-                let Ok(next) = pose.compose(&whole) else { break };
-                (at, whole) = (target, next);
-            }
-            if whole != Transform::Rigid(Rigid::IDENTITY) {
-                out.of.insert(body, whole);
-            }
-        }
+        // The newest first, and of what is as new the last.
+        places.sort_by_key(|(order, _, _)| *order);
+        places.into_iter().rev().for_each(|(_, body, place)| onto.put(body, place));
+        out.of = onto.places();
         out
     }
 
@@ -170,8 +188,25 @@ fn turn(pose: &Transform, at: Point, normal: Point) -> Point {
     unit(sub(place(pose, tip), place(pose, at)))
 }
 
+/// Whether a comparison on show is older than a fit of the same scan to the same target: its colours stay where
+/// they were computed.
+pub(crate) fn is_newer(frame: &DisplayFrame, field: &MappedField, fit: &Fit) -> bool {
+    let from = beginnings(&frame.made);
+    let start = |id: &Uuid| from.get(id).copied().unwrap_or(*id);
+    let against = || frame.made.iter().rfind(|m| m.element == field.field).and_then(|m| m.from.get(1));
+    is_usable(fit)
+        && fit.at > field.at
+        && fit.measured.as_ref().is_some_and(|id| start(id) == start(&field.element))
+        && fit.reference.as_ref().zip(against()).is_some_and(|(a, b)| start(a) == start(b))
+}
+
+/// Whether the scan of a fit stays where an older comparison has coloured it.
+fn is_held(frame: &DisplayFrame, fit: &Fit) -> bool {
+    is_usable(fit) && frame.fields.iter().any(|f| Some(f.element) == fit.measured && f.at < fit.at)
+}
+
 /// What a fit came to, in a sentence: what stands on what now, and how far off it is.
-pub(crate) fn told(fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
+pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
     let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
     let (scan, target) = (name(fit.measured), name(fit.reference));
     let mm = |m: Option<f64>| m.map(|m| format!("{:.3}", m * 1000.));
@@ -185,6 +220,7 @@ pub(crate) fn told(fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
         }
         (false, ..) if fit.status == "ambiguous" => "desktop.fit.ambiguous",
         (false, ..) => "desktop.fit.not_usable",
+        _ if is_held(frame, fit) => "desktop.fit.held",
         (_, true, _) => "desktop.fit.coarse",
         (_, _, true) => "desktop.fit.poor",
         _ => "desktop.fit.done",
@@ -195,4 +231,38 @@ pub(crate) fn told(fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
         .with_text("usual", mm(fit.rms_m).unwrap_or_else(|| "?".into()))
         .with_text("most", mm(fit.max_abs_m).unwrap_or_else(|| "?".into()));
     say(text, id, &args)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A quarter turn about one axis and a shift.
+    fn turned(axis: usize, shift: Point) -> Transform {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut r = [[0.; 3]; 3];
+        (r[axis][axis], r[u][v], r[v][u]) = (1., -1., 1.);
+        Transform::Rigid(Rigid::new(r, shift).unwrap())
+    }
+
+    #[test]
+    fn what_stands_on_what_stands_on_something_follows_it() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|n| Body::From(Uuid::from_u128(n)));
+        let (first, second) = (turned(2, [1., 2., 3.]), turned(0, [10., 0., 0.]));
+        let mut onto = Onto::default();
+        onto.put(b, Some((a, first)));
+        onto.put(c, Some((b, second)));
+        // An older place is not taken, and nothing stands on itself.
+        onto.put(b, Some((d, second)));
+        onto.put(a, Some((c, second)));
+        onto.put(d, None);
+        let places = onto.places();
+        assert_eq!(places.keys().collect::<Vec<_>>(), [&b, &c]);
+        let p = [5., 6., 7.];
+        let on_b = place(&second, p);
+        assert_eq!(on_b, [15., -7., 6.]);
+        assert_eq!(place(&places[&c], p), place(&first, on_b));
+        assert_ne!(place(&places[&c], p), place(&second, place(&first, p)));
+    }
 }

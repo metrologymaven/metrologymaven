@@ -105,7 +105,9 @@ impl Found {
         let project = &snapshot.project;
         let Some(Element::Field { field, .. }) = project.elements.get(&f.field) else { return false };
         let made_with = field.provenance();
-        if made_with.method != Method::Shortest {
+        let entry = project.journal.iter().rfind(|e| e.outputs.iter().any(|(out, _)| *out == f.field));
+        // Against another scan the direction of its triangles gives the sign, at the edge too.
+        if made_with.method != Method::Shortest || entry.is_none_or(|e| e.command.to_string() == SCAN_TO_SCAN) {
             return false;
         }
         // Some of the faces of a closed body are open too.
@@ -117,7 +119,6 @@ impl Found {
         if let Some(open) = known() {
             return open;
         }
-        let entry = project.journal.iter().rfind(|e| e.outputs.iter().any(|(out, _)| *out == f.field));
         let inputs = entry.iter().flat_map(|e| &e.inputs).filter(|(id, d)| *id != f.element && *d == digest);
         let shape = inputs.filter_map(|(id, _)| project.elements.get(id)).next();
         let open = match shape {
@@ -196,16 +197,13 @@ fn to_nominal(snapshot: &Snapshot, id: &str, digest: &Digest) -> Option<Transfor
 /// Whether an edge of the mesh belongs to one triangle only. By the numbers of the vertices, as the comparison
 /// has it.
 fn is_open(mesh: &fid_geo_types::Mesh) -> bool {
-    let mut once = std::collections::HashSet::new();
+    let mut uses = std::collections::HashMap::<_, u32>::new();
     for [a, b, c] in mesh.triangles() {
         for (a, b) in [(a, b), (b, c), (c, a)] {
-            let edge = (a.min(b), a.max(b));
-            if !once.remove(&edge) {
-                once.insert(edge);
-            }
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
         }
     }
-    !once.is_empty()
+    uses.values().any(|n| *n == 1)
 }
 
 fn lines_of(mesh: &fid_geo_types::Mesh, ctx: &HandlerCtx) -> Result<Vec<NominalLine>, HandlerError> {

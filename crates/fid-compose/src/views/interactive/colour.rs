@@ -9,7 +9,7 @@ use fid_overlay::cmap::{
     shade::{shade_field, Class, KeyBand, Limits, Pattern, Shade, NO_DATA_POINT},
     spec::{to_band_set, Catalogue, ColorMapSpec, Resolution},
 };
-use fid_scan_cmp::DevStatus;
+use fid_scan_cmp::{DevStatus, Method};
 use fid_view::draw::{cross, dot, sub, unit, Paint, Point, Rgb};
 
 /// Two faces that meet at more than this angle keep separate normals (cosine of 40 degrees).
@@ -37,6 +37,10 @@ pub struct MappedField {
     /// The distances have no sign at the edge of what it was compared with, because that is an open surface: every
     /// value there is positive.
     pub unsigned_edge: bool,
+    /// The distances were taken straight out from the surface, and not to the nearest place.
+    pub straight: bool,
+    /// The place of the comparison in the history of the project, to tell what is newer.
+    pub at: usize,
     /// All samples, with and without a deviation.
     pub samples: u64,
     /// The tolerance limits that the colours show.
@@ -272,6 +276,8 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             no_match: field.statuses().iter().filter(|s| **s == DevStatus::NoMatch).count() as u64,
             search_m: field.provenance().max_distance_m,
             unsigned_edge: false,
+            straight: field.provenance().method == Method::Normal,
+            at: 0,
             samples,
             limits: shading.limits,
             outside,
