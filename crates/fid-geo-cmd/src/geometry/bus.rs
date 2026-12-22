@@ -319,7 +319,7 @@ impl Handler for Adapter {
         }
         let id = ctx.principal().id().as_str().to_owned();
         let principal = if ctx.principal().kind() == fid_types::PrincipalKind::Agent {
-            FramePrincipal::Agent { id, branch: self.branch.clone() }
+            FramePrincipal::Agent { id, branch: ctx.commit_branch().unwrap_or(&self.branch).to_owned() }
         } else {
             FramePrincipal::Human { id }
         };

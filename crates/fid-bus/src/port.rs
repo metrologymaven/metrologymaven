@@ -54,8 +54,8 @@ use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, U
 use crate::handler::{Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId, SessionId,
-    SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId,
+    SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -274,8 +274,27 @@ impl SessionHost {
             .write()
             .and_then(|mut table| table.open_session(label))
             .map_err(|e| self.api_error(&e, ApiStage::Session))?;
-        let channel = LocalChannel { kind, os_user: self.os_user.clone(), key, grant: None, review_branch: None };
+        let channel =
+            LocalChannel { kind, os_user: self.os_user.clone(), client: None, key, grant: None, review_branch: None };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
+    }
+
+    /// Opens an `mcp` port, as [`SessionHost::open`] does, whose session is the agent configured
+    /// as `client` (CORE.BUS.ROUTE REQ-001: its commits go to `agent/<client>/<n>`). The trusted
+    /// host names the agent, from its own configuration and never from what a client says of
+    /// itself. A name that reduces to nothing is `validation/bad_branch_name` and opens no port.
+    pub fn open_agent(
+        self: &Arc<Self>,
+        label: SessionId,
+        client: ClientId,
+        bus: Arc<LocalBus>,
+    ) -> Result<LocalPort, ApiError> {
+        crate::route::reduce_client_name(client.as_str()).map_err(|e| self.api_error(&e, ApiStage::Session))?;
+        let mut port = self.open(PortKind::Mcp, label, bus)?;
+        if let Some(channel) = &mut port.channel {
+            channel.client = Some(client);
+        }
+        Ok(port)
     }
 
     /// The number of sessions of this host that hold a live upgrade grant.
@@ -312,6 +331,8 @@ impl fmt::Debug for SessionHost {
 struct LocalChannel {
     kind: PortKind,
     os_user: OsUser,
+    /// The agent name the host configured, only on a port of [`SessionHost::open_agent`].
+    client: Option<ClientId>,
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
@@ -325,6 +346,7 @@ impl Channel for LocalChannel {
     fn authenticated_identity(&self) -> Option<Identity> {
         let mut identity = Identity::new(PrincipalId::from(&self.os_user));
         identity.os_user = Some(self.os_user.clone());
+        identity.client_id = self.client.clone();
         Some(identity)
     }
 

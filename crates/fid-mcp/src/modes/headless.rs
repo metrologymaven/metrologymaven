@@ -1,0 +1,65 @@
+//! Headless mode: a session in this process, with no window (spec node `AUTO.MCP.MODES.HEADLESS`).
+//!
+//! A surface never opens a project or links the bus, so the composition root does both behind
+//! [`HeadlessHost`]. It takes the write lock if that is free, and otherwise opens the project
+//! read-only and says who holds the lock. The lock lives in the transport, which the session drops
+//! when it ends, whatever ended it.
+
+use super::{run_session, shown, Access, EmbeddedSurface, ModeFailure, ModeTransport, Options, EXIT_FAILED};
+use crate::session::McpTransport;
+use std::io::{Read, Write};
+
+/// What the composition root opened for a session.
+#[derive(Debug)]
+pub struct Opened<T> {
+    /// Reaches the bus as the agent. Dropping it releases the project and its lock.
+    pub transport: T,
+    pub access: Access,
+    /// The `<n>` of `agent/<client>/<n>`, the branch that the first commit of the session creates.
+    pub branch_index: u64,
+}
+
+/// Opens the project of a headless session.
+pub trait HeadlessHost {
+    type Transport: McpTransport;
+
+    /// Opens `project`, a well formed handle, or no project, for the agent called `agent`.
+    fn open(self, project: Option<&str>, agent: &str) -> Result<Opened<Self::Transport>, ModeFailure>;
+}
+
+/// The access of a session whose project another process has open for writing.
+pub fn locked_by(pid: Option<u32>, host: Option<&str>) -> Access {
+    let reason = match (pid, host) {
+        (Some(pid), Some(host)) => format!("process {pid} on {} holds its write lock", shown(host)),
+        (Some(pid), None) => format!("process {pid} holds its write lock"),
+        _ => "another process holds its write lock and has not recorded which it is".to_string(),
+    };
+    Access::ReadOnly { reason }
+}
+
+/// Runs one headless session over `input` and `output`. `reason` says why the mode was chosen. The
+/// profile is checked before the project is opened, and both before anything is written.
+pub fn run<H, R, W>(
+    host: H,
+    surface: &EmbeddedSurface,
+    options: &Options,
+    reason: &str,
+    input: R,
+    output: &mut W,
+) -> Result<(), ModeFailure>
+where
+    H: HeadlessHost,
+    R: Read + Send + 'static,
+    W: Write,
+{
+    let profile = surface.profile(options.server.as_deref())?;
+    if let Some(project) = &options.project {
+        super::check_project(project)?;
+    }
+    let opened = host.open(options.project.as_deref(), &options.agent_name)?;
+    if opened.branch_index == 0 {
+        return Err(ModeFailure::new("invalid_config", EXIT_FAILED, "the host named no branch for the agent"));
+    }
+    let transport = ModeTransport::new(opened.transport, opened.access, surface, &profile);
+    run_session(surface, options, transport, opened.branch_index, ("headless", reason), input, output)
+}

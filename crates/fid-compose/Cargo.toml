@@ -76,6 +76,12 @@ fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
 fid-unc = { path = "../fid-unc" }
 
+# AUTO.MCP.MODES: the sessions of AI clients that `fid mcp` serves. Layer services.
+fid-mcp = { path = "../fid-mcp" }
+# SIGINT, SIGTERM and the Windows console events end a session of `fid mcp` in order
+# (REQ-AUTO.MCP.MODES.HEADLESS-006), with no `unsafe` here.
+ctrlc = { version = "3", features = ["termination"] }
+
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
 # features through fid-ctrl). Windows: the SID of the process token through fid-ctrl-acl (the
@@ -91,8 +97,6 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
-# AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
-fid-mcp = { path = "../fid-mcp" }
 
 [lints]
 workspace = true

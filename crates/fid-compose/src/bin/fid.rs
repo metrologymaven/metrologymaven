@@ -30,12 +30,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const CANON: &str = "canon.canonicalize@1";
-const MCP_HELP: &str = "\
-fid mcp: Model Context Protocol host subcommand (AUTO.MCP)
-
-USAGE:
-    fid mcp --help    Print this help
-";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -102,20 +96,7 @@ fn main() -> ExitCode {
                 let mut stderr = std::io::stderr().lock();
                 fid_cli::ctrl::run(&rest, &env, &mut stdout, &mut stderr).into()
             }
-            "mcp" => {
-                if rest.is_empty() || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
-                    print!("{MCP_HELP}");
-                    ExitCode::SUCCESS
-                } else {
-                    let msg = format!("unknown mcp option `{}`", rest[0]);
-                    if rest.iter().any(|a| a == "--json") {
-                        emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None))
-                    } else {
-                        eprintln!("error: {msg}");
-                        Fx::Usage.into()
-                    }
-                }
-            }
+            "mcp" => fid_compose::mcp::run(&rest),
             other => {
                 eprintln!("error: unknown host subcommand `{other}`");
                 Fx::Usage.into()

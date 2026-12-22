@@ -1906,7 +1906,8 @@ impl Bus {
                     self.handle.router.review_branch(call.channel)?
                 } else {
                     None
-                });
+                })
+                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -1964,13 +1965,13 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?.with_review_branch(
-            if principal.kind() == PrincipalKind::Agent {
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?
+            .with_review_branch(if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
                 None
-            },
-        );
+            })
+            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;

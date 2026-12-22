@@ -293,6 +293,7 @@ impl fmt::Debug for EntryReservation {
 pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
+    commit_branch: Option<String>,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -316,6 +317,7 @@ impl HandlerCtx {
             seed,
             cancel,
             review_branch: None,
+            commit_branch: None,
             reservation: Arc::default(),
             session: channel.session().number(),
         })
@@ -358,6 +360,17 @@ impl HandlerCtx {
     /// router. A read never reserves a branch or infers one from a client name.
     pub fn review_branch(&self) -> Option<&str> {
         self.review_branch.as_ref().map(|b| b.as_str())
+    }
+
+    /// The branch the route stage chose for what this call commits (CORE.BUS.ROUTE), also when
+    /// that is an agent branch its first entry has yet to create. `None` for a read.
+    pub fn commit_branch(&self) -> Option<&str> {
+        self.commit_branch.as_deref()
+    }
+
+    pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {
+        self.commit_branch = branch.map(str::to_owned);
+        self
     }
 
     pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {

@@ -376,7 +376,7 @@ fn sanitize_branch_client(agent_name: &str) -> String {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
-        } else if (ch == '-' || ch == '_' || ch == ' ') && !prev_dash {
+        } else if !prev_dash {
             slug.push('-');
             prev_dash = true;
         }
@@ -471,7 +471,7 @@ pub struct SessionCatalog {
     by_command: BTreeMap<CommandId, usize>,
 }
 
-fn manifest_major(v: &CValue) -> Option<u32> {
+pub(crate) fn manifest_major(v: &CValue) -> Option<u32> {
     match v {
         CValue::U64(n) => u32::try_from(*n).ok(),
         CValue::I64(n) => u32::try_from(*n).ok(),

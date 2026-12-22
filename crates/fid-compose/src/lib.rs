@@ -14,6 +14,7 @@
 //!   shipped code;
 //! - [`HostConnector`]: the targets of the command line (`AUTO.CLI.TARGET.HEADLESS`) over the
 //!   in-process host;
+//! - [`mcp`]: `fid mcp`, the sessions of AI clients (`AUTO.MCP.MODES`), over the in-process host;
 //! - the `fid` executable (bin target `fid`).
 //!
 //! Surfaces never compose a bus: `fid-cli` and `fid-mcp` link no CORE crate but the bus API
@@ -27,6 +28,7 @@ mod compose;
 mod host;
 pub mod inspection;
 mod interop;
+pub mod mcp;
 pub mod presence;
 mod quality;
 mod quality_io;

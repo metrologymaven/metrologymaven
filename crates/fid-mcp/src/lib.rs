@@ -25,6 +25,7 @@
 pub mod adapter;
 pub mod disclosure;
 pub mod framing;
+pub mod modes;
 pub mod profiles;
 pub mod session;
 pub mod skills;
