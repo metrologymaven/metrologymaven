@@ -271,6 +271,13 @@ fn until(session: &mut fid_desktop::Session, what: &str, mut done: impl FnMut(&m
     }
 }
 
+/// The accessibility tree of the panels alone, which takes much less time than a 3D picture.
+fn panels(session: &mut fid_desktop::Session) -> fid_shell::AxTree {
+    let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
+    let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
+    session.ax_tree(&frame).unwrap()
+}
+
 /// A command that takes long: the window goes on, says what runs, and can stop it.
 #[test]
 fn a_long_command_leaves_the_window_free_and_can_be_cancelled() {
@@ -301,14 +308,12 @@ fn a_long_command_leaves_the_window_free_and_can_be_cancelled() {
     let camera = session.camera().live;
     session.drag(fid_desktop::session::Drag::Orbit, 30., 0.);
     assert_ne!(session.camera().live, camera);
-    let shown = see(&mut session, "long-running");
-    let ax = session.ax_tree(&shown.frame).unwrap();
+    let ax = panels(&mut session);
     assert!(ax.get_str("viz.viewport/running").unwrap().name.contains(" s"));
     // Nothing else starts meanwhile, and the window says why.
     session.open_palette();
     assert_eq!(session.dialog(), None);
-    let shown = see(&mut session, "long-wait");
-    let ax = session.ax_tree(&shown.frame).unwrap();
+    let ax = panels(&mut session);
     assert!(ax.get_str("viz.viewport/running").unwrap().name.starts_with("Wait"));
     assert!(session.is_waiting(), "the command ended before it could be cancelled");
     assert!(session.activate("viz.viewport/cancel"));

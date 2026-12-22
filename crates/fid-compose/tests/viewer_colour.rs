@@ -85,6 +85,10 @@ fn a_mapped_field_colours_the_measured_points_by_kernel_bins() {
     let counts: Vec<_> = legend.bands.iter().filter_map(|b| b.count).collect();
     assert_eq!(counts, [12, 36, 48, 36, 12]);
     let mapped = colours(&frame);
+    // All of one size, so that no mark covers a worse one; and no limits were given.
+    let points = &frame.scene.points.iter().find(|(e, _)| *e == id).unwrap().1;
+    assert!(points.iter().all(|p| p.size_px == points[0].size_px));
+    assert!(!legend.limits.are_known() && legend.limits().unwrap().is_none());
     // The deviations run from -0.55 mm to +0.55 mm in steps of 0.1 mm, one step per column.
     let bin = |x: usize| mapped[x];
     assert_eq!(distinct(&mapped), 5);

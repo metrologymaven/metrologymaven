@@ -25,6 +25,8 @@ pub struct MappedField {
     pub bands: Vec<KeyBand>,
     /// Samples without a deviation.
     pub no_data: u64,
+    /// The tolerance limits that the colours show.
+    pub limits: Limits,
 }
 
 /// One line of the key of a colour map. The edges are texts of the kernel's formatter
@@ -56,6 +58,14 @@ impl MappedField {
             _ => Unit::Mm,
         };
         FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision: Precision::Decimals(4), limits: None }
+    }
+
+    /// The limits as texts in the display unit; none when no tolerance was given.
+    pub fn limits(&self) -> Result<Option<[Option<String>; 2]>, BusError> {
+        let text = |x: Option<f64>| x.map(|x| format(x, &self.format()).map(|t| t.value)).transpose();
+        let both = || Ok([text(self.limits.lower)?, text(self.limits.upper)?]);
+        let both = self.limits.are_known().then(both).transpose();
+        both.map_err(|_: fid_num::NumError| invalid("InvalidColourMap"))
     }
 
     /// The key: one line per bin from the lowest to the highest, or five steps of a ramp.
@@ -172,6 +182,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             spec: spec.clone(),
             bands: shading.key,
             no_data: shading.no_data,
+            limits: shading.limits,
         });
     }
     Ok(out)

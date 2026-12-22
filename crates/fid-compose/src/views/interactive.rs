@@ -4,7 +4,7 @@ use super::*;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
-use fid_overlay::cmap::shade::{Pattern, Shade, NEIGHBOUR_COLOUR};
+use fid_overlay::cmap::shade::{Shade, NEIGHBOUR_COLOUR};
 use fid_pick::{Frame, Target, Targets};
 use fid_render::{
     headless::{render_offscreen, Options},
@@ -75,9 +75,11 @@ const BODY: [f32; 3] = [0.3, 0.65, 0.9];
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
+    // A map that the view hides colours nothing.
+    let mapped_view = targets.keys().any(|id| colours.contains_key(id));
     for (&entity, t) in targets {
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
-        let colour = if colours.is_empty() { BODY } else { colour::rgb(NEIGHBOUR_COLOUR) };
+        let colour = if mapped_view { colour::rgb(NEIGHBOUR_COLOUR) } else { BODY };
         // A field measured on other samples than these is not drawn on them.
         let samples = samples(&t.geometry);
         let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
@@ -87,8 +89,8 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
                 colour: tint(i).map_or(colour, colour::point),
-                // A point is too small for a pattern, so one without data is larger.
-                size_px: if tint(i).is_some_and(|s| s.pattern == Pattern::NoData) { 11 } else { 5 },
+                // All of one size: a larger mark for no data would cover worse ones.
+                size_px: 5,
             })
         };
         match &t.geometry {

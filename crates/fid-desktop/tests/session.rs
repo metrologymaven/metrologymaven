@@ -418,6 +418,8 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
     assert_eq!(name("key"), "Scan: Deviation from Nominal (mm)");
+    assert_eq!(name("key_limits"), "No tolerance given");
+    assert_eq!(name("key_worst"), "A triangle shows its worst corner");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
     let texts: Vec<String> = (0..5).map(|i| name(&format!("key_bin_{i}"))).collect();
     let ranges: Vec<&str> = texts.iter().map(|t| t.split(':').next().unwrap()).collect();
@@ -647,6 +649,8 @@ fn a_part_within_tolerance_stands_out_from_the_background() {
         session.settle();
         let shown = still(&mut session, &mut view, [1280, 800]);
         keep(&format!("in-tolerance-{theme:?}"), &shown);
+        // The same background in every theme.
+        assert_eq!(pixels_of(&shown)[2], [0xc8, 0xc8, 0xc8, 255]);
         // From the background down onto the dome, the first other pixel is much darker than both.
         let slot = shown.frame.viewports[0].rect;
         let (width, pixels) = (slot.right() as usize - slot.x as usize, pixels_of(&shown));
@@ -753,6 +757,8 @@ fn hiding_a_coloured_surface_shows_what_it_covered_and_one_press_shows_a_hidden_
     let mesh = session.scene().0.meshes[0].entity.to_string();
     session.activate(&format!("viz.tree/{mesh}/visibility"));
     assert_eq!(shown(&session), (0, 6));
+    // No map is shown, so nothing has the colour of a neighbour of one.
+    assert!(session.scene().0.points.iter().all(|(_, p)| p.iter().all(|s| s.colour == [0.3, 0.65, 0.9])));
     // One of its sources is hidden while it can be seen; with the colours back one press shows it.
     let source = session.scene().0.points[0].0.to_string();
     session.activate(&format!("viz.tree/{source}/visibility"));

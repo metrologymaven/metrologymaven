@@ -10,7 +10,9 @@ use crate::DesktopError;
 use crate::{names, triad};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, NO_DATA_COLOURS};
+use fid_compose::{
+    DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NO_DATA_COLOURS,
+};
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
 use fid_shell::{
@@ -91,6 +93,10 @@ struct Key3d {
     unit: &'static str,
     rows: Vec<KeyRow>,
     no_data: u64,
+    /// The field colours a surface, not points.
+    surface: bool,
+    /// The tolerance limits, or none when none were given.
+    limits: Option<[Option<String>; 2]>,
 }
 
 /// A call whose reply comes later.
@@ -134,6 +140,8 @@ struct ViewportText {
     cancel: MessageId,
     /// Title, above, at, below, up to, between, with a count, no value.
     key: [MessageId; 8],
+    /// No tolerance, a tolerance, and how a triangle is coloured.
+    limits: [MessageId; 3],
 }
 
 /// An open project, its panels and its camera. It draws nothing on a screen itself:
@@ -521,10 +529,21 @@ impl Session {
         for f in self.frame.iter().flat_map(|f| f.fields.iter()) {
             let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
                 || self.scene.points.iter().any(|(e, _)| *e == f.element);
-            if let Some(rows) = f.key().ok().filter(|_| shown) {
+            if let Some((rows, limits)) = f.key().ok().zip(f.limits().ok()).filter(|_| shown) {
+                let surface = self.scene.meshes.iter().any(|m| m.entity == f.element);
                 let (element, field) = (f.element.to_string(), f.field.to_string());
                 let (scan, name) = Default::default();
-                keys.push(Key3d { element, field, scan, name, unit: f.unit(), rows, no_data: f.no_data });
+                keys.push(Key3d {
+                    element,
+                    field,
+                    scan,
+                    name,
+                    unit: f.unit(),
+                    rows,
+                    no_data: f.no_data,
+                    surface,
+                    limits,
+                });
             }
         }
         chrome.keys = keys;
@@ -803,9 +822,9 @@ impl Session {
     /// The colour behind the scene.
     pub(crate) fn backdrop(&self) -> Result<fid_shell::Rgb8, DesktopError> {
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
-        // The band around zero is nearly white: behind a map the background is a step darker.
+        // Every map stands on the same background, whatever the theme (D-094).
         let mapped = !lock(&self.chrome).keys.is_empty();
-        Ok(tokens.color_of(if mapped { UiStyleToken::BorderSubtle } else { UiStyleToken::SurfaceSunken }))
+        Ok(hex(MAP_BACKGROUND).filter(|_| mapped).unwrap_or(tokens.color_of(UiStyleToken::SurfaceSunken)))
     }
 
     /// The element shown at a point of the viewport, in its pixels, at the live camera.
@@ -926,7 +945,9 @@ impl Session {
         let room = slot.w > side * 4. && slot.h > side * 2.;
         let at = Rect::new((slot.right() - side).round(), (slot.bottom() - side).round(), side, side);
         let colours = [UiStyleToken::StatusNonconforms, UiStyleToken::StatusConforms, UiStyleToken::BrandAccent];
-        let image = || triad::image(&self.camera.live, colours.map(|c| tokens.color_of(c)), side as u32);
+        // The colours of the theme are made for its own surfaces, not for the background of a map.
+        let plate = (!lock(&self.chrome).keys.is_empty()).then(|| tokens.color_of(UiStyleToken::SurfaceRaised));
+        let image = || triad::image(&self.camera.live, colours.map(|c| tokens.color_of(c)), plate, side as u32);
         (room && self.extent.is_some()).then(|| (at, image()))
     }
 
@@ -1684,6 +1705,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.count")?,
             msg("desktop.key.no_data")?,
         ],
+        limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
             ("edges", MeshDisplayMode::ShadedEdges, msg("desktop.view.mode_edges")?),
@@ -1793,6 +1815,18 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
         {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
             line(ui, &format!("{id}_no_data"), label);
+        }
+        // Without limits no colour says that the part is good.
+        let label = match &key.limits {
+            None => ui.message(&text.limits[0], &Args::new()),
+            Some([lower, upper]) => {
+                let or = |side: &Option<String>| side.clone().unwrap_or_else(|| "...".into());
+                ui.message(&text.limits[1], &Args::new().with_text("lower", or(lower)).with_text("upper", or(upper)))
+            }
+        };
+        line(ui, &format!("{id}_limits"), label);
+        if key.surface {
+            line(ui, &format!("{id}_worst"), ui.message(&text.limits[2], &Args::new()));
         }
     });
 }

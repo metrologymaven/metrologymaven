@@ -118,12 +118,13 @@ fn encode(c: V3) -> V3 {
 fn srgb(c: [u8; 3]) -> V3 {
     c.map(|c| f64::from(c) / 255.)
 }
-/// Normal, protan and deutan vision: the matrices of Machado and others (2009) at full severity,
+/// Normal, protan, deutan and tritan vision: the matrices of Machado and others (2009) at full severity,
 /// for linear light.
-const VISIONS: [[V3; 3]; 3] = [
+const VISIONS: [[V3; 3]; 4] = [
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
     [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
     [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+    [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
 ];
 /// CIE L*a*b* (D65) of linear light as a kind of vision sees it.
 fn lab(linear: V3, vision: [V3; 3]) -> V3 {
@@ -155,13 +156,16 @@ fn palettes() -> Vec<V3> {
     }
     out.into_iter().map(decode).collect()
 }
+fn far(v: [V3; 3], a: V3, b: V3) -> f64 {
+    let (a, b) = (lab(a, v), lab(b, v));
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+}
 /// The smallest difference (CIE 1976) between a colour and any palette in any vision.
 fn gap(linear: V3, palettes: &[V3]) -> f64 {
-    let far = |v, a: V3, b: V3| {
-        let (a, b) = (lab(a, v), lab(b, v));
-        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
-    };
-    VISIONS.iter().flat_map(|v| palettes.iter().map(move |p| far(*v, linear, *p))).fold(f64::INFINITY, f64::min)
+    gap_in(&VISIONS, linear, palettes)
+}
+fn gap_in(visions: &[[V3; 3]], linear: V3, palettes: &[V3]) -> f64 {
+    visions.iter().flat_map(|v| palettes.iter().map(move |p| far(*v, linear, *p))).fold(f64::INFINITY, f64::min)
 }
 /// The least difference that these tests accept. Adjacent bands of the shipped palettes differ by
 /// about as much, and 2 to 3 is the least that a person sees.
@@ -191,6 +195,59 @@ fn no_palette_comes_near_the_colours_for_no_data_and_for_a_neighbour() {
     // What was rejected before stays rejected: magenta with light grey, and the violet.
     let mean = decode(std::array::from_fn(|k| (srgb([0xc0, 0, 0xc0])[k] + srgb([0xe7; 3])[k]) / 2.));
     assert!(gap(mean, &palettes) < APART && gap(decode(srgb([0xa0, 0x80, 0xa8])), &palettes) < APART);
+}
+
+/// Behind a map: apart from the marks of no data, from the outline, from the band around zero and
+/// from a neighbour. Two palettes have colours nearer than the limit, above all in tritan vision, where
+/// no grey is further than 10 from all of them; the outline separates them.
+#[test]
+fn the_background_of_a_map_hides_nothing() {
+    let back = decode(srgb(MAP_BACKGROUND));
+    let least = |c: V3| VISIONS.iter().map(|v| far(*v, back, c)).fold(f64::INFINITY, f64::min);
+    let [a, b] = NO_DATA_COLOURS.map(|c| decode(srgb(c)));
+    let mean: V3 = std::array::from_fn(|k| (a[k] + b[k]) / 2.);
+    let marks = [("mean", mean), ("point", decode(srgb(NO_DATA_POINT))), ("first", a), ("second", b)];
+    let others =
+        [("outline", [0.02; 3]), ("zero", decode(srgb([0xf5; 3]))), ("neighbour", decode(srgb(NEIGHBOUR_COLOUR)))];
+    for (name, colour) in marks.into_iter().chain(others) {
+        println!("background and {name}: {:.1}", least(colour));
+        assert!(least(colour) >= APART, "{name}: {}", least(colour));
+    }
+    let (common, tritan) = (gap_in(&VISIONS[..3], back, &palettes()), gap_in(&VISIONS[3..], back, &palettes()));
+    println!("background and the palettes: {common:.1}, in tritan vision {tritan:.1}");
+    assert!(common >= 14.5 && tritan >= 8.4, "{common} {tritan}");
+}
+
+/// A triangle that stands for one corner of each kind, in every order of its corners.
+#[test]
+fn a_triangle_shows_the_worst_of_its_corners_in_any_order() {
+    let edges = ["-0.5", "-0.2", "0.2", "0.5"];
+    let values = [0.3, 0.9, NONE];
+    let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    for (limits, class) in [([Some(-0.25), Some(0.25)], Class::OutsideLimits), (FREE, Class::Beyond)] {
+        let samples = shaded(&edges, &values, limits).samples;
+        for order in orders {
+            let shown = Shade::worst(order.map(|i| samples[i])).unwrap();
+            assert_eq!((shown.class, shown.distance), (class, samples[1].distance));
+        }
+    }
+    let samples = shaded(&edges, &[0.3, 0.45, NONE], [Some(-0.1), None]).samples;
+    assert!(orders.iter().all(|o| Shade::worst(o.map(|i| samples[i])).unwrap().class == Class::NoData));
+    // Equally far on both sides of nominal: the same colour whatever comes first.
+    let samples = shaded(&edges, &[-0.3, 0.3], FREE).samples;
+    assert_ne!(samples[0].colour, samples[1].colour);
+    assert_eq!(Shade::worst([samples[0], samples[1]]), Shade::worst([samples[1], samples[0]]));
+}
+
+#[test]
+fn limits_are_told_and_a_limit_that_is_no_number_is_refused() {
+    assert!(!shaded(&["0", "0.1"], &[0.05], FREE).limits.are_known());
+    let given = shaded(&["0", "0.1"], &[0.05], [None, Some(0.08)]).limits;
+    assert!(given.are_known() && given.lower.is_none());
+    for bad in [f64::NAN, f64::INFINITY] {
+        let run = || shaded(&["0", "0.1"], &[0.05], [Some(bad), None]);
+        assert!(std::panic::catch_unwind(run).is_err(), "{bad}");
+    }
 }
 
 #[test]

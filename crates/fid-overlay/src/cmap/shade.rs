@@ -13,6 +13,9 @@ use fid_scan_cmp::band::{Binned, NO_DATA};
 pub const NO_DATA_COLOURS: [[u8; 3]; 2] = [[0, 0, 0], [0x60, 0x60, 0x60]];
 /// Both colours in one, for a mark too small for a pattern.
 pub const NO_DATA_POINT: [u8; 3] = [0x30, 0x30, 0x30];
+/// The background of every picture that shows a map, in every theme and in captures. It is far from
+/// the mark of no data, from the outline and from the band around zero.
+pub const MAP_BACKGROUND: [u8; 3] = [0xc8, 0xc8, 0xc8];
 /// A body without a map beside one that has a map.
 pub const NEIGHBOUR_COLOUR: [u8; 3] = [0x69, 0x2d, 0x3c];
 
@@ -50,8 +53,12 @@ pub struct Shade {
 }
 impl Shade {
     /// The sample that stands for several: the highest class, and within it the largest distance.
+    /// Two that are equally far on both sides of nominal are told apart by their colour, so the order
+    /// of the samples never counts.
     pub fn worst(samples: impl IntoIterator<Item = Self>) -> Option<Self> {
-        samples.into_iter().max_by(|a, b| a.class.cmp(&b.class).then(a.distance.total_cmp(&b.distance)))
+        samples
+            .into_iter()
+            .max_by(|a, b| a.class.cmp(&b.class).then(a.distance.total_cmp(&b.distance)).then(a.colour.cmp(&b.colour)))
     }
 }
 
@@ -62,6 +69,10 @@ pub struct Limits {
     pub upper: Option<f64>,
 }
 impl Limits {
+    /// Whether there is any limit.
+    pub fn are_known(self) -> bool {
+        self.lower.is_some() || self.upper.is_some()
+    }
     fn exclude(self, v: f64) -> bool {
         self.lower.is_some_and(|l| v < l) || self.upper.is_some_and(|u| v > u)
     }
@@ -86,6 +97,8 @@ pub struct Shading {
     /// The key, from the lowest to the highest.
     pub key: Vec<KeyBand>,
     pub no_data: u64,
+    /// The limits that were applied. A key says so when there are none.
+    pub limits: Limits,
 }
 
 /// Colours a field. `binned` is the kernel's result for the field and the edges of `spec`, and
@@ -103,7 +116,11 @@ pub fn shade_field(
     }
     let edges = bands.boundaries();
     let (Some(&low), Some(&high)) = (edges.first(), edges.last()) else { return Err(Error::InvalidField) };
-    if values.len() != binned.bins.len() || limits.lower.zip(limits.upper).is_some_and(|(l, u)| l > u) {
+    let known = [limits.lower, limits.upper];
+    if known.iter().flatten().any(|l| !l.is_finite())
+        || values.len() != binned.bins.len()
+        || limits.lower.zip(limits.upper).is_some_and(|(l, u)| l > u)
+    {
         return Err(Error::InvalidField);
     }
     // The table is the palette, then the two colours beyond it, then the neutral one.
@@ -163,5 +180,5 @@ pub fn shade_field(
         }
         key.push(end(high, Some(high), None, above)?);
     }
-    Ok(Shading { samples, key, no_data: binned.no_data_count })
+    Ok(Shading { samples, key, no_data: binned.no_data_count, limits })
 }

@@ -23,8 +23,8 @@ pub(crate) fn directions(camera: &Camera) -> [[f64; 3]; 3] {
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|axis| [dot(axis, right), dot(axis, up), dot(axis, forward)])
 }
 
-/// A square image with straight alpha, `side` pixels wide.
-pub(crate) fn image(camera: &Camera, colours: [Rgb8; 3], side: u32) -> Vec<u8> {
+/// A square image with straight alpha, `side` pixels wide, on a plate when `plate` has a colour.
+pub(crate) fn image(camera: &Camera, colours: [Rgb8; 3], plate: Option<Rgb8>, side: u32) -> Vec<u8> {
     let size = f64::from(side);
     let (middle, reach, letter, half) = (size / 2., size * 0.3, size * 0.05, size * 0.016);
     let mut axes: Vec<(f64, [u8; 3], Vec<[f64; 4]>)> = Vec::new();
@@ -39,7 +39,11 @@ pub(crate) fn image(camera: &Camera, colours: [Rgb8; 3], side: u32) -> Vec<u8> {
     }
     // The nearest axis last, so that it lies on top.
     axes.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out = vec![0; side as usize * side as usize * 4];
+    let ground = plate.map_or([0; 4], |c| {
+        let [r, g, b] = c.to_array();
+        [r, g, b, 255]
+    });
+    let mut out = ground.repeat(side as usize * side as usize);
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
         let at = [(i % side as usize) as f64 + 0.5, (i / side as usize) as f64 + 0.5];
         for (_, colour, lines) in &axes {
@@ -77,11 +81,13 @@ mod tests {
         (camera.eye_m, camera.target_m, camera.up) = ([0., 0., 1.], [0.; 3], [0., 1., 0.]);
         let red = |h: &str| Rgb8::parse_hex(h).unwrap();
         let colours = [red("#ff0000"), red("#00ff00"), red("#0000ff")];
-        let image = image(&camera, colours, 100);
+        let image = image(&camera, colours, None, 100);
         let at = |x: usize, y: usize| <[u8; 4]>::try_from(&image[(y * 100 + x) * 4..][..4]).unwrap();
         assert_eq!(at(70, 50), [255, 0, 0, 255]);
         assert_eq!(at(50, 30), [0, 255, 0, 255]);
         assert_eq!(at(30, 50)[3], 0);
         assert_eq!(at(5, 5)[3], 0);
+        let plate = super::image(&camera, colours, Some(red("#102030")), 100);
+        assert_eq!(plate[..4], [0x10, 0x20, 0x30, 255]);
     }
 }
