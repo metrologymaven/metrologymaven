@@ -40,7 +40,7 @@ pub fn main() {
         ["sleeper", ..] => sleeper(),
         ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
-        ["adversary", "--mcp-config", config, .., "--shell"] => {
+        ["adversary", "--mcp-config", config, "--prompt-file", _, "--shell", "--task", _, "--manifest", _] => {
             let args = ["journal", "list-branches", "--json"];
             assert!(Command::new("fid").args(args).stdout(Stdio::null()).status().unwrap().success());
             calls(config, 6, "x");

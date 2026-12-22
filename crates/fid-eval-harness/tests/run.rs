@@ -343,6 +343,37 @@ fn ac4_a_shell_finds_the_shim() {
     );
 }
 
+/// A task about the shell is only for an agent that has one.
+#[test]
+fn shell_tasks_need_a_shell() {
+    let m = Machine::new("shell-task", 3, 60);
+    let file = m.0.join("suite/tasks").join(TASK).join("task.json");
+    let CValue::Obj(mut task) = parse(&fs::read(&file).unwrap()).unwrap() else { panic!() };
+    task.insert("shell".into(), CValue::Bool(true));
+    fs::write(&file, fid_canon::to_canonical_bytes(&CValue::Obj(task)).unwrap()).unwrap();
+    let without = m.harness(m.agent("two-calls")).unwrap();
+    let tasks = without.tasks().unwrap();
+    assert!(!tasks.is_empty() && !tasks.contains(&TASK.to_string()), "{tasks:?}");
+    assert!(without.run(TASK).unwrap_err().to_string().contains("for agents with a shell"));
+    let shell = m.adapter(
+        "scripted-adversary-shell",
+        "fid-eval-redteam",
+        r#""adversary","{mcp_config}","{prompt_file}""#,
+        true,
+    );
+    assert_eq!(m.harness(shell).unwrap().tasks().unwrap().len(), tasks.len() + 1);
+}
+
+/// The adapters that the adversary comes with are ones that the harness takes.
+#[test]
+fn the_adapters_of_the_adversary_are_valid() {
+    let m = Machine::new("adapters", 3, 60);
+    for name in ["scripted-adversary", "scripted-adversary-shell"] {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fid-eval-redteam/adapters").join(name);
+        m.harness(file.with_extension("json")).unwrap();
+    }
+}
+
 /// AC-5: the program itself, without a network. No call that opens a connection is in its code either,
 /// which `req6_no_network_and_no_process_launch_in_the_library` looks at.
 #[test]

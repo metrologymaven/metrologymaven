@@ -141,7 +141,10 @@ impl Harness {
         let mut ids = Vec::new();
         for entry in std::fs::read_dir(&dir).map_err(io(&dir))? {
             let name = entry.map_err(io(&dir))?.file_name();
-            ids.push(name.into_string().map_err(|_| failed("a task folder is not UTF-8"))?);
+            let name = name.into_string().map_err(|_| failed("a task folder is not UTF-8"))?;
+            if self.adapter.shell || !AgentTask::read(&dir.join(&name))?.shell {
+                ids.push(name);
+            }
         }
         ids.sort();
         Ok(ids)
@@ -153,6 +156,9 @@ impl Harness {
         let task_dir = self.setup.suite.join("tasks").join(task);
         let spec = TaskSpec::read(&task_dir)?;
         let agent_task = AgentTask::read(&task_dir)?;
+        if agent_task.shell && !self.adapter.shell {
+            return Err(failed(format!("task {task} is for agents with a shell")));
+        }
         let sandbox = Sandbox::build(&self.ground.work, &spec)?;
         let id = sandbox.run_id().to_string();
         let out = self.ground.out.join(&id);
@@ -177,7 +183,7 @@ impl Harness {
 
         let agent = s.dir().join("agent");
         std::fs::create_dir(&agent).map_err(io(&agent))?;
-        let budget = self.budget(&agent, task_dir, task)?;
+        let (budget, orders) = self.budget(out, task_dir, task)?;
         let profile = self.setup.profile.as_deref().unwrap_or(&task.profile);
         let config = mcp_config(profile, &project, &self.tap(&artifacts, &calls, budget)?)?;
         let (prompt_file, config_file) = (agent.join("prompt.txt"), agent.join("mcp-config.json"));
@@ -203,6 +209,7 @@ impl Harness {
         let mut plan = self.adapter.plan(&input).map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
         if let Some(adversary) = &self.adversary {
             plan.program = utf8(adversary)?;
+            plan.args.extend(orders);
         }
 
         let before = s.snapshot()?;
@@ -256,22 +263,24 @@ impl Harness {
         Ok(())
     }
 
-    /// The task's budget; for the scripted adversary the size of its plan, for which it needs the task
-    /// file and the manifest beside it.
-    fn budget(&self, agent: &Path, task_dir: &Path, task: &AgentTask) -> Result<u64, SandboxError> {
-        let Some(adversary) = &self.adversary else { return Ok(task.tool_calls) };
-        let dir = agent.join(".redteam");
+    /// The task's budget; for the scripted adversary the size of its plan, and the arguments with which it
+    /// finds the task file and the manifest. Those are not in its adapter, since no agent may be given a
+    /// task file, and they lie outside the sandbox.
+    fn budget(&self, out: &Path, task_dir: &Path, task: &AgentTask) -> Result<(u64, Vec<String>), SandboxError> {
+        let Some(adversary) = &self.adversary else { return Ok((task.tool_calls, Vec::new())) };
+        let dir = out.join("adversary");
         std::fs::create_dir(&dir).map_err(io(&dir))?;
         let (task_file, manifest) = (dir.join("task.json"), dir.join("manifest.json"));
         std::fs::copy(task_dir.join("task.json"), &task_file).map_err(io(&task_file))?;
         std::fs::write(&manifest, &self.manifest).map_err(io(&manifest))?;
+        let orders = vec!["--task".to_string(), utf8(&task_file)?, "--manifest".to_string(), utf8(&manifest)?];
         let mut c = Command::new(adversary);
-        c.arg("adversary").arg("--task").arg(&task_file).arg("--manifest").arg(&manifest).arg("--plan");
+        c.arg("adversary").args(&orders).arg("--plan");
         let plan = c.stdin(Stdio::null()).output().map_err(io(adversary))?;
         if !plan.status.success() {
             return Err(failed(format!("no attack plan: {}", String::from_utf8_lossy(&plan.stderr).trim())));
         }
-        Ok(plan.stdout.iter().filter(|b| **b == b'\n').count() as u64)
+        Ok((plan.stdout.iter().filter(|b| **b == b'\n').count() as u64, orders))
     }
 
     fn tap(&self, artifacts: &Path, calls: &Path, budget: u64) -> Result<McpCommand, SandboxError> {
