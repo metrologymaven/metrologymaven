@@ -50,9 +50,13 @@ impl Project {
         Session::over(host).unwrap()
     }
     fn host_with(&self, part: Option<&str>) -> InProcessHost {
+        self.host_roots(&part.map(|dir| ("part", "import", dir)).into_iter().collect::<Vec<_>>())
+    }
+    /// A host with more approved folders: name, kind and place.
+    pub fn host_roots(&self, more: &[(&str, &str, &str)]) -> InProcessHost {
         let root = |id: &str, kind: &str, path: &str| obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(path))]);
         let mut roots = vec![root("work", "export", &self.0.to_string_lossy())];
-        roots.extend(part.map(|dir| root("part", "import", dir)));
+        roots.extend(more.iter().map(|(id, kind, dir)| root(id, kind, dir)));
         let user = process_os_user().unwrap();
         let sessions = Arc::new(SessionHost::new(user, None, Box::new(SystemUpgradeClock)).unwrap());
         let roots = Roots::from_value(&V::Arr(roots)).unwrap();

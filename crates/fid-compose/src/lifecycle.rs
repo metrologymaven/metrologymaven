@@ -133,6 +133,17 @@ fn add_recent(path: &Path, touched: &RecentProjects) -> std::io::Result<()> {
     write_recent(path, &recent)
 }
 
+/// Adds a project that is open under `handle` to the list in `path`, for a host that opens projects
+/// itself and keeps them open. Best effort: see the module documentation.
+pub(crate) fn remember(path: &Path, handle: &str, store: &fid_store::Store) {
+    let Ok(identity) = life::read_store_identity(store) else { return };
+    let now = fid_journal::append::Clock::now(&SystemClock).as_secs();
+    let mut touched = RecentProjects::new();
+    let label = life::read_project_label(store);
+    touched.record(handle, identity.project(), &label, life::format_utc_rfc3339(now));
+    let _ = add_recent(path, &touched);
+}
+
 // ------------------------------------------------------------------ handlers
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

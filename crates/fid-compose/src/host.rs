@@ -319,6 +319,8 @@ pub struct InProcessHost {
     composition: Composition,
     roots: Roots,
     catalog_settings: Option<PathBuf>,
+    /// Whether opened projects go on the list of recent ones.
+    remembers: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -382,6 +384,7 @@ impl InProcessHost {
             composition,
             roots,
             catalog_settings: None,
+            remembers: false,
         })
     }
 
@@ -417,6 +420,14 @@ impl InProcessHost {
     /// Whether the port is still open.
     pub fn is_port_open(&self) -> bool {
         self.port.is_some()
+    }
+
+    /// Puts the projects that this host opens on the user's list of recent projects, as
+    /// `project.open_project@1` does. For an application in which a person opens them; a command that
+    /// names its project with every call does not.
+    pub fn remembering(mut self) -> Self {
+        self.remembers = true;
+        self
     }
 
     /// The names of the folders in which projects can be made, as they were approved.
@@ -508,6 +519,7 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
+        let store = opened.scan_store();
         let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
@@ -530,6 +542,11 @@ impl InProcessHost {
             return Err(raw_path_refused());
         }
         self.project = Some(guard);
+        if let (true, ProjectRef::Handle(handle), Some(path)) =
+            (self.remembers, &project, self.composition.recent_projects())
+        {
+            crate::lifecycle::remember(path, handle, &store);
+        }
         Ok(())
     }
 

@@ -2,25 +2,40 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;
+use fid_compose::{InProcessHost, ProjectRef};
 use fid_desktop::input::{Key, Mods};
-use fid_desktop::start::START_PANEL_ID;
 use fid_desktop::view3d::View3d;
 use fid_desktop::{DesktopError, Session};
 use fid_shell::AxTree;
 use fid_store::OpenMode;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The start screen over the folder `work` of a project, with its own list of recent projects.
 fn start(base: &std::path::Path) -> Session {
+    start_with(base, &[])
+}
+fn start_with(base: &std::path::Path, more: &[(&str, &str, &str)]) -> Session {
     let host = |base: &PathBuf| Project(base.clone());
     let here = base.to_path_buf();
-    let opener = move |handle: &str, write: bool| -> Result<Session, DesktopError> {
+    let more_too: Vec<[String; 3]> = more.iter().map(|(a, b, c)| [a, b, c].map(|t| t.to_string())).collect();
+    let opener = move |handle: &str, write: bool| -> Result<InProcessHost, DesktopError> {
         let project = std::mem::ManuallyDrop::new(host(&here));
-        project.try_open(handle, if write { OpenMode::Write } else { OpenMode::Read })
+        let more: Vec<_> = more_too.iter().map(|[a, b, c]| (a.as_str(), b.as_str(), c.as_str())).collect();
+        let mut host =
+            project.host_roots(&more).with_recent_projects(here.join("user/recent.json")).unwrap().remembering();
+        let mode = if write { OpenMode::Write } else { OpenMode::Read };
+        let refused = |e: fid_compose::HostError| match e {
+            fid_compose::HostError::Bus(e) => (e.reason().to_string(), e.detail().to_string()),
+            other => (other.code().to_string(), other.to_string()),
+        };
+        let opened = host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(refused);
+        opened.map_err(|(code, detail)| DesktopError::Open { code, detail })?;
+        Ok(host)
     };
     let project = std::mem::ManuallyDrop::new(Project(base.to_path_buf()));
-    let host = project.host().with_recent_projects(base.join("user/recent.json")).unwrap();
-    Session::start_over(host, Box::new(opener)).unwrap()
+    let host = project.host_roots(more).with_recent_projects(base.join("user/recent.json")).unwrap();
+    Session::start_over(host, Arc::new(opener)).unwrap()
 }
 fn seen(session: &mut Session, name: &str) -> AxTree {
     let shown = still(session, &mut View3d::cpu(), [1000, 700]);
@@ -40,7 +55,7 @@ fn name(ax: &AxTree, id: &str) -> Option<String> {
 fn a_new_project_is_made_opened_and_offered_again() {
     let base = Project::new("start-new");
     let mut session = start(&base.0);
-    assert_eq!(session.dialog(), Some(START_PANEL_ID));
+    assert!(session.is_start());
     let ax = seen(&mut session, "start-empty");
     assert_eq!(name(&ax, "no_recent").as_deref(), Some("None yet"));
     // Without a name nothing is made, and it is said.
@@ -76,14 +91,111 @@ fn a_new_project_is_made_opened_and_offered_again() {
 #[test]
 fn a_file_to_import_leads_to_the_commands_that_import() {
     let base = Project::new("start-import");
+    // Without a folder to import from, the button would lead to a refusal.
     let mut session = start(&base.0);
+    let ax = seen(&mut session, "start-no-import");
+    assert!(name(&ax, "create_import").is_none() && name(&ax, "no_import").is_some());
+    let mut session = start_with(&base.0, &[("in", "import", env!("CARGO_MANIFEST_DIR"))]);
     typed(&mut session, "Part");
     session.activate("viz.start/create_import");
     let mut opened = session.open_chosen().unwrap();
     assert_eq!(opened.dialog(), Some(fid_shell::PALETTE_PANEL_ID));
     let shown = still(&mut opened, &mut View3d::cpu(), [1000, 700]);
     let ax = opened.ax_tree(&shown.frame).unwrap();
-    assert!(ax.iter().any(|n| n.name.to_lowercase().contains("import")));
+    let query = ax.iter().find(|n| n.id.as_str() == "viz.palette/query").unwrap();
+    assert!(format!("{query:?}").contains("import"), "{query:?}");
+}
+
+/// What a screen reader is offered, and what an old identifier can still ask for.
+#[test]
+fn nothing_but_the_start_screen_can_be_reached() {
+    let base = Project::new("start-alone");
+    let mut session = start(&base.0);
+    let ax = seen(&mut session, "start-alone");
+    let others = ["viz.viewport", "viz.rail", "viz.tree", "viz.results"];
+    assert!(ax.iter().all(|n| !others.contains(&n.id.panel_id())));
+    for widget in ["viz.viewport/commands", "viz.rail/import/start", "viz.tree/filter"] {
+        assert!(!session.accessible_action(widget, accesskit::Action::Click, None), "{widget}");
+        assert!(session.is_start() && session.dialog().is_none());
+    }
+    // A shortcut writes nothing into the name, and Escape closes nothing.
+    session.key(Key::Char('v'), Mods { command: true, ..Mods::default() });
+    session.key(Key::Escape, Mods::default());
+    assert!(name(&seen(&mut session, "start-alone"), "goes_to").is_none());
+}
+
+#[test]
+fn with_two_folders_the_person_chooses() {
+    let base = Project::new("start-two");
+    let second = Project::new("start-second");
+    let mut session = start_with(&base.0, &[("shared", "export", &second.0.to_string_lossy())]);
+    let ax = seen(&mut session, "start-two");
+    let places = ["place_0", "place_1"].map(|p| name(&ax, p).unwrap());
+    let other = places.iter().position(|p| p.contains("shared")).unwrap();
+    session.activate(&format!("viz.start/place_{other}"));
+    typed(&mut session, "Lid");
+    session.key(Key::Enter, Mods::default());
+    assert!(session.open_chosen().is_some());
+    assert!(second.0.join("Lid").is_dir() && !base.0.join("Lid").exists());
+}
+
+/// In a window a project opens beside it: it says so, and says so too when it does not open.
+#[test]
+fn a_window_goes_on_while_a_project_opens() {
+    let base = Project::new("start-beside");
+    let mut session = start(&base.0);
+    typed(&mut session, "Lid");
+    session.key(Key::Enter, Mods::default());
+    drop(session.open_chosen().unwrap());
+    let open = |session: &mut Session| {
+        session.activate("viz.start/open_0");
+        let mut next = session.open_chosen();
+        assert!(session.start_news(), "the window paints again");
+        let start = std::time::Instant::now();
+        while next.is_none() && !session.start_news() {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            next = session.open_chosen();
+        }
+        next
+    };
+    let mut session = start(&base.0);
+    session.run_in_background(|| {});
+    let held = open(&mut session).expect("it opens");
+    let mut session = start(&base.0);
+    session.run_in_background(|| {});
+    assert!(open(&mut session).is_none());
+    assert!(name(&seen(&mut session, "start-beside"), "problem").unwrap().contains("is in use"));
+    drop(held);
+}
+
+/// What was opened last comes first, whatever it was opened with.
+#[test]
+fn an_opened_project_is_a_recent_one() {
+    let base = Project::new("start-order");
+    for project in ["One", "Two"] {
+        let mut session = start(&base.0);
+        typed(&mut session, project);
+        session.key(Key::Enter, Mods::default());
+        drop(session.open_chosen().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    let first = |session: &mut Session| name(&seen(session, "start-order"), "open_0").unwrap();
+    let mut session = start(&base.0);
+    assert!(first(&mut session).starts_with("Two"));
+    session.activate("viz.start/open_1");
+    drop(session.open_chosen().unwrap());
+    assert!(first(&mut start(&base.0)).starts_with("One"));
+}
+
+#[test]
+fn a_name_that_windows_keeps_for_itself_is_explained() {
+    let base = Project::new("start-con");
+    let mut session = start(&base.0);
+    typed(&mut session, "con");
+    session.key(Key::Enter, Mods::default());
+    assert!(session.open_chosen().is_none());
+    assert!(name(&seen(&mut session, "start-con"), "problem").unwrap().contains("name of a folder on every computer"));
 }
 
 #[test]
@@ -98,7 +210,7 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     assert!(second.open_chosen().is_none());
     let ax = seen(&mut second, "start-locked");
     let said = name(&ax, "problem").unwrap();
-    assert!(said.contains("work/Part is open in another window or program"), "{said}");
+    assert!(said.contains("work/Part is in use: another window or program"), "{said}");
     // It can be looked at all the same.
     second.activate("viz.start/read_only");
     assert!(second.open_chosen().is_some());
@@ -123,7 +235,7 @@ fn without_an_approved_folder_the_start_screen_says_who_can_help() {
         return;
     }
     let refuse = |_: &str, _: bool| Err(DesktopError::Shell("nothing is opened here".into()));
-    let mut session = Session::start_over(host, Box::new(refuse)).unwrap();
+    let mut session = Session::start_over(host, Arc::new(refuse)).unwrap();
     let ax = seen(&mut session, "start-no-folder");
     assert!(name(&ax, "no_place").unwrap().starts_with("No folder for projects is set up"));
     assert!(name(&ax, "create").is_none());

@@ -33,6 +33,7 @@ use fid_view::draw::{dot, sub, unit, MeshDisplayMode, Point, Scene};
 use fid_view::nav::{fit_camera, BoundingSphere, CameraController, StdView};
 use fid_view::state::{default_view_state, Camera, ViewState};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -114,12 +115,27 @@ struct Key3d {
     extremes: Vec<(String, Extreme)>,
 }
 
+/// What of a scene can hide a place: its bodies and their sizes. Colours and modes hide nothing.
+fn shapes(scene: &Scene) -> Vec<(Uuid, usize)> {
+    let meshes = scene.meshes.iter().map(|m| (m.entity, m.triangles.len()));
+    meshes.chain(scene.points.iter().map(|(id, points)| (*id, points.len()))).collect()
+}
+
 /// A search for a direction from which a place can be seen.
 struct Search {
+    /// The button that asked for it.
+    button: String,
+    stop: Arc<AtomicBool>,
     /// The deviation as text.
     value: String,
     place: Extreme,
     answer: std::sync::mpsc::Receiver<Option<Point>>,
+}
+/// Whoever gives a search up ends its work too.
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The buttons of a key that show an extreme, after the ID of the key.
@@ -259,7 +275,7 @@ pub struct Session {
     pub(crate) lister: Option<crate::files::Lister>,
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
-    read_only: bool,
+    pub(crate) read_only: bool,
     /// Elements whose saved visibility flag is off, which no viewport shows.
     saved_off: BTreeSet<String>,
     /// The camera waits for the first painted size to fit the scene.
@@ -281,7 +297,7 @@ pub struct Session {
     unseen: bool,
     /// The search for a direction to an extreme; dropping it lets its answer go.
     search: Option<Search>,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The place in the 3D view that has a ring.
     mark: Option<Point>,
     /// The mapped elements that were left out of the last highlight.
@@ -314,20 +330,34 @@ pub(crate) fn process_host() -> Result<InProcessHost, DesktopError> {
     InProcessHost::for_process(PortKind::Cli).map_err(|e| open_error(&e))
 }
 
+/// A project that is open, before a window shows it. A person opened it, so it is a recent one.
+pub(crate) fn open_host(handle: &str, write: bool) -> Result<InProcessHost, DesktopError> {
+    let mut host = process_host()?.remembering();
+    let mode = if write { OpenMode::Write } else { OpenMode::Read };
+    host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
+    Ok(host)
+}
+
 impl Session {
     /// Opens a project below an approved root of this machine, as the user of this process. The
     /// session is a `script` one: no code can start it as `human` (REQ-CORE.BUS.PORT-001).
     pub fn open(handle: &str, write: bool) -> Result<Self, DesktopError> {
-        let mut host = process_host()?;
-        let mode = if write { OpenMode::Write } else { OpenMode::Read };
-        host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
-        let mut session = Self::over(host)?;
+        let mut session = Self::over(open_host(handle, write)?)?;
         session.read_only = !write;
         Ok(session)
     }
 
     /// The application over a host that may have a project open.
     pub fn over(host: InProcessHost) -> Result<Self, DesktopError> {
+        let mut session = Self::unread(host, false)?;
+        session.refresh();
+        Ok(session)
+    }
+
+    /// The application before it has read anything of the project, or the start screen, which stands
+    /// alone: without a project the other panels have nothing to show, and a screen reader would offer
+    /// them all the same.
+    pub(crate) fn unread(host: InProcessHost, is_start: bool) -> Result<Self, DesktopError> {
         let fault = |what: &str, e: &dyn std::fmt::Display| DesktopError::Shell(format!("{what}: {e}"));
         let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| fault("catalogue", &e))?;
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
@@ -352,7 +382,13 @@ impl Session {
         let mode = MeshDisplayMode::ShadedEdges;
         let chrome = Arc::new(Mutex::new(ViewportChrome { mode, ..ViewportChrome::default() }));
         let mut dock = DockHost::new(1);
-        dock.register(viewport_panel(Arc::clone(&chrome))?)?;
+        let start = Arc::new(Mutex::new(crate::start::Start::default()));
+        // The dock wants a main view: the 3D view of a project, or the start screen in its place.
+        dock.register(if is_start {
+            crate::start::panel(Arc::clone(&start))?
+        } else {
+            viewport_panel(Arc::clone(&chrome))?
+        })?;
         dock.register(ElementTree::panel_decl(Arc::clone(&tree))?)?;
         dock.register(ResultsPanel::panel_decl(Arc::clone(&results))?)?;
         dock.register(ProblemsPanel::panel_decl(Arc::clone(&problems))?)?;
@@ -362,8 +398,6 @@ impl Session {
         dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
         let files = Arc::new(Mutex::new(files));
         dock.register(crate::files::panel(Arc::clone(&files))?)?;
-        let start = Arc::new(Mutex::new(crate::start::Start::default()));
-        dock.register(crate::start::panel(Arc::clone(&start))?)?;
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
@@ -374,9 +408,13 @@ impl Session {
         let rail = Arc::new(Mutex::new(WorkflowRail::new(steps)));
         dock.register(WorkflowRail::panel_decl(Arc::clone(&rail))?)?;
         dock.set_status_bar(Arc::clone(&status));
-        dock.apply_dock_snapshot(Some(default_layout()?), Vec::new())?;
-        // The bar across the window is no part of the dock layout.
-        dock.float_panel(&panel(RAIL_PANEL_ID)?, 0, WindowRect { x: 0, y: 0, width: 640, height: 48 })?;
+        if is_start {
+            dock.apply_dock_snapshot(Some(DockTree::single(panel(START_PANEL_ID)?)), Vec::new())?;
+        } else {
+            dock.apply_dock_snapshot(Some(default_layout()?), Vec::new())?;
+            // The bar across the window is no part of the dock layout.
+            dock.float_panel(&panel(RAIL_PANEL_ID)?, 0, WindowRect { x: 0, y: 0, width: 640, height: 48 })?;
+        }
 
         let theme = ThemeRuntime::load_or_fallback(None, ThemeSetting::Light, ThemeId::Light);
         let camera = default_view_state(1280, 720).camera;
@@ -436,7 +474,6 @@ impl Session {
             answer: None,
         };
         session.look_along(StdView::Isometric);
-        session.refresh();
         Ok(session)
     }
 
@@ -683,8 +720,17 @@ impl Session {
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
         lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
+        // Another set of bodies can hide a place that was seen, or show one that was hidden.
+        let changed = shapes(&scene) != shapes(&self.scene);
         self.scene = Arc::new(scene);
+        let again = self.search.as_ref().map(|s| s.button.clone()).filter(|_| changed);
+        if changed {
+            self.unmark();
+        }
         self.restyle();
+        if let Some(button) = again {
+            self.show_extreme(&button);
+        }
     }
 
     /// Shows or leaves out elements behind the coloured surfaces. The project does not change.
@@ -738,10 +784,6 @@ impl Session {
         // A ring stays only on a place that a key still names.
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
         self.mark = self.mark.filter(named);
-        if chrome.keys != keys {
-            // What was looked for may be gone, or hidden by something else.
-            (chrome.hidden, chrome.searching, self.search) = (None, false, None);
-        }
         chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
@@ -993,7 +1035,7 @@ impl Session {
     }
 
     /// Turns the view to the extreme that a button of a key names, and marks its place.
-    fn show_extreme(&mut self, button: &str) {
+    pub(crate) fn show_extreme(&mut self, button: &str) {
         let place = {
             let chrome = lock(&self.chrome);
             let of = |(k, key): (usize, &Key3d)| {
@@ -1006,7 +1048,9 @@ impl Session {
         self.unmark();
         let towards = unit(sub(self.camera.live.eye_m, self.camera.live.target_m));
         let (scene, at, facing, reach) = (Arc::clone(&self.scene), place.at, place.facing, bounds.radius_m);
-        let look = move || worst::eye_direction(&scene, at, facing, towards, reach);
+        let stop = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&stop);
+        let look = move || worst::eye_direction(&scene, at, facing, towards, reach, &told);
         let Some(wake) = self.wake.clone() else {
             let from = look();
             return self.see_extreme(&value, &place, from);
@@ -1021,7 +1065,7 @@ impl Session {
         });
         match search {
             Ok(_) => {
-                self.search = Some(Search { value, place, answer });
+                self.search = Some(Search { button: button.to_string(), stop, value, place, answer });
                 lock(&self.chrome).searching = true;
             }
             Err(e) => self.report("thread", &e.to_string()),
@@ -1037,9 +1081,9 @@ impl Session {
             // The search ended with a fault: nothing was found.
             Some(Err(TryRecvError::Disconnected)) => None,
         };
-        if let Some(Search { value, place, .. }) = self.search.take() {
+        if let Some(search) = self.search.take() {
             lock(&self.chrome).searching = false;
-            self.see_extreme(&value, &place, from);
+            self.see_extreme(&search.value, &search.place, from);
         }
         true
     }
@@ -1071,6 +1115,12 @@ impl Session {
         self.mark = Some(place.at);
     }
 
+    /// Who turns the view is looking at something else, so a late answer must not turn it again.
+    fn give_up_search(&mut self) {
+        if self.search.take().is_some() {
+            lock(&self.chrome).searching = false;
+        }
+    }
     fn unmark(&mut self) {
         (self.mark, self.search) = (None, None);
         let mut chrome = lock(&self.chrome);
@@ -1105,6 +1155,7 @@ impl Session {
     }
     /// Moves the camera with the pointer. Nothing is journaled (REQ-008).
     pub fn drag(&mut self, how: Drag, dx: f64, dy: f64) {
+        self.give_up_search();
         match how {
             Drag::Orbit => self.camera.orbit(dx / PIXELS_PER_RADIAN, dy / PIXELS_PER_RADIAN),
             Drag::Pan => self.camera.pan(dx, dy, self.view_port()),
@@ -1112,6 +1163,7 @@ impl Session {
     }
     /// Zooms by wheel steps towards a point of the viewport in pixels.
     pub fn zoom(&mut self, steps: f64, at: Option<[f64; 2]>) {
+        self.give_up_search();
         let [w, h] = self.viewport.map(f64::from);
         let ndc = at.map(|[x, y]| [2. * x / w - 1., 1. - 2. * y / h]);
         self.camera.zoom(1.15_f64.powf(steps.clamp(-10., 10.)), ndc, self.view_port());
@@ -1830,6 +1882,11 @@ impl Session {
         Ok(self.bus.submit(command, CValue::Obj(args)))
     }
 
+    /// Whether this is the start screen.
+    pub fn is_start(&self) -> bool {
+        self.opener.is_some()
+    }
+
     pub(crate) fn show_dialog(&mut self, id: &str) {
         let shown = panel(id).and_then(|id| {
             let rect = WindowRect { x: 0, y: 0, width: 640, height: 480 };
@@ -1897,9 +1954,6 @@ impl Session {
         }
         if key == Key::Enter && self.is_busy() {
             return;
-        }
-        if self.dialog() == Some(START_PANEL_ID) {
-            return self.start_key(key);
         }
         if self.dialog() == Some(FILES_PANEL_ID) {
             match key {
@@ -1996,6 +2050,10 @@ impl Session {
     /// Does what a press on a widget does. Returns whether the widget is known.
     pub fn activate(&mut self, widget: &str) -> bool {
         let Ok(id) = WidgetId::parse(widget) else { return false };
+        // The start screen stands alone: nothing else can be asked for, by an old identifier either.
+        if self.is_start() && id.panel_id() != START_PANEL_ID {
+            return false;
+        }
         let panel = PanelId::parse(id.panel_id()).ok().filter(|p| self.dock.is_registered(p));
         let target = Target::Widget { id: widget.to_string(), command: self.commands.get(&id).cloned() };
         self.press(&Hit { panel, target, rect: Rect::default() }, SelectMode::Replace).is_ok()

@@ -7,7 +7,9 @@
 //!
 //! For pictures: `--scale PERCENT`, `--select NAME` selects a row of the tree by its label, and
 //! `--running` starts a command that takes a while. `--press ID` presses a widget, for example
-//! `viz.viewport/key_highest`. A headless picture has the size in `--size`
+//! `viz.viewport/key_highest`.
+//!
+//! `--start DIR` shows the start screen instead, with projects kept in `DIR`. A headless picture has the size in `--size`
 //! times the scale.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../tests/common/mod.rs"]
@@ -18,7 +20,7 @@ use fid_canon::CValue as V;
 use fid_desktop::input::{Key, Mods};
 use fid_desktop::view3d::View3d;
 use fid_desktop::window::{run, Options};
-use fid_desktop::Session;
+use fid_desktop::{DesktopError, Session};
 use fid_render::frame::graph::WgpuSource;
 use fid_shell::ThemeId;
 use fid_store::OpenMode;
@@ -32,6 +34,12 @@ fn main() {
     let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)?.split_once('x'));
     let size = size.map_or([1280, 800], |(w, h)| [w, h].map(|v| v.parse().expect("a size")));
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(dir) = value("--start") {
+        let scale = value("--scale").map_or(1., |p| p.parse::<f32>().expect("a scale") / 100.);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = start(dir.into());
+        return run(session, Options { size, scale, cpu }).unwrap();
+    }
     let kept = value("--keep").map(PathBuf::from);
     let made = kept.as_ref().is_some_and(|dir| dir.join("p").exists());
     let project = match &kept {
@@ -85,6 +93,24 @@ fn start_long(session: &mut Session) {
     session.key(Key::Enter, Mods::default());
     std::thread::sleep(std::time::Duration::from_millis(3100));
     session.show_running();
+}
+
+fn start(dir: PathBuf) -> Session {
+    let host = move || {
+        let project = ManuallyDrop::new(Project(dir.clone()));
+        let import = dir.to_string_lossy().into_owned();
+        project.host_roots(&[("import", "import", &import)]).with_recent_projects(dir.join("user/recent.json")).unwrap()
+    };
+    let first = host();
+    let opener = move |handle: &str, write: bool| {
+        let mut host = host().remembering();
+        let mode = if write { OpenMode::Write } else { OpenMode::Read };
+        let opened = host.open_project(fid_compose::ProjectRef::Handle(handle.into()), mode);
+        let failed = |e: fid_compose::HostError| DesktopError::Open { code: e.code().into(), detail: e.to_string() };
+        opened.map_err(failed)?;
+        Ok(host)
+    };
+    Session::start_over(first, std::sync::Arc::new(opener)).unwrap()
 }
 
 fn sheets(project: &Project, made: bool) -> Session {

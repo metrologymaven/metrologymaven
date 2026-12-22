@@ -2,22 +2,34 @@
 //! project, or with one that cannot be opened. It offers a new project and the recent ones. Everything
 //! goes through the registry commands `project.create_project@1` and `project.list_projects@1`; the
 //! folders are those that were approved for this machine, and the person chooses between them.
-use crate::input::Key;
+use crate::input::{Key, Mods};
 use crate::session::{lock, Session};
 use crate::{names, DesktopError};
 use fid_canon::CValue;
-use fid_compose::is_folder_name;
+use fid_compose::{is_folder_name, InProcessHost};
 use fid_shell::{Args, DockArea, MessageId, PanelDecl, PanelId, UiStyleToken, UntrustedText};
 use fid_surface::Outcome;
 use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
 pub const START_PANEL_ID: &str = "viz.start";
 /// The recent projects on show.
 const MAX_RECENT: usize = 8;
 
-/// Opens a project by its handle, to change it or only to read it.
-pub type Opener = Box<dyn Fn(&str, bool) -> Result<Session, DesktopError> + Send>;
+/// Opens a project by its handle, to change it or only to read it. In a window it runs on a thread of
+/// its own, because a large project takes a while.
+pub type Opener = Arc<dyn Fn(&str, bool) -> Result<InProcessHost, DesktopError> + Send + Sync>;
+
+/// Refusals after which the project can perhaps still be read: someone has it open, or it lies where
+/// this user cannot write.
+const PERHAPS_READABLE: [&str; 4] = ["locked", "bad_root", "io", "network_fs_unsupported"];
+
+/// A project that is being opened.
+struct Opening {
+    chosen: Chosen,
+    answer: Receiver<Result<InProcessHost, DesktopError>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Recent {
@@ -36,8 +48,13 @@ struct Chosen {
 }
 
 /// What the start screen shows.
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Start {
+    /// Whether there is a folder to import from.
+    imports: bool,
+    opening: Option<Opening>,
+    /// Something changed since the window looked last.
+    news: bool,
     /// The folders in which projects can be made, by the names they were approved under.
     places: Vec<String>,
     place: usize,
@@ -45,8 +62,8 @@ pub(crate) struct Start {
     recent: Vec<Recent>,
     /// What went wrong last, in words, with the detail for whoever helps.
     problem: Option<String>,
-    /// A project that another program has open.
-    locked: Option<String>,
+    /// A project that did not open, but can perhaps be read.
+    readable: Option<String>,
     chosen: Option<Chosen>,
 }
 
@@ -86,7 +103,8 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
         owning_crate: "fid-desktop".into(),
         title,
         default_area: DockArea::Top,
-        is_viewport: false,
+        // It stands where a project has its 3D view.
+        is_viewport: true,
         redact_in_capture: false,
         render: Box::new(move |ui| {
             let start = lock(&start);
@@ -96,10 +114,16 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                 UntrustedText::from_content(names::say(ui.ui_text(), &format!("desktop.start.{id}"), args))
             };
             ui.heading("welcome", welcome.clone(), None);
+            if let Some(opening) = &start.opening {
+                let place = opening.chosen.handle.strip_prefix("root:").unwrap_or(&opening.chosen.handle);
+                let line = say(ui, "opening", &Args::new().with_text("place", place));
+                ui.text("opening", line, ink, ground);
+                return;
+            }
             if let Some(problem) = &start.problem {
                 ui.text("problem", UntrustedText::from_content(problem), UiStyleToken::StatusNonconforms, ground);
             }
-            if start.locked.is_some() {
+            if start.readable.is_some() {
                 ui.button("read_only", read.clone(), None, "enabled");
             }
             ui.text("intro", intro.clone(), soft, ground);
@@ -125,7 +149,12 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                         ui.text("goes_to", line, soft, ground);
                     }
                     ui.button("create", create.clone(), None, "enabled");
-                    ui.button("create_import", import.clone(), None, "enabled");
+                    if start.imports {
+                        ui.button("create_import", import.clone(), None, "enabled");
+                    } else {
+                        let line = say(ui, "no_import", &Args::new());
+                        ui.text("no_import", line, soft, ground);
+                    }
                 }
             }
             ui.heading("recent", recent.clone(), None);
@@ -148,17 +177,19 @@ impl Session {
     /// The application without a project: the start screen.
     pub fn start() -> Result<Self, DesktopError> {
         let host = crate::session::process_host()?;
-        Self::start_over(host, Box::new(Self::open))
+        Self::start_over(host, Arc::new(crate::session::open_host))
     }
 
     /// The start screen over a host, with the way to open what is chosen.
-    pub fn start_over(host: fid_compose::InProcessHost, opener: Opener) -> Result<Self, DesktopError> {
-        let places = host.export_roots();
-        let mut session = Self::over(host)?;
+    pub fn start_over(host: InProcessHost, opener: Opener) -> Result<Self, DesktopError> {
+        let (places, imports) = (host.export_roots(), !host.import_roots().is_empty());
+        let mut session = Self::unread(host, true)?;
         session.opener = Some(opener);
-        lock(&session.start).places = places;
+        {
+            let mut start = lock(&session.start);
+            (start.places, start.imports) = (places, imports);
+        }
         session.read_recent();
-        session.show_dialog(START_PANEL_ID);
         session.focus_on("viz.start/name");
         Ok(session)
     }
@@ -167,12 +198,12 @@ impl Session {
     pub fn could_not_open(&mut self, handle: &str, why: &DesktopError) {
         let place = handle.strip_prefix("root:").unwrap_or(handle);
         let args = Args::new().with_text("place", place).with_text("why", why.to_string());
-        let locked = why.code() == "locked";
-        let id = if locked { "desktop.start.locked" } else { "desktop.start.cannot_open" };
+        let id = if why.code() == "locked" { "desktop.start.locked" } else { "desktop.start.cannot_open" };
         let said = names::say(self.words(), id, &args);
         let mut start = lock(&self.start);
         start.problem = Some(said);
-        start.locked = locked.then(|| handle.to_string());
+        start.readable = PERHAPS_READABLE.contains(&why.code()).then(|| handle.to_string());
+        start.news = true;
     }
 
     fn read_recent(&mut self) {
@@ -185,6 +216,9 @@ impl Session {
     }
 
     pub(crate) fn press_start(&mut self, widget: &str) {
+        if lock(&self.start).opening.is_some() {
+            return;
+        }
         let number = |prefix: &str| widget.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
         if let Some(i) = number("place_") {
             let mut start = lock(&self.start);
@@ -195,15 +229,20 @@ impl Session {
             start.chosen = handle.map(|handle| Chosen { handle, write: true, import: false });
         } else if widget == "read_only" {
             let mut start = lock(&self.start);
-            start.chosen = start.locked.take().map(|handle| Chosen { handle, write: false, import: false });
+            start.chosen = start.readable.take().map(|handle| Chosen { handle, write: false, import: false });
         } else if widget == "create" || widget == "create_import" {
             self.create_project(widget == "create_import");
         }
     }
 
-    pub(crate) fn start_key(&mut self, key: Key) {
+    pub(crate) fn start_key(&mut self, key: Key, mods: Mods) {
+        // A shortcut is no text.
+        if mods.command || lock(&self.start).opening.is_some() {
+            return;
+        }
         let typing = self.focused_widget().is_none_or(|w| w == "viz.start/name");
         match key {
+            Key::Tab => self.focus_next(mods.shift),
             // The space bar presses a button, as everywhere.
             Key::Char(' ') if !typing => {
                 self.press_focused();
@@ -214,7 +253,9 @@ impl Session {
                 let mut start = lock(&self.start);
                 if start.name.chars().count() < 80 {
                     start.name.push(c);
-                    start.problem = start.problem.take().filter(|_| start.locked.is_some());
+                    if start.readable.is_none() {
+                        start.problem = None;
+                    }
                 }
             }
             Key::Backspace if typing => {
@@ -239,8 +280,12 @@ impl Session {
         let Some(place) = place else { return };
         let problem = |id: &str, args: &Args| Some(names::say(self.words(), &format!("desktop.start.{id}"), args));
         let Some(folder) = folder(&name) else {
-            let said = problem("needs_name", &Args::new());
-            lock(&self.start).problem = said;
+            // Some names mean a device on Windows, so no project can be moved there under them.
+            let id = if name.chars().any(char::is_alphanumeric) { "other_name" } else { "needs_name" };
+            let said = problem(id, &Args::new().with_text("name", &name));
+            let mut start = lock(&self.start);
+            (start.problem, start.readable) = (said, None);
+            drop(start);
             self.focus_on("viz.start/name");
             return;
         };
@@ -259,27 +304,69 @@ impl Session {
         let args = Args::new().with_text("name", &name).with_text("place", &place).with_text("why", why);
         let said = names::say(self.words(), "desktop.start.cannot_create", &args);
         let mut start = lock(&self.start);
-        (start.problem, start.locked) = (Some(said), None);
+        (start.problem, start.readable) = (Some(said), None);
     }
 
     /// Opens what was chosen on the start screen. The session that it gives takes the place of this one;
-    /// when the project does not open, this one says why.
+    /// when the project does not open, this one says why. In a window the opening goes on beside it, and
+    /// a later call gives the session.
     pub fn open_chosen(&mut self) -> Option<Session> {
-        let chosen = lock(&self.start).chosen.take()?;
-        let opened = self.opener.as_ref()?(&chosen.handle, chosen.write);
-        match opened {
-            Ok(mut session) => {
-                session.set_theme(self.theme_id);
-                if chosen.import {
-                    session.open_files();
+        let chosen = lock(&self.start).chosen.take();
+        if let Some(chosen) = chosen {
+            let opener = Arc::clone(self.opener.as_ref()?);
+            let (tell, answer) = std::sync::mpsc::channel();
+            let (handle, write, wake) = (chosen.handle.clone(), chosen.write, self.wake.clone());
+            let beside = wake.is_some();
+            let open = move || {
+                if tell.send(opener(&handle, write)).is_ok() {
+                    wake.iter().for_each(|w| w());
                 }
-                Some(session)
+            };
+            if !beside {
+                open();
+            } else if let Err(e) = std::thread::Builder::new().name("open".into()).spawn(open) {
+                self.could_not_open(&chosen.handle, &DesktopError::Shell(e.to_string()));
+                return None;
             }
+            let mut start = lock(&self.start);
+            (start.opening, start.problem, start.readable, start.news) =
+                (Some(Opening { chosen, answer }), None, None, true);
+        }
+        let opened = match lock(&self.start).opening.as_ref()?.answer.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Ok(opened) => opened,
+            Err(TryRecvError::Disconnected) => Err(DesktopError::Shell("the opening ended with a fault".into())),
+        };
+        let chosen = lock(&self.start).opening.take()?.chosen;
+        match opened.and_then(|host| self.next_over(host, &chosen)) {
+            Ok(session) => Some(session),
             Err(e) => {
+                // A project that was just made is on the list now, so it can be tried again.
+                self.read_recent();
                 self.could_not_open(&chosen.handle, &e);
                 None
             }
         }
+    }
+
+    /// The session that follows this one in its window.
+    fn next_over(&self, host: InProcessHost, chosen: &Chosen) -> Result<Session, DesktopError> {
+        let mut session = Self::unread(host, false)?;
+        session.read_only = !chosen.write;
+        session.set_theme(self.theme_id);
+        if let Some(wake) = self.wake.clone() {
+            session.run_in_background(move || wake());
+        }
+        session.refresh();
+        if chosen.import {
+            session.open_files();
+        }
+        Ok(session)
+    }
+
+    /// Whether the start screen has something new to show since the last call.
+    pub fn start_news(&self) -> bool {
+        std::mem::take(&mut lock(&self.start).news)
     }
 }
 

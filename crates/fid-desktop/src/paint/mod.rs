@@ -266,7 +266,9 @@ impl Painter<'_> {
         let mut content = [0.; 2];
         if let Some((id, panel)) = tabs.get(active).and_then(|id| panels.get_key_value(id)) {
             self.panel = Some(id.clone());
+            self.named_fields = id.as_str() == crate::start::START_PANEL_ID;
             content = self.panel(panel, body);
+            self.named_fields = false;
             self.panel = None;
         }
         Placed { rect, body, content }

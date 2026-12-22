@@ -1049,7 +1049,23 @@ fn the_search_for_a_free_view_does_not_stop_the_window() {
     assert_ne!(session.camera().live, before);
     let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
     assert!(session.ax_tree(&shown.frame).unwrap().get_str("viz.viewport/searching").is_none());
-    // Another look at the whole part gives the search up.
+    // Other colours or lines on the same bodies do not end a search, and the ring stays.
+    session.activate("viz.viewport/key_lowest");
+    session.activate("viz.viewport/shaded");
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&shown.frame).unwrap().get_str("viz.viewport/searching").is_some());
+    let before = session.camera().live;
+    session.finish();
+    session.settle();
+    assert_ne!(session.camera().live, before);
+    // Who turns the view, or looks at the whole part, looks at something else: no answer comes after.
+    session.activate("viz.viewport/key_highest");
+    session.drag(Drag::Orbit, 30., 0.);
+    let turned = session.camera().live;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.poll();
+    session.settle();
+    assert_eq!(session.camera().live, turned);
     session.activate("viz.viewport/key_lowest");
     session.activate("viz.viewport/fit");
     session.finish();

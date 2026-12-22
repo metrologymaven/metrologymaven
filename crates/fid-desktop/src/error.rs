@@ -44,6 +44,8 @@ impl DesktopError {
 impl fmt::Display for DesktopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // Storage errors begin with their code already.
+            Self::Open { code, detail } if detail.starts_with(&format!("{code}:")) => f.write_str(detail),
             Self::Open { code, detail } => write!(f, "{code}: {detail}"),
             Self::Size { width, height } => write!(f, "size: {width}x{height} cannot be drawn"),
             Self::Font(d)

@@ -149,12 +149,14 @@ impl App {
 
     /// Puts the project that was chosen on the start screen into this window.
     fn take_chosen(&mut self) {
-        let Some(mut next) = self.session.open_chosen() else { return };
-        let proxy = self.proxy.clone();
-        next.run_in_background(move || drop(proxy.send_event(Wake::Answered)));
-        self.session = next;
-        (self.frame, self.pointer) = (None, Pointer::default());
-        self.touch();
+        if let Some(next) = self.session.open_chosen() {
+            self.session = next;
+            (self.frame, self.pointer) = (None, Pointer::default());
+            self.touch();
+        } else if self.session.start_news() {
+            // The press that asked for it was painted before this.
+            self.touch();
+        }
     }
 
     fn redraw(&mut self) -> Result<(), DesktopError> {
@@ -423,6 +425,10 @@ impl ApplicationHandler<Wake> for App {
         let event = match event {
             Wake::Ax(event) => event,
             Wake::Answered => {
+                // An answer can turn the view, and that begins now and not when the window last moved.
+                if self.session.camera().anim.is_none() {
+                    self.ticked = Instant::now();
+                }
                 if self.session.poll() {
                     self.touch();
                 }

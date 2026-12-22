@@ -39,6 +39,10 @@ const NUDGE: f64 = 40.;
 impl Session {
     /// Acts on a key. Returns whether anything may have changed.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
+        if self.is_start() {
+            self.start_key(key, mods);
+            return true;
+        }
         if self.dialog().is_some() {
             self.dialog_key(key, mods);
             return true;
