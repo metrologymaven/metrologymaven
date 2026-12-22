@@ -11,7 +11,7 @@ interpretation: provisional
 
 # D-108: Uncertainty with a program that is not released
 
-**Status: ACCEPTED 2026-12-22 by the coordinating session (D-052), option A, in the command line first. Nothing of it is built. It can be taken back until the first release. `interpretation: provisional`.**
+**Status: ACCEPTED 2026-12-22 by the coordinating session (D-052), option A, in the command line first. Rules 1, 2, 4, 5, 7 and 8 are built for the command line (2026-12-22); see the consequences for 3 and 6. It can be taken back until the first release. `interpretation: provisional`.**
 
 ## Question
 
@@ -26,7 +26,7 @@ An uncertainty model can only be stored, bound and propagated with a kernel that
 
 ## Decision
 
-1. **Every build knows its own kernel.** The program computes the digest of its own table of algorithms, their spec cards and their implementation digests at build time, by the same rules as a release manifest. Without a released manifest it works in the state `unreleased` with that digest. The digest comes from the build and never from a file or a parameter.
+1. **Every build knows its own kernel.** The program has a digest of its own table of algorithms, their spec cards and the sources of the kernel, made at build time. Without a released manifest it works in the state `unreleased` with that digest. The digest comes from the build and never from a file or a parameter.
 2. **Models, bindings and propagation work** in that state. Each event and each statement that comes from it holds the digest and the mark `kernel_unreleased`. The mark is a new entry of the closed list in `UNC.UEC.STMT`, so a reader that does not know it refuses the statement. It says so in a sentence that a person can act on: the statement has a mark that this version does not know, so it cannot tell whether the uncertainty may be used, and a newer version can. An unknown value of an enumeration is not a message. The mark blocks a release.
 3. **The number is never shown without its origin.** Every surface puts "calculated by a version that has not been released" next to it, in the same cell, line or sentence. A surface that cannot do that does not show the number.
 4. **There is no decision.** What would be CONFORMS, NONCONFORMS or INDETERMINATE is NOT_DECIDABLE with the reason `kernel_unreleased`. This holds for every uncertainty that an unreleased program evaluated, and stays so when the project is opened by a released one. A declared uncertainty is not affected: no kernel evaluated it.
@@ -66,8 +66,9 @@ Its cost is mainly rule 3, because each surface has to be checked. If that canno
 
 ## Consequences
 
-- **How the digest of rule 1 is made.** The implementation digests of `KRN.MAN.MANI.IMPL` are used if an ordinary build can afford them, which means a few seconds. Measured on 2026-12-22: making them for every crate of the layers `num` and `kernel`, with `cargo metadata` and `git ls-files`, takes 1.5 to 1.7 seconds in a debug build on a machine with 4 cores. So they are used. Because the text of each answer names the digest, it also says which kind it is. If the build cannot make them, as without `git` or outside a checkout, it uses one digest of the sources of the kernel crates and says that instead.
+- **How the digest of rule 1 is made.** By the build script of `fid-compose`: one digest over every file of `fid-kernel` and of each crate it depends on by a path, without tests, benches and examples. It stands for the implementation of every algorithm, so a change of any kernel source changes all of them. The name of the manifest says that: `fid-kernel-unreleased-one-source-digest`. The implementation digests of `KRN.MAN.MANI.IMPL` would have said which algorithm changed, and would have been fast enough: 1.5 to 1.7 seconds for all crates of the layers `num` and `kernel` in a debug build. But the tool that makes them, `fid-manifest-gen`, is in the layer above the program, and the layer rules forbid building with it. It also needs `git`, which a source archive does not have.
 - `UNC.MODEL.GRAPH.STORE` AC-6 allows this state.
-- The mark `kernel_unreleased` is added to the list in `UNC.UEC.STMT` with the code that sets it, together with the sentence of rule 2.
-- `UNC.DEC` gets the reason `kernel_unreleased`.
-- Every place that shows or exports an uncertainty has to be checked against rules 3 and 6 before it accepts the mark. Until then it refuses the statement.
+- The mark `kernel_unreleased` is in the list of `UNC.UEC.STMT`, and an unknown mark is refused with the sentence of rule 2.
+- The decision kernel itself (`fid-kdec`) gives the reason `kernel_unreleased`, before the rule looks at a number and also for a rule that needs no uncertainty. There is no risk either.
+- **Rules 3 and 6, how far they are.** The commands that calculate, decide and explain have the sentence in the member `notice`, which `fid` prints in the same line as the numbers. A report refuses to format such an uncertainty (`kernel_unreleased`), because its cell has no place for the sentence yet. QIF export has the mark in an element of its own. A mark can only get into a stored statement with `UNC.PROP.SELECT`, which has to check every other place that shows one, and the desktop app has not been looked at.
+- Reference data, self-tests and reference suites do not use this kernel. They still refuse without a released manifest.
