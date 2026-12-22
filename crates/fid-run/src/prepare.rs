@@ -44,7 +44,7 @@ use fid_program_rec::life::{ArtifactId, LifeState, LifeStore, RunGate};
 use fid_registry::QuantityCatalogue;
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 
@@ -349,6 +349,7 @@ pub fn prepare_run(
         serial: None,
         shared_files: BTreeMap::new(),
         step_files: BTreeMap::new(),
+        unrecorded: BTreeSet::new(),
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

@@ -79,7 +79,7 @@ const RUN_DEF: &str = r#"{
   "run_id":{"type":"string"},
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
   "steps_run":{"type":"integer","minimum":0},
-  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
+  "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -90,10 +90,10 @@ const FINALISE_DEF: &str = r#"{
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
-  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
+  "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "outcome":{"type":"string"},"run":{"type":"string"},
-  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
+  "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"never","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunFinished"],"algorithms":[],"exposure":["cli"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -119,6 +119,10 @@ pub trait RunProject: ProgramHost {
     /// Opens the file `handle` bound to parameter `param`, through the bus file policy for
     /// `principal`; `Err` is display-safe.
     fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String>;
+    /// The digest of the file `handle` as `param` of the command `def` reads it, of any size; `Err` is
+    /// display-safe.
+    fn file_digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str)
+        -> Result<Digest, String>;
     /// `Err` says why a step of the run could not write the file `handle`: it is there already, its
     /// folder is not, or no command may write there. Nothing is written.
     fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String>;
@@ -461,9 +465,9 @@ pub fn plan(
             continue;
         }
         let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
-        let unreadable = |why: &str| schema(&format!("input_unreadable: {} of {} ({file}): {why}", r.param, def.id));
-        let digest = project.digest(principal, def, &r.param, &file);
-        let digest = digest.map_err(|e| unreadable(e.detail().as_untrusted_str()))?;
+        let digest = project
+            .file_digest(principal, def, &r.param, &file)
+            .map_err(|why| schema(&format!("input_unreadable: {} of {} ({file}): {why}", r.param, def.id)))?;
         plan.record.step_files.insert(file, digest);
     }
     // One after the other in the main program, so both would run: the second would find the file.
@@ -572,7 +576,16 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         return Err(refuse("the outcome does not follow from its entry"));
     }
     let record = runs.remove(&id).filter(|r| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind);
-    runs.insert(id, record.ok_or_else(|| refuse("no pending run of that principal"))?.with_outcome(outcome));
+    let mut record = record.ok_or_else(|| refuse("no pending run of that principal"))?.with_outcome(outcome);
+    if let Some(CValue::Arr(files)) = body.get("unrecorded_files") {
+        let handle = |f: &CValue| match f {
+            CValue::Obj(f) => text(f.get("handle")).map(str::to_owned),
+            _ => None,
+        };
+        record.unrecorded =
+            files.iter().map(handle).collect::<Option<_>>().ok_or_else(|| refuse("a file has no handle"))?;
+    }
+    runs.insert(id, record);
     Ok(())
 }
 

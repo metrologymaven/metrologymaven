@@ -1477,6 +1477,8 @@ struct Script {
     first_steps: Vec<std::time::Instant>,
     /// At the start of this step, write this into the file.
     change_at: Option<(usize, std::path::PathBuf, String)>,
+    /// At the start of this step, write something else into every `t-` file of the folder.
+    replace_at: Option<(usize, std::path::PathBuf)>,
     /// At the start of this step, delete the file.
     gone_at: Option<(usize, std::path::PathBuf)>,
     /// Cancel instead of answering.
@@ -1495,6 +1497,14 @@ impl RunHost for Desk {
         }
         if let Some((_, file, content)) = s.change_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::write(file, content).unwrap();
+        }
+        if let Some((_, folder)) = s.replace_at.as_ref().filter(|c| c.0 == p.index) {
+            for file in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+                if file.file_name().unwrap().to_string_lossy().starts_with("t-") {
+                    std::fs::copy(folder.join("cube.3mf"), &file).unwrap();
+                    std::fs::OpenOptions::new().append(true).open(&file).unwrap().set_len(1).unwrap();
+                }
+            }
         }
         if let Some((_, file)) = s.gone_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::remove_file(file).unwrap();
@@ -1951,7 +1961,8 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 }
 
 /// A free text of a step command either is a name that `refs::NAMED` covers or is listed here as
-/// one that finds no part's data by name: an ID its handler parses, a definition every run shares
+/// one that finds no part's data by name: an ID its handler parses, an element of the alignment commands,
+/// whose name means one with a value in the run's stage (`a_name_never_means_the_element_of_another_part`), a definition every run shares
 /// (a characteristic, a plan, a template, a gauge), or plain content. A new parameter fails
 /// until somebody looked at its handler.
 #[test]
@@ -2775,6 +2786,119 @@ fn a_run_says_which_files_a_list_made_it_read() {
     // The list itself is a file of the run.
     let record = started(&base.join("p"), &text(&ran, "branch"));
     assert_eq!(text_at(&record, &["step_files", "root:in/stl.toml"]), Some(held(&base, "in/stl.toml")));
+    // A batch says it for each row.
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let rows = CValue::Arr(vec![obj(&[("serial", s("A"))])]);
+    let ask = [("bindings", rows), ("program", s(WRITTEN)), RECORDED];
+    let ran = done(send(&mut t, "program.run_batch@1", obj(&ask)));
+    assert_eq!(text_in(&ran, "warnings", "code"), ["unrecorded_files"], "{ran:?}");
+    assert!(text_in(&ran, "warnings", "message")[0].starts_with("row 1 read 3 files that the program does not name"));
+}
+
+/// An element named by its name is one with a value in the run's stage. The recorded part's element of that
+/// name is never taken, and the run's own one is found beside it.
+#[test]
+fn a_name_never_means_the_element_of_another_part() {
+    let base = two_parts("programs-element-names");
+    let mut t = open(&base, true);
+    let points = |x: f64| format!("{x} 0 0; 1 0 0; 0 1 0; 1 1 0");
+    let set = [("coordinates", s(&points(0.0))), ("name", s("top")), ("unit", s("mm"))];
+    let recorded = text(&go(&mut t, "geo.create_point_set@1", &set).1, "element");
+    let make = format!(
+        r#"{{"args":{{"coordinates":{{"literal":"{}"}},"name":{{"literal":"top"}},"unit":{{"literal":"mm"}}}},"command":"geo.create_point_set","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        points(0.5),
+        written_step(1)
+    );
+    let group = format!(
+        r#"{{"args":{{"members":{{"literal":["top"]}},"name":{{"literal":"G"}}}},"command":"align.create_group","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(2)
+    );
+    let doc =
+        |main: &str| format!(r#""meta":{{"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc(&group));
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "failed", "{ran:?}");
+    assert!(format!("{ran:?}").contains("element_not_current"), "{ran:?}");
+
+    let file = doc(&format!("{make},{group}"));
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{file}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let again = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &again).1, "draft_digest");
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let all = entries(&base.join("p"));
+    let made = all.iter().rfind(|e| e.0 == text(&ran, "branch") && e.1 == "align.create_group").unwrap();
+    assert!(!format!("{:?}", made.2).contains(&recorded), "{made:?}");
+}
+
+/// A file that the run wrote is held until the run reads it: another one in its place stops the run.
+#[test]
+fn a_file_the_run_wrote_is_held_too() {
+    let base = temp_dir("programs-held-output");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    done(send(&mut t, "import.mesh_3mf@1", obj(&[("source", s("root:in/cube.3mf"))])));
+    let shared = meshes(&mut t).remove(0);
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    // `work` holds the folder `in`, which is a root of its own.
+    let target = format!(r#""meshes":{{"literal":"{shared}"}},"target":{{"literal":"root:work/in/t-{{run}}.3mf"}}"#);
+    let main = [
+        step(1, "export.mesh_3mf", &target),
+        step(2, "project.create_group", r#""name":{"literal":"G"}"#),
+        step(3, "import.mesh_3mf", r#""source":{"literal":"root:in/t-{run}.3mf"}"#),
+    ];
+    let doc = format!(
+        r#""meta":{{"shared_elements":["{shared}"],"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{}]"#,
+        main.join(",")
+    );
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    drop(t);
+    let replace_at = Some((2, base.join("in")));
+    let (mut t, _) = open_desk(&base, true, Script { replace_at, ..Script::default() });
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(failure(&ran), "input_changed", "{ran:?}");
+    assert!(format!("{ran:?}").contains("an earlier step of the run wrote"), "{ran:?}");
+}
+
+/// A file that a step names may have any size, and a refusal that says nothing about the file keeps its
+/// own reason.
+#[test]
+fn a_large_file_is_recorded_and_a_wrong_extension_is_no_change() {
+    let base = two_parts("programs-large-file");
+    let large = std::fs::File::create(base.join("in/large.3mf")).unwrap();
+    large.set_len(65 * 1024 * 1024).unwrap();
+    let mut t = open(&base, true);
+    let step = |source: &str| {
+        let id = written_step(1);
+        format!(
+            r#"{{"args":{{"source":{source}}},"command":"import.mesh_3mf","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let doc = |main: &str, params: &str| {
+        format!(r#""meta":{{"title":"T"}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#)
+    };
+    let digest = written(&mut t, &base, &doc(&step(r#"{"literal":"root:in/large.3mf"}"#), ""));
+    let ran = done(try_out(&mut t, &digest, &[RECORDED]));
+    let record = started(&base.join("p"), &text(&ran, "branch"));
+    assert!(text_at(&record, &["step_files", "root:in/large.3mf"]).is_some(), "{record:?}");
+
+    let file = doc(&step(INPUT_1), &file_param("input_1", "part1"));
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{file}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let again = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &again).1, "draft_digest");
+    let ran = done(try_out(&mut t, &digest, &[input("part2")]));
+    assert_eq!(failure(&ran), "policy/extension_refused", "{ran:?}");
 }
 
 /// The rows of a batch that all read one file, because the program names it in a step, are pointed out.
@@ -3175,7 +3299,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 102] = [
+const ARGUMENTS: [(&str, &str); 103] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3219,7 +3343,8 @@ const ARGUMENTS: [(&str, &str); 102] = [
         "fit.reject_outliers",
         r#"{"element":"$E","fit":"fit.plane.ls","k":3,"name":"N","max_iterations":5,"policy":"nsigma"}"#,
     ),
-    ("align.create_group", r#"{"members":[],"name":"AG"}"#),
+    ("align.create_group", r#"{"members":["$E"],"name":"AG"}"#),
+    ("align.edit_group", r#"{"add":["$E2"],"group":"$AG"}"#),
     ("cloud.estimate_normals", r#"{"cloud":"$E","k":4}"#),
     ("cloud.register_global", r#"{"scans":["$E","$E2"]}"#),
     ("cloud.remove_outliers", r#"{"cloud":"$E","k":3,"method":"statistical","multiplier":3}"#),
@@ -3342,6 +3467,7 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     }
     let matrix = ARGUMENTS.iter().find(|(c, _)| *c == "align.set_matrix").unwrap().1;
     make(&mut out, "AL", "align.set_matrix@1", matrix);
+    make(&mut out, "AG", "align.create_group@1", r#"{"members":["$E"],"name":"Shared"}"#);
     make(&mut out, "G", "geo.create_group@1", r#"{"name":"Shared"}"#);
     make(&mut out, "LY", "geo.create_layer@1", r#"{"name":"Layer"}"#);
     make(&mut out, "REP", "report.create_report@1", r#"{"project":"$PROJ","title":"T"}"#);
@@ -3362,11 +3488,8 @@ fn given(args: &str, things: &[(String, String)]) -> CValue {
 
 /// Those the check refuses with the arguments they get here, so that they never reach a run, and with what:
 /// they name a file or a thing that this project does not have.
-const NOT_SENT: [(&str, &str); 3] = [
-    ("align.edit_group", "foreign_element"),
-    ("migrate.check_source", "bad_arguments"),
-    ("report.apply_template", "not_stage_bound"),
-];
+const NOT_SENT: [(&str, &str); 2] =
+    [("migrate.check_source", "bad_arguments"), ("report.apply_template", "not_stage_bound")];
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.

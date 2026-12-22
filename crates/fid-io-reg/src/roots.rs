@@ -444,7 +444,9 @@ impl RootSet {
 
     fn open_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
         self.open_import_file(principal, input).inspect_err(|e| {
-            if let Some(lost) = &self.lost_read {
+            // That a path or a root is not allowed says nothing about the file.
+            let about_the_file = matches!(e, IoError::Io { .. } | IoError::PathOutsideRoot);
+            if let Some(lost) = self.lost_read.as_ref().filter(|_| about_the_file) {
                 lost(input, &e.to_string());
             }
         })

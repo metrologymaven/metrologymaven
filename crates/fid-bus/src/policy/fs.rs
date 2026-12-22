@@ -1315,19 +1315,24 @@ pub fn resolve(
             return Err(raw_refused(kind));
         }
         let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-        let mut path = resolve_raw(access, value, &allowed)?;
+        let mut path = resolve_raw(access, value, &allowed).inspect_err(|e| tell(roots, access, value, e))?;
         path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
         return Ok(path);
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-    let mut path = resolve_handle(handle, access, &allowed, roots).inspect_err(|e| {
-        if let Some(guard) = roots.guard.as_ref().filter(|_| access == Access::Read) {
-            guard.lost(value, e.detail().as_untrusted_str());
-        }
-    })?;
+    let mut path = resolve_handle(handle, access, &allowed, roots).inspect_err(|e| tell(roots, access, value, e))?;
     path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
     Ok(path)
+}
+
+/// Tells the guard of a file that could not be opened for reading. That a command does not take such a file,
+/// or that its root is not approved, says nothing about the file.
+fn tell(roots: &Roots, access: Access, value: &str, e: &BusError) {
+    let about_the_file = !matches!(e, BusError::Policy(PolicyReason::ExtensionRefused | PolicyReason::BadRoot, _));
+    if let Some(guard) = roots.guard.as_ref().filter(|_| access == Access::Read && about_the_file) {
+        guard.lost(value, e.detail().as_untrusted_str());
+    }
 }
 
 /// Open a CLI input document for the bounded reader using an approved import handle.

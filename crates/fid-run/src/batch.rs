@@ -59,7 +59,7 @@ const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required"
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. And rows whose runs read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -317,6 +317,25 @@ impl Batch {
     /// The result of the batch commands: the entries, and the results table over their runs.
     pub fn to_value(&self, runs: &Runs) -> CValue {
         let entries = self.entries(runs);
+        // At most so many handles: the run's own outcome has them all.
+        const SHOWN: usize = 20;
+        let unnamed = entries.iter().filter_map(|e| {
+            let files = runs.get(&e.run_id?)?.unrecorded();
+            let row = e.index.saturating_add(1);
+            let message = format!(
+                "row {row} read {} files that the program does not name; the outcome of its run lists them",
+                files.len()
+            );
+            (!files.is_empty()).then(|| {
+                obj([
+                    ("code", s("unrecorded_files")),
+                    ("files", CValue::Arr(files.iter().take(SHOWN).map(|f| s(f)).collect())),
+                    ("message", s(&message)),
+                    ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
+                ])
+            })
+        });
+        let unnamed: Vec<CValue> = unnamed.collect();
         let serial = |index: usize| self.bindings.get(index).and_then(|b| b.serial.as_deref());
         // A column of its own once a part has a serial.
         let column = "serial".to_owned();
@@ -356,7 +375,7 @@ impl Batch {
                 ]),
             ),
             ("runs", CValue::Arr(entries.iter().map(entry).collect())),
-            ("warnings", CValue::Arr(self.twice())),
+            ("warnings", CValue::Arr(self.twice().into_iter().chain(unnamed).collect())),
         ])
     }
 

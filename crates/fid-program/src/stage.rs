@@ -73,7 +73,7 @@ const NEVER: [&str; 46] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 16] = [
+pub const CONDITIONAL: [&str; 17] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
@@ -83,6 +83,7 @@ pub const CONDITIONAL: [&str; 16] = [
     "compare.surface_cad@1",
     "export.results_aqdef@1",
     "export.results_piweb@1",
+    "mesh.fill_hole@1",
     "migrate.check_form_map@1",
     "migrate.fill_form@1",
     "project.list_elements@1",
@@ -95,7 +96,7 @@ pub const CONDITIONAL: [&str; 16] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 160] = [
+pub const ALLOWED: [&str; 159] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -203,7 +204,6 @@ pub const ALLOWED: [&str; 160] = [
     "import.results_aqdef@1",
     "import.results_csv@1",
     "import.score_fidelity@1",
-    "mesh.fill_hole@1",
     "mesh.fill_holes@1",
     "mesh.polygonize_cloud@1",
     "mesh.remove_noise@1",
@@ -326,6 +326,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         }
         "align.run_pick_pairs" | "align.run_point_pairs" if counted("pairs") => Some(COUNTS),
         "align.run_rps" if counted("points") => Some(COUNTS),
+        "mesh.fill_hole" if !missing("loop_id") => Some("loop_id counts the holes of one part, and another has others"),
         // Without it, the active alignment places the part, and that may be the recorded part's.
         "compare.surface_cad" if missing("alignment") => Some("alignment must be given"),
         "align.delete_alignment" if !is("mode", "reject") && !missing("mode") => Some("mode must be reject"),
@@ -437,6 +438,7 @@ mod tests {
             ("align.run_bestfit", "measured_selection", "[1,2]"),
             ("align.run_bestfit", "weights", "[1,2]"),
             ("align.run_prealign", "roi", "[1]"),
+            ("mesh.fill_hole", "loop_id", "0"),
             ("align.run_prealign", "candidate_index", "1"),
             ("align.run_pick_pairs", "pairs", r#"[{"measured":{"element":"A","index":0},"reference":[0,0,0]}]"#),
             ("align.run_point_pairs", "pairs", r#"[{"measured":{"element":"A","set":[0]},"reference":[0,0,0]}]"#),

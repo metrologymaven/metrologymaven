@@ -13,14 +13,16 @@
 //! A command may also open a file that neither the program nor the record names, because a list of files or
 //! an expression does. A command that only reads gets it, as a copy too, and the outcome of the run says
 //! which it was and what it held. A command that writes into the project does not get it
-//! ([`UNRECORDED_FILE`]): its entry would hold values that nobody can trace. What the run itself wrote is
-//! no such file.
+//! ([`UNRECORDED_FILE`]): its entry would hold values that nobody can trace.
+//!
+//! What a step of the run wrote is the run's own, and held like a file of the record: its digest is taken
+//! as soon as the step is done, and a later step gets those bytes or none.
 //!
 //! Files that a command finds in a folder it is given do not come through here.
 
 use fid_canon::Sha256Hasher;
 use fid_run::exec::cmd::{INPUT_CHANGED, SHARED_FILE_CHANGED};
-use fid_run::{RunRecord, UnrecordedFile};
+use fid_run::{sha256_stream, RunRecord, UnrecordedFile};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -34,7 +36,9 @@ pub(crate) const COPY_FAILED: &str = "scratch_copy_failed";
 /// A command that writes into the project wanted a file that the record of the run does not name.
 pub(crate) const UNRECORDED_FILE: &str = "unrecorded_file";
 /// The most such files that the outcome of a run lists.
-const MAX_UNRECORDED: usize = 10_000;
+const MAX_UNRECORDED: usize = 1_000;
+/// The longest handle in that list, in bytes.
+const MAX_HANDLE_BYTES: usize = 4096;
 
 /// The command that opens files now.
 struct Now {
@@ -62,8 +66,8 @@ pub(crate) struct Pins {
     /// Where a handle leads.
     place: Box<Place>,
     now: Mutex<Option<Now>>,
-    /// The files and folders that steps of the run wrote.
-    made: Mutex<BTreeSet<PathBuf>>,
+    /// The files that steps of the run wrote, with what they held then; `None` for one that was gone.
+    made: Mutex<BTreeMap<PathBuf, Option<Digest>>>,
     unrecorded: Mutex<BTreeSet<UnrecordedFile>>,
 }
 
@@ -103,10 +107,11 @@ impl Pins {
         }
     }
 
-    /// A step of the run wrote `handle`, a file or a folder.
+    /// A step of the run has written the file `handle`.
     pub(crate) fn wrote(&self, handle: &str) {
         if let (Some(at), Ok(mut made)) = ((self.place)(handle), self.made.lock()) {
-            made.insert(at);
+            let digest = File::open(&at).ok().and_then(|f| sha256_stream(f).ok());
+            made.insert(at, digest);
         }
     }
 
@@ -121,9 +126,18 @@ impl Pins {
         let now = self.now.lock().map_err(|_| broken())?;
         // The start of the run reads nothing else, and the working branch has no pins.
         let Some(now) = now.as_ref() else { return Ok(file) };
-        let made = self.made.lock().map_err(|_| broken())?;
-        if (self.place)(handle).is_some_and(|at| made.iter().any(|m| at.starts_with(m))) {
-            return Ok(file);
+        let own = {
+            let made = self.made.lock().map_err(|_| broken())?;
+            (self.place)(handle).and_then(|at| made.get(&at).copied())
+        };
+        if let Some(digest) = own {
+            return match self.copy(handle, file, u64::MAX)? {
+                Some((copy, now)) if Some(now) == digest => Ok(copy),
+                _ => {
+                    let what = format!("{handle} is not the file that an earlier step of the run wrote");
+                    Err(self.refuse(INPUT_CHANGED, what, io::ErrorKind::InvalidData))
+                }
+            };
         }
         let refuse = |what: &str| {
             let what = format!("{handle} is no file that the program names{what}");
@@ -131,6 +145,9 @@ impl Pins {
         };
         if now.writes {
             return refuse(", and this step writes into the project: make it a parameter of the program");
+        }
+        if handle.len() > MAX_HANDLE_BYTES {
+            return refuse(", and its path is too long to list it");
         }
         let (copy, digest) = self.copy(handle, file, u64::MAX)?.ok_or_else(broken)?;
         let mut unrecorded = self.unrecorded.lock().map_err(|_| broken())?;
@@ -295,6 +312,12 @@ mod tests {
         pins.wrote("root:in/made.csv");
         open("made.csv").unwrap();
         assert_eq!(pins.unrecorded(), []);
+        // Another program puts another file in its place.
+        std::fs::write(root.join("made.csv"), "part 1").unwrap();
+        open("made.csv").unwrap_err();
+        let (code, what) = pins.refused().unwrap();
+        assert!(code == INPUT_CHANGED && what.contains("an earlier step of the run wrote"), "{what}");
+        std::fs::write(root.join("made.csv"), "made.csv").unwrap();
 
         pins.on(Some(("2".into(), false)));
         let mut text = String::new();

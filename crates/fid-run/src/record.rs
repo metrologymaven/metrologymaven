@@ -46,7 +46,7 @@ use fid_program::{binding_from_value, binding_to_value, Binding, Uuid7};
 use fid_program_rec::life::LifeState;
 use fid_project::Uuid;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
 pub const RECORD_KEYS: [&str; 17] = [
@@ -134,6 +134,9 @@ pub struct RunRecord {
     pub(crate) serial: Option<String>,
     pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) step_files: BTreeMap<String, Digest>,
+    /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
+    /// member of the record.
+    pub(crate) unrecorded: BTreeSet<String>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -201,6 +204,11 @@ impl RunRecord {
     /// The files that steps name with a placeholder, under the names of this run.
     pub fn step_files(&self) -> &BTreeMap<String, Digest> {
         &self.step_files
+    }
+
+    /// The files that steps read and that the record does not name, once the run has ended.
+    pub fn unrecorded(&self) -> &BTreeSet<String> {
+        &self.unrecorded
     }
 
     /// The files of the program that every run shares, with the digest each had.
@@ -369,6 +377,7 @@ impl RunRecord {
             },
             shared_files: read_files(o, "shared_files")?,
             step_files: read_files(o, "step_files")?,
+            unrecorded: BTreeSet::new(),
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,

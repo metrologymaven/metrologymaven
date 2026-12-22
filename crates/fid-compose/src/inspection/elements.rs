@@ -288,16 +288,23 @@ impl Elements {
         })
     }
 
-    /// The element with this ID or, when only one has it, with this name.
+    /// The element with this ID or, when only one has it, with this name. A name means an element that has
+    /// a value in the active stage: the one of another part, with the same name, is never meant.
     fn named(&self, view: &dyn StateView, name: &str) -> Result<Uuid, BusError> {
         if let Ok(id) = Uuid::parse(name) {
             return Ok(id);
         }
         let tree = self.tree(view)?;
-        let mut found = tree.tree().elements().filter(|e| e.name().as_untrusted_str() == name);
-        match (found.next(), found.next()) {
-            (Some(e), None) => Ok(e.id()),
-            (None, _) => Err(unknown("no element has this name")),
+        let all: Vec<Uuid> =
+            tree.tree().elements().filter(|e| e.name().as_untrusted_str() == name).map(|e| e.id()).collect();
+        let mut here = all.iter().filter(|id| current(tree.tree(), id).is_some());
+        match (here.next(), here.next()) {
+            (Some(id), None) => Ok(*id),
+            (None, _) if all.is_empty() => Err(unknown("no element has this name")),
+            (None, _) => {
+                let why = "element_not_current: an element has this name, but no current value in the active stage";
+                Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)))
+            }
             _ => {
                 let why = "ambiguous_name: more than one element has this name; give the ID";
                 Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
