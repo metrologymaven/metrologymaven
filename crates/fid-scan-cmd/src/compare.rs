@@ -4,7 +4,9 @@ use fid_geo_cad::EntityIx;
 use fid_geo_dist::{BatchConfig, FaceSetTarget, MeshTarget, SignTarget};
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PrimitiveBvh;
-use fid_geo_types::{FrameRef, Mesh, PointSource};
+use fid_geo_types::{FrameRef, Mesh, PointBuffer, PointSource};
+use fid_scan_cmp::dev::{deviation, DevParams, DevResult, NoMatchReason};
+use fid_scan_cmp::DevStatus;
 use fid_scan_cmp::{
     band,
     dev::stream::{surface, Actual, Alignment, OrientedCloud},
@@ -185,7 +187,13 @@ pub(super) fn run_target<T>(
             } else {
                 (c.data.as_ref(), None)
             };
-            let reference = OrientedCloud::new(cloud, bits, minimum).map_err(|e| Error::new(e.code()))?;
+            let whole = bits.is_none() && !cloud.is_empty() && cloud.attributes().normal.is_some();
+            let reference = if whole && (0.0..=1.).contains(&minimum) {
+                OrientedCloud::with_index(cloud, p.index(id)?)
+            } else {
+                OrientedCloud::new(cloud, bits, minimum)
+            };
+            let reference = reference.map_err(|e| Error::new(e.code()))?;
             run(NominalRef::OrientedCloud(&reference))
         }
         _ => {
@@ -238,10 +246,12 @@ pub(super) fn surface_field(
     let target_sel = p.selection(a, "nominal_selection", nominal, stale, Rows::Faces)?;
     let block = NonZeroUsize::new(16384).ok_or_else(invalid)?;
     let points;
+    let positions: &PointBuffer;
     let mut memory;
     let mut measured = None;
     let (attrs, sparse) = if let Element::Cloud(c) = element {
         memory = c.data.source(block);
+        positions = c.data.buffer();
         (c.data.attributes(), c.sparse.as_deref())
     } else {
         let view = p.mesh(actual)?;
@@ -258,6 +268,7 @@ pub(super) fn surface_field(
             measured = Some(flags);
         }
         points = m.vertices_to_point_set();
+        positions = m.vertices();
         memory = points.source(block);
         (m.vertex_attrs(), None)
     };
@@ -295,7 +306,7 @@ pub(super) fn surface_field(
         )
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
-    let field = run_target(
+    let (field, (far, farthest)) = run_target(
         p,
         nominal,
         target_sel,
@@ -316,14 +327,17 @@ pub(super) fn surface_field(
                 algorithm_id: fid_kci::AlgorithmId::parse(method.algorithm()).map_err(|_| invalid())?,
                 kernel_version: env!("CARGO_PKG_VERSION").into(),
             };
-            surface(
+            let place = alignment.transform;
+            let field = surface(
                 Actual { source, normal: &normal, included: &included, alignment },
                 target,
                 provenance,
                 &BatchConfig::default(),
                 &stop,
             )
-            .map_err(|e| Error::with(e.code(), e.to_string()))
+            .map_err(|e| Error::with(e.code(), e.to_string()))?;
+            let far = beyond(p, &field, positions, &place, target, a.num("max_distance")?)?;
+            Ok((field, far))
         },
     )?;
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
@@ -331,8 +345,58 @@ pub(super) fn surface_field(
         ("valid", CValue::Num(stats.valid as f64)),
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
+        ("not_judged", not_judged(far, farthest)),
     ]);
     Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, effect: None })
+}
+/// Of the points without a match those that are further from the nominal than `limit`, and the largest
+/// distance. Only these are looked at again.
+fn beyond(
+    p: &Project,
+    field: &fid_scan_cmp::DeviationField,
+    points: &PointBuffer,
+    place: &Transform,
+    nominal: NominalRef<'_, '_>,
+    limit: f64,
+) -> Result<(u64, f64)> {
+    let (mut count, mut most) = (0, 0.);
+    for (i, _) in (0u64..).zip(field.statuses()).filter(|(_, s)| **s == DevStatus::NoMatch) {
+        if i.is_multiple_of(1024) && p.cancel.is_cancelled() {
+            return Err(Error::new("scan.cmp.cancelled"));
+        }
+        let q = place.apply_point(&points.point(i).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        if let Some(d) = further_than(limit, q, nominal)? {
+            count += 1;
+            most = if d > most { d } else { most };
+        }
+    }
+    Ok((count, most))
+}
+
+/// The largest distance from the nominal that is looked for, in metres.
+const FAR: f64 = 1e3;
+
+/// The distance of `q` from the nominal when it is more than `limit`. Where the nominal has no side at the
+/// closest point only `limit` is known of it.
+pub(super) fn further_than(limit: f64, q: [f64; 3], nominal: NominalRef<'_, '_>) -> Result<Option<f64>> {
+    let within = |max_distance| {
+        let params = DevParams { method: Method::Shortest, max_distance, max_angle: std::f64::consts::PI };
+        deviation(q, None, nominal, &params).map_err(|e| Error::with(e.code(), e.to_string()))
+    };
+    if within(limit)? != DevResult::NoMatch(NoMatchReason::BeyondDistance) {
+        return Ok(None);
+    }
+    Ok(Some(if let DevResult::Valid(d) = within(FAR)? { d.abs() } else { limit }))
+}
+
+/// Says how many measured points are too far from the nominal to be judged; null when there is none.
+pub fn not_judged(count: u64, farthest: f64) -> CValue {
+    if count == 0 {
+        return CValue::Null;
+    }
+    let note = "these measured points are further from the nominal than the search radius and were not judged: \
+                use a larger search radius, or they belong to the table or a fixture";
+    obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
 }
 pub(super) fn alignment_digest(from: FrameRef, to: FrameRef, pose: Rigid) -> Digest {
     let mut bytes = b"fid.scan.rigid@1".to_vec();

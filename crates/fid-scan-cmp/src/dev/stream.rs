@@ -4,12 +4,13 @@ use super::*;
 use fid_geo_frame::Transform;
 use fid_geo_index::PointTree;
 use fid_geo_types::{PointBuffer, PointCloud, PointSource};
+use std::sync::Arc;
 #[derive(Debug)]
 pub struct OrientedCloud {
     pub(super) frame: FrameRef,
     points: PointBuffer,
     normals: Vec<V3>,
-    index: PointTree,
+    index: Arc<PointTree>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudError {
@@ -45,8 +46,18 @@ impl OrientedCloud {
             return Err(CloudError::Missing);
         }
         let points = PointBuffer::from_points(&pts);
-        let index = PointTree::build(&points, 1).map_err(|_| CloudError::Index)?;
+        let index = Arc::new(PointTree::build(&points, 1).map_err(|_| CloudError::Index)?);
         Ok(Self { frame: cloud.frame(), points, normals, index })
+    }
+    /// As [`OrientedCloud::new`] for a cloud whose every point has a normal, with the index of its points
+    /// that somebody built before. The answers are the same.
+    pub fn with_index(cloud: &PointCloud, index: Arc<PointTree>) -> Result<Self, CloudError> {
+        if cloud.is_empty() || index.len() != cloud.len() {
+            return Err(CloudError::Index);
+        }
+        let normals: Option<Vec<V3>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
+        let normals = normals.ok_or(CloudError::Missing)?;
+        Ok(Self { frame: cloud.frame(), points: cloud.buffer().clone(), normals, index })
     }
     /// Whether `p`, `height` above the tangent plane of its nearest neighbour, is beside the data.
     pub(super) fn is_beside(&self, p: &V3, height: f64) -> Result<bool, PointError> {

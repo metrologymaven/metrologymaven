@@ -6,8 +6,10 @@ mod compare;
 mod cut;
 mod decim;
 mod edge;
-pub use compare::SURFACE_BIN;
+pub use compare::{not_judged, SURFACE_BIN};
 mod group;
+mod index;
+pub use index::Indexes;
 mod label;
 mod mesh;
 mod nearby;
@@ -280,6 +282,7 @@ pub struct Project {
     pub effects: BTreeMap<Uuid, Effect>,
     /// Where elements that no scan command made come from, as `imported from part.3mf`. The host fills it in.
     pub origins: BTreeMap<Uuid, String>,
+    pub indexes: Indexes,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -463,6 +466,7 @@ impl Default for Project {
             threads: 1,
             effects: BTreeMap::new(),
             origins: BTreeMap::new(),
+            indexes: Indexes::default(),
         }
     }
 }

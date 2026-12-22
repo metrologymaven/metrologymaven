@@ -2,7 +2,7 @@
 //! REQ-014).
 use super::*;
 use fid_geo_frame::{Rigid, Transform, XformError};
-use fid_geo_index::PointIndex;
+use fid_geo_index::PointTree;
 use fid_geo_types::PointBuffer;
 use fid_scan_cmp::dev::{deviation, DevParams, DevResult, NoMatchReason};
 use fid_scan_cmp::Method;
@@ -67,9 +67,6 @@ fn vertex_normals(mesh: &fid_geo_types::Mesh) -> Vec<Option<V3>> {
     };
     sums.into_iter().map(unit).collect()
 }
-/// The largest distance from the nominal that is looked for, in metres.
-const FAR: f64 = 1e3;
-
 /// The least and largest coordinates; the least are the larger ones when there is no point.
 fn span(points: &PointBuffer) -> [V3; 2] {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -85,7 +82,7 @@ fn span(points: &PointBuffer) -> [V3; 2] {
 /// The points within `radius` of the line through `centre` along `d`, but further than that from
 /// `centre` along it, ascending. `span` holds all points.
 fn in_line(
-    index: &PointIndex<'_>,
+    index: &PointTree,
     points: &PointBuffer,
     span: &[V3; 2],
     centre: V3,
@@ -113,7 +110,7 @@ fn in_line(
     let mut at = from;
     while at <= to {
         let q = [0, 1, 2].map(|k| centre[k] + at * d[k]);
-        for near in index.radius(q, reach).map_err(|e| Error::new(e.code()))? {
+        for near in index.radius(points, q, reach).map_err(|e| Error::new(e.code()))? {
             let p = points.point(near.index).ok_or_else(invalid)?;
             let v = [0, 1, 2].map(|k| p[k] - centre[k]);
             let along = dot(v, d);
@@ -224,7 +221,10 @@ impl Project {
                         &|i| made.get(i as usize).copied().flatten()
                     }
                 };
-                let index = PointIndex::build(points, 1).map_err(|e| Error::new(e.code()))?;
+                let index = match self.elements.get(root) {
+                    Some(Element::Cloud(_)) => self.index(*root)?,
+                    _ => PointTree::build(points, 1).map_err(|e| Error::new(e.code()))?.into(),
+                };
                 let span = span(points);
                 for ((probe, allowed), found) in probes.iter().zip(&mut out) {
                     if self.cancel.is_cancelled() {
@@ -239,7 +239,7 @@ impl Project {
                         max_distance: probe.search_radius,
                         max_angle: probe.max_angle,
                     };
-                    for near in index.radius(centre, probe.search_radius).map_err(|e| Error::new(e.code()))? {
+                    for near in index.radius(points, centre, probe.search_radius).map_err(|e| Error::new(e.code()))? {
                         let q = points.point(near.index).ok_or_else(invalid)?;
                         let q = to.apply_point(&q).map_err(turn)?;
                         let value = deviation(q, Some(probe.direction), surface, &params)
@@ -276,14 +276,9 @@ impl Project {
                             continue;
                         }
                         let q = to.apply_point(&points.point(i).ok_or_else(invalid)?).map_err(turn)?;
-                        let nearest =
-                            DevParams { method: Method::Shortest, max_distance: FAR, max_angle: std::f64::consts::PI };
-                        let value =
-                            deviation(q, None, surface, &nearest).map_err(|e| Error::with(e.code(), e.to_string()))?;
-                        let DevResult::Valid(d) = value else { continue };
-                        if d.abs() > probe.search_radius {
+                        if let Some(d) = compare::further_than(probe.search_radius, q, surface)? {
                             found.far += 1;
-                            found.farthest = if d.abs() > found.farthest { d.abs() } else { found.farthest };
+                            found.farthest = if d > found.farthest { d } else { found.farthest };
                         }
                     }
                 }

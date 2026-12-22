@@ -17,9 +17,6 @@ use fid_scan_cmd::trace::{named, origins, Trace};
 use fid_scan_cmd::{Allowed, Displacement, Element, Excluded, Outside, Record};
 
 const UNIT: &str = "si:m";
-/// Said of measured points in line with a place that are further from the nominal than its search radius.
-const NOT_JUDGED: &str = "these measured points are further from the nominal than the search radius and were not \
-     judged: use a larger search radius, or they belong to the table or a fixture";
 /// What the displacement of a point covers and what it does not.
 const DISPLACEMENT_IS: &str = "the most that steps of this project after the scan can have changed the value by; the \
      noise and error of the scan itself are not in it and belong to the uncertainty";
@@ -62,19 +59,10 @@ fn optional(v: Option<f64>) -> CValue {
 fn outside(o: &Outside) -> CValue {
     let worst =
         o.worst.iter().map(|(id, i, d)| obj([("deviation", CValue::Num(*d)), ("point", text(&format!("{id}:{i}")))]));
-    let far = if o.far == 0 {
-        CValue::Null
-    } else {
-        obj([
-            ("count", CValue::Num(o.far as f64)),
-            ("largest_distance", CValue::Num(o.farthest)),
-            ("note", text(NOT_JUDGED)),
-        ])
-    };
     obj([
         ("count", CValue::Num(o.count as f64)),
         ("excluded", CValue::Num(o.excluded as f64)),
-        ("not_judged", far),
+        ("not_judged", fid_scan_cmd::not_judged(o.far, o.farthest)),
         ("worst", CValue::Arr(worst.collect())),
     ])
 }
