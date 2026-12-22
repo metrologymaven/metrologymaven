@@ -26,7 +26,7 @@ use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_gps::dmt::row::RowStatus;
 use fid_rdl::{BlobRef, HexF64, Kind, RdlDataset};
 use fid_registry::{fid_command, fid_commands, FidSchema};
-use fid_types::Digest;
+use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -282,7 +282,7 @@ impl RunRecord {
                 (Verdict::NotApplicable | Verdict::Error(_), Some(_)) => false,
             };
             let called = match c.verdict {
-                Verdict::Passed | Verdict::Failed => c.command.is_some(),
+                Verdict::Passed | Verdict::Failed => c.command.as_deref().is_some_and(|c| CommandId::parse(c).is_ok()),
                 Verdict::NotApplicable => c.command.is_none(),
                 Verdict::Error(_) => true,
             };

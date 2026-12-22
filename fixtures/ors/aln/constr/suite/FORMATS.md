@@ -1,22 +1,24 @@
 # Inputs of the alignment cases
 
-What a solver has to know to answer a case of the suite `ors-aln`. Numbers are decimal texts with up to 16 digits. Lengths are in m and angles in rad.
+What a solver has to know to answer a case of the suite `ors-aln`. A change of what an input means needs a new `schema`, because the digest of a suite does not cover this file. Numbers are decimal texts with up to 16 digits. Lengths are in m and angles in rad.
 
 **Result.** Every case asks for the transform `x -> R x + t` that moves measured points to nominal ones: `t_x, t_y, t_z` in m, and the rotation vector `r_x, r_y, r_z` in rad (its direction is the axis, its length the angle, from 0 to pi).
 
 **Directions** (normals, axes, held and measured directions) are rounded. A reader has to give them length 1 first.
 
+**Poses in an input** (`start`, `lock_frame`) have a `rotation_vector` and a `translation`, with the same meaning as in the result.
+
 **Start.** Where an input has a `start`, the solution is the one next to it. In `ors-constrained-bestfit-input/v1` the start is also part of the problem.
 
 ## `ors-align-input/v1`
 
-`points`, each with `measured`, `nominal` and the directions `held` in which the moved point has to fit.
+`points`, each with `measured`, `nominal` and the directions `held` in which the moved point has to fit. `label` is only a name.
 
 | Command | Condition |
 |---|---|
-| `align.run_321@1` | the plane through the three points of the group `primary` becomes Z = 0, with its normal, by the order of the points, along +Z; the line through the two of `secondary` becomes Y = 0, with its direction, seen along Z, along +X; the one of `tertiary` gets X = 0 |
+| `align.run_321@1` | the plane through the three points of the group `primary` becomes Z = 0, with its normal (P2 - P1) x (P3 - P1) along +Z (`primary_axis`); the line through the two of `secondary` becomes Y = 0, with its direction, from the first to the second and seen along Z, along +X (`secondary_axis`); the one of `tertiary` gets X = 0 |
 | `align.run_321_iterative@1`, `align.run_rps@1`, `align.run_rps_vector@1` | each point fits exactly in its held directions, six in all |
-| `align.run_point_pairs@1` | the smallest sum of squared distances of all pairs |
+| `align.run_point_pairs@1` | the smallest sum of squared distances of all pairs; `held` has no meaning here |
 
 ## `ors-bestfit-input/v1`
 
@@ -51,4 +53,4 @@ As `ors-bestfit-input/v1`, with a `weight` for each face, a `lock_frame` and the
 
 The pose is `F P F^-1 S`, read from right to left: the start `S`, the lock frame `F` (`x -> R x + t` from the lock frame to the nominal frame), and the motion `P` in the lock frame. `P` turns by `rx` about X, then by `ry` about the fixed Y, then by `rz` about the fixed Z, and then shifts by `(tx, ty, tz)`. A parameter in `locks` is 0.
 
-The result has the six parameters as well, as `d_tx` to `d_rz`. A locked one has to be exactly 0. `rms` is the root of the weighted sum of squares divided by the sum of the weights of all points.
+The result has the six parameters as well, as `d_tx` to `d_rz`. A locked one has to be exactly 0. This is the parameter that the solver held, and not one that is computed back from the transform, which would have rounding errors. `rms` is the root of the weighted sum of squares divided by the sum of the weights of all points.

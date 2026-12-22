@@ -334,6 +334,7 @@ fn a_changed_record_is_refused() {
         ("its numbers", &|r| r.cases[0].worst = Some(5.0)),
         ("its numbers", &|r| r.cases[0].worst = Some(-1.0)),
         ("its numbers", &|r| r.cases[0].command = None),
+        ("its numbers", &|r| r.cases[0].command = Some("no command".into())),
         // The failed case called a pass, and a pass called a failure.
         ("its numbers", &|r| r.cases[1].verdict = Verdict::Passed),
         ("its numbers", &|r| r.cases[1].verdict = Verdict::NotApplicable),
@@ -549,6 +550,20 @@ fn the_ci_program_and_its_files() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("1 cases, 0 passed, 0 failed, 0 errors, 1 not applicable") && out.contains("names no kernel"));
     assert_eq!(ci(&["merge", "--record", &record, &record]).0, 2);
+    // Nor are a table or a suite, and the statistics do not overwrite the record.
+    std::fs::copy(&table, file("t.json")).unwrap();
+    std::fs::create_dir(base.join("sb")).unwrap();
+    std::fs::write(base.join("sb/suite.json"), "{}").unwrap();
+    let new = base.join(".").join("new.json").to_str().unwrap().to_owned();
+    for (suite, table, record, stats) in [
+        (b.clone(), file("t.json"), file("t.json"), file("x.json")),
+        (file("sb"), table.clone(), file("sb/suite.json"), file("x.json")),
+        (b.clone(), table.clone(), file("new.json"), new),
+    ] {
+        let args = ["run", "--suite", &suite, "--dmt", &table, "--record", &record, "--stats", &stats];
+        assert_eq!(ci(&args).0, 2, "{args:?}");
+    }
+    assert!(base.join("t.json").exists() && base.join("sb/suite.json").exists() && !base.join("new.json").exists());
     // A shard is not removed under another name either, nor by a step that does not exist.
     let other_name = base.join(".").join("r.json").to_str().unwrap().to_owned();
     assert_eq!(ci(&["merge", "--record", &other_name, &record]).0, 2);

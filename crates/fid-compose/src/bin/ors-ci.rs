@@ -87,12 +87,22 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         }
         RunRecord::from_canonical_bytes(&std::fs::read(path).map_err(|e| error(&e))?).map_err(|e| error(&e))
     };
-    // The same file can have several names. A name without a file is compared as it is written.
-    let real = |path: &String| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
-    let inputs: Vec<_> = records.iter().map(|p| real(p)).collect();
+    // The same file can have several names. One that is not there yet has the directory it will be in.
+    let real = |path: &String| {
+        std::fs::canonicalize(path).unwrap_or_else(|_| {
+            let path = Path::new(path);
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+            path.file_name().map_or(dir.clone(), |name| dir.join(name))
+        })
+    };
+    let inputs: Vec<_> = records.iter().chain(&tables).chain(&suites).map(|p| real(p)).collect();
     let results: Vec<_> = [Some(out), stats].into_iter().flatten().map(real).collect();
-    if results.iter().any(|p| inputs.contains(p)) || matches!(results.as_slice(), [a, b] if a == b) {
-        return Err(usage("a file is named twice"));
+    // A suite is a directory, and nothing is written into it.
+    if results.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
+        || matches!(results.as_slice(), [a, b] if a == b)
+    {
+        return Err(usage("a file is named twice, or is in a suite"));
     }
     let shards = records.iter().map(read).collect::<Result<Vec<_>, _>>();
     // A record from before is not taken for that of a run that failed.
