@@ -98,6 +98,7 @@ Defines the `EvidenceClass` enumeration and the `UncertaintyStatement` value typ
   - Bias (REQ-UNC.PROP.SELECT-004, 2026-12-22): optional member `bias`, the bits of a finite number in the unit of the statement: how much the mean of the trials is above the reported value. It is disclosed and corrects nothing. Allowed with method `MCM` only (`class_mismatch{bias}`); on UEC-0 it is an evaluation output (`uec0_has_value{bias}`, last in that list). Omitted when absent, so earlier statements keep their bytes, and an older parser refuses a statement that has it (`unknown_member`).
   - Repeated readings (2026-12-22): the mark `dof_unknown` says that an input is a type A dataset and its distribution no scaled t, so nobody knows how many readings there were. With three of them, k = 2 holds 82 % and not 95 %. It blocks a release.
   - Kernel (D-108 rule 2, 2026-12-22): optional member `kernel_manifest`, the digest of the manifest of the kernel that calculated the statement, released or not. Only on an evaluated statement (`uec0_has_value{kernel_manifest}`, `class_mismatch{kernel_manifest}`). Omitted when absent, so earlier statements keep their bytes.
+  - Evaluation (D-089 rule 1, 2026-12-22): optional member `evaluation`, the digest of what the statement was calculated from beside model and kernel; `UNC.PROP.SELECT` says of what. Same rules as `kernel_manifest`.
   - `Nonlinearity.lpu_reportable()` is derived from the outcome (`linear_adequate` only) rather than stored, so it cannot disagree with it.
 
 ## Test fixtures
