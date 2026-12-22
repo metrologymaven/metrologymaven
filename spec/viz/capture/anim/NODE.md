@@ -62,12 +62,13 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 
 ## Build prompt
 
-> In crate `fid-capture`, add module `anim` and registry command `capture.render_animation@1` (W2; CLI `fid capture render-animation`, MCP `capture_render_animation`). Support a turntable (f64 axis point and direction, decimal total angle, frame count, start view) and a path through NamedViews (linear position, slerp orientation, frames per segment), with cameras computed in f64 without FMA. Render every frame headlessly through the screenshot pipeline, store frames content-addressed, write one manifest (frame digests and per-frame cameras) and journal only the manifest digest. Reject more than 3 600 frames or 8e9 total pixels with `AnimationTooLarge`. Tests: 36-frame turntable; repeat gives identical manifest; frame 9 camera at exactly 90°; path endpoints equal saved cameras; size limit error. Rules: no panics or `unsafe`; deny unwrap/expect/panic/todo/unimplemented/unreachable.
+> In crate `fid-capture`, add module `anim` and registry command `capture.render_animation@1` (W2; CLI `fid capture render-animation`, MCP `capture_render_animation`). Support a turntable (f64 axis point and direction, decimal total angle, frame count, start view) and a path through NamedViews (target and distance linear, slerp orientation, frames per segment), with cameras computed in f64 without FMA. Render every frame headlessly through the screenshot pipeline, store frames content-addressed, write one manifest (frame digests and per-frame cameras) and journal only the manifest digest. Reject more than 3 600 frames or 8e9 total pixels with `AnimationTooLarge`. Tests: 36-frame turntable; repeat gives identical manifest; frame 9 camera at exactly 90°; path endpoints equal saved cameras; size limit error. Rules: no panics or `unsafe`; deny unwrap/expect/panic/todo/unimplemented/unreachable.
 
 ## Open questions
 
 - The command and its tests exist in `fid-capture` and `fid-compose`. The tests that draw (AC-1, AC-2) need a Vulkan adapter and are ignored by default; no workflow runs them yet, so the leaf is not marked built.
 - Until 2026-12-22 REQ-002 had the camera positions move in a straight line. Half-way between two views at a right angle the camera was then at 0.71 of the distance, and a part that fits both views did not fit the picture between them.
+- A flight between two `fit:` views keeps the target linear in the axes of the picture, beside the middle of what is shown, and not in space: such a view places the part beside the legend, and a target that moves in space let the part go behind the legend in the middle of the flight. REQ-002 is about NamedViews and does not cover `fit:` views.
 - Easing curves for flights are deliberately left out (constant rate only) to keep the path definition simple and deterministic.
 
 ## Children

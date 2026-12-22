@@ -70,6 +70,7 @@ Draw the legend object the kernel emits (bin edges, counts, percentages, statist
 
 ## Open questions
 
+- REQ-001 forbids rounding. In units that are a power of ten of the metre an edge is the decimal of the colour map with the point moved. An inch is not: there an edge is rounded to a millionth of an inch by the formatter of the kernel, the legend object says `edges_rounded`, and edges that would then be written as zero or alike are refused. Whether that needs an exception in REQ-001 is open.
 - REQ-007 is new, and REQ-005 asked until 2026-12-22 for the palette ID and the formatter ID in the drawn legend. They mean nothing to the reader of a picture and take room from the values. Whoever wants to check a picture finds them in its manifest.
 - Tagged P1b with VIZ.OVERLAY.CMAP and SCAN.CMP.
 - Whether legend layout belongs to the NamedView (VIZ.VIEW) or to the viewport only; this leaf stores it per viewport and lets NamedView reference it.
