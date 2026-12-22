@@ -234,9 +234,6 @@ impl ProgramHost for Host {
 }
 
 impl RunProject for Host {
-    /// Opens an input of a run by the rules of a command that reads such files: the first of the
-    /// manifest with a file parameter for the handle's extension. The step that reads the file is
-    /// judged again by its own command.
     fn file_digest(
         &self,
         principal: &Principal,
@@ -248,6 +245,9 @@ impl RunProject for Host {
         fid_run::sha256_stream(file.map_err(|e| e.detail().as_untrusted_str().to_owned())?)
     }
 
+    /// Opens an input of a run by the rules of a command that reads such files: the first of the
+    /// manifest with a file parameter for the handle's extension. The step that reads the file is
+    /// judged again by its own command.
     fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String> {
         if !fs::is_handle(handle) {
             return Err("an input is named by a read-root handle".to_owned());

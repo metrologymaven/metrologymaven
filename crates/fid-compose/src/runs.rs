@@ -146,10 +146,24 @@ impl RunBus for Session<'_> {
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
         let reply = port.call(&call);
         self.pins.on(None);
-        if let (Some(def), CValue::Obj(params), false) = (def, &inv.params, matches!(reply, ApiReply::Failed(_))) {
+        let done = match &reply {
+            ApiReply::Committed { result, .. } => Some(result.as_ref()),
+            ApiReply::Computed { result } => Some(result.as_ref()),
+            _ => None,
+        };
+        if let (Some(def), CValue::Obj(params), Some(result)) = (def, &inv.params, done) {
+            // Every command that writes one file reports what it wrote as `sha256`.
+            let report = match result {
+                Some(CValue::Obj(o)) => o.get("sha256"),
+                _ => None,
+            };
+            let report = match report {
+                Some(CValue::Str(d)) => fid_types::Digest::parse(d).ok(),
+                _ => None,
+            };
             for (_, v) in params.iter().filter(|(name, _)| writes_file(def, name)) {
                 if let CValue::Str(file) = v {
-                    self.pins.wrote(file);
+                    self.pins.wrote(file, report);
                 }
             }
         }

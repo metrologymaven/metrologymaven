@@ -382,3 +382,21 @@ fn a_run_that_did_not_succeed_has_a_failure_code() {
         assert_eq!(code(command, "{}"), ExitCode::Failed);
     }
 }
+
+/// What is wrong in a result that was committed all the same stands on lines of its own.
+#[test]
+fn warnings_and_a_failed_run_have_lines_of_their_own() {
+    let mut env = Envelope::computed("program.run_batch@1", CValue::Null);
+    let many: Vec<String> =
+        (0..22).map(|n| format!(r#"{{"code":"same_file","message":"rows {n}\u001b[2K"}}"#)).collect();
+    env.result = Some(parse(format!(r#"{{"warnings":["plain",{}]}}"#, many.join(",")).as_bytes()).unwrap());
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning: ")).collect();
+    assert_eq!((lines.len(), lines[0], lines[1]), (21, "warning: plain", "warning: rows 0\u{fffd}[2K"));
+    assert_eq!(lines[20], "warning: and 3 more, in the result");
+    let failed = r#"{"error":{"advice":null,"code":"x","text":"The run\nstopped."},"outcome":"failed"}"#;
+    env.result = Some(parse(failed.as_bytes()).unwrap());
+    assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
+    env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
+    assert_eq!(render_human(&env).lines().count(), 2);
+}

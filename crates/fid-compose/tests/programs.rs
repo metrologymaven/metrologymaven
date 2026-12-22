@@ -2894,6 +2894,33 @@ fn a_name_never_means_the_element_of_another_part() {
     assert!(!format!("{:?}", made.2).contains(&recorded), "{made:?}");
 }
 
+/// A member that has no value in the active stage any more can still be taken out by its name.
+#[test]
+fn an_outdated_member_leaves_its_group_by_name() {
+    let base = two_parts("programs-old-member");
+    let mut t = open(&base, true);
+    let make = |t: &mut Track, name: &str| {
+        let set = [("coordinates", s("0 0 0; 1 0 0; 0 1 0; 1 1 0")), ("name", s(name)), ("unit", s("mm"))];
+        text(&go(t, "geo.create_point_set@1", &set).1, "element")
+    };
+    let (old, _) = (make(&mut t, "old"), make(&mut t, "kept"));
+    let names = |v: &[&str]| CValue::Arr(v.iter().map(|n| s(n)).collect());
+    let made = go(&mut t, "align.create_group@1", &[("members", names(&["old", "kept"])), ("name", s("G"))]).1;
+    let group = text(&made, "id");
+    let stage = stages(&mut t).pop().unwrap().1;
+    go(&mut t, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    make(&mut t, "old");
+    let edit = |t: &mut Track, key: &str, name: &str| {
+        send(t, "align.edit_group@1", obj(&[("group", s(&group)), (key, names(&[name]))]))
+    };
+    // To add it needs a value here; there is no other group member of a name nobody has.
+    assert!(refused(edit(&mut t, "add", "kept")).1.contains("element_not_current"));
+    assert!(refused(edit(&mut t, "remove", "gone")).1.contains("no member"));
+    let left = format!("{:?}", done(edit(&mut t, "remove", "old")));
+    assert!(!left.contains(&old), "{left}");
+    assert!(refused(edit(&mut t, "remove", "old")).1.contains("no member"));
+}
+
 /// A file that the run wrote is held until the run reads it: another one in its place stops the run.
 #[test]
 fn a_file_the_run_wrote_is_held_too() {
@@ -4017,6 +4044,6 @@ fn stages(t: &mut Track) -> Vec<(String, String)> {
     let plan = text(&go(t, "project.create_plan@1", &[("revision", s(&revision))]).1, "plan");
     let run = [("plan", s(&plan)), ("revision", s(&revision))];
     let run = text(&go(t, "project.create_run@1", &run).1, "run");
-    go(t, "project.add_stage@1", &[("label", s("S")), ("run", s(&run))]);
-    vec![("$PART".into(), part), ("$REV".into(), revision)]
+    let stage = text(&go(t, "project.add_stage@1", &[("label", s("S")), ("run", s(&run))]).1, "stage");
+    vec![("$PART".into(), part), ("$REV".into(), revision), ("$STAGE".into(), stage)]
 }

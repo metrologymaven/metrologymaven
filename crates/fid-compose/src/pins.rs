@@ -15,14 +15,14 @@
 //! which it was and what it held. A command that writes into the project does not get it
 //! ([`UNRECORDED_FILE`]): its entry would hold values that nobody can trace.
 //!
-//! What a step of the run wrote is the run's own, and held like a file of the record: its digest is taken
-//! as soon as the step is done, and a later step gets those bytes or none.
+//! What a step of the run wrote is the run's own, and held like a file of the record: its digest is the
+//! one that the command reports of what it wrote, and a later step gets those bytes or none.
 //!
 //! Files that a command finds in a folder it is given do not come through here.
 
 use fid_canon::Sha256Hasher;
 use fid_run::exec::cmd::{INPUT_CHANGED, SHARED_FILE_CHANGED};
-use fid_run::{sha256_stream, RunRecord, UnrecordedFile};
+use fid_run::{RunRecord, UnrecordedFile};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -66,7 +66,7 @@ pub(crate) struct Pins {
     /// Where a handle leads.
     place: Box<Place>,
     now: Mutex<Option<Now>>,
-    /// The files that steps of the run wrote, with what they held then; `None` for one that was gone.
+    /// The files that steps of the run wrote, with what they held then; `None` if the command did not say.
     made: Mutex<BTreeMap<PathBuf, Option<Digest>>>,
     unrecorded: Mutex<BTreeSet<UnrecordedFile>>,
 }
@@ -107,11 +107,12 @@ impl Pins {
         }
     }
 
-    /// A step of the run has written the file `handle`.
-    pub(crate) fn wrote(&self, handle: &str) {
+    /// A step of the run has written the file `handle`, with the content that the command reports. The
+    /// file itself is not asked: another program may have replaced it since. Without a report no later
+    /// step gets the file.
+    pub(crate) fn wrote(&self, handle: &str, report: Option<Digest>) {
         if let (Some(at), Ok(mut made)) = ((self.place)(handle), self.made.lock()) {
-            let digest = File::open(&at).ok().and_then(|f| sha256_stream(f).ok());
-            made.insert(at, digest);
+            made.insert(at, report);
         }
     }
 
@@ -309,7 +310,16 @@ mod tests {
         pins.on(Some(("1".into(), true)));
         open("listed.csv").unwrap_err();
         assert_eq!(pins.refused().unwrap().0, UNRECORDED_FILE);
-        pins.wrote("root:in/made.csv");
+        let own = Digest::from_bytes(fid_canon::digest_bytes(b"made.csv").0);
+        pins.wrote("root:in/made.csv", None);
+        open("made.csv").unwrap_err();
+        assert_eq!(pins.refused().unwrap().0, INPUT_CHANGED);
+        // Replaced before anybody looked at it: what the command reports counts, not the file.
+        std::fs::write(root.join("made.csv"), "part 1").unwrap();
+        pins.wrote("root:in/made.csv", Some(own));
+        open("made.csv").unwrap_err();
+        assert_eq!(pins.refused().unwrap().0, INPUT_CHANGED);
+        std::fs::write(root.join("made.csv"), "made.csv").unwrap();
         open("made.csv").unwrap();
         assert_eq!(pins.unrecorded(), []);
         // Another program puts another file in its place.
