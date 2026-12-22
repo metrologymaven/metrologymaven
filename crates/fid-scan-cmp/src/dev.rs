@@ -87,6 +87,7 @@ use fid_geo_dist::{
     ProjectionTarget, SignStatus, SignTarget, SignUndefined, Undefined, FOOT_ERROR_M,
 };
 use fid_geo_frame::require_same_frame_ref;
+use fid_geo_index::RayShear;
 use fid_geo_types::points::is_unit_normal;
 use fid_geo_types::{ElementKind, FrameRef, PointSet};
 
@@ -523,6 +524,28 @@ fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
     Ok(())
 }
 
+/// The parameter, nearest to zero, at which the line `point + t direction` meets the mesh within `reach`.
+fn line_to_mesh(point: V3, direction: V3, mesh: &SignTarget<'_>, reach: f64) -> Result<Option<f64>, DevError> {
+    let failed = |_| DevError::of_point(0, PointError::Inconsistent);
+    let inconsistent = || DevError::of_point(0, PointError::Inconsistent);
+    let target = mesh.target();
+    let shear = RayShear::new(direction).ok_or_else(inconsistent)?;
+    let mut best: Option<f64> = None;
+    for t in target.bvh().ray(point, direction, 0.0 - reach, reach).map_err(failed)? {
+        let tri = target.mesh().triangle(t).ok_or_else(inconsistent)?;
+        let mut corners = [[0.0; 3]; 3];
+        for (c, v) in corners.iter_mut().zip(tri) {
+            *c = target.mesh().vertex(v).ok_or_else(inconsistent)?;
+        }
+        if let Some(s) = shear.hit(point, corners) {
+            if s.abs() <= reach && best.is_none_or(|b| s.abs() < b.abs()) {
+                best = Some(s);
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// The least cosine between a nominal direction and an actual normal: about 84 degrees [unverified: a
 /// choice of this program].
 const EDGE_ON: f64 = 0.1;
@@ -534,6 +557,10 @@ const EDGE_ON: f64 = 0.1;
 /// there is material outside the nominal. (Its length along `n_f` alone would be too small wherever the
 /// actual surface is tilted.) `direction` is tested against `n_f` with the angle of `params`, whose
 /// method must be `normal`; a surface within six degrees of edge-on is never a match.
+///
+/// On a mesh the end of that vector is where the line really meets the surface, nearest to the point and
+/// within `max_distance`: the plane at the foot is only a guess of it where the surface bends. When the
+/// line meets nothing there is no match.
 ///
 /// Only data at the point counts. On the border of an open mesh there is no match
 /// ([`NoMatchReason::OffEdge`]): beside a rim or over a hole the extended plane of the last triangle says
@@ -571,7 +598,13 @@ pub fn deviation_vector(
             if facing.abs() < EDGE_ON {
                 return Ok(Err(NoMatchReason::Angle));
             }
-            let along = 0.0 - v / facing;
+            let along = match &actual {
+                NominalRef::Mesh(m) => match line_to_mesh(point, direction, m, params.max_distance)? {
+                    Some(t) => t,
+                    None => return Ok(Err(NoMatchReason::OffEdge)),
+                },
+                _ => 0.0 - v / facing,
+            };
             Ok(Ok(direction.map(|x| along * x)))
         }
         (DevResult::NoMatch(why), _) => Ok(Err(why)),

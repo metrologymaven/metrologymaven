@@ -77,7 +77,10 @@ impl Item {
     /// The displacement used and where it was taken.
     fn displacement(&self) -> [(String, CValue); 2] {
         let from = if self.displaced.whole_mesh { "whole_mesh" } else { "place" };
-        [("displacement".into(), CValue::Num(self.displaced.metres)), ("displacement_of".into(), text(from))]
+        [
+            ("displacement".into(), optional(Some(self.displaced.metres).filter(|d| d.is_finite()))),
+            ("displacement_of".into(), text(from)),
+        ]
     }
     /// For the event: the record cannot name its own entry, so the one with an empty entry stands for it.
     pub fn journalled(&self) -> CValue {
@@ -278,7 +281,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     for (frame, group) in probes {
         let list: Vec<_> = group.iter().map(|g| g.1).collect();
         let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
-        let displaced = p.displaced_at_probes(actual, alignment, &list)?;
+        let displaced = p.displaced_at_probes(actual, alignment, &list, &found)?;
         for (((i, _, along), v), displaced) in group.into_iter().zip(found).zip(displaced) {
             if let Some(slot) = out.get_mut(i) {
                 slot.value = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);

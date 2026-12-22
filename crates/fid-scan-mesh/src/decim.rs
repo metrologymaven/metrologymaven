@@ -72,9 +72,20 @@ pub struct ThinReport {
     pub output_to_input: f64,
     /// The largest distance of an input vertex from the output surface in metres: shape that is gone.
     pub input_to_output: f64,
+    /// A bound of the distance of every place on the input surface from the output surface in metres.
+    pub inside: f64,
 }
 impl ThinReport {
-    /// The larger of the two distances.
+    /// The largest of the three distances.
+    pub fn surface_distance(&self) -> f64 {
+        let d = self.max_distance();
+        if self.inside > d {
+            self.inside
+        } else {
+            d
+        }
+    }
+    /// The larger of the two distances at vertices.
     pub fn max_distance(&self) -> f64 {
         if self.input_to_output > self.output_to_input {
             self.input_to_output
@@ -93,7 +104,7 @@ impl OpParams for Params {
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
         let selection = match self {
             Params::Thin { target, deviation, selection, distance } => {
-                w.f64("max_vertex_distance", *distance)?;
+                w.f64("max_surface_distance", *distance)?;
                 if let Some(n) = target {
                     w.u64("target_triangles", *n)?;
                 }
@@ -567,7 +578,6 @@ pub fn thin(
     let bvh = PrimitiveBvh::build(&output, &ids, 1).map_err(|e| failed(e.code()))?;
     let output = MeshTarget::new(&output, &bvh).map_err(|e| failed(e.code()))?;
     let mut input_to_output = 0.;
-    let mut hits: Vec<Option<(u64, f64)>> = vec![None; used.len()];
     for v in 0..mesh.vertex_count() {
         if v.is_multiple_of(4096) {
             input.poll()?;
@@ -579,7 +589,6 @@ pub fn thin(
         let query = MeshQuery { max_distance: None, subset: None };
         let p = mesh.vertex(v).ok_or(BAD)?;
         if let MeshProjection::Hit(h) = output.closest(p, &query).map_err(|e| failed(e.code()))? {
-            hits[v as usize] = Some((h.tri, h.dist));
             if h.dist > input_to_output {
                 input_to_output = h.dist;
             }
@@ -592,24 +601,25 @@ pub fn thin(
         }
     }
     let followed = !input.view().shifts().is_empty();
+    let mut inside = 0.;
     for (i, t) in mesh.triangles().enumerate() {
-        let near = t.map(|v| hits[v as usize]);
-        let p = t.map(|v| mesh.vertex(v).unwrap_or_default());
-        let mut edge = 0.;
-        for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
-            let len = norm(sub(a, b))?;
-            edge = if len > edge { len } else { edge };
+        if i.is_multiple_of(4096) {
+            input.poll()?;
         }
-        let most = near.iter().flatten().fold(0., |m, (_, d)| if *d > m { *d } else { m });
-        // The old triangle spans the places between its corners.
-        for (hit, _) in near.iter().flatten() {
-            if most > 0. {
-                shape.lost.raised.push((*hit, most, edge + most));
+        let mut p = [([0.; 3], 0, 0.); 3];
+        for (p, v) in p.iter_mut().zip(t) {
+            *p = nearest(&output, mesh.vertex(v).ok_or(BAD)?)?;
+        }
+        let mut hit = |t: u64, amount: f64, edge: f64| {
+            inside = if amount > inside { amount } else { inside };
+            if amount > 0. {
+                shape.lost.raised.push((t, amount, edge + amount));
             }
             if followed {
-                shape.lost.absorbed.push((i as u64, *hit, edge + most));
+                shape.lost.absorbed.push((i as u64, t, edge + amount));
             }
-        }
+        };
+        surface_distance(&output, p, HALVINGS, &mut hit)?;
     }
     let report = ThinReport {
         before: count as u64,
@@ -617,10 +627,102 @@ pub fn thin(
         stop,
         output_to_input: max_distance,
         input_to_output,
+        inside,
     };
-    let distance = report.max_distance();
+    let distance = report.surface_distance();
     let params = Params::Thin { target, deviation, selection: selection.map(|(_, d)| d), distance };
     Ok((Registered::new(ThinOp(&shape))?.run(&[input], &params)?, report))
+}
+
+/// Halvings of a triangle in [`surface_distance`].
+const HALVINGS: u32 = 4;
+/// A part of the bound that is only its own looseness and not worth another halving, in metres.
+const LOOSE: f64 = 1e-7;
+
+/// A place, the surface triangle nearest to it and its distance.
+type Near = (V, u64, f64);
+
+fn nearest(surface: &MeshTarget<'_>, q: V) -> Result<Near> {
+    let query = MeshQuery { max_distance: None, subset: None };
+    match surface.closest(q, &query).map_err(|e| MeshOpError::Op { code: e.code() })? {
+        MeshProjection::Hit(h) => Ok((q, h.tri, h.dist)),
+        MeshProjection::NoHit => Err(BAD),
+    }
+}
+
+/// How far the surface of two triangles can be from a segment of length `edge` between them.
+///
+/// If they share an edge and are a convex quadrilateral when laid flat, the segment and the way over the
+/// shared edge make a triangle whose angles at the ends add up to the angle `f` between the normals; its
+/// height is at most half of `edge` times `tan(f / 2)`. Otherwise it is `edge`.
+fn bend(mesh: &fid_geo_types::Mesh, s: u64, t: u64, edge: f64) -> Result<f64> {
+    let (a, b) = (mesh.triangle(s).ok_or(BAD)?, mesh.triangle(t).ok_or(BAD)?);
+    let at = |v: u64| mesh.vertex(v).ok_or(BAD);
+    let shared: Vec<u64> = a.into_iter().filter(|v| b.contains(v)).collect();
+    let &[e, f] = shared.as_slice() else { return Ok(edge) };
+    let Some(p) = a.into_iter().find(|v| !shared.contains(v)) else { return Ok(edge) };
+    let Some(q) = b.into_iter().find(|v| !shared.contains(v)) else { return Ok(edge) };
+    let (e, f, p, q) = (at(e)?, at(f)?, at(p)?, at(q)?);
+    // Both turned so that they agree when the surface is flat.
+    let (m, n) = (cross(sub(f, e), sub(p, e)), cross(sub(q, e), sub(f, e)));
+    let (lm, ln) = (norm(m)?, norm(n)?);
+    if !(lm > 0. && ln > 0.) {
+        return Ok(edge);
+    }
+    let (m, n) = (scale(m, 1. / lm), scale(n, 1. / ln));
+    let mean = add(m, n);
+    let cosine = dot(m, n);
+    let turn = |x: V, y: V, z: V| dot(cross(sub(y, x), sub(z, y)), mean);
+    // The corners e and f of the quadrilateral p e q f.
+    if cosine <= 0. || turn(p, e, q) * turn(q, f, p) <= 0. || turn(p, e, q) * turn(e, q, f) <= 0. {
+        return Ok(edge);
+    }
+    Ok(edge * norm(cross(m, n))? / (2. * (1. + cosine)))
+}
+
+/// Bounds how far any place of a triangle is from the surface, piece by piece, and gives `hit` a surface
+/// triangle near the piece, the bound and the longest edge of the piece.
+///
+/// Let `d` be the largest distance of a corner of the piece. The feet of its corners span a flat triangle
+/// that is nowhere further than `d` from the piece. If they lie on one surface triangle, it is part of the
+/// surface; if they lie on two, every place of it is on a segment between the two ([`bend`]).
+fn surface_distance(
+    surface: &MeshTarget<'_>,
+    p: [Near; 3],
+    halvings: u32,
+    hit: &mut dyn FnMut(u64, f64, f64),
+) -> Result<()> {
+    let [a, b, c] = p;
+    let mut most = 0.;
+    let mut edge = 0.;
+    for (x, y) in [(a, b), (b, c), (c, a)] {
+        let len = norm(sub(x.0, y.0))?;
+        edge = if len > edge { len } else { edge };
+        most = if x.2 > most { x.2 } else { most };
+    }
+    let mut on = vec![a.1, b.1, c.1];
+    on.sort_unstable();
+    on.dedup();
+    let loose = match on.as_slice() {
+        [_] => 0.,
+        // The feet can be `2 d` further apart than the corners.
+        &[s, t] => bend(surface.mesh(), s, t, edge + 2. * most)?,
+        _ => edge,
+    };
+    // No place of the piece is further from a corner than its longest edge.
+    let loose = if loose < edge { loose } else { edge };
+    if halvings > 0 && loose > LOOSE && loose > 0.5 * most {
+        let mid = |x: Near, y: Near| nearest(surface, scale(add(x.0, y.0), 0.5));
+        let (ab, bc, ca) = (mid(a, b)?, mid(b, c)?, mid(c, a)?);
+        for piece in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+            surface_distance(surface, piece, halvings - 1, hit)?;
+        }
+        return Ok(());
+    }
+    for t in on {
+        hit(t, most + loose, edge);
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ refine

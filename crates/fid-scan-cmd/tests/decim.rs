@@ -275,6 +275,9 @@ fn what_a_target_takes_away_is_reported() {
         assert!((value("input_vertices_to_output") - back).abs() < 1e-12);
         assert_eq!(value("max_vertex_distance"), if out > back { out } else { back });
         assert!(back > gone, "{out} {back}");
+        // The bound for every place is not below what the vertices show, and not far above.
+        let bound = value("max_surface_distance");
+        assert!(bound >= back && bound < 1.5 * back + 1e-7, "{bound} {back}");
         // Also after a further step the comparison names what was thinned, and only that.
         let finer = cli(&mut p, &format!("mesh refine --mesh {} --max-edge 5mm", made[0])).unwrap().0[0];
         for (actual, thinned) in [(made[0], true), (finer, true), (id(2), false)] {
@@ -295,7 +298,7 @@ fn what_a_target_takes_away_is_reported() {
             assert_eq!(string(field(step, "command")), "mesh.thin");
             assert_eq!(list(field(row, "steps")).len(), 1);
             for v in [row, step] {
-                assert_eq!(num(field(v, "max_displacement")), if out > back { out } else { back });
+                assert_eq!(num(field(v, "max_displacement")), value("max_surface_distance"));
             }
             assert!(num(field(step, "removed_points")) > 0. && num(field(step, "added_triangles")) == 0.);
         }

@@ -36,6 +36,8 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             ("stopped", text(r.stop.as_str())),
             // At vertices only: between them the two surfaces can be further apart.
             ("max_vertex_distance", CValue::Num(r.max_distance())),
+            // A bound for every place of the input surface.
+            ("max_surface_distance", CValue::Num(r.surface_distance())),
             ("output_vertices_to_input", CValue::Num(r.output_to_input)),
             ("input_vertices_to_output", CValue::Num(r.input_to_output)),
         ]);

@@ -147,12 +147,13 @@ impl Project {
         })
     }
 
-    /// [`Project::displaced_at`] for probes of [`Project::read_probes`].
+    /// [`Project::displaced_at`] for probes of [`Project::read_probes`] and what it `found`.
     pub fn displaced_at_probes(
         &self,
         actual: Uuid,
         alignment: Option<Uuid>,
         probes: &[Probe],
+        found: &[Option<V3>],
     ) -> Result<Vec<Displacement>> {
         let turn = |_: XformError| invalid();
         let back = match alignment.map(|id| self.elements.get(&id)) {
@@ -160,11 +161,15 @@ impl Project {
             Some(Some(Element::Alignment { pose, .. })) => Some(Transform::Rigid(*pose).inverse().map_err(turn)?),
             Some(_) => return Err(invalid()),
         };
-        let place = |p: &Probe| {
-            let at = back.as_ref().map_or(Ok(p.position), |t| t.apply_point(&p.position).map_err(turn))?;
-            Ok((at, p.search_radius))
+        let place = |(p, v): (&Probe, &Option<V3>)| {
+            let v = v.unwrap_or_default();
+            let at: V3 = std::array::from_fn(|k| p.position[k] + v[k]);
+            match &back {
+                None => Ok((at, p.direction)),
+                Some(t) => Ok((t.apply_point(&at).map_err(turn)?, t.apply_dir(&p.direction).map_err(turn)?)),
+            }
         };
-        self.displaced_at(actual, &probes.iter().map(place).collect::<Result<Vec<_>>>()?)
+        self.displaced_at(actual, &probes.iter().zip(found).map(place).collect::<Result<Vec<_>>>()?)
     }
 
     /// The point of a field at an index, or the one nearest to a position within `snap`.

@@ -990,7 +990,9 @@ fn decide_all(w: &mut World, at: &[(V3, V3)], limit: f64, actual: Uuid) -> (V, V
 /// Whether a value stays within `limit` when it is changed by the displacement at its place.
 fn stays_good(row: &V, limit: f64) -> bool {
     let V::Num(value) = field(row, "value") else { return false };
-    value.abs() + num(field(row, "displacement")) < limit - 1e-6
+    // None when the surface is too steep there for a bound.
+    let V::Num(moved) = field(row, "displacement") else { return false };
+    value.abs() + moved < limit - 1e-6
 }
 /// The points of a square scan of 20 mm, `step` apart and jittered, of the part `out` above z = 0.
 fn scan_of(put: fn(V3) -> V3, step: f64, rng: &mut Rng, out: &mut dyn FnMut(f64, f64) -> f64) -> (Vec<V3>, Element) {
