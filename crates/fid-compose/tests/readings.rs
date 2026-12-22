@@ -113,6 +113,54 @@ fn a_gauge_is_checked_on_the_date_of_the_measurement() {
     assert!(why.contains("entry_exists"), "{why}");
 }
 
+/// A list of gauges is taken over as a whole or not at all, and every entry shows its origin.
+#[test]
+fn gauges_are_taken_over_from_a_list_with_their_origin() {
+    let lab = Lab::new("gauges-list");
+    lab.ok("unc.add_instrument@1", &caliper());
+    let take = |rows: &str| {
+        let text = format!("id;kind;name;resolution;calibrated_on;cal_due;certificate\r\n{rows}");
+        std::fs::write(lab.0.join("in/gauges.csv"), text).unwrap();
+        let origin = ("origin", s("Gauge list of plant 2"));
+        vec![("file", s("root:src/gauges.csv")), origin, ("taken_on", s("2026-12-20"))]
+    };
+    let m = "M-7;hand_gauge;\"Micrometer; 7\";0.001mm;2026-06-01;2027-06-01;K 9\r\n";
+    for (bad, why) in [
+        (format!("{m}X;hand_gauge;;0mm;;;\n"), "line 3: invalid_resolution"),
+        (format!("{m}{m}"), "line 3: the list has this entry twice"),
+        (format!("{m}X;hand_gauge\n"), "line 3: it has another number of columns"),
+        (format!("{m}X;lamp;;1mm;;;\n"), "line 3: bad_params: kind"),
+    ] {
+        let said = lab.refused("unc.import_instrument@1", &take(&bad));
+        assert!(said.contains(why), "{said}");
+    }
+    let entries = lab.entries();
+    let list_of = |v: &CValue, key: &str| list(v, &[key]).to_vec();
+    let done = lab
+        .ok("unc.import_instrument@1", &take(&format!("{m}CAL-001;hand_gauge;Other;0.01mm;2026-03-01;2027-09-01;\n")));
+    assert_eq!((list_of(&done, "added"), list_of(&done, "kept")), (vec![s("M-7")], vec![s("CAL-001")]));
+    assert_eq!(lab.entries(), entries + 1);
+    let state = |id: &str| {
+        let all = lab.ok("unc.show_instrument@1", &[("id", s(id))]);
+        list(&all, &["history"]).last().unwrap().clone()
+    };
+    let taken = state("M-7");
+    assert_eq!((at(&taken, &["origin"]), at(&taken, &["taken_on"])), (&s("Gauge list of plant 2"), &s("2026-12-20")));
+    assert_eq!((at(&taken, &["name"]), at(&taken, &["effective"])), (&s("Micrometer; 7"), &s("2026-06-01")));
+    // What the project has already stays, until the list has a newer calibration.
+    assert_eq!(at(&state("CAL-001"), &["name"]), &s("Caliper 3"));
+    let done = lab.ok("unc.import_instrument@1", &take("CAL-001;hand_gauge;;0.01mm;2027-02-01;2028-02-01;DK-2\n"));
+    assert_eq!(list_of(&done, "updated"), [s("CAL-001")]);
+    assert_eq!(
+        (at(&state("CAL-001"), &["cal_due"]), at(&state("CAL-001"), &["name"])),
+        (&s("2028-02-01"), &s("Caliper 3"))
+    );
+    // A change by hand is no longer that of the list.
+    lab.ok("unc.update_instrument@1", &[("id", s("M-7")), ("name", s("M7")), ("effective", s("2026-12-21"))]);
+    let CValue::Obj(by_hand) = state("M-7") else { panic!() };
+    assert!(!by_hand.contains_key("origin") && !by_hand.contains_key("taken_on"));
+}
+
 /// An entry can name an imported instrument model. That alone gives its readings no uncertainty.
 #[test]
 fn a_gauge_can_name_an_imported_instrument_model() {

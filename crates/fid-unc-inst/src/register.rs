@@ -3,6 +3,7 @@
 //! | Command | Class |
 //! |---|---|
 //! | `unc.add_instrument@1`, `unc.update_instrument@1`, `unc.retire_instrument@1` | W2 |
+//! | `unc.import_instrument@1` | W2, as entries that are added or updated |
 //! | `unc.list_instrument@1`, `unc.show_instrument@1` | R0 |
 //!
 //! **An entry is its history.** Each accepted change adds the whole state of the entry with the date it
@@ -20,7 +21,8 @@
 //! its digest and says nothing about whether the model is accepted.
 //!
 //! **Not here yet.** The leaf wants one register for all projects of a site. This one belongs to the journal
-//! that its events are in.
+//! that its events are in, so that a project has the calibrations that it used. Entries can be taken over from
+//! a list, and each state then shows its origin.
 
 use crate::echo;
 use fid_canon::{digest, CValue};
@@ -36,6 +38,8 @@ pub const UPDATE_INSTRUMENT: &str = "unc.update_instrument@1";
 pub const RETIRE_INSTRUMENT: &str = "unc.retire_instrument@1";
 pub const LIST_INSTRUMENT: &str = "unc.list_instrument@1";
 pub const SHOW_INSTRUMENT: &str = "unc.show_instrument@1";
+/// Takes entries over with [`InstrumentRegister::take_over`]. Its events are those of adding and updating.
+pub const IMPORT_INSTRUMENT: &str = "unc.import_instrument@1";
 
 /// Longest entry ID, in bytes.
 pub const MAX_ID_BYTES: usize = 128;
@@ -49,6 +53,8 @@ const ALWAYS: &str = "0001-01-01";
 const MAX_DIGITS: u128 = 1_000_000_000;
 /// The fields that hold text of the user.
 const TEXTS: [&str; 5] = ["name", "make", "model", "serial", "certificate"];
+/// The fields that say where a state was taken over from.
+const ORIGIN: [&str; 3] = ["origin", "origin_digest", "taken_on"];
 
 type Fields = BTreeMap<String, CValue>;
 
@@ -332,7 +338,69 @@ const FIELDS: [&str; 13] = [
     "certificate_digest",
 ];
 
+/// Where a list of entries comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin<'a> {
+    /// In the words of the user.
+    pub name: &'a str,
+    pub digest: Digest,
+    /// The date of the list, `YYYY-MM-DD`.
+    pub taken_on: &'a str,
+}
+
+/// What became of one entry of a list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Taken {
+    Added(RegisterEvent),
+    /// The list has a newer calibration.
+    Updated(RegisterEvent),
+    /// The register has the entry already, with this calibration, a newer one, or retired.
+    Kept,
+}
+
 impl InstrumentRegister {
+    /// Takes over one entry of a list, given like the parameters of [`ADD_INSTRUMENT`]. The register then has
+    /// the change already.
+    pub fn take_over(&mut self, value: &CValue, from: &Origin<'_>, env: &RegisterEnv<'_>) -> Result<Taken> {
+        if from.name.trim().is_empty() {
+            return Err(RegisterError::BadParams("origin"));
+        }
+        if from.name.len() > MAX_TEXT_BYTES {
+            return Err(RegisterError::TextTooLong("origin"));
+        }
+        if !is_date(from.taken_on) {
+            return Err(RegisterError::BadParams("taken_on"));
+        }
+        let given = params(value, &[&FIELDS[..], &["effective"]].concat())?;
+        let origin = |register: &mut Self, event: RegisterEvent, command: &str| -> Result<RegisterEvent> {
+            let CValue::Obj(e) = &event else { return Err(RegisterError::StoreInvalid("event")) };
+            let (Some(CValue::Obj(state)), Some(id), Some(on)) = (e.get("state"), get(e, "id"), get(e, "effective"))
+            else {
+                return Err(RegisterError::StoreInvalid("event"));
+            };
+            let mut state = state.clone();
+            for (key, v) in ORIGIN.into_iter().zip([from.name, from.digest.as_str(), from.taken_on]) {
+                state.insert(key.into(), text(v));
+            }
+            let event = Self::event(id, on, state, env)?;
+            register.restore(command, &event)?;
+            Ok(event)
+        };
+        let id = required(given, "id")?;
+        let Some(last) = self.entries.get(id).and_then(|h| h.last()) else {
+            return Ok(Taken::Added({
+                let event = self.add(value, env)?;
+                origin(self, event, ADD_INSTRUMENT)?
+            }));
+        };
+        let newer = date(given, "calibrated_on")?.is_some_and(|on| get(&last.fields, "calibrated_on") < Some(on));
+        if last.is_retired() || !newer {
+            return Ok(Taken::Kept);
+        }
+        let event = self.update(value, env)?;
+        Ok(Taken::Updated(origin(self, event, UPDATE_INSTRUMENT)?))
+    }
+
     fn history(&self, id: &str) -> Result<&[EntryState]> {
         self.entries.get(id).map(Vec::as_slice).ok_or_else(|| RegisterError::EntryNotFound(id.to_owned()))
     }
@@ -468,6 +536,10 @@ impl InstrumentRegister {
             return Err(RegisterError::BadParams("nothing to change"));
         }
         let mut state = last.fields.clone();
+        // What is changed here does not come from there.
+        for key in ORIGIN {
+            state.remove(key);
+        }
         Self::fill(&mut state, given, env)?;
         let effective = date(given, "effective")?.or(date(given, "calibrated_on")?);
         Self::event(id, effective.ok_or(RegisterError::BadParams("effective"))?, state, env)
@@ -553,7 +625,7 @@ impl InstrumentRegister {
     }
 }
 
-/// The five definitions.
+/// The six definitions.
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let CValue::Arr(all) =
         fid_canon::parse(include_bytes!("register.json")).map_err(|_| DefError::Json("instrument register"))?

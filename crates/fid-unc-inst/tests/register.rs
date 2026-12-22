@@ -177,11 +177,12 @@ fn bad_entries_change_nothing() {
 }
 
 #[test]
-fn the_definitions_are_five_and_match_their_commands() {
+fn the_definitions_are_six_and_match_their_commands() {
     let ids: BTreeMap<_, _> =
         command_defs().unwrap().into_iter().map(|d| (format!("{}@{}", d.id, d.major), d.effects.len())).collect();
     let all = [
         (ADD_INSTRUMENT, 1),
+        (IMPORT_INSTRUMENT, 2),
         (LIST_INSTRUMENT, 0),
         (RETIRE_INSTRUMENT, 1),
         (SHOW_INSTRUMENT, 0),
