@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-view, fid-view-state]
 satisfies: [REQ-VIZ.VIEW.VISIB-002, REQ-VIZ.VIEW.VISIB-004, REQ-VIZ.VIEW.VISIB-005]
 covers: [GOM.VIZ.06]
 depends_on: [VIZ.VIEW.STATE, GEO.SEL.MODEL, GEO.SEL.QUERY, CORE.PRJ.TREE]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.VISIB.MODEL: Visibility rules, layers, explorer filters and precedence

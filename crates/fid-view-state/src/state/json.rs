@@ -12,6 +12,9 @@
 //! 6. [`ViewState::validate`];
 //! 7. for [`parse_canonical`] only: the input bytes equal the canonical bytes.
 
+use super::visib::{
+    EntityQuery, ExplorerFilter, FilterAction, Layer, Members, MAX_FILTERS, MAX_LAYERS, MAX_LAYER_ENTITIES,
+};
 use super::{
     Camera, ClipPlane, EntityId, LegendLayoutRef, Projection, TransparencyEntry, ViewState, ViewStateError, Viewport,
     VisibilityRule, MAX_CLIP_PLANES, MAX_DEPTH, MAX_ENTRIES, MAX_INPUT_BYTES, SCHEMA_VERSION,
@@ -20,9 +23,10 @@ use fid_canon::{CValue, CanonError};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 
-/// Most commas outside strings: two per visibility or transparency entry at [`MAX_ENTRIES`]
-/// each, plus room for the camera, viewport and [`MAX_CLIP_PLANES`] clip planes.
-pub const MAX_SEPARATORS: usize = 4 * MAX_ENTRIES + 1_024;
+/// Most commas outside strings: two per visibility or transparency entry at [`MAX_ENTRIES`] each,
+/// one per entity that a layer lists ([`MAX_LAYER_ENTITIES`]), plus room for the camera, viewport, [`MAX_CLIP_PLANES`] clip
+/// planes, [`MAX_FILTERS`] filters and [`MAX_LAYERS`] layers.
+pub const MAX_SEPARATORS: usize = 4 * MAX_ENTRIES + MAX_LAYER_ENTITIES + 4 * (MAX_FILTERS + MAX_LAYERS) + 1_024;
 
 fn malformed(field: &str, reason: &str) -> ViewStateError {
     ViewStateError::Malformed { field: field.to_string(), reason: reason.to_string() }
@@ -309,7 +313,11 @@ fn decode(tree: &CValue) -> Result<ViewState, ViewStateError> {
     if schema != u64::from(SCHEMA_VERSION) {
         return Err(ViewStateError::UnsupportedSchema { found: schema });
     }
-    let root = object(tree, "", &ROOT_KEYS)?;
+    // Filters and layers are there only when the view has some.
+    let mut fixed = root.clone();
+    let (filters, layers) = (fixed.remove("filters"), fixed.remove("layers"));
+    let fixed = CValue::Obj(fixed);
+    let root = object(&fixed, "", &ROOT_KEYS)?;
 
     let camera = decode_camera(get(root, "", "camera")?)?;
 
@@ -355,17 +363,73 @@ fn decode(tree: &CValue) -> Result<ViewState, ViewStateError> {
         });
     }
 
+    let filters = filters.as_ref().map_or(Ok(Vec::new()), decode_filters)?;
+    let layers = layers.as_ref().map_or(Ok(Vec::new()), decode_layers)?;
+
     Ok(ViewState {
         schema: SCHEMA_VERSION,
         camera,
         viewport,
         clips,
         visibility,
+        filters,
+        layers,
         transparency,
         colormap: optional(get(root, "", "colormap")?, "colormap", digest_at)?,
         legend: optional(get(root, "", "legend")?, "legend", |v, f| digest_at(v, f).map(LegendLayoutRef))?,
         labels: optional(get(root, "", "labels")?, "labels", uuid_at)?,
     })
+}
+
+fn query_at(v: &CValue, field: &str) -> Result<EntityQuery, ViewStateError> {
+    EntityQuery::parse(str_at(v, field)?).map_err(|e| malformed(field, &e.to_string()))
+}
+
+fn bool_at(v: &CValue, field: &str) -> Result<bool, ViewStateError> {
+    match v {
+        CValue::Bool(b) => Ok(*b),
+        _ => Err(malformed(field, "expected a boolean")),
+    }
+}
+
+fn decode_filters(v: &CValue) -> Result<Vec<ExplorerFilter>, ViewStateError> {
+    let mut out = Vec::new();
+    for (i, item) in array_at(v, "filters", MAX_FILTERS)?.iter().enumerate() {
+        let f = format!("filters[{i}]");
+        let m = object(item, &f, &["action", "id", "query"])?;
+        let action = join(&f, "action");
+        out.push(ExplorerFilter {
+            id: uint_at(get(m, &f, "id")?, &join(&f, "id"), u32::MAX)?,
+            query: query_at(get(m, &f, "query")?, &join(&f, "query"))?,
+            action: FilterAction::parse(str_at(get(m, &f, "action")?, &action)?)
+                .ok_or_else(|| malformed(&action, "expected show, hide or only"))?,
+        });
+    }
+    Ok(out)
+}
+
+fn decode_layers(v: &CValue) -> Result<Vec<Layer>, ViewStateError> {
+    let mut out = Vec::new();
+    for (i, item) in array_at(v, "layers", MAX_LAYERS)?.iter().enumerate() {
+        let f = format!("layers[{i}]");
+        let listed = matches!(item, CValue::Obj(m) if m.contains_key("entities"));
+        let kind = if listed { "entities" } else { "query" };
+        let m = object(item, &f, &["id", "name", kind, "visible"])?;
+        let (value, field) = (get(m, &f, kind)?, join(&f, kind));
+        let members = if listed {
+            let ids = array_at(value, &field, MAX_LAYER_ENTITIES)?.iter().enumerate();
+            Members::Entities(ids.map(|(k, id)| uuid_at(id, &format!("{field}[{k}]"))).collect::<Result<_, _>>()?)
+        } else {
+            Members::Query(query_at(value, &field)?)
+        };
+        out.push(Layer {
+            id: uint_at(get(m, &f, "id")?, &join(&f, "id"), u32::MAX)?,
+            name: str_at(get(m, &f, "name")?, &join(&f, "name"))?.to_string(),
+            members,
+            visible: bool_at(get(m, &f, "visible")?, &join(&f, "visible"))?,
+        });
+    }
+    Ok(out)
 }
 
 fn decode_camera(v: &CValue) -> Result<Camera, ViewStateError> {
