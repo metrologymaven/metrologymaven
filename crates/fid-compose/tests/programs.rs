@@ -1473,6 +1473,8 @@ struct Script {
     /// Pause at the start of this step (from 1), cancel at the start of this one.
     pause_at: Option<usize>,
     cancel_at: Option<usize>,
+    /// When each run came to its first step.
+    first_steps: Vec<std::time::Instant>,
     /// At the start of this step, write this into the file.
     change_at: Option<(usize, std::path::PathBuf, String)>,
     /// Cancel instead of answering.
@@ -1486,6 +1488,9 @@ impl RunHost for Desk {
         let mut s = self.0.lock().unwrap();
         let Some(p) = progress else { return };
         s.stages.push(p.stage());
+        if p.index == 1 && s.stages.iter().rev().nth(1).is_none_or(|before| *before != p.stage()) {
+            s.first_steps.push(std::time::Instant::now());
+        }
         if let Some((_, file, content)) = s.change_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::write(file, content).unwrap();
         }
@@ -2809,4 +2814,40 @@ fn a_resume_finds_the_batch_that_was_cut_off() {
     std::fs::remove_file(base.join("C.dfq")).unwrap();
     let last = resume(&mut t);
     assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
+}
+
+/// The time per row of a batch, over fresh projects of 10, 50 and 200 parts. Run it in a release
+/// build: `cargo test --release -p fid-compose --test programs batch_speed -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn batch_speed() {
+    let sizes = std::env::var("BATCH_ROWS").unwrap_or_else(|_| "10 50 200".into());
+    for rows in sizes.split_whitespace().map(|n| n.parse::<usize>().unwrap()) {
+        let base = two_parts("programs-batch-speed");
+        let mut t = open(&base, true);
+        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+        let param = file_param("input_1", "part1");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        drop(t);
+        let row = |i: usize| obj(&[input("part2"), ("serial", s(&format!("SN-{i}")))]);
+        let bindings = CValue::Arr((0..rows).map(row).collect());
+        let (mut t, desk) = open_desk(&base, false, Script::default());
+        let start = std::time::Instant::now();
+        let ran = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", bindings), ("program", s(WRITTEN))])));
+        let total = start.elapsed();
+        assert!(states(&ran).iter().all(|s| s == "succeeded"));
+        let at = desk.lock().unwrap().first_steps.clone();
+        assert_eq!(at.len(), rows);
+        let part = |from: usize, to: usize| (at[to] - at[from]).as_secs_f64() * 1e3 / (to - from) as f64;
+        println!(
+            "{rows} rows: {:.1} s, before the first step {:.0} ms, per row {:.0} ms at the start and {:.0} ms at the end",
+            total.as_secs_f64(),
+            (at[0] - start).as_secs_f64() * 1e3,
+            part(0, 5),
+            part(rows - 6, rows - 1)
+        );
+    }
 }
