@@ -795,6 +795,34 @@ fn a_file_below_the_blobs_keeps_the_folder() {
     assert!(kept.iter().all(|(_, file)| file.exists()) && !gone.iter().any(|file| file.exists()));
 }
 
+/// A link is not of the store, also with the name of a blob, of a kernel or of a file of the project.
+#[cfg(unix)]
+#[test]
+fn a_link_keeps_the_folder() {
+    let t = TempDir::new("links");
+    let store = source(&t.0, 1, 1, 0);
+    let out = t.0.join("out");
+    let mine = t.0.join("mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("thesis.odt"), b"x").unwrap();
+    let blob = format!("blobs/sha256/ab/cd/{}", "ab".repeat(32));
+    let mut kept = Vec::new();
+    for (n, link) in [blob.as_str(), "kernels/ab/cd", "tmp/ab", "blobs/tmp/ab", DB_FILE].into_iter().enumerate() {
+        for (m, target) in [mine.clone(), mine.join("thesis.odt"), mine.join("none")].iter().enumerate() {
+            let name = format!("{COPY_PREFIX}dead-{:032x}", n * 10 + m);
+            let link = out.join(&name).join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            kept.push((name, link));
+        }
+    }
+    let made = store.copy_into(&Target::new(&out, "a"), |_| Ok(()), plain_publish).unwrap();
+    kept.sort();
+    let told: Vec<_> = kept.iter().map(|(name, _)| StoreWarning::ForeignFolder(name.clone())).collect();
+    assert_eq!(made.warnings(), told);
+    assert!(kept.iter().all(|(_, link)| link.symlink_metadata().is_ok()));
+}
+
 /// Cleanup goes by what is in a folder and not only by its name: a folder with anything that the
 /// store does not write, or whose lock a process holds, stays as it is.
 #[test]
@@ -837,4 +865,103 @@ fn cleanup_leaves_the_folders_of_others() {
     drop(lock);
     store.copy_to(&Target::new(&out, "b"), |_| Ok(()), plain_publish).unwrap();
     assert!(!held.exists(), "once released it is cleaned up");
+}
+
+/// The table or index of the last page, and the file's length. Rows go to one or the other in turn.
+fn last_page(db: &Path) -> (String, u64) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let owner = conn.query_row("SELECT name FROM dbstat ORDER BY pageno DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    drop(conn);
+    (owner, std::fs::metadata(db).unwrap().len())
+}
+
+/// `CORE.STO.LAYOUT`: a database that lost its last bytes is refused, whatever its last page holds. SQLite reads
+/// the missing bytes as zeros, and `quick_check` accepts most of these files.
+#[test]
+fn a_database_without_its_last_bytes_is_refused() {
+    let t = TempDir::new("short");
+    let project = t.0.join("src");
+    let db = project.join("project.db");
+    drop(source(&t.0, 1, 1, 0));
+    let mut owners = std::collections::BTreeMap::new();
+    for i in 1..60 {
+        let store = Store::open(&project, OpenMode::Write).unwrap();
+        commit_entry(&store, i, &[bytes(i + 1, 40), bytes(i + 100, 40)]);
+        drop(store);
+        let (owner, len) = last_page(&db);
+        if owners.insert(owner.clone(), ()).is_some() {
+            continue;
+        }
+        let whole = std::fs::read(&db).unwrap();
+        for lost in [1, 100, 200, 1000] {
+            std::fs::write(&db, &whole[..whole.len() - lost]).unwrap();
+            for mode in [OpenMode::Read, OpenMode::Write] {
+                let e = Store::open(&project, mode).unwrap_err();
+                assert_eq!(e.code(), "schema_invalid", "{owner}, {lost}, {mode:?}: {e}");
+            }
+            assert_eq!(std::fs::metadata(&db).unwrap().len(), len - lost as u64);
+        }
+        // A file with something behind its end was not written by SQLite either.
+        std::fs::write(&db, [&whole[..], &[0; 4096]].concat()).unwrap();
+        assert_eq!(Store::open(&project, OpenMode::Write).unwrap_err().code(), "schema_invalid");
+
+        // With a log the length alone says nothing, so the indexes are compared with their tables.
+        std::fs::write(&db, &whole).unwrap();
+        if owner.contains("entry_blobs") {
+            let writer = rusqlite::Connection::open(&db).unwrap();
+            writer.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA user_version=0;").unwrap();
+            let log = std::fs::read(project.join("project.db-wal")).unwrap();
+            drop(writer);
+            assert!(!log.is_empty());
+            std::fs::write(&db, &whole[..whole.len() - 1]).unwrap();
+            std::fs::write(project.join("project.db-wal"), &log).unwrap();
+            for mode in [OpenMode::Read, OpenMode::Write] {
+                assert_eq!(Store::open(&project, mode).unwrap_err().code(), "schema_invalid", "{owner}, with a log");
+            }
+            std::fs::remove_file(project.join("project.db-wal")).unwrap();
+            std::fs::write(&db, &whole).unwrap();
+        }
+    }
+    for table in ["entries", "entry_blobs"] {
+        assert!(owners.contains_key(table), "the cases of this test: {owners:?}");
+    }
+    assert_eq!(entries(&Store::open(&project, OpenMode::Read).unwrap()).len(), 60);
+}
+
+/// The program's own store appears whole also where the file system has no no-replace rename, which a project
+/// of the user does not. It takes the place of an empty folder and of nothing else.
+#[test]
+fn an_own_store_needs_no_special_rename() {
+    let t = TempDir::new("own");
+    let none = || StoreError::RenameUnsupported;
+    let log = fail_at(CopyStep::BeforeRename, none);
+    let e = Store::create_into(&Target::new(&t.0, "project"), |_| Ok(())).unwrap_err();
+    assert_eq!(code(&e), "rename_unsupported");
+    let own = t.0.join("not/there/settings");
+    Store::create_own(&own).unwrap();
+    assert!(log.borrow().ends_with(&[CopyStep::BeforeRename, CopyStep::Renamed, CopyStep::IdentityChecked]));
+    let uuid = |root: &Path| Store::open(root, OpenMode::Write).unwrap().location().uuid().to_owned();
+    let first = uuid(&own);
+    // Made by somebody else meanwhile: that one stays.
+    Store::create_own(&own).unwrap();
+    assert_eq!(uuid(&own), first);
+
+    let empty = t.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    Store::create_own(&empty).unwrap();
+    uuid(&empty);
+    // Something appears between the look and the rename.
+    let late = t.0.join("late");
+    let place = late.clone();
+    set_copy_hook(Some(Box::new(move |s| {
+        if s == CopyStep::BeforeRename {
+            std::fs::create_dir(&place).unwrap();
+            std::fs::write(place.join("mine"), b"x").unwrap();
+        }
+    })));
+    Store::create_own(&late).unwrap();
+    set_copy_hook(None);
+    set_copy_fault(None);
+    assert_eq!(std::fs::read_dir(&late).unwrap().count(), 1);
+    assert!(temps(&t.0).is_empty());
 }

@@ -50,6 +50,8 @@ use fid_bus::principal::{
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
+use fid_store::cas::SHA256_DIR;
+use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -58,6 +60,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------ errors
 
@@ -734,12 +737,7 @@ impl ScopedPort {
             .as_ref()
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
-        if !root.try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
-            let parent = root.parent().ok_or_else(|| HostError::Internal("invalid settings directory".into()))?;
-            std::fs::create_dir_all(parent).map_err(|e| HostError::Internal(e.to_string()))?;
-            drop(Store::create(root).map_err(|e| HostError::Internal(e.to_string()))?);
-        }
-        let opened = OpenedProject::open(root, OpenMode::Write)?;
+        let opened = open_settings(root)?;
         let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
@@ -904,4 +902,55 @@ impl BusTransport for HostTransport {
     fn recv(&mut self) -> Option<BusEvent> {
         self.transport.recv()
     }
+}
+
+/// How long a command waits for another program that uses the settings of the same user.
+const SETTINGS_WAIT: Duration = Duration::from_secs(10);
+
+/// Opens the store of the user's settings at `root`, and makes it first if there is none.
+fn open_settings(root: &Path) -> Result<OpenedProject, HostError> {
+    let named =
+        |detail: String| HostError::Internal(format!("the folder of your settings, {}: {detail}", root.display()));
+    // An empty folder is none yet.
+    let is_there = root.try_exists().map_err(|e| named(e.to_string()))?;
+    if !is_there || std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_none()) {
+        Store::create_own(root).map_err(|e| named(e.to_string()))?;
+    }
+    let end = Instant::now() + SETTINGS_WAIT;
+    loop {
+        let (code, detail, advice) = match OpenedProject::open(root, OpenMode::Write) {
+            Err(HostError::Store { code, .. }) if code == "locked" && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(HostError::Store { code, detail, advice, .. }) => (code, detail, advice),
+            done => return done,
+        };
+        return Err(named(match code.as_str() {
+            "locked" => format!("another fid is using it ({detail}); wait until it has finished and try again"),
+            // Versions before this one made it in place, and an interruption left it so.
+            "part_missing" | "not_a_project" if is_unfinished(root) => format!(
+                "an earlier fid was interrupted while it made the folder. It holds no settings yet: delete it, and \
+                 the next command makes it again ({detail})"
+            ),
+            "schema_invalid" | "part_missing" | "not_a_project" => format!(
+                "{detail}. Put an earlier copy of the folder in its place; or rename the folder, and the next \
+                 command makes an empty one"
+            ),
+            _ => format!("{detail}. {}", advice.unwrap_or_default()),
+        }));
+    }
+}
+
+/// Whether the folder is what an interrupted creation leaves: no database or an empty one, no stored content
+/// and nothing that this program does not make. False if that cannot be told.
+fn is_unfinished(root: &Path) -> bool {
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let no_database = std::fs::symlink_metadata(root.join(DB_FILE)).map_or_else(gone, |m| m.is_file() && m.len() == 0);
+    let no_objects = std::fs::read_dir(root.join(BLOBS_DIR).join(SHA256_DIR))
+        .map_or_else(gone, |mut entries| entries.next().is_none());
+    let own = |name: &std::ffi::OsStr| CREATED_ENTRIES.iter().any(|own| name == *own);
+    let only_own =
+        std::fs::read_dir(root).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| own(&e.file_name()))));
+    no_database && no_objects && only_own
 }

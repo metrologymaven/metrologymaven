@@ -153,6 +153,9 @@ pub enum StoreWarning {
     /// The system does not say whether the files are on this computer ([`Drive::Unknown`]). If they are
     /// not, the lock may not keep other computers out. Carries the name of the file system.
     UnknownDrive(String),
+    /// The project had no folder `kernels/`, which a copying program may leave out if it is empty. An empty
+    /// one was made. Nothing in this build puts a file there, so a file that was there is of a later one.
+    KernelsMade,
     /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
     /// not put there. It was left as it is. Carries its name.
     ForeignFolder(String),
@@ -164,6 +167,7 @@ impl StoreWarning {
             StoreWarning::StaleLockTaken(_) => "stale_lock_taken",
             StoreWarning::UnknownDrive(_) => "unknown_drive",
             StoreWarning::ForeignFolder(_) => "foreign_folder",
+            StoreWarning::KernelsMade => "kernels_made",
         }
     }
 }
@@ -178,6 +182,9 @@ pub enum ReadOnlyCause {
     Unmerged,
     /// The path cannot be given to SQLite as an immutable file (not UTF-8, or a UNC path).
     Path,
+    /// The operating system does not permit writing in the folder, and SQLite has to make a small file
+    /// beside the database to read it together with a writer.
+    Folder,
 }
 
 /// Typed storage errors.
@@ -200,8 +207,25 @@ pub enum StoreError {
     PathTooLong {
         chars: usize,
     },
-    /// The folder is not a project (missing or malformed `format`, missing areas).
+    /// The folder is not a project: it has no `format` file and no `project.db`, or text that is no layout
+    /// was to be read as one.
     NotAProject(String),
+    /// The operating system does not permit opening `part` to read it, or to write it if `write`. It says
+    /// nothing about the state of the project.
+    NotPermitted {
+        part: &'static str,
+        write: bool,
+    },
+    /// The folder is a project without this part, which cannot be made again.
+    PartMissing(&'static str),
+    /// This part of the project is there without its content. Only a creation starts from an empty database.
+    PartEmpty(&'static str),
+    /// The folder has a `project.db`, but its `format` file was changed or damaged, and how.
+    FormatInvalid(String),
+    /// This file, a rollback journal, lies beside the database. The store does not leave one, so another
+    /// program has written to the database, or was interrupted while it did. Whether the database is sound
+    /// is not known: SQLite would first undo what the journal says.
+    LeftoverJournal(String),
     /// `create` was given a folder that is not empty.
     NotEmpty,
     /// A name failed [`HexName`] validation.
@@ -249,6 +273,10 @@ impl StoreError {
             StoreError::LayoutTooNew { .. } => "layout_too_new",
             StoreError::PathTooLong { .. } => "path_too_long",
             StoreError::NotAProject(_) => "not_a_project",
+            StoreError::NotPermitted { .. } => "not_permitted",
+            StoreError::PartMissing(_) | StoreError::PartEmpty(_) => "part_missing",
+            StoreError::FormatInvalid(_) => "format_invalid",
+            StoreError::LeftoverJournal(_) => "leftover_journal",
             StoreError::NotEmpty => "not_empty",
             StoreError::InvalidName(_) => "invalid_name",
             StoreError::LockFileInvalid => "lock_file_invalid",
@@ -283,6 +311,29 @@ impl fmt::Display for StoreError {
                 write!(f, "path_too_long: {chars} characters, limit {MAX_PATH_CHARS}")
             }
             StoreError::NotAProject(why) => write!(f, "not_a_project: {why}"),
+            StoreError::NotPermitted { part, write } => {
+                let what = if *write { "write" } else { "read" };
+                write!(f, "not_permitted: the operating system does not permit this user to {what} {part}")
+            }
+            StoreError::PartMissing(part) => write!(
+                f,
+                "part_missing: {part} is not there; perhaps the project was not copied completely. Nothing was changed"
+            ),
+            StoreError::PartEmpty(part) => write!(
+                f,
+                "part_missing: {part} is empty; perhaps the project was not copied completely, or is still being \
+                 copied. Nothing was changed"
+            ),
+            StoreError::FormatInvalid(why) => {
+                write!(f, "format_invalid: the file `format` of the project is not as the program writes it: {why}")
+            }
+            StoreError::LeftoverJournal(name) => write!(
+                f,
+                "leftover_journal: the file {name} is beside the database, and fid does not leave one there. Another \
+                 program has written to the project, or was interrupted while it did. Whether the database is sound \
+                 is not known. Nothing was changed; keep that file together with the project. Use an earlier copy \
+                 of the project, or let that program repair a copy of this one and run `journal verify-chain` for it"
+            ),
             StoreError::NotEmpty => write!(f, "not_empty: a project is created in an empty folder"),
             StoreError::InvalidName(n) => write!(f, "invalid_name: {n:?}"),
             StoreError::LockFileInvalid => write!(f, "lock_file_invalid: lock file is not readable"),
@@ -305,6 +356,11 @@ impl fmt::Display for StoreError {
                          for example with `fid project close-project`, and copy it here again"
                     }
                     ReadOnlyCause::Path => "a project on this path cannot be read without writing; use a local folder",
+                    ReadOnlyCause::Folder => {
+                        "reading a project needs a small file beside its database, and the operating system does not \
+                         permit this user to write in the project folder; copy the project to a folder where that is \
+                         permitted"
+                    }
                 }
             ),
             StoreError::BlobCorrupt(why) => write!(f, "blob_corrupt: {why}"),
@@ -366,6 +422,57 @@ fn not_regular() -> io::Error {
     io::Error::other(Refusal::NotRegular)
 }
 
+/// How the parts of a project are named in an error.
+const FOLDER: &str = "the project folder";
+const FORMAT_PART: &str = "the file `format` of the project";
+pub(crate) const DB_PART: &str = "the file `project.db` of the project";
+const LOCK_PART: &str = "the file `lock` of the project";
+
+fn area_part(dir: &str) -> &'static str {
+    match dir {
+        BLOBS_DIR => "the folder `blobs` of the project",
+        KERNELS_DIR => "the folder `kernels` of the project",
+        _ => "the folder `tmp` of the project",
+    }
+}
+
+/// The error of opening `part` to read it, or to write it if `write`.
+fn part_error(e: io::Error, part: &'static str, write: bool) -> StoreError {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => StoreError::NotPermitted { part, write },
+        _ => StoreError::from(e),
+    }
+}
+
+/// What a folder without `format` and `project.db` may still be if it has a folder `blobs`.
+pub const PERHAPS_COPIED: &str = ", but a folder `blobs` as in a project; perhaps a project was not copied completely";
+
+/// Reads and checks the `format` file of the project in `dir`.
+fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
+    let has_database = || dir.is_file(DB_FILE).unwrap_or(false);
+    let text = match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && has_database() => {
+            return Err(StoreError::PartMissing(FORMAT_PART))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let rest = if dir.sub(BLOBS_DIR, false).is_ok() { PERHAPS_COPIED } else { "" };
+            return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file{rest}")));
+        }
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && has_database() => {
+            return Err(StoreError::FormatInvalid("too large".to_owned()))
+        }
+        Err(e) => return Err(part_error(e, FORMAT_PART, false)),
+    };
+    match parse_format(&text) {
+        Err(StoreError::NotAProject(why)) if has_database() => {
+            let why = why.strip_prefix(FORMAT_FILE).and_then(|w| w.strip_prefix(": ")).unwrap_or(&why);
+            Err(StoreError::FormatInvalid(why.to_owned()))
+        }
+        parsed => parsed,
+    }
+}
+
 /// An opened project folder.
 #[derive(Debug)]
 pub struct ProjectLocation {
@@ -373,6 +480,11 @@ pub struct ProjectLocation {
     uuid: String,
     layout_version: u32,
     dir: sys::Dir,
+    /// Made by this process, which has still to put the schema into the empty database. A project that is
+    /// opened with an empty one is an incomplete copy.
+    created: bool,
+    /// The empty folders that a write open makes again once the project has passed its checks.
+    absent: Vec<&'static str>,
 }
 
 /// The write lock of a project. Dropping it clears the holder record and releases the OS lock.
@@ -404,32 +516,77 @@ impl ProjectLocation {
 
     /// Opens the project in `path`. `Write` takes the write lock and fails with `locked`,
     /// `network_fs_unsupported` or `layout_too_new` as the spec requires; `Read` takes no lock.
+    ///
+    /// Each other cause has its own error too: a part that the user may not open is `not_permitted`, a
+    /// part that is not there `part_missing`, and only a folder with neither `format` nor `project.db` is
+    /// `not_a_project`. `tmp/` and `kernels/` are empty in a sound project of this build, and some copying
+    /// programs leave out empty folders: `Read` does without them, and [`crate::Store::open_locked`] makes
+    /// them again once the database has passed its checks. Until then no file of the folder changes but `lock`.
     pub fn open(path: &Path, mode: OpenMode) -> Result<(ProjectLocation, Option<Locked>), StoreError> {
         let root = absolute_checked(path)?;
-        let dir = sys::Dir::open(&root, false)?;
-        let text = match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file")))
-            }
-            Err(e) => return Err(StoreError::from(e)),
-        };
-        let (layout_version, uuid) = parse_format(&text)?;
+        let dir = sys::Dir::open(&root, false).map_err(|e| part_error(e, FOLDER, false))?;
+        let (layout_version, uuid) = read_format(&dir)?;
+        let write = mode == OpenMode::Write;
+        let mut absent = Vec::new();
         for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
-            match dir.sub(d, false).map_err(StoreError::from) {
+            let needed = write || d == BLOBS_DIR;
+            match dir.sub(d, false) {
                 Ok(_) => {}
-                Err(StoreError::SymlinkRefused) => return Err(StoreError::SymlinkRefused),
-                Err(_) => return Err(StoreError::NotAProject(format!("missing {d}/"))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && d != BLOBS_DIR => absent.push(d),
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                    return Err(StoreError::PartMissing(area_part(d)))
+                }
+                Err(e) => match part_error(e, area_part(d), false) {
+                    StoreError::NotPermitted { .. } if !needed => {}
+                    e => return Err(e),
+                },
             }
         }
-        let loc = ProjectLocation { root, uuid, layout_version, dir };
-        match mode {
-            OpenMode::Read => Ok((loc, None)),
-            OpenMode::Write => {
-                let locked = acquire_on_local_disk(&loc.dir)?;
-                Ok((loc, Some(locked)))
+        // Before the lock is taken, which makes the file `lock` where a copy does not have it yet. Whoever
+        // opens the database learns the other faults of the file.
+        match dir.file_len(DB_FILE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART)),
+            Ok(Some(0)) => return Err(StoreError::PartEmpty(DB_PART)),
+            _ => {}
+        }
+        let loc = ProjectLocation { root, uuid, layout_version, dir, created: false, absent };
+        let locked = match mode {
+            OpenMode::Read => None,
+            OpenMode::Write => Some(acquire_on_local_disk(&loc.dir)?),
+        };
+        Ok((loc, locked))
+    }
+
+    /// Whether this process created the project, so that its database is still to be filled.
+    pub(crate) fn created(&self) -> bool {
+        self.created
+    }
+
+    /// Makes the empty folders again that the project does not have. For a project that passed its checks.
+    pub(crate) fn make_absent(&self, locked: &mut Locked) -> Result<(), StoreError> {
+        for d in &self.absent {
+            self.dir.sub(d, true).map_err(|e| part_error(e, FOLDER, true))?;
+            if *d == KERNELS_DIR && !locked.warnings.contains(&StoreWarning::KernelsMade) {
+                locked.warnings.push(StoreWarning::KernelsMade);
             }
         }
+        Ok(())
+    }
+
+    /// Fails with `not_permitted` if the operating system does not let the user read the file `name` of the
+    /// project, or read and write it if `write`. The file is not opened on Unix: closing it would release the
+    /// locks that SQLite has on it in this process. A file that is not there, or a system that does not
+    /// say, passes; whoever opens the file then learns it.
+    pub(crate) fn check_permitted(&self, name: &str, part: &'static str, write: bool) -> Result<(), StoreError> {
+        match self.dir.may_open(name, write) {
+            Ok(false) => Err(StoreError::NotPermitted { part, write }),
+            Ok(true) | Err(_) => Ok(()),
+        }
+    }
+
+    /// Whether the user may make files in the project folder, as far as the system says.
+    pub(crate) fn may_write_folder(&self) -> bool {
+        self.dir.may_write().unwrap_or(true)
     }
 
     /// Manual recovery for a lock the store will not take over by itself: a record from another
@@ -442,15 +599,7 @@ impl ProjectLocation {
         let root = absolute_checked(path)?;
         let dir = sys::Dir::open(&root, false)?;
         // Only ever touch the lock of something that is a project.
-        match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
-            Ok(text) => {
-                parse_format(&text)?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file")))
-            }
-            Err(e) => return Err(StoreError::from(e)),
-        }
+        read_format(&dir)?;
         let mut handle = match dir.try_lock(LOCK_FILE)? {
             sys::TryLock::Acquired(h) => h,
             sys::TryLock::Busy => {
@@ -598,7 +747,7 @@ fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> 
     let uuid = new_uuid();
     // Written last: a folder without `format` is not a project.
     dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir })
+    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir, created: true, absent: Vec::new() })
 }
 
 #[cfg(test)]
@@ -631,7 +780,7 @@ fn acquire_on_local_disk(dir: &sys::Dir) -> Result<Locked, StoreError> {
 
 /// Takes the write lock on `dir/lock` (REQ-003..005).
 fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
-    let mut handle = match dir.try_lock(LOCK_FILE)? {
+    let mut handle = match dir.try_lock(LOCK_FILE).map_err(|e| part_error(e, LOCK_PART, true))? {
         sys::TryLock::Acquired(h) => h,
         sys::TryLock::Busy => {
             let info = dir.read_file(LOCK_FILE, SMALL_FILE_LIMIT).ok().and_then(|b| parse_lock_info(&b).ok());

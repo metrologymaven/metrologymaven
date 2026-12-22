@@ -107,8 +107,11 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, FsEffect};
-use fid_store::layout::{CopyTarget, FolderId, VerifiedFolder, COPY_PREFIX, FORMAT_FILE, FORMAT_TAG};
+use fid_store::layout::{
+    CopyTarget, FolderId, VerifiedFolder, BLOBS_DIR, COPY_PREFIX, DB_FILE, FORMAT_FILE, FORMAT_TAG, PERHAPS_COPIED,
+};
 use fid_store::settings::{resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Sources};
+use fid_store::StoreError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -269,7 +272,7 @@ fn io_refusal(e: &io::Error) -> BusError {
     } else if e.kind() == io::ErrorKind::AlreadyExists {
         policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
     } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
-        missing("the operating system does not permit this in that folder")
+        missing("not_permitted: the operating system does not permit this in that folder")
     } else {
         storage(e)
     }
@@ -1884,6 +1887,8 @@ fn open_plain_folder(dir: &Dir, rel: &Path) -> Result<Dir, BusError> {
             || (cfg!(windows) && e.raw_os_error() == Some(267))
         {
             outside("the folder changed while it was opened")
+        } else if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) {
+            missing(&StoreError::NotPermitted { part: "the folder", write: false }.to_string())
         } else {
             io_refusal(&e)
         }
@@ -2135,13 +2140,41 @@ impl FolderTarget {
             return Err(invariant("open_project on a folder that was not resolved as a project"));
         }
         let opened = self.open_folder()?;
-        let mut format = open_checked(&opened, Path::new(FORMAT_FILE), false)
-            .map_err(|_| missing("the folder has no valid project format file"))?;
+        // The store names the same causes when it opens the folder, so they read the same here.
+        let refusal = |e: StoreError| missing(&e.to_string());
+        let part = "the file `format` of the project";
+        let may_not_read = |part| refusal(StoreError::NotPermitted { part, write: false });
+        let has_database = opened.symlink_metadata(DB_FILE).is_ok();
+        let invalid = |why: &str| match has_database {
+            true => refusal(StoreError::FormatInvalid(why.to_owned())),
+            false => refusal(StoreError::NotAProject(format!("the folder has no valid project format file ({why})"))),
+        };
+        match opened.symlink_metadata(FORMAT_FILE) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && has_database => {
+                return Err(refusal(StoreError::PartMissing(part)))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let rest = opened.symlink_metadata(BLOBS_DIR).is_ok_and(|m| m.is_dir());
+                return Err(invalid(&format!("there is none{}", if rest { PERHAPS_COPIED } else { "" })));
+            }
+            // Looking at an entry needs a permission on the folder, not on the file.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) => {
+                return Err(may_not_read("the project folder"))
+            }
+            Err(e) => return Err(io_refusal(&e)),
+        }
+        let mut format = open_checked(&opened, Path::new(FORMAT_FILE), false).map_err(|e| match e {
+            // It is there, so what the system refuses now is to open it.
+            BusError::Precondition(..) => may_not_read(part),
+            BusError::Policy(..) => invalid("it is not a plain file"),
+            e => e,
+        })?;
         let mut head = Vec::new();
         Read::by_ref(&mut format).take(4096).read_to_end(&mut head).map_err(|e| storage(&e))?;
         let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
         if !first.starts_with(FORMAT_TAG.as_bytes()) {
-            return Err(missing("the folder has no valid project format file"));
+            return Err(invalid("missing layout tag"));
         }
         let id = dir_id(&opened)?;
         let path = self.canonical()?;

@@ -72,7 +72,7 @@
 //! use fid_store::schema::set_config;
 //! ```
 
-use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FILE};
+use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FILE, DB_PART};
 use crate::Locked;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
@@ -188,8 +188,9 @@ pub enum SchemaError {
     /// WAL journal mode could not be set on a write open (SQLite's answer or error).
     WalUnavailable(String),
     /// The file is not a project database this build wrote: schema objects differ from the
-    /// DDL of the stored version, `schema_meta` is not exactly 1..=version, tables without
-    /// `schema_meta`, or a leftover rollback journal.
+    /// DDL of the stored version, `schema_meta` is not exactly 1..=version, or tables without
+    /// `schema_meta`. The content of the file proves it: a leftover journal is an error of its own
+    /// ([`StoreError::LeftoverJournal`]).
     SchemaInvalid(String),
     /// A connection safety setting could not be applied or read back.
     HardeningFailed(String),
@@ -229,7 +230,11 @@ impl fmt::Display for SchemaError {
                 write!(f, "migration_failed: {from} -> {to}: {detail}")
             }
             SchemaError::WalUnavailable(why) => write!(f, "wal_unavailable: {why}"),
-            SchemaError::SchemaInvalid(why) => write!(f, "schema_invalid: {why}"),
+            SchemaError::SchemaInvalid(why) => write!(
+                f,
+                "schema_invalid: the database is damaged, was changed by another program or was not copied \
+                 completely: {why}"
+            ),
             SchemaError::HardeningFailed(why) => write!(f, "hardening_failed: {why}"),
             SchemaError::PathUnsupported(_) => {
                 write!(f, "path_unsupported: the path of the database cannot be given to SQLite")
@@ -303,8 +308,8 @@ impl Database {
 }
 
 /// Opens `project.db` of a project for writing with this build's [`PLAN`]: checks the
-/// schema, sets WAL, then migrates forward to [`LATEST`] (creating the v1 schema in a new
-/// project).
+/// schema, sets WAL, then migrates forward to [`LATEST`]. Only in a project that this process has
+/// created does it start from an empty database; in every other one that is `part_missing`.
 pub fn open_write(loc: &ProjectLocation, lock: &Locked) -> Result<Database, SchemaError> {
     open_write_with(loc, lock, &PLAN)
 }
@@ -315,7 +320,8 @@ pub fn open_write_with(loc: &ProjectLocation, lock: &Locked, plan: &MigrationPla
     lock.verify()?;
     let (mut conn, root) = connect(loc, OpenMode::Write)?;
     // Nothing is written before the file has passed these checks.
-    let found = checked_version(&conn, plan, true)?;
+    let still = check_untouched(loc, &root, plan, OpenMode::Write)?;
+    let found = filled(checked_version(&conn, plan, still)?, loc)?;
     // SQLite has now opened any -wal/-shm; check them again (see check_companions).
     check_companions(&root)?;
     set_wal(&conn)?;
@@ -335,7 +341,17 @@ pub fn open_read(loc: &ProjectLocation) -> Result<Database, SchemaError> {
 pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Database, SchemaError> {
     plan.validate()?;
     let (conn, root) = connect(loc, OpenMode::Read)?;
-    let version = checked_version(&conn, plan, true)?;
+    let still = check_untouched(loc, &root, plan, OpenMode::Read)?;
+    let version = checked_version(&conn, plan, still).map_err(|e| match e {
+        SchemaError::Sqlite(e)
+            if matches!(e.sqlite_error_code(), Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly))
+                && !loc.may_write_folder() =>
+        {
+            StoreError::ReadOnlyUnavailable(ReadOnlyCause::Folder).into()
+        }
+        e => e,
+    })?;
+    let version = filled(version, loc)?;
     check_companions(&root)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
 }
@@ -344,8 +360,8 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
 /// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Every read of a
 /// project that can be written leaves an empty `-wal` and a `-shm`, which hold no data: they are
-/// ignored. A `-wal` with content or a `-journal` means that the database file alone is not the
-/// whole state, so the open fails with `read_only_unavailable`. The same schema and integrity checks as
+/// ignored. A `-wal` or a `-journal` with content means that the database file alone may not be the
+/// whole state, so the open fails with `read_only_unavailable` or `leftover_journal`. The same schema and integrity checks as
 /// [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
@@ -354,27 +370,125 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
         match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::Io(e).into()),
-            Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => {}
+            Ok(m) if m.is_file() && m.len() == 0 => {}
+            Ok(_) if suffix == "-journal" => {
+                return Err(StoreError::LeftoverJournal(format!("{DB_FILE}{suffix}")).into())
+            }
             Ok(_) => return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged).into()),
         }
     }
     let path = root.join(DB_FILE);
-    let meta = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?;
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART).into()),
+        Err(e) => return Err(StoreError::Io(e).into()),
+    };
     if meta.file_type().is_symlink() {
         return Err(StoreError::SymlinkRefused.into());
     }
     if !meta.is_file() {
         return Err(StoreError::NotRegularFile.into());
     }
-    let uri = immutable_uri(&path).ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
+    loc.check_permitted(DB_FILE, DB_PART, false)?;
+    let conn = connect_immutable(&path)?.ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
+    let version = filled(checked_version(&conn, &PLAN, Content::Alone(meta.len()))?, loc)?;
+    Ok(Database { conn, version, mode: OpenMode::Read })
+}
+
+/// A connection that reads the database file at the canonical `path` alone, takes no lock and makes no
+/// file; `None` for a path that SQLite cannot be given that way.
+fn connect_immutable(path: &Path) -> Result<Option<Connection>, SchemaError> {
+    let Some(uri) = immutable_uri(path) else { return Ok(None) };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_URI;
     let conn = Connection::open_with_flags(uri, flags).map_err(without_path)?;
     harden(&conn)?;
-    let version = checked_version(&conn, &PLAN, true)?;
-    Ok(Database { conn, version, mode: OpenMode::Read })
+    Ok(Some(conn))
+}
+
+/// Refuses an empty database of a project that this process did not create.
+fn filled(version: SchemaVersion, loc: &ProjectLocation) -> Result<SchemaVersion, SchemaError> {
+    match version {
+        SchemaVersion(0) if !loc.created() => Err(StoreError::PartEmpty(DB_PART).into()),
+        version => Ok(version),
+    }
+}
+
+/// The checks of an open, on a connection that makes no file: the first read of any other one makes a
+/// `-wal` and a `-shm`, also beside a database that is then refused. Returns what the caller's connection
+/// still has to check of the content: nothing if the file has passed here and nobody can have written to it
+/// meanwhile. This way is not open if a log has content, a writer is there (only a write open holds the
+/// project's lock), or the path cannot be given to SQLite.
+fn check_untouched(
+    loc: &ProjectLocation,
+    root: &Path,
+    plan: &MigrationPlan,
+    mode: OpenMode,
+) -> Result<Content, SchemaError> {
+    let path = root.join(DB_FILE);
+    let state = || {
+        let log = match std::fs::symlink_metadata(root.join(format!("{DB_FILE}-wal"))) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return None,
+        };
+        if log != 0 || (mode == OpenMode::Read && loc.writer_present().unwrap_or(true)) {
+            return None;
+        }
+        let file = std::fs::symlink_metadata(&path).ok()?;
+        Some((file.len(), file.modified().ok()?))
+    };
+    let len = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?.len();
+    let (false, Some(before)) = (loc.created(), state()) else { return Ok(Content::WithLog(len)) };
+    let Some(conn) = connect_immutable(&path)? else { return Ok(Content::WithLog(len)) };
+    let found = checked_version(&conn, plan, Content::Alone(before.0)).and_then(|version| filled(version, loc));
+    drop(conn);
+    if state() != Some(before) {
+        return Ok(Content::WithLog(len));
+    }
+    found.map(|_| Content::Checked)
+}
+
+/// What an open still has to check of the content of a database, with the length of its file. SQLite reads
+/// the missing end of a cut page as zeros, and `PRAGMA quick_check` does not compare the indexes with their
+/// tables, so it can miss that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    /// Nothing: an earlier connection of this open did.
+    Checked,
+    /// The file is the whole state: no log has content.
+    Alone(u64),
+    /// Only the file with its log is.
+    WithLog(u64),
+}
+
+impl Content {
+    fn check(self, conn: &Connection) -> Result<(), SchemaError> {
+        let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, u32>(0).map(u64::from));
+        let len = match self {
+            Content::Checked => return Ok(()),
+            Content::Alone(len) | Content::WithLog(len) => len,
+        };
+        quick_check(conn)?;
+        let page = number("page_size")?;
+        match self {
+            // SQLite writes the header with the pages, and cuts the file when it has merged a log. The count
+            // is that of the header if this can be trusted, else that of the file, rounded up.
+            Content::Alone(_) => {
+                let should = page.saturating_mul(number("page_count")?);
+                if len != should {
+                    let text = format!("the database file has {len} bytes and should have {should}");
+                    return Err(SchemaError::SchemaInvalid(text));
+                }
+            }
+            // The missing end may be in the log.
+            _ if len.checked_rem(page) != Some(0) => check_content(conn, "integrity_check")?,
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but
@@ -406,9 +520,9 @@ fn immutable_uri(path: &Path) -> Option<String> {
 /// The checks every open runs before anything is written, reading only `sqlite_master` until
 /// `schema_meta` is known to be the v1 table: root pages, then the version (whose
 /// `schema_meta` definition [`read_version`] checks first), a newer version refused, then the
-/// full object comparison, then (`integrity`) `PRAGMA quick_check`. A file SQLite reports as
+/// full object comparison, then what `still` asks for of the content. A file SQLite reports as
 /// corrupt or not a database is `schema_invalid` too.
-fn checked_version(conn: &Connection, plan: &MigrationPlan, integrity: bool) -> Result<SchemaVersion, SchemaError> {
+fn checked_version(conn: &Connection, plan: &MigrationPlan, still: Content) -> Result<SchemaVersion, SchemaError> {
     let run = || -> Result<SchemaVersion, SchemaError> {
         check_root_pages(conn)?;
         let found = read_version(conn)?;
@@ -416,9 +530,7 @@ fn checked_version(conn: &Connection, plan: &MigrationPlan, integrity: bool) -> 
             return Err(SchemaError::SchemaTooNew { found: found.0, supported: plan.latest });
         }
         verify_schema(conn, plan, found)?;
-        if integrity {
-            quick_check(conn)?;
-        }
+        still.check(conn)?;
         Ok(found)
     };
     run().map_err(|e| match e {
@@ -447,12 +559,16 @@ pub fn check_root_pages(conn: &Connection) -> Result<(), SchemaError> {
 
 /// `PRAGMA quick_check` must answer exactly `ok`.
 pub fn quick_check(conn: &Connection) -> Result<(), SchemaError> {
-    let mut st = conn.prepare("PRAGMA quick_check")?;
+    check_content(conn, "quick_check")
+}
+
+fn check_content(conn: &Connection, check: &str) -> Result<(), SchemaError> {
+    let mut st = conn.prepare(&format!("PRAGMA {check}"))?;
     let rows = st.query_map([], |r| r.get::<_, String>(0))?;
     let answers = rows.collect::<Result<Vec<String>, _>>()?;
     if answers != ["ok"] {
         let first = answers.first().cloned().unwrap_or_default();
-        return Err(SchemaError::SchemaInvalid(format!("quick_check: {first}")));
+        return Err(SchemaError::SchemaInvalid(format!("{check}: {first}")));
     }
     Ok(())
 }
@@ -500,7 +616,7 @@ pub fn check_companions_of(dir: &Path, name: &str) -> Result<(), SchemaError> {
             return Err(StoreError::NotRegularFile.into());
         }
         if suffix == "-journal" && meta.len() > 0 {
-            return Err(SchemaError::SchemaInvalid(format!("leftover rollback journal {name}{suffix}")));
+            return Err(StoreError::LeftoverJournal(format!("{name}{suffix}")).into());
         }
     }
     Ok(())
@@ -513,9 +629,7 @@ fn connect(loc: &ProjectLocation, mode: OpenMode) -> Result<(Connection, PathBuf
     let path = root.join(DB_FILE);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(StoreError::NotAProject(format!("no {DB_FILE}")).into())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART).into()),
         Err(e) => return Err(StoreError::Io(e).into()),
     };
     if meta.file_type().is_symlink() {
@@ -523,6 +637,11 @@ fn connect(loc: &ProjectLocation, mode: OpenMode) -> Result<(Connection, PathBuf
     }
     if !meta.is_file() {
         return Err(StoreError::NotRegularFile.into());
+    }
+    let write = mode == OpenMode::Write;
+    loc.check_permitted(DB_FILE, DB_PART, write)?;
+    if write && !loc.may_write_folder() {
+        return Err(StoreError::NotPermitted { part: "the project folder", write }.into());
     }
     let conn = open_hardened(&root, DB_FILE, mode, BUSY_TIMEOUT)?;
     Ok((conn, root))
@@ -770,7 +889,7 @@ impl MigrationHooks for StoreHooks {
     const VERSION_TABLE: &'static str = "schema_meta";
 
     fn checked_version(&mut self, conn: &Connection, plan: &MigrationPlan) -> Result<SchemaVersion, SchemaError> {
-        checked_version(conn, plan, false)
+        checked_version(conn, plan, Content::Checked)
     }
 
     fn read_version(&mut self, conn: &Connection) -> Result<SchemaVersion, SchemaError> {
