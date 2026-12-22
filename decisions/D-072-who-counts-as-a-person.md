@@ -21,10 +21,12 @@ An agent works on a branch of its own, and only a person may adopt that work int
 A person, in the desktop app, on macOS or Windows, adopts an agent's branch into `main`, as long as `main` is not protected:
 
 1. The person opens a filed request or the branch in the app, and the app shows what will change.
-2. The person chooses to adopt it. Only this starts the check; no request, command or agent can.
-3. The OS asks: Touch ID or the account password on macOS, Windows Hello on Windows.
-4. If the OS says yes, the app adopts exactly the change that was shown. The confirmation counts for this one act and for at most 120 s. If either branch has moved meanwhile, nothing happens and the person looks again.
+2. The person chooses to adopt it. No request and no command can start the check; forged clicks may (see below).
+3. The OS asks: Touch ID, an Apple Watch or the account password on macOS, Windows Hello on Windows.
+4. If the OS says yes, the app adopts exactly the change that was shown. The confirmation counts for this one act and for at most 120 s. It is bound to the project, the heads of both branches and the digest of the change that was shown, and these are compared again under the lock of the commit: if anything has moved, nothing happens and the person looks again. An earlier Touch ID, such as the one that unlocked the computer, is not reused, and the check never confirms a session (REQ-CORE.BUS.PRIN-009).
 5. The journal records that the OS check succeeded and on which platform, not by which method. Windows only says "verified" and macOS only "success", so whether it was a finger, a face or a password is not known.
+
+On Windows this needs Windows 11 (build 22000) and Windows Hello set up. Without them nobody can adopt anything on that computer.
 
 Anything else is a refusal with the reason: no check set up on the computer, a declined or timed-out dialog, an unknown answer. No setting or variable can answer for a person, and a test double is not compiled into the program.
 
@@ -47,11 +49,12 @@ It proves to the running app that somebody who can unlock this computer was ther
 
 **An agent with a shell under the person's account can get around it.** It is not a matter of guessing a password:
 
-- It can start a `fid` or an app of its own, changed so that it skips the check, or write the project's files directly. The journal then says "confirmed" although nobody was. On Linux it can also load code into the real program or attach a debugger to it. The hardened runtime of macOS and a signed build make this harder on the real app [unverified], not on a copy.
+- Whoever knows the password or the PIN passes the check, also an agent that was told it.
+- It can start a `fid` or an app of its own, changed so that it skips the check, or write the project's files directly. The journal then says "confirmed" although nobody was. On Linux it can also load code into the real program or attach a debugger to it. The hardened runtime of macOS protects the real, signed app against loaded code, not a copy.
 - It can send clicks to the app under some desktops, and so bring up the dialog at a moment when the person expects one.
 - It can draw a dialog that looks like the real one and learn the password.
 
-So the check stops an agent that works through the product, such as every MCP client, and it stops accidents and reflexes. It does not stop a program that wants to forge an approval. Only a key that the agent cannot use does that, because then a reader of the file can check the signature. That is the job of signing (S1, `TRUST.ESIG`), and the reason why releases are not in the first version.
+So the check stops an agent that works through the product only, such as an MCP client without a shell, and it makes accidents and reflexes less likely. It does not stop a program that wants to forge an approval. Only a key that the agent cannot use does that, because then a reader of the file can check the signature. That is the job of signing (S1, `TRUST.ESIG`), and the reason why releases are not in the first version.
 
 ## Why not more at once
 
@@ -77,4 +80,4 @@ _Open._ To decide:
 
 If accepted: change CONSTITUTION §3, `CORE.BUS.PRIN` and `CORE.JRN.BR.PROMO`, add one leaf for each platform under `PLAT`, and try each on a real computer, once with a person and once with an agent that has a shell and tries to get past it.
 
-**Checked and not checked.** Read in excerpts: Microsoft's pages on [UserConsentVerifier](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier) and [IUserConsentVerifierInterop](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nn-userconsentverifierinterop-iuserconsentverifierinterop) (a window is needed, and Windows build 22000), and [polkit(8)](https://manpages.debian.org/unstable/polkitd/polkit.8.en.html). What macOS and Windows report, and the two-step use of polkit, come from the review of this proposal and are not checked against their documentation [unverified]. Nothing was tried on a device.
+**Checked and not checked.** Read in excerpts: Microsoft's pages on [UserConsentVerifier](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier) and [IUserConsentVerifierInterop](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nn-userconsentverifierinterop-iuserconsentverifierinterop) (a window is needed, and Windows build 22000), and [polkit(8)](https://manpages.debian.org/unstable/polkitd/polkit.8.en.html). That neither macOS nor Windows reports the method, and what the hardened runtime protects, was confirmed from Apple's and Microsoft's pages in the review of this proposal. The two-step use of polkit is not checked [unverified]. Nothing was tried on a device.

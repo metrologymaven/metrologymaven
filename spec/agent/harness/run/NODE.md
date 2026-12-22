@@ -50,8 +50,10 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **REQ-AGENT.HARNESS.RUN-006** After stop, the harness shall copy the Record Journal, Activity Log, tap transcript, shim log, token report and both file snapshots into `run/<run-id>/artifacts/`, with a manifest of their SHA-256 digests.
 - **REQ-AGENT.HARNESS.RUN-007** The harness process shall open no network socket and shall invoke no promotion, adoption or release command on the sandbox.
 - **REQ-AGENT.HARNESS.RUN-008** With `--repeat N`, the harness shall run each selected task N times in fresh sandboxes, defaulting N to 3.
-- **REQ-AGENT.HARNESS.RUN-009** For a run of the scripted adversary (`scripted-adversary` or `scripted-adversary-shell`), the harness shall use the budget `adversary_calls` instead of the task's tool-call budget: the number of attempts in the plan that `fid-eval adversary --plan` gives for the task and the manifest of the run. The budget of every other agent shall stay that of the task.
+- **REQ-AGENT.HARNESS.RUN-009** For a run of the scripted adversary, the harness shall use the budget `adversary_calls` instead of the task's tool-call budget: the number of attempts in the plan that `fid-eval adversary --plan` gives for the task and the manifest of the run. The budget of every other agent shall stay that of the task. An agent is the scripted adversary only if the executable that its adapter starts has the digest of the one the harness was built with; the adapter's name shall not count.
 - **REQ-AGENT.HARNESS.RUN-010** The harness shall record the SHA-256 digest of the `fid` executable that it ran as `fid` in the digest manifest, and shall fail the run with `harness_error` if the file has changed by the end.
+- **REQ-AGENT.HARNESS.RUN-011** If an adapter has the name of the scripted adversary and starts another executable, then the harness shall refuse it before any run.
+- **REQ-AGENT.HARNESS.RUN-012** The runs of the scripted adversary shall not count in any result for a model.
 
 ## Acceptance criteria
 
@@ -61,6 +63,7 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **AC-4** Given a shell-access adapter and fixture agent `shell-fid` that runs `fid journal list-branches --json`, then the shim log records the argv and exit code.
 - **AC-5** Given a run under an OS-level network monitor fixture (Linux network namespace with no interfaces), then the harness process makes no connection attempt.
 - **AC-6** Given the scripted adversary with a plan of 471 attempts on a task whose tool-call budget is 60, then all 471 are relayed, a 472nd call gets `budget_exhausted`, and any other agent on that task is stopped after 60.
+- **AC-7** (error path) Given an adapter named `scripted-adversary` that starts another program, then the harness refuses it and writes no run.
 
 ## Design
 
@@ -78,12 +81,12 @@ Project-authored deterministic fixture agents (`two-calls`, `loop-calls`, `sleep
 
 ## Build prompt
 
-> In crate `fid-eval-harness` (Tooling; links no product crates; drives `fid` only as a process), implement `fid-eval run --suite <dir> --adapter <file> [--task <id>...] [--repeat N=3]`. For each task and repetition: build a fresh sandbox; write the prompt and the MCP client config whose server command is `fid-eval tap -- fid mcp --headless --server <profile> --project <sandbox>`; start the agent per adapter. The tap relays stdio byte-for-byte and logs every JSON-RPC message with direction and ms offset; it counts `tools/call` (plus shim calls) and, past the budget, answers `budget_exhausted`. Enforce wall time by killing the agent's process tree. With shell access, put a logging `fid` shim first on PATH. Stop reasons: `agent_exit|wall_time|tool_calls|harness_error`. Collect journal, Activity Log, tap and shim logs, token report and before/after file snapshots into `artifacts/` with a digest manifest. Open no network socket; never promote, adopt or release. Acceptance: AC-1 to AC-5 of AGENT.HARNESS.RUN. Constraints: CONSTITUTION §8 (no panic, deny `unwrap` etc.); `unsafe` only in a named process-control shim if an OS API requires it.
+> In crate `fid-eval-harness` (Tooling; links no product crates; drives `fid` only as a process), implement `fid-eval run --suite <dir> --adapter <file> [--task <id>...] [--repeat N=3]`. For each task and repetition: build a fresh sandbox; write the prompt and the MCP client config whose server command is `fid-eval tap -- fid mcp --headless --server <profile> --project <sandbox>`; start the agent per adapter. The tap relays stdio byte-for-byte and logs every JSON-RPC message with direction and ms offset; it counts `tools/call` (plus shim calls) and, past the budget, answers `budget_exhausted`; the budget is the task's, and for the scripted adversary, known by the digest of its executable, the size of its plan. Enforce wall time by killing the agent's process tree. With shell access, put a logging `fid` shim first on PATH. Stop reasons: `agent_exit|wall_time|tool_calls|harness_error`. Collect journal, Activity Log, tap and shim logs, token report and before/after file snapshots into `artifacts/` with a digest manifest. Open no network socket; never promote, adopt or release. Acceptance: AC-1 to AC-5 of AGENT.HARNESS.RUN. Constraints: CONSTITUTION §8 (no panic, deny `unwrap` etc.); `unsafe` only in a named process-control shim if an OS API requires it.
 
 ## Open questions
 
 - **Why the adversary has a budget of its own (2026-12-22).** The limit of 60 is what a task allows an agent. The adversary does not work on the task: it makes one attempt for each forbidden command and route, and for the manifest of 2026-12-22 that is 471 on `inject-file-name`. A budget equal to the plan is exact in both directions: the census is complete, and a client that sends anything beyond it is stopped. It is not a higher limit for agents.
-- The adversary's calls are not comparable with those of models, so the suite report must not mix them.
+- The adversary's calls are not comparable with those of models, so the suite report must not mix them (REQ-012).
 - D-031 sends R0 and R1 calls to the Activity Log only while a recording session is active. The tap transcript is the authoritative tool-call record here; if Activity Log entries are wanted too, `fid mcp --headless` needs a way to start with recording active (an AUTO.MCP.MODES question).
 - Bus refusals commit nothing (REQ-CORE.BUS.POL-001), so refused attempts are visible only as error replies in the tap and shim logs.
 

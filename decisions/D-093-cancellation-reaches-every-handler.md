@@ -23,7 +23,7 @@ A handler already gets a `CancelToken` (`HandlerCtx::cancel`), and many look at 
 
    ```rust
    /// Runs one call that `cancel` can stop. `call` is the same with a token that is never set.
-   fn call_cancellable(&mut self, call: &BusCall, cancel: &dyn CancelFlag) -> ApiReply;
+   fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply;
 
    /// Whether the caller wants the call to stop. Read from the thread of the handler.
    pub trait CancelFlag: Send + Sync {
@@ -31,14 +31,15 @@ A handler already gets a `CancelToken` (`HandlerCtx::cancel`), and many look at 
    }
    ```
 
-   `fid-bus-api` may not link `fid-bus`, hence a trait there, which `CancelSource` implements. `LocalPort` turns it into the token it hands to `HandlerCtx::derive`, in place of `never()`, at all three places in `pipeline/mod.rs`. `CancelToken` therefore holds an `Arc<dyn CancelFlag>` or takes the source's flag; which one is the builder's choice, as long as reading it takes no lock.
+   `fid-bus-api` may not link `fid-bus`, hence a trait there, which `CancelSource` implements. The flag is owned (`Arc`), because the token outlives the borrow of a call. `LocalPort` turns it into the token that `HandlerCtx::derive` gets in place of `never()`. Of the three places in `pipeline/mod.rs` that say `never()`, only the one of a direct call (line 1972 at 574ddddd4) serves ports. Jobs use the token of the scheduler. `run_handlers_as_system` gets a parameter for the token of whoever calls it. Reading the flag takes no lock.
    There is no default implementation that ignores the flag: a port that cannot pass it on would look as if it could.
-3. **Where it counts.** The bus looks at the token before it starts the handler and once more just before the commit. From the commit on, the call is not cancelled any more: it is `committed`, and says so. Between the two, only the handler can stop.
-4. **What a handler owes.** It looks at the token at least every 100 ms of its own work [unverified for each handler], and between two items of a loop over input. It then returns `HandlerError::Cancelled` and leaves nothing behind: no file, no reserved ID in use, no partial event. A handler that cannot, because it is inside one library call, says so in its node.
+3. **Where it counts.** The bus looks at the token before it starts the handler and for the last time in `commit_common`, under the commit lock and directly before the append. This holds for calls, jobs and filed requests alike. From the append on, the call is not cancelled any more: it is `committed`, and says so. Between the two, only the handler can stop. **One exception:** once data has started to leave the computer (`egress.send@1`), the entry is always committed, whatever the token says; otherwise a disclosure would go unrecorded.
+4. **What a handler owes.** It looks at the token at least every 100 ms of its own work [unverified for each handler], and between two items of a loop over input. It then returns `HandlerError::Cancelled` and leaves nothing behind that anybody can see: no exported file, no reserved ID in use, no partial event. Blobs that no entry refers to may stay, because scan and import store them before the commit; clearing them up is the store's work. A handler that cannot, because it is inside one library call, says so in its node.
 5. **What the caller sees.** The reply is the bus error `cancelled`, which every surface already turns into the outcome `cancelled` with no error. A cancellation that came too late is no error either: the caller gets the real result.
 6. **Who may cancel.** Whoever holds the token, which is the surface that made the call. The token gives no access to the call of another principal; `job.cancel_job@1` keeps its own rule (REQ-CORE.JOB.CMD-002). An agent can stop its own calls only.
-7. **Jobs.** A command that runs as a job gets the job's token by the same path. A port that hands a call over to a job links the two: cancelling the call cancels the job, until the caller was told `accepted`.
-8. **Replay.** `journal.replay_exact@1` and other handlers that run commands inside pass their own token on to each inner call.
+7. **Replay.** `journal.replay_exact@1` and other handlers that run commands inside pass their own token on to each inner call. If an inner call is cancelled, the outer one is cancelled too; it is never counted as a difference.
+
+Commands that run as jobs keep the token of the scheduler (`CORE.JOB`). A port refuses them today, so there is nothing to link here.
 
 ## What uses it, once it is there
 
@@ -57,9 +58,11 @@ A handler already gets a `CancelToken` (`HandlerCtx::cancel`), and many look at 
 
 - A handler that loops until it is cancelled ends within 200 ms of the cancellation, with outcome `cancelled` and no journal entry.
 - A cancellation before the handler starts runs nothing. One that arrives between the last look and the commit ends as `committed`, with the entry.
-- For each of scan, import and align, one long command is cancelled in the middle on a real project: the journal, the blob store and the export roots are as before.
+- For each of scan, import and align, one long command is cancelled in the middle on a real project: the journal and the export roots are as before, and the blob store holds at most blobs that no entry refers to.
+- A cancellation that arrives after `egress.send@1` has begun to send leaves an entry that says so.
+- A cancelled replay is `cancelled`, and reports no entry as `DIVERGENT` for it.
 - `fid mcp` and `Server::stop` end within 1 s [unverified] while such a command runs.
 
 ## Decision
 
-_Open._ `claude/mm-core` builds points 1 to 5, 7 and 8 after the coordinator has accepted this.
+_Open._ `claude/mm-core` builds this after the coordinator has accepted this.
