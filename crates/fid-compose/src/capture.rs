@@ -65,6 +65,8 @@ const DOMAIN: &str = "capture@1";
 const OPERATION: &str = "ProjectOperation";
 /// Identity of the legend in the scene. It names no project entity.
 const LEGEND_ID: Uuid = Uuid::from_u128(0x6c65_6765_6e64_5000_8000_0000_0000_0001);
+/// Most fields that one animation shows in turn.
+const MAX_PARTS: usize = 8;
 /// Largest stored segment or manifest that an attachment reads back.
 const MAX_MANIFEST: u64 = 8 << 20;
 
@@ -185,6 +187,16 @@ fn bounds(scene: &Scene) -> Option<BoundingSphere> {
 }
 
 impl Subject {
+    /// Makes the view name the colour map and the legend that this subject is shown with.
+    fn bind(&self, view: &mut ViewState) -> Result<(), BusError> {
+        view.colormap = self.colormap;
+        view.legend = match &self.legend {
+            Some((legend, _)) => Some(LegendLayoutRef(legend.digest().map_err(|_| bad("legend"))?)),
+            None => view.legend,
+        };
+        Ok(())
+    }
+
     /// Adds the legend as this view shows it, on top of everything drawn so far.
     fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
         if let Some((legend, pen)) = &self.legend {
@@ -390,10 +402,7 @@ impl Shared {
         };
         view.viewport.width_px = size[0];
         view.viewport.height_px = size[1];
-        view.colormap = subject.colormap;
-        if let Some((legend, _)) = &subject.legend {
-            view.legend = Some(LegendLayoutRef(legend.digest().map_err(|_| bad("legend"))?));
-        }
+        subject.bind(&mut view)?;
         Ok(view)
     }
 }
@@ -450,16 +459,31 @@ impl Animation {
         let axis = Axis::parse(args.text("axis")?.unwrap_or("0,0,0:0,0,1")).map_err(Refusal::from)?;
         let angle = anim::parse_angle(args.text("angle")?.unwrap_or("360")).map_err(Refusal::from)?;
 
-        let mut subject = self.0.subject(args.text("field")?, args.flag("legend")?, state, ctx)?;
+        let fields = match args.0.get("fields") {
+            None => vec![args.text("field")?],
+            Some(V::Arr(list)) if !given(&["field"]) && (2..=MAX_PARTS).contains(&list.len()) => list
+                .iter()
+                .map(|v| if let V::Str(s) = v { Ok(Some(s.as_str())) } else { Err(bad("InvalidParams")) })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(bad("give either field or two to eight fields").into()),
+        };
+        if fields.len() > count as usize {
+            return Err(bad("more fields than frames").into());
+        }
+        let legend = args.flag("legend")?;
+        let mut parts = fields.iter().map(|f| self.0.subject(*f, legend, state, ctx)).collect::<Result<Vec<_>, _>>()?;
+        // Frame of the sequence at which each field begins: equal parts, to the frame.
+        let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
+        let subject = parts.first().ok_or_else(|| bad("InvalidParams"))?;
         let cameras = match &path {
             None => {
-                let start = self.0.view(args.text("start_view")?.unwrap_or("main"), &store, &subject, size)?;
+                let start = self.0.view(args.text("start_view")?.unwrap_or("main"), &store, subject, size)?;
                 anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
             Some(names) => {
                 let views =
-                    names.iter().map(|n| self.0.view(n, &store, &subject, size)).collect::<Result<Vec<_>, _>>()?;
+                    names.iter().map(|n| self.0.view(n, &store, subject, size)).collect::<Result<Vec<_>, _>>()?;
                 anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
             }
         };
@@ -495,10 +519,13 @@ impl Animation {
         let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
         let mut frames = Vec::with_capacity(cameras.len());
         let mut base: Option<shot::Still> = None;
-        for (i, view) in cameras.into_iter().enumerate() {
+        for (i, mut view) in cameras.into_iter().enumerate() {
             if ctx.cancel().is_cancelled() {
                 return Err(HandlerError::Cancelled);
             }
+            let part = (0..fields.len()).rev().find(|p| begin(*p) <= i).unwrap_or(0);
+            let subject = parts.get_mut(part).ok_or_else(|| bad("InvalidParams"))?;
+            subject.bind(&mut view)?;
             let fixed = subject.scene.meshes.len();
             subject.draw_legend(&view)?;
             let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
@@ -521,7 +548,23 @@ impl Animation {
             }
         }
         let first = base.ok_or_else(|| bad("NoFrames"))?.render;
-        let mut about = subject.about;
+        let scenes = parts.iter().map(|p| p.scene.digest()).collect::<Vec<_>>();
+        let mut about = if parts.len() == 1 {
+            parts.pop().map(|p| p.about).unwrap_or_default()
+        } else {
+            let part = |(i, p): (usize, Subject)| {
+                let mut about = p.about;
+                about.insert("first_frame".into(), V::Num(begin(i) as f64));
+                about.insert("frame_count".into(), V::Num((begin(i + 1) - begin(i)) as f64));
+                about.insert("scene_digest".into(), text(p.scene.digest().as_str()));
+                V::Obj(about)
+            };
+            BTreeMap::from([("parts".to_owned(), V::Arr(parts.into_iter().enumerate().map(part).collect()))])
+        };
+        // Of the geometry: the legend is placed anew in every frame.
+        if let [scene] = scenes.as_slice() {
+            about.insert("scene_digest".into(), text(scene.as_str()));
+        }
         let mut request = args.0.clone();
         // How the frames are played back is not part of the sequence.
         request.remove("video_fps");
@@ -530,8 +573,6 @@ impl Animation {
             ("width".to_owned(), V::Num(size[0].into())),
             ("height".to_owned(), V::Num(size[1].into())),
             ("supersample".to_owned(), V::Num(format.supersample.into())),
-            // Of the geometry: the legend is placed anew in every frame.
-            ("scene_digest".to_owned(), text(subject.scene.digest().as_str())),
             ("kernel_manifest".to_owned(), text(&digest_name(&crate::NO_KERNEL_MANIFEST))),
             ("adapter".to_owned(), text(&first.adapter)),
             ("tier".to_owned(), text(&format!("{:?}", first.tier))),

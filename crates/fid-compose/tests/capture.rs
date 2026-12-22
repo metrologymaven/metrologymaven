@@ -598,6 +598,33 @@ fn two_files_are_aligned_compared_and_drawn_from_the_committed_result() {
     let counts: Vec<_> = rows.iter().map(|r| text_at(r, &["count"]).unwrap()).collect();
     assert_eq!(counts, ["0", "36", "615", "0", "0"]);
     assert_eq!(m["field_digest"], text(&text_at(&outputs[0], &["digest"]).unwrap()));
+    // Two fields in turn: each part names its own field, and shows the picture of that field alone.
+    // The same field twice, so that the camera is all that may differ.
+    let twice = [
+        ("fields", V::Arr(vec![text(&field), text(&field)])),
+        ("legend", V::Bool(true)),
+        ("start_view", text("fit:top")),
+        ("background", text("solid:#000000")),
+    ];
+    let e = send(&mut files(&base), RENDER, turntable(3., &twice));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let two = manifest(&dir, &e);
+    let V::Arr(parts) = &two["parts"] else { panic!() };
+    let span = |p: &V| if let V::Obj(p) = p { (p["first_frame"].clone(), p["frame_count"].clone()) } else { panic!() };
+    assert_eq!(parts.iter().map(span).collect::<Vec<_>>(), [(n(0.), n(1.)), (n(1.), n(2.))]);
+    assert!(parts.iter().all(|p| text_at(p, &["field_digest"]) == text_at(&outputs[0], &["digest"])));
+    let first = |m: &std::collections::BTreeMap<String, V>| {
+        if let V::Arr(f) = &m["frames"] {
+            text_at(&f[0], &["image"])
+        } else {
+            None
+        }
+    };
+    assert_eq!(first(&two), first(&m));
+    for wrong in [vec![text(&field)], vec![text(&field), text(&nominal)]] {
+        let e = send(&mut files(&base), RENDER, turntable(3., &[("fields", V::Arr(wrong))]));
+        assert_eq!(e.outcome, Outcome::Failed);
+    }
     // And the picture shows the two bands in the ratio of their triangles, in the right corner.
     let V::Arr(frames) = &m["frames"] else { panic!() };
     let png = object(&dir, &text_at(&frames[0], &["image"]).unwrap());

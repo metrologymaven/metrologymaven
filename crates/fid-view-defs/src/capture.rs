@@ -142,10 +142,20 @@ fn animation() -> Spec {
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
                 ),
-                ("legend", field("boolean", "Draw the legend of the colour map. Needs field.")),
+                (
+                    "fields",
+                    obj([
+                        ("type", s("array")),
+                        ("items", field("string", "Deviation field.")),
+                        ("minItems", V::Num(2.)),
+                        ("maxItems", V::Num(8.)),
+                        ("description", s("Show these deviation fields in turn, each in an equal part of the frames.")),
+                    ]),
+                ),
+                ("legend", field("boolean", "Draw the legend of the colour map. Needs field or fields.")),
                 (
                     "video_fps",
-                    count(1., 60., "Also encode the frames at this rate and attach the video segments to the journal."),
+                    count(1., 60., "Also encode the frames for playback at this rate and attach the video segments to the journal."),
                 ),
             ],
         ),
@@ -272,7 +282,8 @@ fn start() -> Spec {
         title: "Start a recording",
         about:
             "Starts recording the named sources into the project. Only a person starts one; an agent's call becomes \
-                a request. Nothing leaves this computer.",
+                a request. Nothing leaves this computer. The software encoder does not keep up with 30 frames per second \
+                at 1920x1080.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,
