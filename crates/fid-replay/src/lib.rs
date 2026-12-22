@@ -48,5 +48,5 @@ pub use snapshot::{
 pub use subst::{
     preflight, BlobSource, CommandCatalog, KernelSource, MissingItem, MissingKind, Observation, ObservationKind,
     ObservationSource, RecordedObservation, RecordedSpan, RecordedStep, StepObservations, StepPayload, Storage,
-    SubstError, MAX_INLINE_BYTES, MAX_KIND_LEN, MAX_OBSERVATIONS_PER_STEP, MAX_STEPS,
+    SubstError, MAX_INLINE_BYTES, MAX_KIND_LEN, MAX_OBSERVATIONS_PER_STEP, MAX_STEPS, UNRECORDED_KIND,
 };

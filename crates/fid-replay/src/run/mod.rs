@@ -1032,6 +1032,11 @@ where
                                     Field::Reason => {
                                         payload.values.get(&Field::Reason).cloned().unwrap_or(CValue::Null)
                                     }
+                                    // The record is not computed again here: the observations were
+                                    // served from it, and its decisions and values are compared.
+                                    Field::Replay => {
+                                        payload.values.get(&Field::Replay).cloned().unwrap_or(CValue::Null)
+                                    }
                                     Field::UpgradeIdentity => {
                                         payload.values.get(&Field::UpgradeIdentity).cloned().unwrap_or(CValue::Null)
                                     }

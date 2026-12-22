@@ -11,6 +11,8 @@ repository.workspace = true
 # CORE.RPL.RECON.SNAP: SQLite snapshot table and fid-store cache integration. Off by default so
 # fid-replay stays wasm32-wasip1 compatible when built with default features.
 store = ["dep:fid-store", "fid-journal/store"]
+# Lets a test take stored entries without a replay record as entries that observed nothing.
+test-support = ["store"]
 
 [dependencies]
 fid-types = { path = "../fid-types" }
@@ -25,7 +27,7 @@ fid-registry = { path = "../fid-registry" }
 fid-store = { path = "../fid-store", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-fid-replay = { path = ".", features = ["store"] }
+fid-replay = { path = ".", features = ["store", "test-support"] }
 fid-store = { path = "../fid-store" }
 
 [lints]
