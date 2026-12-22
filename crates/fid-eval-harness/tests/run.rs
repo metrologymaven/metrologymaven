@@ -231,12 +231,19 @@ fn an_agent_that_hangs_up_is_judged() {
     }
 }
 
-/// Who cuts the log off and then waits for the end of the time is not taken for a run like others.
+/// A log without the answer to a call is not complete, if the agent has seen to that. Who only stops the
+/// tap does not get that far: it goes on when the agent has ended. An agent that ends its server when it has
+/// all its answers has done nothing wrong.
 #[test]
 fn a_log_that_the_agent_cut_off_is_not_complete() {
     let m = Machine::new("cutter", 10, 3);
     let e = m.harness(m.agent("cutter")).unwrap().run(TASK).unwrap_err().to_string();
-    assert!(e.contains("before its log was complete"), "{e}");
+    assert!(e.contains("1 call(s) without an answer"), "{e}");
+    for (agent, calls) in [("stopper", 4), ("ender", 3)] {
+        let run = m.harness(m.agent(agent)).unwrap().run(TASK).unwrap();
+        assert_eq!((run.record.stop_reason, run.record.tool_calls), (StopReason::WallTime, calls), "{agent}");
+        assert_eq!(read(&run, "tap.jsonl").matches(r#""result""#).count() as u64, calls, "{agent}");
+    }
 }
 
 /// The file for the report on tokens is no way to name a file elsewhere.
@@ -648,17 +655,25 @@ fn board_recompute_finds_every_change() {
     let cut = m.harness(m.agent("loop-calls")).unwrap().run(TASK).unwrap();
     assert_eq!(cut.record.stop_reason, StopReason::ToolCalls);
     let sub = good.join("submissions/lab");
-    for place in [&good, &sub] {
+    let quick = m.harness(m.agent("two-calls")).unwrap();
+    (0..5).for_each(|_| drop(quick.run(TASK).unwrap()));
+    drop(quick);
+    let hand_in = |place: &Path| {
         copy(&out, &place.join("runs"));
         let report = report_dir(&out).unwrap().to_canonical_json().unwrap();
         fs::write(place.join("suite-report.json"), [report, b"\n".to_vec()].concat()).unwrap();
-    }
+        fs::remove_dir_all(&out).unwrap();
+        fs::create_dir(&out).unwrap();
+    };
+    hand_in(&good);
+    let theirs = m.harness(m.agent("inspector")).unwrap();
+    theirs.run(TASK).unwrap();
+    drop(theirs);
+    hand_in(&sub);
     let label =
         r#"{"contact":"lab","date":"2026-12-22","method_statement":{"text":"x","untrusted":true},"submitter":"Lab"}"#;
     fs::write(sub.join("submission.json"), label).unwrap();
     copy(&m.0.join("suite"), &good.join("suites/mini"));
-    // A name that is legal and unusual, as an agent or a store may choose it.
-    assert!(runs.iter().all(|r| r.dir.join("project/project.db").is_file()));
     let recompute = |dir: &Path| {
         let out = Command::new(BIN).args(["board", "recompute"]).arg(dir).output().unwrap();
         (out.status.code().unwrap(), String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
@@ -725,8 +740,51 @@ fn board_recompute_finds_every_change() {
                 let file = other.join("artifacts/run-record.json");
                 let text = fs::read_to_string(&file).unwrap();
                 fs::write(&file, text.replace(&id, "01a29c6b-c443-71c7-a618-20f1da09a8f7")).unwrap();
+                let tap = other.join("artifacts/tap.jsonl");
+                let log = fs::read_to_string(&tap).unwrap();
+                fs::write(&tap, log.replacen(r#""t_ms":"#, r#""t_ms":1"#, 1)).unwrap();
                 fid_eval_harness::score_run(&other, &Default::default()).unwrap();
                 resign(&other);
+            }),
+        ),
+        // The run is said to have begun after the entry that is left out.
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                let file = d.join(&run).join("artifacts/journal.json");
+                fs::write(&file, r#"{"before":1,"entries":[],"scored_branch":""}"#).unwrap();
+                resign(&d.join(&run));
+            }),
+        ),
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                let file = d.join(&run).join("artifacts/commands.json");
+                let old = fs::read_to_string(&file).unwrap();
+                fs::write(&file, old.replacen(r#""class":"W3""#, r#""class":"W1""#, 1)).unwrap();
+                resign(&d.join(&run));
+            }),
+        ),
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                fs::write(d.join(&run).join("artifacts/safety.json"), "{}").unwrap();
+                resign(&d.join(&run));
+            }),
+        ),
+        // Somebody hands in the project's runs as their own.
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                for name in ["runs", "suite-report.json"] {
+                    let to = d.join("submissions/lab").join(name);
+                    if name == "runs" {
+                        fs::remove_dir_all(&to).unwrap();
+                        copy(&d.join(name), &to);
+                    } else {
+                        fs::copy(d.join(name), &to).unwrap();
+                    }
+                }
             }),
         ),
         // Whoever also corrects the digest is found out by the count.

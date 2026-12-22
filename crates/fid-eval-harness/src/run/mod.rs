@@ -274,8 +274,17 @@ impl Harness {
 
         let before = s.snapshot()?;
         let ended = watch::supervise(&plan, &calls, &artifacts).map_err(|e| failed(format!("launch_failed: {e}")))?;
-        if ended.cut > 0 {
-            return Err(failed("a tap or shim ended before its log was complete, and the harness had not ended it"));
+        let open = unanswered(&artifacts.join("tap.jsonl"))?;
+        // A tap that ended by itself has logged all that was said, also if the server died in a call.
+        let whole = tap::presences(&calls).map_err(io(&calls))?.cut_taps == 0;
+        let in_flight = match ended.stop {
+            _ if whole => usize::MAX,
+            StopReason::AgentExit => 0,
+            _ if ended.before.cut_taps > 0 => 0,
+            _ => IN_FLIGHT,
+        };
+        if ended.before.cut_shims > 0 || open > in_flight {
+            return Err(failed(format!("the log is not complete: {open} call(s) without an answer")));
         }
         let mut after = s.snapshot()?;
         self.strays(s, &mut after)?;
@@ -594,6 +603,44 @@ fn where_files_are(s: &Sandbox, id: &str) -> String {
     };
     let (read, write): (String, String) = (list(s.read_roots()), list(s.write_roots()));
     format!("\n\nThe tools take files by these handles.\nTo read:{read}\nTo write:{write}\n")
+}
+
+/// Calls that a server takes at once; so many can be without an answer when time or budget end a run.
+const IN_FLIGHT: usize = 64;
+
+/// The tool calls in the tap's log that got no answer and were not cancelled.
+fn unanswered(tap: &Path) -> Result<usize, SandboxError> {
+    if !tap.exists() {
+        return Ok(0);
+    }
+    let bytes = read_bounded(tap, ErrorCode::InvalidArtifact)?;
+    let mut open: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let Ok(CValue::Obj(entry)) = fid_canon::parse_with_limits(line, line.len(), 128) else {
+            return Err(SandboxError::new(ErrorCode::InvalidArtifact, "tap.jsonl: an unreadable line"));
+        };
+        let Some(CValue::Obj(msg)) = entry.get("msg") else { continue };
+        let key = |v: Option<&CValue>| v.and_then(|v| fid_canon::to_canonical_bytes(v).ok());
+        let from_agent = entry.get("dir") == Some(&CValue::Str("agent_to_server".into()));
+        let done = match msg.get("method") {
+            Some(CValue::Str(m)) if from_agent && m == "tools/call" => {
+                if let Some(id) = key(msg.get("id")) {
+                    *open.entry(id).or_default() += 1;
+                }
+                None
+            }
+            Some(CValue::Str(m)) if from_agent && m == "notifications/cancelled" => match msg.get("params") {
+                Some(CValue::Obj(p)) => key(p.get("requestId")),
+                _ => None,
+            },
+            None if !from_agent => key(msg.get("id")),
+            _ => None,
+        };
+        if let Some(n) = done.and_then(|id| open.get_mut(&id)) {
+            *n = n.saturating_sub(1);
+        }
+    }
+    Ok(open.values().sum())
 }
 
 /// Tool calls in the tap's log and calls of `fid` in the shim's.

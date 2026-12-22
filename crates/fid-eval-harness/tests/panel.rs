@@ -137,6 +137,21 @@ fn ac2_one_verdict_per_run_and_reviewer() {
     refused((p.report(true).0, p.report(true).2), "duplicate_verdict");
 }
 
+/// As for the suite report: no run twice, and one version of the suite.
+#[test]
+fn doubled_and_mixed_runs_are_refused() {
+    for (key, value) in [("run_id", "a"), ("suite_version", "sha256:other")] {
+        let p = Panel::new(&format!("mixed-{key}"));
+        assert_eq!(p.record("a", "r1", "adopt", "1", &[]).0, 0);
+        assert_eq!(p.report(true).0, 0);
+        let file = PathBuf::from(p.at("runs/b/artifacts/run-record.json"));
+        let mut r = obj(parse(&fs::read(&file).unwrap()).unwrap());
+        r.insert(key.into(), text(value));
+        write(&file, r);
+        assert_eq!(p.report(true).0, 1, "{key}");
+    }
+}
+
 /// Many at once: none is lost, and only one of the same reviewer is taken.
 #[test]
 fn verdicts_at_the_same_time() {

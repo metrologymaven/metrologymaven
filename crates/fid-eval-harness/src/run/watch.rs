@@ -5,7 +5,7 @@
 //! end with the agent either, the run fails: the project could still change. An agent that may start programs of its own therefore needs a
 //! container around the harness, which ends with the run.
 
-use super::tap::{presences, EXCEEDED};
+use super::tap::{presences, Presences, EXCEEDED};
 use crate::record::StopReason;
 use crate::LaunchPlan;
 use std::fs::File;
@@ -27,8 +27,8 @@ const LAST_ANSWER: Duration = Duration::from_millis(200);
 pub struct Ended {
     pub stop: StopReason,
     pub wall: Duration,
-    /// Taps and shims that had ended with an incomplete log before the harness ended anything.
-    pub cut: usize,
+    /// The taps and shims before the harness ended anything.
+    pub before: Presences,
 }
 
 /// Starts the agent and waits for its end, its time or its budget. `calls` is the budget folder; what
@@ -52,12 +52,13 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
     if matches!(ended, Ok(Ended { stop: StopReason::ToolCalls, .. })) {
         std::thread::sleep(LAST_ANSWER);
     }
-    // The server ends when its input does; whatever is still there after that is ended.
-    if matches!(ended, Ok(Ended { stop: StopReason::AgentExit, .. })) {
-        still_running(calls)?;
-    }
-    // Before anything is killed here: later it could not be told who cut a log off.
-    let (_, cut) = presences(calls)?;
+    // Before anything is ended here: later it could not be told who cut a log off.
+    let before = presences(calls)?;
+    // The agent alone at first. Its server then finishes what it has begun, and the log gets the answers.
+    // What the agent has stopped goes on first: the system hangs up on a stopped group whose leader ends.
+    signal_group(&child, "-CONT")?;
+    let _ = child.kill();
+    still_running(calls)?;
     end_group(&mut child)?;
     // One that left the group ends with the agent's side of its pipe. Until then the project may change.
     if still_running(calls)? > 0 {
@@ -72,14 +73,14 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
         }
     }
     closed.store(true, Ordering::Release);
-    ended.map(|e| Ended { cut, ..e })
+    ended.map(|e| Ended { before, ..e })
 }
 
 /// Waits for the taps and shims, but not longer than [`GRACE`]; says how many are left.
 fn still_running(calls: &Path) -> io::Result<usize> {
     let end = Instant::now() + GRACE;
     loop {
-        let (running, _) = presences(calls)?;
+        let running = presences(calls)?.running;
         if running == 0 || Instant::now() >= end {
             return Ok(running);
         }
@@ -101,30 +102,34 @@ fn watch(child: &mut Child, wall: Duration, start: Instant, calls: &Path) -> io:
             None
         };
         if let Some(stop) = stop {
-            return Ok(Ended { stop, wall: start.elapsed(), cut: 0 });
+            return Ok(Ended { stop, wall: start.elapsed(), before: Presences::default() });
         }
         std::thread::sleep(LOOK);
     }
 }
 
+/// Sends `signal` to everything in the group of the agent. The standard library cannot, and this workspace has
+/// no `unsafe`. Nobody left to get it is no error; that the program cannot be started is one.
+fn signal_group(child: &Child, signal: &str) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    let mut kill = Command::new("kill");
+    kill.args([signal, "--", &format!("-{}", child.id())]);
+    kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|_| ())
+}
+
 /// Ends the agent and everything in its group.
 fn end_group(child: &mut Child) -> io::Result<()> {
-    let id = child.id().to_string();
-    // The standard library cannot signal a group, and this workspace has no `unsafe`.
-    let mut kill = if cfg!(windows) {
-        let mut c = Command::new("taskkill");
-        c.args(["/T", "/F", "/PID", &id]);
-        c
-    } else {
-        let mut c = Command::new("kill");
-        c.args(["-KILL", "--", &format!("-{id}")]);
-        c
-    };
-    // Nobody left to end is no error; that the program cannot be started is one.
-    let ended = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if cfg!(windows) {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/T", "/F", "/PID", &child.id().to_string()]);
+        kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    }
+    let ended = signal_group(child, "-KILL");
     let _ = child.kill();
     let _ = child.wait();
-    ended.map(|_| ())
+    ended
 }
 
 type Reader = io::Result<std::thread::JoinHandle<()>>;
@@ -169,6 +174,13 @@ pub fn output(command: &mut Command, time: Duration) -> io::Result<Output> {
         }
         std::thread::sleep(LOOK);
     };
+    // Something that it has started may hold the pipe open.
+    while !reader.is_finished() {
+        if Instant::now() >= end {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "its output does not end"));
+        }
+        std::thread::sleep(LOOK);
+    }
     let stdout = reader.join().map_err(|_| io::Error::other("the reader ended early"))??;
     Ok(Output { status, stdout, stderr: Vec::new() })
 }

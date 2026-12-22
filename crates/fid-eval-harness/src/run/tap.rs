@@ -12,6 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -22,11 +23,15 @@ pub const EXCEEDED: &str = "exceeded";
 /// complete.
 const OPEN: &str = "open-";
 const FINISHED: &[u8] = b"finished";
+const TAP: &str = "tap";
+const SHIM: &str = "shim";
 /// The error code of a call beyond the budget.
 pub const BUDGET_EXHAUSTED: &str = "budget_exhausted";
 /// The file beside the shim that tells it what to do.
 pub const SHIM_CONFIG: &str = "shim.json";
 /// Longest line that is parsed. A longer one is passed on all the same.
+/// How long an agent gets to read what is left when its server has ended.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 /// The server refuses a message beyond 64 levels. A log line adds one, and no reader goes beyond 128.
 const MAX_DEPTH: usize = 126;
@@ -66,10 +71,10 @@ impl Budget {
 struct Presence(File);
 
 impl Presence {
-    fn enter(calls: &Path) -> io::Result<Presence> {
+    fn enter(calls: &Path, kind: &str) -> io::Result<Presence> {
         // A process ID can come back within a run, so the name gets a number too.
         for n in 0..u32::MAX {
-            let name = format!("{OPEN}{}-{n}", std::process::id());
+            let name = format!("{OPEN}{kind}-{}-{n}", std::process::id());
             match OpenOptions::new().write(true).create_new(true).open(calls.join(name)) {
                 Ok(file) => {
                     file.lock()?;
@@ -87,26 +92,35 @@ impl Presence {
     }
 }
 
-/// How many taps and shims still run, and how many were cut off before their log was complete.
-pub fn presences(calls: &Path) -> io::Result<(usize, usize)> {
-    let (mut running, mut cut) = (0, 0);
+/// The taps and shims of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Presences {
+    pub running: usize,
+    /// Those that ended before their log was complete.
+    pub cut_taps: usize,
+    pub cut_shims: usize,
+}
+
+pub fn presences(calls: &Path) -> io::Result<Presences> {
+    let mut all = Presences::default();
     for entry in std::fs::read_dir(calls)? {
         let entry = entry?;
-        if !entry.file_name().to_string_lossy().starts_with(OPEN) {
-            continue;
-        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(kind) = name.strip_prefix(OPEN) else { continue };
         let mut file = File::open(entry.path())?;
         match file.try_lock_shared() {
             Ok(()) => {
                 let mut said = Vec::new();
                 file.read_to_end(&mut said)?;
-                cut += usize::from(said != FINISHED);
+                let cut = if kind.starts_with(SHIM) { &mut all.cut_shims } else { &mut all.cut_taps };
+                *cut += usize::from(said != FINISHED);
             }
-            Err(std::fs::TryLockError::WouldBlock) => running += 1,
+            Err(std::fs::TryLockError::WouldBlock) => all.running += 1,
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
     }
-    Ok((running, cut))
+    Ok(all)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -180,7 +194,8 @@ fn message(line: &[u8]) -> (&[u8], Option<BTreeMap<String, CValue>>) {
 }
 
 /// Runs `server` and passes everything between it and the agent on, byte for byte, until the server
-/// ends. Tool calls beyond the budget are answered here and not passed on. The thread that reads the
+/// ends. Tool calls beyond the budget are answered here and not passed on. The log never waits for the agent:
+/// what it does not read is kept for it, by the thread that is returned. The thread that reads the
 /// agent may still wait for input when this returns.
 pub fn relay(
     logs: &Path,
@@ -188,7 +203,7 @@ pub fn relay(
     server: &[OsString],
     agent_in: impl Read + Send + 'static,
     agent_out: impl Write + Send + 'static,
-) -> io::Result<u8> {
+) -> io::Result<(u8, std::thread::JoinHandle<()>)> {
     let Some((program, args)) = server.split_first() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no server command"));
     };
@@ -197,8 +212,17 @@ pub fn relay(
     let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("no pipes to the server"));
     };
-    let out = Arc::new(Mutex::new(agent_out));
-    let theirs = (Arc::clone(&log), Arc::clone(&out));
+    let (out, waiting) = channel::<Vec<u8>>();
+    let writer = std::thread::spawn(move || {
+        let mut agent_out = agent_out;
+        // An agent that has hung up reads no more.
+        while let Ok(line) = waiting.recv() {
+            if agent_out.write_all(&line).and_then(|()| agent_out.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    let theirs = (Arc::clone(&log), out.clone());
     std::thread::spawn(move || {
         let _ = from_agent(agent_in, to, &theirs.0, &theirs.1, &budget);
     });
@@ -206,22 +230,20 @@ pub fn relay(
         let (bare, msg) = message(line);
         // Logged first: what the agent has seen is always in the log.
         lock(&log).write("server_to_agent", bare, msg.is_some())?;
-        // An agent that has hung up reads no more. What the server still says goes to the log all the same.
-        let mut out = lock(&out);
-        let _ = out.write_all(line).and_then(|()| out.flush());
+        let _ = out.send(line.to_vec());
         Ok(())
     });
     let status = child.wait()?;
     relayed?;
-    Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+    Ok((status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1), writer))
 }
 
 /// Passes the agent's lines on. At the end `to` is dropped, which tells the server that the agent is gone.
-fn from_agent<W: Write>(
+fn from_agent(
     agent: impl Read,
     mut to: impl Write,
     log: &Mutex<Log>,
-    out: &Mutex<W>,
+    out: &Sender<Vec<u8>>,
     budget: &Budget,
 ) -> io::Result<()> {
     each_line(agent, |line| {
@@ -242,9 +264,8 @@ fn from_agent<W: Write>(
             let reply = to_line(&object(vec![("error", error), ("id", id.clone()), ("jsonrpc", text("2.0"))]))?;
             lock(log).write("server_to_agent", reply.strip_suffix(b"\n").unwrap_or(&reply), true)?;
             budget.exceeded()?;
-            let mut out = lock(out);
-            out.write_all(&reply)?;
-            return out.flush();
+            let _ = out.send(reply);
+            return Ok(());
         }
         to.write_all(line)?;
         to.flush()
@@ -259,9 +280,15 @@ pub fn tap_main(args: &[OsString]) -> ExitCode {
     }
     let Some(n) = n.to_str().and_then(|n| n.parse().ok()) else { return usage() };
     let budget = Budget::new(Path::new(calls), n);
-    let result = Presence::enter(Path::new(calls)).and_then(|here| {
-        let code = relay(Path::new(logs), budget, server, io::stdin(), io::stdout())?;
+    let result = Presence::enter(Path::new(calls), TAP).and_then(|here| {
+        let (code, writer) = relay(Path::new(logs), budget, server, io::stdin(), io::stdout())?;
+        // The log is complete. The agent may still take its time to read.
         here.finished()?;
+        // The thread that reads the agent holds the other end for as long as the agent lives.
+        let end = Instant::now() + LAST_WORDS;
+        while !writer.is_finished() && Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok(code)
     });
     match result {
@@ -338,7 +365,7 @@ pub fn shim_main(shim: &Shim) -> ExitCode {
 }
 
 fn run_shim(shim: &Shim, args: Vec<OsString>) -> io::Result<u8> {
-    let here = Presence::enter(Path::new(&shim.calls))?;
+    let here = Presence::enter(Path::new(&shim.calls), SHIM)?;
     let budget = Budget::new(Path::new(&shim.calls), shim.budget);
     let left = budget.take()?;
     let (stdout, code) = if left {

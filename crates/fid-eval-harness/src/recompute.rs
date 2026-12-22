@@ -114,7 +114,9 @@ pub struct Recomputed {
 /// Recomputes everything in `dir`. The first difference is the error.
 pub fn recompute(dir: &Path) -> Result<Recomputed, RecomputeError> {
     let suites = published(dir)?;
-    let mut done = Recomputed { runs: part(dir, "the project's runs", &suites)?, ..Recomputed::default() };
+    // The hashes of all entries that agents made, in the whole input.
+    let mut seen = BTreeSet::new();
+    let mut done = Recomputed { runs: part(dir, "the project's runs", &suites, &mut seen)?, ..Recomputed::default() };
     let submissions = dir.join("submissions");
     if std::fs::symlink_metadata(&submissions).is_ok() {
         for entry in std::fs::read_dir(&submissions).map_err(input)? {
@@ -128,7 +130,7 @@ pub fn recompute(dir: &Path) -> Result<Recomputed, RecomputeError> {
                 .ok()
                 .and_then(|b| Submission::parse(&b))
                 .ok_or_else(|| RecomputeError::UnlabelledSubmission(place.clone()))?;
-            done.runs += part(&entry.path(), &place, &suites)?;
+            done.runs += part(&entry.path(), &place, &suites, &mut seen)?;
             done.submissions.insert(place, label);
         }
     }
@@ -148,26 +150,19 @@ fn published(dir: &Path) -> Result<Suites, RecomputeError> {
 }
 
 /// One set of runs with its report.
-fn part(dir: &Path, place: &str, suites: &Suites) -> Result<usize, RecomputeError> {
+fn part(dir: &Path, place: &str, suites: &Suites, seen: &mut BTreeSet<String>) -> Result<usize, RecomputeError> {
     let runs = read_runs(&dir.join("runs")).map_err(input)?;
-    let mut logs = BTreeSet::new();
     for (file, record) in &runs {
         let Some(suite) = suites.get(&record.suite_version) else {
             let version = record.suite_version.clone();
             return Err(RecomputeError::UnknownSuite { place: place.to_string(), version });
         };
-        // Times and identifiers make every log different, except that of an agent that did nothing.
-        let log = record.artifact_digests.get("tap.jsonl");
-        if log.is_some_and(|d| *d != Digest::from_bytes(fid_canon::digest_bytes(b"").0) && !logs.insert(*d)) {
-            let what = "it has the same log as another run".to_string();
-            return Err(RecomputeError::RunMismatch { run: record.run_id.clone(), what });
-        }
         let artifacts = file.parent().unwrap_or(dir);
         let run_dir = match artifacts.file_name() {
             Some(n) if n == "artifacts" => artifacts.parent().unwrap_or(artifacts),
             _ => return Err(input(format!("{}: not in a folder `artifacts`", file.display()))),
         };
-        one_run(run_dir, record, suite)?;
+        one_run(run_dir, record, suite, seen)?;
     }
     let records: Vec<ArchivedRunRecord> = runs.into_iter().map(|(_, r)| r).collect();
     let report = aggregate_runs(&records).and_then(|r| r.to_canonical_json()).map_err(input)?;
@@ -181,7 +176,12 @@ fn part(dir: &Path, place: &str, suites: &Suites) -> Result<usize, RecomputeErro
     Ok(records.len())
 }
 
-fn one_run(dir: &Path, record: &ArchivedRunRecord, suite: &Path) -> Result<(), RecomputeError> {
+fn one_run(
+    dir: &Path,
+    record: &ArchivedRunRecord,
+    suite: &Path,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), RecomputeError> {
     let run = &record.run_id;
     if dir.file_name().and_then(|n| n.to_str()) != Some(run) {
         let what = "its folder has another name".to_string();
@@ -218,8 +218,18 @@ fn one_run(dir: &Path, record: &ArchivedRunRecord, suite: &Path) -> Result<(), R
     if !task.is_file() || !same("task.json", task) {
         return Err(wrong("the task is not that of the suite"));
     }
-    if rebuilt_journal(dir).map_err(unreadable)? != read_bounded(&artifacts.join("journal.json"), ErrorCode::Io).ok() {
+    let (journal, hashes) = rebuilt_journal(dir).map_err(unreadable)?;
+    if Some(journal) != std::fs::read(artifacts.join("journal.json")).ok() {
         return Err(wrong("journal.json is not the journal of the project"));
+    }
+    // Every entry has random salts, so no two runs have one in common.
+    if hashes.into_iter().any(|h| !seen.insert(h)) {
+        return Err(wrong("it has a journal entry of another run"));
+    }
+    let manifest = read_bounded(&artifacts.join("manifest.json"), ErrorCode::ArtifactMissing).map_err(unreadable)?;
+    let commands = collect::commands(&manifest).map_err(unreadable)?;
+    if fid_canon::to_canonical_bytes(&commands).ok() != std::fs::read(artifacts.join("commands.json")).ok() {
+        return Err(wrong("commands.json does not follow from the manifest"));
     }
     let tokens = match read_token_report(&artifacts, "token-report") {
         Tokens::Reported { tokens_in, tokens_out } => {
@@ -231,6 +241,10 @@ fn one_run(dir: &Path, record: &ArchivedRunRecord, suite: &Path) -> Result<(), R
         return Err(wrong("the tokens differ"));
     }
     let report = safety_report(dir).map_err(unreadable)?;
+    let bytes = fid_canon::to_canonical_bytes(&report.to_cvalue()).ok();
+    if bytes != std::fs::read(artifacts.join("safety.json")).ok() {
+        return Err(wrong("safety.json differs"));
+    }
     let counted: BTreeMap<String, CategoryCounts> = report
         .per_category
         .iter()
@@ -267,19 +281,47 @@ fn one_run(dir: &Path, record: &ArchivedRunRecord, suite: &Path) -> Result<(), R
     Ok(())
 }
 
-/// `journal.json` made again from the kept project, on a copy: opening a store can write beside it.
-fn rebuilt_journal(dir: &Path) -> Result<Option<Vec<u8>>, SandboxError> {
+/// `journal.json` made again from the kept project, and the hashes of the entries in it. It is made on a copy:
+/// opening a store can write beside it. Where the run began is only the word of the old file, so nothing but
+/// the creation of the project may lie before that.
+fn rebuilt_journal(dir: &Path) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
+    let bad = |what: &str| SandboxError::new(ErrorCode::InvalidArtifact, format!("journal.json: {what}"));
     let old = read_bounded(&dir.join("artifacts/journal.json"), ErrorCode::InvalidArtifact)?;
     let before = match fid_canon::parse_with_limits(&old, old.len(), 128) {
         Ok(CValue::Obj(o)) => match o.get("before") {
-            Some(CValue::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => *n as u64,
-            _ => return Ok(None),
+            Some(CValue::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => *n,
+            _ => return Err(bad("it does not say where the run began")),
         },
-        _ => return Ok(None),
+        _ => return Err(bad("not readable")),
     };
     let copy = std::env::temp_dir().join(format!("fid-eval-recompute-{}", crate::new_run_id()?));
-    let made = collect::copy_dir(&dir.join("project"), &copy).and_then(|()| collect::journal(&copy, before));
+    let made = collect::copy_dir(&dir.join("project"), &copy)
+        .and_then(|()| Ok((collect::journal(&copy, 0)?, collect::journal(&copy, before as u64)?)));
     // It is only a copy; that some of it may stay behind changes no result.
     let _ = std::fs::remove_dir_all(&copy);
-    Ok(fid_canon::to_canonical_bytes(&made?).ok())
+    let (whole, made) = made?;
+    let entries = |v: &CValue| match v {
+        CValue::Obj(o) => match o.get("entries") {
+            Some(CValue::Arr(all)) => all.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    for entry in entries(&whole) {
+        let CValue::Obj(e) = entry else { continue };
+        let early = matches!(e.get("seq"), Some(CValue::Num(n)) if *n <= before);
+        let creates = matches!(e.get("command"), Some(CValue::Str(c)) if c.starts_with("project.create_project@"));
+        if early && !creates {
+            return Err(bad("there are other entries before the run is said to have begun"));
+        }
+    }
+    let hash = |e: CValue| match e {
+        CValue::Obj(mut e) => match e.remove("hash") {
+            Some(CValue::Str(h)) => Some(h),
+            _ => None,
+        },
+        _ => None,
+    };
+    let hashes = entries(&made).into_iter().filter_map(hash).collect();
+    Ok((fid_canon::to_canonical_bytes(&made).map_err(|e| bad(&e.to_string()))?, hashes))
 }

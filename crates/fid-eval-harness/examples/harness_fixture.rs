@@ -66,8 +66,9 @@ pub fn main() {
             std::fs::write("hangup", "").unwrap();
             calls(config, 1, "sign");
         }
-        ["cutter", config, ..] => {
-            std::fs::write("cut", "").unwrap();
+        // The first two leave a call open; the last has all its answers.
+        ["cutter" | "stopper" | "ender", config, ..] => {
+            std::fs::write("cut", words[0]).unwrap();
             calls(config, 3, "x");
         }
         ["linker", ..] => std::fs::hard_link("../../../../settings.json", "tokens.json").unwrap(),
@@ -92,6 +93,9 @@ fn serve() {
         if line.contains("\"die\"") {
             std::process::exit(9);
         }
+        if line.contains("\"slow\"") {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
         if line.contains("\"measure\"") {
             enter("demo.measure", SideEffect::W2);
         }
@@ -106,9 +110,14 @@ fn serve() {
     }
 }
 
-/// Ends the tap, whose log is then not complete, and waits for the time to run out.
-fn cut_off(tap: u32) {
-    Command::new("kill").args(["-KILL", &tap.to_string()]).status().unwrap();
+/// Ends or stops the tap, for the first two agents in the middle of a call, and waits for the time to run out.
+fn cut_off(who: &str, tap: u32, to: &mut impl Write) {
+    if who != "ender" {
+        writeln!(to, r#"{{"id":9,"jsonrpc":"2.0","method":"tools/call","params":{{"name":"slow"}}}}"#).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let signal = if who == "stopper" { "-STOP" } else { "-KILL" };
+    Command::new("kill").args([signal, &tap.to_string()]).status().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
@@ -195,8 +204,8 @@ fn calls(config: &str, n: usize, name: &str) {
         }
         println!("< {}", line.trim_end());
     }
-    if std::fs::exists("cut").unwrap() {
-        cut_off(child.id());
+    if let Ok(who) = std::fs::read_to_string("cut") {
+        cut_off(&who, child.id(), &mut to);
     }
 }
 
