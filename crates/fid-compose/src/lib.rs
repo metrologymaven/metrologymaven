@@ -25,11 +25,13 @@
 mod cli;
 mod compose;
 mod decisions;
+mod depend;
 mod geometry;
 mod host;
 pub mod inspection;
 mod interop;
 mod jobs;
+mod ledger;
 mod lifecycle;
 pub mod presence;
 mod quality;
@@ -53,6 +55,7 @@ pub use host::{
 };
 pub use interop::TreeSnapshot;
 pub use jobs::{job_owner, JobPool};
+pub use ledger::Ledger;
 pub use reads::Commands;
 pub use settings::SettingsFiles;
 pub use sources::{

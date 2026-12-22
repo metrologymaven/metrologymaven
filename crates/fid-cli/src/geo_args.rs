@@ -1,5 +1,6 @@
 //! Shorthands of the documented selection, frame and index commands (`GEO.SEL.CMD`,
-//! `GEO.FRAME.CMD`, `GEO.INDEX.CMD`, `GEO.TYPES.REG`). They are written out as the ordinary typed
+//! `GEO.FRAME.CMD`, `GEO.INDEX.CMD`, `GEO.TYPES.REG`) and of the dependency commands
+//! (`CORE.DEP.EDGE`, `CORE.DEP.PROP`). They are written out as the ordinary typed
 //! flags before those are read, so that the checks for repeats, limits, policy and schema stay in
 //! force. No other command is touched.
 
@@ -21,6 +22,8 @@ fn positionals(cmd: &str) -> Option<&'static [&'static str]> {
         "geo.describe_selection@1" | "geo.grow_selection@1" => &["--selection"],
         "geo.combine_selection@1" => &["--a", "--b"],
         "geo.delete_frame@1" | "geo.set_transform@1" => &["--frame"],
+        "project.set_recompute_mode@1" => &["--mode"],
+        "project.show_dependencies@1" => &["--element"],
         "geo.convert_units@1" | "geo.create_frame@1" | "geo.resolve_transform@1" => &[],
         _ => return None,
     })
@@ -56,9 +59,10 @@ pub(crate) fn expand(cmd: &str, rest: &[String]) -> Result<Option<Vec<String>>, 
             out.push(arg.clone());
             continue;
         }
-        if (cmd, flag, inline) == ("geo.grow_selection@1", "--shrink", None) {
+        let bare = [("geo.grow_selection@1", "--shrink"), ("project.show_dependencies@1", "--transitive")];
+        if inline.is_none() && bare.contains(&(cmd, flag)) {
             let value = args.next_if(|next| matches!(next.as_str(), "true" | "false"));
-            out.push(format!("--shrink={}", value.map_or("true", String::as_str)));
+            out.push(format!("{flag}={}", value.map_or("true", String::as_str)));
             continue;
         }
         let Some(value) = inline.or_else(|| args.next().map(String::as_str)) else {

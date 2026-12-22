@@ -26,6 +26,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::ledger::Ledger;
 use crate::lifecycle::{LifeParts, Open};
 use crate::reads::Commands;
 use crate::sources::{
@@ -349,6 +350,7 @@ impl Composition {
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            ledger: Arc::default(),
             undo: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
@@ -603,6 +605,11 @@ impl Composition {
             reads_only,
             jobs: free.jobs.clone(),
         });
+        let ledger = {
+            let journal = Arc::clone(&history);
+            let newest = move || Ok(last_row(&journal.store, None)?.map(|(_, hash)| hash));
+            Arc::new(Ledger::new(Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>, Box::new(newest)))
+        };
         let parts = ProjectParts {
             namespace,
             revisions: Some(state.clone()),
@@ -627,6 +634,7 @@ impl Composition {
             diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
+            ledger: Arc::clone(&ledger),
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..free.clone() },
         };
@@ -638,6 +646,7 @@ impl Composition {
             initial: Arc::clone(&self.free.viewport),
             namespace,
         }));
+        bus.register_hook(Arc::new(crate::ledger::Guard(ledger)));
         if let Some(files) = free.settings.files.as_ref().filter(|_| free.settings.user_journal) {
             bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
         }
@@ -908,10 +917,17 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
     Ok((uuid, (EntityId::new(&uuid.to_string())?, kind.clone(), body.clone())))
 }
 
+/// What the geometry of a project learns from a commit, in order.
+enum Step {
+    Event(Event),
+    /// A command of another crate made an element from others ([`crate::depend`]).
+    Made(Uuid, Vec<Uuid>),
+}
+
 /// What the commands up to a state say about the project.
 struct Folded {
     operations: Vec<(Digest, Arc<Event>)>,
-    geometry: Vec<Event>,
+    geometry: Vec<Step>,
     containers: Containers,
     /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
     tree: Vec<Vec<TreeEvent>>,
@@ -927,8 +943,12 @@ impl Folded {
         for e in self.tree.iter().flatten() {
             add_value(&mut values, &e.event_type, &e.body)?;
         }
-        for event in &self.geometry {
-            Arc::make_mut(&mut geometry).apply(event)?;
+        for step in self.geometry {
+            let geometry = Arc::make_mut(&mut geometry);
+            match step {
+                Step::Event(event) => geometry.apply(&event)?,
+                Step::Made(id, inputs) => document::derive(geometry, id, inputs)?,
+            }
         }
         distinct(&self.containers, &tree, &geometry)?;
         Ok(Held {
@@ -999,9 +1019,12 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 if in_tree(kind) {
                     tree.push(TreeEvent::new(kind, event.body().clone()));
                 }
-                out.geometry.push(event);
+                out.geometry.push(Step::Event(event));
             } else if in_tree(kind) {
                 without_metadata(&event)?;
+                if let Some((id, inputs)) = crate::depend::made_from(kind, event.body()) {
+                    out.geometry.push(Step::Made(id, inputs));
+                }
                 tree.push(TreeEvent::new(kind, event.body().clone()));
             } else if crate::settings::EVENTS.contains(&kind) {
                 crate::settings::fold(&mut out.settings, kind, event.body())?;
@@ -1178,6 +1201,9 @@ impl Held {
                 }
             } else if in_tree(kind) {
                 without_metadata(e)?;
+                if let Some((id, inputs)) = crate::depend::made_from(kind, e.body()) {
+                    document::derive(Arc::make_mut(&mut self.geometry), id, inputs)?;
+                }
                 tree.push(e.clone());
             } else if crate::settings::EVENTS.contains(&kind) {
                 crate::settings::fold(Arc::make_mut(&mut self.settings), kind, e.body())?;

@@ -543,17 +543,24 @@ impl fmt::Debug for ProfileHandler {
 }
 
 impl Handler for ProfileHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        match self.op {
-            Op::Set => Ok(run_set(&self.def, self.source.as_ref(), self.files.as_ref(), params.value(), ctx)?.0),
-            Op::Show => {
-                run_show(self.source.as_ref())?;
-                Ok(Vec::new())
-            }
-        }
+        let (events, result) = match self.op {
+            Op::Set => run_set(&self.def, self.source.as_ref(), self.files.as_ref(), params.value(), ctx)?,
+            Op::Show => (Vec::new(), run_show(self.source.as_ref())?),
+        };
+        Ok((events, Some(result)))
     }
 }
 

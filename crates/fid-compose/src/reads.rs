@@ -4,6 +4,7 @@
 //! the function of the crate that owns the command.
 
 use std::fmt;
+use std::io::Read as _;
 use std::sync::{Arc, OnceLock};
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
@@ -12,8 +13,10 @@ use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams};
-use fid_registry::query::{describe_command, list_commands, DescribeParams, ListParams, QueryError, Registry};
-use fid_registry::query::{Audience, DESCRIBE_COMMAND, LIST_COMMANDS};
+use fid_registry::query::{
+    describe_command, diff_manifests, list_commands, DescribeParams, ListParams, QueryError, Registry,
+};
+use fid_registry::query::{Audience, DESCRIBE_COMMAND, DIFF_MANIFESTS, LIST_COMMANDS};
 use fid_types::PrincipalKind;
 use fid_unc::contrib::command::{list_contributor, show_contributor, LIST_CONTRIBUTOR, SHOW_CONTRIBUTOR};
 use fid_unc::contrib::command::{ContribCtx, ListContributorParams, ShowContributorParams};
@@ -146,8 +149,27 @@ fn show(commands: &Commands, params: &CValue, principal: &Principal) -> Result<C
     show_manifest(&commands.manifest, audience(principal), &params).map_err(|e| manifest_error(&e))
 }
 
-/// `fid-registry`: every read but `registry.diff_manifests@1`, which reads two files.
-pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result<(), BusError> {
+/// The bytes of the manifest file that the parameter `name` is a handle of.
+fn manifest_file(
+    roots: &Roots,
+    def: &fid_registry::CommandDef,
+    who: &Principal,
+    name: &str,
+    params: &CValue,
+) -> Result<Vec<u8>, BusError> {
+    let value = text(params, name).ok_or_else(|| bad_params(&format!("{name} is required")))?;
+    let mut bytes = Vec::new();
+    let most = fid_registry::manifest::MAX_MANIFEST_BYTES as u64 + 1;
+    resolve(who, def, name, &value, roots)?
+        .open_read()?
+        .take(most)
+        .read_to_end(&mut bytes)
+        .map_err(|_| BusError::Internal(InternalReason::Storage, Detail::new("the manifest file cannot be read")))?;
+    Ok(bytes)
+}
+
+/// `fid-registry`: the reads of the manifest in force, and the one that compares two files.
+pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>, roots: &Arc<Roots>) -> Result<(), BusError> {
     type Ask = fn(&Commands, &CValue, &Principal) -> Result<CValue, BusError>;
     let read = |ask: Ask| -> ReadFn {
         let commands = Arc::clone(commands);
@@ -155,15 +177,34 @@ pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result
     };
     let mut defs = fid_registry::query::command_defs().map_err(|e| failed(&e))?;
     defs.push(fid_registry::manifest::command_def().map_err(|e| failed(&e))?);
+    let compared = fid_registry::query::diff_command_def().map_err(|e| failed(&e))?;
+    let roots = Arc::clone(roots);
+    let diff = move |params: &CValue, who: &Principal| {
+        let file = |name| manifest_file(&roots, &compared, who, name, params);
+        diff_manifests(audience(who), &file("a")?, &file("b")?).map_err(|e| query_error(&e))
+    };
     register(
         set,
         defs,
         vec![
+            (DIFF_MANIFESTS, Box::new(diff)),
             (LIST_COMMANDS, read(list)),
             (DESCRIBE_COMMAND, read(describe)),
             (fid_registry::manifest::SHOW_MANIFEST, read(show)),
         ],
     )
+}
+
+// ------------------------------------------------------------------ devices
+
+/// `fid-hal-runtime`: the sources of measurements this process serves. Nothing in this program
+/// registers one yet, so the list is empty.
+pub(crate) fn devices(set: &mut HandlerSet) -> Result<(), BusError> {
+    use fid_hal_runtime::registry::{command_defs, run_show_devices, DeviceRegistry, NoSessions, SHOW_DEVICES};
+    let show = |params: &CValue, _: &Principal| {
+        run_show_devices(&DeviceRegistry::new(), &NoSessions, params).map_err(|e| bad_params(&e))
+    };
+    register(set, command_defs().map_err(|e| failed(&e))?, vec![(SHOW_DEVICES, Box::new(show))])
 }
 
 // ------------------------------------------------------------------ uncertainty contributors

@@ -24,11 +24,10 @@ fn s(t: &str) -> CValue {
 fn session(base: &Path, presence: bool, kind: PortKind) -> InProcessHost {
     let provider = if presence { confirming_host() } else { plain_host() };
     let files = SettingsFiles::new(base.join("user/settings.json"), base.join("machine/settings.json")).unwrap();
-    let h = host(provider, kind, roots("work", "export", base))
+    host(provider, kind, roots("work", "export", base))
         .with_catalog_settings(base.join("user/journal"))
         .with_settings_files(files)
-        .unwrap();
-    h
+        .unwrap()
 }
 
 fn fields(v: Option<CValue>) -> std::collections::BTreeMap<String, CValue> {

@@ -325,8 +325,11 @@ fn add_node(edges: &mut EdgeIndex, states: &mut ElementStates, id: Uuid) -> Resu
     Ok(())
 }
 
-/// Records that `id` is made from `inputs`.
-fn derive(state: &mut GeometryState, id: Uuid, inputs: Vec<Uuid>) -> Result<(), BusError> {
+/// Records that `id` is made from `inputs`. The project calls it for the events of other commands,
+/// in the order of the commits, so that what is made from an element in a frame is outdated with it.
+pub fn derive(state: &mut GeometryState, id: Uuid, mut inputs: Vec<Uuid>) -> Result<(), BusError> {
+    inputs.sort_unstable();
+    inputs.dedup();
     let run = || -> Result<(), GeoCmdError> {
         for input in &inputs {
             add_node(&mut state.edges, &mut state.states, *input)?;
@@ -538,7 +541,7 @@ fn frame(scene: &mut Scene<'_>, command: &str, params: &CValue, source: &SharedS
     }
     if command == SET_TRANSFORM {
         let mut outdated = Vec::new();
-        for id in state.placed.keys() {
+        for id in state.edges.elements() {
             let marked = states.get(id) == Some(ElementState::Outdated);
             let slots = if marked { current_slots(scene, id)? } else { Fields::new() };
             if !slots.is_empty() {

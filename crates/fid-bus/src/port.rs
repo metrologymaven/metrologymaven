@@ -281,7 +281,15 @@ impl SessionHost {
             .write()
             .and_then(|mut table| table.open_session(label))
             .map_err(|e| self.api_error(&e, ApiStage::Session))?;
-        let channel = LocalChannel { kind, os_user: self.os_user.clone(), key, grant: None, review_branch: None };
+        let channel = LocalChannel {
+            kind,
+            os_user: self.os_user.clone(),
+            key,
+            grant: None,
+            review_branch: None,
+            #[cfg(any(test, feature = "test-support"))]
+            client: None,
+        };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
     }
 
@@ -322,6 +330,8 @@ struct LocalChannel {
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
+    #[cfg(any(test, feature = "test-support"))]
+    client: Option<crate::principal::ClientId>,
 }
 
 impl Channel for LocalChannel {
@@ -332,6 +342,10 @@ impl Channel for LocalChannel {
     fn authenticated_identity(&self) -> Option<Identity> {
         let mut identity = Identity::new(PrincipalId::from(&self.os_user));
         identity.os_user = Some(self.os_user.clone());
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            identity.client_id = self.client.clone();
+        }
         Some(identity)
     }
 
@@ -444,6 +458,15 @@ impl LocalPort {
     pub fn set_review_branch(&mut self, branch: Option<fid_journal::branch::BranchName>) {
         if let Some(channel) = &mut self.channel {
             channel.review_branch = branch;
+        }
+    }
+
+    /// Gives the session the name of an authenticated agent client, which no local port has yet
+    /// and without which an agent writes nothing. For tests of what agents write.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn authenticate_client_for_tests(&mut self, client: crate::principal::ClientId) {
+        if let Some(channel) = self.channel.as_mut() {
+            channel.client = Some(client);
         }
     }
 

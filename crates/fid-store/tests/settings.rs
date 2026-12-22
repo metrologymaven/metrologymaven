@@ -15,9 +15,9 @@ use fid_store::fid_settings;
 use fid_store::settings::{
     declarations, encode_record, invoke, is_agent_branch, list_to_value, list_values, machine_config_dir,
     replay_outcome, reset_value, set_admin_value, set_value, user_config_dir, validate_value, ActivityLog, Caller,
-    ChangeEntry, FileStore, Invocation, JournalTarget, ListValuesParams, PrincipalKind, ProjectScope, ProjectValues,
-    ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue, SettingWarning, SettingsCtx, SettingsError,
-    SettingsJournal, SettingsRegistry, WarningReason,
+    ChangeEntry, FileStore, IgnoredValue, Invocation, JournalTarget, ListValuesParams, PrincipalKind, ProjectScope,
+    ProjectValues, ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue, SettingWarning, SettingsCtx,
+    SettingsError, SettingsJournal, SettingsRegistry, WarningReason,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -176,6 +176,19 @@ impl Env {
 
     fn list(&self, caller: Caller, proj: Proj<'_>) -> CValue {
         self.run(caller, proj, |ctx| list_to_value(&list_values(ctx, ListValuesParams::default()).unwrap()))
+    }
+
+    /// [`Env::list`] without `ignored`, and that: `(key, scope, reason)` of each ignored value.
+    fn split(&self, caller: Caller, proj: Proj<'_>) -> (CValue, Vec<(String, Scope, String)>) {
+        self.run(caller, proj, |ctx| {
+            let mut rows = list_values(ctx, ListValuesParams::default()).unwrap();
+            let mut ignored = Vec::new();
+            for row in &mut rows {
+                let of = |i: IgnoredValue| (row.key.clone(), i.scope, i.reason);
+                ignored.extend(row.ignored.take().into_iter().flatten().map(of));
+            }
+            (list_to_value(&rows), ignored)
+        })
     }
 
     fn set(&self, caller: Caller, proj: Proj<'_>, key: &str, scope: Scope, v: CValue) -> Result<CValue, SettingsError> {
@@ -404,7 +417,10 @@ fn crafted_project_row_for_an_admin_key_is_ignored() {
     let env = Env::new("craft");
     env.project.0.borrow_mut().insert(ROOTS.into(), encode_record(Some(&roots())).unwrap());
     env.project.0.borrow_mut().insert(TIPS.into(), encode_record(Some(&CValue::Bool(false))).unwrap());
-    assert_eq!(canonical(&env.list(HUMAN, MAIN)), canonical(&expected("expected/list_fresh.json")));
+    let (rows, ignored) = env.split(HUMAN, MAIN);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    let refused = |key: &str| (key.to_string(), Scope::Project, "scope_not_allowed".to_string());
+    assert_eq!(ignored, [refused(ROOTS), refused(TIPS)]);
     let w = |key: &str| SettingWarning {
         key: Some(key.into()),
         scope: Scope::Project,
@@ -622,7 +638,16 @@ fn stored_values_are_checked_on_every_read() {
     std::fs::write(env.machine.path(), br#"{"format":"fid-settings/1","values":{"ui.show_tips":false}}"#).unwrap();
     // A project row that is not a record.
     env.project.0.borrow_mut().insert(LENGTH.into(), b"0.2".to_vec());
-    assert_eq!(canonical(&env.list(HUMAN, MAIN)), canonical(&expected("expected/list_fresh.json")));
+    let (rows, mut ignored) = env.split(HUMAN, MAIN);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    ignored.sort();
+    let mut said = [
+        (LENGTH.to_string(), Scope::Project, "unreadable".to_string()),
+        (LENGTH.to_string(), Scope::User, "invalid_value".to_string()),
+        (TIPS.to_string(), Scope::Machine, "scope_not_allowed".to_string()),
+    ];
+    said.sort();
+    assert_eq!(ignored, said);
     let w = |key: Option<&str>, scope, reason| SettingWarning { key: key.map(str::to_string), scope, reason };
     let mut want = vec![
         w(None, Scope::User, WarningReason::UnknownKey),
