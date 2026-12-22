@@ -1,5 +1,5 @@
 {
- "description": "the great circle with range [0.1, 0.1 + 2 pi]: no sample hits a pole, so refinement cannot converge there (REQ-003)",
+ "description": "the great circle with range [0.1, 0.1 + 2 pi]: no uniform sample hits a pole, so the poles become samples of their own",
  "license": "CC-BY-4.0",
  "body_id": "5fe05fe05fe05fe05fe05fe05fe05fe0",
  "vertices": [
