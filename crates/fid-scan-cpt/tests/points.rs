@@ -460,3 +460,125 @@ fn both_surfaces_reach_the_same_command() {
     assert_eq!(other.journal, w.state.journal);
     assert_eq!(command_defs().unwrap().len(), 4);
 }
+
+/// A flat sheet of 60 mm with 1 mm cells, without those that `open` names.
+fn sheet(open: impl Fn(f64, f64) -> bool) -> (Vec<V3>, Vec<[u64; 3]>) {
+    let n = 60u64;
+    let at = |i: u64| i as f64 * 0.001;
+    let points = (0..(n + 1) * (n + 1)).map(|k| [at(k % (n + 1)), at(k / (n + 1)), 0.]).collect();
+    let mut t = Vec::new();
+    for k in 0..n * n {
+        let (i, j) = (k % n, k / n);
+        if !open(at(i), at(j)) {
+            let a = j * (n + 1) + i;
+            t.extend([[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]);
+        }
+    }
+    (points, t)
+}
+
+/// No data at the point is no value, although there is data within the search radius.
+#[test]
+fn a_hole_a_filled_hole_and_the_outside_of_a_rim_are_not_measured() {
+    let hole = |x: f64, y: f64| (0.0285..0.0315).contains(&x) && (0.0285..0.0315).contains(&y);
+    let (points, triangles) = sheet(hole);
+    let mut p = Project::default();
+    p.elements.insert(id(1), mesh(Mesh::from_points(FRAME, &points, &triangles).unwrap()));
+    // The cloud lacks what the mesh lacks.
+    let used: Vec<V3> = points
+        .iter()
+        .copied()
+        .filter(|q| !(q[0] > 0.0291 && q[0] < 0.0319 && q[1] > 0.0291 && q[1] < 0.0319))
+        .collect();
+    p.elements.insert(id(2), oriented(&used, &vec![[0., 0., 1.]; used.len()]));
+    let filled = cli(&mut p, &format!("mesh fill-holes --mesh {} --max-perimeter 20mm", id(1))).unwrap().0[0];
+    let mut w = World::new(p);
+    let create = |w: &mut World, at: V3| {
+        let point = w
+            .create(&format!("{} --upper 0.1mm --lower -0.1mm --search-radius 3mm {RULE}", place(at, [0., 0., 1.])))
+            .remove(0);
+        w.declare(&point, 1e-5);
+        point
+    };
+    let gone = [[0.0305, 0.0305, 0.], [0.0615, 0.03, 0.]].map(|at| create(&mut w, at));
+    let there = [[0.0204, 0.0307, 0.], [0.0597, 0.03, 0.]].map(|at| create(&mut w, at));
+    for (k, actual) in [id(1), filled, id(2)].into_iter().enumerate() {
+        let all: Vec<&str> = gone.iter().chain(&there).map(String::as_str).collect();
+        let line = format!("compare point-evaluate --points {} --actual {actual} --run r{k}", all.join(" "));
+        let report = w.run(&line).unwrap();
+        for point in &gone {
+            assert_eq!(string(field(row(&report, point), "reason")), "no_match", "{k}");
+        }
+        for point in &there {
+            assert_eq!(string(field(row(&report, point), "decision")), "CONFORMS", "{k}");
+        }
+    }
+    w.replays();
+}
+
+/// Writes `value` at `path` of the payload of a point.
+fn edit(w: &mut World, point: &str, path: &[&str], value: V) {
+    let id = CharId::parse(point).unwrap();
+    let c = w.state.gdt.get(fid_gdt::chars::dprof::Branch::Working, &id).unwrap().characteristic().clone();
+    use fid_gdt::chars::model::Wire;
+    let mut kind = field(&c.to_value(), "kind").clone();
+    let mut at = &mut kind;
+    for k in ["extension", "payload"].iter().chain(path) {
+        let V::Obj(o) = at else { panic!() };
+        at = o.get_mut(*k).unwrap_or_else(|| panic!("no {k}"));
+    }
+    *at = value;
+    let set = V::Obj([("path".to_string(), V::Str("kind".into())), ("value".to_string(), kind)].into());
+    let params = V::Obj([("char".to_string(), V::Str(point.into())), ("set".to_string(), V::Arr(vec![set]))].into());
+    w.state.gdt.execute_edit(Principal::Human, &params, false).unwrap();
+}
+
+#[test]
+fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
+    let mut w = box_offset(turned);
+    let line = place(turned(on(FACES[0], 0.01, 0., 0.)), turned(FACES[0][0]));
+    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 2mm {RULE}")).remove(0);
+    let evaluate = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
+    let report = w.run(&evaluate).unwrap();
+    assert_eq!(string(field(row(&report, &point), "reason")), "u_missing");
+    // An uncertainty that comes later, and then another tolerance, are new runs of the same data.
+    w.declare(&point, 1e-5);
+    let report = w.run(&evaluate).unwrap();
+    assert_eq!(string(field(row(&report, &point), "decision")), "CONFORMS");
+    edit(&mut w, &point, &["upper"], V::Num(0.0001));
+    let report = w.run(&evaluate).unwrap();
+    assert_eq!(string(field(row(&report, &point), "decision")), "NONCONFORMS");
+    let bad: [(&[&str], V); 6] = [
+        (&["source", "direction"], V::Arr([2., 0., 0.].map(V::Num).to_vec())),
+        (&["source", "type"], V::Str("along".into())),
+        (&["source", "search_radius"], V::Num(-1.)),
+        (&["source", "max_angle"], V::Num(4.)),
+        (&["lower"], V::Num(1.)),
+        (&["decision_rule"], V::Num(1.)),
+    ];
+    let good = w.state.gdt.clone();
+    for (path, value) in bad {
+        edit(&mut w, &point, path, value);
+        assert_eq!(w.run(&evaluate).unwrap_err().code(), "scan.cmp.not_a_comparison_point", "{path:?}");
+        w.state.gdt = good.clone();
+    }
+}
+
+/// The principal of an event and of the characteristic in it are one.
+#[test]
+fn an_event_with_two_principals_does_not_replay() {
+    let mut w = box_offset(same);
+    w.create(&format!("{} {TOLERANCE}", place(on(FACES[0], 0., 0., 0.), FACES[0][0])));
+    let env = Env { table: Some(&w.table), register: &w.register, statements: &w.statements, plans: &w.plans };
+    let event = String::from_utf8(w.state.journal[0].clone()).unwrap();
+    let human = "\"principal\":\"human\"";
+    assert_eq!(event.matches(human).count(), 2);
+    let last = event.rfind(human).unwrap();
+    let outer = format!("{}{}", &event[..last], event[last..].replace("human", "agent"));
+    let inner =
+        event.replacen(human, "\"principal\":\"agent\"", 1).replace("\"branch\":\"working\"", "\"branch\":\"agent\"");
+    for bytes in [outer, inner] {
+        assert_ne!(bytes, event);
+        assert_ne!(w.first.clone().replay(&env, bytes.as_bytes()), ReplayOutcome::Identical);
+    }
+}

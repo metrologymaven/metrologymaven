@@ -38,14 +38,19 @@ pub(crate) fn create(
 }
 
 /// Creates the characteristics again with their recorded identities, if the definitions are the same.
-pub(crate) fn recreate(gdt: &mut GdtState, wanted: &point::Planned, recorded: &[CharEvent]) -> Result<()> {
+pub(crate) fn recreate(
+    gdt: &mut GdtState,
+    who: Principal,
+    wanted: &point::Planned,
+    recorded: &[CharEvent],
+) -> Result<()> {
     if wanted.points.len() != recorded.len() {
         return Err(Error::Parameter("event"));
     }
     for (input, event) in wanted.points.iter().zip(recorded) {
         let same = CharacteristicInput::from(event.characteristic().parts().clone()) == *input;
         let plan = matches!(event, CharEvent::Create { plan, .. } if plan.as_str() == wanted.plan);
-        if !same || !plan || gdt.apply(event, false)?.planned() != event {
+        if !same || !plan || event.principal() != who || gdt.apply(event, false)?.planned() != event {
             return Err(Error::Parameter("event"));
         }
     }

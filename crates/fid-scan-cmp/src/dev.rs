@@ -529,6 +529,11 @@ fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
 /// where there is material outside the nominal. `direction` is that nominal direction; it is tested
 /// against `n_f` with the angle of `params`, whose method must be `normal`.
 ///
+/// Only data at the point counts. On the border of an open mesh there is no match
+/// ([`NoMatchReason::OffEdge`]): beside a rim or over a hole the extended plane of the last triangle says
+/// nothing. A cloud has no border; there the point must not be further beside its nearest neighbour than
+/// that neighbour is from its own fourth [unverified on real scans].
+///
 /// # Errors
 ///
 /// As [`deviation`].
@@ -543,7 +548,17 @@ pub fn deviation_vector(
         return Err(DevError::InvalidParameter { name: "method" });
     }
     check_point(point, Some(direction))?;
+    // As an actual a mesh would be continued beyond its border.
+    let actual = match actual {
+        NominalRef::ActualMesh(m) => NominalRef::Mesh(m),
+        other => other,
+    };
     let at = evaluate_at(&point, Some(&direction), &actual, params).map_err(|error| DevError::of_point(0, error))?;
+    if let (NominalRef::OrientedCloud(c), (DevResult::Valid(v), _)) = (&actual, &at) {
+        if c.is_beside(&point, *v).map_err(|error| DevError::of_point(0, error))? {
+            return Ok(Err(NoMatchReason::OffEdge));
+        }
+    }
     match at {
         (DevResult::Valid(v), Some(n)) => Ok(Ok(n.map(|x| 0.0 - v * x))),
         (DevResult::NoMatch(why), _) => Ok(Err(why)),

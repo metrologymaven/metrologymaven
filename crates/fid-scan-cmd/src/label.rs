@@ -66,6 +66,13 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
     let field = p.scalar(id).ok_or_else(missing)?;
     let mask = p.selection(a, "selection", field.source, "geo.selection.stale", Rows::Points)?;
     let points = points(p, field.source, field.values.len())?;
+    // A ball held by a side is no place where the wall is thin (D-095).
+    let open: Option<Vec<bool>> = field
+        .marked
+        .map(|m| m.iter().enumerate().map(|(i, m)| !m && mask.is_none_or(|s| s.get(i) == Some(&true))).collect());
+    let left_out = field.marked.map_or(0, |m| {
+        m.iter().enumerate().filter(|(i, m)| **m && mask.is_none_or(|s| s.get(*i) == Some(&true))).count()
+    });
     let rows = Columns {
         values: field.values,
         status: field.status,
@@ -73,7 +80,7 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
         signed: matches!(p.elements.get(&id), Some(Element::Field { .. })),
     };
     let count = a.size("count")?;
-    let found = extremes(&rows, mask, count, a.num("separation")?)?;
+    let found = extremes(&rows, open.as_deref().or(mask), count, a.num("separation")?)?;
     let list = |v: &[Extreme]| {
         CValue::Arr(
             v.iter()
@@ -92,6 +99,7 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
         ("field_digest", text(field.digest.as_str())),
         ("positive", list(&found.positive)),
         ("negative", list(&found.negative)),
+        ("edge_limited", CValue::Num(left_out as f64)),
         ("shortfall", obj([("positive", short(&found.positive)), ("negative", short(&found.negative))])),
     ]);
     // The positions come from the measured element, so it is an input too.
@@ -100,8 +108,9 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
     Ok(Pending { inputs, outputs: vec![Record::element("extremes", id, value.clone())?], report: value })
 }
 
-fn label_value(anchor: &[f64], field: Digest, hit: Option<(u64, f64)>) -> CValue {
+fn label_value(anchor: &[f64], field: Digest, hit: Option<(u64, f64)>, limited: bool) -> CValue {
     obj([
+        ("edge_limited", CValue::Bool(limited)),
         ("anchor", sect::numbers(anchor)),
         ("point", hit.map_or(CValue::Null, |(i, _)| CValue::Num(i as f64))),
         ("source_digest", text(field.as_str())),
@@ -148,7 +157,8 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
             field.values.get(i).filter(|_| valid).map(|v| (n.index, *v))
         });
     }
-    let value = label_value(&at, field.digest, hit);
+    let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
+    let value = label_value(&at, field.digest, hit, limited);
     let inputs = vec![id, field.source];
     Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value })
 }
@@ -170,7 +180,7 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
             };
             let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
             let v = field.values.get(*i as usize).ok_or_else(invalid)?;
-            let value = label_value(&at, field.digest, Some((*i as u64, *v)));
+            let value = label_value(&at, field.digest, Some((*i as u64, *v)), false);
             outputs.push(Record::element("label", found.source, value)?);
         }
     }

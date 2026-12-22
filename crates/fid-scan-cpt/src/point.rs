@@ -19,6 +19,8 @@ const SNAP: f64 = 0.001;
 const UNIT_TOL: f64 = 1e-12;
 /// Most points one command makes.
 const MAX_POINTS: usize = 4096;
+/// The largest whole number that every `f64` below it can tell from its neighbours.
+const MAX_INDEX: f64 = 9007199254740991.;
 
 /// Which deviation of an edge station.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +37,43 @@ impl Component {
     }
 }
 
+/// The direction a deviation is taken along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Along {
+    /// The nominal direction of the point.
+    Normal,
+    /// Axis 0, 1 or 2 of the point's own frame, or of the frame that an alignment with this digest places
+    /// in it.
+    Axis(usize, Option<(Uuid, Digest)>),
+}
+const AXES: [&str; 3] = ["axis_x", "axis_y", "axis_z"];
+impl Along {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Along::Normal => "normal",
+            Along::Axis(k, _) => AXES.get(k).copied().unwrap_or("axis"),
+        }
+    }
+    /// The unit vector for a point with nominal direction `direction` in `frame`.
+    pub(crate) fn vector(self, p: &Project, frame: FrameRef, direction: [f64; 3]) -> Result<[f64; 3]> {
+        match self {
+            Along::Normal => Ok(direction),
+            Along::Axis(k, None) => Ok(std::array::from_fn(|i| if i == k { 1. } else { 0. })),
+            Along::Axis(k, Some((id, digest))) => match p.elements.get(&id) {
+                Some(e @ Element::Alignment { to, pose, .. }) if *to == frame && e.digest() == digest => {
+                    Ok(pose.r().map(|row| row.get(k).copied().unwrap_or(0.)))
+                }
+                _ => Err(Error::Stale(id.to_string())),
+            },
+        }
+    }
+}
+
 /// What a comparison point reads.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    /// A place on the nominal surface in the coordinates of `frame`. The value is the deviation along
-    /// `along`: the direction itself, or an axis.
-    Surface { frame: FrameRef, probe: Probe, along: [f64; 3], kind: String },
+    /// A place on the nominal surface in the coordinates of `frame`, with the deviation along `along`.
+    Surface { frame: FrameRef, probe: Probe, along: Along },
     /// A station of an edge comparison.
     Edge { comparison: Uuid, digest: Digest, station: u64, component: Component },
     /// A point of a thickness field.
@@ -59,6 +92,13 @@ pub struct Point {
 
 fn numbers(v: &[f64]) -> CValue {
     CValue::Arr(v.iter().map(|x| CValue::Num(*x + 0.)).collect())
+}
+fn is_unit(d: &[f64; 3]) -> bool {
+    // | |d| - 1 | = |d.d - 1| / (|d| + 1), so half of it near one.
+    (d.iter().map(|x| x * x).sum::<f64>() - 1.).abs() <= 2. * UNIT_TOL
+}
+fn probe_ok(p: &Probe) -> bool {
+    p.search_radius > 0. && (0. ..=PI).contains(&p.max_angle)
 }
 fn three(v: Vec<f64>, name: &'static str) -> Result<[f64; 3]> {
     v.try_into().map_err(|_| Error::Parameter(name))
@@ -82,13 +122,21 @@ impl Point {
 
     fn payload(&self) -> CValue {
         let source = match &self.source {
-            Source::Surface { frame, probe, along, kind } => obj([
-                ("along", numbers(along)),
+            Source::Surface { frame, probe, along } => obj([
+                (
+                    "axis_frame",
+                    match along {
+                        Along::Axis(_, Some((id, digest))) => {
+                            obj([("digest", text(digest.as_str())), ("element", text(&id.to_string()))])
+                        }
+                        _ => CValue::Null,
+                    },
+                ),
                 ("direction", numbers(&probe.direction)),
                 ("frame", text(&Uuid::from_bytes(frame.to_bytes()).to_string())),
                 ("max_angle", CValue::Num(probe.max_angle)),
                 ("search_radius", CValue::Num(probe.search_radius)),
-                ("type", text(kind)),
+                ("type", text(along.as_str())),
             ]),
             Source::Edge { comparison, digest, station, component } => obj([
                 ("component", text(component.as_str())),
@@ -127,6 +175,8 @@ impl Point {
         };
         let id = |k: &str| Uuid::parse(&string(s.get(k))?).ok();
         let digest = || Digest::parse(&string(s.get("digest"))?).ok();
+        let whole =
+            |k: &str| num(s.get(k)).filter(|x| *x >= 0. && x.fract() == 0. && *x <= MAX_INDEX).map(|x| x as u64);
         let position = vector(m.get("position"))?;
         let source = match e.kind.as_str() {
             "comparison_point.surface" => Source::Surface {
@@ -137,13 +187,27 @@ impl Point {
                     search_radius: num(s.get("search_radius"))?,
                     max_angle: num(s.get("max_angle"))?,
                 },
-                along: vector(s.get("along"))?,
-                kind: string(s.get("type"))?,
+                along: {
+                    let axis_frame = match s.get("axis_frame")? {
+                        CValue::Null => None,
+                        CValue::Obj(o) => Some((
+                            Uuid::parse(&string(o.get("element"))?).ok()?,
+                            Digest::parse(&string(o.get("digest"))?).ok()?,
+                        )),
+                        _ => return None,
+                    };
+                    let kind = string(s.get("type"))?;
+                    match AXES.iter().position(|t| *t == kind) {
+                        Some(k) => Along::Axis(k, axis_frame),
+                        None if kind == "normal" && axis_frame.is_none() => Along::Normal,
+                        None => return None,
+                    }
+                },
             },
             "comparison_point.edge" => Source::Edge {
                 comparison: id("edge_comparison")?,
                 digest: digest()?,
-                station: num(s.get("station"))? as u64,
+                station: whole("station")?,
                 component: match string(s.get("component"))?.as_str() {
                     "trim" => Component::Trim,
                     "normal" => Component::Normal,
@@ -151,16 +215,21 @@ impl Point {
                 },
             },
             "comparison_point.thickness" => {
-                Source::Thickness { field: id("field")?, digest: digest()?, point: num(s.get("point"))? as u64 }
+                Source::Thickness { field: id("field")?, digest: digest()?, point: whole("point")? }
             }
             _ => return None,
         };
+        // An edit of the characteristic can write any payload, so all of it is looked at again.
+        if let Source::Surface { probe, .. } = &source {
+            if !is_unit(&probe.direction) || !probe_ok(probe) {
+                return None;
+            }
+        }
         let decision_rule = match m.get("decision_rule")? {
             CValue::Null => None,
             CValue::Str(r) => Some(RuleRef::parse(r).ok()?),
             _ => return None,
         };
-        // An edit of the characteristic can write any payload, so the limits are looked at again.
         let (lower, upper) = (num(m.get("lower"))?, num(m.get("upper"))?);
         (upper > lower).then_some(Point { source, position, lower, upper, decision_rule })
     }
@@ -199,7 +268,7 @@ fn digest_of(p: &Project, id: Uuid) -> Result<(Uuid, Digest)> {
     p.elements.get(&id).map(|e| (id, e.digest())).ok_or(Error::Parameter("element"))
 }
 fn whole(v: Vec<f64>, name: &'static str) -> Result<Vec<u64>> {
-    let ok = |x: &f64| (0.0..=9007199254740991.).contains(x) && x.fract() == 0.;
+    let ok = |x: &f64| (0.0..=MAX_INDEX).contains(x) && x.fract() == 0.;
     if v.is_empty() || !v.iter().all(ok) {
         return Err(Error::Parameter(name));
     }
@@ -278,19 +347,16 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
         } else {
             (three(a.numbers("position")?, "position")?, three(a.numbers("direction")?, "direction")?)
         };
-        let square = direction.iter().map(|x| x * x).sum::<f64>();
-        // | |d| - 1 | = |d.d - 1| / (|d| + 1), so half of it near one.
-        if (square - 1.).abs() > 2. * UNIT_TOL {
+        if !is_unit(&direction) {
             return Err(Error::BadDirection);
         }
         let kind = a.string("type").unwrap_or("normal");
-        let axis = ["axis_x", "axis_y", "axis_z"].iter().position(|t| *t == kind);
-        let along = match axis {
+        let along = match AXES.iter().position(|t| *t == kind) {
             None if a.has("frame") => return Err(Error::Parameter("frame")),
-            None => direction,
+            None => Along::Normal,
             Some(k) if a.has("frame") => {
                 let id = a.id("frame")?;
-                let Some(Element::Alignment { to, pose, .. }) = p.elements.get(&id) else {
+                let Some(Element::Alignment { to, .. }) = p.elements.get(&id) else {
                     return Err(Error::Parameter("frame"));
                 };
                 if *to != frame {
@@ -299,18 +365,19 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
                         detail: "the frame of the axis is not placed in the nominal's".into(),
                     }));
                 }
-                inputs.push(digest_of(p, id)?);
-                pose.r().map(|row| row[k])
+                let named = digest_of(p, id)?;
+                inputs.push(named);
+                Along::Axis(k, Some(named))
             }
-            Some(k) => std::array::from_fn(|i| if i == k { 1. } else { 0. }),
+            Some(k) => Along::Axis(k, None),
         };
         let search_radius = a.num("search_radius")?;
         let max_angle = if a.has("max_angle") { a.num("max_angle")? } else { MAX_ANGLE };
-        if search_radius <= 0. || !(0. ..=PI).contains(&max_angle) {
+        let probe = Probe { position, direction, search_radius, max_angle };
+        if !probe_ok(&probe) {
             return Err(Error::Parameter("search_radius"));
         }
-        let probe = Probe { position, direction, search_radius, max_angle };
-        vec![point(Source::Surface { frame, probe, along, kind: kind.into() }, position)]
+        vec![point(Source::Surface { frame, probe, along }, position)]
     };
     if points.len() > MAX_POINTS {
         return Err(Error::Parameter("points"));

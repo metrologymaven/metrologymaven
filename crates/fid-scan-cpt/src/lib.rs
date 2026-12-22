@@ -33,7 +33,7 @@ mod eval;
 mod event;
 mod point;
 
-pub use point::{Component, Point, Source};
+pub use point::{Along, Component, Point, Source};
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{CharError, GdtState, PlanIndex};
@@ -326,7 +326,7 @@ impl State {
                 next.commit_evaluation(e.principal, &e.params, done)?;
             } else {
                 let wanted = point::plan(&next.project, spec, &a)?;
-                event::recreate(&mut next.gdt, &wanted, &e.created)?;
+                event::recreate(&mut next.gdt, e.principal, &wanted, &e.created)?;
                 next.journal.push(event::creation(spec, e.principal, &e.params, &wanted, &e.created)?);
             }
             Ok(())

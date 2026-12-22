@@ -145,7 +145,7 @@ impl Asked {
     }
     fn measurand(&self) -> String {
         match &self.point.source {
-            Source::Surface { kind, .. } => format!("deviation(comparison_point, {kind})"),
+            Source::Surface { along, .. } => format!("deviation(comparison_point, {})", along.as_str()),
             Source::Edge { station, component, .. } => {
                 format!("deviation(edge station {station}, {})", component.as_str())
             }
@@ -177,7 +177,11 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     for (i, q) in asked.iter().enumerate() {
         out.push(match &q.point.source {
             Source::Surface { frame, probe, along, .. } => {
-                probes.entry(frame.to_bytes()).or_default().push((i, *probe, *along));
+                if let Along::Axis(_, Some(named)) = along {
+                    inputs.push(*named);
+                }
+                let along = along.vector(p, *frame, probe.direction)?;
+                probes.entry(frame.to_bytes()).or_default().push((i, *probe, along));
                 (None, Project::probe_algorithm().to_owned(), vec![q.digest])
             }
             Source::Edge { comparison, digest, station: at, component } => {
@@ -265,9 +269,13 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let (values, inputs) = read(&s.project, a, &asked)?;
     let run = match a.string("run") {
         Ok(r) => r.to_owned(),
-        // One run per set of measured data.
+        // One run per set of measured data, points as they are defined, and uncertainties.
         Err(_) => {
-            let bytes: Vec<u8> = inputs.iter().flat_map(|(_, d)| d.to_bytes()).collect();
+            let mut bytes: Vec<u8> = inputs.iter().flat_map(|(_, d)| d.to_bytes()).collect();
+            for q in &asked {
+                bytes.extend(q.digest.to_bytes());
+                bytes.extend(env.statements.get(&q.id).map_or(Digest::TOMBSTONE, |s| s.digest()).to_bytes());
+            }
             let digest = hash(&bytes);
             format!("scan-{}", digest.as_str().trim_start_matches("sha256:"))
         }

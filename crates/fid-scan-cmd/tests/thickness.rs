@@ -325,3 +325,23 @@ fn material_thickness_of_a_turned_plate() {
         assert!((t.value(i).unwrap_or_else(|| panic!("{q:?}")) - q[2]).abs() < 1e-9, "{q:?} {:?}", t.value(i));
     }
 }
+
+/// The thinnest places of a ball field are walls, not points held by a side; a label tells which it is.
+#[test]
+fn extremes_leave_out_what_a_side_limits() {
+    let mut p = plate();
+    let made = cli(&mut p, &format!("compare thickness-wall --source {} --method sphere --max-thickness 10mm", id(1)))
+        .unwrap()
+        .0;
+    let line = format!("compare extreme-search --field {} --count 3 --separation 1mm", made[0]);
+    let report = cli(&mut p, &line).unwrap().1;
+    for e in list(field(&report, "negative")) {
+        assert!((num(field(e, "value")) - 0.002).abs() < 1e-6, "{e:?}");
+    }
+    assert_eq!(list(field(&report, "negative")).len(), 3);
+    let marks = thickness(&p, made[0]).edge_limited().to_vec();
+    assert_eq!(num(field(&report, "edge_limited")), marks.iter().filter(|m| **m).count() as f64);
+    let at = vertices(&p, id(1))[marks.iter().position(|m| *m).unwrap()].map(|x| x.to_string()).join(",");
+    let label = cli(&mut p, &format!("compare point-add-label --source {} --at {at}", made[0])).unwrap().1;
+    assert_eq!(field(&label, "edge_limited"), &fid_canon::CValue::Bool(true));
+}
