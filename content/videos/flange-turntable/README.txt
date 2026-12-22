@@ -15,8 +15,8 @@
 
 To run it again, see the head of `source/run.py`. In a new project the numbers and the colours come out the
 same on the same graphics adapter and driver. The frames are not the same files: the software draws new IDs, and
-the last lines of the legend print a digest that depends on them. `fid` has no command yet that replays a journal
-with its recorded IDs.
+the last lines of the legend of this version print digests that depend on them. `fid` has no command yet that
+replays a journal with its recorded IDs (`fid journal replay-exact` is specified, not built).
 
 The video was encoded by an AV1 encoder that has since been taken out of the software (decision D-073; its source
 is in commit 66e560c50). Use `--fps 0` now: the recorded command with `video_fps` is refused by a build without it.
