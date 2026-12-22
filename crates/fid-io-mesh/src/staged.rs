@@ -13,6 +13,7 @@ use crate::tmf::{self, Transform};
 use crate::{stl, BuiltGeometry, BuiltMesh, BuiltPointSet, MeshImportCounts, SourcePrecision};
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{AttributeSet, FrameRef, Mesh, PointBuffer, PointSet};
+use fid_io_reg::env::import::{Counted, ElementSize};
 use fid_io_reg::{Budget, IoError, Position};
 use std::collections::BTreeMap;
 
@@ -51,6 +52,21 @@ impl Staged {
             }
         }
     }
+}
+
+/// The size of a mesh in the unit of its coordinates.
+pub(crate) fn mesh_size(mesh: &Mesh) -> ElementSize {
+    placed_size(mesh, &[])
+}
+
+/// The size of a mesh where the transforms of a 3MF item place it.
+pub(crate) fn placed_size(mesh: &Mesh, frames: &[Transform]) -> ElementSize {
+    let at = |i| mesh.vertex(i).map(|p| moved(p, frames));
+    ElementSize::around(Counted::Triangles, mesh.triangle_count(), (0..mesh.vertex_count()).filter_map(at))
+}
+
+fn moved(p: [f64; 3], frames: &[Transform]) -> [f64; 3] {
+    frames.iter().rev().fold(p, |p, m| apply(m, p))
 }
 
 fn malformed(byte: usize, reason: &'static str) -> IoError {
@@ -166,14 +182,14 @@ fn placed(built: &BuiltMesh, frames: &[Transform], frame: FrameRef, budget: &mut
     let mesh = &built.mesh;
     let at = Position::byte(0);
     budget.charge_alloc(mesh.vertex_count().saturating_add(mesh.triangle_count()).saturating_mul(24), at)?;
-    let mut moved = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
+    let mut points = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
     for i in 0..mesh.vertex_count() {
         let p = mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?;
-        moved.push(frames.iter().rev().fold(p, |p, m| apply(m, p)));
+        points.push(moved(p, frames));
     }
     let flip = frames.iter().filter(|m| mirrors(m)).count() % 2 == 1;
     let faces: Vec<[u64; 3]> = mesh.triangles().map(|[a, b, c]| if flip { [a, c, b] } else { [a, b, c] }).collect();
-    Mesh::from_points(frame, &moved, &faces).map_err(|_| malformed(0, "placed_mesh"))
+    Mesh::from_points(frame, &points, &faces).map_err(|_| malformed(0, "placed_mesh"))
 }
 
 #[cfg(test)]

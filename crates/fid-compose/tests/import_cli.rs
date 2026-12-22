@@ -198,8 +198,10 @@ fn the_program_imports_every_format() {
     fs::write(m.base.join("in/lid.stl"), block_stl([2.0; 3], 0.0)).unwrap();
     let (code, text, _) = m.say(&["import", "mesh-stl", "--source", "root:src/lid.stl", "--unit", "mm"], None);
     assert_eq!(code, 0, "{text}");
-    let line = text.lines().find(|l| l.starts_with("created mesh \"block\" (ID ")).unwrap_or_else(|| panic!("{text}"));
-    let id = line.split_once("(ID ").unwrap().1.trim_end_matches(')');
+    let line = text.lines().find(|l| l.starts_with("created mesh \"block 4\" (ID ")).unwrap_or_else(|| panic!("{text}"));
+    // Three meshes of this name are there already.
+    assert!(line.ends_with("), 12 triangles, 100 x 60 x 40 mm, role not stated"), "{line}");
+    let id = line.split_once("(ID ").unwrap().1.split_once(')').unwrap().0;
     assert!(text.contains(&format!("\nnext: fid compare surface-cad --actual {id} --nominal CAD_BODY")), "{text}");
     let origins = imports_with_their_origin(&m.base.join("p"));
     let of = |command: &str| origins.get(&format!("import.{command}@1")).copied().unwrap_or(0);

@@ -5,7 +5,9 @@
 //! the event as base64. The manifest, the slot digests and the body are checked on every fold.
 use super::*;
 use crate::assets;
+use crate::role;
 use base64::prelude::*;
+use fid_io_cad::doc as cad;
 use fid_io_cloud::doc::Role;
 use fid_io_mesh::tmf;
 use fid_io_reg::env::import::{BlobSink, CasBlobs, ImportEvent, PreparedImport};
@@ -27,7 +29,7 @@ pub(crate) const IMPORTS: [&str; 12] = [
     "import.cad_step@1",
 ];
 /// The types of imported geometry: elements whose payloads are in the project store.
-pub(crate) const GEOMETRY: [&str; 3] = ["geo.mesh", "geo.point_set", fid_io_cad::doc::ELEMENT_TYPE];
+pub(crate) const GEOMETRY: [&str; 3] = ["geo.mesh", "geo.point_set", cad::ELEMENT_TYPE];
 const DOCUMENTS: [&str; 4] =
     ["qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 
@@ -161,28 +163,58 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
     Ok(HandlerOutcome::with_result(vec![event], Some(result)))
 }
 
-/// The import report, with the IDs, kinds and names of the new elements for the commands that use them,
-/// and for points whether they were designed or measured.
+/// The import report, with the IDs, kinds, names and sizes of the new elements for the commands that use
+/// them, and for geometry whether it was designed or measured.
 fn result(plan: &PreparedImport, role: Option<Role>) -> Result<CValue, BusError> {
     let mut report = plan.report().to_cvalue();
     if let (false, Obj(fields)) = (plan.events().is_empty(), &mut report) {
         let ids = plan.event().entities.iter().take(fid_io_reg::report::MAX_LISTED);
         fields.insert("elements".into(), Arr(ids.map(|id| Str(id.to_string())).collect()));
         let made = plan.events().iter().filter(|e| e.event_type == ELEMENT_CREATED);
-        let made = made.take(fid_io_reg::report::MAX_LISTED).map(|e| {
+        let made = made.take(fid_io_reg::report::MAX_LISTED).enumerate().map(|(place, e)| {
             let body = self::fields(&e.body)?;
             let mut item = ["id", "name", "type"]
                 .iter()
                 .map(|k| Ok(((*k).to_string(), get(body, k)?.clone())))
                 .collect::<Result<Fields, BusError>>()?;
-            if let Some(role) = role {
-                item.insert("role".into(), Str(role.as_str().into()));
+            let kind = text(body, "type")?;
+            if GEOMETRY.contains(&kind) {
+                let role = if kind == cad::ELEMENT_TYPE { Some(Role::Nominal) } else { role };
+                item.insert(role::KEY.into(), role::value(role));
+            }
+            if let Some(size) = plan.size(place) {
+                item.insert(size.of.as_str().into(), Str(size.count.to_string()));
+                if let Some(extent) = size.extent {
+                    let ((metres, parts), unit) = (plan.unit().ratio(), plan.unit().symbol());
+                    let si = extent.map(|x| CValue::Num(x * f64::from(metres) / f64::from(parts)));
+                    item.insert("extent".into(), Arr(si.into()));
+                    item.insert("extent_text".into(), Str(format!("{} {unit}", extent.map(short).join(" x "))));
+                }
             }
             Ok(Obj(item))
         });
         fields.insert("created".into(), Arr(made.collect::<Result<_, BusError>>()?));
     }
     wire(&report)
+}
+
+/// A length with five digits that count, and all of those before the point.
+fn short(x: f64) -> String {
+    let (mut digits, mut top) = (4usize, x.abs());
+    while top >= 10.0 && digits > 0 {
+        top /= 10.0;
+        digits -= 1;
+    }
+    while top > 0.0 && top < 1.0 && digits < 12 {
+        top *= 10.0;
+        digits += 1;
+    }
+    let text = format!("{x:.digits$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
 }
 
 fn tree(plan: &PreparedImport) -> CValue {
@@ -255,4 +287,13 @@ pub(crate) fn stored_import(plan: &PreparedImport, stored: &Stored<'_>, role: Op
     ]);
     let event = Event::new(EventType::new(record.command.as_str())?, body);
     Ok(HandlerOutcome::with_result(vec![event], Some(result)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_length_is_short_and_not_wrong() {
+        let shown = [100.049999, 60.0, 0.0, 123456.7, 0.00012345678, 9.99999, 1e-30, 250.0].map(super::short);
+        assert_eq!(shown, ["100.05", "60", "0", "123457", "0.00012346", "10", "0", "250"]);
+    }
 }

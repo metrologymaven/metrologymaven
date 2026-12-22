@@ -322,14 +322,14 @@ fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
     let report = bench.export("cloud_las", &measured, "measured.las");
     assert!(list(&report, "warnings").is_empty(), "{report:?}");
     let back = bench.commit("import.cloud_las@1", &[("source", s("root:src/measured.las"))]);
-    assert_eq!(text_at(&list(&back, "created")[0], &["role"]), None);
+    assert_eq!(text_at(&list(&back, "created")[0], &["role"]).as_deref(), Some("not_stated"));
     assert!(!bench.refused_as_actual(&element(&back)));
     // A file that was changed since is not recognised: its content is all that there is to go by.
     let path = bench.base.join("in/copy.obj");
     let changed = format!("# seen by somebody\n{}", fs::read_to_string(&path).unwrap());
     fs::write(path, changed).unwrap();
     let back = bench.commit("import.mesh_obj@1", &[("source", s("root:src/copy.obj")), ("unit", s("mm"))]);
-    assert_eq!(text_at(&list(&back, "created")[0], &["role"]), None);
+    assert_eq!(text_at(&list(&back, "created")[0], &["role"]).as_deref(), Some("not_stated"));
 }
 
 /// Some programs name an uncompressed LAS file `.laz`. A compressed one gets the advice what to do.

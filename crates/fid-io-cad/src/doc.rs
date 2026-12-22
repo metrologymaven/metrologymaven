@@ -4,10 +4,12 @@
 
 use fid_canon::CValue;
 use fid_geo_cad::{
-    Body, BodyBuilder, CurveDef, CurveParams, Frame, SurfaceDef, SurfaceParams, TopoBuildError, TopologyId,
+    sample_curve, Body, BodyBuilder, CurveDef, CurveParams, EdgeTessParams, Frame, SurfaceDef, SurfaceParams,
+    TopoBuildError, TopologyId,
 };
 use fid_geo_frame::Rigid;
-use fid_geo_nurbs::{NurbsCurve, NurbsSurface};
+use fid_geo_nurbs::{Curve, NurbsCurve, NurbsSurface};
+use fid_io_reg::env::import::{Counted, ElementSize};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -166,6 +168,47 @@ pub fn read(
         Some(p) => placed(&body, p).map_err(|e| CadDocError::Placement(e.to_string()))?,
     };
     Ok((doc, body))
+}
+
+/// How many faces a body has, and the box around its edges where `m` places it.
+pub fn size(body: &Body, m: &Rigid) -> ElementSize {
+    let mut points: Vec<[f64; 3]> = body.vertices().iter().map(|v| at(m, v.point())).collect();
+    for edge in body.edges() {
+        if let Some(curve) = edge.curve() {
+            points.extend(extremes(m, curve, edge.param_range()));
+        }
+    }
+    ElementSize::around(Counted::Faces, body.faces().len() as u64, points)
+}
+
+/// The points of an edge that can be the outermost ones along an axis, without its ends. Those of a circle
+/// or an ellipse are exact; of a NURBS curve they are found to a micrometre.
+fn extremes(m: &Rigid, curve: &CurveDef, range: [f64; 2]) -> Vec<[f64; 3]> {
+    use core::f64::consts::PI;
+    let (frame, a, b) = match curve.params() {
+        Some(CurveParams::Line { .. }) => return Vec::new(),
+        Some(CurveParams::Circle { frame, radius }) => (framed(m, *frame), *radius, *radius),
+        Some(CurveParams::Ellipse { frame, semi_axis_1, semi_axis_2 }) => {
+            (framed(m, *frame), *semi_axis_1, *semi_axis_2)
+        }
+        None => {
+            let samples = EdgeTessParams::new(1e-6, 0.2).and_then(|p| sample_curve(curve, range, &p));
+            return samples.map(|s| s.points.iter().map(|p| at(m, *p)).collect()).unwrap_or_default();
+        }
+    };
+    let ([x, y, z], [u, v, w]) = (frame.axis, frame.ref_dir);
+    let second = [y * w - z * v, z * u - x * w, x * v - y * u];
+    let mut out = Vec::new();
+    for (first, second) in frame.ref_dir.into_iter().zip(second) {
+        let Ok(turn) = fid_num::f::atan2(b * second, a * first) else { continue };
+        // The place on the other side is half a turn further, and a range can begin anywhere.
+        for t in (-4..=4).map(|half| turn + f64::from(half) * PI).filter(|t| range[0] <= *t && *t <= range[1]) {
+            if let Some(Ok(p)) = curve.as_analytic().map(|c| c.eval(t, 0)) {
+                out.push(at(m, p.p));
+            }
+        }
+    }
+    out
 }
 
 fn turn(m: &Rigid, v: [f64; 3]) -> [f64; 3] {

@@ -278,6 +278,21 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// How large a new element is: `, 1200 points, 40 x 30 x 5.25 mm`.
+fn size_of(item: &CValue) -> String {
+    let CValue::Obj(o) = item else { return String::new() };
+    let mut out = String::new();
+    for (one, many) in [("point", "points"), ("triangle", "triangles"), ("face", "faces")] {
+        if let Some(CValue::Str(n)) = o.get(many) {
+            out.push_str(&format!(", {} {}", untrusted(n), if n == "1" { one } else { many }));
+        }
+    }
+    if let Some(CValue::Str(extent)) = o.get("extent_text") {
+        out.push_str(&format!(", {}", untrusted(extent)));
+    }
+    out
+}
+
 /// How many new elements have a line of their own.
 const NAMED: usize = 20;
 
@@ -304,9 +319,14 @@ fn created_lines(made: &[CValue], out: &mut String) {
             "results.transcribed_result" => "result",
             other => other,
         };
-        let role = if designed(item) { "nominal " } else { "" };
+        let (role, more) = match raw(item, "role").as_str() {
+            "nominal" => ("nominal ", ""),
+            "actual" => ("measured ", ""),
+            "not_stated" => ("", ", role not stated"),
+            _ => ("", ""),
+        };
         let name = quoted(&raw(item, "name"));
-        out.push_str(&format!("created {role}{kind} {name} (ID {})\n", field(item, "id")));
+        out.push_str(&format!("created {role}{kind} {name} (ID {}){}{more}\n", field(item, "id"), size_of(item)));
     }
     if made.len() > NAMED {
         out.push_str(&format!("created: {} more, with their IDs under --json\n", made.len() - NAMED));
@@ -319,7 +339,8 @@ fn created_lines(made: &[CValue], out: &mut String) {
         )
     };
     // Points of the design are neither a scan nor a CAD body.
-    let next = made.iter().filter(|item| !designed(item)).find_map(|item| {
+    let usable = |item: &&CValue| !designed(item) || raw(item, "type") == "geo.cad_body";
+    let next = made.iter().filter(usable).find_map(|item| {
         let id = field(item, "id");
         match field(item, "type").as_str() {
             "geo.mesh" | "geo.point_set" => Some(compare(&id, "CAD_BODY")),

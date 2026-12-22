@@ -751,6 +751,46 @@ fn an_export_without_a_unit_says_which_one_it_wrote() {
 }
 
 /// An element is called what the file calls it, or else after the file. Its ID does not depend on that.
+/// An import says how large each element is, for a person in the unit of the file.
+#[test]
+fn an_import_says_how_large_an_element_is() {
+    let base = start("import-sizes");
+    let (points, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
+    fs::write(base.join("in/part.ply"), ply(&points, &triangles)).unwrap();
+    fs::write(base.join("in/part.obj"), "v 1 0 0\nv 3 0 0\nv 1 4 0\nf 1 2 3\n").unwrap();
+    let block_step = step_fixture(&base, "cmd/block.stp");
+    let size = |command: &str, params: &[(&str, V)]| -> String {
+        let made = commit(&base, command, params);
+        let item = &list(&made, "created")[0];
+        let of = ["points", "triangles", "faces"].into_iter().find(|k| text_at(item, &[k]).is_some()).unwrap();
+        let get = |key: &str| text_at(item, &[key]).unwrap();
+        // In nanometres.
+        let extent = list(item, "extent").iter().map(|v| match v {
+            V::Num(x) => (x * 1e9).round(),
+            V::Str(x) => (x.parse::<f64>().unwrap() * 1e9).round(),
+            _ => panic!("{v:?}"),
+        });
+        format!("{} {of}, {}, {}, {:?}", get(of), get("extent_text"), get("role"), extent.collect::<Vec<f64>>())
+    };
+    let file = |name: &str, unit: &str| [("source", s(&format!("root:src/{name}"))), ("unit", s(unit))];
+    let n = triangles.len();
+    let stl = size("import.mesh_stl@1", &file("part.stl", "mm"));
+    assert_eq!(stl, format!("{n} triangles, 100 x 60 x 40 mm, not_stated, [100000000.0, 60000000.0, 40000000.0]"));
+    let ply = size("import.mesh_ply@1", &file("part.ply", "in"));
+    assert_eq!(ply, format!("{n} triangles, 100 x 60 x 40 in, not_stated, [2540000000.0, 1524000000.0, 1016000000.0]"));
+    let obj_file = size("import.mesh_obj@1", &file("part.obj", "cm"));
+    assert_eq!(obj_file, "1 triangles, 2 x 4 x 0 cm, not_stated, [20000000.0, 40000000.0, 0.0]");
+    let step = size("import.cad_step@1", &[("source", block_step)]);
+    assert_eq!(step, "6 faces, 100 x 60 x 40 mm, nominal, [100000000.0, 60000000.0, 40000000.0]");
+    fs::write(base.join("in/points.csv"), "x,y,z\n1,2,3\n5,2,1\n2,2,8\n").unwrap();
+    let options = obj(&[("role", s("actual")), ("map", s("x=x,y=y,z=z"))]);
+    let [source, unit] = file("points.csv", "mm");
+    let cloud = size("import.cloud_ascii@1", &[source, unit, ("options", options)]);
+    assert_eq!(cloud, "3 points, 4 x 0 x 7 mm, actual, [4000000.0, 0.0, 7000000.0]");
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn imported_elements_have_readable_names() {
     let base = start("import-names");
@@ -798,5 +838,10 @@ fn imported_elements_have_readable_names() {
     assert_eq!(names("import.cloud_las@1", "hall.las", false), ["hall.las"]);
     let scans = names("import.cloud_e57@1", "two.e57", false);
     assert!(scans.len() == 2 && scans[0] != scans[1] && scans.iter().all(|n| !n.is_empty()), "{scans:?}");
+    // Another scan under a name that is taken gets a number.
+    let (points, triangles) = block([100.0, 60.0, 41.0], 1);
+    fs::create_dir(base.join("in/again")).unwrap();
+    fs::write(base.join("in/again/housing.stl"), stl(&points, &triangles)).unwrap();
+    assert_eq!(names("import.mesh_stl@1", "again/housing.stl", true), ["housing.stl 2"]);
     fs::remove_dir_all(base).unwrap();
 }

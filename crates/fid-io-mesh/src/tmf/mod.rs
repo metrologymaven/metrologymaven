@@ -202,6 +202,7 @@ impl import::Reader for Codec {
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
             sink.add_entity("geo.mesh", &name, &bytes, at, report)?;
+            sink.size_in_metres(crate::staged::placed_size(&item.geometry.mesh, &item.frames));
         }
         Ok(())
     }

@@ -12,7 +12,7 @@
 //! The reader runs in the document process. The isolated worker of `IO.CAD.WORKER` is not built:
 //! the report and the provenance say `sandbox: none`.
 
-use crate::doc::{BlobRef, CadDoc, ELEMENT_TYPE};
+use crate::doc::{self, BlobRef, CadDoc, ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_cad::TopologyId;
 use fid_geo_frame::Rigid;
@@ -321,8 +321,11 @@ impl Reader for StepReader {
                     missing_faces: missing.get(entity).copied().unwrap_or(0),
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
-                let name = name.cloned().unwrap_or_else(|| UntrustedText::new(&format!("body {entity}")));
+                let name = name.cloned().unwrap_or_else(|| UntrustedText::new(""));
                 sink.add_entity(ELEMENT_TYPE, &name, &payload, end, listed.report)?;
+                if let Some(b) = build.bodies.iter().find(|b| b.entity == *entity) {
+                    sink.size_in_metres(doc::size(&b.body, &i.world));
+                }
             }
         }
         for entity in numbers.difference(&placed) {

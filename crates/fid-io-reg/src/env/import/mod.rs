@@ -442,26 +442,98 @@ fn file_label(source: &str) -> String {
 /// Room for a space and a number after the name of a file.
 const MAX_LABEL_CHARS: usize = MAX_NAME_CHARS - 24;
 
-/// Numbers the elements that are called after the file, when there are several.
-fn number_unnamed(entities: &mut [StagedEntity]) -> Result<(), ImportError> {
-    if entities.iter().filter(|e| e.unnamed).count() < 2 {
+/// The type names of geometry, whose names a person picks elements by.
+const GEOMETRY: &str = "geo.";
+
+/// Gives every new element a name that tells it apart. Several of a file without names of their own are
+/// numbered from 1. A mesh, a cloud or a body whose name another element of the project or of the file has
+/// already gets a number after it, from 2 on. Entities of a document keep the names that it gives them.
+fn unique_names<'a>(entities: &mut [StagedEntity], project: impl Iterator<Item = &'a str>) -> Result<(), ImportError> {
+    let several = entities.iter().filter(|e| e.unnamed).count() > 1;
+    let named = entities.iter().any(|e| e.type_id.starts_with(GEOMETRY));
+    if !several && !named {
         return Ok(());
     }
-    // A number is not given when another element is called that already.
-    let taken: BTreeSet<String> =
+    let mut taken: BTreeSet<String> = project.map(str::to_string).collect();
+    // A number is not given when another element of the file is called that already.
+    let own: BTreeSet<String> =
         entities.iter().filter(|e| !e.unnamed).map(|e| e.name.as_untrusted_str().to_string()).collect();
-    let mut number = 0u64;
-    for e in entities.iter_mut().filter(|e| e.unnamed) {
-        let name = loop {
-            number = number.saturating_add(1);
-            let name = format!("{} {number}", e.name.as_untrusted_str());
-            if !taken.contains(&name) {
-                break name;
+    // The last number of each name, so that many equal names do not take many rounds.
+    let mut last = BTreeMap::<String, u64>::new();
+    for e in entities.iter_mut() {
+        let name = e.name.as_untrusted_str().to_string();
+        let alone = !(several && e.unnamed);
+        if alone && (!e.type_id.starts_with(GEOMETRY) || taken.insert(name.clone())) {
+            continue;
+        }
+        let base: String = name.chars().take(MAX_LABEL_CHARS).collect();
+        let number = last.entry(name).or_insert(u64::from(alone));
+        let numbered = loop {
+            *number = number.saturating_add(1);
+            let numbered = format!("{} {number}", base.trim_end());
+            if !own.contains(&numbered) && taken.insert(numbered.clone()) {
+                break numbered;
             }
         };
-        e.name = ElementName::new(&name).map_err(|_| ImportError::Internal("numbered name"))?;
+        e.name = ElementName::new(&numbered).map_err(|_| ImportError::Internal("numbered name"))?;
     }
     Ok(())
+}
+
+/// What the size of an element counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    Points,
+    Triangles,
+    Faces,
+}
+
+impl Counted {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Counted::Points => "points",
+            Counted::Triangles => "triangles",
+            Counted::Faces => "faces",
+        }
+    }
+}
+
+/// How large an element is: what a person tells two of them apart by, and sees a wrong unit from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElementSize {
+    pub of: Counted,
+    pub count: u64,
+    /// The box around it along the axes of the file, when it has one.
+    pub extent: Option<[f64; 3]>,
+}
+
+impl ElementSize {
+    /// The size of `count` things around `points`.
+    pub fn around(of: Counted, count: u64, points: impl IntoIterator<Item = [f64; 3]>) -> ElementSize {
+        let mut points = points.into_iter();
+        let extent = points.next().map(|first| {
+            let (mut min, mut max) = (first, first);
+            for p in points {
+                for ((low, high), x) in min.iter_mut().zip(max.iter_mut()).zip(p) {
+                    if x < *low {
+                        *low = x;
+                    }
+                    if x > *high {
+                        *high = x;
+                    }
+                }
+            }
+            [max[0] - min[0], max[1] - min[1], max[2] - min[2]]
+        });
+        ElementSize { of, count, extent }
+    }
+}
+
+/// The unit in which a reader gives the size of an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeIn {
+    File,
+    Metres,
 }
 
 /// A fault injected for the conformance kit and tests (feature `test-hooks`): the real
@@ -536,6 +608,8 @@ pub struct StageSink<'s, 'b> {
     src: ImportSource<'s>,
     blobs: Option<&'b mut dyn BlobSink>,
     entities: Vec<StagedEntity>,
+    /// By the place of the entity in `entities`.
+    sizes: BTreeMap<usize, (SizeIn, ElementSize)>,
     parts: BTreeSet<Digest>,
     report_only: bool,
     declared_unit: Option<LengthUnit>,
@@ -663,6 +737,22 @@ impl<'s> StageSink<'s, '_> {
             self.cancelled = true;
         }
         Ok(())
+    }
+
+    /// Says how large the entity is that was staged last, with lengths in the unit of the file.
+    pub fn size_in_file_unit(&mut self, size: ElementSize) {
+        self.size(SizeIn::File, size);
+    }
+
+    /// Says how large the entity is that was staged last, with lengths in metres.
+    pub fn size_in_metres(&mut self, size: ElementSize) {
+        self.size(SizeIn::Metres, size);
+    }
+
+    fn size(&mut self, unit: SizeIn, size: ElementSize) {
+        if let Some(last) = self.entities.len().checked_sub(1) {
+            self.sizes.insert(last, (unit, size));
+        }
     }
 
     /// Stores bytes that the payload of an entity names by their address, such as one chunk of a
@@ -1136,6 +1226,8 @@ pub struct ImportOutput {
 pub struct PreparedImport {
     events: Vec<TreeEvent>,
     out: ImportOutput,
+    unit: LengthUnit,
+    sizes: BTreeMap<usize, ElementSize>,
     parts: Vec<Digest>,
     manifest: Vec<u8>,
     alloc_charged: u64,
@@ -1155,6 +1247,17 @@ impl PreparedImport {
     /// Every event of the commit, the record last; empty for a dry run.
     pub fn events(&self) -> &[TreeEvent] {
         &self.events
+    }
+
+    /// The unit of the lengths of the file: the one it declares, or the one the caller gave.
+    pub fn unit(&self) -> LengthUnit {
+        self.unit
+    }
+
+    /// How large the entity at `place` of [`ImportEvent::entities`] is, with lengths in [`Self::unit`].
+    /// `None` when its reader does not say it.
+    pub fn size(&self, place: usize) -> Option<&ElementSize> {
+        self.sizes.get(&place)
     }
 
     /// The bytes of the blob manifest (stored unless a dry run).
@@ -1363,6 +1466,16 @@ fn entity_events(
     Ok(out)
 }
 
+/// `size` with its lengths in `unit`, that of the file.
+fn in_file_unit(given: SizeIn, size: ElementSize, unit: LengthUnit) -> ElementSize {
+    if given == SizeIn::File {
+        return size;
+    }
+    let (metres, parts) = unit.ratio();
+    let extent = size.extent.map(|e| e.map(|x| x * f64::from(parts) / f64::from(metres)));
+    ElementSize { extent, ..size }
+}
+
 /// A rough upper bound of the heap a value holds (BTreeMap nodes counted at twice the entry
 /// size for their slack).
 fn value_heap(v: &CValue) -> u64 {
@@ -1470,6 +1583,7 @@ fn prepare_with<R: Reader + ?Sized>(
         src,
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
+        sizes: BTreeMap::new(),
         parts: BTreeSet::new(),
         report_only: false,
         declared_unit: None,
@@ -1494,8 +1608,10 @@ fn prepare_with<R: Reader + ?Sized>(
         Err(e @ (IoError::LimitExceeded { .. } | IoError::Io { .. })) => return Err(e.into()),
         Err(e) => return Err(ImportError::Reader(e)),
     }
-    let StageSink { src, blobs, mut entities, parts, report_only, declared_unit, format_version, declared, .. } = sink;
-    number_unnamed(&mut entities)?;
+    let StageSink {
+        src, blobs, mut entities, sizes, parts, report_only, declared_unit, format_version, declared, ..
+    } = sink;
+    unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?;
     let dry_run = params.dry_run || report_only;
     let blobs = blobs.filter(|_| !dry_run);
     let (digest, mut budget) = finished(env, src.finish())?;
@@ -1504,6 +1620,7 @@ fn prepare_with<R: Reader + ?Sized>(
 
     // 6./7. Provenance, report, manifest, events, record.
     let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
+    let length = unit.unit();
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {
@@ -1576,6 +1693,8 @@ fn prepare_with<R: Reader + ?Sized>(
     Ok(PreparedImport {
         events: if dry_run { Vec::new() } else { events },
         out: ImportOutput { report, event },
+        unit: length,
+        sizes: sizes.into_iter().map(|(place, (unit, size))| (place, in_file_unit(unit, size, length))).collect(),
         parts: parts.into_iter().collect(),
         manifest,
         alloc_charged: budget.alloc_used(),
@@ -1833,6 +1952,39 @@ mod tests {
         assert_eq!(long.len(), MAX_LABEL_CHARS);
         assert!(ElementName::new(&format!("{long} {MAX_IMPORT_ENTITIES}")).is_ok());
         assert_eq!(file_label(""), "");
+    }
+
+    #[test]
+    fn new_geometry_has_a_name_of_its_own() {
+        let names = |project: &[&str], file: &[(&str, &str)]| -> Vec<String> {
+            let mut entities: Vec<StagedEntity> = file
+                .iter()
+                .filter_map(|(type_id, name)| {
+                    Some(StagedEntity {
+                        type_id: (*type_id).to_string(),
+                        // A name that begins with `=` is that of the file.
+                        name: ElementName::new(name.trim_start_matches('=')).ok()?,
+                        payload: sha256_of(b"x"),
+                        index: 0,
+                        unnamed: name.starts_with('='),
+                    })
+                })
+                .collect();
+            assert_eq!(unique_names(&mut entities, project.iter().copied()), Ok(()));
+            entities.iter().map(|e| e.name.as_untrusted_str().to_string()).collect()
+        };
+        let mesh = |name| ("geo.mesh", name);
+        assert_eq!(names(&[], &[mesh("=a.stl")]), ["a.stl"]);
+        assert_eq!(names(&["a.stl"], &[mesh("=a.stl")]), ["a.stl 2"]);
+        assert_eq!(names(&["a.stl", "a.stl 2"], &[mesh("=a.stl")]), ["a.stl 3"]);
+        assert_eq!(names(&[], &[mesh("=b"), mesh("=b")]), ["b 1", "b 2"]);
+        assert_eq!(names(&["b 1", "b 2"], &[mesh("=b"), mesh("=b")]), ["b 3", "b 4"]);
+        assert_eq!(names(&["Lid"], &[mesh("Lid"), mesh("Lid"), mesh("Lid 2")]), ["Lid 3", "Lid 4", "Lid 2"]);
+        // A long name keeps room for its number.
+        let long = "x".repeat(MAX_NAME_CHARS);
+        assert_eq!(names(&[&long], &[mesh(&long)]), [format!("{} 2", "x".repeat(MAX_LABEL_CHARS))]);
+        // A measured value is called what its document calls it.
+        assert_eq!(names(&["Dia 1"], &[("qif.entity", "Dia 1"), ("qif.entity", "Dia 1")]), ["Dia 1", "Dia 1"]);
     }
 
     #[test]

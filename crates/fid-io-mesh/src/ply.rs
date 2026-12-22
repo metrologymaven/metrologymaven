@@ -34,7 +34,7 @@ use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, PointSet};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
-use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::roots::Direction;
@@ -1797,6 +1797,13 @@ impl Reader for PlyReader {
         }
         sink.declare("encoding", UntrustedText::new(decoded.header.format.as_str()));
 
+        let size = match &decoded.geometry {
+            BuiltGeometry::Mesh(bm) => crate::staged::mesh_size(&bm.mesh),
+            BuiltGeometry::PointSet(bp) => {
+                let points = (0..bp.points.len()).filter_map(|i| bp.points.point(i));
+                ElementSize::around(Counted::Points, bp.points.len(), points)
+            }
+        };
         let (prec, counts, type_id, payload) = match &decoded.geometry {
             BuiltGeometry::Mesh(bm) => {
                 (bm.source_precision, bm.counts, STL_ELEMENT_TYPE, encode_staged_mesh_payload(&bm.mesh))
@@ -1848,6 +1855,7 @@ impl Reader for PlyReader {
         }
 
         sink.add_entity(type_id, &UntrustedText::new(""), &payload, Position::byte(0), report)?;
+        sink.size_in_file_unit(size);
         Ok(())
     }
 }

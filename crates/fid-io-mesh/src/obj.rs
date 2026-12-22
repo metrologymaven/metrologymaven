@@ -668,6 +668,7 @@ impl Reader for ObjReader {
         let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));
         let payload = encode_staged_mesh_payload(&decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
+        sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
         Ok(())
     }
 }

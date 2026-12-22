@@ -6,7 +6,7 @@ use crate::stream::{layout_error, PointSink, ScanKey};
 use fid_canon::CValue;
 use fid_geo_ooc::{ChunkStore, OocError};
 use fid_geo_types::{AttributeSet, FrameRef, PointBuffer, PointCloud};
-use fid_io_reg::env::import::StageSink;
+use fid_io_reg::env::import::{Counted, ElementSize, StageSink};
 use fid_io_reg::report::ReportBuilder;
 use fid_io_reg::{IoError, Position, UntrustedText};
 use fid_types::Digest;
@@ -311,6 +311,8 @@ pub fn stage(
         let doc = CloudDoc { points: keep(sink, &manifest)?, labels, meta: entity.meta };
         let place = entity.place.unwrap_or(sink.len() as u64);
         sink.add_entity_at(place, ELEMENT_TYPE, &entity.name, &doc.to_bytes()?, at, report)?;
+        let corners = [cloud.manifest.aabb.min(), cloud.manifest.aabb.max()];
+        sink.size_in_metres(ElementSize::around(Counted::Points, cloud.manifest.n_points, corners));
     }
     Ok(count)
 }

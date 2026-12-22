@@ -417,12 +417,39 @@ fn cloud(name: &str, role: Option<&str>) -> CValue {
     CValue::Obj(fields.into_iter().filter_map(|(k, v)| Some((k.into(), CValue::Str(v?.into())))).collect())
 }
 
+/// A person tells two scans apart by how large they are, and sees a wrong unit.
+#[test]
+fn a_new_element_has_its_size_and_role() {
+    let line = |count: (&str, &str), extent: &str, role: &str| {
+        let mut item = cloud("a", Some(role));
+        if let CValue::Obj(o) = &mut item {
+            o.insert(count.0.into(), CValue::Str(count.1.into()));
+            o.insert("extent_text".into(), CValue::Str(extent.into()));
+        }
+        let text = render_human(&report(vec![item], "x"));
+        text.lines().find(|l| l.starts_with("created ")).unwrap().to_string()
+    };
+    let start = "point cloud \"a\" (ID the-id)";
+    let large = line(("points", "1200"), "100.05 x 60 x 0 mm", "actual");
+    assert_eq!(large, format!("created measured {start}, 1200 points, 100.05 x 60 x 0 mm"));
+    let small = line(("points", "1"), "1 x 2 x 3 m", "not_stated");
+    assert_eq!(small, format!("created {start}, 1 point, 1 x 2 x 3 m, role not stated"));
+}
+
 /// Reference points are not a measurement, so nothing offers them as one.
 #[test]
 fn reference_points_are_not_offered_as_a_measurement() {
     let text = render_human(&report(vec![cloud("points", Some("nominal"))], "x"));
     assert!(text.contains("created nominal point cloud \"points\" (ID the-id)\n"), "{text}");
     assert!(!text.contains("next:") && !text.contains("--actual"), "{text}");
+    // A CAD body is the design as well, and is what a scan is compared with.
+    let mut body = cloud("part", Some("nominal"));
+    if let CValue::Obj(o) = &mut body {
+        o.insert("type".into(), CValue::Str("geo.cad_body".into()));
+    }
+    let text = render_human(&report(vec![body], "x"));
+    assert!(text.contains("created nominal CAD body \"part\" (ID the-id)\n"), "{text}");
+    assert!(text.contains("\nnext: fid compare surface-cad --actual SCAN --nominal the-id "), "{text}");
     // The measured one of two is offered.
     let both = [cloud("points", Some("nominal")), cloud("scan", Some("actual"))];
     let text = render_human(&report(both.into(), "x"));

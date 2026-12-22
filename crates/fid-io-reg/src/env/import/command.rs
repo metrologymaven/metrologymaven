@@ -187,16 +187,45 @@ pub fn result_schema() -> CValue {
         (
             "properties",
             obj([
+                (
+                    "extent",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("number")), ("x-quantity", text("length"))])),
+                        ("minItems", num(3)),
+                        ("maxItems", num(3)),
+                        (
+                            "description",
+                            text(
+                                "The size of the box around the element along the axes of the file, in metres. That \
+                                 of a CAD body is around its edges: a curved face can reach further.",
+                            ),
+                        ),
+                    ]),
+                ),
+                (
+                    "extent_text",
+                    obj([
+                        ("type", text("string")),
+                        ("description", text("`extent` in the unit of the file, rounded for a person to read.")),
+                    ]),
+                ),
+                ("faces", u64s("The number of faces of a CAD body.")),
                 ("id", obj([("type", text("string")), ("format", text("uuid"))])),
                 ("name", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                ("points", u64s("The number of points of a point cloud.")),
                 (
                     "role",
                     obj([
                         ("type", text("string")),
-                        ("enum", strs(["actual", "nominal"])),
-                        ("description", text("Whether points were measured or designed, when the import said it.")),
+                        ("enum", strs(["actual", "nominal", "not_stated"])),
+                        (
+                            "description",
+                            text("Whether a mesh, a cloud or a body was measured or designed, when that is known."),
+                        ),
                     ]),
                 ),
+                ("triangles", u64s("The number of triangles of a mesh.")),
                 ("type", obj([("type", text("string")), ("pattern", text(TYPE_NAME_PATTERN))])),
             ]),
         ),
