@@ -3,6 +3,8 @@
 pub mod bisect;
 pub mod classify;
 pub mod fold;
+#[cfg(feature = "store")]
+pub mod rebase;
 pub mod run;
 pub mod snapshot;
 pub mod subst;
@@ -22,6 +24,8 @@ pub use fold::{
     IncidentSink, JournalReader, JournalReconstructor, LiveState, MemJournalReader, Reconstructed, Reconstructor,
     VecIncidentSink, ACTIVITY_INCIDENT_COMMAND, CLOSE_CHECK_INTERVAL,
 };
+#[cfg(feature = "store")]
+pub use rebase::{rebase, Conflict, Entries, LeftOut, RebaseError, RebaseResult, RebaseStep, Stop, Target};
 #[cfg(feature = "test-support")]
 pub use run::span_to_recorded_span_trusting;
 #[cfg(feature = "store")]
