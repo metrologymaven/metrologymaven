@@ -33,9 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use fid_bus::error::{
-    BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason,
-};
+use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason};
 use fid_bus::handler::{
     EntityId, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams,
 };
