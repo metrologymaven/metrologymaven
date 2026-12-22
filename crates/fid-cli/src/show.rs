@@ -128,10 +128,17 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         }
     }
     if bare.get() {
-        out.push_str(
-            "A number without a unit is as it is stored: a length is in metres and an angle in radians, unless the \
-             help of the command says otherwise.\n",
-        );
+        out.push_str(match env.command_id.split('.').next() {
+            Some("report") => {
+                "A number without a unit is as the report stores it: the size of a letter in hundredths of a point, a \
+                 length on the sheet in hundredths of a millimetre.\n"
+            }
+            Some("settings") => "A number without a unit is in the unit that the description of the setting names.\n",
+            _ => {
+                "A number without a unit is as it is stored: a length is in metres and an angle in radians, unless the \
+                 help of the command says otherwise.\n"
+            }
+        });
     }
     if hidden.get() {
         out.push_str("Other commands take the ID or the digest of an entry: add --show-ids to see them.\n");

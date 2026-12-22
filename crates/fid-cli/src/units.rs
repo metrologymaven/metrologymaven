@@ -117,6 +117,13 @@ pub(crate) fn scales(result: &CValue) -> CValue {
     for event in events {
         let CValue::Obj(event) = event else { continue };
         let Some(CValue::Obj(body)) = event.get_mut("body") else { continue };
+        // The transform of a frame is counted in units of the frame above it.
+        if let Some(CValue::Obj(args)) = body.get_mut("args") {
+            let known = args.get("parent").is_some_and(world);
+            if let Some(CValue::Obj(transform)) = args.get_mut("transform").filter(|_| !known) {
+                transform.entry("metres_per_unit".to_string()).or_insert(CValue::Null);
+            }
+        }
         let Some(CValue::Obj(value)) = body.get_mut("value") else { continue };
         if value.get("frame").is_some_and(|frame| !world(frame)) {
             value.entry("metres_per_unit".to_string()).or_insert(CValue::Null);
@@ -232,6 +239,17 @@ fn is_pure(schemas: &[&CValue]) -> bool {
         };
         count || str_of(member(s, "x-quantity")).is_some_and(|q| !["length", "area", "angle"].contains(&q))
     })
+}
+
+/// Whether a number is left in `v`, plain or as a text of its digits only.
+fn has_number(v: &CValue) -> bool {
+    match v {
+        CValue::Num(x) => *x != 0.0,
+        CValue::Str(s) => s.parse::<f64>().is_ok_and(|x| x != 0.0) || number(v).is_some_and(|x| x != 0.0),
+        CValue::Arr(all) => all.iter().any(has_number),
+        CValue::Obj(o) => o.values().any(has_number),
+        _ => false,
+    }
 }
 
 /// `v` as something that is no number any more, so that nobody asks for its unit.
@@ -415,7 +433,7 @@ impl<'s> Walk<'s> {
             let next = self.of_member(schemas, key, v);
             if motion && ["r", "s", "t"].contains(&key.as_str()) {
                 let shown = match key.as_str() {
-                    "t" => self.value(v, &next, Some(Quantity::Length), 1.0, depth + 1),
+                    "t" => self.value(v, &next, Some(Quantity::Length), metres, depth + 1),
                     _ if self.people => told(v),
                     _ => v.clone(),
                 };
@@ -447,9 +465,19 @@ impl<'s> Walk<'s> {
             let one = |v: &CValue| matches!(v, CValue::Str(s) if s == "1") || *v == CValue::Num(1.0);
             o.get(key).is_some_and(|v| !one(v))
         };
-        let out = CValue::Obj(out);
-        if self.people && ["metres_per_unit", "to_metres_per_unit"].into_iter().any(scaled) {
-            return told(&out);
+        if !self.people || !["metres_per_unit", "to_metres_per_unit"].into_iter().any(scaled) {
+            return CValue::Obj(out);
+        }
+        // Not that of the scale itself.
+        let bare = |(k, v): (&String, &CValue)| !k.ends_with("metres_per_unit") && k != "scale" && has_number(v);
+        let has_bare = out.iter().any(bare);
+        let mut out = CValue::Obj(out);
+        if has_bare {
+            out = told(&out);
+            if let CValue::Obj(o) = &mut out {
+                let what = "a length without a unit is in units of the frame";
+                o.entry("numbers".to_string()).or_insert_with(|| CValue::Str(what.to_string()));
+            }
         }
         out
     }

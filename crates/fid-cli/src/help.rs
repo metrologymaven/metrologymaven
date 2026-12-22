@@ -53,7 +53,7 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
             details(&mut out, 8, s, root, 0);
         }
     }
-    out.push_str(unit_note(major));
+    out.push_str(unit_note(major, Some(root)));
     for sets in alternatives(root) {
         let sets: Vec<String> = sets
             .iter()
@@ -75,17 +75,31 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
 }
 
 /// That a length, an area or an angle is typed with its unit, for a command that takes one (`AUTO.CLI.ARGS`).
-pub(crate) fn unit_note(major: &CliMajor) -> &'static str {
+pub(crate) fn unit_note(major: &CliMajor, schema: Option<&Obj>) -> &'static str {
     let typed = major.params.iter().filter(|p| has_flag(&p.name)).any(|p| {
         let kind = p.items.as_ref().map_or(&p.quantity_kind, |items| &items.quantity_kind);
         matches!(kind.as_deref(), Some("angle" | "area" | "length"))
     });
+    let typed = typed || schema.is_some_and(|root| root.values().any(|v| takes_length(v, 0)));
     if major.command_id.as_str() == "align.set_matrix@1" {
         "\nA translation needs --length-unit, such as mm or in, unless it is zero.\n"
     } else if typed || crate::written::takes(major.command_id.as_str()) {
         "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone, also in JSON that you type. In a file, as for --params, it is in SI: m, m2 or rad.\n"
     } else {
         ""
+    }
+}
+
+/// Whether a schema has a length, an area or an angle anywhere.
+fn takes_length(v: &CValue, depth: usize) -> bool {
+    match v {
+        _ if depth > fid_canon::MAX_DEPTH => false,
+        CValue::Arr(all) => all.iter().any(|x| takes_length(x, depth + 1)),
+        CValue::Obj(o) => {
+            matches!(o.get("x-quantity"), Some(CValue::Str(q)) if ["angle", "area", "length"].contains(&q.as_str()))
+                || o.values().any(|x| takes_length(x, depth + 1))
+        }
+        _ => false,
     }
 }
 
