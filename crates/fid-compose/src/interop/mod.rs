@@ -1,6 +1,7 @@
 //! Adapters from approved bus capabilities to IO.REG. Readers prepare against
 //! the active head; only the staged journal hook changes the tree. Writers
 //! provide PreparedFile so a failed commit never publishes a destination.
+pub(crate) mod formats;
 mod forms;
 pub(crate) mod imports;
 mod records;
@@ -112,6 +113,9 @@ pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> R
 pub(crate) struct Host {
     pub(crate) geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     pub(crate) roots: Arc<Roots>,
+    /// The project store and the imported geometry in it.
+    pub(crate) assets: Option<Arc<crate::assets::Assets>>,
+    pub(crate) scan: Option<Arc<crate::scan::Host>>,
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
     pub(crate) namespace: Uuid,
@@ -148,6 +152,8 @@ pub(crate) fn register(
         let host = Host {
             geometry: Arc::clone(&parts.geometry),
             roots: Arc::clone(&parts.free.roots),
+            assets: parts.scan.as_ref().map(|s| s.assets()),
+            scan: parts.scan.clone(),
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),
             namespace: parts.namespace,

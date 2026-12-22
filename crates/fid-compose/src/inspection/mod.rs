@@ -1,6 +1,7 @@
 //! Composition of the inspection command families. Only the host can
 //! supply a project snapshot. Callers cannot supply paths or identity
 //! information in lieu of a verified document.
+mod imported;
 mod kernel;
 pub(crate) mod registered;
 mod reports;
@@ -30,6 +31,7 @@ use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySour
 use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
+pub(crate) use imported::alignment_pose;
 pub use kernel::GeometryInputs;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -112,6 +114,7 @@ type Execute = fn(&Adapter, &dyn StateView, &V, &HandlerCtx, bool) -> Reply;
 struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
+    assets: Option<Arc<crate::assets::Assets>>,
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
@@ -164,6 +167,7 @@ fn register(
             Box::new(Adapter {
                 command,
                 inputs: p.free.inspection.clone(),
+                assets: p.scan.as_ref().map(|s| s.assets()),
                 namespace: p.namespace,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
@@ -192,18 +196,9 @@ pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError
     register(s, p, ppap::command_defs(), reports::form)
 }
 fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
-    let mut ws = a.inputs.alignments.clone();
-    let sources = &a.inputs.measurements;
-    for entry in history(v, "alignment") {
-        let data = entry?;
-        let bytes = to_canonical_bytes(data).map_err(invalid)?;
-        if matches!(text(data, "command"), Some(ITERATIVE | VECTOR)) {
-            ws.replay_rps(&bytes, sources)
-        } else {
-            ws.replay(&bytes)
-        }
-        .map_err(|e| bad(&e.code))?;
-    }
+    let (mut ws, sources) =
+        imported::workspace(&a.inputs, a.assets.as_deref(), v, Some((a.namespace, args)), c.cancel())?;
+    let sources = &sources;
     let command = a.command.as_str();
     let id = if matches!(command, ITERATIVE | VECTOR | "align.create_frame@1" | "align.create_group@1") {
         let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
@@ -215,7 +210,12 @@ fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) 
     let result = if matches!(command, ITERATIVE | VECTOR) {
         let actor = Actor {
             principal: c.principal().id().as_str(),
-            kind: fid_align::PrincipalKind::parse(c.principal().kind().as_str()).map_err(invalid)?,
+            // An alignment holds a human or an agent (ALN.MODEL.ELEM). A script is not a person, so
+            // what it makes is a proposal that a person adopts; the entry itself names the script.
+            kind: match c.principal().kind() {
+                fid_types::PrincipalKind::Human => fid_align::PrincipalKind::Human,
+                _ => fid_align::PrincipalKind::Agent,
+            },
         };
         ws.run_rps(command, id, args, sources, actor)
     } else {

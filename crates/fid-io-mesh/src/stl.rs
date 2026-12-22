@@ -126,7 +126,7 @@ pub struct StlExportSummary {
 
 // ------------------------------------------------------------------ unit helpers
 
-fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
+pub(crate) fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
     to_metres(1.0, unit).unwrap_or(1.0)
 }
 

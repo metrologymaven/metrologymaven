@@ -135,6 +135,14 @@ pub struct Workspace {
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
 }
 impl Workspace {
+    /// Names an element that alignments measure on and another domain owns, such as an imported
+    /// scan. An alignment can depend only on an element that the workspace knows.
+    pub fn add_source(&mut self, key: Uuid) -> R<()> {
+        if self.edges.contains(&key) {
+            return Ok(());
+        }
+        self.set_edges(key, [])
+    }
     pub fn journal(&self) -> &[Vec<u8>] {
         &self.journal
     }

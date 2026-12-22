@@ -316,6 +316,15 @@ pub fn export_ids(p: &export::ExportParams) -> &[String] {
 }
 
 /// Rehydrate a checked staged occurrence for export without reopening the source file.
+/// A mesh of any origin as an item to export, in metres and at the build's origin.
+pub fn item_of(source: crate::staged::Staged) -> TmfResult<Item> {
+    match source.into_built() {
+        crate::BuiltGeometry::Mesh(mesh) => {
+            Ok(Item { object: 1, geometry: std::sync::Arc::new(mesh), frames: vec![IDENTITY] })
+        }
+        crate::BuiltGeometry::PointSet(_) => Err("mesh_required".into()),
+    }
+}
 pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
     fn take<const N: usize>(bytes: &mut &[u8]) -> TmfResult<[u8; N]> {
         let (head, rest) = bytes.split_at_checked(N).ok_or("truncated_file")?;

@@ -1182,3 +1182,26 @@ fn cas_blobs_store_payloads() {
     assert!(store.has_blob(&d).unwrap());
     assert!(store.has_blob(&p.event().blob_manifest).unwrap());
 }
+
+/// A payload above one blob is a chunked object. Its address is the same with the project store,
+/// in memory and on a dry run, and the store reads the payload back by that address.
+#[cfg(feature = "cas")]
+#[test]
+fn payloads_above_one_blob_are_chunked_objects() {
+    use fid_io_reg::env::import::{content_address, CasBlobs, MAX_PAYLOAD_BYTES};
+    let tmp = Tmp::new("cas-large");
+    let store = fid_store::cas::BlobStore::open(&tmp.raw.join("blobs")).unwrap();
+    let blob = usize::try_from(MAX_PAYLOAD_BYTES).unwrap();
+    for n in [0, 1, blob, blob + 1, 2 * blob, 2 * blob + 5] {
+        let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let there = CasBlobs(&store).put(&bytes).unwrap();
+        assert_eq!(there, MemoryBlobs::default().put(&bytes).unwrap(), "{n}");
+        assert_eq!(Some(there), content_address(&bytes), "{n}");
+        let known = match fid_store::cas::address_of(&bytes).unwrap() {
+            fid_store::cas::Address::Blob(b) => b.digest,
+            fid_store::cas::Address::Object(o) => o.manifest_digest,
+        };
+        assert_eq!(there, known, "{n}");
+        assert!(store.read_object(&there, n as u64).unwrap() == bytes, "{n}");
+    }
+}

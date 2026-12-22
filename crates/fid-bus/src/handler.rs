@@ -262,6 +262,12 @@ impl CancelToken {
         CancelToken { flag: None }
     }
 
+    /// The flag itself, for a reader that polls it between blocks of a file. `None` for a token
+    /// that is never cancelled.
+    pub fn flag(&self) -> Option<&AtomicBool> {
+        self.flag.as_deref()
+    }
+
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
         self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))

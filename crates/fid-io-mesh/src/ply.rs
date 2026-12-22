@@ -1572,7 +1572,7 @@ fn encode_staged_point_set_payload(ps: &PointSet) -> Vec<u8> {
     let n = ps.len();
     let cap = 16usize.saturating_add(usize::try_from(n).unwrap_or(0).saturating_mul(24));
     let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(b"FIDPTS01");
+    out.extend_from_slice(crate::staged::POINTS_MAGIC);
     out.extend_from_slice(&n.to_le_bytes());
     for i in 0..n {
         if let Some(p) = ps.point(i) {

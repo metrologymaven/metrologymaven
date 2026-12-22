@@ -126,7 +126,8 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
     ]))
 }
 
-/// The result schema: the import report JSON.
+/// The result schema: the import report JSON, and the IDs of the new elements for the commands that
+/// use them. A dry run makes no element, so it has no `elements`.
 pub fn result_schema() -> CValue {
     let u64s = |d: &str| obj([("type", text("string")), ("pattern", text(U64_PATTERN)), ("description", text(d))]);
     let line_col = obj([("type", strs(["integer", "null"])), ("minimum", num(1))]);
@@ -202,6 +203,15 @@ pub fn result_schema() -> CValue {
                 ("metadata", metadata),
                 ("dropped_total", u64s("Dropped items, including those not listed.")),
                 ("dry_run", obj([("type", text("boolean"))])),
+                (
+                    "elements",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("string")), ("format", text("uuid"))])),
+                        ("maxItems", num(MAX_LISTED)),
+                        ("description", text("The new elements in file order; `entity_counts` counts them all.")),
+                    ]),
+                ),
                 (
                     "entity_counts",
                     obj([

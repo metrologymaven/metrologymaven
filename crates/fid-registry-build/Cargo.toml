@@ -35,6 +35,8 @@ fid-geo-cmd = { path = "../fid-geo-cmd" }
 # `fid_hal_runtime::registry::command_defs()`. Layer engine; already in the lock.
 fid-hal-runtime = { path = "../fid-hal-runtime" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
+# `import.file@1` and the two format listings (IO.REG.ENV.IMPORT, IO.REG.DETECT).
+fid-io-formats = { path = "../fid-io-formats" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-jobs = { path = "../fid-jobs" }
 # `sign.set_profile@1` and `sign.show_profile@1` (TRUST.PROFILE.SELECT), read through

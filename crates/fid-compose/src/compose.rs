@@ -508,7 +508,13 @@ impl Composition {
             load(namespace, &mut inputs)?;
         }
         let base = Arc::new(base);
-        let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
+        let scan_host = crate::scan::Host::new(
+            namespace,
+            inputs,
+            Arc::clone(&base),
+            Arc::clone(&scan),
+            Arc::clone(&self.free.inspection),
+        )?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
@@ -807,8 +813,8 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
-        for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+        for (id, value_kind, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| (value_kind, Arc::new(value)));
         }
         return Ok(());
     }

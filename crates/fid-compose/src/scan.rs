@@ -1,7 +1,11 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, ProjectParts};
+use crate::{
+    assets::{self, Asset, Assets, Reference},
+    compose::invariant,
+    ProjectParts,
+};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -15,6 +19,7 @@ use fid_geo_cmd::{
     scan_def::{obj, text},
     valued, TreeEntry,
 };
+use fid_geo_frame::Rigid;
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
@@ -73,6 +78,8 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    assets: Arc<Assets>,
+    inspection: Arc<crate::inspection::Inputs>,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -174,11 +181,18 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
+        inspection: Arc<crate::inspection::Inputs>,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        let assets = Arc::new(Assets::new(Arc::clone(&store)));
+        Ok(Self { inputs, geometry, store, assets, inspection, display: Mutex::new(None) })
+    }
+
+    /// The imported geometry of the project.
+    pub(crate) fn assets(&self) -> Arc<Assets> {
+        Arc::clone(&self.assets)
     }
 }
 
@@ -247,6 +261,31 @@ fn digest(value: &V) -> Result<V, HandlerError> {
     Ok(text(Digest::from_bytes(digest_bytes(&encoded(value)?).0).as_str()))
 }
 
+/// The parameters of a command that name geometry.
+fn operands(params: &V) -> Vec<&V> {
+    let named = ["cloud", "element", "actual", "reference", "nominal", "mesh"];
+    let mut found: Vec<&V> = named.iter().filter_map(|key| member(params, key)).collect();
+    if let Some(V::Arr(scans)) = member(params, "scans") {
+        found.extend(scans);
+    }
+    found
+}
+
+/// The twelve numbers of a pose, exact: the rows of the rotation, then the translation.
+fn pose_value(pose: &Rigid) -> V {
+    V::Arr(pose.r().into_iter().flatten().chain(pose.t()).map(|x| text(&format!("{:016x}", x.to_bits()))).collect())
+}
+fn pose_of(value: &V) -> Option<Rigid> {
+    let V::Arr(items) = value else { return None };
+    let numbers = items.iter().map(|v| match v {
+        V::Str(s) if s.len() == 16 => u64::from_str_radix(s, 16).ok().map(f64::from_bits),
+        _ => None,
+    });
+    let numbers: Vec<f64> = numbers.collect::<Option<_>>()?;
+    let [a, b, c, d, e, f, g, h, i, x, y, z] = numbers.try_into().ok()?;
+    Rigid::new([[a, b, c], [d, e, f], [g, h, i]], [x, y, z]).ok()
+}
+
 struct Projection<'a> {
     head: fid_canon::Digest,
     host: &'a Host,
@@ -296,24 +335,38 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> =
-            ["cloud", "element", "actual", "reference"].iter().filter_map(|key| member(params, key)).collect();
-        if let Some(V::Arr(scans)) = member(params, "scans") {
-            candidates.extend(scans);
-        }
         let mut bindings = BTreeMap::new();
-        for value in candidates {
+        for value in operands(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
-            let entity = EntityId::new(s)?;
-            if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
+            if self.project.elements.contains_key(&handle) {
                 continue;
             }
+            let Some(kind) = view.entity(&EntityId::new(s)?).map(|e| e.kind) else { continue };
             let stage = StageListing::read(&BusView(view), self.project.namespace)
                 .map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?
                 .active_stage;
-            let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
-            bindings.insert(s.clone(), text(key.as_str()));
+            if kind == POINT_SET_TYPE {
+                let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
+                bindings.insert(s.clone(), text(key.as_str()));
+            } else if let Some(found) = assets::reference(view, &handle, Some(&stage))? {
+                bindings.insert(s.clone(), found.to_value());
+            }
+        }
+        if let Some(V::Str(s)) = member(params, "alignment") {
+            let handle = Uuid::parse(s).map_err(|_| invalid())?;
+            if !self.project.elements.contains_key(&handle) {
+                let pose = crate::inspection::alignment_pose(
+                    &self.host.inspection,
+                    &self.host.assets,
+                    view,
+                    &handle,
+                    self.cancel,
+                )?;
+                if let Some(pose) = pose {
+                    bindings.insert(s.clone(), obj([("alignment", pose_value(&pose))]));
+                }
+            }
         }
         Ok(V::Obj(bindings))
     }
@@ -321,8 +374,24 @@ impl Projection<'_> {
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
         for (handle, key) in bindings {
-            let V::Str(key) = key else { return Err(mismatch()) };
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
+            if let Some(pose) = member(key, "alignment") {
+                let pose = pose_of(pose).ok_or_else(mismatch)?;
+                // Imported geometry is in the world frame, before and after an alignment.
+                let element = Element::Alignment { from: assets::WORLD, to: assets::WORLD, pose };
+                self.project.elements.insert(handle, element);
+                continue;
+            }
+            let V::Str(key) = key else {
+                let found = Reference::from_value(key).ok_or_else(mismatch)?;
+                let element = match self.host.assets.load(view, &found, self.cancel)? {
+                    Asset::Mesh(mesh) => Element::Mesh(Box::new((*mesh).clone())),
+                    Asset::Cloud(data) => Element::Cloud(Box::new(Cloud { data, sparse: None, registration: None })),
+                };
+                self.project.elements.insert(handle, element);
+                self.chunks.versions.remove(&handle);
+                continue;
+            };
             let entity =
                 view.entity(&EntityId::new(key)?).filter(|e| e.kind == POINT_SET_VALUE_KIND).ok_or_else(mismatch)?;
             let frame = FrameRef::from_bytes(*id(entity.body, "frame")?.as_bytes());
@@ -337,14 +406,7 @@ impl Projection<'_> {
     // Share the approved geometry importer's immutable base. Materialize
     // only assets referred to by the call or the replayed operation.
     fn imported(&mut self, params: &V) -> Result<(), HandlerError> {
-        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh"]
-            .iter()
-            .filter_map(|key| member(params, key))
-            .collect();
-        if let Some(V::Arr(scans)) = member(params, "scans") {
-            candidates.extend(scans);
-        }
-        for value in candidates {
+        for value in operands(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let key = Uuid::parse(s).map_err(|_| invalid())?;
             if self.project.elements.contains_key(&key) {

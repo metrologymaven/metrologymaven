@@ -96,10 +96,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const IMPORT_FILE: &str = "import.file@1";
 /// Import command names no format command may take.
 pub const RESERVED_IMPORT_NAMES: &[&str] = &["import.file", "import.list_formats"];
-/// Largest payload of one entity, in bytes: one content-addressed blob (`CORE.STO.CAS`
-/// `CHUNK_SIZE`), the most a value read (`CORE.PRJ.STAGE.SWITCH`) resolves. The blob manifest
-/// of an import is bounded by the same size.
+/// Largest single content-addressed blob, in bytes (`CORE.STO.CAS` `CHUNK_SIZE`). The blob
+/// manifest of an import is one blob. A larger payload is a chunked object ([`content_address`]).
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest payload of one entity, in bytes. The caller's allocation limit usually stops an import
+/// earlier: every payload byte is charged to it.
+pub const MAX_ENTITY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Most entities one import stages: an `IO.REG.LIMITS` element bound of this command (it
 /// fails `limit_exceeded{elements}` with this value), below the caller's element limit and
 /// not raisable. It keeps the record's entity ID list and the blob manifest (one blob, at
@@ -322,15 +324,16 @@ pub struct MemoryBlobs {
 
 impl BlobSink for MemoryBlobs {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
-        let d = sha256_of(bytes);
+        let d =
+            content_address(bytes).ok_or(IoError::Malformed { at: Position::byte(0), reason: "payload address" })?;
         self.blobs.entry(d).or_insert_with(|| bytes.to_vec());
         Ok(d)
     }
 }
 
-/// [`BlobSink`] over the project blob store (feature `cas`). A payload above
-/// [`MAX_PAYLOAD_BYTES`] never reaches it (the sink refuses it first), so every blob is a
-/// single blob and its address is the SHA-256 of its bytes.
+/// [`BlobSink`] over the project blob store (feature `cas`). A payload of at most
+/// [`MAX_PAYLOAD_BYTES`] is one blob; a larger one is a chunked object, named by the digest of
+/// its chunk manifest. Both are read back with `BlobStore::read_object`.
 #[cfg(feature = "cas")]
 #[derive(Debug)]
 pub struct CasBlobs<'a>(pub &'a fid_store::cas::BlobStore);
@@ -340,9 +343,7 @@ impl BlobSink for CasBlobs<'_> {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
         match self.0.put_bytes(bytes, fid_store::cas::PutOpts::default()) {
             Ok(fid_store::cas::Address::Blob(b)) => Ok(b.digest),
-            Ok(fid_store::cas::Address::Object(_)) => {
-                Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_PAYLOAD_BYTES, at: Position::byte(0) })
-            }
+            Ok(fid_store::cas::Address::Object(o)) => Ok(o.manifest_digest),
             Err(e) => Err(IoError::Io { kind: e.io_kind().unwrap_or(io::ErrorKind::Other), at: Position::byte(0) }),
         }
     }
@@ -350,6 +351,25 @@ impl BlobSink for CasBlobs<'_> {
 
 fn sha256_of(bytes: &[u8]) -> Digest {
     Digest::from_bytes(Sha256::digest(bytes).into())
+}
+
+/// The address `CORE.STO.CAS` gives `bytes`, without a store: the SHA-256 of one blob, or, above
+/// [`MAX_PAYLOAD_BYTES`], the SHA-256 of the canonical `fid-chunks@1` manifest. A dry run and a
+/// replay name a payload as the commit does. Tested against `fid_store::cas::address_of`.
+pub fn content_address(bytes: &[u8]) -> Option<Digest> {
+    let size = len64(bytes.len());
+    if size <= MAX_PAYLOAD_BYTES {
+        return Some(sha256_of(bytes));
+    }
+    let chunk = usize::try_from(MAX_PAYLOAD_BYTES).ok()?;
+    let chunks = bytes.chunks(chunk).map(|c| CValue::Str(sha256_of(c).as_str().to_string())).collect();
+    let manifest = CValue::Obj(BTreeMap::from([
+        ("chunk_size".to_string(), CValue::U64(MAX_PAYLOAD_BYTES)),
+        ("chunks".to_string(), CValue::Arr(chunks)),
+        ("format".to_string(), CValue::Str("fid-chunks@1".to_string())),
+        ("size".to_string(), CValue::U64(size)),
+    ]));
+    Some(sha256_of(&fid_canon::to_canonical_bytes(&manifest).ok()?))
 }
 
 fn len64(n: usize) -> u64 {
@@ -528,8 +548,8 @@ impl<'s> StageSink<'s, '_> {
             return Err(IoError::LimitExceeded { limit: LimitKind::Elements, value: MAX_IMPORT_ENTITIES, at });
         }
         let size = len64(payload.len());
-        if size > MAX_PAYLOAD_BYTES {
-            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_PAYLOAD_BYTES, at });
+        if size > MAX_ENTITY_BYTES {
+            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_ENTITY_BYTES, at });
         }
         let kind =
             TypeName::new(type_id).map_err(|_| IoError::Malformed { at, reason: "entity type is not a type name" })?;
@@ -549,7 +569,7 @@ impl<'s> StageSink<'s, '_> {
         };
         let payload = match self.blobs.as_deref_mut() {
             Some(b) => b.put(payload)?,
-            None => sha256_of(payload),
+            None => content_address(payload).ok_or(IoError::Malformed { at, reason: "payload address" })?,
         };
         self.entities.try_reserve(1).map_err(|_| IoError::Io { kind: io::ErrorKind::OutOfMemory, at })?;
         self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload });

@@ -22,6 +22,7 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
+mod assets;
 mod cli;
 mod compose;
 mod host;
