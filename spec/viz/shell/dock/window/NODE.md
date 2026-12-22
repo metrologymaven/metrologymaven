@@ -24,7 +24,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-The application a person starts. It opens a project through the composition root, shows the element tree, the 3D viewport, the results table and the problems panel in an OS window, and turns pointer and key input into navigation, selection and registry commands. It also runs without a display and writes the same frame to an image, which is how it is tested. Per-app entry points (`ECO.APPS.*`) start this host with their own manifest.
+The application a person starts. It opens a project through the composition root, shows the element tree, the 3D viewport, the results and the problems panel in an OS window, and turns pointer and key input into navigation, selection and registry commands. It also runs without a display and writes the same frame to an image, which is how it is tested. Per-app entry points (`ECO.APPS.*`) start this host with their own manifest.
 
 ## Scope
 
