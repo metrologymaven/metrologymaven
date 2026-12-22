@@ -22,7 +22,7 @@ Two options can be added to the line that installs. Give them again when you upg
 
 | Option, for example | Meaning |
 |---|---|
-| `INSTALLDIR="D:\Tools\fid"` | the folder of this program; without it `%ProgramFiles%\Fiducial\<program>` |
+| `INSTALLDIR="D:\Tools"` | the folder in which each program gets its own, here `D:\Tools\fid`; without it `%ProgramFiles%\Fiducial` |
 | `FID_SHORTCUTS=0` | no entry in the Start menu; `1`, the default, makes one for an app. `fid` and `fid-verify` have none |
 
 | Exit code | Meaning |
@@ -67,7 +67,7 @@ sh fid-unattended.sh --log remove.log --unpack <file>.tar.gz -- sh ./uninstall.s
 
 ### macOS: `.tar.gz`
 
-macOS, for one user. As that user:
+macOS, for one user (tested on macOS 15, not yet on 26). As that user:
 
 ```sh
 sh fid-unattended.sh --log install.log --unpack <file>.tar.gz -- sh -c 'sed -n "/^\`\`\`sh$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu'
@@ -76,7 +76,7 @@ sh fid-unattended.sh --log remove.log --unpack <file>.tar.gz -- sh -c 'sed -n "/
 
 ### macOS: `.dmg`
 
-macOS, apps (none is released yet). As an administrator:
+macOS, apps (none is released yet; tested on macOS 15, not yet on 26). As an administrator:
 
 ```sh
 sudo sh fid-unattended.sh --log install.log -- sh -c 'm=$(mktemp -d) && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$m" "$1" && { test ! -e "/Applications/$2.app" && cp -R "$m/$2.app" /Applications/; code=$?; hdiutil detach -quiet "$m"; exit $code; }' sh <file>.dmg "<app>"

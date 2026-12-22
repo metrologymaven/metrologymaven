@@ -17,8 +17,8 @@
     <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="PRODUCTDIR" Name="@FOLDER@">
-          <Directory Id="INSTALLDIR" Name="@PACKAGE@">
+        <Directory Id="INSTALLDIR" Name="@FOLDER@">
+          <Directory Id="ProgramDir" Name="@PACKAGE@">
 @DIRECTORIES@
           </Directory>
         </Directory>

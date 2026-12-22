@@ -108,6 +108,7 @@ $data = @(
     (Join-Path $env:USERPROFILE 'Documents\unattended-test\project.json'),
     (Join-Path $env:APPDATA 'Fiducial\settings.json'),
     (Join-Path $base 'settings.json'),
+    (Join-Path $env:ProgramData 'Fiducial\settings.json'),
     $policy
 )
 $made = @()
@@ -130,8 +131,14 @@ function Get-Shortcut {
     @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Programs') |
         ForEach-Object { Get-ChildItem -Recurse $_ -Filter 'Metrology Maven*.lnk' -ErrorAction SilentlyContinue } | ForEach-Object FullName)
 }
-function Assert-Runs($P) {
-    $exe = Join-Path $base "$($P.Package)\bin\$($P.Package).exe"
+# The folders of our programs in the PATH of the machine.
+function Get-PathEntry { @([Environment]::GetEnvironmentVariable('PATH', 'Machine') -split ';' | Where-Object { $_ -match '\\fid(-verify)?\\bin\\?$' } | ForEach-Object { $_.TrimEnd('\') }) }
+# The program runs, says its version, and the registry and PATH name it where it is.
+function Assert-Runs($P, [string]$Below = $base) {
+    $exe = Join-Path $Below "$($P.Package)\bin\$($P.Package).exe"
+    $entry = Get-ItemProperty "HKLM:\Software\Metrology Maven\Packages\$($P.Package)" -ErrorAction SilentlyContinue
+    if (-not $entry -or $entry.exe -ne $exe -or $entry.version -ne $P.Version -or $entry.scope -ne 'machine') { throw "RegistryWrong: $($P.Package): $entry" }
+    if (@(Get-PathEntry | Where-Object { $_ -eq (Split-Path $exe) }).Count -ne 1) { throw "PathWrong: $(Get-PathEntry)" }
     $said = (& $exe --version) -join ' '
     if ($LASTEXITCODE -ne 0 -or $said -notmatch "^$([regex]::Escape("$($P.Package) $($P.Version)"))(\D|$)") { throw "WrongVersion: $said, not $($P.Version)" }
     if ($P.Package -eq 'fid') {
@@ -165,26 +172,45 @@ try {
     Assert-Data 'removal of fid'
     foreach ($p in $programs) { if (Test-Path "HKLM:\Software\Metrology Maven\Packages\$p") { throw "Leftovers: the registry entry of $p" } }
 
+    if (Get-PathEntry) { throw "Leftovers: in PATH $(Get-PathEntry)" }
+
+    'the same folder for two programs, and one of them removed'
+    $shared = Join-Path $env:SystemDrive '\MM shared'
+    foreach ($p in $fid, $verify) { Invoke-Step install $p.Path $p.Number @("INSTALLDIR=`"$shared`"") }
+    foreach ($p in $fid, $verify) { Assert-Runs $p $shared }
+    foreach ($p in $programs) { Assert-Gone (Join-Path $base $p) }
+    # The removals do not need to be told where it is.
+    Invoke-Step uninstall $verify.Path $verify.Number
+    Assert-Gone (Join-Path $shared 'fid-verify')
+    Assert-Runs $fid $shared
+    Assert-Data 'removal of fid-verify from the shared folder'
+    Invoke-Step uninstall $fid.Path $fid.Number
+    Assert-Gone $shared
+    if (Get-PathEntry) { throw "Leftovers: in PATH $(Get-PathEntry)" }
+    Assert-Data 'removal of both from the shared folder'
+
     'an app, as it comes and with the two options'
     $app = Find-Msi $Apps 'report'
     Invoke-Step install $app.Path $app.Number
     if (@(Get-Shortcut).Count -ne 1) { throw "ShortcutMissing: $(Get-Shortcut)" }
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut(@(Get-Shortcut)[0]).TargetPath
+    $key = 'HKLM:\Software\Metrology Maven\Apps\report'
+    if ((Get-ItemProperty $key).exe -ne $target) { throw "RegistryWrong: $(Get-ItemProperty $key)" }
     if ($target -ne (Join-Path $base 'report\bin\report.exe') -or -not (Test-Path $target)) { throw "ShortcutWrong: $target" }
     Invoke-Step uninstall $app.Path $app.Number
     if (Get-Shortcut) { throw "Leftovers: $(Get-Shortcut)" }
     Assert-Gone (Join-Path $base 'report')
-    $folder = Join-Path $env:SystemDrive '\MM tools\report'
+    $folder = Join-Path $env:SystemDrive '\MM tools'
     if (Compare-Object @($rules.properties) @('INSTALLDIR', 'FID_SHORTCUTS')) { throw "the contract has other options: $($rules.properties)" }
     Invoke-Step install $app.Path $app.Number @("INSTALLDIR=`"$folder`"", 'FID_SHORTCUTS=0')
-    & (Join-Path $folder 'bin\report.exe') --self-check
+    & (Join-Path $folder 'report\bin\report.exe') --self-check
     if ($LASTEXITCODE -ne 0) { throw "WrongFolder: the program does not run in $folder" }
+    if ((Get-ItemProperty $key).exe -ne (Join-Path $folder 'report\bin\report.exe')) { throw "RegistryWrong: $(Get-ItemProperty $key)" }
     if (Test-Path (Join-Path $base 'report')) { throw "WrongFolder: something is in $base" }
     if (Get-Shortcut) { throw "ShortcutCreated: $(Get-Shortcut)" }
-    # The removal does not need to be told where it is.
     Invoke-Step uninstall $app.Path $app.Number
     Assert-Gone $folder
-    if (Test-Path 'HKLM:\Software\Metrology Maven\Apps\report') { throw 'Leftovers: the registry entry of report' }
+    if (Test-Path $key) { throw 'Leftovers: the registry entry of report' }
     Assert-Data 'the app'
 
     'broken packages are found out'

@@ -11,7 +11,7 @@
 //! - for an app, writes the registration `packaging/registration.toml` names
 //!   (`ECO.REL.PKG.REG`) and offers the app for the project files without taking the default;
 //! - puts an app into the Start menu unless `FID_SHORTCUTS=0` is given, and takes another install folder
-//!   with `INSTALLDIR`: the two properties of `PLAT.DEPLOY.SILENT`, the same in every MSI (D-117);
+//!   with `INSTALLDIR`, below which each program has its own: the two properties of `PLAT.DEPLOY.SILENT`, the same in every MSI (D-117);
 //! - runs no custom action, so nothing in it can use the network.
 //!
 //! The installer source is generated from `packaging/windows/product.wxs.in` and compiled by the
@@ -129,6 +129,8 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     });
     let product = format!("{key}/{}", b.plan.version);
     let folder = pkg::install_dir(ws, "windows", "{local_app_data}/Programs/")?;
+    // The folder of the program itself, `ProgramDir`, is not in capital letters, so nobody can set it: two
+    // programs never share one, and the removal of one leaves the files of the other.
     // `Secure`: an administrator's own process hands them on to the installer service.
     let properties = "    <Property Id=\"INSTALLDIR\" Secure=\"yes\"/>\n    \
          <Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>";
@@ -253,7 +255,7 @@ impl Writer<'_> {
         scope: &str,
         condition: &str,
     ) -> Result<(), String> {
-        let exe = format!("[INSTALLDIR]bin\\{}", e.program());
+        let exe = format!("[ProgramDir]bin\\{}", e.program());
         let version = &b.plan.version;
         let mut body = format!("              <Condition>{condition}</Condition>\n");
         let mut value = |key: &str, name: Option<&str>, value: &str, main: bool| {
@@ -282,14 +284,14 @@ impl Writer<'_> {
             let system = if scope == "machine" { "yes" } else { "no" };
             let _ = writeln!(
                 body,
-                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[INSTALLDIR]bin\" \
+                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[ProgramDir]bin\" \
                  Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"{system}\"/>"
             );
         }
         // Windows Installer removes the package's own folders; the shared one goes when it is empty.
         let _ = writeln!(
             body,
-            "              <RemoveFolder Id=\"product_{scope}\" Directory=\"PRODUCTDIR\" On=\"uninstall\"/>"
+            "              <RemoveFolder Id=\"product_{scope}\" Directory=\"INSTALLDIR\" On=\"uninstall\"/>"
         );
         self.component(6, format!("scope_{scope}"), &format!("scope/{scope}"), &body);
         Ok(())
@@ -300,7 +302,7 @@ impl Writer<'_> {
         let body = format!(
             "              <Condition>{SHORTCUT}</Condition>\n              \
              <Shortcut Id=\"start_menu\" Directory=\"ProgramMenuFolder\" Name=\"{}\" \
-             Target=\"[INSTALLDIR]bin\\{}\"/>\n              \
+             Target=\"[ProgramDir]bin\\{}\"/>\n              \
              <RegistryValue Root=\"HKMU\" Key=\"{key}\" Name=\"shortcut\" Type=\"string\" Value=\"yes\" KeyPath=\"yes\"/>\n",
             xml(&e.title()),
             e.program(),
@@ -378,7 +380,7 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
                 for ((scope, _), prefix) in SCOPES.iter().zip(["=-", "=-*"]) {
                     sql.push(format!(
                         "INSERT INTO `Environment` (`Environment`, `Name`, `Value`, `Component_`) VALUES \
-                         ('path_{scope}', '{prefix}PATH', '[~];[INSTALLDIR]bin', 'scope_{scope}')"
+                         ('path_{scope}', '{prefix}PATH', '[~];[ProgramDir]bin', 'scope_{scope}')"
                     ));
                 }
                 for (action, at) in [("RemoveEnvironmentStrings", 3300), ("WriteEnvironmentStrings", 5200)] {
@@ -466,8 +468,8 @@ mod tests {
             "<Property Id=\"INSTALLDIR\" Secure=\"yes\"/>",
             "<Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>",
             " Version=\"1.4.0\" ",
-            "<Directory Id=\"PRODUCTDIR\" Name=\"Fiducial\">",
-            "Name=\"PATH\" Value=\"[INSTALLDIR]bin\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
+            "<Directory Id=\"INSTALLDIR\" Name=\"Fiducial\">",
+            "Name=\"PATH\" Value=\"[ProgramDir]bin\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }
@@ -513,16 +515,16 @@ mod tests {
         let reg = pkg::registration(&repo().join("fixtures/rel/pkgwin/registration.toml"), "report")?;
         let text = source(&b, &e, &m, &payload(&b, &e), Some(&reg.win_key))?;
         for want in [
-            "Key=\"Software\\Metrology Maven\\Apps\\report\" Name=\"exe\" Type=\"string\" Value=\"[INSTALLDIR]bin\\report.exe\"",
+            "Key=\"Software\\Metrology Maven\\Apps\\report\" Name=\"exe\" Type=\"string\" Value=\"[ProgramDir]bin\\report.exe\"",
             "Key=\"Software\\Classes\\.fid\\OpenWithProgids\" Name=\"MetrologyMaven.report.Project\"",
-            "Value=\"&quot;[INSTALLDIR]bin\\report.exe&quot; &quot;%1&quot;\"",
+            "Value=\"&quot;[ProgramDir]bin\\report.exe&quot; &quot;%1&quot;\"",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }
         assert!(!text.contains("<Environment "));
         assert_eq!(text.matches("<Shortcut ").count(), 1);
         assert!(text.contains("<Condition>FID_SHORTCUTS = \"1\"</Condition>"));
-        assert!(text.contains("Name=\"Metrology Maven Report\" Target=\"[INSTALLDIR]bin\\report.exe\""), "{text}");
+        assert!(text.contains("Name=\"Metrology Maven Report\" Target=\"[ProgramDir]bin\\report.exe\""), "{text}");
         Ok(())
     }
 }
