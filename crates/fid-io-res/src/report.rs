@@ -454,7 +454,12 @@ pub fn export_results_report(
             let s = handle.to_string();
             (Location::handle(handle)?, s)
         }
-        Err(_) => (Location::human_path(req.target)?, req.target.to_owned()),
+        // A path on a person's computer can hold their name, so only that of the file is kept.
+        Err(_) => {
+            let name = req.target.rsplit(['/', '\\']).next().unwrap_or_default();
+            let kept = format!("file:{name}");
+            (Location::human_path(&kept)?, kept)
+        }
     };
 
     // 5. Stream bytes unchanged and verify SHA-256 equals `req.report`.
@@ -545,6 +550,10 @@ pub fn replay_results_report(
 ) -> Result<ReplayOutcome, ReportExportError> {
     if event.written_sha256 != event.report {
         return Ok(ReplayOutcome::Divergent);
+    }
+    // Nothing says where a file outside the approved folders was written.
+    if RootHandle::parse(&event.target).is_err() {
+        return Ok(ReplayOutcome::NotReplayable);
     }
     let req = ReportExportRequest {
         report: event.report,

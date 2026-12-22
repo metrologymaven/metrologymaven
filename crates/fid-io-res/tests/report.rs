@@ -256,3 +256,21 @@ fn report_export_requires_the_rendered_envelope_for_provisional_rows() {
     export_results_report(&store, &roots, Principal::Agent, &req).unwrap();
     assert_eq!(fs::read(root.path.join("r.html")).unwrap(), html);
 }
+
+/// A path of a person can hold their name. The event and the report keep the name of the file only.
+#[test]
+fn a_path_outside_the_approved_folders_is_not_kept() {
+    let mut store = MemoryReportStore::new();
+    let digest = store.insert("application/pdf", fixture_pdf());
+    let dir = TempDir::new("jane-doe");
+    let roots = export_roots(&dir.path);
+    let target = dir.path.join("r.pdf");
+    let target = target.to_str().expect("a path in UTF-8");
+    let req = ReportExportRequest { report: digest, target, overwrite: false, dry_run: false };
+    let exported = export_results_report(&store, &roots, Principal::Human, &req).expect("a person may give a path");
+    assert!(std::path::Path::new(target).is_file());
+    assert_eq!((exported.result.target.as_str(), exported.event.target.as_str()), ("file:r.pdf", "file:r.pdf"));
+    assert!(!format!("{exported:?}").contains("jane-doe"));
+    let again = replay_results_report(&exported.event, &store, &roots, Principal::Human).expect("a replay answers");
+    assert_eq!(again, ReplayOutcome::NotReplayable);
+}
