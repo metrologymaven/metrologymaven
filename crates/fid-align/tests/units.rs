@@ -1,0 +1,154 @@
+//! A length that names its own unit is not converted a second time by the `unit` of the call.
+#![allow(clippy::unwrap_used, clippy::panic)]
+use fid_align::{rps_run::*, workspace::Workspace, PrincipalKind, WITH_UNIT};
+use fid_canon::{parse, CValue as V};
+use fid_dep::{EdgesSet, ElementState};
+use fid_uuid::Uuid;
+
+fn json(s: &str) -> V {
+    parse(s.as_bytes()).unwrap()
+}
+fn with(call: &V, more: &[(&str, &str)]) -> V {
+    let V::Obj(mut o) = call.clone() else { panic!() };
+    for (k, v) in more {
+        o.insert((*k).into(), json(v));
+    }
+    V::Obj(o)
+}
+fn key(i: usize) -> Uuid {
+    Uuid::from_u128(0x52bdf615_0153_7098_9000_000000000000 + i as u128)
+}
+fn sources() -> Sources {
+    let mut out = Sources::default();
+    let digest = fid_types::Digest::from([7; 32]);
+    for (i, (nominal, direction)) in HITS.into_iter().enumerate() {
+        let measured = [0, 1, 2].map(|k| nominal[k] + 1e-4 * direction[k]);
+        let hit = Hit { digest, measured, nominal, direction };
+        out.hits.insert(key(i), hit);
+    }
+    out
+}
+const HITS: [([f64; 3], [f64; 3]); 6] = [
+    ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    ([0.1, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    ([0.0, 0.1, 0.0], [0.0, 0.0, 1.0]),
+    ([0.0, 0.0, 0.02], [0.0, 1.0, 0.0]),
+    ([0.1, 0.0, 0.02], [0.0, 1.0, 0.0]),
+    ([0.0, 0.05, 0.02], [1.0, 0.0, 0.0]),
+];
+
+/// The commands with a `unit` are these, and every length beside it is tried: stated in millimetres with
+/// `unit` in millimetres it is the same as in metres, and as a plain number in millimetres.
+#[test]
+fn a_length_with_a_unit_is_converted_once() {
+    let mut defs = fid_align::command_defs().unwrap();
+    defs.extend(fid_align::workspace::command_defs().unwrap());
+    let mut found = Vec::new();
+    for def in &defs {
+        let V::Obj(schema) = &def.params_schema else { panic!() };
+        let Some(V::Obj(properties)) = schema.get("properties") else { continue };
+        if !properties.contains_key("unit") {
+            continue;
+        }
+        let command = format!("{}@{}", def.id, def.major);
+        let group = |r: std::ops::Range<usize>| {
+            let rows = r.map(|i| format!(r#"{{"point":"{}"}}"#, key(i))).collect::<Vec<_>>();
+            format!("[{}]", rows.join(","))
+        };
+        let row = |(i, (n, d)): (usize, ([f64; 3], [f64; 3]))| {
+            let n = n.map(|x| x * 1e3);
+            format!(
+                r#"{{"name":"p{i}","nominal":{n:?},"vector":{d:?},"locked":true,"source":{{"Hit":{{"element":"{}"}}}}}}"#,
+                key(i)
+            )
+        };
+        let call = match command.as_str() {
+            "align.create_frame@1" => json(r#"{"name":"f","mode":"nested"}"#),
+            ITERATIVE => json(&format!(
+                r#"{{"primary":{},"secondary":{},"tertiary":{}}}"#,
+                group(0..3),
+                group(3..5),
+                group(5..6)
+            )),
+            VECTOR => {
+                let rows = HITS.into_iter().enumerate().map(row).collect::<Vec<_>>().join(",");
+                json(&format!(r#"{{"points":[{rows}]}}"#))
+            }
+            other => panic!("{other} has a `unit`: try its lengths here"),
+        };
+        let run = |more: &[(&str, &str)]| {
+            let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
+            let mut w = Workspace::default();
+            for i in 0..HITS.len() {
+                w.edges.apply(&[EdgesSet::new(key(i), vec![]).unwrap()]).unwrap();
+                w.states.insert(key(i), ElementState::Current);
+            }
+            let (before, call) = (w.clone(), with(&call, more));
+            let id = key(200);
+            let made = if command == "align.create_frame@1" {
+                w.execute_by(&command, Some(id), &call, Some(&actor), &Default::default())
+            } else {
+                w.run_rps(&command, Some(id), &call, &sources(), actor)
+            };
+            if made.is_ok() {
+                let mut again = before;
+                for event in w.journal() {
+                    match command.as_str() {
+                        "align.create_frame@1" => again.replay(event).map(|_| ()).unwrap(),
+                        _ => again.replay_rps(event, &sources()).map(|_| ()).unwrap(),
+                    }
+                }
+                assert_eq!(again.journal(), w.journal());
+            }
+            made
+        };
+        // What a run was made with, without how it was written.
+        let used = |v: &V| {
+            let V::Obj(o) = v else { panic!() };
+            let si = |v: &V| if let V::Obj(o) = v { Some(o["si"].clone()) } else { None };
+            match o.get("parameters") {
+                Some(V::Obj(p)) => p.values().filter_map(si).collect::<Vec<_>>(),
+                _ => vec![o["transform"].clone()],
+            }
+        };
+        let mut lengths = 0;
+        for (name, property) in properties {
+            let V::Obj(property) = property else { panic!() };
+            let list =
+                matches!(property.get("items"), Some(V::Obj(i)) if i.contains_key("x-quantity") && name == "translate");
+            if !list && property.get("x-quantity") != Some(&V::Str("length".into())) {
+                continue;
+            }
+            lengths += 1;
+            let value = |one: &str| if list { format!("[{one},{one},{one}]") } else { one.to_string() };
+            let stated = |v: &str, u: &str| value(&format!(r#"{{"value":"{v}","unit":"{u}"}}"#));
+            let mm = ("unit", r#""mm""#);
+            // The points of a vector run are plain numbers in millimetres, so `unit` has something to be for.
+            let metres = [(name.as_str(), &*stated("0.004", "m")), mm];
+            let expected = used(&run(&metres[..if command == VECTOR { 2 } else { 1 }]).unwrap());
+            for (what, more) in [
+                ("with units", vec![(name.as_str(), stated("4", "mm"))]),
+                ("with units and `unit`", vec![(name.as_str(), stated("4", "mm")), ("unit", mm.1.into())]),
+                ("a number and `unit`", vec![(name.as_str(), value("4")), ("unit", mm.1.into())]),
+            ] {
+                let mut more = more;
+                if command == VECTOR && more.len() == 1 {
+                    more.push(("unit", mm.1.into()));
+                }
+                let more: Vec<_> = more.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                assert_eq!(used(&run(&more).unwrap()), expected, "{command} {name}: {what}");
+            }
+            if command != VECTOR {
+                // No number is left for `unit`, and it says something else.
+                let e = run(&[(name, &stated("4", "mm")), ("unit", r#""in""#)]).unwrap_err();
+                assert_eq!(e.code, "unit_conflict", "{command} {name}");
+            }
+            // An angle is no length.
+            assert!(run(&[(name, &stated("4", "deg"))]).is_err());
+        }
+        assert!(lengths > 0, "{command}");
+        found.push(command);
+    }
+    found.sort();
+    assert_eq!(found, WITH_UNIT);
+}
