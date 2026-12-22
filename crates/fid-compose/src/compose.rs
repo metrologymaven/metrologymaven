@@ -573,7 +573,10 @@ impl Composition {
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(guard) } })
+        Ok(ComposedProject {
+            bus: Arc::clone(&bus),
+            guard: ProjectGuard { bus: Some(bus), hold: Some(guard), namespace },
+        })
     }
 }
 
@@ -681,6 +684,7 @@ impl ProjectHold {
 pub struct ProjectGuard {
     bus: Option<Arc<LocalBus>>,
     hold: Option<ProjectHold>,
+    namespace: Uuid,
 }
 
 impl fmt::Debug for ProjectGuard {
@@ -700,6 +704,9 @@ impl fmt::Debug for ProjectGuard {
 impl ProjectGuard {
     pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
         self.bus.clone()
+    }
+    pub(crate) fn namespace(&self) -> Uuid {
+        self.namespace
     }
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {

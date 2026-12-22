@@ -22,6 +22,7 @@ fid-jobs = { path = "../fid-jobs" }
 fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
 base64 = "0.23"
