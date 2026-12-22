@@ -4,7 +4,7 @@ accept 5
 agent 1
 align 33
 cloud 43
-compare 27
+compare 25
 construct 9
 correlate 1
 export 11

@@ -53,7 +53,12 @@ fn set_visibility() -> Result<CommandDef, DefError> {
         [
             ("viewport", text(64, "Viewport ID.")),
             ("op", choice(&ops, "What to do.")),
-            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            (
+                "entities",
+                entities(
+                    "IDs of the entities to show, hide or isolate, or to put into a layer, with commas between them.",
+                ),
+            ),
             ("query", text(65_536, "Entity query, for example: type = mesh and status = stale.")),
             ("action", choice(&["show", "hide", "only"], "What a new filter does with the entities it matches.")),
             ("id", number("Filter or layer ID.")),
@@ -78,11 +83,23 @@ fn set_visibility() -> Result<CommandDef, DefError> {
     )
 }
 
+/// A list of entities, with what the call does with them.
+fn entities(description: &str) -> V {
+    let mut list = array_input(text(36, "Entity UUID."), 10_000, "csv");
+    if let V::Obj(fields) = &mut list {
+        fields.insert("description".into(), V::Str(description.into()));
+    }
+    list
+}
+
 fn set_transparency() -> Result<CommandDef, DefError> {
     let args = params(
         [
             ("viewport", text(64, "Viewport ID.")),
-            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            (
+                "entities",
+                entities("IDs of the entities that get the opacity, with commas between them. Or give a query."),
+            ),
             ("query", text(65_536, "Entity query in place of a list, for example: type = mesh.")),
             ("opacity", text(8, "Decimal from 0 to 1 with at most 3 decimals. 1 is opaque.")),
         ],
