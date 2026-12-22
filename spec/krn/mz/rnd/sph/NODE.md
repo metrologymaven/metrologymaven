@@ -67,6 +67,8 @@ TraCIM Chebyshev sets from `UNC.RDL.FREEZE` (terms [unverified]). `fixtures/fit/
 ## Open questions
 
 - None beyond the parent's.
+- **Budget missed (measured 2026-12-22, x86-64, release build, 4 starts, form of 1e-3 and 1e-5 of the radius).** 1 000 points 0.3 to 0.9 s, 10 000 points 1.5 to 2.0 s, 100 000 points 2.8 to 3.1 s, against 0.3 s for 100 000. The proof is not left out to meet it. Other programs were running, so the numbers are rough.
+- **Cancelling.** A fit is one call of the library, and nothing inside it asks whether to stop. The command looks at the token once, before the fit. Decision D-093 (cancellation, not on this branch yet) asks for 100 ms; that needs a hook in the `Fit` contract that the searches ask, and it is the same for every fit with a search.
 
 ## Children
 
