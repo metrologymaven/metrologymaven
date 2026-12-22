@@ -118,13 +118,16 @@
 //!   edge: the largest of [`DEFAULT_TOL_M`] and the deviations PCURVE measured (its contract
 //!   checks every vertex and chord midpoint; rounding is some `10^7` times smaller). Moving a
 //!   segment by `e` moves it by at most `e / |S_p|` along `p` and `e / |S_n|` along `n`, so it
-//!   changes `A` by at most `|dn| e / |S_p| + |dp| e / |S_n|` to first order (`e / |S_p|` is
-//!   capped at `P`: two values of `p` are never farther apart modulo `P`, even at a pole). The far end is
-//!   decided only when `|A|` exceeds 4 times the sum of these over the cycle
-//!   (derivatives at the segment midpoints), so the sign of `A` is that of the exact boundary.
-//!   The factor covers the second-order terms and the change of `|S_p|` along a segment
-//!   [unverified as a proof near a pole, where `|S_p|` varies fast; tested there with injected
-//!   noise]. A face thinner than a few times `e` is refused ([`Undecidable::FarEnd`]).
+//!   changes `A` by at most the integral of `|dn| e / |S_p| + |dp| e / |S_n|` along it, to first
+//!   order (`e / |S_p|` is capped at `P`: two values of `p` are never farther apart modulo `P`,
+//!   even at a pole). `|S_p|` falls to nothing along an edge into a pole or an apex, so a segment
+//!   is halved, up to [`AREA_DEPTH`] times, until neither length changes by more than a factor of
+//!   two between the ends and the middle of a piece, and the smallest of the three stands for the
+//!   piece; on a cylinder, a cone and a sphere no point between has a smaller one. The far end is
+//!   decided only when `|A|` exceeds 4 times the sum over the cycle, so the sign of `A` is that of
+//!   the exact boundary; the factor is for the second-order terms and for tori and NURBS surfaces
+//!   [unverified as a proof]. A face thinner than a few times `e` is refused
+//!   ([`Undecidable::FarEnd`]).
 //! - A face whose loops hold nothing but seams and slits is the whole closed surface, and so is a
 //!   sphere face without loops.
 //!
@@ -244,6 +247,9 @@ const DRIFT_REL: f64 = 1.0 / 2_251_799_813_685_248.0;
 const WIND_SLACK: f64 = 1.0 / 1024.0;
 /// Factor on the first-order area error bound of the far-end decision.
 const AREA_SAFETY: f64 = 4.0;
+/// Halvings of a segment in the area error bound: beyond them a piece is `2^-40` of the segment
+/// and counts a whole period.
+const AREA_DEPTH: u32 = 40;
 
 const DIM: usize = 2;
 
@@ -1192,6 +1198,35 @@ impl TrimIndex {
         self.loops.get(j).map_or([0, 0], |l| l.wind)
     }
 
+    /// How far a 3-D shift of `tol` moves the points of `g` in each parameter, averaged along `g`:
+    /// `tol / |S_i|`, at most a period (module docs).
+    fn reach(&self, s: Surf<'_>, g: &TrimSeg, tol: f64) -> Option<[f64; DIM]> {
+        let speeds = |t: f64| {
+            let uv = [g.a[0] + (g.b[0] - g.a[0]) * t, g.a[1] + (g.b[1] - g.a[1]) * t];
+            s.speeds(clamped(&self.periods, &self.domain, uv))
+        };
+        let mut out = [0.0; DIM];
+        let mut stack = vec![(0.0, 1.0, speeds(0.0)?, speeds(1.0)?, 0)];
+        while let Some((t0, t1, v0, v1, depth)) = stack.pop() {
+            let mid = (t0 + t1) * 0.5;
+            let vm = speeds(mid)?;
+            let range = |i: usize| {
+                let least = |a: f64, b: f64| if b < a { b } else { a };
+                (least(least(v0[i], v1[i]), vm[i]), larger(larger(v0[i], v1[i]), vm[i]))
+            };
+            if depth < AREA_DEPTH && (0..DIM).any(|i| range(i).1 > 2.0 * range(i).0) {
+                stack.push((mid, t1, vm, v1, depth + 1));
+                stack.push((t0, mid, v0, vm, depth + 1));
+                continue;
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                let by = tol / range(i).0;
+                *o += (t1 - t0) * self.periods[i].filter(|&p| by.is_nan() || by > p).unwrap_or(by);
+            }
+        }
+        Some(out)
+    }
+
     /// Bound on how far the trimming curves lie from their edges in 3-D, metres.
     fn curve_tol(&self) -> f64 {
         self.loops.iter().flat_map(|l| &l.coedges).fold(DEFAULT_TOL_M, |t, c| larger(t, c.dev))
@@ -1279,17 +1314,11 @@ fn encloses(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usiz
     for g in cycle {
         let dp = (g.pb.x[p] - g.pa.x[p]) + (g.pb.k[p] - g.pa.k[p]) as f64 * period;
         let dn = g.b[n] - g.a[n];
-        // A curve moves by at most `tol / speed` in a parameter, and never by more than a period.
-        let shift = |speed: f64, most: Option<f64>| {
-            let d = tol / speed;
-            most.filter(|&m| d.is_nan() || d > m).unwrap_or(d)
-        };
         area += ((g.a[n] - reference) + (g.b[n] - reference)) * 0.5 * dp;
-        let mid = [(g.a[0] + g.b[0]) * 0.5, (g.a[1] + g.b[1]) * 0.5];
-        let speed = s.speeds(clamped(&index.periods, &index.domain, mid)).ok_or(Undecidable::FarEnd)?;
-        bound += abs(dn) * shift(speed[p], Some(period));
+        let by = index.reach(s, g, tol).ok_or(Undecidable::FarEnd)?;
+        bound += abs(dn) * by[p];
         if dp != 0.0 {
-            bound += abs(dp) * shift(speed[n], index.periods[n]);
+            bound += abs(dp) * by[n];
         }
     }
     // `area` is the integral of n dp: minus the area on the left when p = u, plus it when p = v.

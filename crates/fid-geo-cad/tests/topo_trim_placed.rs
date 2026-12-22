@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, Body, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimCurve, TrimError, TrimIndex,
-    Undecidable, DEFAULT_TOL_M,
+    classify_uv, derive_pcurves, Body, BodyBuilder, Curve2, CurveDef, CurveParams, FaceIx, Frame, Pcurves, Sense,
+    SurfaceDef, SurfaceParams, TrimClass, TrimCurve, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, Surface};
 use solids::{turns, Rng, Shape, IDENTITY, SKEW};
@@ -295,6 +295,53 @@ fn a_face_thinner_than_its_curves_is_refused() {
         }
     }
     assert_eq!(rounds, 4);
+}
+
+/// A sector of a cone between two edges into its apex, one line pcurve each. Near the apex an
+/// error of the curves turns the azimuth far, so the sector is trusted only when it is wider than
+/// that effect summed along the whole edge, some 17 times the effect at the edge's middle over
+/// two; four times the middle's value would have accepted the first width here.
+#[test]
+fn a_sector_too_narrow_at_the_apex_is_refused() {
+    let (a, l) = (std::f64::consts::FRAC_PI_4, 0.01);
+    let sector = |w: f64| {
+        let frame = |axis: [f64; 3], ref_dir: [f64; 3]| Frame { origin: [0.0; 3], axis, ref_dir };
+        let mut b = BodyBuilder::new(*b"cone-sector-test");
+        let rim = |u: f64| [l * u.cos(), l * u.sin(), l];
+        let [o, p, q] = [[0.0; 3], rim(0.0), rim(w)].map(|x| b.add_vertex(x, None));
+        let side = |u: f64| {
+            let d = rim(u).map(|x| x / (l * 2f64.sqrt()));
+            CurveDef::analytic(CurveParams::Line { frame: frame([-u.sin(), u.cos(), 0.0], d) }).unwrap()
+        };
+        let top = Frame { origin: [0.0, 0.0, l], ..frame([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]) };
+        let arc = CurveDef::analytic(CurveParams::Circle { frame: top, radius: l }).unwrap();
+        let len = l * 2f64.sqrt();
+        let along = 0.5f64.sqrt();
+        let es = [
+            b.add_edge(Some(side(0.0)), o, p, [0.0, len], None),
+            b.add_edge(Some(arc), p, q, [0.0, w], None),
+            b.add_edge(Some(side(w)), o, q, [0.0, len], None),
+        ];
+        let line = |o, d| Some(Curve2::line(o, d).unwrap());
+        // The cone's v runs along z from the apex.
+        let walk = [
+            (es[2], Sense::Same, line([w, 0.0], [0.0, along])),
+            (es[1], Sense::Reversed, line([0.0, l], [1.0, 0.0])),
+            (es[0], Sense::Reversed, line([0.0, 0.0], [0.0, along])),
+        ];
+        let cs = walk.into_iter().map(|(e, s, pc)| b.add_coedge(e, s, pc, None)).collect();
+        let lp = b.add_loop(cs, true, None);
+        let cone = SurfaceParams::Cone { frame: frame([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius: 0.0, half_angle: a };
+        let f = b.add_face(SurfaceDef::analytic(cone).unwrap(), Sense::Same, vec![lp], None);
+        b.add_shell(vec![f], false);
+        let body = b.build().unwrap();
+        let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        TrimIndex::build(&body, &pc, body.loops()[0].face()).unwrap().undecidable()
+    };
+    // The sector's area is `w l`; the error's scale is that of one curve tolerance along v.
+    let unit = DEFAULT_TOL_M / l;
+    assert_eq!(sector(24.0 * unit), Some(Undecidable::FarEnd));
+    assert_eq!(sector(1000.0 * unit), None);
 }
 
 /// PCURVE unwraps both uses of a pointed cone's seam to the same side and reports that the loop
