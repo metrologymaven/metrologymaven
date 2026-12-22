@@ -673,6 +673,8 @@ def classify(n, data, warnings, nested=False):
             if not value > 0:
                 raise Bad("malformed", factor[1])
             file_factor = value * float(EXACT[base[1]])
+            if any(abs(file_factor / m - 1) <= 1e-7 for m in (1200 / 3937, 100 / 3937)):
+                raise Bad("step_unit_unsupported", n)
             near = [s for s, e in EXACT.items() if abs(file_factor / float(e) - 1) <= 1e-6]
             if word in CONV_LENGTH:
                 sym = CONV_LENGTH[word]

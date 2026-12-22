@@ -56,6 +56,11 @@ pub const LENGTH_FACTOR_TOLERANCE: f64 = 1e-12;
 /// Relative difference up to which a conversion-based unit's file factor is that of a known unit,
 /// written with fewer digits. The survey foot differs from the foot by twice as much.
 pub const LENGTH_FACTOR_ROUNDING: f64 = 1e-6;
+/// The US survey foot and inch in metres, by their definition of 1200/3937 m to the foot. They are
+/// two parts in a million longer than the units of the same names, and no unit of this program.
+const SURVEY_UNITS: &[(&str, f64)] = &[("foot", 1200.0 / 3937.0), ("inch", 100.0 / 3937.0)];
+/// Relative difference up to which a factor is that of a survey unit.
+const SURVEY_ROUNDING: f64 = 1e-7;
 /// The names of conversion-based length units (REQ-IO.CAD.STEP.HDR-006).
 const LENGTH_NAMES: &[(&str, StepLengthUnit)] = &[
     ("INCH", StepLengthUnit::In),
@@ -450,6 +455,13 @@ pub enum HeaderError {
         /// The unit's (or context's) entity number.
         entity: u64,
     },
+    /// The US survey foot or inch (`step_unit_unsupported`, with a sentence of its own).
+    SurveyUnit {
+        /// The unit's entity number.
+        entity: u64,
+        /// `foot` or `inch`.
+        unit: &'static str,
+    },
     /// A conversion-based length unit whose name says another unit than its factor.
     UnitContradiction {
         /// The unit's entity number.
@@ -484,7 +496,7 @@ impl HeaderError {
             HeaderError::SchemaUnsupported { .. } => "step_schema_unsupported",
             HeaderError::UnitRequired { .. } => "unit_required",
             HeaderError::UnitConflict { .. } => "unit_conflict",
-            HeaderError::UnitUnsupported { .. } => "step_unit_unsupported",
+            HeaderError::UnitUnsupported { .. } | HeaderError::SurveyUnit { .. } => "step_unit_unsupported",
             HeaderError::UnitContradiction { .. } => "step_unit_contradiction",
             HeaderError::Malformed { .. } => "malformed",
             HeaderError::LimitExceeded { .. } => "limit_exceeded",
@@ -496,7 +508,9 @@ impl HeaderError {
         match self {
             HeaderError::UnitRequired { context } => *context,
             HeaderError::UnitConflict { context } => Some(*context),
-            HeaderError::UnitUnsupported { entity } | HeaderError::UnitContradiction { entity, .. } => Some(*entity),
+            HeaderError::UnitUnsupported { entity }
+            | HeaderError::SurveyUnit { entity, .. }
+            | HeaderError::UnitContradiction { entity, .. } => Some(*entity),
             HeaderError::Malformed { entity, .. } => *entity,
             HeaderError::SchemaUnsupported { .. } | HeaderError::LimitExceeded { .. } => None,
         }
@@ -510,6 +524,9 @@ impl fmt::Display for HeaderError {
             HeaderError::SchemaUnsupported { raw } => {
                 let shown = raw.as_display().to_string();
                 write!(f, ": \"{}\"", shown.replace('"', "\\\""))
+            }
+            HeaderError::SurveyUnit { entity, unit } => {
+                write!(f, ": the unit #{entity} is the US survey {unit}, which is not supported")
             }
             HeaderError::UnitContradiction { entity, name, factor, base } => {
                 let name = name.as_display().to_string().replace('"', "\\\"");
@@ -835,6 +852,10 @@ impl<'f> Walk<'f> {
                         return Err(bad(Some(factor), "conversion_factor_not_positive"));
                     }
                     let file_factor = value * base_unit.factor_m();
+                    let survey = |&&(_, m): &&(&str, f64)| relative_difference(file_factor, m) <= SURVEY_ROUNDING;
+                    if let Some(&(unit, _)) = SURVEY_UNITS.iter().find(survey) {
+                        return Err(HeaderError::SurveyUnit { entity: n, unit });
+                    }
                     let off = |u: StepLengthUnit| relative_difference(file_factor, u.factor_m());
                     let mut warn = |code, detail| {
                         let authored = Arc::clone(&authored);
