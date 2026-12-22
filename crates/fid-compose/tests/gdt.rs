@@ -76,6 +76,12 @@ fn bits(v: &CValue) -> f64 {
     f64::from_bits(u64::from_str_radix(s.strip_prefix("0x").unwrap(), 16).unwrap())
 }
 
+/// The location payload of a result is valid under its published schema.
+#[track_caller]
+fn payload_is_valid(result: &CValue) {
+    assert!(conforms(&fid_gps::loc::payload::LocPayload::schema(), &member(result, &["loc"])), "{result:?}");
+}
+
 /// The readable value of the result under its unit, to a picometre or 1e-9 degrees.
 #[track_caller]
 fn measured(result: &CValue, value: f64, unit: &str) {
@@ -464,6 +470,7 @@ fn orientation_and_position_in_the_datum_frame() {
     let result = ok(&mut t, "check.eval_parallelism@1", &params);
     measured(&result, 0.010, "mm");
     assert_eq!(id(&result, "frame"), "drf");
+    payload_is_valid(&result);
     assert_eq!(member(&result, &["datum_mobility", "within_envelope"]), CValue::Bool(true));
     // A value on the limit is within it, whatever the last bit of the measured value is.
     assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
@@ -516,6 +523,7 @@ fn orientation_and_position_in_the_datum_frame() {
     let params = |char: &str| [("char", s(char)), run_p.clone(), ("points", s(&hole)), at([30.0, -20.0, 0.0])];
     let result = ok(&mut t, "check.eval_position@1", &params(&rfs));
     measured(&result, 0.120, "mm");
+    payload_is_valid(&result);
     let CValue::Arr(off) = member(&result, &["deviation", "mm"]) else { panic!() };
     for (got, want) in off.iter().zip([0.036, -0.048, 0.0]) {
         let CValue::Num(got) = got else { panic!() };
@@ -529,6 +537,7 @@ fn orientation_and_position_in_the_datum_frame() {
     let with_side = [&params(&mmc)[..], &[("side", s("internal"))]].concat();
     let result = ok(&mut t, "check.eval_position@1", &with_side);
     measured(&result, 0.120, "mm");
+    payload_is_valid(&result);
     for (k, want) in [("bonus", 0.020), ("tolerance", 0.120)] {
         assert!((number(&result, &[k, "mm"]) - want).abs() < 1e-9, "{result:?}");
     }

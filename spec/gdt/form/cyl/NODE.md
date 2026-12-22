@@ -18,6 +18,7 @@ cli: [fid check eval-cylindricity]
 mcp: [check_eval_cylindricity]
 journal: [check.eval_cylindricity@1]
 updated: 2026-12-13
+built_in: [fid-gps, fid-gdt]
 ---
 
 # GDT.FORM.CYL: Cylindricity

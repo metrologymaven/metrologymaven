@@ -96,6 +96,69 @@ fn lres_deviations_are_along_the_axes_of_the_frame() {
     assert_eq!(drf_deviation([f64::NAN, 0.0, 0.0], [0.0; 3], &whole), Err(LocError::NanInput));
 }
 
+/// Whether `v` is valid under `schema`, for the keywords that the schema of the payload has. Any
+/// other keyword fails.
+fn valid(schema: &CValue, v: &CValue) -> bool {
+    let CValue::Obj(s) = schema else { panic!() };
+    s.iter().all(|(keyword, want)| match (keyword.as_str(), v) {
+        ("type", CValue::Obj(_)) => text(want) == "object",
+        ("type", CValue::Arr(_)) => text(want) == "array",
+        ("type", CValue::Str(_)) => text(want) == "string",
+        ("additionalProperties", CValue::Obj(o)) => {
+            *want == CValue::Bool(false)
+                && o.keys().all(|k| matches!(get(schema, "properties"), CValue::Obj(p) if p.contains_key(k)))
+        }
+        ("properties", CValue::Obj(o)) => {
+            let CValue::Obj(p) = want else { panic!() };
+            o.iter().all(|(k, v)| p.get(k).is_none_or(|s| valid(s, v)))
+        }
+        ("required", CValue::Obj(o)) => items(want).iter().all(|k| o.contains_key(text(k))),
+        ("items", CValue::Arr(a)) => a.iter().all(|x| valid(want, x)),
+        ("minItems", CValue::Arr(a)) => a.len() as f64 >= num_of(want),
+        ("maxItems", CValue::Arr(a)) => a.len() as f64 <= num_of(want),
+        ("enum", v) => items(want).contains(v),
+        ("pattern", CValue::Str(x)) => {
+            assert_eq!(text(want), "^0x[0-9a-f]{16}$");
+            let digits = x.strip_prefix("0x").unwrap_or("");
+            digits.len() == 16 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }
+        _ => false,
+    })
+}
+
+fn num_of(v: &CValue) -> f64 {
+    if let CValue::Num(x) = v {
+        *x
+    } else {
+        panic!()
+    }
+}
+
+/// AC-5 of GDT.LOC.LRES: the payload of AC-1 is valid under the schema, and its canonical bytes are
+/// pinned; CI runs this on every platform.
+#[test]
+fn lres_payload_of_the_fixture_is_the_same_everywhere() {
+    let f = fixture("lres_rotated_drf.json");
+    let dev = drf_deviation(vec3(get(&f, "actual")), vec3(get(&f, "nominal")), &frame(get(&f, "drf"))).unwrap();
+    let p = LocPayload {
+        value_si: 1e-4,
+        element: LocElement::CentrePoint,
+        dev_drf: Some(dev),
+        dir_dev_rad: Some(direction_deviation([0.0, 0.0, 1.0], [0.6, 0.0, 0.8]).unwrap()),
+        actual_size: None,
+        virtual_condition: None,
+        stated: 2e-4,
+        bonus: None,
+    };
+    let v = p.to_cvalue().unwrap();
+    assert!(valid(&LocPayload::schema(), &v));
+    assert!(!valid(&LocPayload::schema(), &CValue::Obj(Default::default())));
+    let bytes = fid_canon::to_canonical_bytes(&v).unwrap();
+    assert_eq!(String::from_utf8(bytes).unwrap(), LRES_PIN);
+}
+
+const LRES_PIN: &str = r#"{"dev_drf":["0x3ef4f8b588e36d72","0xbee4f8b588e347ce","0x0000000000000000"],"dir_dev_rad":"0x3fe4978fa3269ee1","element":"centre_point","stated_m":"0x3f2a36e2eb1c432d","value_si":"0x3f1a36e2eb1c432d"}"#;
+
 /// AC-3 and AC-5 of GDT.LOC.LRES: what does not apply is left out, and the schema says so.
 #[test]
 fn lres_payload_leaves_out_what_does_not_apply() {
@@ -117,9 +180,7 @@ fn lres_payload_leaves_out_what_does_not_apply() {
         LocPayload { actual_size: Some(0.01), virtual_condition: Some(0.0098), bonus: Some(1e-5), ..rfs.clone() };
     let schema = LocPayload::schema();
     for p in [&rfs, &full] {
-        let CValue::Obj(o) = p.to_cvalue().unwrap() else { panic!() };
-        assert!(o.keys().all(|k| matches!(get(&schema, "properties"), CValue::Obj(s) if s.contains_key(k))));
-        assert!(items(get(&schema, "required")).iter().all(|k| o.contains_key(text(k))));
+        assert!(valid(&schema, &p.to_cvalue().unwrap()));
     }
     assert_eq!(LocPayload { bonus: Some(f64::NAN), ..rfs }.to_cvalue(), Err(LocError::NanInput));
 }

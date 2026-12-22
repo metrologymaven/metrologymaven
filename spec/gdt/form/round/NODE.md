@@ -18,6 +18,7 @@ cli: [fid check eval-roundness]
 mcp: [check_eval_roundness]
 journal: [check.eval_roundness@1]
 updated: 2026-12-12
+built_in: [fid-gps, fid-gdt]
 ---
 
 # GDT.FORM.ROUND: Roundness (circularity) with cross-section extraction
