@@ -81,7 +81,7 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 ## Open questions
 
 - Resolved at build: a handle is `root:<number>/<path>` in one text, the form of AUTO.SURF, whose folders have names instead of numbers. So the parameters are those of the command line.
-- **Built 2026-12-22, not marked `built_in`:** `verify_replay` is missing, so AC-1 is not met. Its command `verify.replay@1` belongs to `TRUST.REPLAY.RUN`, which is not built. `verify_package` with `replay` gives `not_available`, as the command line does (AC-2).
+- **Built 2026-12-22.** `verify_replay` was added with `TRUST.REPLAY.RUN`, so AC-1 is met. Its parameter `rep1_table` is not offered: a file in a folder could loosen the bounds.
 - **What the equality of REQ-005 leaves out:** the marks of REQ-004. A text is unmarked only if the result schema has it as a fixed word, or as an ID and it is a digest or a UUID. The schemas give no pattern for many fields that hold only numbers or digests, so these are marked too.
 - **Audit of AC-3:** outside the folder lies a pipe without a writer. A server that opened it would never answer, and the test fails after 60 s. That ordinary files outside are not opened either was seen in a review with `strace`, by hand.
 - **Protocol:** the revisions 2025-11-25 and 2025-06-18, which begin with `initialize`. The official Python client (2.4.0) also tries 2026-07-28 first and then falls back; that and the MCP Inspector (2.20.0) were tried by hand. Requests are answered one after the other, so a cancellation has no effect.

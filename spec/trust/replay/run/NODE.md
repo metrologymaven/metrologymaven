@@ -46,10 +46,10 @@ The `verify.replay@1` command: builds the plan (SELECT), obtains the kernel (KAR
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/pkg/golden/points.zip` and the test kernel, when `fid verify replay points.zip --json` runs, then the package outcome is `IDENTICAL` and three results are listed.
+- **AC-1** Given `fixtures/replay/run/points.zip` (three results as in the golden package, with a test kernel that exists), when `fid-verify replay points.zip --json` runs, then the package outcome is `IDENTICAL` and three results are listed.
 - **AC-2** Given `fixtures/replay/run/tampered-value.zip` (one packaged value changed, signatures removed), then that result is `DIVERGENT` with first differing field `value`.
 - **AC-3** (error path) Given a plan whose second call traps, then dependent results are `NOT_REPLAYABLE` with `SANDBOX_trap` and the others keep their outcomes.
-- **AC-4** Given `--time-budget 0s`, then every result is `NOT_REPLAYABLE` with `BUDGET` and the command exits normally.
+- **AC-4** Given `--time-budget 0s`, then every result is `NOT_REPLAYABLE` with `BUDGET` and the command ends with a report (exit code 8, no error).
 - **AC-5** (MCP) Given AC-1 inputs as handles, when `verify_replay` is called, then the result equals the CLI JSON.
 - **AC-H1** Hypothesis: `fid verify replay` achieves a package outcome equal to `expect.json` on 100 % of packages in the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version across the six CI host targets (Windows, Linux, macOS × x86-64, arm64), with the per-result report (excluding timing fields) byte-identical between targets, measured by running the command with `--json` on each target and comparing canonical digests; falsified if any outcome mismatches or any report digest differs.
 - **AC-H2** Hypothesis: a third party who installs only the released `fid-verify` binary on a clean host with no network achieves the same package outcomes as CI on 100 % of the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version, measured by a scripted clean-room run (fresh VM, no project checkout, network disabled) diffing its JSON reports against CI's; falsified if any outcome differs or the run needs a network or project file.
@@ -65,13 +65,23 @@ The `verify.replay@1` command: builds the plan (SELECT), obtains the kernel (KAR
 
 ## Test fixtures
 
-- Golden packages from `TRUST.PKG.FIXTURE`; `fixtures/replay/run/*` derived with documented edits; the KRN.MAN test kernel.
+- `fixtures/replay/run/*`, with a hand-written test kernel and hand-written labels; `fixtures/man/asm/golden-v1.txt` for the real kernel.
 
 ## Build prompt
 
 > In crate `fid-vreplay`, add module `run` and register `verify.replay@1` (R1; CLI `fid verify replay`; MCP `verify_replay`). Params: package handle, optional REP-1 table handle (default: bundled), memory limit, time budget. Pipeline: `select::plan` → `ArtifactSource::get` → `sandbox` call per plan entry (in-run memory only, no persistent cache) → `compare` → aggregate. Sandbox errors make dependent results `NOT_REPLAYABLE` with `SANDBOX_<error>`; budget exhaustion marks the rest `NOT_REPLAYABLE` with `BUDGET` and returns a partial report. Result includes per-result outcome, reason, first differing field, kernel digest and origin, and REP-1 table digest. Tests: the five acceptance criteria. Constraints: CONSTITUTION §4 replay outcomes, §8, D0, no network (artifact source must be offline unless explicitly opted in).
 
 ## Open questions
+
+- **Built 2026-12-22, not marked `built_in`:** REQ-001..004 and AC-1..AC-5 have passing tests. AC-H1 and AC-H2 are open: they need the corpus of a released kernel and six systems. Only Linux x86-64 was tried.
+- **AC-1 was changed.** The golden package names a kernel digest that no module has, so nobody can replay it; it gives `NOT_REPLAYABLE` with `KERNEL_UNAVAILABLE`, which is tested.
+- **The real kernel (hypothesis, measured once by hand):** the interpreter of the verifier gives the bytes of the native build for 100 % of the calls of `fixtures/man/asm/golden-v1.txt`. Result on 2026-12-22: 27 of 27, Linux x86-64, 33 s with a release build. One other byte falsifies it. The test `tests/real_kernel.rs` needs the sealed module and is ignored; a CI job that builds the module could run it.
+- **What a result is (open for CORE and GDT).** No node says how the output of a kernel relates to a ResultRecord. The replay reads one form, `verify-result@1` (module `run`), and gives `NOT_REPLAYABLE` with `OUTPUT_NOT_A_RESULT` for every other. The fits give features, not results, so a result from a real fit is not replayable yet, although its steps can be compared with the journal (`calls_same`). Whoever writes the exporter must let a kernel algorithm give this form, or say how a measurand follows from a feature.
+- **The outputs in the journal.** A call with one output whose digest differs makes the result `DIVERGENT` (`OUTPUT_CHANGED`). This takes the output digest of the entry as that of the kernel's output bytes. If CORE writes digests of entities there, the exporter has to translate them, or sound packages would be called divergent.
+- **Every algorithm counts as D0.** TRUST.REPLAY.COMPARE wants the class from a source outside the package, and the verifier has no catalogue. So `EQUIVALENT` cannot occur yet, and a D3 algorithm would be judged too strictly, never too loosely.
+- **Whose kernel.** A package may bring its kernel, and its manifest names the digest. A forger can so deliver a kernel that gives whatever the records say. The report therefore names the origin, with the limitation `kernel_from_package` or `kernel_from_cache`. Only a kernel beside the verifier (`bundled`) is vouched for by whoever gave out the verifier. No kernel is bundled yet.
+- **What the sandbox prevents.** The same on every system: the module runs in an interpreter in safe Rust and can only call five functions (read the call, write the answer, end, and two that say the environment is empty), none of which gives a file, a network, a clock, randomness or a variable of the environment. The operating system adds no second wall (no seccomp, no AppContainer, no separate process), so a fault in the interpreter would not be caught by one. Fuel, memory and time are limited. `verify_replay` runs at most 120 s if the caller names no budget, and the server answers nothing else meanwhile.
+- **Not compared:** characteristic, measurand, standards, algorithm and kernel version of a record. The limitation `only_results_checked` says so.
 
 - Depends on `TRUST.REPLAY.KART.LOOKUP` (D-020 option C) only through the `ArtifactSource` trait; the opt-in network fetch (`TRUST.REPLAY.KART.FETCH`) is a separate `fid` command and is never linked here.
 - Boundary with CORE.RPL: this is the standalone verifier replayer working from a package only; `CORE.RPL.EXEC` (including `CORE.RPL.EXEC.VERIFY`) is the in-app replay engine over a project store. They share outcome definitions (`CORE.RPL.CLASS`) as artifacts, not code.

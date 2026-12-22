@@ -71,6 +71,8 @@ Makes the governing profile visible in every record: it supplies the active prof
 
 ## Open questions
 
+- **Built 2026-12-22 (module `stamp`), not marked `built_in`:** AC-2, AC-3 and AC-4 have passing tests. AC-1 is half met: `session_digest` gives the digest, and the journal has no place for it.
+- **What counts as a change:** only `sign.set_profile@1` on `main`. An entry whose content was removed leaves the profile unknown until the next session header. A segment of a package does not begin with the journal, so its first header is believed; whoever has the journal from its beginning checks that one against Lean too.
 - CORE.JRN.ENTRY's `session_header` has no `profile_digest` field yet (REQ-CORE.JRN.ENTRY-006 lists registry and kernel manifest digests and app version); CORE must add it [cross-domain, unresolved].
 
 ## Children
