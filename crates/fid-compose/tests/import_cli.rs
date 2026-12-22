@@ -2,7 +2,8 @@
 //! machine: the files a user has, and a scan against the exact body of a STEP file.
 //!
 //! Only `/etc/fiducial/settings.json` gives roots, so each run sees an `/etc` of its own: a folder of
-//! the test, mounted in a private mount namespace.
+//! the test, mounted in a private mount namespace. The program itself always runs as the user of the
+//! test, so that nothing it writes belongs to another.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -13,27 +14,43 @@ use fid_canon::CValue as V;
 use fid_surface::{Envelope, Outcome};
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// A command in a mount namespace of its own, by the user's right or by `sudo`.
-fn own_etc() -> Command {
+/// A command in a mount namespace of its own, by the user's right or by `sudo`. In the second case the
+/// command is run by root and has to become `owner` again: with the arguments that come back.
+fn own_etc(owner: (u32, u32)) -> (Command, Vec<String>) {
+    const PRIVATE: [&str; 4] = ["-m", "--propagation", "private", "--"];
     let works = |c: &mut Command| c.arg("true").output().is_ok_and(|o| o.status.success());
     let user = || {
         let mut c = Command::new("unshare");
-        c.args(["-r", "-m", "--"]);
+        c.arg("-r").args(PRIVATE);
         c
     };
     let root = || {
         let mut c = Command::new("sudo");
-        c.args(["-n", "-E", "unshare", "-m", "--"]);
+        c.args(["-n", "-E", "unshare"]).args(PRIVATE);
         c
     };
     if works(&mut user()) {
-        return user();
+        return (user(), Vec::new());
     }
     assert!(works(&mut root()), "this test needs `unshare -r -m` or `sudo -n unshare -m`");
-    root()
+    let (user, group) = (format!("--reuid={}", owner.0), format!("--regid={}", owner.1));
+    (root(), vec!["setpriv".into(), user, group, "--clear-groups".into(), "--".into()])
+}
+
+/// Whose a file is. The test made its folder itself.
+fn owner(path: &Path) -> (u32, u32) {
+    let m = fs::symlink_metadata(path).unwrap();
+    (m.uid(), m.gid())
+}
+fn all_belong_to(user: u32, path: &Path) {
+    assert_eq!(owner(path).0, user, "{}", path.display());
+    if fs::symlink_metadata(path).unwrap().is_dir() {
+        fs::read_dir(path).unwrap().for_each(|e| all_belong_to(user, &e.unwrap().path()));
+    }
 }
 
 struct Machine {
@@ -65,12 +82,19 @@ impl Machine {
         format!("root:src/{name}")
     }
 
+    /// Removes the folder, which only works when everything in it is the user's.
+    fn done(self) {
+        all_belong_to(owner(&self.base).0, &self.base);
+        fs::remove_dir_all(&self.base).unwrap();
+    }
+
     /// Runs `fid <args> --json` on the project, with a parameter document on its standard input.
     fn run(&self, args: &[&str], params: Option<&str>) -> (i32, Envelope) {
-        let mut child = own_etc();
+        let (mut child, become_user) = own_etc(owner(&self.base));
         let mut child = child
             .args(["sh", "-c", r#"mount --bind "$1" /etc && shift && exec "$@""#, "sh"])
             .arg(self.base.join("etc"))
+            .args(become_user)
             .arg(env!("CARGO_BIN_EXE_fid"))
             .args(args)
             .args(params.map_or(&[][..], |_| &["--params", "-"]))
@@ -128,6 +152,7 @@ fn block_stl(shift: [f64; 3], high: f64) -> String {
 fn the_program_imports_every_format() {
     let m = Machine::new("import-cli-formats");
     fs::write(m.base.join("in/part.stl"), block_stl([0.0; 3], 0.0)).unwrap();
+    fs::write(m.base.join("in/again.stl"), block_stl([0.0; 3], 0.0) + "\n").unwrap();
     fs::write(m.base.join("in/tri.obj"), "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n").unwrap();
     let ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\n\
                element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n9 0 0\n0 9 0\n3 0 1 2\n";
@@ -157,12 +182,18 @@ fn the_program_imports_every_format() {
         let result = m.commit(&[&["import", command, "--source", source], more].concat(), params);
         assert_eq!(elements(&result).len(), made, "{command}: {result:?}");
     }
+    // Out again, with the ID as the program gave it.
+    let mesh = elements(&m.commit(&["import", "mesh-stl", "--source", "root:src/again.stl", "--unit", "mm"], None));
+    let to = ["export", "mesh-obj", "--source", &mesh[0], "--target", "root:work/out.obj"];
+    m.commit(&to, Some(r#"{"options":{"unit":"mm"}}"#));
+    let out = fs::read_to_string(m.base.join("out.obj")).unwrap();
+    assert_eq!(out.lines().filter(|l| l.starts_with("v ")).count(), 8, "{out}");
     // A file without a unit is not guessed at.
     fs::write(m.base.join("in/other.stl"), block_stl([1.0; 3], 0.0)).unwrap();
     let (code, refused) = m.run(&["import", "mesh-stl", "--source", "root:src/other.stl"], None);
     assert_eq!((code, refused.outcome), (4, Outcome::Failed));
     assert!(refused.error.unwrap().message.contains("unit_required"));
-    fs::remove_dir_all(&m.base).unwrap();
+    m.done();
 }
 
 /// The scan is in another place than the drawing and its top is 0.05 mm high.
@@ -211,5 +242,5 @@ fn the_program_finds_the_offset_of_a_scan_from_a_step_file() {
     // Four corners are where they should be and four are 0.05 mm high, to a tenth of a micrometre.
     let counts: Vec<f64> = list(&bins.result.unwrap(), "summary").iter().map(count).collect();
     assert_eq!(counts, [0.0, 4.0, 0.0, 4.0, 0.0]);
-    fs::remove_dir_all(&m.base).unwrap();
+    m.done();
 }
