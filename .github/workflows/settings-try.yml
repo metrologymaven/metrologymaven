@@ -1,0 +1,106 @@
+# TEMPORARY, to be deleted: machine-settings.yml with the commit of another branch.
+name: settings-try
+on:
+  push:
+    branches: [claude/mm-release]
+    paths: [".github/workflows/settings-try.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows:
+    name: machine settings (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: a1095a6e2cc94de1af7d2359157b20506c7ba134
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "machine-settings"
+      - name: Owner, access list and reading of the settings
+        # Not from Git Bash: what is made in there belongs to the person and not to the administrators.
+        shell: pwsh
+        run: cargo test --locked -p fid-store --test windows_machine_settings -- --nocapture --test-threads=1
+      - name: The settings in the library
+        if: always()
+        shell: pwsh
+        run: cargo test --locked -p fid-store --lib settings -- --nocapture
+      - name: What the folders of the test look like
+        # The same steps as `System::new` in the test, with the access lists that come of them.
+        if: failure()
+        shell: pwsh
+        run: |
+          whoami /user /groups | Select-String 'S-1-5-21|S-1-5-32-544|Mandatory'
+          function Show($What, $Path) { "== $What"; (Get-Acl $Path).Sddl; icacls $Path }
+          Show 'the temporary folder' $env:TEMP
+          $d = Join-Path $env:TEMP 'mm-look'
+          New-Item -ItemType Directory $d | Out-Null
+          Show 'made' $d
+          icacls $d /setowner '*S-1-5-32-544'
+          Show 'given to Administrators' $d
+          icacls $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-3-0:(OI)(CI)(IO)F' '*S-1-5-32-545:(OI)(CI)RX'
+          Show 'with the rights of Program Files' $d
+          New-Item -ItemType Directory "$d\Fiducial" | Out-Null
+          Show 'a folder in it' "$d\Fiducial"
+          Set-Content "$d\Fiducial\settings.json" '{}'
+          Show 'a file in that' "$d\Fiducial\settings.json"
+      - name: Build fid
+        if: always()
+        shell: pwsh
+        run: cargo build --locked -p fid-cli
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: always()
+        with:
+          path: page
+      - name: The first project, as docs/cli/first-project.md says
+        if: always()
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          $work = Join-Path $env:USERPROFILE 'metrology'
+          mkdir $work | Out-Null
+          mkdir "C:\Program Files\Fiducial" | Out-Null
+          # In place of notepad.
+          $path = $work.Replace('\', '\\')
+          Set-Content "C:\Program Files\Fiducial\settings.json" ('{ "format": "fid-settings/1", "values": { "bus.fs_roots": [{ "id": "work", "kind": "export", "path": "' + $path + '" }] } }')
+          Get-Content "C:\Program Files\Fiducial\settings.json"
+          "folder belongs to $((Get-Acl 'C:\Program Files\Fiducial').Owner), file to $((Get-Acl 'C:\Program Files\Fiducial\settings.json').Owner)"
+          $bad = 0
+          foreach ($c in 'settings list-values', 'project create-project --target root:work/p --label P', 'project list-projects', 'doctor') {
+              "== fid $c"; & fid $c.Split(' '); "code $LASTEXITCODE"
+              if ($c -like 'project*' -and $LASTEXITCODE -ne 0) { $bad = 1 }
+          }
+          Remove-Item -Recurse 'C:\Program Files\Fiducial'
+          exit $bad
+      - name: The page for the first report, with the new place of the settings
+        if: always()
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          $file = 'page\docs\cli\first-report.md'
+          $old = '`%ProgramData%\fiducial\settings.json`'
+          $text = [IO.File]::ReadAllText("$PWD\$file")
+          if (-not $text.Contains($old)) { throw 'the page has another place' }
+          [IO.File]::WriteAllText("$PWD\$file", $text.Replace($old, '`C:\Program Files\Fiducial\settings.json`'))
+          cargo build --locked --manifest-path page\Cargo.toml -p fid-xtask
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $x = 'page\target\debug\fid-xtask.exe'
+          $folder = Join-Path $env:USERPROFILE 'first'
+          & $x page-run --page $file --folder $folder --settings
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $x page-run --page $file --folder $folder
+          exit $LASTEXITCODE

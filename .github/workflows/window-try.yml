@@ -1,0 +1,112 @@
+# TEMPORARY, to be deleted: the window of the app on real systems, with the program of claude/mm-app.
+name: window-try
+on:
+  push:
+    branches: [claude/mm-release]
+    paths: [".github/workflows/window-try.yml"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 677f2800504552341e737a7177fc60e7fff9f9d1
+          path: app
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "window-try"
+          workspaces: app
+      - name: Build and package
+        run: |
+          set -euo pipefail
+          [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
+          (cd app && cargo build --release --locked -p fid-desktop)
+          unset RUSTFLAGS
+          mkdir bin && cp app/target/release/fid-desktop* bin/ && rm -f bin/*.d
+          cargo fetch --locked
+          packaging/cli-plan.sh 0.0.1 2026-12-22T00:00:00Z inspect > plan.json
+          case "$RUNNER_OS" in Windows) os=win ;; *) os=mac ;; esac
+          cargo xtask rel "pkg-$os" --plan plan.json --bin bin --out dist
+      - name: What the program does (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($a in '--version', '--exit-after-first-frame', '--exit-after-first-frame --cpu') {
+            $p = Start-Process bin\fid-desktop.exe -ArgumentList $a -RedirectStandardOutput o.txt -RedirectStandardError e.txt -PassThru
+            $null = $p.Handle
+            $ended = $p.WaitForExit(60000)
+            "== ${a} ended $ended code $(if ($ended) { $p.ExitCode } else { $p.Kill() })"
+            Get-Content o.txt, e.txt
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          "screen $b"
+          function Look($Name) {
+              "== $Name"
+              Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object { "window of $($_.Name): '$($_.MainWindowTitle)'" }
+              $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $i.Save("$PWD\screen-$Name.png")
+          }
+          $before = @(Get-Process).Id
+          function Clear-New { Get-Process fid-desktop, powershell -ErrorAction SilentlyContinue | Where-Object Id -notin $before | Stop-Process -Force }
+          Start-Process explorer.exe -ArgumentList "$PWD\bin\fid-desktop.exe"
+          Start-Sleep 15; Look 'start'; Clear-New
+          $exe = "$PWD\bin\fid-desktop.exe"
+          $tries = [ordered]@{
+              'no-project' = 'root:none/x'
+              'wrong-option' = '--no-such-option'
+              'cannot-write' = '--headless C:\nowhere\x.png root:none/x'
+          }
+          foreach ($t in $tries.GetEnumerator()) {
+              $p = Start-Process $exe -ArgumentList $t.Value -PassThru
+              $null = $p.Handle
+              Start-Sleep 12; Look $t.Key
+              "$($t.Value): $(if ($p.HasExited) { "ended with $($p.ExitCode)" } else { 'goes on' })"
+              Clear-New
+          }
+          exit 0
+      - name: What the program does (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for a in --version "--exit-after-first-frame" "--exit-after-first-frame --cpu"; do
+            echo "== $a"; perl -e 'alarm 60; exec @ARGV' bin/fid-desktop $a || echo "code $?"
+          done
+          mount=$(mktemp -d); hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/metrologymaven-inspect-*.dmg
+          app="/tmp/$(basename "$mount"/*.app)"; cp -R "$mount"/*.app "$app"; hdiutil detach -quiet "$mount"
+          plutil -p "$app/Contents/Info.plist" | grep -i name
+          open "$app"; sleep 12; screencapture -x screen-start.png || true
+          lsappinfo info -only name "$(lsappinfo front)" || true
+          pkill -x fid-desktop || true; rm -r "$app"; sleep 2
+          bin/fid-desktop root:none/x & sleep 10; screencapture -x screen-no-project.png || true; kill $! || true
+          bin/fid-desktop --no-such-option || echo "code $?"
+          # The command of the program for a message, since nothing here makes it fail that way.
+          FID_MESSAGE='A "test" & a message' osascript -e 'display alert "Metrology Maven" message (system attribute "FID_MESSAGE")' & sleep 6
+          screencapture -x screen-message.png || true; kill $! || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: screen-${{ runner.os }}
+          path: screen-*.png
+          retention-days: 1
+      - name: The test of the package (Windows)
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/window.ps1 -Dist dist -Package inspect -Program fid-desktop
+      - name: The test of the package (macOS)
+        if: always() && runner.os == 'macOS'
+        run: packaging/macos/window.sh dist inspect fid-desktop
