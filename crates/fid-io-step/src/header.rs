@@ -336,6 +336,9 @@ pub struct StepHeaderInfo {
     pub contexts: BTreeMap<u64, UnitContext>,
     /// Contexts that declare no length unit, own no geometry, and got no caller unit.
     pub unitless: Vec<u64>,
+    /// Number of parametric contexts without units (parameter space of pcurves); they need no
+    /// length unit and are in no other list (REQ-IO.CAD.STEP.HDR-005).
+    pub parametric: u64,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
 }
@@ -931,6 +934,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
     let given = opts.unit.map(StepLengthUnit::from);
 
     let mut context_ids = BTreeSet::new();
+    let mut parametric = 0u64;
     for (n, inst) in &file.data {
         let mut marks = 0usize;
         for (p, _) in &inst.parts {
@@ -942,6 +946,11 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             0 => {}
             1 => {
                 bounded(inst)?;
+                let has = |name: &str| inst.parts.iter().any(|(p, _)| p.as_str() == name);
+                if has("PARAMETRIC_REPRESENTATION_CONTEXT") && !has("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
+                    parametric = parametric.saturating_add(1);
+                    continue;
+                }
                 if context_ids.len() >= opts.max_contexts {
                     return Err(limit(HeaderBound::Contexts, opts.max_contexts));
                 }
@@ -1052,6 +1061,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         description,
         contexts,
         unitless,
+        parametric,
         warnings: walk.warnings.into_iter().collect(),
     })
 }

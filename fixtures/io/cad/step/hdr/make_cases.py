@@ -298,8 +298,21 @@ FIXTURES["dup_measure.stp"] = step_file(
         ctx(14, [10], [13]), shape(20, 14),
     ])
 
+PARAMETRIC = "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()" \
+             "REPRESENTATION_CONTEXT('2D SPACE',''));"
+FIXTURES["parametric.stp"] = step_file(
+    "parametric.stp", "AC-5: a model context in millimetre and two contexts of pcurves without units.",
+    one(SCHEMA_242), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14),
+        "#30=CARTESIAN_POINT('',(0.,0.));",
+        "#31=" + PARAMETRIC, "#32=DEFINITIONAL_REPRESENTATION('',(#30),#31);",
+        "#33=" + PARAMETRIC, "#34=DEFINITIONAL_REPRESENTATION('',(#30),#33);",
+    ])
+
 # (fixture, caller unit or None, override_unit)
 CASES = [
+    ("parametric.stp", None, False),
+    ("parametric.stp", "mm", False),
     ("ap242_mm.stp", None, False),
     ("ap242_mm.stp", "mm", False),
     ("ap242_mm.stp", "in", False),
@@ -672,6 +685,9 @@ def resolve(text, given, override):
     contexts = []
     for n in sorted(data):
         if part(data[n], "GEOMETRIC_REPRESENTATION_CONTEXT", n) is not None:
+            names = [name for name, _ in data[n]]
+            if "PARAMETRIC_REPRESENTATION_CONTEXT" in names and "GLOBAL_UNIT_ASSIGNED_CONTEXT" not in names:
+                continue
             contexts.append(n)
     owned = set()
     for n, parts in data.items():

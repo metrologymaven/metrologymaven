@@ -169,7 +169,7 @@ fn every_oracle_case_matches() {
             blocks.last_mut().unwrap().1.push(line.to_string());
         }
     }
-    assert_eq!(blocks.len(), 37);
+    assert_eq!(blocks.len(), 39);
     for (head, want) in &blocks {
         let mut it = head.split(' ');
         let name = it.next().unwrap();
@@ -223,6 +223,20 @@ fn ac3_ap209_is_step_schema_unsupported() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn ac5_contexts_of_pcurves_need_no_unit() {
+    let bytes = std::fs::read(dir().join("parametric.stp")).unwrap();
+    let file = parse(&bytes).unwrap();
+    for unit in [None, Some(LengthUnit::Mm)] {
+        let info = resolve_header(&file, &HeaderOptions { unit, ..HeaderOptions::default() }).unwrap();
+        assert_eq!((info.contexts.len(), info.parametric, info.unitless.len()), (1, 2, 0));
+        assert_eq!(info.contexts[&14].length_unit, StepLengthUnit::Mm);
+    }
+    // They count towards no limit either.
+    let few = HeaderOptions { max_contexts: 1, ..HeaderOptions::default() };
+    assert!(resolve_header(&file, &few).is_ok());
 }
 
 #[test]
@@ -396,6 +410,7 @@ fn an_override_without_a_declared_unit_is_refused_naming_that_context() {
         description: Default::default(),
         contexts,
         unitless: Vec::new(),
+        parametric: 0,
         warnings: Vec::new(),
     };
     let o = opts(Some(LengthUnit::Mm), true);
@@ -674,7 +689,7 @@ fn fuzz_mutations_of_every_fixture_never_panic() {
         .filter(|n| n.ends_with(".stp"))
         .collect();
     names.sort();
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 26);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut resolved = 0;
     for name in &names {

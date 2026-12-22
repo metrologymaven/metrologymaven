@@ -3,6 +3,20 @@
 # factor: big-endian hex of the f64 nearest to the exact factor to metres.
 # system: hex of the UTF-8 originating-system string.
 # prov: the provenance record's unit, source and unit_overridden; declared: its unit items.
+== parametric.stp unit=none override=false
+schema ap242
+system 6669642073796e7468657469632067656e657261746f72
+context 14 unit mm factor 3f50624dd2f1a9fc angle radian uncertainty none source declared geometry true
+prov unit mm source declared overridden false
+declared step.contexts 1
+declared step.units.group_1 length=mm factor_m=0.001 source=declared declared=mm angle=radian uncertainty=none geometry=true contexts=1 first=#14
+== parametric.stp unit=mm override=false
+schema ap242
+system 6669642073796e7468657469632067656e657261746f72
+context 14 unit mm factor 3f50624dd2f1a9fc angle radian uncertainty none source declared geometry true
+prov unit mm source declared overridden false
+declared step.contexts 1
+declared step.units.group_1 length=mm factor_m=0.001 source=declared declared=mm angle=radian uncertainty=none geometry=true contexts=1 first=#14
 == ap242_mm.stp unit=none override=false
 schema ap242
 system 6669642073796e7468657469632067656e657261746f72
