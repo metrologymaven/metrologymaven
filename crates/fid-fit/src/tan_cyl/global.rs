@@ -6,7 +6,8 @@
 //!
 //! `rho_i + g_i . d <= rho_i(c + d) <= rho_i + g_i . d + |d|^2 / (2 rho_i)`.
 //!
-//! Let `t_i = s (rho_i - r)` be the depths of an axis in the square whose points are all on the right side.
+//! Let `t_i = s (rho_i - r)` be the depths of an axis in the square whose points are **all on the right side**:
+//! the proof says nothing of an axis that a tolerance would allow beside those.
 //! For weights `w_i, l_i >= 0`, `sum l_i t_i >= 0`, so the objective is at least
 //!
 //! - minimax: `sum w_i t_i - sum l_i t_i`, for `sum w_i = 1`;
@@ -28,9 +29,11 @@ use super::step::{Axis, Problem};
 use crate::contract::FitError;
 use crate::tan_rock::TanVariant;
 
-/// Most squares, and most points looked at.
+/// Most squares, and most points looked at, in all the searches of a fit.
 pub(super) const MAX_CELLS: u32 = 1 << 14;
 pub(super) const MAX_WORK: u64 = 1 << 25;
+/// Most squares for the finer tolerance, once the coarse one is reached.
+pub(super) const FINE_CELLS: u32 = 1 << 11;
 const MAX_DEPTH: u32 = 60;
 
 pub(super) enum Proof {
@@ -88,22 +91,41 @@ fn bound(p: &Problem<'_>, a: &Axis, k: f64, h: f64) -> Result<Option<(f64, Vec<f
     Ok(Some((low, a.x.iter().zip(&step.d).map(|(x, d)| x + k * d).collect())))
 }
 
-/// Looks for an objective below `value - tol` in the square of half side `reach` about the frame axis.
-/// `side` is the largest distance of a point on the wrong side of an axis that counts.
-pub(super) fn search(p: &Problem<'_>, value: f64, tol: f64, k: f64, reach: f64, side: f64) -> Result<Proof, FitError> {
+/// What is left of the limits, over all the searches of a fit.
+pub(super) struct Budget {
+    pub cells: u32,
+    pub work: u64,
+}
+
+impl Budget {
+    pub fn new() -> Budget {
+        Budget { cells: MAX_CELLS, work: MAX_WORK }
+    }
+}
+
+/// Looks for an axis with an objective below `goal` in the square of half side `reach` about the frame axis.
+/// Only axes with no point on the wrong side by more than `side` count: 0 for the proof, whose bound is
+/// about those, more to find any that a caller takes.
+pub(super) fn search(
+    p: &Problem<'_>,
+    goal: f64,
+    k: f64,
+    reach: f64,
+    side: f64,
+    left: &mut Budget,
+) -> Result<Proof, FitError> {
     if p.m != 2 {
         return Err(num("direction"));
     }
-    let goal = value - tol;
     let good = |a: &Axis| -> Result<bool, FitError> { Ok(a.out <= side && p.value(a)? < goal) };
-    let (mut cells, mut work) = (0u32, 0u64);
     let mut stack = vec![([0.0, 0.0], reach, 0u32)];
     while let Some((c, h, depth)) = stack.pop() {
-        cells += 1;
-        work += p.n() as u64;
-        if cells > MAX_CELLS || work > MAX_WORK || depth > MAX_DEPTH {
+        let n = p.n() as u64;
+        if left.cells == 0 || left.work < n || depth > MAX_DEPTH {
             return Ok(Proof::Open);
         }
+        left.cells -= 1;
+        left.work -= n;
         // A point on the axis has no gradient: the middle is not the only place to split at.
         let Ok(a) = p.axis(&c) else { return Ok(Proof::Open) };
         if good(&a)? {
@@ -111,7 +133,7 @@ pub(super) fn search(p: &Problem<'_>, value: f64, tol: f64, k: f64, reach: f64, 
         }
         // No distance changes by more than the axis moves: with a given radius the point farthest on the
         // wrong side can be there everywhere in the square.
-        if p.radius.is_some() && a.out > SQRT_2 * h + side {
+        if p.radius.is_some() && a.out > SQRT_2 * h * (1.0 + 1e-12) + side {
             continue;
         }
         if let Some((low, to)) = bound(p, &a, k, h)? {

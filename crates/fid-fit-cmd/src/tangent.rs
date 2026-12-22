@@ -67,6 +67,8 @@ pub(crate) struct Touch {
     face: Face,
     optimality: Optimality,
     rock: RockReport,
+    /// Of a cylinder: whether every start ended there, and the largest distance of a point on the wrong side.
+    starts: Option<(bool, f64)>,
 }
 
 fn slugs() -> Vec<&'static str> {
@@ -110,7 +112,8 @@ impl Tangent {
                 let tp = TanCylinderParams { variant, side: Some(side), side_tol, rock_tol, starts };
                 let r = fit_tan_cylinder(pts, params, &tp, seed)?;
                 let (variant, objective, optimality) = (r.variant, r.objective, r.optimality);
-                let touch = Touch { variant, objective, face: self.face, optimality, rock: r.rock.clone() };
+                let starts = Some((r.agreement, r.max_violation));
+                let touch = Touch { variant, objective, face: self.face, optimality, rock: r.rock.clone(), starts };
                 let flag = r.local_optimum_only;
                 return Ok((r.summary(params)?, flag, touch));
             }
@@ -124,14 +127,16 @@ impl Tangent {
                 return Err(FitError::InvalidParams { field: "feature" });
             };
             let (variant, objective, optimality) = (r.variant, r.objective, r.optimality);
-            let touch = Touch { variant, objective, face: Face::Outward(outward), optimality, rock: r.rock.clone() };
+            let (face, rock) = (Face::Outward(outward), r.rock.clone());
+            let touch = Touch { variant, objective, face, optimality, rock, starts: None };
             return Ok((r.summary(pts)?, flag, touch));
         }
         let r = fit_tan_line(pts, params, &TanLineParams { variant: Some(self.variant), outward, side_tol, rock_tol })?;
         let (_, u, v) = projection_frame(params)?;
         let outward = core::array::from_fn(|k| r.outward[0] * u[k] + r.outward[1] * v[k]);
         let (variant, objective, optimality) = (r.variant, r.objective, r.optimality);
-        let touch = Touch { variant, objective, face: Face::Outward(outward), optimality, rock: r.rock.clone() };
+        let (face, rock) = (Face::Outward(outward), r.rock.clone());
+        let touch = Touch { variant, objective, face, optimality, rock, starts: None };
         Ok((r.summary()?, false, touch))
     }
 
@@ -158,13 +163,18 @@ impl Tangent {
 /// The member `tangent` of a value.
 pub(crate) fn member(t: &Touch) -> CValue {
     let sets = t.rock.candidates.iter().map(|c| nums(&c.contacts.iter().map(|i| f64::from(*i)).collect::<Vec<_>>()));
-    obj([
+    let mut v = obj([
         ("objective", num(t.objective)),
         ("optimality", crate::text(t.optimality.as_str())),
         t.face.member(),
         ("sets", CValue::Arr(sets.collect())),
         ("variant", crate::text(t.variant.slug())),
-    ])
+    ]);
+    if let (CValue::Obj(o), Some((agreement, violation))) = (&mut v, t.starts) {
+        o.insert("agreement".to_string(), CValue::Bool(agreement));
+        o.insert("max_violation".to_string(), num(violation));
+    }
+    v
 }
 
 const OPTIMALITY: [Optimality; 3] = [Optimality::ClosedForm, Optimality::Global, Optimality::StrictLocal];
@@ -174,7 +184,11 @@ const OPTIMALITY: [Optimality; 3] = [Optimality::ClosedForm, Optimality::Global,
 pub(crate) fn check(p: Primitive, method: &str, o: &Members, params: &Members, n: usize) -> Result<(), TreeError> {
     let round = p == Primitive::Cylinder;
     let face = if round { "side" } else { "outward" };
-    let t = exactly(o.get("tangent"), "tangent", &["objective", "optimality", face, "sets", "variant"])?;
+    let mut said = vec!["objective", "optimality", face, "sets", "variant"];
+    if round {
+        said.extend(["agreement", "max_violation"]);
+    }
+    let t = exactly(o.get("tangent"), "tangent", &said)?;
     let mut keys = vec![face, "rock_tol", "side_tol", "variant"];
     if p == Primitive::Plane || round {
         keys.push("starts");
@@ -192,6 +206,9 @@ pub(crate) fn check(p: Primitive, method: &str, o: &Members, params: &Members, n
         return Err(wrong("optimality is not one of a tangential fit"));
     }
     if round {
+        if !matches!(t.get("agreement"), Some(CValue::Bool(_))) || number(t, "max_violation")? < 0.0 {
+            return Err(wrong("agreement is not true or false, or max_violation is negative"));
+        }
         if Side::parse(text(t, "side")?).is_none() || text(given, "side")? != text(t, "side")? {
             return Err(wrong("side is not inner or outer, or not that of the call"));
         }
@@ -212,7 +229,7 @@ pub(crate) fn words(p: Primitive) -> (&'static str, &'static str) {
     if p == Primitive::Cylinder {
         (
             "Tangential cylinder",
-            "Lays a cylinder into a bore or around a shaft so that every point is on its material side, as a gauge pin or ring of a free or a given size. With a free direction the sums of the depths have no proof: see `optimum`.",
+            "Lays a cylinder into a bore or around a shaft so that every point is on its material side, as a gauge pin or ring of a free or a given size. With a free direction the sums of the depths have no proof, and nothing has one for a given size: see `optimum`.",
         )
     } else if p == Primitive::Plane {
         (
@@ -262,7 +279,11 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
     let sets = obj([("type", crate::text("array")), ("items", set)]);
     let CValue::Obj(mut optimality) = described(
         "string",
-        "`global`: no other orientation is better. `closed_form`: the orientation was given. `strict_local`: proven against orientations near it, and every start ended there unless `local_optimum_only`.",
+        if p == Primitive::Cylinder {
+            "`global`: no cylinder with every point on the right side and an axis within half the radius of the least-squares one is better. `strict_local`: the best that was found, without a proof."
+        } else {
+            "`global`: no other orientation is better. `closed_form`: the orientation was given. `strict_local`: proven against orientations near it, and every start ended there unless `local_optimum_only`."
+        },
     ) else {
         return ("tangent", CValue::Null);
     };
@@ -272,9 +293,18 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
     } else {
         ("outward", three(ratio(), "Unit normal of the result, out of the material."))
     };
+    let mut needed = vec!["objective", "optimality", face.0, "sets", "variant"];
+    let mut more = Vec::new();
+    if p == Primitive::Cylinder {
+        needed.extend(["agreement", "max_violation"]);
+        more = vec![
+            ("agreement", described("boolean", "Whether every start ended at an objective as good as this one.")),
+            ("max_violation", saying(length(), "The largest distance of a point on the wrong side, at most `side_tol`.")),
+        ];
+    }
     let t = object(
-        &["objective", "optimality", face.0, "sets", "variant"],
-        vec![
+        &needed,
+        [more, vec![
             (
                 "objective",
                 saying(length(), "The largest depth, or the sum of the depths; for `constrained_l2` the sum of their squares, in square metres."),
@@ -283,7 +313,8 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
             face,
             ("sets", saying(sets, "The contact sets that are equally good, the result's first; with two or more the result rocks.")),
             ("variant", described("string", "The variant.")),
-        ],
+        ]]
+        .concat(),
     );
     ("tangent", saying(t, "How the result rests on the points."))
 }

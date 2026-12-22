@@ -79,9 +79,9 @@ pub enum FitError {
     /// bounded by the data, so none is returned. `boundary_distance_m` is the signed distance
     /// to the nearest facet plane (metres, negative outside). Code `unbounded_envelope`.
     UnboundedEnvelope { boundary_distance_m: f64 },
-    /// What was asked for does not exist for these points, and that is proven (`tan_cyl`:
-    /// `no_feasible_tangent`, a given radius that does not fit in or around them; `no_contact`, one that no
-    /// optimal cylinder touches them with). Code `undefined`.
+    /// What was asked for does not exist for these points (`tan_cyl`: `no_feasible_tangent`, a given radius
+    /// that is proven not to fit in or around them with an axis near the start; `no_contact`, one with which
+    /// the best cylinder found touches no point). Code `undefined`.
     Undefined { reason: &'static str },
     /// A direction vector is zero or too small to normalise (norm below `2^-1022`).
     InvalidDirection,

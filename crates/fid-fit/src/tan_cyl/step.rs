@@ -110,25 +110,27 @@ impl Problem<'_> {
         Ok(a)
     }
 
-    /// The objective: the largest depth, the sum of the depths, or that of their squares.
+    /// The objective: the largest depth, the sum of the depths, or that of their squares. A point on the wrong
+    /// side has the depth 0: it takes nothing off the others.
     pub fn value(&self, a: &Axis) -> Result<f64, FitError> {
+        let depths = || a.t.iter().map(|t| if *t > 0.0 { *t } else { 0.0 }).collect::<Vec<f64>>();
         Ok(match self.variant {
             TanVariant::ExternalMinimax => a.deep,
-            TanVariant::ConstrainedL1 => red::sum(&a.t)?,
-            TanVariant::ConstrainedL2 => red::sum_sq(&a.t)?,
+            TanVariant::ConstrainedL1 => red::sum(&depths())?,
+            TanVariant::ConstrainedL2 => red::sum_sq(&depths())?,
         })
     }
 
-    /// The objective in units of `k` and for one point, with a penalty for points on the wrong side that
-    /// no gain of the objective outweighs.
-    pub fn merit(&self, a: &Axis, k: f64) -> Result<f64, FitError> {
+    /// The objective in units of `k` and for one point, with a penalty of the weight `w` for points on the
+    /// wrong side.
+    pub fn merit(&self, a: &Axis, k: f64, w: f64) -> Result<f64, FitError> {
         let (n, deep, out) = (self.n() as f64, a.deep / k, a.out / k);
         let v = match self.variant {
             TanVariant::ExternalMinimax => deep,
             TanVariant::ConstrainedL1 => self.value(a)? / (n * k),
             TanVariant::ConstrainedL2 => self.value(a)? / k / k / n,
         };
-        Ok(v + 10.0 * (1.0 + deep) * out)
+        Ok(v + w * (1.0 + deep) * out)
     }
 
     fn rows(&self, a: &Axis) -> (Vec<usize>, Vec<usize>) {
@@ -161,7 +163,11 @@ impl Problem<'_> {
             }
             b
         };
-        let (near, deep) = self.rows(a);
+        let (mut near, deep) = self.rows(a);
+        if free == 0 {
+            // With a given radius a point too deep for the box cannot come to touch in it.
+            near.retain(|&i| a.t[i] / k <= 1.001 * side * a.g.iter().map(|g| g[i].abs()).sum::<f64>());
+        }
         let deep = if minimax { deep } else { Vec::new() };
         let (mut rows, mut b): (Vec<Vec<f64>>, Vec<f64>) = (Vec::new(), Vec::new());
         for &i in &near {
@@ -250,10 +256,10 @@ impl Problem<'_> {
     }
 
     /// The best axis from `x0`, by steps that lower the merit inside a box that grows and shrinks; no
-    /// crossing goes farther than `reach` from the frame axis.
-    pub fn descend(&self, x0: &[f64], k: f64, reach: f64) -> Result<Axis, FitError> {
+    /// crossing goes farther than `reach` from the frame axis. `w` is the weight of [`Problem::merit`].
+    pub fn descend(&self, x0: &[f64], k: f64, reach: f64, w: f64) -> Result<Axis, FitError> {
         let mut a = self.axis(x0)?;
-        let (mut merit, mut side) = (self.merit(&a, k)?, 8.0);
+        let (mut merit, mut side) = (self.merit(&a, k, w)?, 8.0);
         for _ in 0..super::MAX_STEPS {
             if side < super::BOX_MIN {
                 break;
@@ -267,7 +273,7 @@ impl Problem<'_> {
             let next = if self.away(&to)? <= reach { self.axis(&to).ok() } else { None };
             let better = match &next {
                 Some(b) => {
-                    let v = self.merit(b, k)?;
+                    let v = self.merit(b, k, w)?;
                     (v < merit).then_some(v)
                 }
                 None => None,

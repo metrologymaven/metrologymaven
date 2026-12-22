@@ -277,3 +277,125 @@ fn output_bits() {
     let got = h.finish();
     assert_eq!(got, "sha256:0e459e7f37b932ed20a446d9c210e4129e1dcb5ba2c5f158490712ec2c7e61b8");
 }
+
+/// The review of 95d662f6: a point that `side_tol` lets stand on the wrong side takes nothing off the sum
+/// of the others, and a result that needs the tolerance is not proven.
+#[test]
+fn the_tolerance_buys_nothing() {
+    let q = lobed(4, 24, 1e-5);
+    for held in [true, false] {
+        for side in Side::ALL {
+            let mut tp = how(TanVariant::ConstrainedL1, side);
+            tp.side_tol = 2e-5;
+            let r = run(&q, &params(held.then_some(D), Some(R)), &tp).unwrap();
+            let sum: f64 = r.depths.iter().filter(|t| **t > 0.0).sum();
+            assert!((r.objective - sum).abs() < 1e-15 && r.objective > 1e-4, "{held} {side:?} {:e}", r.objective);
+            assert!(r.max_violation > 1e-6 && r.local_optimum_only, "{held} {side:?} {:e}", r.max_violation);
+            assert_eq!(r.optimality, Optimality::StrictLocal);
+        }
+    }
+}
+
+/// A gauge of the very size of a cylinder without form: every point touches.
+#[test]
+fn a_cylinder_and_its_own_radius() {
+    let mut u = random(9);
+    for noise in [0.0, 1e-14, 1e-13] {
+        for (k, v) in (0..36).zip(TanVariant::ALL.iter().cycle()) {
+            let mut q = Vec::new();
+            for _ in 0..40 {
+                let (a, r) = (TAU * u(), R + noise * (u() - 0.5));
+                q.extend(place(r * a.cos(), r * a.sin(), 0.03 * u()));
+            }
+            let (held, side) = (k % 2 == 0, Side::ALL[k / 2 % 2]);
+            let r = run(&q, &params(held.then_some(D), Some(R)), &how(*v, side));
+            let r = r.unwrap_or_else(|e| panic!("{noise:e} {k} {v:?} {side:?} {held}: {e}"));
+            assert!(r.objective >= 0.0 && r.max_violation <= 1e-12);
+        }
+    }
+}
+
+/// The ring with clearance that was refused as a side violation, and random parts with a gauge that has room
+/// somewhere: the centre of the largest empty or the smallest enclosing circle says so.
+#[test]
+fn a_gauge_that_fits_is_found() {
+    let q = [
+        [0.999870936053845, 0.0, 0.0],
+        [0.9997706919184911, 0.0, 2.0],
+        [-0.5002479016860881, 0.8664547821000257, 0.0],
+        [-0.49984307692540003, 0.865753605046352, 2.0],
+        [-0.49982086145305066, -0.8657151267195273, 0.0],
+        [-0.49998113368069613, -0.8659927263608515, 2.0],
+    ];
+    let z = Some([0.0, 0.0, 1.0]);
+    let tp = how(TanVariant::ConstrainedL1, Side::Outer);
+    let r = run(&q.concat(), &params(z, Some(1.0101108039571378)), &tp).unwrap();
+    assert!(r.max_violation <= 1e-12 && r.optimality == Optimality::Global, "{r:?}");
+
+    let mut u = random(21);
+    let (mut fits, mut none) = (0, 0);
+    for k in 0..150 {
+        let (n, form) = (6 + k % 13, [1e-3, 1e-4, 2e-3][k % 3]);
+        let arc = [TAU, 4.0, 2.0][k / 3 % 3];
+        let (mut q, mut flat) = (Vec::new(), Vec::new());
+        for _ in 0..n {
+            let (a, r) = (arc * u(), R + form * (u() - 0.5));
+            flat.push([r * a.cos(), r * a.sin()]);
+            q.extend(place(r * a.cos(), r * a.sin(), 0.03 * u()));
+        }
+        let side = Side::ALL[k % 2];
+        let v = TanVariant::ALL[k / 2 % 3];
+        // A gauge that fits about a random place a little off the middle, by 1 um.
+        let c = [form * (u() - 0.5), form * (u() - 0.5)];
+        let rho = flat.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1]));
+        let gauge =
+            if side == Side::Inner { rho.fold(f64::INFINITY, f64::min) - 1e-6 } else { rho.fold(0.0, f64::max) + 1e-6 };
+        match run(&q, &params(Some(D), Some(gauge)), &how(v, side)) {
+            Ok(r) => {
+                fits += 1;
+                assert!(r.max_violation <= 1e-12);
+            }
+            // The optimum may lie at the edge of the region, or in the open.
+            Err(FitError::UnboundedEnvelope { .. } | FitError::Undefined { reason: "no_contact" }) => none += 1,
+            // The start is the least-squares cylinder, which can be far from this place on short arcs.
+            Err(FitError::Undefined { reason: "no_feasible_tangent" }) if arc < TAU => none += 1,
+            Err(e) => panic!("{k} {n} {form:e} {arc} {side:?} {v:?}: {e}"),
+        }
+    }
+    assert!(fits > 70, "{fits} {none}");
+}
+
+/// Form of 10 nm and the usual tolerance of a picometre: the tolerance does not stand in the way of a proof.
+#[test]
+fn precise_parts_with_a_gauge_are_proven() {
+    let mut u = random(5);
+    for form in [1e-8, 1e-7] {
+        for k in 0..24 {
+            let mut q = Vec::new();
+            for i in 0..36 {
+                let (a, r) = (TAU * f64::from(i) / 36.0, R + form * (u() - 0.5));
+                q.extend(place(r * a.cos(), r * a.sin(), 0.03 * u()));
+            }
+            let (side, v) = (Side::ALL[k % 2], TanVariant::ALL[k / 2 % 3]);
+            let gauge = if side == Side::Inner { R - 0.6 * form } else { R + 0.6 * form };
+            match run(&q, &params(Some(D), Some(gauge)), &how(v, side)) {
+                Ok(r) => assert!(r.optimality == Optimality::Global, "{form:e} {k} {v:?} {side:?} {:?}", r.lower_bound),
+                Err(FitError::Undefined { reason: "no_contact" }) => {}
+                Err(e) => panic!("{form:e} {k} {v:?} {side:?}: {e}"),
+            }
+        }
+    }
+}
+
+/// With clearance the sum about a shaft has many near-optima around the ring.
+#[test]
+fn clearance_is_proven() {
+    for (clearance, r) in [(0.01, 1.0), (0.03, 1.0), (0.03, 10.0)] {
+        let q: Vec<f64> = lobed(4, 72, 1e-5).chunks(3).flat_map(|p| [p[0] * r, p[1] * r, p[2] * r]).collect();
+        let t0 = std::time::Instant::now();
+        let gauge = R * r * (1.0 + clearance);
+        let m = run(&q, &params(Some(D), Some(gauge)), &how(TanVariant::ConstrainedL1, Side::Outer)).unwrap();
+        eprintln!("{clearance} {r}: {:?} {:?} {:e}", t0.elapsed(), m.optimality, m.objective);
+        assert_eq!(m.optimality, Optimality::Global, "{clearance} {r}");
+    }
+}

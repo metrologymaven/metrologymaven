@@ -26,15 +26,21 @@
 //! 5. **Starts.** The least-squares axis; `starts - 1` axes whose crossings are moved by up to the form,
 //!    drawn from the stream [`STREAM`] of the caller's seed; for the free minimax also the axis of the
 //!    minimum zone, for a given radius also that of the largest inscribed or the smallest circumscribed
-//!    cylinder.
+//!    cylinder, as fitted and as `radial` finds it. A descent that ends with a point on the wrong side goes
+//!    on with a larger penalty for it, twice.
 //! 6. **Given radius** (REQ-004). When the largest inscribed cylinder is proven to be smaller than it (bore),
 //!    or the smallest circumscribed one to be larger (shaft), by more than `side_tol`, there is no such
 //!    cylinder: [`FitError::Undefined`] `no_feasible_tangent`. An axis whose points stand on the wrong side
-//!    by more than `side_tol` is no candidate; with no other the fit is [`FitError::SideViolation`].
+//!    by more than `side_tol` is no candidate. With no other, and a fixed direction, the search of rule 7
+//!    looks for any; when it shows that there is none within [`REACH`], that is `no_feasible_tangent` too.
+//!    Else the fit is [`FitError::SideViolation`]: none was found. A point on the wrong side has the depth 0
+//!    in every objective.
 //! 7. **Proof.** Every start is evidence only. The minimax with free radius and direction is the minimum
 //!    zone, whose lower bound (`mz_cyl`) stands for it. With a fixed direction a branch and bound (`global`)
-//!    over the square of half side [`REACH`] of the radius shows that nothing is lower by more than
-//!    [`REL_TOL`] of the objective; what it finds instead is another start, at most [`MAX_RESCUES`] times.
+//!    over the square of half side [`REACH`] of the radius shows that no cylinder with every point on the
+//!    right side is lower by more than [`COARSE_TOL`] of the objective, then [`REL_TOL`]; what it finds instead is another start, at most [`MAX_RESCUES`] times.
+//!    A result that itself uses `side_tol`, by more than [`REL_TOL`] of its largest depth, is not proven.
+//!    **Every proof is about the axes within [`REACH`] of the start axis**, not about those farther off.
 //!    For a sum with a free direction, and for a given radius with one, there is **no proof**.
 //! 8. **Flags.** `optimality` is [`Optimality::Global`] when the remaining gap is at most [`PROVEN`] of the
 //!    objective, else [`Optimality::StrictLocal`] with `local_optimum_only`; the [`Fit`] trait refuses that
@@ -58,11 +64,12 @@ use crate::contract::{
     FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, StopReason, Weights, V3,
 };
 use crate::mic_cirsph::MicParams;
-use crate::radial::{AxisFrame, Cloud};
+use crate::mic_tr::K2;
+use crate::radial::{AxisFrame, Cloud, Goal, Radial, Region, Shape};
 use crate::tan_plane::{Optimality, TAN_PARAMS, TAN_RESULT};
 use crate::tan_rock::{check_defined, rock_report, CandidateSet, RockReport, TanVariant};
 use crate::{init, ls_cyl, mcc_cyl, mic_cyl, mz_cyl};
-use global::Proof;
+use global::{Budget, Proof};
 use step::{Axis, Problem};
 
 /// Version of the three algorithms.
@@ -78,6 +85,11 @@ pub const DEFAULT_SEED: u64 = 0;
 pub const REACH: f64 = 0.5;
 /// Largest gap that rule 7 leaves with a fixed direction, as a fraction of the objective.
 pub const REL_TOL: f64 = 1e-6;
+/// The gap that is sought first: with clearance many axes are nearly as good, and the smaller one can be out
+/// of reach.
+pub const COARSE_TOL: f64 = 1e-4;
+/// Weights of the penalty for points on the wrong side, one after the other.
+const PENALTIES: [f64; 3] = [10.0, 1e3, 1e5];
 /// Largest gap of a proven result, as a fraction of the objective (rule 8): the bound of the minimum zone is
 /// sought to 1e-4.
 pub const PROVEN: f64 = 2e-4;
@@ -152,13 +164,14 @@ pub struct TanCylinderResult {
     pub feature: FittedFeature,
     /// Metres, or square metres for L2.
     pub objective: f64,
-    /// The objective of no cylinder is below this, as far as is proven; `None` without a proof.
+    /// No cylinder with every point on the right side and its axis within [`REACH`] of the start axis has an
+    /// objective below this, as far as is proven; `None` without a proof.
     pub lower_bound: Option<f64>,
     /// Depth of every point, metres.
     pub depths: Vec<f64>,
     pub contacts: Vec<u32>,
     pub max_violation: f64,
-    /// [`Optimality::Global`] or [`Optimality::StrictLocal`].
+    /// [`Optimality::Global`], within the region of `lower_bound`, or [`Optimality::StrictLocal`].
     pub optimality: Optimality,
     /// The optimum is not proven.
     pub local_optimum_only: bool,
@@ -408,7 +421,7 @@ pub fn fit_tan_cylinder(
     let k = f64::from_bits(form.to_bits() & 0x7ff0_0000_0000_0000);
     let reach = REACH * set.r;
 
-    let mut starts = vec![zero];
+    let mut starts = vec![zero.clone()];
     let mut cursor = Cursor::new(Address { seed: seed.unwrap_or(DEFAULT_SEED), stream: STREAM }, 0);
     for _ in 1..tp.starts {
         starts.push((0..prob.m).map(|_| form * (2.0 * cursor.uniform_f64() - 1.0)).collect());
@@ -416,6 +429,16 @@ pub fn fit_tan_cylinder(
     if let Some(r0) = params.fixed_radius() {
         if let Some(f) = room(pts, params, (side, r0, tp.side_tol), seed)? {
             starts.extend(set.crossings(&f)?);
+        }
+        if !set.held {
+            // The fit above fails on some sound points; this one proves nothing and needs no vertex.
+            let (goal, region) = match side {
+                Side::Inner => (Goal::Inner, Some(Region { centre: [0.0; 3], inradius: K2 * reach })),
+                Side::Outer => (Goal::Outer, None),
+            };
+            if let Ok(f) = (Radial { shape: Shape::Axis(&set.cloud), goal, region }).best(&zero) {
+                starts.push(f.x);
+            }
         }
     }
     let free_minimax = variant == TanVariant::ExternalMinimax && radius.is_none() && !set.held;
@@ -441,7 +464,15 @@ pub fn fit_tan_cylinder(
     let mut worst: Option<Axis> = None;
     let mut take = |x: &[f64], found: &mut Vec<(f64, Axis)>| -> Result<(), FitError> {
         // A start on a point gives nothing; the others go on.
-        let Ok(a) = prob.descend(x, k, reach) else { return Ok(()) };
+        let [first, more @ ..] = PENALTIES;
+        let Ok(mut a) = prob.descend(x, k, reach, first) else { return Ok(()) };
+        for w in more {
+            if a.out <= side_tol {
+                break;
+            }
+            let Ok(b) = prob.descend(&a.x, k, reach, w) else { break };
+            a = b;
+        }
         if a.out <= side_tol {
             found.push((prob.value(&a)?, a));
         } else if worst.as_ref().is_none_or(|w| a.out < w.out) {
@@ -464,17 +495,36 @@ pub fn fit_tan_cylinder(
     };
     let mut proven_to = None;
     if set.held {
-        for _ in 0..=MAX_RESCUES {
-            let Some((value, _)) = best(&found).and_then(|i| found.get(i)) else { break };
+        let mut left = Budget::new();
+        if found.is_empty() {
+            match global::search(&prob, f64::INFINITY, k, reach, side_tol, &mut left)? {
+                Proof::Passed => return Err(FitError::Undefined { reason: "no_feasible_tangent" }),
+                Proof::Better(x) => {
+                    take(&x, &mut found)?;
+                    if found.is_empty() {
+                        let a = prob.axis(&x)?;
+                        found.push((prob.value(&a)?, a));
+                    }
+                }
+                Proof::Open => {}
+            }
+        }
+        let (mut wants, mut rescues) = ([COARSE_TOL, REL_TOL].into_iter().peekable(), 0);
+        while let (Some(want), Some((value, _))) = (wants.peek(), best(&found).and_then(|i| found.get(i))) {
             let value = *value;
-            let tol = total_max(REL_TOL * value, nothing)?;
-            match global::search(&prob, value, tol, k, reach, side_tol)? {
+            let tol = total_max(want * value, nothing)?;
+            match global::search(&prob, value - tol, k, reach, 0.0, &mut left)? {
                 Proof::Passed => {
                     proven_to = Some(value - tol);
-                    break;
+                    wants.next();
+                    // The finer proof is worth a part of the time only.
+                    left.cells = left.cells.min(global::FINE_CELLS);
                 }
-                Proof::Better(x) => take(&x, &mut found)?,
-                Proof::Open => break,
+                Proof::Better(x) if rescues < MAX_RESCUES => {
+                    rescues += 1;
+                    take(&x, &mut found)?;
+                }
+                Proof::Better(_) | Proof::Open => break,
             }
         }
     }
@@ -511,19 +561,21 @@ pub fn fit_tan_cylinder(
     sets.retain(|s| !s.contacts.is_empty());
     let contacts: Vec<u32> = (0u32..).zip(&axis.t).filter(|(_, t)| **t <= touch).map(|(i, _)| i).collect();
     let feature = set.feature(&axis)?;
-    if sets.is_empty() {
+    if contacts.is_empty() {
         return Err(FitError::Undefined { reason: "no_contact" });
     }
     let rock = rock_report(&sets, tp.rock_tol)?;
     let objective = metres(value);
     let lower_bound = match (proven_to, lower_bound) {
-        (Some(v), _) => Some(total_max(metres(v), 0.0)?),
+        (Some(v), _) => Some(f::total_min(total_max(metres(v), 0.0)?, objective)?),
         (None, Some(low)) => Some(f::total_min(low, objective)?),
         // Nothing is below 0.
         (None, None) => (value <= nothing).then_some(0.0),
     };
     let gap = lower_bound.map(|low| objective - low);
-    let proven = gap.is_some_and(|g| g <= PROVEN * objective || g <= metres(nothing));
+    // A result that owes its place to the tolerance is not one of those that the proof is about.
+    let clean = axis.out <= total_max(floor, REL_TOL * axis.deep)?;
+    let proven = clean && gap.is_some_and(|g| g <= PROVEN * objective || g <= metres(nothing));
     let depths = axis.t.iter().map(|t| map.inverse_length(*t)).collect::<Result<Vec<_>, _>>()?;
     Ok(TanCylinderResult {
         algorithm: algorithm_id(variant),
