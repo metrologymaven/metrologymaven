@@ -256,6 +256,8 @@ pub enum NotConvergedReason {
     JacobiSweeps,
     /// The duality gap of a convex envelope fit is above its limit (`mcc_cvx`).
     DualityGap,
+    /// The part is so large that the rounding of its coordinates alone is above that limit.
+    RoundingAboveLimit,
 }
 
 impl NotConvergedReason {
@@ -266,6 +268,7 @@ impl NotConvergedReason {
             NotConvergedReason::TrialsExhausted => "trials_exhausted",
             NotConvergedReason::JacobiSweeps => "jacobi_sweeps",
             NotConvergedReason::DualityGap => "duality_gap",
+            NotConvergedReason::RoundingAboveLimit => "rounding_above_limit",
         }
     }
 }

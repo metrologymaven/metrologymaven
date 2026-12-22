@@ -10,7 +10,7 @@ use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
 use crate::shape::feature_keys;
-use crate::{commands, more, obj, reject, text, FitCommand, FEATURE_FITTED};
+use crate::{commands, more, obj, proof, reject, text, FitCommand, FEATURE_FITTED};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 const REJECT_SINCE: &str = "2026-12-22";
@@ -244,6 +244,7 @@ fn result_schema(c: &FitCommand) -> CValue {
         ("feature", feature),
         ("output_digest", digest("The digest of the exact result of the kernel.")),
         ("stats", stats),
+        proof::schema(),
     ];
     if c.plane {
         let frame = vec![
@@ -272,7 +273,7 @@ pub fn cond(p: Primitive) -> &'static str {
 }
 
 /// What `cond` is for a zone or an envelope.
-const CONTACT_COND: &str = "Estimated condition number of the equations of the deciding points; 0 when none was needed. 1 is best and large is bad.";
+const CONTACT_COND: &str = "Estimated condition number of the equations of the deciding points; 0 when it was not computed, because the result has no certified equations. 1 is best and large is bad.";
 
 /// An angle in radians.
 pub fn angle() -> CValue {

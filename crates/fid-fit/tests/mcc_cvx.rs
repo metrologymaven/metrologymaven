@@ -237,3 +237,67 @@ fn lobed_rings_have_a_proven_circle() {
         }
     }
 }
+
+/// `n` even steps around a circle from the angle `phase`.
+fn ring(n: u32, phase: f64) -> Vec<f64> {
+    let at = |i: u32| std::f64::consts::TAU * f64::from(i) / f64::from(n) + phase;
+    (0..n).flat_map(|i| [0.01 * at(i).cos() + 0.003, 0.01 * at(i).sin() - 0.002, 0.0]).collect()
+}
+
+/// Points that all lie on the smallest circle or ball, at every phase: many subsets have it, up to
+/// rounding, and some of them have their centre outside themselves.
+#[test]
+fn rings_and_boxes_at_every_phase() {
+    for n in 3..=36u32 {
+        for k in 0..100u32 {
+            let q = ring(n, 0.0777 * f64::from(k));
+            let m = fit_mcc_circle2d(&PointsView::new(&q, None).unwrap(), &params());
+            let m = m.unwrap_or_else(|e| panic!("{n} {k}: {e}"));
+            assert!((centre_radius(&m.feature).1 - 0.01).abs() < 1e-15 && m.duality_gap <= GAP_TOL, "{n} {k}");
+        }
+    }
+    for k in 0..300u32 {
+        let (a, b) = (0.0777 * f64::from(k), 0.0313 * f64::from(k));
+        let mut q = Vec::new();
+        for i in 0..8u32 {
+            let s = |j: u32, x: f64| if i >> j & 1 == 1 { x } else { -x };
+            let (x, y, z) = (s(0, 0.003), s(1, 0.004), s(2, 0.012));
+            let (x, y) = (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+            q.extend([x, y * b.cos() - z * b.sin(), y * b.sin() + z * b.cos()]);
+        }
+        let m = fit_mcc_sphere(&PointsView::new(&q, None).unwrap(), &params()).unwrap_or_else(|e| panic!("{k}: {e}"));
+        assert!((centre_radius(&m.feature).1 - 0.013).abs() < 1e-15, "{k}");
+    }
+    let q = [0.0, 1.0, 0.0, 0.0, 2.0, 0.0, -3.0, 2.0, 0.0, -1.0, 1.0, 0.0, -1.0, 3.0, 0.0];
+    fit_mcc_circle2d(&PointsView::new(&q, None).unwrap(), &params()).unwrap();
+}
+
+/// The gap of 1e-12 m that the spec asks for is below the rounding of a part of 100 m.
+#[test]
+fn a_huge_part_is_refused_by_its_size() {
+    let q: Vec<f64> = ring(12, 0.3).iter().map(|x| 1e4 * x).collect();
+    let e = fit_mcc_circle2d(&PointsView::new(&q, None).unwrap(), &params()).unwrap_err();
+    assert!(e.to_string().contains("rounding_above_limit"), "{e}");
+}
+
+/// A place that was probed many times decides nothing more than once, wherever its copies stand.
+#[test]
+fn repeated_contacts() {
+    for (copies, twins) in (1..=9).flat_map(|c| [1, 4, 5, 9].map(|t| (c, t))) {
+        for turn in 0..copies + twins + 3 {
+            let flat = [[0.0, 0.004, 0.0], [0.002, -0.003, 0.0], [0.0, 0.0, 0.0]];
+            let solid = [[0.0, 0.004, 0.0], [0.002, -0.003, 0.001], [0.0, 0.0, 0.002]];
+            for (dim, rest) in [(2, flat), (3, solid)] {
+                let mut p = vec![[0.01, 0.0, 0.0]; copies];
+                p.extend(vec![[-0.01, 0.0, 0.0]; twins]);
+                p.extend(rest);
+                p.rotate_left(turn);
+                let q: Vec<f64> = p.into_iter().flatten().collect();
+                let pts = PointsView::new(&q, None).unwrap();
+                let m = if dim == 2 { fit_mcc_circle2d(&pts, &params()) } else { fit_mcc_sphere(&pts, &params()) };
+                let m = m.unwrap_or_else(|e| panic!("{dim} {copies} {twins} {turn}: {e}"));
+                assert!((centre_radius(&m.feature).1 - 0.01).abs() < 1e-15, "{dim} {copies} {twins} {turn}");
+            }
+        }
+    }
+}

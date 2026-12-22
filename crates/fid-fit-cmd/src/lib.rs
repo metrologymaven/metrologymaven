@@ -42,6 +42,7 @@
 pub mod defs;
 pub mod more;
 mod outline;
+pub mod proof;
 pub mod reject;
 pub mod shape;
 mod tangent;
@@ -512,6 +513,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         let short = r.iter().filter(|(k, _)| *k != "excluded").map(|(k, v)| (k.clone(), v.clone())).collect();
         out.insert("rejection".to_string(), CValue::Obj(short));
     }
+    out.insert("optimum".to_string(), proof::words(value));
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
     Ok(CValue::Obj(out))

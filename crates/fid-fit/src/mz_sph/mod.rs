@@ -31,8 +31,10 @@
 //! 7. **Result** (REQ-003). Centre, radii and width of the certificate's recomputed vertex, the mean
 //!    sphere as the feature, residuals `rho_i - r_mid`. A point outside the zone by more than
 //!    [`SIDE_TOL`] is `SideViolation`.
-//! 8. **Global proof** (`global`). A search over the centres within a radius of the least-squares one
-//!    for a zone narrower by more than [`GAP`] of the width, which is the `gap` of the result. Agreement
+//! 8. **Global proof** (`global`). A search over the centres within a radius of the least-squares one,
+//!    along each axis, and over no others,
+//!    for a zone narrower by more than [`GAP`] of the width (at least [`GAP_FLOOR`] of the radius), which is
+//!    the `gap` of the result. Agreement
 //!    of the starts would be evidence only. `local_optimum_only` is set when the search finds a better
 //!    centre that rule 9 cannot use, or ends at its limits; the [`Fit`] trait refuses such a fit
 //!    ([`FitError::FlaggedFit`]).
@@ -86,7 +88,10 @@ pub const WORKING_ADD: usize = 64;
 /// Largest working set: the conic solver takes 20 000 columns, two rows per point.
 pub const WORKING_CAP: usize = 8192;
 /// The `gap` that rule 8 proves, as a fraction of the width.
-pub const GAP: f64 = 0.01;
+pub const GAP: f64 = 1e-6;
+/// The smallest `gap` that rule 8 asks for, as a fraction of the radius: the rounding of the
+/// distances and that by which `radial` takes a point as deciding, on both sides.
+pub const GAP_FLOOR: f64 = 256.0 * f64::EPSILON;
 /// Most better centres that are followed (rule 9).
 pub const MAX_RESCUES: usize = 8;
 /// Most rounds (rule 6).
@@ -393,7 +398,7 @@ pub fn fit_mz_sphere(
         zone = solve(q, c0, r_ls, (hi, lo), seed.unwrap_or(DEFAULT_SEED), extra)?;
         // Rule 8, and rule 9 from every better centre.
         for _ in 0..=MAX_RESCUES {
-            tol = GAP * zone.width;
+            tol = f::total_max(GAP * zone.width, GAP_FLOOR * zone.ro)?;
             let s = global::search(&global::Claim {
                 q,
                 c: zone.c,

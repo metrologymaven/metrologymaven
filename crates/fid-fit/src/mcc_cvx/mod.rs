@@ -35,7 +35,8 @@
 //!    `w_k = q_k - c` (the variance identity), so the square root of the right side is a lower
 //!    bound of every enclosing radius. `gap = max_i |q_i - c| - ` that bound, plus
 //!    `64 EPSILON (r + max |c_j|)` for the rounding of both. A gap above [`GAP_TOL`] (metres) is
-//!    `NotConverged`.
+//!    `NotConverged`; when the rounding alone is above it, as for a radius beyond some 35 to 70 m, the
+//!    reason is `rounding_above_limit`.
 //! 7. **Result.** The radius is recomputed from the contacts (their largest distance from the
 //!    centre). A point outside by more than [`INSIDE_TOL`] is `SideViolation`.
 //!
@@ -273,8 +274,9 @@ fn exchange(q: &[f64], dim: usize, first: &[u32]) -> Result<(Ball, Vec<f64>, usi
     Err(FitError::NotConverged { iterations: MAX_EXCHANGES, reason: NotConvergedReason::MaxIter, last: None })
 }
 
-/// Rule 6, in scaled units: the multipliers and the gap below the enclosing radius `ub`.
-fn duality(q: &[f64], ball: &Ball, ub: f64) -> Result<(Vec<f64>, f64), FitError> {
+/// Rule 6, in scaled units: the multipliers, the gap below the enclosing radius `ub`, and the part of it
+/// that is rounding.
+fn duality(q: &[f64], ball: &Ball, ub: f64) -> Result<(Vec<f64>, f64, f64), FitError> {
     let mut l = alloc(ball.weights.len())?;
     for &w in &ball.weights {
         l.push(if w > 0.0 { w } else { 0.0 });
@@ -299,8 +301,8 @@ fn duality(q: &[f64], ball: &Ball, ub: f64) -> Result<(Vec<f64>, f64), FitError>
     for x in ball.c {
         cmax = f::total_max(cmax, x.abs())?;
     }
-    let gap = f::total_max(ub - f::sqrt(lb2)?, 0.0)? + (64.0 * f64::EPSILON) * (ub + cmax);
-    Ok((l, gap))
+    let rounding = (64.0 * f64::EPSILON) * (ub + cmax);
+    Ok((l, f::total_max(ub - f::sqrt(lb2)?, 0.0)? + rounding, rounding))
 }
 
 /// A smallest enclosing ball in the coordinates of its points.
@@ -314,7 +316,7 @@ pub(crate) struct Enclosed {
 pub(crate) fn enclosing(q: &[f64], dim: usize) -> Result<Enclosed, FitError> {
     let first = cone::solve(q, dim)?.unwrap_or(vec![0, largest(&distances(q, point(q, 0)?)?)?.0 as u32]);
     let (ball, d, _) = exchange(q, dim, &first)?;
-    let (_, gap) = duality(q, &ball, largest(&d)?.1)?;
+    let (_, gap, _) = duality(q, &ball, largest(&d)?.1)?;
     Ok(Enclosed { centre: ball.c, contacts: ball.set, gap })
 }
 
@@ -333,14 +335,12 @@ fn run(prim: Primitive, view: &PointsView<'_>, params: &FitParams) -> Result<Mcc
     };
     let (ball, d, exchanges) = exchange(q, dim, &first)?;
     let (_, ub) = largest(&d)?;
-    let (multipliers, gap) = duality(q, &ball, ub)?;
+    let (multipliers, gap, rounding) = duality(q, &ball, ub)?;
     let duality_gap = map.inverse_length(gap)?;
     if f::total_cmp(duality_gap, GAP_TOL)? == Ordering::Greater {
-        return Err(FitError::NotConverged {
-            iterations: exchanges,
-            reason: NotConvergedReason::DualityGap,
-            last: None,
-        });
+        let too_large = f::total_cmp(map.inverse_length(rounding)?, GAP_TOL)? == Ordering::Greater;
+        let reason = if too_large { NotConvergedReason::RoundingAboveLimit } else { NotConvergedReason::DualityGap };
+        return Err(FitError::NotConverged { iterations: exchanges, reason, last: None });
     }
 
     let mut r = 0.0;

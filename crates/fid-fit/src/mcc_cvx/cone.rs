@@ -39,7 +39,7 @@ fn chosen(q: &[f64], dim: usize) -> Result<Vec<u32>, FitError> {
     Ok(set)
 }
 
-/// The at most `dim + 2` points of largest multiplier, ties by index; `None` when the solver
+/// The at most `dim + 2` points of largest multiplier, no two of them equal, ties by index; `None` when the solver
 /// gives no solution.
 pub(super) fn solve(q: &[f64], dim: usize) -> Result<Option<Vec<u32>>, FitError> {
     let ids = chosen(q, dim)?;
@@ -69,7 +69,22 @@ pub(super) fn solve(q: &[f64], dim: usize) -> Result<Option<Vec<u32>>, FitError>
     let mut order: Vec<(f64, u32)> = alloc(m)?;
     order.extend(sol.y.chunks_exact(w).zip(&ids).map(|(y, &i)| (y[0], i)));
     order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    Ok(Some(order.iter().take(dim + 2).map(|&(_, i)| i).collect()))
+    // Copies of one point share its multiplier; one of them stands for all.
+    let mut top: Vec<u32> = alloc(dim + 2)?;
+    for (_, i) in order {
+        let p = super::point(q, i)?;
+        let mut copy = false;
+        for &j in &top {
+            copy |= super::point(q, j)? == p;
+        }
+        if !copy {
+            top.push(i);
+        }
+        if top.len() == dim + 2 {
+            break;
+        }
+    }
+    Ok(Some(top))
 }
 
 #[cfg(test)]

@@ -529,7 +529,7 @@ fn result_schema() -> CValue {
     );
     let stats = defs::stats_schema("the distance of a kept point, as in the result of the command of the fit");
     object(
-        &["algorithm", "diagnostics", "digest", "element", "feature", "output_digest", "rejection", "stats"],
+        &["algorithm", "diagnostics", "digest", "element", "feature", "optimum", "output_digest", "rejection", "stats"],
         vec![
             ("algorithm", described("string", "The algorithm ID of the fit.")),
             ("certificate", saying(nullable(certificate), "What proves a zone or an envelope.")),
@@ -540,6 +540,7 @@ fn result_schema() -> CValue {
             ("frame", saying(frame, "The coordinates of a fit in a plane.")),
             ("local_optimum_only", described("boolean", "A better fit could not be ruled out.")),
             ("off_plane", saying(off, "How far all points of the input lie from the projection plane.")),
+            crate::proof::schema(),
             ("output_digest", digest("The digest of the exact result of the kernel.")),
             ("rejection", rejection_schema()),
             ("stats", stats),
