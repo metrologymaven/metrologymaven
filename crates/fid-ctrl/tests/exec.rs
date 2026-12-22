@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const T: Duration = Duration::from_secs(20);
+/// How long the session holds the send of `align.run_bestfit@2`.
+const HELD: Duration = Duration::from_millis(400);
 
 /// What reached the bus: purpose, command, dry run.
 type Sent = Arc<Mutex<Vec<(Purpose, String, bool)>>>;
@@ -57,7 +59,7 @@ impl BusTransport for FakeSession {
             }
             // Not a session that keeps to the contract: it holds the send as long as the command runs.
             "align.run_bestfit@2" => {
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(HELD);
                 self.journal.lock().unwrap().push(id.clone());
                 Envelope::bare(&id, Outcome::Computed)
             }
@@ -352,17 +354,20 @@ fn a_client_that_waits_for_its_job_is_not_idle() {
 /// session holds the send for longer than the idle timeout.
 #[test]
 fn a_client_that_waits_for_a_held_send_is_not_idle() {
-    let short = |c: &mut Config| c.idle_timeout = Duration::from_millis(100);
+    let short = |c: &mut Config| c.idle_timeout = HELD / 2;
     let app = app_with("held", manifest().as_bytes(), PrincipalKind::Agent, short);
-    let mut t = app.track();
-    let id = t.submit(cmd("align.run_bestfit@2"), obj(&[]), T).unwrap();
-    assert_eq!(end(&mut t, id).outcome, Outcome::Computed);
+    // The worker may or may not have looked before the request comes, so one connection shows little.
+    for _ in 0..30 {
+        let mut t = app.track();
+        let id = t.submit(cmd("align.run_bestfit@2"), obj(&[]), T).unwrap();
+        assert_eq!(end(&mut t, id).outcome, Outcome::Computed);
+    }
 }
 
 /// Nobody answers any more on a connection whose session failed, so it is not kept open for an answer.
 #[test]
 fn a_connection_whose_session_failed_ends_with_the_idle_timeout() {
-    let short = |c: &mut Config| c.idle_timeout = Duration::from_millis(200);
+    let short = |c: &mut Config| c.idle_timeout = Duration::from_secs(1);
     let app = app_with("failed", manifest().as_bytes(), PrincipalKind::Agent, short);
     let mut t = app.track();
     t.submit_dry_run(cmd("project.list_features@1"), obj(&[]), T).unwrap();
