@@ -4,6 +4,13 @@
 //! of the fixed scan. The overlap and the residuals of the report are of the same sample at the pose
 //! the loop returned.
 //!
+//! # Two runs
+//!
+//! With a correspondence limit above the overlap distance the points outside the overlap still find a
+//! partner at the edge of the fixed scan and pull on it. Such a limit is for finding the way from a
+//! poor start; a second run with the overlap distance as the limit starts from that pose, and the
+//! report is of the second run. What the first run ended with is only its start.
+//!
 //! In the report the fixed scan is scan 0 with the identity pose and the moving scan is scan 1. The
 //! moving scan may be in another frame when a start pose is given; the report then names the version
 //! of it with the fixed scan's frame and unchanged coordinates.
@@ -12,14 +19,12 @@
 //!
 //! The overlap distance is [`SPACING_FACTOR`] times the median distance of a point of the fixed scan to
 //! its nearest neighbour, over a stride sample of [`SPACING_SAMPLES`] points. The maximum correspondence
-//! distance is the overlap distance: without a limit the points outside the overlap would pull on the
-//! edge of the fixed scan. A start further off than that needs a larger limit, whose result is best
-//! registered again with the default one.
+//! distance is [`COARSE_LIMIT_M`], but not below the overlap distance.
 use super::report::{write_registered, NewCloudVersion, PairResiduals, PairStat, RegistrationReport, SolverSummary};
 use super::target::{overlap_fraction, stride_sample, CloudProjection, OrientedCloudTarget, RegError};
 use super::{graph::pair_graph, graph::ScanInput};
 use fid_align_solve::{
-    bestfit, validate, BestfitError, BestfitParams, FitStatus, FrameContext, LockFrameRef, OrientedFoot,
+    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, FrameContext, LockFrameRef, OrientedFoot,
     OrientedReference, Reference, Scope, StopCriteria, Threshold, WeightSpec,
 };
 pub use fid_align_solve::{Dof, DofLocks, Metric};
@@ -33,6 +38,8 @@ use std::sync::atomic::AtomicBool;
 
 pub const SPACING_FACTOR: f64 = 3.;
 pub const SPACING_SAMPLES: u64 = 10_000;
+/// The default of global registration too.
+pub const COARSE_LIMIT_M: f64 = 0.005;
 
 impl OrientedReference for OrientedCloudTarget {
     fn frame(&self) -> FrameRef {
@@ -61,7 +68,7 @@ pub struct Params {
     /// needs both scans in one frame.
     pub start: Option<Rigid>,
     pub metric: Metric,
-    /// Metres; `None` is the overlap distance.
+    /// Metres; `None` is [`COARSE_LIMIT_M`] or the overlap distance if that is larger.
     pub max_corr_distance: Option<f64>,
     pub max_samples: u64,
     /// Metres; `None` follows from the point spacing of the fixed scan.
@@ -122,8 +129,9 @@ impl From<BestfitError> for PairError {
 #[derive(Debug)]
 pub struct PairRegistered {
     pub report: RegistrationReport,
-    /// The registered moving scan; `None` when the solver did not converge and that was not accepted.
-    pub version: Option<NewCloudVersion>,
+    /// The registered moving and fixed scan; `None` when the solver did not converge and that was not
+    /// accepted. The fixed scan keeps its coordinates.
+    pub versions: Option<[NewCloudVersion; 2]>,
     pub overlap_distance: f64,
     pub max_corr_distance: f64,
     /// Codes of what ALN warned about: `ill_conditioned` or `unobservable_dof` when the shapes in the
@@ -190,34 +198,38 @@ pub fn register_pair(
         Some(d) => d,
         None => default_distance(fixed.cloud)?,
     };
-    let limit = params.max_corr_distance.unwrap_or(d);
+    let coarse = params.max_corr_distance.unwrap_or(if d > COARSE_LIMIT_M { d } else { COARSE_LIMIT_M });
 
     let sample = stride_sample(cloud.len(), params.max_samples)?;
     let rows: Vec<[f64; 3]> = sample.map(|i| cloud.point(i).ok_or(RegError::Inconsistent)).collect::<Result<_, _>>()?;
     let points = PointSet::from_points(frame, &rows).map_err(|_| RegError::Inconsistent)?;
     let tree = FrameTree::new();
     let context = FrameContext { tree: &tree, parent: FrameId::WORLD };
-    let start = params.start.unwrap_or(Rigid::IDENTITY);
-    let constraints =
-        validate(params.locks, LockFrameRef::Parent, &context, &start, &WeightSpec::default(), rows.len())
-            .map_err(|error| BestfitError::Constraint { iteration: 0, error })?;
-    let fit = BestfitParams {
-        frame,
-        scope: Scope::GLOBAL,
-        metric: params.metric,
-        constraints: &constraints,
-        outlier: None,
-        stop: params.stop,
-        max_corr_distance: Some(limit),
-        threads: 1,
-        cond_threshold: Threshold::DEFAULT,
+    let run = |start: &Rigid, limit: f64| -> Result<(BestfitOutput, Rigid), PairError> {
+        let constraints =
+            validate(params.locks, LockFrameRef::Parent, &context, start, &WeightSpec::default(), rows.len())
+                .map_err(|error| BestfitError::Constraint { iteration: 0, error })?;
+        let fit = BestfitParams {
+            frame,
+            scope: Scope::GLOBAL,
+            metric: params.metric,
+            constraints: &constraints,
+            outlier: None,
+            stop: params.stop,
+            max_corr_distance: Some(limit),
+            threads: 1,
+            cond_threshold: Threshold::DEFAULT,
+        };
+        let out = bestfit(&points, Reference::Oriented(&target), &fit, &AtomicBool::new(false))?;
+        let pose = out.final_pose().or(out.not_converged_pose()).ok_or(RegError::Inconsistent)?.pose();
+        Ok((out, pose))
     };
-    let out = bestfit(&points, Reference::Oriented(&target), &fit, &AtomicBool::new(false))?;
-    let pose = match out.status() {
-        FitStatus::Ok => out.final_pose(),
-        FitStatus::NotConverged => out.not_converged_pose(),
-    };
-    let pose = pose.ok_or(RegError::Inconsistent)?.pose();
+    let mut limit = coarse;
+    let (mut out, mut pose) = run(&params.start.unwrap_or(Rigid::IDENTITY), limit)?;
+    if limit > d {
+        limit = d;
+        (out, pose) = run(&pose, limit)?;
+    }
 
     let overlap = overlap_fraction(cloud, &pose, &target, d, params.max_samples)?;
     let residuals = residuals(&rows, &pose, &target, limit)?;
@@ -241,8 +253,11 @@ pub fn register_pair(
     let poses = [Transform::Rigid(Rigid::IDENTITY), Transform::Rigid(pose)];
     let command = CommandId::parse("cloud.register_pair@1").map_err(|_| RegError::Inconsistent)?;
     let report = RegistrationReport::new(&command, &inputs, &poses, frame, &graph, solver)?;
-    let version = match write_registered(&inputs, &poses, &report, frame, params.accept_not_converged) {
-        Ok(versions) => versions.into_iter().nth(1),
+    let versions = match write_registered(&inputs, &poses, &report, frame, params.accept_not_converged) {
+        Ok(versions) => {
+            let [fixed, moving] = <[_; 2]>::try_from(versions).map_err(|_| RegError::Inconsistent)?;
+            Some([moving, fixed])
+        }
         Err(RegError::NotConverged { .. }) => None,
         Err(e) => return Err(e.into()),
     };
@@ -250,9 +265,9 @@ pub fn register_pair(
     let warnings = seen.warnings().iter().map(|w| w.code()).chain(out.warnings().iter().map(|w| w.code())).collect();
     Ok(PairRegistered {
         report,
-        version,
+        versions,
         overlap_distance: d,
-        max_corr_distance: limit,
+        max_corr_distance: coarse,
         warnings,
         condition_number: seen.condition_number(),
     })

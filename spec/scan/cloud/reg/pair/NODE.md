@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-cloud, fid-scan-cmd]
 satisfies: [REQ-SCAN.CLOUD.REG-001, REQ-SCAN.CLOUD.REG-002, REQ-SCAN.CLOUD.REG-003, REQ-SCAN.CLOUD.REG-005, REQ-SCAN.CLOUD.REG-007, REQ-SCAN.CLOUD.REG-008]
 covers: [PW.PCL.05]
 depends_on: [SCAN.CLOUD.REG.CTGT, SCAN.CLOUD.REG.RREP, ALN.BFIT.ICP.LOOP, ALN.BFIT.STOP, ALN.MODEL.ELEM, GEO.FRAME.XFORM]
@@ -78,11 +79,11 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 ## Open questions
 
 - If ALN later offers a general data-to-data alignment command, this command may become a thin wrapper over it (parent question).
-- As built: the command exists (`fid-scan-cloud` `reg::pair`, `fid-scan-cmd` `pair.rs`, tests `tests/pair.rs`) but the leaf is not flagged built because REQ-006, and with it AC-1, cannot hold on `three_scans_known` with 10 µm noise: its surface is quadratic and shallow, so a shift along it is made up for by a tilt. The least-squares covariance of the 121 shared points at that noise puts the standard deviation of the in-plane position above 0.3 m. Without noise the pose comes back within 1e-9 m and rad from a start 2 mm and 2 degrees off. On a synthetic part with bumps, 10 µm noise and that start, a 3 mm run followed by one with the default limit leaves no point more than 5 µm off. The fixture needs a surface that fixes all six motions.
-- As built: AC-2 asks for an overlap near 0.35; scans 1 and 0 of the fixture share 121 of 187 points (0.65).
-- As built: ALN does not warn about that fixture: the condition number is 1.3e6 and its unverified default threshold is 1e8. The command therefore always reports `condition_number` (14 for the bumpy part) beside the `warnings`.
 - As built: ALN could only align to a mesh or CAD faces. `Reference::Oriented` with the trait `OrientedReference` was added to `fid-align-solve` for the cloud target.
-- As built: the start pose is `rotation` (nine numbers by row) with `translation` in metres, or `alignment`; the stop criteria offered are `max_iterations`, `translation_tol` and `rotation_tol`. The default correspondence limit is the overlap distance. A larger limit lets points outside the overlap pull on the edge of the fixed scan, so its result should be registered once more with the default. Both scans need normals, for the overlap in both directions.
+- As built: the start pose is `rotation` (nine numbers by row) with `translation` in metres, or `alignment`; the stop criteria offered are `max_iterations`, `translation_tol` and `rotation_tol`. The default correspondence limit is 5 mm, as in global registration, but at least the overlap distance. A run that looks further than the overlap distance only finds the start of the reported run; it need not converge. Both scans need normals, for the overlap in both directions.
+- As built: tests `crates/fid-scan-cmd/tests/pair.rs`. On `two_scans_relief` with the default settings the worst of eight noise seeds was 0.9 µm at the point farthest off and 9e-6 rad; the design allows standard deviations of 0.2 µm and 3e-6, 6e-6 and 7e-6 rad about x, y and z.
+- As built: on `three_scans_known`, whose surface is shallow and quadratic, a shift is made up for by a tilt: with 10 µm noise the standard deviation of the in-plane position is above 0.3 m. ALN does not warn (condition number 1.3e6, unverified default threshold 1e8), so the command always reports `condition_number`; it is below 100 for the relief.
+- As built: the command returns the moving version first and the fixed one second. The performance budget was not measured, and a cancel is not seen while the solver runs.
 
 ## Children
 

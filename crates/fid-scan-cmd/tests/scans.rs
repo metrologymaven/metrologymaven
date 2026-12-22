@@ -110,6 +110,26 @@ fn registered_scans_make_one_sheet_and_so_does_their_merge() {
     replays(&p, start());
 }
 
+/// The everyday job: two scans, the second one 1.7 mm off, registered and meshed.
+#[test]
+fn a_registered_pair_makes_one_sheet() {
+    let mut p = start();
+    let shift = [0.001, -0.001, 0.001];
+    let c = p.cloud(id(2)).unwrap().data.as_ref().clone();
+    let moved: Vec<[f64; 3]> =
+        (0..c.len()).map(|i| c.point(i).unwrap()).map(|q| std::array::from_fn(|k| q[k] + shift[k])).collect();
+    let mut attrs = c.attributes().clone();
+    attrs.scan_origins.iter_mut().for_each(|o| o.1 = std::array::from_fn(|k| o.1[k] + shift[k]));
+    let moved = PointCloud::new(FRAME, PointBuffer::from_points(&moved), attrs).unwrap();
+    p.elements.insert(id(2), Element::Cloud(Box::new(Cloud::new(moved))));
+    let before = p.clone();
+    let pair = cli(&mut p, &format!("cloud register-pair --moving {} --fixed {}", id(2), id(1))).unwrap().0;
+    let line = format!("mesh polygonize-scans --scans {} {} {SETTINGS}", pair[0], pair[1]);
+    let mesh = cli(&mut p, &line).unwrap().0;
+    one_sheet(&p, mesh[0]);
+    replays(&p, before);
+}
+
 #[test]
 fn scans_that_are_not_registered_together_are_refused() {
     let mut p = start();

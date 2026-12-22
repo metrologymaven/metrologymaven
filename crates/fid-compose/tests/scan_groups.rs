@@ -72,8 +72,13 @@ fn imported_scans_register_merge_and_split_on_the_project_bus() {
         // One iteration is not enough: a report and no element.
         assert!(commit(&mut t, "cloud.register_pair@1", &pair(&[("max_iterations", V::Num(1.))])).is_empty());
         let placed = commit(&mut t, "cloud.register_pair@1", &pair(&[]));
-        assert_eq!(placed.len(), 1);
-        merged = commit(&mut t, "cloud.merge_clouds@1", &[("clouds", list(&[&scans[0], &placed[0]]))]);
+        assert_eq!(placed.len(), 2);
+        // Both scans of the pair in one mesh.
+        let settings = [("resolution", 0.0005), ("max_gap", 0.001), ("overlap_distance", 0.0003)];
+        let mut mesh: Vec<_> = settings.map(|(k, v)| (k, V::Num(v))).into();
+        mesh.extend([("scans", list(&[&placed[0], &placed[1]])), ("rule", text("local_noise"))]);
+        assert_eq!(commit(&mut t, "mesh.polygonize_scans@1", &mesh).len(), 1);
+        merged = commit(&mut t, "cloud.merge_clouds@1", &[("clouds", list(&[&placed[1], &placed[0]]))]);
         assert_eq!(merged.len(), 1);
     }
     let mut t = session(&base, OpenMode::Write);

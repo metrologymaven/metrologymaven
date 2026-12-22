@@ -99,6 +99,9 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("registration", registration),
         ("warnings", CValue::Arr(out.warnings.iter().map(|w| text(w)).collect())),
     ]);
-    let outputs = out.version.map(|v| cloud::registered(moving, v)).transpose()?.into_iter().collect();
+    let outputs = match out.versions {
+        Some([m, f]) => vec![cloud::registered(moving, m)?, cloud::registered(fixed, f)?],
+        None => Vec::new(),
+    };
     Ok(Pending { inputs, outputs, report })
 }
