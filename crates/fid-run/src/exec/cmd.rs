@@ -201,8 +201,6 @@ struct OwnStage {
     recorded: Option<RecordedStage>,
     run: String,
     serial: Option<String>,
-    /// The texts of the binding that the program does not share.
-    given: BTreeSet<String>,
     /// The steps' arguments that an expression computes: only these can hold what the caller gave.
     computed: BTreeSet<(Uuid7, String)>,
 }
@@ -216,6 +214,7 @@ impl OwnStage {
         command: &str,
         def: Option<&CommandDef>,
         args: &CValue,
+        asked: &BTreeSet<String>,
     ) -> Result<CValue, (&'static str, String)> {
         let CValue::Obj(args) = args else { return Ok(args.clone()) };
         let given = |name: &str| args.get(name).map_or(Given::Missing, Given::Value);
@@ -229,7 +228,7 @@ impl OwnStage {
             let CValue::Str(s) = v else { continue };
             // A caller who names a stage means that one, and a run reads only what is shared.
             let computed = self.computed.contains(&(step, name.clone()));
-            if is_stage_arg(name) && *s != ACTIVE && computed && self.given.contains(s) {
+            if is_stage_arg(name) && *s != ACTIVE && computed && asked.contains(s) {
                 return Err((FOREIGN_ELEMENT, format!("{s:?} is a stage the program does not share")));
             }
             if let Some(code) = elsewhere {
@@ -263,8 +262,11 @@ pub(crate) struct Own {
     allowed: BTreeSet<String>,
     before: BTreeSet<String>,
     links: BTreeMap<Uuid7, Vec<(String, Link)>>,
+    shared: BTreeSet<String>,
     /// Names the program shares, or that the caller or the operator gave.
     given: BTreeSet<String>,
+    /// The texts that the caller or the operator gave and the program does not share.
+    asked: BTreeSet<String>,
     /// Names steps of this run gave.
     names: BTreeSet<Name>,
 }
@@ -291,7 +293,9 @@ impl Own {
             allowed: elements.shared.iter().chain([stage]).map(|i| digits(i)).collect(),
             before: before.iter().map(|i| digits(i)).collect(),
             links: elements.by_step(),
+            shared: elements.shared.clone(),
             given: elements.shared,
+            asked: BTreeSet::new(),
             names: BTreeSet::new(),
         };
         if let CValue::Obj(r) = record.to_value() {
@@ -304,6 +308,8 @@ impl Own {
     pub(crate) fn give(&mut self, v: &CValue) {
         self.allowed.extend(named(v).map(|i| digits(&i)));
         texts(v, &mut self.given);
+        texts(v, &mut self.asked);
+        self.asked.retain(|t| !self.shared.contains(t));
     }
 
     /// An entry of this run holds `v`, or a read returned it. An element that was there before is
@@ -348,7 +354,8 @@ impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
         let def = self.manifest.commands.get(&key);
-        let sent = match self.stage.args(step.step.step_id, step.command.name(), def, &step.args) {
+        let sent = match self.stage.args(step.step.step_id, step.command.name(), def, &step.args, &self.elements.asked)
+        {
             Ok(sent) => sent,
             Err((code, what)) => return StepReply::Failed { code: code.to_owned(), detail: message(&what) },
         };
@@ -457,13 +464,6 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         branch: target.branch().to_owned(),
     };
     let recorded = Program::parse(program).ok().and_then(|p| RecordedStage::read(&p.meta).ok().flatten());
-    let mut given = BTreeSet::new();
-    if let CValue::Obj(r) = plan.record.to_value() {
-        r.get("binding").into_iter().for_each(|b| texts(b, &mut given));
-    }
-    if let Some(e) = Program::parse(program).ok().and_then(|p| Elements::read(&p.meta).ok()) {
-        given.retain(|t| !e.shared.contains(t));
-    }
     let elements = match bus.known_identities() {
         Ok(before) => Program::parse(program).map_err(|e| (e.code().to_owned(), CValue::Null)).and_then(|p| {
             Own::new(&p, &plan.record, &stage_id, &before).map_err(|e| (BAD_LINKS.to_owned(), message(e)))
@@ -495,7 +495,6 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         recorded,
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
-        given,
         computed: Program::parse(program).map(|p| computed_stages(&p)).unwrap_or_default(),
     };
     let mut run = match started {

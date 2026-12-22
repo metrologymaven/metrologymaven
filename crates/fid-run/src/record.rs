@@ -16,6 +16,7 @@
 //!  "program_version": <n> | null,           null for a draft (no version)
 //!  "run_id": "<uuidv7>",
 //!  "serial": "<serial>" | null,              the part's serial, as given
+//!  "shared_files": {"<handle>": "sha256:<hex>", ...},  the program's files that every run reads
 //!  "trial": <bool>,                         as requested
 //!  "use_recorded_inputs": <bool>,           files of the recording may be read
 //!  "variant": "<name>" | null}
@@ -47,7 +48,7 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 15] = [
+pub const RECORD_KEYS: [&str; 16] = [
     "binding",
     "branch",
     "inputs",
@@ -60,10 +61,15 @@ pub const RECORD_KEYS: [&str; 15] = [
     "program_version",
     "run_id",
     "serial",
+    "shared_files",
     "trial",
     "use_recorded_inputs",
     "variant",
 ];
+
+/// The members that records of older builds do not have: they gave no serial, shared no files that
+/// they knew of, and nobody said that recorded files may be read.
+const LATER_KEYS: [&str; 3] = ["serial", "shared_files", "use_recorded_inputs"];
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -124,6 +130,7 @@ pub struct RunRecord {
     pub(crate) inputs: BTreeMap<String, InputDigest>,
     pub(crate) principal: PrincipalRef,
     pub(crate) serial: Option<String>,
+    pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -188,6 +195,11 @@ impl RunRecord {
     pub fn principal(&self) -> &PrincipalRef {
         &self.principal
     }
+    /// The files of the program that every run shares, with the digest each had.
+    pub fn shared_files(&self) -> &BTreeMap<String, Digest> {
+        &self.shared_files
+    }
+
     /// The serial of the part, if the caller gave one ([`fid_program::output`]).
     pub fn serial(&self) -> Option<&str> {
         self.serial.as_deref()
@@ -237,7 +249,7 @@ impl RunRecord {
                 (k.clone(), CValue::Obj(o))
             })
             .collect();
-        let pairs: [(&str, CValue); 15] = [
+        let pairs: [(&str, CValue); 16] = [
             ("binding", binding_to_value(&self.binding)),
             ("branch", opt_str(&self.branch)),
             ("inputs", CValue::Obj(inputs)),
@@ -250,6 +262,7 @@ impl RunRecord {
             ("program_version", self.program_version.map_or(CValue::Null, |v| CValue::Num(f64::from(v)))),
             ("run_id", s(&self.run_id.to_string())),
             ("serial", opt_str(&self.serial)),
+            ("shared_files", CValue::Obj(self.shared_files.iter().map(|(f, d)| (f.clone(), s(d.as_str()))).collect())),
             ("trial", CValue::Bool(self.trial)),
             ("use_recorded_inputs", CValue::Bool(self.use_recorded_inputs)),
             ("variant", opt_str(&self.variant)),
@@ -273,10 +286,11 @@ impl RunRecord {
     }
 
     /// Reads a record value strictly: exactly the members of [`RECORD_KEYS`], each of its
-    /// type; a draft has `program_version: null` and nothing else does.
+    /// type, except that a record of an older build may lack the [`LATER_KEYS`]; a draft has `program_version: null` and nothing else does.
     pub fn from_value(v: &CValue) -> Result<RunRecord, RecordError> {
         let CValue::Obj(o) = v else { return Err(RecordError("not an object")) };
-        if o.len() != RECORD_KEYS.len() || !RECORD_KEYS.iter().all(|k| o.contains_key(*k)) {
+        let there = |k: &&str| o.contains_key(*k) || LATER_KEYS.contains(k);
+        if !o.keys().all(|k| RECORD_KEYS.contains(&k.as_str())) || !RECORD_KEYS.iter().all(there) {
             return Err(RecordError("members are not exactly the record's"));
         }
         let get = |k: &str| o.get(k).ok_or(RecordError("missing member"));
@@ -339,12 +353,25 @@ impl RunRecord {
             variant: opt_text("variant")?,
             inputs,
             principal,
-            serial: match opt_text("serial")? {
-                Some(t) if !is_serial(&t) => return Err(RecordError("serial")),
-                t => t,
+            serial: match o.get("serial") {
+                None | Some(CValue::Null) => None,
+                Some(CValue::Str(t)) if is_serial(t) => Some(t.clone()),
+                Some(_) => return Err(RecordError("serial")),
+            },
+            shared_files: match o.get("shared_files") {
+                None => BTreeMap::new(),
+                Some(CValue::Obj(files)) => files
+                    .iter()
+                    .map(|(f, d)| match d {
+                        CValue::Str(d) => Some((f.clone(), Digest::parse(d).ok()?)),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or(RecordError("shared_files"))?,
+                Some(_) => return Err(RecordError("shared_files")),
             },
             trial: flag("trial")?,
-            use_recorded_inputs: flag("use_recorded_inputs")?,
+            use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,
             branch: opt_text("branch")?,
             outcome: Outcome::parse(text("outcome")?).ok_or(RecordError("outcome"))?,
@@ -388,8 +415,7 @@ pub const RECORD_SCHEMA: &str = r#"{
   "type": "object",
   "additionalProperties": false,
   "required": ["binding", "branch", "inputs", "lifecycle_state", "outcome", "override_deprecated", "principal",
-               "program_digest", "program_id", "program_version", "run_id", "serial", "trial",
-               "use_recorded_inputs", "variant"],
+               "program_digest", "program_id", "program_version", "run_id", "trial", "variant"],
   "properties": {
     "binding": {"type": "object"},
     "branch": {"type": ["string", "null"], "minLength": 1},
@@ -421,6 +447,7 @@ pub const RECORD_SCHEMA: &str = r#"{
     "program_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
     "program_version": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
     "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "shared_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},
     "trial": {"type": "boolean"},
     "use_recorded_inputs": {"type": "boolean"},

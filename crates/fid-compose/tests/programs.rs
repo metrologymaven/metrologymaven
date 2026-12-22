@@ -1904,7 +1904,8 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
                 let used = entry(2, d, obj(&[(name.as_str(), value)]), "[]");
                 let path = [entry(1, maker, obj(&[]), &events), used.clone()];
-                let project = Project { manifest: &pair, default_stage: &stage, place: &|_| None };
+                let project =
+                    Project { manifest: &pair, default_stage: &stage, place: &|_| None, digest: &|_, _, _| None };
                 let run = |path: &[RecordedCommand], from| {
                     convert(path, (&hash(from), &hash(2)), None, &[], program, &project)
                 };
@@ -2049,6 +2050,12 @@ fn two_parts(name: &str) -> std::path::PathBuf {
     base
 }
 
+/// The digest of a file.
+fn held(base: &Path, file: &str) -> String {
+    let bytes = std::fs::read(base.join(file)).unwrap();
+    fid_types::Digest::from_bytes(fid_canon::digest_bytes(&bytes).0).as_str().to_owned()
+}
+
 fn written_step(n: u32) -> String {
     format!("0190d000-0000-7000-8000-{n:012}")
 }
@@ -2070,7 +2077,15 @@ fn exporting_to(n: u32, target: &str) -> String {
 }
 
 /// Imports a written program file, whose members after the ID are `doc`; the draft's digest.
+/// The column map is shared, so the program says what it holds.
 fn written(t: &mut Track, base: &Path, doc: &str) -> String {
+    let shared = r#""shared_elements":["root:in/map.json"]"#;
+    let pinned = || format!(r#"{shared},"shared_files":{{"root:in/map.json":"{}"}}"#, held(base, "in/map.json"));
+    let doc = if doc.contains(shared) && !doc.contains("shared_files") {
+        doc.replace(shared, &pinned())
+    } else {
+        doc.to_owned()
+    };
     let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
     std::fs::write(base.join("in/prog.json"), file).unwrap();
     text(&go(t, "program.import_draft@1", &[("source", s("root:in/prog.json"))]).1, "draft_digest")
@@ -2367,4 +2382,177 @@ fn every_file_parameter_is_declared() {
         }
     }
     assert_eq!(found, KNOWN);
+}
+
+/// D-099, 14: only a file that says how to read others is shared, with what it holds, and whoever
+/// checks, releases or reads a run sees which it is.
+#[test]
+fn a_shared_file_is_fixed_and_never_the_file_of_a_part() {
+    let base = two_parts("programs-shared-file");
+    let dir = base.join("p");
+    let mut t = open(&base, true);
+    let import = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("C")),
+    ];
+    let (from, _) = go(&mut t, "import.results_csv@1", &import);
+    let (to, _) = go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s("root:work/o.dfq"))]);
+    let convert = |shared: &[&str]| {
+        let shared = CValue::Arr(shared.iter().map(|f| s(f)).collect());
+        obj(&[("from", s(&from)), ("shared", shared), ("to", s(&to))])
+    };
+    let part = convert(&["root:in/map.json", "root:in/part1.csv"]);
+    let (_, why) = refused(send(&mut t, "program.from_journal@1", part));
+    assert!(why.starts_with("not_shareable: root:in/part1.csv"), "{why}");
+    let made = done(send(&mut t, "program.from_journal@1", convert(&["root:in/map.json"])));
+    let id = text(&made, "program_id");
+    let digest = lifted(&mut t, &id, &text(&made, "draft_digest"));
+    let map = held(&base, "in/map.json");
+    let shares = obj(&[("root:in/map.json", s(&map))]);
+    let checked = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))])));
+    assert_eq!(field(&checked, "shared_files"), Some(shares.clone()));
+    done(life(&mut t, "register", &id, &digest));
+    let out = done(life(&mut t, "release", &id, &digest));
+    assert_eq!(field(&out, "shared_files"), Some(CValue::Arr(vec![s(&format!("root:in/map.json {map}"))])));
+    drop(t);
+    let mut t = open(&base, false);
+    let ask = obj(&[input("part2"), ("program", s(&id))]);
+    let ran = done(send(&mut t, "program.run@1", ask.clone()));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(field(&started(&dir, &text(&ran, "branch")), "shared_files"), Some(shares));
+    // Another column map would read other columns, so nothing starts.
+    let changed = std::fs::read_to_string(base.join("in/map.json")).unwrap() + "\n";
+    std::fs::write(base.join("in/map.json"), changed).unwrap();
+    let count = entries(&dir).len();
+    let (_, why) = refused(send(&mut t, "program.run@1", ask));
+    assert!(why.starts_with("shared_file_changed: root:in/map.json"), "{why}");
+    let row = CValue::Arr(vec![obj(&[input("part2")])]);
+    let batch = obj(&[("bindings", row), ("program", s(&id))]);
+    assert!(refused(send(&mut t, "program.run_batch@1", batch)).1.contains("shared_file_changed"));
+    assert_eq!(entries(&dir).len(), count);
+}
+
+/// The run record in the first entry of a run's branch.
+fn started(dir: &Path, branch: &str) -> CValue {
+    let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
+    let mut first = None;
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if e.header.branch == branch && first.is_none() {
+            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    let Some(CValue::Arr(events)) = first else { panic!("no entry on {branch}") };
+    field(&events[0], "body").and_then(|b| field(&b, "record")).unwrap()
+}
+
+/// The same for a program somebody wrote: the check says it, and a run without a check too.
+#[test]
+fn a_written_program_shares_no_file_of_a_part_and_none_without_its_digest() {
+    let main = format!("{},{}", importing(1, r#"{"literal":"root:in/part1.csv"}"#), exporting_to(3, OUT));
+    for (shared, pins, code) in [
+        (r#""root:in/map.json","root:in/part1.csv""#, &["map.json", "part1.csv"][..], "not_shareable"),
+        (r#""root:in/map.json""#, &[], "unpinned_file"),
+    ] {
+        let base = two_parts("programs-shared-written");
+        let mut t = open(&base, true);
+        let pins: Vec<String> =
+            pins.iter().map(|f| format!(r#""root:in/{f}":"{}""#, held(&base, &format!("in/{f}")))).collect();
+        let meta =
+            format!(r#""meta":{{"shared_elements":[{shared}],"shared_files":{{{}}},"title":"T"}}"#, pins.join(","));
+        let doc = format!(r#"{meta},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        assert_eq!(findings(&mut t), [code]);
+        let (_, why) = refused(try_out(&mut t, &digest, &[RECORDED]));
+        assert!(why.starts_with(code), "{why}");
+    }
+    // A shared file as the default of a parameter is still one part's.
+    let base = two_parts("programs-shared-default");
+    let mut t = open(&base, true);
+    let doc = format!(
+        r#""meta":{{"shared_elements":["root:in/map.json","root:in/part1.csv"],"shared_files":{{"root:in/map.json":"{}"}},"title":"T"}},"params":[{}],"variables":[],"subroutines":[],"main":[{},{}]"#,
+        held(&base, "in/map.json"),
+        file_param("input_1", "part1"),
+        importing(1, INPUT_1),
+        exporting_to(3, OUT)
+    );
+    let digest = written(&mut t, &base, &doc);
+    assert!(refused(try_out(&mut t, &digest, &[])).1.starts_with("recorded_input"));
+}
+
+/// D-099, 14: a variant that names the recorded file does not make it this part's.
+#[test]
+fn a_recorded_file_in_a_variant_is_asked_for() {
+    let base = two_parts("programs-variant-recorded");
+    let mut t = open(&base, true);
+    let own = r#"{"binding":{"input_1":"root:in/part1.csv"},"name":"V"}"#;
+    let doc = format!(
+        r#"{MAPPED},"params":[{}],"variants":[{own}],"variables":[],"subroutines":[],"main":[{},{}]"#,
+        file_param("input_1", "part1"),
+        importing(1, INPUT_1),
+        exporting_to(3, OUT)
+    );
+    let digest = written(&mut t, &base, &doc);
+    let v = ("variant", s("V"));
+    let (_, why) = refused(try_out(&mut t, &digest, std::slice::from_ref(&v)));
+    assert!(why.starts_with("recorded_input") && why.contains("from the variant"), "{why}");
+    // Named by the caller, or allowed.
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[v.clone(), input("part1")])), "part1");
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[v, RECORDED])), "part1");
+}
+
+/// D-099, 4 and 8: neither the caller nor the operator brings another part's stage or result in.
+#[test]
+fn an_operator_names_no_other_stage_and_a_caller_no_recorded_result() {
+    let base = two_parts("programs-operator-stage");
+    let mut t = open(&base, true);
+    let import = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("C")),
+    ];
+    go(&mut t, "import.results_csv@1", &import);
+    let CValue::Obj(all) = done(send(&mut t, "project.list_elements@1", obj(&[]))) else { panic!() };
+    let CValue::Arr(all) = &all["elements"] else { panic!() };
+    let result = all.iter().find(|e| text(e, "type") == "results.transcribed_result").unwrap();
+    let (element, stage) = (text(result, "id"), text(result, "stage"));
+
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    let rename = step(1, "project.rename_element", r#""id":{"expr":"el"},"name":{"literal":"R"}"#);
+    let el = r#"{"name":"el","required":true,"type":"string"}"#;
+    let main = format!("{rename},{}", exporting_to(3, OUT));
+    let doc = format!(r#""meta":{{"title":"T"}},"params":[{el}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let binding = ("binding", obj(&[("el", s(&element))]));
+    let (_, why) = refused(try_out(&mut t, &digest, &[binding]));
+    assert!(why.starts_with("not_shareable"), "{why}");
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+
+    let field_of = |n: &str| format!(r#"{{"label":"{n}","name":"{n}","response":"text"}}"#);
+    let ask = format!(
+        r#"{{"descriptor":{{"fields":[{},{}],"format":"operator-v1","prompt":"Which?"}},"kind":"operator","step_id":"{}"}}"#,
+        field_of("which"),
+        field_of("place"),
+        written_step(1)
+    );
+    let look = step(2, "project.show_value", r#""id":{"expr":"which"},"stage":{"expr":"place"}"#);
+    let variables = r#"{"name":"which","type":"string"},{"name":"place","type":"string"}"#;
+    let doc = format!(
+        r#""meta":{{"title":"T"}},"params":[],"variables":[{variables}],"subroutines":[],"main":[{ask},{look}]"#
+    );
+    let digest = written(&mut t, &base, &doc);
+    drop(t);
+    let answers = vec![obj(&[("place", s(&stage)), ("which", s(&element))])];
+    let (mut t, _) = open_desk(&base, true, Script { answers, ..Script::default() });
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(failure(&ran), "foreign_element", "{ran:?}");
+    assert!(format!("{ran:?}").contains("is a stage the program does not share"), "{ran:?}");
 }

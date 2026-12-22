@@ -6,11 +6,13 @@
 //! wrote. A command that writes into a **folder** names the files itself.
 
 use crate::fmt::{Arg, Program, StepKind, Uuid7};
+use crate::interp::links::Elements;
 use crate::refs::is_file;
 use fid_bus::policy::fs::plain_segment;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
-use std::collections::BTreeSet;
+use fid_types::Digest;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The placeholder of the run ID.
 pub const RUN: &str = "{run}";
@@ -77,19 +79,47 @@ pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, Strin
     out
 }
 
+/// A file that a step reads under a fixed handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    pub step: Uuid7,
+    pub command: CommandRef,
+    pub param: String,
+    pub file: String,
+}
+
 /// Every file that a step of `program` reads under a fixed handle.
-pub fn read_literals(program: &Program, manifest: &Manifest) -> Vec<String> {
+pub fn reads(program: &Program, manifest: &Manifest) -> Vec<Read> {
     let mut out = Vec::new();
     crate::check::each_step(program, &mut |s| {
         let StepKind::Invoke { command, major, args, .. } = &s.kind else { return };
-        let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
-        let read = args.iter().filter(|(name, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, name));
-        out.extend(read.filter_map(|(_, a)| match a {
-            Arg::Literal(CValue::Str(file)) => Some(file.clone()),
+        let key = CommandRef { id: command.clone(), major: *major };
+        let Some(def) = manifest.commands.get(&key) else { return };
+        let files = args.iter().filter(|(name, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, name));
+        out.extend(files.filter_map(|(param, a)| match a {
+            Arg::Literal(CValue::Str(file)) => {
+                Some(Read { step: s.step_id, command: key.clone(), param: param.clone(), file: file.clone() })
+            }
             _ => None,
         }));
     });
     out
+}
+
+/// Whether `param` of `command` is the file of a part: what was scanned, measured or timed. No two
+/// runs share one. The other files of a command only say how to read it, as a column map does.
+pub fn is_part_file(command: &str, param: &str) -> bool {
+    match command {
+        "accept.import_timing" => param == "source",
+        "migrate.check_source" => param == "file",
+        _ => command.starts_with("import.") && param == "source",
+    }
+}
+
+/// The files that `program` shares and a step reads, with the digest each must have.
+pub fn shared_files(program: &Program, manifest: &Manifest, elements: &Elements) -> BTreeMap<String, Digest> {
+    let read = reads(program, manifest).into_iter();
+    read.filter_map(|r| elements.pins.get(&r.file).copied().map(|d| (r.file, d))).collect()
 }
 
 /// Every file handle written into a call of a subroutine: the step and the parameter. Nobody sees

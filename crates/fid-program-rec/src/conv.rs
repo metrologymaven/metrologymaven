@@ -27,11 +27,11 @@ use crate::draft::{obj, text_of, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
 use fid_program::interp::links::{fixed_identities, identities, places, Elements, FileLink, Link, MAX_LINKS};
-use fid_program::output::writes_file;
+use fid_program::output::{is_part_file, writes_file};
 use fid_program::refs::{asked_names, given_name, is_file, naming, Name};
 use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
-use fid_registry::{CommandRef, FsEffect, Manifest};
+use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::{Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -85,6 +85,10 @@ pub enum ConvError {
     /// `foreign_element`: these files are in a folder that a step writes into, and no run can tell
     /// whether that step made them.
     InFolder(BTreeSet<String>),
+    /// `not_shareable`: the file of a part, which no other part may use.
+    NotShareable(String),
+    /// `input_unreadable`: a shared file whose content cannot be fixed in the program.
+    Unreadable(String),
     /// `several_stages`: the steps were recorded in more than one stage.
     SeveralStages,
     /// `bad_shared`: no step uses what is listed as shared.
@@ -101,6 +105,8 @@ impl ConvError {
             ConvError::TooLarge => "range_too_large",
             ConvError::BadEntry(_) => "bad_entry",
             ConvError::Foreign(_) | ConvError::InFolder(_) => "foreign_element",
+            ConvError::NotShareable(_) => "not_shareable",
+            ConvError::Unreadable(_) => "input_unreadable",
             ConvError::SeveralStages => "several_stages",
             ConvError::BadShared(_) => "bad_shared",
         }
@@ -129,6 +135,10 @@ impl fmt::Display for ConvError {
                     shown.join(", ")
                 )
             }
+            ConvError::NotShareable(file) => {
+                write!(f, "{code}: {file} is the file of a part; leave it out of shared, and every run names its own")
+            }
+            ConvError::Unreadable(file) => write!(f, "{code}: the shared file {file} does not read"),
             ConvError::BadShared(id) => write!(f, "{code}: no step uses {id}"),
             ConvError::BadEntry(e) => write!(f, "{code}: {}", e.as_str()),
             ConvError::SeveralStages => write!(f, "{code}: a program is recorded in one stage"),
@@ -146,6 +156,8 @@ pub struct Project<'a> {
     pub default_stage: &'a RecordedStage,
     /// Where a file handle leads: two handles of overlapping roots can name one file.
     pub place: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// The digest of the file that a parameter of a command names.
+    pub digest: &'a dyn Fn(&CommandDef, &str, &str) -> Option<Digest>,
 }
 
 /// The stage in use along a path of commands, from the events that add and switch stages.
@@ -317,6 +329,14 @@ pub(crate) fn convert_if(
                     let Some(handle) = text_of(v) else { continue };
                     if elements.shared.contains(handle) {
                         used.insert(handle.to_owned());
+                        if def.fs_effect == FsEffect::ReadRoot && !elements.pins.contains_key(handle) {
+                            if is_part_file(&c.command, k) {
+                                return Err(ConvError::NotShareable(handle.to_owned()));
+                            }
+                            let digest = (project.digest)(def, k, handle);
+                            let digest = digest.ok_or_else(|| ConvError::Unreadable(handle.to_owned()))?;
+                            elements.pins.insert(handle.to_owned(), digest);
+                        }
                         continue;
                     }
                     let place = (project.place)(handle).unwrap_or_else(|| PathBuf::from(handle));

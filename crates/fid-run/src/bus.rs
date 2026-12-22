@@ -33,7 +33,7 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_serial, read_literals, resolve, wants_serial, words, written,
+    call_files, has_placeholder, is_part_file, is_serial, reads, resolve, wants_serial, words, written,
 };
 use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
@@ -273,6 +273,8 @@ const MAX_NAME_BYTES: usize = 255;
 pub struct Known {
     manifest: std::cell::OnceCell<Manifest>,
     files: std::cell::RefCell<BTreeSet<String>>,
+    /// The shared files read so far.
+    shared: std::cell::RefCell<BTreeMap<String, Digest>>,
 }
 
 impl Known {
@@ -302,10 +304,11 @@ fn recorded_inputs(
 ) -> Vec<String> {
     let followed = |file: &String| elements.files.get(file).is_some_and(|l| made(file, &l.target));
     let own = |file: &String| elements.shared.contains(file) || followed(file) || has_placeholder(file);
-    let unnamed = defaults(p).into_iter().filter(|(param, file)| !bound.contains_key(param) && !own(file));
+    // A default is one part's file, whatever the program calls it: what is shared stays in its step.
+    let unnamed = defaults(p).into_iter().filter(|(param, file)| !bound.contains_key(param) && !has_placeholder(file));
     let unnamed = unnamed.filter(|(param, _)| used.contains(param));
     let mut out: Vec<String> = unnamed.map(|(param, file)| format!("{param} ({file})")).collect();
-    let mut literals: Vec<String> = read_literals(p, manifest).into_iter().filter(|f| !own(f)).collect();
+    let mut literals: Vec<String> = reads(p, manifest).into_iter().map(|r| r.file).filter(|f| !own(f)).collect();
     literals.sort_unstable();
     literals.dedup();
     out.extend(literals.into_iter().map(|file| format!("{file} (written into a step: lift it first)")));
@@ -349,7 +352,7 @@ pub fn plan(
     // it unnamed, or no step reads it.
     let with_files = |mut binding: Binding| {
         for (param, handle) in &request.inputs {
-            let unnamed = request.use_recorded_inputs || elements.shared.contains(handle) || !used.contains(param);
+            let unnamed = request.use_recorded_inputs || !used.contains(param);
             if !unnamed || defaults.get(param) != Some(handle) {
                 binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
             }
@@ -391,7 +394,18 @@ pub fn plan(
         let place =
             |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));
         let made = |read: &str, target: &str| place(read).is_some_and(|p| Some(p) == place(target));
-        let recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding(), &used, &made);
+        let mut recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding(), &used, &made);
+        // What a variant takes from the recording is still the recorded part's.
+        let there: BTreeSet<String> =
+            defaults.values().cloned().chain(reads(&parsed, manifest).into_iter().map(|r| r.file)).collect();
+        let named = |param: &String| request.inputs.contains_key(param) || request.binding.contains_key(param);
+        let taken = plan.record.inputs().iter().filter(|(param, i)| {
+            request.variant.is_some()
+                && plan.record.binding().contains_key(*param)
+                && !named(param)
+                && there.contains(&i.handle)
+        });
+        recorded.extend(taken.map(|(param, i)| format!("{param} ({}, from the variant)", i.handle)));
         if !recorded.is_empty() {
             let what = recorded.join(", ");
             let text = format!("recorded_input: name this run's file for {what}, or set use_recorded_inputs");
@@ -400,6 +414,26 @@ pub fn plan(
     }
     if request.serial.is_none() && wants_serial(&parsed, manifest) {
         return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
+    }
+    for r in reads(&parsed, manifest).into_iter().filter(|r| elements.shared.contains(&r.file)) {
+        if is_part_file(&r.command.id, &r.param) {
+            return Err(schema(&format!("not_shareable: {} is the file of a part; every run names its own", r.file)));
+        }
+        let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
+        let pinned = elements.pins.get(&r.file).ok_or_else(|| {
+            schema(&format!("unpinned_file: the program does not say what the shared file {} holds", r.file))
+        })?;
+        let seen = known.shared.borrow().get(&r.file).copied();
+        let now = match seen {
+            Some(d) => d,
+            None => project.digest(principal, def, &r.param, &r.file)?,
+        };
+        known.shared.borrow_mut().insert(r.file.clone(), now);
+        if now != *pinned {
+            let what = format!("shared_file_changed: {} is not the file the program was made with", r.file);
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+        }
+        plan.record.shared_files.insert(r.file, now);
     }
     let mut files = BTreeSet::new();
     for (command, param, file) in written(&parsed, manifest) {

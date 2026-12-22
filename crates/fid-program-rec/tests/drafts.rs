@@ -70,7 +70,7 @@ fn default_stage() -> RecordedStage {
 }
 
 fn source<'a>(manifest: &'a Manifest, default_stage: &'a RecordedStage) -> Project<'a> {
-    Project { manifest, default_stage, place: &|_| None }
+    Project { manifest, default_stage, place: &|_| None, digest: &|_, _, _| Some(hash(9)) }
 }
 
 const P: fn() -> Uuid7 = || Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();

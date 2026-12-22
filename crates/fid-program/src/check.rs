@@ -96,6 +96,7 @@ use crate::expr::types::{check_types, param_types, DiagCode, Site, Type, TypeRep
 use crate::family::{BindingError, Family};
 use crate::flow::{analyse_flow, iteration_limits, FlowCode, FlowDiag, Severity};
 use crate::fmt::{Arg, Program, ProgramError, Step, StepKind, Uuid7};
+use crate::interp::links::Elements;
 use crate::oper::{FieldError, OperatorDescriptor};
 use crate::output;
 use crate::stage::{self, Given, NOT_STAGE_BOUND};
@@ -308,12 +309,14 @@ pub struct CheckResult {
     pub program_class: Option<SideEffect>,
     /// Every `invoke`, in document order.
     pub steps: Vec<StepClass>,
+    /// The files every run shares, with their digests.
+    pub shared_files: BTreeMap<String, Digest>,
     pub diagnostics: Vec<CheckDiag>,
 }
 
 impl CheckResult {
     /// `{"diagnostics", "manifest_digest", "passed", "program_class", "program_digest",
-    /// "steps"}`; serialise with `fid-canon` for byte-identical output.
+    /// "shared_files", "steps"}`; serialise with `fid-canon` for byte-identical output.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("diagnostics".into(), CValue::Arr(self.diagnostics.iter().map(CheckDiag::to_value).collect()));
@@ -321,6 +324,8 @@ impl CheckResult {
         o.insert("passed".into(), CValue::Bool(self.passed));
         o.insert("program_class".into(), self.program_class.map_or(CValue::Null, |c| CValue::Str(c.as_str().into())));
         o.insert("program_digest".into(), CValue::Str(self.program_digest.to_string()));
+        let shared = self.shared_files.iter().map(|(f, d)| (f.clone(), CValue::Str(d.to_string())));
+        o.insert("shared_files".into(), CValue::Obj(shared.collect()));
         o.insert("steps".into(), CValue::Arr(self.steps.iter().map(StepClass::to_value).collect()));
         CValue::Obj(o)
     }
@@ -462,7 +467,11 @@ pub fn check_program(
             }
         }))
     };
-    c.finish(program_digest, manifest_digest, program_class, steps)
+    let mut result = c.finish(program_digest, manifest_digest, program_class, steps);
+    if let Ok(elements) = Elements::read(&parsed.meta) {
+        result.shared_files = output::shared_files(&parsed, manifest, &elements);
+    }
+    result
 }
 
 /// [`check_program`] against the manifest in force, as `audience` sees it (D-035): a person gets
@@ -503,7 +512,8 @@ impl Collector {
         self.items.sort_by(|(pa, a), (pb, b)| (pa, a.module, a.code).cmp(&(pb, b.module, b.code)));
         let diagnostics: Vec<CheckDiag> = self.items.into_iter().map(|(_, d)| d).collect();
         let passed = !diagnostics.iter().any(|d| d.severity == Severity::Error);
-        CheckResult { program_digest, manifest_digest, passed, program_class, steps, diagnostics }
+        let shared_files = BTreeMap::new();
+        CheckResult { program_digest, manifest_digest, passed, program_class, steps, shared_files, diagnostics }
     }
 }
 
@@ -1014,7 +1024,18 @@ fn result_schema() -> CValue {
     ob([
         ("type", s("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["diagnostics", "manifest_digest", "passed", "program_class", "program_digest", "steps"])),
+        (
+            "required",
+            strs(&[
+                "diagnostics",
+                "manifest_digest",
+                "passed",
+                "program_class",
+                "program_digest",
+                "shared_files",
+                "steps",
+            ]),
+        ),
         (
             "properties",
             ob([
@@ -1029,6 +1050,14 @@ fn result_schema() -> CValue {
                     ]),
                 ),
                 ("program_digest", digest()),
+                (
+                    "shared_files",
+                    ob([
+                        ("type", s("object")),
+                        ("additionalProperties", digest()),
+                        ("description", s("The files every run shares, by handle, and what each must hold.")),
+                    ]),
+                ),
                 ("steps", ob([("type", s("array")), ("items", step)])),
             ]),
         ),

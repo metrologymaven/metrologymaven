@@ -52,6 +52,7 @@ use super::{
 use crate::adopt::{is_person, ProvenanceStore, ScriptId, Target, UUID7_PATTERN};
 use fid_bus::principal::{Principal, PrincipalRef};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
+use fid_program::interp::links::Elements;
 use fid_program::{Program, Uuid7};
 use fid_registry::def::Projection;
 use fid_registry::{
@@ -273,17 +274,23 @@ pub struct LifeResult {
     pub version: u32,
     #[fid(description = "SHA-256 of the version's canonical bytes: its identity.", pattern = Digest::PATTERN)]
     pub digest: String,
+    #[fid(description = "Of a program: the files every run shares, each as its handle, a blank and its digest.")]
+    pub shared_files: Option<Vec<String>>,
 }
 
 impl LifeResult {
     fn from_event(e: &LifeEvent) -> LifeResult {
-        LifeResult { state: e.state, version: e.version, digest: e.digest.as_str().to_owned() }
+        LifeResult { state: e.state, version: e.version, digest: e.digest.as_str().to_owned(), shared_files: None }
     }
 
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("digest".to_owned(), CValue::Str(self.digest.clone()));
+        if let Some(files) = &self.shared_files {
+            let files = files.iter().map(|f| CValue::Str(f.clone())).collect();
+            o.insert("shared_files".to_owned(), CValue::Arr(files));
+        }
         o.insert("state".to_owned(), CValue::Str(self.state.as_str().to_owned()));
         o.insert("version".to_owned(), CValue::Num(f64::from(self.version)));
         CValue::Obj(o)
@@ -651,7 +658,12 @@ pub(crate) fn plan(
     let note = check_note(call.note.as_deref())?;
     let actor = Actor { by: principal.id().as_str(), branch };
     let prepared = prepare(view, call.verb, &id, &expected, &actor, note)?;
-    let result = LifeResult::from_event(&prepared.event);
+    let mut result = LifeResult::from_event(&prepared.event);
+    if let (Verb::Release, ArtifactId::Program(_)) = (call.verb, &id) {
+        let program = view.store.frozen_bytes(&id, result.version).and_then(|b| Program::parse(b).ok());
+        let pins = program.and_then(|p| Elements::read(&p.meta).ok()).map(|e| e.pins).unwrap_or_default();
+        result.shared_files = Some(pins.iter().map(|(file, d)| format!("{file} {}", d.as_str())).collect());
+    }
     Ok((prepared.event, result))
 }
 

@@ -23,6 +23,9 @@
 //! place is for the run to see, which knows the roots. A handle in a call is refused
 //! ([`FILE_IN_CALL`]).
 //!
+//! A **shared** file is the same in every run, so its digest is in the program ([`UNPINNED_FILE`]),
+//! and the file of a part is never one ([`NOT_SHAREABLE`]).
+//!
 //! A file handle (`path_like`) is no element and may hold any text.
 //!
 //! **Every path.** The steps that have certainly run before a step are the intersection over the
@@ -47,6 +50,11 @@ pub const ELEMENT_NOT_READY: &str = "element_not_ready";
 pub const STALE_FILE: &str = "stale_file";
 /// A file handle is written into a call of a subroutine ([`crate::output::call_files`]).
 pub const FILE_IN_CALL: &str = "file_in_call";
+/// What a run would show as this part's and is another's: a file of a part ([`crate::output::is_part_file`])
+/// among the shared ones, or a recorded result.
+pub const NOT_SHAREABLE: &str = "not_shareable";
+/// A shared file without its digest in `meta.shared_files`.
+pub const UNPINNED_FILE: &str = "unpinned_file";
 /// More links and steps than the path analysis covers.
 pub const TOO_MANY_LINKS: &str = "too_many_links";
 
@@ -223,6 +231,15 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
         .filter(|(read, l)| last(read) == last(&l.target) && writes(l))
         .map(|(read, _)| read)
         .collect();
+    for r in crate::output::reads(program, manifest) {
+        if elements.shared.contains(&r.file) {
+            if crate::output::is_part_file(&r.command.id, &r.param) {
+                out.push((Some(r.step), NOT_SHAREABLE, vec![r.file]));
+            } else if !elements.pins.contains_key(&r.file) {
+                out.push((Some(r.step), UNPINNED_FILE, vec![r.file]));
+            }
+        }
+    }
     out.extend(crate::output::call_files(program).into_iter().map(|(s, name)| (Some(s), FILE_IN_CALL, vec![name])));
     for s in steps.iter().filter(|_| !elements.files.is_empty()) {
         let StepKind::Invoke { command, major, args, .. } = &s.kind else { continue };

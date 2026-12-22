@@ -54,6 +54,11 @@ pub trait ProgramHost: Send + Sync {
     fn default_stage(&self) -> Result<RecordedStage, BusError>;
     /// Where a file handle leads, without looking whether there is a file.
     fn place(&self, handle: &str) -> Option<PathBuf>;
+    /// The digest of the file `handle` as `param` of the command `def` reads it.
+    fn digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<Digest, BusError> {
+        let bytes = self.read(principal, def, param, handle, MAX_SHARED_FILE_BYTES)?;
+        Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
+    }
     /// The manifest in force.
     fn manifest(&self) -> &ManifestInForce;
     /// A new UUIDv7 from the project's ID source.
@@ -246,6 +251,8 @@ fn convert_error(e: &ConvError) -> BusError {
         ConvError::CommandMissing { .. } => BusError::NotFound(NotFoundReason::UnknownCommand, d),
         ConvError::BadShared(_) => BusError::Validation(ValidationReason::Schema, d),
         ConvError::SeveralStages
+        | ConvError::NotShareable(_)
+        | ConvError::Unreadable(_)
         | ConvError::RangeEmpty
         | ConvError::BadEntry(_)
         | ConvError::Foreign(_)
@@ -268,6 +275,9 @@ pub fn state_at(host: &dyn ProgramHost, view: &dyn StateView) -> Result<ProgramS
 
 /// See `fid_program::check::UNKNOWN_COMMAND`: the manifest has the command and this build runs it not.
 pub const COMMAND_UNAVAILABLE: &str = "command_unavailable";
+
+/// Largest shared file, in bytes.
+const MAX_SHARED_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 /// `program.check@1`, and an error for every command this build has no handler for.
 fn check(host: &dyn ProgramHost, bytes: &[u8], audience: Audience) -> Result<CheckResult, String> {
@@ -417,7 +427,9 @@ impl Call<'_> {
     ) -> Result<Converted, BusError> {
         let (manifest, default_stage) = (self.manifest()?, self.host.default_stage()?);
         let place = |handle: &str| self.host.place(handle);
-        let project = Project { manifest: &manifest, default_stage: &default_stage, place: &place };
+        let digest =
+            |def: &CommandDef, param: &str, handle: &str| self.host.digest(self.principal, def, param, handle).ok();
+        let project = Project { manifest: &manifest, default_stage: &default_stage, place: &place, digest: &digest };
         f(&project).map_err(|e| convert_error(&e))
     }
 

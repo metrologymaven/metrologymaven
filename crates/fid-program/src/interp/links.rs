@@ -29,6 +29,7 @@
 use crate::fmt::{Opaque, Uuid7};
 use crate::stage::{RecordedStage, RECORDED_STAGE};
 use fid_canon::CValue;
+use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The `meta` key of the links.
@@ -37,6 +38,8 @@ pub const RECORDED_ELEMENTS: &str = "recorded_elements";
 pub const RECORDED_FILES: &str = "recorded_files";
 /// The `meta` key of the shared identities.
 pub const SHARED_ELEMENTS: &str = "shared_elements";
+/// The `meta` key of the digests of the shared files, by handle.
+pub const SHARED_FILES: &str = "shared_files";
 /// Most links, and most shared identities, of one program.
 pub const MAX_LINKS: usize = 10_000;
 /// Longest shared identity or name, in bytes.
@@ -70,6 +73,8 @@ pub struct Elements {
     pub stage: Option<RecordedStage>,
     /// Files that go from one step to another, by the handle that is read.
     pub files: BTreeMap<String, FileLink>,
+    /// The content of each shared file, as it was when a person shared it: a run refuses another.
+    pub pins: BTreeMap<String, Digest>,
 }
 
 // ------------------------------------------------------------------ identities
@@ -280,6 +285,18 @@ impl Elements {
         if out.linked.keys().any(|id| out.shared.contains(id)) {
             return Err(SHARED);
         }
+        const PINS: &str = "meta.shared_files is malformed";
+        match meta.get(SHARED_FILES) {
+            None => {}
+            Some(CValue::Obj(m)) if m.len() <= MAX_LINKS => {
+                for (file, v) in m {
+                    let digest = if let CValue::Str(d) = v { Digest::parse(d).ok() } else { None };
+                    let digest = digest.filter(|_| out.shared.contains(file)).ok_or(PINS)?;
+                    out.pins.insert(file.clone(), digest);
+                }
+            }
+            Some(_) => return Err(PINS),
+        }
         Ok(out)
     }
 
@@ -308,10 +325,12 @@ impl Elements {
             ])
         };
         let files = CValue::Obj(self.files.iter().map(|(read, l)| (read.clone(), file(l))).collect());
+        let pins = CValue::Obj(self.pins.iter().map(|(file, d)| (file.clone(), text(d.as_str()))).collect());
         for (key, value, empty) in [
             (RECORDED_ELEMENTS, linked, self.linked.is_empty()),
             (RECORDED_FILES, files, self.files.is_empty()),
             (SHARED_ELEMENTS, shared, self.shared.is_empty()),
+            (SHARED_FILES, pins, self.pins.is_empty()),
         ] {
             if empty {
                 meta.remove(key);
