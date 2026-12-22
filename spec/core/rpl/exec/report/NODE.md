@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid journal replay-exact, fid journal replay-verify]
 mcp: [journal_replay_exact, journal_replay_verify]
 journal: [journal.replay_exact@1, journal.replay_verify@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # CORE.RPL.EXEC.REPORT: Replay Report schema and replay commands
@@ -42,6 +42,11 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **REQ-CORE.RPL.EXEC.REPORT-006** Neither command shall append to the Record Journal; each shall be logged to the Activity Log only under the D-031 rules (recording session active or Command Program step).
 - **REQ-CORE.RPL.EXEC.REPORT-007** Two runs of either command on the same inputs and kernel shall return byte-identical reports apart from the `run_started` and `run_finished` fields.
 - **REQ-CORE.RPL.EXEC.REPORT-008** (D-076) Every report shall carry `signature` (`not_checked`, `valid`, `invalid` or `none`) and `trusted_head` (`not_checked`, `same` or `other`) for the journal it replayed, and every surface that shows the outcome shall show both with it.
+- **REQ-CORE.RPL.EXEC.REPORT-009** The aggregate shall be `IDENTICAL` only if every command, undo and redo of the span was carried out again and gave the recorded entry; an entry that was not carried out shall be named with the reason, and its presence shall make the aggregate `NOT_REPLAYABLE` or `DIVERGENT`.
+- **REQ-CORE.RPL.EXEC.REPORT-010** When `trusted_head` is given, the report shall say whether the last replayed entry has that hash.
+- **REQ-CORE.RPL.EXEC.REPORT-011** Both commands shall work on a project whose folder can only be read, shall write nothing below it, and shall need no approved root but the one that leads to it.
+- **REQ-CORE.RPL.EXEC.REPORT-012** A replayed command shall reach no file, folder or network address that its entry names; it shall get the recorded bytes and an empty folder instead.
+- **REQ-CORE.RPL.EXEC.REPORT-013** No replay shall act as a confirmed person; a change that a person recorded and that does not come out the same without the confirmation shall be `NOT_REPLAYABLE`.
 
 ## Acceptance criteria
 
@@ -51,11 +56,14 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **AC-4** Given AC-1, when the Record Journal is inspected, then its entry count and head hash are unchanged; with a recording session active, the Activity Log holds one `journal.replay_exact@1` record.
 - **AC-5** Given AC-1 run twice, then the reports are byte-identical except the two timing fields.
 - **AC-6** (agent) Given an MCP agent session, when it calls `journal_replay_verify`, then the call succeeds (R1 is exposed) and nothing is written to any branch.
+- **AC-7** Given the projects of `AUTO.SURF.COMPOSE` AC-18, when `journal.replay_exact@1` runs on each, then every entry without a gap is `IDENTICAL`, except those of commands that only a person may run; every other entry is `NOT_REPLAYABLE` with a reason, and so is the aggregate of a project with one.
+- **AC-8** Given a project in a root for imports, when either command runs through `fid`, then every file of the project is as before, and the exit code is 0 if all is identical, 9 for a difference or another trusted head, and 10 if something was not checked (`AUTO.CLI.OUT` REQ-005).
+- **AC-9** (error path) Given a journal in which one recorded value differs by one unit in the last place, with fitting digests and commitments, then exactly that entry is `DIVERGENT`.
 
 ## Design
 
 - **Registry command(s):**
-  - `journal.replay_exact@1`: R1, projection `exposed`, D0 orchestration, `fs_effect: none`, `web: unavailable` (needs project storage; note "desktop and server only"); params `{ branch: string (x-ref branch), from_seq?: integer, to_seq?: integer }`; result `ReplayReport`.
+  - `journal.replay_exact@1`: R1, projection `exposed`, D0 orchestration, `fs_effect: none`, `web: unavailable` (needs project storage; note "desktop and server only"); params `{ branch: string (x-ref branch), from_seq?: integer, to_seq?: integer, trusted_head?: string }`; result `ReplayReport`.
   - `journal.replay_verify@1`: R1, projection `exposed`, `web: unavailable` (same note); params as above plus `kernel?: string` (kernel manifest digest); result `ReplayReport`. Runs as a cancellable job.
 - **Data structures:** `ReplayReport { schema: "replay-report@1", mode, span, head, registry_digest, kernels: [{ role, digest, origin }], rep_table, aggregate, entries: [{ seq, command, outcome, annotations, migrators, missing }], characteristics: [{ id, outcome, annotations }], first_divergence?, os_network_denial?, run_started, run_finished }`.
 - **Algorithm:** pre-flight (SUBST) → run (LOOP in-process, or VERIFY worker) → classify each step and characteristic (CLASS, with REP-1 via the trait) → aggregate → BISECT on `DIVERGENT` → assemble, sort entries by sequence and characteristics by ID.
@@ -74,6 +82,13 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 
 ## Open questions
 
+- **Partial build (2026-12-22; not marked `built_in`).** Both commands work on a project: `fid journal replay-exact | replay-verify [--branch B] [--from-seq N] [--to-seq N] [--trusted-head H]`. The definitions are in `fid-journal` (`replay`), the handlers in `fid-journal-cmd`, and the replay itself in `fid-compose` (`compose/replay.rs`, `compose/worker.rs`), because only the composition root has the handlers of every command.
+- **How an entry is replayed.** Its command goes the whole way through the bus to the commit, with the recorded observations, salts and seed, on a scratch project that holds the recorded entries before it. The journal at the end keeps the new entry and appends nothing. If events, outputs and decisions are the same, the entry is built once more with the time, manifests and replay record of the recording, and its hash has to be the recorded one. So nothing in an entry can differ unnoticed. An undo or redo is planned again in the same way.
+- **Not built:** the published JSON Schema file (the registry has the schema of the result); per-characteristic outcomes; causes from `CORE.RPL.BISECT` (the report has only the sequence of the first divergence); migrators; the REP table version; the fixture projects of AC-1 to AC-3; the check of a signature.
+- **What is `NOT_REPLAYABLE`.** An entry of an older program, which has no replay record; one whose record has a gap, such as the four catalog commands that commit; a command that this program has not audited, whatever its entry says of itself; a change of an agent, until `fid-compose` has agent sessions; an export to a path of the computer that recorded it. The report names each with the reason.
+- **People.** A program that confirms a person to itself would undo the point of the confirmation, so a change of a person runs as a script of the same identity. In the event of a new container the kind is put back as recorded. Commands that only a person may run, and events that name the kind elsewhere (imports), are `NOT_REPLAYABLE`. A bus that lets a replay carry the recorded kind without a confirmation, and can commit nothing, would close this gap. That is a decision about `CORE.BUS.PRIN` and is open.
+- **Bounds.** One replay takes at most 10,000 sequence numbers and holds 64 entries at a time. The scratch project takes as much disk space as the entries and blobs up to the end of the span. The cancellation is looked at between entries and while blobs are copied, but nobody can set it yet for a direct call (`CORE.BUS`, D-093).
+- **Kernel.** No kernel manifest is released, so `kernel.attested` is false for every build of today. `IDENTICAL` then means: this program gives the same bits as the recording, not: under a named kernel.
 - Whether `TRUST.REPLAY` adopts this schema for its own package-level report, or maps it, is for TRUST to say; the schema is published so it can.
 
 ## Children

@@ -71,6 +71,8 @@ Runs a verifier replay in a separate worker process that can read the project bu
 
 ## Open questions
 
+- **Partial build (2026-12-22; not marked `built_in`).** `fid replay-worker` (`fid-compose`, `compose/worker.rs`) reads its task from standard input and gives the report on standard output, both as size-capped canonical JSON. It opens the project for reading only, gets none of the caller's environment but the folder for temporary files, and looks in no cache, since no replayed command has one. On Linux it is started by `/usr/bin/unshare` in an empty network namespace if the system lets a user do that, and without it otherwise. The worker looks at its own network interfaces and reports what it finds (`os_network_denial`). One verification may take an hour; then, or when it ends without a report, every entry is `NOT_REPLAYABLE`. Only `fid` has the worker: another program that opens a project, such as the desktop app, has to name a `fid` of the same build.
+- **Not built:** kernel artifacts of any source (REQ-005 and REQ-006; a `kernel` digest that is not the program's own checks nothing), a memory limit (REQ-007), results that arrive one by one, denial of the network on Windows and macOS, and the fixtures of the criteria.
 - Exact OS mechanisms for network denial on Windows and macOS are [unverified]; AC-4 runs on Linux only until `PLAT` names them.
 - The kernel artifact layout inside a project (where a carried artifact lives) must match `CORE.STO.LAYOUT`'s fixed paths; this leaf assumes `kernels/<digest>.wasm` and LAYOUT reserves it.
 

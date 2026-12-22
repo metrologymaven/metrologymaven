@@ -94,6 +94,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 
 ## Open questions
 
+- **Whole source files travel with a project (D-076).** Every import keeps a copy of its file in the project, and every copy, package or shared folder of the project contains it, also what the import did not use. No command says so before it copies or packages a project. `CORE.PRJ.CONT.LIFE` (copy) and `TRUST.PKG` have to tell the user, with the names and sizes of the files, before anything leaves the computer.
 - **Resolved with `CORE.RPL.EXEC`'s expectations:** salts are class N and replay substitutes the recorded salts.
 - `TRUST.CHAIN` consumes `entry.schema.json`; it should declare `uses_artifacts: [CORE.JRN.ENTRY]` when next changed.
 - `journal.verify_chain@1` does not report the `without_kernel` count (it is in the library `Checked` only), because `CORE.JRN.CHAIN.VERIFY` pins the result's `checked` shape; adding it there is that node's call.

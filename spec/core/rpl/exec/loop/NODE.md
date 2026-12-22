@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-22
+updated: 2026-12-14
 ---
 
 # CORE.RPL.EXEC.LOOP: Re-execution loop, old-major dispatch and step cursor
@@ -41,6 +41,11 @@ The engine room of every replay mode. LOOP walks a journal span in sequence orde
 - **REQ-CORE.RPL.EXEC.LOOP-005** For each step the loop shall produce a `StepComparison` holding the determinism class, kernel and platform flags, recorded and replayed output digests and values with quantity kinds, and decisions.
 - **REQ-CORE.RPL.EXEC.LOOP-006** The step cursor shall advance exactly one entry per call and return the step's comparison and the scratch state digest after it.
 - **REQ-CORE.RPL.EXEC.LOOP-007** When the replay job is cancelled, the loop shall stop before the next step and return the comparisons made so far, marked `cancelled`.
+- **REQ-CORE.RPL.EXEC.LOOP-008** If the source does not hold the recorded decisions and a step decides something, then the step shall be `NOT_REPLAYABLE`, or `DIVERGENT` if its events or outputs differ.
+- **REQ-CORE.RPL.EXEC.LOOP-009** If the source does not hold every entry of the span, then it shall refuse the span, and nothing shall be replayed.
+- **REQ-CORE.RPL.EXEC.LOOP-010** If the events of a step that no migrator changed differ, then the step shall be `DIVERGENT`, unless a difference of its outputs within a tolerance explains them.
+- **REQ-CORE.RPL.EXEC.LOOP-011** If a migrated step has neither outputs nor decisions, then the step shall be `NOT_REPLAYABLE`.
+- **REQ-CORE.RPL.EXEC.LOOP-012** If a replay was cancelled or ran no step, then its aggregate shall be `NOT_REPLAYABLE` or `DIVERGENT`.
 
 ## Acceptance criteria
 
@@ -49,6 +54,8 @@ The engine room of every replay mode. LOOP walks a journal span in sequence orde
 - **AC-3** Given `fixtures/core/rpl/exec/loop/migrated` (an entry for removed `demo.cmd@1` with migrator `demo.migrate_cmd_1_2@1.0.0`), when replayed, then the step runs `demo.cmd@2` and the step record lists the migrator ID.
 - **AC-4** Given the cursor on `session_50`, when advanced 10 times, then it returns entries 1..10 in order and the scratch state digest after step 10 equals the fixture's recorded digest.
 - **AC-5** Given a cancel after step 20, then exactly 20 comparisons are returned, marked `cancelled`.
+- **AC-6** Given `session_50` from a source without the recorded decisions, then no step of the deciding command is `IDENTICAL`; given a handler that also gives other events, then the outcome is `DIVERGENT`.
+- **AC-7** Given a span whose last entry the source does not hold, then the replay fails and no step is returned.
 
 ## Design
 
@@ -71,10 +78,10 @@ Synthetic journals under `fixtures/core/rpl/exec/loop/` produced by a fixture ge
 ## Open questions
 
 - `CORE.BUS.PIPE` must offer a commit-sink option for replay; without it, AC-1 cannot pass (cross-node follow-up).
-- The requirements do not yet state four fail-closed rules the code applies: a span the source does not fully hold is refused; changed events of a non-migrated step are `DIVERGENT` unless a tolerated output difference explains them; a migrated step without outputs or decisions is `NOT_REPLAYABLE`; a cancelled run or one without steps is at best `NOT_REPLAYABLE`. Add them as requirements with acceptance criteria here or in `CORE.RPL.CLASS`.
 - A migrated step with equal outputs is `IDENTICAL` although its events are not compared, because the new major may emit other events.
-- **Resolved 2026-12-22 (D-076):** the store source reads decisions and output values from the entry's replay record, and an entry without one is `NOT_REPLAYABLE`. Before that: the store source leaves recorded decisions empty. A stored step that produces decisions is therefore wrongly `DIVERGENT`, and a decision that disappears on replay is not noticed. `TRUST.REPLAY.RUN` must supply the recorded decisions or mark them unavailable, and an unavailable decision must not end as `IDENTICAL`.
-- A tolerated output difference also hides an unrelated change of events: the step is `EQUIVALENT` and the mismatch is dropped. `StepRecord` should state whether events were compared and whether they differ, before any command reports outcomes. The same flag covers migrated steps.
+- The store source reads decisions from the replay record of the entry (D-076), and an entry without a complete one is `NOT_REPLAYABLE`. REQ-008 holds for sources that have none.
+- A tolerated output difference also hides an unrelated change of events: the step is `EQUIVALENT` and the mismatch is dropped. `StepRecord` now has `events_compared` and `events_differ`, and `journal.replay_exact@1` shows both; a migrated step is not compared.
+- A bus error with the code `not_replayable` makes the step `NOT_REPLAYABLE` with the message as the missing item. Every other bus error stays `DIVERGENT`.
 
 ## Children
 
