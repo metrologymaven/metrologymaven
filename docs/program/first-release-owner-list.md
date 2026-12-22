@@ -12,7 +12,8 @@ before you buy. "No price found" means what it says.
   on others.
 - **Known fixed costs:** about 220 US dollars in the first year for Windows and macOS signing, and about 116
   once for two hardware keys. Legal advice is extra; no price was found.
-- **A nightly build for testers** needs items 4, 6 and 8, and has to say that it is not signed.
+- **A nightly build for testers** needs items 4 and 8, and has to say that it is not signed. If it is offered
+  on GitHub, it needs item 9 too.
 
 ## Accounts and certificates
 
@@ -132,7 +133,7 @@ upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 2
 | 6 Names | advised | yes | yes | yes |
 | 7 LTS support time | no | no | no | yes |
 | 8 Download place | yes | yes | yes | yes |
-| 9 EU advice | for people in the EU | the same | the same | the same |
+| 9 EU advice | yes, for a download place open to the EU, as GitHub is | the same | the same | the same |
 | 10 Licence texts | advised | yes | yes | yes |
 | 11 Reference data | no | only for uncertainty | only for uncertainty | only for uncertainty |
 | 12 Real computers | no | yes | yes | yes |
