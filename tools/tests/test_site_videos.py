@@ -194,36 +194,67 @@ class Videos(unittest.TestCase):
         shutil.rmtree(self.root / "segments")
         record = self.root / "encoding.json"
         right = {
-            "format": "video-encoding@1",
+            "format": "video-encoding@2",
             "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
             "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
                       "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
             "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
-            "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00", "worst_block": "6.00",
-                         "worst_frame": 3, "limit_min_psnr_db": "40.00", "limit_worst_block": "12.00"},
+            "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00",
+                         "worst_blocks": {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "3.00"},
+                         **videos.LIMITS},
         }
         record.write_text(json.dumps(right), encoding="utf-8")
+        self.review()
+        self.assertEqual(videos.load(), [])
+        self.assertIn("a video of its own", " ".join(self.gaps()), "this journal attached another file")
+        self.without_video()
         self.review()
         shown = videos.load()
         self.assertEqual([v["slug"] for v in shown], [SLUG])
         page = dict(videos.pages(shown, plain_page, lambda *a: "", {}))[f"/videos/{SLUG}/"]
         self.assertIn("Every frame comes from Metrology Maven", page)
         self.assertIn("rav1e 0.8.1, a separate tool", page)
+        self.assertIn("did not compare the pictures itself", page)
         self.assertNotIn("the recorded segment, and the camera", page)
         for part, key, value in [
                 ("encoder", "name", "ffmpeg"), ("encoder", "version", "0.8.2"), ("output", "sha256", "sha256:" + "0" * 64),
                 ("output", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", 299),
                 ("input", "frames_sha256", "sha256:" + "0" * 64), ("compared", "min_psnr_db", "39.99"),
-                ("compared", "worst_block", "12.01"), ("compared", "worst_block", "nan"),
-                ("compared", "limit_worst_block", "90.00"), ("compared", "decoder", "none")]:
+                ("compared", "min_psnr_db", "inf"), ("compared", "min_psnr_db", 45.1),
+                ("compared", "worst_blocks", {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "8.01"}),
+                ("compared", "worst_blocks", {"brightness_8x8": "6.00"}), ("compared", "worst_blocks", None),
+                ("compared", "limit_blocks", {}), ("compared", "decoder", "none"),
+                ("input", "fps", 15), ("input", "fps", True), ("input", "fps", 7.5), ("input", "fps", 1000)]:
             wrong = json.loads(json.dumps(right))
             wrong[part][key] = value
             record.write_text(json.dumps(wrong), encoding="utf-8")
             self.review()
             self.assertEqual(videos.load(), [], (part, key, value))
-        record.write_text("{}", encoding="utf-8")
-        self.review()
-        self.assertEqual(videos.load(), [])
+        for broken in ["{}", "[]", "1", "{"]:
+            record.write_text(broken, encoding="utf-8")
+            self.review()
+            self.assertEqual(videos.load(), [])
+            videos.DRAFTS = True
+            videos.pages(videos.load(), plain_page, lambda *a: "", {})
+            videos.DRAFTS = False
+
+    def without_video(self) -> None:
+        """The journal as a build without an encoder writes it: the same frames and no segment."""
+        journal = self.root / "journal/entries.jsonl"
+        entries = [videos.read_canonical(x) for x in journal.read_text(encoding="utf-8").splitlines()][:-1]
+        last = entries[-1]
+        del last["payload"]["args"]["video_fps"]
+        body = last["payload"]["events"][0]["body"]
+        del body["segments"], body["recording_id"]
+        h = last["header"]
+        for name in ["args", "events"]:
+            opened = bytes.fromhex(last["payload"]["salts"][name]) + videos.canonical(last["payload"][name]).encode()
+            h["command"][f"{name}_commit"] = videos.digest(opened)
+        h["hash"] = videos.digest(videos.canonical({k: v for k, v in h.items() if k != "hash"}).encode())
+        journal.write_text("".join(videos.canonical(x) + "\n" for x in entries), encoding="utf-8")
+        manifest = self.root / "video.md"
+        manifest.write_text(re.sub(r"journal_sha256: .*", f"journal_sha256: {sha(journal)}",
+                                   manifest.read_text(encoding="utf-8")), encoding="utf-8")
 
     def test_a_payload_is_left_out_only_when_it_is_too_large(self) -> None:
         journal = self.root / "journal/entries.jsonl"
