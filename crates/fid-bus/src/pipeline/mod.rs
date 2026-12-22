@@ -2220,7 +2220,10 @@ impl Bus {
         let route_target = self.handle.router.route(principal, call.channel, def, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
-        if !inv.dry_run && def.side_effect != SideEffect::X1 && !self.long_running.contains(&inv.command) {
+        // An approval holds for one run only, and only the look at the head after the call has its turn
+        // tells whether somebody else has used it. So nothing is done ahead on the strength of one.
+        let may = !inv.dry_run && inv.approval_of.is_none() && def.side_effect != SideEffect::X1;
+        if may && !self.long_running.contains(&inv.command) {
             // Nothing is done for a call that the guard will refuse, or answer from an earlier one.
             let new = match self.known(inv, route_target.branch.as_str(), validated.entry_params(), idem_kind)? {
                 Known::New(_) => true,
@@ -2345,15 +2348,16 @@ impl Bus {
     }
 
     /// Runs `write`, which appends an entry past the pipeline, while no call writes to `branch` and none
-    /// commits.
+    /// commits. It gets the time for the entry, which is not before that of any other.
     pub(crate) fn alone_on<T>(
         &self,
         branch: &BranchName,
-        write: impl FnOnce() -> Result<T, BusError>,
+        write: impl FnOnce(EntryTime) -> Result<T, BusError>,
     ) -> Result<T, BusError> {
         let _ticket = self.handle.sync.branch_locks.acquire(branch)?;
         let _lock = self.handle.sync.commit_lock.lock().map_err(|_| invariant("the commit lock is poisoned"))?;
-        write()
+        self.handle.refuse_if_poisoned()?;
+        write(self.handle.env.now())
     }
 
     /// REQ-003: a pending request instead of the command. A dry run stops after the route

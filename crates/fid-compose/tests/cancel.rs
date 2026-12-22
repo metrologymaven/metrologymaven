@@ -5,17 +5,19 @@
 
 mod common;
 
-use common::{host, new_project, obj, plain_host, temp_dir, text_at};
+use common::{confirming_host, host, new_project, obj, plain_host, temp_dir, text_at};
 use fid_bus::policy::fs::Roots;
+use fid_bus::principal::SessionId;
 use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag, PortKind};
 use fid_canon::CValue;
-use fid_compose::{HostPort, ProjectRef};
+use fid_compose::{Composition, HostPort, OpenedProject, ProjectRef};
 use fid_store::{OpenMode, Store};
-use fid_types::CommandId;
+use fid_types::{CommandId, PrincipalKind};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Is set once it has been read a number of times, and counts the readings after that.
 struct After {
@@ -59,7 +61,7 @@ fn outside(base: &Path) -> (i64, Vec<String>) {
     (entries, files)
 }
 
-/// Cancels `call` at its first look at the flag, its second, its fourth and so on, until it commits.
+/// Cancels `call` at each of its first 64 looks at the flag, then at ever later ones, until it commits.
 fn at_every_moment(base: &Path, port: &mut HostPort, call: &BusCall, files: usize) -> CValue {
     let before = outside(base);
     let mut limit = 0;
@@ -80,7 +82,7 @@ fn at_every_moment(base: &Path, port: &mut HostPort, call: &BusCall, files: usiz
             }
             other => panic!("{call:?} at {limit}: {other:?}"),
         }
-        limit = (limit * 2).max(limit + 1);
+        limit = if limit < 64 { limit + 1 } else { limit * 2 };
         assert!(limit < 1 << 40, "{call:?} never ends");
     }
 }
@@ -128,10 +130,110 @@ fn a_command_that_is_cancelled_at_any_moment_leaves_nothing() {
             }
             other => panic!("at {limit}: {other:?}"),
         }
-        limit = (limit * 2).max(limit + 1);
+        limit = if limit < 64 { limit + 1 } else { limit * 2 };
     }
     assert!(limit > 16, "{limit}");
     assert_eq!(outside(&base), before);
     drop(p);
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// Never set. The look with the number `at` waits until it is let go.
+struct Slow {
+    reads: AtomicU64,
+    at: u64,
+    held: AtomicBool,
+    go: AtomicBool,
+}
+
+impl CancelFlag for Slow {
+    fn is_cancelled(&self) -> bool {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == self.at {
+            self.held.store(true, Ordering::SeqCst);
+            let begun = Instant::now();
+            while !self.go.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        false
+    }
+}
+
+/// Panics at the look with this number.
+struct Panics(AtomicU64, u64);
+
+impl CancelFlag for Panics {
+    fn is_cancelled(&self) -> bool {
+        assert!(self.0.fetch_add(1, Ordering::SeqCst) != self.1, "the panic of this test");
+        false
+    }
+}
+
+fn point_set(name: &str) -> BusCall {
+    let point = |p: [f64; 3]| CValue::Arr(p.map(CValue::Num).to_vec());
+    let points = CValue::Arr(vec![point([0.0; 3]), point([0.1, 0.0, 0.0]), point([0.0, 0.1, 0.0])]);
+    call("geo.create_point_set@1", &[("name", s(name)), ("points", points)])
+}
+
+/// REQ-CORE.BUS.PORT-017 on a real journal, which refuses an entry that is older than the one before it:
+/// a person confirms while a command runs, and both entries are written.
+#[test]
+fn a_confirmation_during_a_command_is_recorded_after_it() {
+    let base = temp_dir("confirm-meanwhile");
+    let dir = new_project(&base);
+    let composition = Composition::workspace().unwrap();
+    let project = composition.compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap()).unwrap();
+    let host = confirming_host();
+    let open =
+        |label: &str| host.open(PortKind::Cli, SessionId::new(label).unwrap(), Arc::clone(project.bus())).unwrap();
+    let (mut a, mut b) = (open("a"), open("b"));
+    let slow =
+        Arc::new(Slow { reads: AtomicU64::new(0), at: 2, held: AtomicBool::new(false), go: AtomicBool::new(false) });
+    let flag = Arc::clone(&slow);
+    let running = std::thread::spawn(move || a.call_cancellable(&point_set("a"), flag));
+    let begun = Instant::now();
+    while !slow.held.load(Ordering::SeqCst) {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        std::thread::yield_now();
+    }
+    let confirming = std::thread::spawn(move || (b.confirm_human(), b.principal_kind(), b.call(&point_set("b"))));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!confirming.is_finished());
+    slow.go.store(true, Ordering::SeqCst);
+    let reply = running.join().unwrap();
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    let (confirmed, kind, reply) = confirming.join().unwrap();
+    assert_eq!((confirmed, kind), (Ok(()), PrincipalKind::Human));
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    drop(project);
+    let kinds: Vec<_> =
+        common::journal_headers(&dir).iter().map(|h| text_at(h, &["principal", "kind"]).unwrap()).collect();
+    assert_eq!(kinds, ["script", "script", "human"]);
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// A flag that panics stops its call, wherever the bus asks it, and the project stays usable.
+#[test]
+fn a_flag_that_panics_stops_its_call_only() {
+    let base = temp_dir("flag-panics");
+    let dir = new_project(&base);
+    let composition = Composition::workspace().unwrap();
+    let project = composition.compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap()).unwrap();
+    let host = plain_host();
+    let mut port = host.open(PortKind::Cli, SessionId::new("a").unwrap(), Arc::clone(project.bus())).unwrap();
+    for at in 0.. {
+        match port.call_cancellable(&point_set(&format!("a{at}")), Arc::new(Panics(AtomicU64::new(0), at))) {
+            ApiReply::Failed(e) => assert_eq!(e.code(), "cancelled", "at {at}: {e:?}"),
+            ApiReply::Committed { .. } => {
+                assert!(at > 4, "{at}");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+        let next = port.call(&point_set(&format!("b{at}")));
+        assert!(matches!(next, ApiReply::Committed { .. }), "after {at}: {next:?}");
+    }
+    drop(port);
+    drop(project);
     fs::remove_dir_all(&base).unwrap();
 }

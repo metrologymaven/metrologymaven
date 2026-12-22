@@ -3230,7 +3230,7 @@ fn ac8_a_cancelled_writer_leaves_the_queue() {
     assert_eq!(locks.queued(MAIN), 0);
     drop(locks.acquire(&main).unwrap());
 
-    // A flag of a caller that panics gives its place up too.
+    // A flag of a caller that panics counts as set.
     struct Panics;
     impl fid_bus_api::CancelFlag for Panics {
         fn is_cancelled(&self) -> bool {
@@ -3238,8 +3238,7 @@ fn ac8_a_cancelled_writer_leaves_the_queue() {
         }
     }
     let token = fid_bus::CancelToken::of(Arc::new(Panics));
-    let asked = std::panic::AssertUnwindSafe(|| locks.acquire_unless(&main, &token));
-    assert!(std::panic::catch_unwind(asked).is_err());
+    assert_eq!(locks.acquire_unless(&main, &token).unwrap_err().code().as_str(), "cancelled");
     assert_eq!(locks.queued(MAIN), 0);
     drop(locks.acquire(&main).unwrap());
 }
@@ -3299,7 +3298,8 @@ fn ac15_a_deed_ahead_is_recorded_or_not_done() {
         let reply = std::thread::scope(|s| {
             let call = s.spawn(|| run(who, &inv));
             if inv.params == write("asks slowly", 1).params {
-                while !SLOW[0].load(Ordering::SeqCst) {
+                let begun = std::time::Instant::now();
+                while !SLOW[0].load(Ordering::SeqCst) && begun.elapsed() < std::time::Duration::from_secs(20) {
                     std::thread::yield_now();
                 }
                 run(&gui, &write("b", 1)).unwrap();

@@ -497,11 +497,11 @@ impl LocalPort {
     ) -> Result<(), BusError> {
         let branch = fid_journal::branch::BranchName::parse(&journal.ctx.branch)
             .map_err(|e| invariant(&format!("the branch of the upgrade journal: {e:?}")))?;
-        let grant = bus.bus.alone_on(&branch, || {
+        let grant = bus.bus.alone_on(&branch, |now| {
             self.host.change(|table| {
                 let mut append =
                     journal.append.lock().map_err(|_| invariant("the upgrade journal lock is poisoned"))?;
-                table.commit_upgrade(confirmed, &mut **append, &journal.ctx)
+                table.commit_upgrade(confirmed.written_at(now), &mut **append, &journal.ctx)
             })
         })?;
         let channel = self.channel.as_mut().ok_or_else(|| invariant("the port is closed"))?;

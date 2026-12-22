@@ -58,7 +58,8 @@ pub struct ChannelInfo {
 }
 
 /// Whether the caller of a call wants it to stop (D-093). The handler reads it from its own thread,
-/// often, so an implementation takes no lock. Once it is `true` it stays so.
+/// often, and also while the bus holds its locks: an implementation takes no lock, waits for nothing and
+/// calls no bus. Once it is `true` it stays so. One that panics counts as `true`.
 pub trait CancelFlag: Send + Sync {
     fn is_cancelled(&self) -> bool;
 }

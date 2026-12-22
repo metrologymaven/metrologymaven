@@ -730,7 +730,7 @@ impl PendingUpgrade {
         if !in_time {
             return Err(refused(UpgradeRefusedReason::Timeout, "confirmation arrived after the deadline"));
         }
-        Ok(ConfirmedUpgrade { pending: self, method, time })
+        Ok(ConfirmedUpgrade { pending: self, method, time, written: None })
     }
 }
 
@@ -740,10 +740,19 @@ impl PendingUpgrade {
 pub struct ConfirmedUpgrade {
     pending: PendingUpgrade,
     method: ConfirmMethod,
+    /// When the person answered.
     time: EntryTime,
+    /// When the entry is written, if later: other entries may have come in between.
+    written: Option<EntryTime>,
 }
 
 impl ConfirmedUpgrade {
+    /// The confirmation, for an entry of `time`.
+    pub(crate) fn written_at(mut self, time: EntryTime) -> Self {
+        self.written = Some(time);
+        self
+    }
+
     /// The number of the session this confirmation is for.
     pub fn session_number(&self) -> u64 {
         self.pending.number
@@ -1003,7 +1012,7 @@ impl SessionTable {
         journal: &mut dyn JournalAppend,
         ctx: &UpgradeContext,
     ) -> Result<UpgradeGrant, BusError> {
-        let ConfirmedUpgrade { pending, method, time } = confirmed;
+        let ConfirmedUpgrade { pending, method, time, written } = confirmed;
         if self.id != Some(pending.table) {
             return Err(invariant("pending upgrade was prepared by another session table"));
         }
@@ -1036,7 +1045,7 @@ impl SessionTable {
                 identity: CValue::Str(pending.request.os_user.as_str().to_string()),
                 confirmed_at: time.utc.clone(),
             }),
-            time,
+            time: written.unwrap_or(time),
         };
         journal.append(&draft)?;
         let Some(row) = self.rows.get_mut(&pending.number) else {

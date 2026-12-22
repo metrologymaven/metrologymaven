@@ -301,7 +301,11 @@ impl CancelToken {
         match &self.flag {
             None => false,
             Some(Flag::Source(f)) => f.load(Ordering::Acquire),
-            Some(Flag::Caller(f)) => f.is_cancelled(),
+            // The bus may hold its locks here. A flag that panics must not leave the project unusable, and
+            // whoever has it does not get an answer any more: the call stops.
+            Some(Flag::Caller(f)) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.is_cancelled())).unwrap_or(true)
+            }
         }
     }
 
@@ -932,11 +936,13 @@ pub trait Handler: Send + Sync {
 
     /// Does what must not wait until the command has its turn to write on the branch, such as asking a
     /// job to stop whose own command holds the branch (D-093, 8). The bus calls it once per call of a
-    /// commit class, after the preconditions, and never for a dry run, a filed request or a job.
+    /// commit class, after the preconditions, and never for a dry run, a filed
+    /// or approved request, or a job.
     ///
     /// A handler that does something here calls [`HandlerCtx::acted_outside`]. Its [`Handler::run`]
     /// then has to report it, may see a `view` that others have changed since, and is no reason to
-    /// refuse any more. A repeated call must do no harm: a retry with an idempotency key comes here too.
+    /// refuse any more. If [`HandlerCtx::has_acted_outside`] is false there, `ahead` was not called, and
+    /// `run` does the deed itself. A repeated call must do no harm: a retry with an idempotency key comes here too.
     fn ahead(&self, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<(), HandlerError> {
         Ok(())
     }

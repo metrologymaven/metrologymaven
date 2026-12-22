@@ -1021,7 +1021,9 @@ fn ac15_a_command_asks_another_to_stop_without_its_turn() {
         let mut a = open(&host, PortKind::Cli, "a", &bus);
         let mut b = open(&host, PortKind::Cli, "b", &bus);
         let running = std::thread::spawn(move || (a.call(&write_call(first)), Instant::now()));
+        let begun = Instant::now();
         while HOLDING.load(Ordering::SeqCst) < entries {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the first command has not begun");
             std::thread::yield_now();
         }
         // A dry run does nothing to the other command.
@@ -1038,7 +1040,15 @@ fn ac15_a_command_asks_another_to_stop_without_its_turn() {
         assert!(!running.is_finished());
 
         let asked = Instant::now();
-        let reply = b.call(&write_call("asks"));
+        // If the command waits after all, this fails instead of hanging.
+        let late = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&late);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let reply = b.call_cancellable(&write_call("asks"), late);
+        assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
         let (first_reply, ended) = running.join().unwrap();
         assert!(ended.duration_since(asked) < Duration::from_millis(200));
         assert_eq!(matches!(first_reply, ApiReply::Committed { .. }), entries == 2, "{first_reply:?}");
