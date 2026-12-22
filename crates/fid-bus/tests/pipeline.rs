@@ -3666,7 +3666,28 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     };
     assert!(many(256).is_ok());
     assert_err(many(257), "internal", "invariant_violated");
-    // So is one that leaves them out in a single text.
+    // What a handle names may be told, also in a list and with a comma in its name.
+    for (left_out, told) in
+        [("root:lib/a.json;root:lib/b.json", "root:lib/b.json"), ("root:lib/x,y/b.json", "root:lib/x,y/b.json")]
+    {
+        *note.lock().unwrap() = Some(left_out.to_string());
+        *handler.0.lock().unwrap() = (told.to_string(), Vec::new());
+        done(run("root:src/b.csv", None).unwrap());
+    }
+    *handler.0.lock().unwrap() = ("a.csv".to_string(), Vec::new());
+    // A list counts by its paths, however they are written, and what names none costs next to nothing.
+    for path in ["/home/jane/", "C:\\Users\\jane\\", "file://localhost/home/jane/"] {
+        let list = |n: usize| (0..n).map(|i| format!("{path}{i}")).collect::<Vec<_>>().join(";");
+        *note.lock().unwrap() = Some(list(256));
+        done(run("root:src/b.csv", None).unwrap());
+        *note.lock().unwrap() = Some(list(257));
+        assert_err(run("root:src/b.csv", None), "internal", "invariant_violated");
+    }
+    *note.lock().unwrap() = Some(format!("{}{}", "/home/jane/acme;".repeat(250), ";".repeat(4_000_000)));
+    let start = std::time::Instant::now();
+    done(run("root:src/b.csv", None).unwrap());
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    // Too many in a single text are refused as well.
     let list = (0..100_000).map(|i| format!("/home/jane/{i}")).collect::<Vec<_>>().join(";");
     *note.lock().unwrap() = Some(list);
     assert_err(run("root:src/b.csv", None), "internal", "invariant_violated");
@@ -3690,7 +3711,9 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(kept, ["file:a.csv", "file:a.csv", "root:src/a.csv", "root:src/b.csv"]);
+    assert_eq!(kept[..3], ["file:a.csv", "file:a.csv", "root:src/a.csv"]);
+    // One, two with handles, three with 256 paths and one with an almost empty list.
+    assert_eq!(kept[3..], ["root:src/b.csv"; 7]);
 
     // The entry of a job has the gap as well.
     struct Now;

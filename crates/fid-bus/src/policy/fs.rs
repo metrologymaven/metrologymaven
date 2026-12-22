@@ -910,29 +910,37 @@ pub(crate) fn no_full_paths(
             left_out.insert(text);
         }
     });
-    let mut paths = BTreeSet::new();
+    let mut forms = BTreeSet::new();
+    let mut count = 0usize;
     for text in left_out {
-        for item in std::iter::once(text).chain(text.split([';', ',', '|', '\n'])) {
-            let item = trim_quotes(item);
+        // A name after a handle can be the rest of that handle, whose file name holds a comma.
+        let of_handle = |item: &str| is_handle(text) && !item.contains(':') && !item.starts_with(['/', '\\', '~', '.']);
+        let single = |item: &str| is_handle(item) && item.matches(':').count() == 1;
+        let items = text.split([';', ',', '|', '\n']).filter(|item| item.contains(['/', '\\'])).map(trim_quotes);
+        let before = count;
+        for item in items.filter(|item| !single(item) && !of_handle(item)) {
             // `file://host/path`, where the host is mostly empty.
             let is_url = item.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("file://"));
             if let Some((_, path)) = item.get(7..).filter(|_| is_url).and_then(|rest| rest.split_once('/')) {
-                paths.insert(format!("/{path}"));
+                forms.insert(format!("/{path}"));
             }
-            if !(is_handle(item) && item.matches(':').count() == 1) {
-                paths.insert(item.to_string());
-                paths.extend(item.split(':').map(|part| trim_quotes(part).to_string()));
-            }
-            paths.retain(|path| path.contains(['/', '\\']));
-            // What one text gives is bounded as well: each is looked for in all that the entry holds.
-            if paths.len() > MAX_LEFT_OUT {
-                let why = format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments");
-                return Err(invariant(&why));
+            forms.insert(item.to_string());
+            for part in item.split(':').filter(|part| part.contains(['/', '\\'])) {
+                forms.insert(trim_quotes(part).to_string());
+                count = count.saturating_add(1);
+                // Each is looked for in all that the entry holds.
+                if count > MAX_LEFT_OUT {
+                    let why = format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments");
+                    return Err(invariant(&why));
+                }
             }
         }
+        if count > before {
+            forms.insert(trim_quotes(text).to_string());
+        }
     }
-    for path in &paths {
-        paths_of(path, &mut wanted);
+    for form in &forms {
+        paths_of(form, &mut wanted);
     }
     if wanted.is_empty() {
         return Ok(());
