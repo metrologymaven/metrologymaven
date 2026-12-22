@@ -37,9 +37,8 @@ use fid_registry::{CommandDef, DefError};
 use fid_store::cas::{BlobStore, CasError, PutOpts};
 use fid_store::layout::{is_nameless, Published};
 use fid_store::schema::SchemaError;
-use fid_store::{CopyTarget, OpenMode, Store, StoreError, StoreWarning, TxnError, Value};
+use fid_store::{OpenMode, Store, StoreError, StoreWarning, TxnError, Value};
 use fid_types::{Determinism, Digest as StoreDigest, SideEffect};
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -527,7 +526,7 @@ pub fn lock_advice(e: &StoreError) -> Option<String> {
         StoreError::LockedElsewhere(i) if is_nameless(&i.host) => Some(format!(
             "Process {} opened the project for writing at {}, on a computer without a name of its own (`{}`), which \
              can be this one or a different one. If no computer has the project open, the lock is left over: \
-             {BY_HAND}. If the computer has a name of its own, fid clears such a lock there without help",
+             {BY_HAND}. Give the computer a name of its own, and fid clears later locks of a crashed program there without help",
             i.pid,
             format_utc_rfc3339(i.started),
             i.host
@@ -563,6 +562,10 @@ pub fn lock_warning(w: &StoreWarning) -> String {
         StoreWarning::UnknownDrive(name) => {
             format!("the program does not know this kind of drive ({name}); do not open the project from two computers")
         }
+        StoreWarning::ForeignFolder(name) => format!(
+            "the folder {name}, beside the project, is named like a copy that was not finished, but something in it \
+             is not from fid. It was left as it is. If nobody needs it, delete it"
+        ),
     }
 }
 
@@ -575,7 +578,7 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         }
         StoreError::NotEmpty => BusError::Policy(PolicyReason::WouldOverwrite, d(e)),
         StoreError::FolderSwapped | StoreError::SymlinkRefused => BusError::Policy(PolicyReason::OutsideRoot, d(e)),
-        StoreError::ReadOnlyUnavailable => BusError::Precondition(PreconditionReason::False, d(e)),
+        StoreError::ReadOnlyUnavailable(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         StoreError::NotAProject(_) => BusError::NotFound(NotFoundReason::UnknownEntity, d(e)),
         StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
             BusError::NotFound(NotFoundReason::UnknownEntity, d(e))
@@ -585,7 +588,9 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         {
             BusError::Precondition(PreconditionReason::False, d(format!("the folder cannot be written: {e}")))
         }
-        StoreError::NetworkFsUnsupported => BusError::Precondition(PreconditionReason::False, d(e)),
+        StoreError::NetworkFsUnsupported | StoreError::RenameUnsupported => {
+            BusError::Precondition(PreconditionReason::False, d(e))
+        }
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -890,6 +895,8 @@ pub struct SaveAsResult {
     pub target_handle: String,
     /// The label of the copy.
     pub label: String,
+    /// The folder of the copy, for what the user has to know about its place. Not in the answer.
+    pub published: Option<Published>,
 }
 
 impl SaveAsResult {
@@ -1203,7 +1210,8 @@ pub fn create_project(
 }
 
 /// The work of `project.create_project@1`. The project appears at its target with both its first
-/// entries or not at all ([`Store::create_into`]), and this fails only if it did not appear.
+/// entries or not at all ([`Store::create_into`]). If this fails, it did not appear, or the error
+/// says that it could not be taken back.
 pub fn make_project(
     principal: &Principal,
     roots: &Roots,
@@ -1567,7 +1575,6 @@ pub fn save_open_project_as(
     let manifests = session.manifests;
     let bus_err: Mutex<Option<BusError>> = Mutex::new(None);
     let appended: Mutex<Option<CanonDigest>> = Mutex::new(None);
-    let renamed = Cell::new(false);
 
     let copy_res = session.store.copy_into(
         &copy_target,
@@ -1665,7 +1672,6 @@ pub fn save_open_project_as(
                 }
                 return Err(TxnError::Store(StoreError::Io(std::io::Error::other("rename_failed"))));
             }
-            renamed.set(true);
 
             // Step 5: append source ProjectSavedAs decided against H0.
             let append_source = || -> Result<(), BusError> {
@@ -1740,16 +1746,20 @@ pub fn save_open_project_as(
         },
     );
 
+    let published = copy_res.as_ref().ok().cloned();
     let entry = appended.into_inner().ok().flatten();
     let refused = bus_err.into_inner().ok().flatten();
     let entry = match (entry, refused, copy_res) {
         // With its entry in the source the save-as is done, whatever came after it.
         (Some(entry), _, _) => entry,
-        // The source refused its entry and the store could not take the copy back: say both.
-        (None, Some(e), Err(te))
-            if renamed.get() && copy_target.parent_path().join(copy_target.target_name()).exists() =>
-        {
-            return Err(BusError::Internal(InternalReason::Storage, d(format!("{e}; {te}"))));
+        // It failed with the copy in place, and the store could not take it back: say both.
+        (None, refused, Err(te @ TxnError::Store(StoreError::CopyRemains(_)))) => {
+            let cause = refused.map(|e| format!("{}; ", e.detail().as_untrusted_str())).unwrap_or_default();
+            let m = format!(
+                "{cause}{te}. {target_handle} is a complete copy that this project does not list; delete the \
+                 folder before you save under that name again"
+            );
+            return Err(BusError::Internal(InternalReason::Storage, d(m)));
         }
         (None, Some(e), _) => return Err(e),
         (None, None, Err(te)) => return Err(txn_error_to_bus(te)),
@@ -1768,5 +1778,6 @@ pub fn save_open_project_as(
         entry,
         target_handle: target_handle.to_owned(),
         label: copy_label,
+        published,
     })
 }

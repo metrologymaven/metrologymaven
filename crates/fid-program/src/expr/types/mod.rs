@@ -86,8 +86,8 @@
 mod check;
 pub(crate) mod infer;
 
-pub(crate) use check::param_types;
 pub use check::{assignable, check_types, value_of_record, MAX_TYPE_DEPTH};
+pub(crate) use check::{param_types, parse_type, schema_type, visible_types};
 pub use infer::{type_of, LIBRARY};
 
 use crate::fmt::Uuid7;

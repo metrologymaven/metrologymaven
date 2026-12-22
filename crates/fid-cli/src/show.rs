@@ -201,12 +201,26 @@ pub(crate) fn next_step(
     given: &BTreeSet<String>,
     project: Option<&str>,
 ) -> Option<String> {
-    const TAKES_AWAY: [&str; 10] =
-        ["remove", "delete", "void", "unregister", "withdraw", "reject", "deprecate", "reset", "supersede", "cancel"];
+    // The first word of a verb, which has a dash behind it or stands alone.
+    const TAKES_AWAY: [&str; 10] = [
+        "remove-",
+        "delete-",
+        "void-",
+        "unregister-",
+        "withdraw-",
+        "reject-",
+        "deprecate-",
+        "reset-",
+        "supersede-",
+        "cancel-",
+    ];
     let (Outcome::Committed, Some(CValue::Obj(made))) = (&env.outcome, &env.result) else { return None };
     let done = env.command_id.split('@').next()?;
     let (domain, verb) = done.split_once('.')?;
-    let starts = |verb: &str, all: &[&str]| all.iter().any(|v| verb.split(['-', '_']).next() == Some(*v));
+    let starts = |verb: &str, all: &[&str]| {
+        let verb = format!("{}-", verb.replace('_', "-"));
+        all.iter().any(|first| verb.starts_with(first))
+    };
     if starts(verb, &TAKES_AWAY) || made.get("dry_run") == Some(&CValue::Bool(true)) {
         return None;
     }
@@ -224,7 +238,7 @@ pub(crate) fn next_step(
         for command in tree.domains.values().flatten().filter(|c| c.command_id != done) {
             let (Some(major), Some(verb)) = (command.default_major(), command.verb()) else { continue };
             let same = command.command_id.split('.').next() == Some(domain);
-            let shows = starts(verb, &["show", "describe", "get"]);
+            let shows = starts(verb, &["show-", "describe-", "get-"]);
             // The value of an element is what people want to see of it. Otherwise a parameter `id` is that of
             // the thing that the command has in its name.
             let value = thing == "element" && gives_a_value(tree, major);
@@ -232,7 +246,7 @@ pub(crate) fn next_step(
             let wanted = if value || named && needs(major, "id") { "id" } else { thing };
             let unasked =
                 matches!(major.side_effect, SideEffect::R0 | SideEffect::R1 | SideEffect::W1 | SideEffect::W2);
-            let makes = starts(verb, &["create", "add"]) && thing != "element";
+            let makes = starts(verb, &["create-", "add-"]) && thing != "element";
             let fits = value || same && (shows || makes);
             if !fits || !unasked || major.human_only || starts(verb, &TAKES_AWAY) || !needs(major, wanted) {
                 continue;

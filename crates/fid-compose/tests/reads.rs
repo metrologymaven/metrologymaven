@@ -232,11 +232,18 @@ fn lifecycle_on(kind: PortKind) {
         assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("no_such_command", name)));
     }
     for (command, answer) in catalog {
-        assert_eq!(detail(&answer, "bus_reason").as_deref(), Some("outside_root"), "{command}: {answer:?}");
+        let (code, message) = error_of(answer);
+        let name = command.trim_end_matches("@1");
+        assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("project.no_such_command", name)));
     }
     assert_eq!(detail(&opened, "bus_reason").as_deref(), Some("agent_write_forbidden"), "{opened:?}");
-    let message = error_of(opened).1;
-    assert!(message.contains("import root"), "{message}");
+    let refused = error_of(opened);
+    assert!(refused.1.contains("import root"), "{}", refused.1);
+    // The answer does not tell what is in the folder.
+    for source in ["root:work/missing", "root:work/missing/p", "root:work/p/format", "root:work/p/blobs"] {
+        let params = CValue::Obj([("source".to_string(), CValue::Str(source.to_owned()))].into());
+        assert_eq!(error_of(send(&mut free, "project.open_project@1", params)), refused, "{source}");
+    }
     let raw = CValue::Obj([("source".to_string(), CValue::Str(work.join("p").display().to_string()))].into());
     let refused = send(&mut free, "project.open_project@1", raw);
     assert_eq!(detail(&refused, "bus_reason").as_deref(), Some("raw_path_refused"), "{refused:?}");
@@ -302,12 +309,8 @@ fn a_session_of_the_control_channel_is_an_agent() {
     }
     let open = call(&mut port, "project.open_project@1", r#"{"source":"root:work/p"}"#);
     assert_eq!(open, "policy/agent_write_forbidden");
-    // The read reaches the handler, which refuses it. The four writes are refused before it, because
-    // this session has no client name to write a branch for.
     for (command, params) in CATALOG {
-        let read = command == "stats.query_results@1";
-        let refused = if read { "policy/outside_root" } else { "policy/agent_write_forbidden" };
-        assert_eq!(call(&mut port, command, params), refused, "{command}");
+        assert_eq!(call(&mut port, command, params), "not_found/unknown_command", "{command}");
     }
     // The project stays open here, and SQLite notes in its shared memory where a reader is.
     let mut changed = changed(&before, &contents(&base));
@@ -440,6 +443,40 @@ fn migration_probe_uses_the_hosts_import_roots_and_compares_content_with_extensi
         let mut transport = tracker(host(plain_host(), PortKind::Cli, denied).into_transport());
         let reply = send(&mut transport, command, json(params));
         assert_eq!(detail(&reply, "bus_reason").as_deref(), Some("bad_root"), "{reply:?}");
+    }
+}
+
+/// AC-3, AC-5 and AC-6 of CORE.REG.QRY on the host: two manifests by handle, what an agent may know of
+/// them, and no file that is no manifest or lies elsewhere.
+#[test]
+fn two_manifests_are_compared_by_handle() {
+    let command = "registry.diff_manifests@1";
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("fixtures/core/reg");
+    let expected = |name: &str| parse(&std::fs::read(fixtures.join("qry").join(name)).unwrap()).unwrap();
+    let ask = |kind, folder: &str, a: &str, b: &str| {
+        let mut t = tracker(host(plain_host(), kind, roots("m", "import", &fixtures.join(folder))).into_transport());
+        let file = |name: &str| CValue::Str(if name.starts_with('/') { name.into() } else { format!("root:m/{name}") });
+        send(&mut t, command, obj(&[("a", file(a)), ("b", file(b))]))
+    };
+    let both = |kind| computed(ask(kind, "manifest", "v1.json", "v2.json"));
+    assert_eq!(both(PortKind::Cli), expected("v1_v2.changes.json"));
+    let audience = expected("audience.changes.json");
+    for (kind, who) in [(PortKind::Cli, "person"), (PortKind::Mcp, "agent")] {
+        let got = computed(ask(kind, "qry", "audience_a.manifest.json", "audience_b.manifest.json"));
+        assert_eq!(&got, at(&audience, who));
+    }
+    let raw = fixtures.join("manifest/v1.json").to_string_lossy().into_owned();
+    for kind in [PortKind::Cli, PortKind::Mcp] {
+        for (a, code) in [
+            ("tampered.json", ErrorCode::ValidationError),
+            ("order.digest", ErrorCode::PolicyRefused),
+            ("absent.json", ErrorCode::PreconditionFailed),
+            ("../qry/cases.json", ErrorCode::RootEscape),
+            (raw.as_str(), ErrorCode::RawPathRefused),
+        ] {
+            assert_eq!(error_of(ask(kind, "manifest", a, "v2.json")).0, code, "{a}");
+        }
     }
 }
 

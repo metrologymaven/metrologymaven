@@ -14,6 +14,7 @@
 //! acceptance tests drive until the generated command tree (AUTO.CLI.TREE) and the bus
 //! API crate land.
 
+pub mod app;
 pub mod args;
 pub mod completion;
 pub mod ctrl;

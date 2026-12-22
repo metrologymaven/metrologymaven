@@ -125,6 +125,7 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
         refs: tree.refs.clone(),
         units: tree.units,
         terminal: tree.terminal,
+        not_available: tree.not_available.clone(),
     }
 }
 
@@ -418,9 +419,8 @@ impl Advice {
             _ => None,
         };
         let person = matches!(said("bus_reason"), Some("human_only" | "class_forbidden"));
-        let folder = error.code == ErrorCode::RawPathRefused || said("bus_reason") == Some("bad_root");
         let more = match error.code {
-            _ if folder => match self.folders.as_deref() {
+            ErrorCode::RawPathRefused => match self.folders.as_deref() {
                 Some([]) => " No folder is approved yet; docs/cli/first-project.md says how.".to_string(),
                 Some(all) => format!(" Approved folders: {}.", all.join(", ")),
                 None => String::new(),
@@ -440,9 +440,6 @@ impl Advice {
             }
             _ => return env,
         };
-        if folder && !more.is_empty() && !error.message.ends_with('.') {
-            error.message.push('.');
-        }
         error.message.push_str(&more);
         env
     }

@@ -371,7 +371,7 @@ impl Handler for Adapter {
         }
         let id = ctx.principal().id().as_str().to_owned();
         let principal = if ctx.principal().kind() == fid_types::PrincipalKind::Agent {
-            FramePrincipal::Agent { id, branch: self.branch.clone() }
+            FramePrincipal::Agent { id, branch: ctx.commit_branch().unwrap_or(&self.branch).to_owned() }
         } else {
             FramePrincipal::Human { id }
         };
@@ -389,11 +389,8 @@ impl Handler for Adapter {
             document.nominals = state.document.nominals.clone();
             document.collections = state.document.collections.clone();
         }
-        let mut observations = if self.cmd.starts_with("geo.create_") {
-            Some(self.ids.lock().map_err(|_| invariant("geometry ID source lock poisoned"))?)
-        } else {
-            None
-        };
+        let mut observations =
+            if self.cmd.starts_with("geo.create_") { Some(fid_project_cmd::lock_source(&self.ids)) } else { None };
         let mut empty = ReplaySource::new(vec![]);
         let mut tx = GeoTx {
             tree: &mut tree,

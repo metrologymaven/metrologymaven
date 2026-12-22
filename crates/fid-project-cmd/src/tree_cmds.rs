@@ -147,8 +147,7 @@ impl Handler for TreeHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = crate::lock_source(&self.source);
         let events = run_tree(self.op, view, params.value(), self.namespace, &mut *source)?;
         let result = events.first().map(result_of).transpose()?;
         Ok((events, result))

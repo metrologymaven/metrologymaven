@@ -322,8 +322,7 @@ impl Handler for CreatePointSet {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = fid_project_cmd::lock_source(&self.source);
         let made =
             create_point_set(&BusView(view), params.value(), self.namespace, &mut *source).map_err(BusError::from)?;
         let result = result_of(&made.body)?;

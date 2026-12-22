@@ -125,14 +125,14 @@ fn reference_adapters_pass_and_match_the_fixture() {
 #[test]
 fn ac2_mcp_config_matches_golden_except_sandbox_path() {
     let task = AgentTask::read(&task_dir()).unwrap();
-    let project = tmp("ac2").join("project");
-    let got = mcp_config(&task.profile, &project, &McpCommand::default()).unwrap();
+    let project = "root:eval/run/r/project";
+    let got = mcp_config(&task.profile, project, &McpCommand::default()).unwrap();
     let golden = std::fs::read_to_string(fixture("mcp-config.golden.json")).unwrap();
-    let sandbox = to_canonical_bytes(&CValue::Str(project.to_str().unwrap().to_string())).unwrap();
+    let sandbox = to_canonical_bytes(&CValue::Str(project.to_string())).unwrap();
     let golden = golden.replace("\"<sandbox>\"", std::str::from_utf8(&sandbox).unwrap());
     assert_eq!(parse(&got).unwrap(), parse(golden.as_bytes()).unwrap());
     // Canonical bytes: same input, same bytes.
-    assert_eq!(got, mcp_config(&task.profile, &project, &McpCommand::default()).unwrap());
+    assert_eq!(got, mcp_config(&task.profile, project, &McpCommand::default()).unwrap());
     // Exactly one server.
     let top = parse(&got).unwrap();
     assert_eq!(obj(obj(&top).get("mcpServers").unwrap()).len(), 1);
@@ -140,11 +140,13 @@ fn ac2_mcp_config_matches_golden_except_sandbox_path() {
 
 #[test]
 fn mcp_config_refuses_unsafe_profile_and_relative_project() {
-    let project = tmp("mcp-bad").join("project");
+    let project = "root:eval/run/r/project";
     for profile in ["", "-x", "a b", "a;b", "../x"] {
-        assert!(mcp_config(profile, &project, &McpCommand::default()).is_err(), "{profile:?}");
+        assert!(mcp_config(profile, project, &McpCommand::default()).is_err(), "{profile:?}");
     }
-    assert!(mcp_config("inspect-r1", Path::new("relative/project"), &McpCommand::default()).is_err());
+    for project in ["relative/project", "/absolute/project", "--project", "root:eval/a\nb"] {
+        assert!(mcp_config("inspect-r1", project, &McpCommand::default()).is_err(), "{project:?}");
+    }
 }
 
 #[test]

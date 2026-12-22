@@ -142,9 +142,10 @@ fn why_opens_from_a_row_of_the_results() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let algorithm = ax.get_str("viz.why/provenance/algorithm").unwrap();
     assert!(algorithm.name.contains("dim."), "{}", algorithm.name);
-    // The replay command is specified but not in the registry yet: it says so.
+    // The replay action opens the form of its command and runs nothing.
     assert!(session.activate("viz.why/actions/replay"));
-    assert_eq!(session.problems().len(), 1);
+    assert_eq!((session.dialog(), session.problems().len()), (Some(FORM), 0));
+    assert_eq!(session.form().unwrap().command().as_str(), "journal.replay_exact@1");
 }
 
 /// VIZ.SHELL.DOCK.RAIL on a real project: AC-3 (undo) and AC-4 (a step opens a form, runs nothing).

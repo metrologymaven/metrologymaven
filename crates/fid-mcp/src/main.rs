@@ -18,6 +18,7 @@ use fid_mcp::profiles::{
 use fid_mcp::session::{
     validate_agent_name, NoBusTransport, Session, SessionCatalog, SessionConfig, DEFAULT_AGENT_NAME,
 };
+use fid_mcp::watch::ClientWatch;
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::{project, Projection};
 use std::collections::BTreeMap;
@@ -166,7 +167,8 @@ fn run(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let config = SessionConfig { agent_name: opts.agent_name, ..SessionConfig::default() };
+    let config =
+        SessionConfig { agent_name: opts.agent_name, watch: ClientWatch::stdout(), ..SessionConfig::default() };
     let mut session = match Session::new(
         profile,
         catalog,
