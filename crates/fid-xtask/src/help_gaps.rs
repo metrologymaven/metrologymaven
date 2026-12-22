@@ -1,10 +1,12 @@
 //! `cargo xtask help-gaps --manifest <registry manifest json>`: the parameters that `fid ... --help` cannot
 //! explain, because the registry has no description of them, and the number of commands without an example.
 //! One line a command; owners of the commands fill the texts in where the commands are defined. Exit 0
-//! whether there are any or not: this is a list, not a gate.
+//! whether there are any or not. The gate is `tests/help_gaps.rs`: `ci/help-gaps.txt` has the number of such
+//! parameters of each domain, which may only go down.
 
 use crate::qual::input;
 use fid_canon::{parse_with_limits, CValue};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -33,6 +35,17 @@ pub fn gaps(manifest: &CValue) -> Option<Vec<String>> {
     out.sort();
     out.push(format!("{open} of {all} parameters have no description; {no_example} commands have no example"));
     Some(out)
+}
+
+/// The number of parameters without a description by domain, from the lines of [`gaps`]. As
+/// `ci/help-gaps.txt` has it: `<domain> <number>`, sorted.
+pub fn counts(gaps: &[String]) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for (id, missing) in gaps.iter().filter_map(|line| line.split_once(": ")) {
+        let domain = id.split('.').next().unwrap_or(id).to_string();
+        *out.entry(domain).or_default() += missing.split(' ').count();
+    }
+    out
 }
 
 /// Whether the help has a text for it: its own, or that of the only alternative to `null`.
@@ -91,6 +104,7 @@ mod tests {
             {"id":"c.z","exposure":["mcp"],"params_schema":{"properties":{"p":{}}}}]}"#;
         let got = gaps(&fid_canon::parse(m.as_bytes()).unwrap()).unwrap();
         assert_eq!(got, ["b.x: p s", "2 of 4 parameters have no description; 1 commands have no example"]);
+        assert_eq!(counts(&got), BTreeMap::from([("b".to_string(), 2)]));
         assert_eq!(gaps(&CValue::Null), None);
     }
 }
