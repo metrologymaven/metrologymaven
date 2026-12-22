@@ -6,15 +6,20 @@ rules that need a published video. Nothing is written into the repository.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "site"))
@@ -46,6 +51,23 @@ class Videos(unittest.TestCase):
         shutil.copytree(videos.VIDEOS, self.tmp / "videos", ignore=shutil.ignore_patterns("__pycache__"))
         videos.VIDEOS, videos.ROSTER, videos.DRAFTS = self.tmp / "videos", self.tmp / "videos/roster.txt", False
         self.root = videos.VIDEOS / SLUG
+        # The comparison of an encoded video is done by programs that these variables name.
+        self.programs = {name: os.environ.pop(name, None) for name in videos.CHECKERS}
+        self.addCleanup(lambda: [os.environ.pop(n, None) if v is None else os.environ.update({n: v})
+                                 for n, v in self.programs.items()])
+
+    def checker(self, status: int = 0, does=lambda: None, out: bytes | None = None, **report) -> None:
+        """Stands in for `fid-outreach`, and keeps how it was called."""
+        said = {"findings": [], "ok": True, "compared": "reduced", "compared_by": "sha256:" + "0" * 64, **report}
+
+        def run(args, **_kw):
+            self.called = args
+            does()
+            return subprocess.CompletedProcess(args, status, json.dumps(said).encode() if out is None else out, b"")
+        stand_in = mock.patch.object(videos.subprocess, "run", run)
+        stand_in.start()
+        self.addCleanup(stand_in.stop)
+        os.environ.update(FID_OUTREACH="/a/fid-outreach", DAV1D="/a/dav1d")
 
     def review(self, reviewer="reviewer-a", release="v0.1.0") -> None:
         videos.ROSTER.write_text("reviewer-a\nclaude-code\n", encoding="utf-8")
@@ -129,7 +151,6 @@ class Videos(unittest.TestCase):
 
     def test_the_page_can_only_show_numbers_of_the_recording(self) -> None:
         """Forgeries that a renewed review would cover: the journal itself has to refuse them."""
-        import json
         journal, track = self.root / "journal/entries.jsonl", self.root / "viewtrack/animation.json"
         record = next((self.root / "segments").glob("*.segment.json"))
         files = [journal, track, self.root / "about.json", self.root / "video.md", self.root / "edit.toml"]
@@ -188,24 +209,8 @@ class Videos(unittest.TestCase):
         self.assertIn("whole segment", rehashed_only)
 
     def test_a_file_from_the_separate_encoder_needs_a_fitting_record(self) -> None:
-        import json
-        media, track = self.root / "media.webm", self.root / "viewtrack/animation.json"
-        shown = json.loads(track.read_text(encoding="utf-8"))
-        shutil.rmtree(self.root / "segments")
-        record = self.root / "encoding.json"
-        small = self.root / "reference.png"
-        small.write_bytes(b"small pictures")
-        right = {
-            "format": "video-encoding@3",
-            "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
-            "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
-                      "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
-            "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
-            "reference": {"sha256": f"sha256:{sha(small)}", "bytes": small.stat().st_size},
-            "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00",
-                         "worst_blocks": {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "3.00"},
-                         **videos.LIMITS},
-        }
+        record, right = self.encoded()
+        self.checker()
         record.write_text(json.dumps(right), encoding="utf-8")
         self.review()
         self.assertEqual(videos.load(), [])
@@ -240,6 +245,97 @@ class Videos(unittest.TestCase):
             videos.DRAFTS = True
             videos.pages(videos.load(), plain_page, lambda *a: "", {})
             videos.DRAFTS = False
+
+    def encoded(self) -> tuple[Path, dict]:
+        """An invented record: every number in it is plausible, and nobody compared anything."""
+        media, track = self.root / "media.webm", self.root / "viewtrack/animation.json"
+        shown = json.loads(track.read_text(encoding="utf-8"))
+        shutil.rmtree(self.root / "segments")
+        record = self.root / "encoding.json"
+        small = self.root / "reference.png"
+        small.write_bytes(b"small pictures")
+        right = {
+            "format": "video-encoding@3",
+            "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
+            "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
+                      "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
+            "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
+            "reference": {"sha256": f"sha256:{sha(small)}", "bytes": small.stat().st_size},
+            "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00",
+                         "worst_blocks": {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "3.00"},
+                         **videos.LIMITS},
+        }
+        record.write_text(json.dumps(right), encoding="utf-8")
+        return record, right
+
+    def test_an_invented_record_does_not_take_the_place_of_a_comparison(self) -> None:
+        self.encoded()
+        self.without_video()
+        self.review()
+
+        def stops(why: str) -> None:
+            with self.assertRaises(SystemExit) as stop:
+                videos.load()
+            self.assertIn(why, str(stop.exception))
+            self.assertIn(why, " ".join(self.gaps()), "a draft says it")
+
+        stops("were not compared in this build")
+        self.checker()
+        self.assertEqual([v["slug"] for v in videos.load()], [SLUG])
+        self.assertEqual(self.called, [
+            "/a/fid-outreach", "video-package", "--package", str(self.root), "--roster", str(videos.ROSTER),
+            "--author", "claude-code", "--decoder", "/a/dav1d", "--json"])
+        for status, report in [(1, {}), (2, {}), (0, {"ok": False}), (0, {"compared": None}), (0, {"compared": "full"}),
+                               (0, {"findings": [{"code": "picture_mismatch", "file": "edit.toml"}]})]:
+            self.checker(status, **report)
+            stops("did not succeed")
+        self.checker()
+        for name in videos.CHECKERS:
+            kept = os.environ.pop(name)
+            stops("were not compared in this build")
+            os.environ[name] = kept
+        self.checker(out=b"{")
+        stops("could not be compared")
+
+        def fails() -> None:
+            raise FileNotFoundError
+        self.checker(does=fails)
+        stops("could not be compared")
+
+        def changes() -> None:
+            with (self.root / "captions.vtt").open("a", encoding="utf-8") as f:
+                f.write("x")
+        self.checker(does=changes)
+        with self.assertRaises(SystemExit) as stop:
+            videos.load()
+        self.assertIn("changed while", str(stop.exception))
+
+    def test_the_real_program_refuses_an_invented_film(self) -> None:
+        """With the programs of the build, where they are there: in CI they have to be."""
+        if not all(self.programs.values()):
+            self.assertIsNone(os.environ.get("CI"), "CI has to name both programs")
+            self.skipTest(f"{' and '.join(videos.CHECKERS)} are not set")
+        record, right = self.encoded()
+        self.without_video()
+        # Small pictures of the right form, 192 by 108 cells twice for each of the 300 frames, all grey.
+        rows = zlib.compress((b"\0" + b"\x80" * 384 * 3) * 108 * 300)
+        chunks = [(b"IHDR", struct.pack(">IIBBBBB", 384, 108 * 300, 8, 2, 0, 0, 0)), (b"IDAT", rows), (b"IEND", b"")]
+        small = b"\x89PNG\r\n\x1a\n" + b"".join(
+            struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d)) for kind, d in chunks)
+        (self.root / "reference.png").write_bytes(small)
+        right["reference"] = {"sha256": videos.digest(small), "bytes": len(small)}
+        record.write_text(json.dumps(right), encoding="utf-8")
+        self.review()
+        os.environ.update(self.programs)
+        with self.assertRaises(SystemExit) as stop:
+            videos.load()
+        self.assertIn("picture_mismatch", str(stop.exception))
+
+    def test_the_workflow_names_the_programs_before_it_builds(self) -> None:
+        workflow = (ROOT / ".github/workflows/site.yml").read_text(encoding="utf-8")
+        build = workflow.index("run: python site/build.py")
+        for name in videos.CHECKERS:
+            self.assertRegex(workflow[:build], rf'echo "{name}=.+" >> "\$GITHUB_ENV"')
 
     def without_video(self) -> None:
         """The journal as a build without an encoder writes it: the same frames and no segment."""
@@ -301,7 +397,6 @@ class Videos(unittest.TestCase):
 
     def test_a_video_of_several_results_has_a_titled_table_for_each(self) -> None:
         """Made from the recorded manifest by splitting it, since no such video is recorded yet."""
-        import json
         track = self.root / "viewtrack/animation.json"
         record = next((self.root / "segments").glob("*.segment.json"))
         shown = json.loads(track.read_text(encoding="utf-8"))
@@ -384,7 +479,6 @@ class Videos(unittest.TestCase):
         self.assertEqual(videos.load(), [])
 
     def test_drafts_are_built_outside_the_folder_that_is_deployed(self) -> None:
-        import os
         code = "import sys; sys.path.insert(0, 'site'); import build; print(build.DIST.name)"
         for value, folder in [("1", "dist-draft"), ("", "dist")]:
             run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "SITE_DRAFTS": value},

@@ -7,6 +7,10 @@ normal build leaves any other video out completely, so that deploying the site c
 `SITE_DRAFTS=1 python site/build.py` shows such a video with a draft notice, for the review itself, in
 a folder of its own that is never deployed. `fid-outreach video-package` checks the package as well.
 
+A video that tools/video-encode made (it has an encoding.json) is compared with its frames during the
+build: FID_OUTREACH and DAV1D name the two programs that do it. Without them, or if they find anything,
+a video that is otherwise ready stops the build. No file takes the place of that comparison.
+
 `python site/videos.py SLUG` prints the digests that the reviewer records in caption-review.toml:
 
     reviewer = "their name on the roster"
@@ -38,6 +42,7 @@ VIDEOS = ROOT / "content" / "videos"
 ROSTER = VIDEOS / "roster.txt"
 DRAFTS = os.environ.get("SITE_DRAFTS") == "1"
 MAX_MEDIA = 5_000_000
+CHECKERS = ("FID_OUTREACH", "DAV1D")
 # Whose tags are the releases.
 REPOSITORY = ROOT
 e = html.escape
@@ -221,9 +226,9 @@ def decimal(v) -> float:
 
 
 def encoding_faults(root: Path, track: Path, r: dict) -> list[str]:
-    """Whether encoding.json is about this file and these frames. That the pictures were compared, and
-    with what result, is what the record says: the frames are too large for the package, so it cannot
-    be found out again here."""
+    """Whether encoding.json is about this file and these frames. What it says of the comparison at the
+    recording is a statement, since the frames are too large for the package: `not_compared` has the
+    pictures decoded and compared now."""
     out = []
     media, shown = root / "media.webm", json.loads(track.read_text(encoding="utf-8"))
     listed = "\n".join(f["image"] for f in shown["frames"])
@@ -329,6 +334,28 @@ def missing(root: Path, fields: dict) -> list[str]:
     return out
 
 
+def not_compared(root: Path, fields: dict) -> str:
+    """Has `fid-outreach` decode the video now and compare every picture with the small one of its frame
+    (D-073). Says why the video cannot be shown, or nothing when every picture agreed."""
+    outreach, decoder = (os.environ.get(name, "") for name in CHECKERS)
+    if not outreach or not decoder:
+        return f"The pictures of the video were not compared in this build: set {' and '.join(CHECKERS)}."
+    before = package_sha(root)
+    try:
+        run = subprocess.run([outreach, "video-package", "--package", str(root), "--roster", str(ROSTER), "--author",
+                              fields["author"], "--decoder", decoder, "--json"], capture_output=True, timeout=7200)
+        report = json.loads(run.stdout or b"null")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as x:
+        return f"The pictures of the video could not be compared ({type(x).__name__})."
+    if (run.returncode != 0 or not isinstance(report, dict) or report.get("ok") is not True
+            or report.get("findings") != [] or report.get("compared") != "reduced"):
+        said = (run.stdout + run.stderr).decode("utf-8", "replace").strip()
+        return f"The comparison of the video with its frames did not succeed: {said[:2000]}"
+    if package_sha(root) != before:
+        return "The package changed while its video was compared."
+    return ""
+
+
 def load() -> list[dict]:
     """The packages to show, by slug. A draft is among them only when drafts are asked for."""
     out = []
@@ -341,6 +368,12 @@ def load() -> list[dict]:
         if gaps and not DRAFTS:
             print(f"video {root.name}: not published: {' '.join(gaps)}")
             continue
+        if not gaps and (root / "encoding.json").exists():
+            why = not_compared(root, fields)
+            if why and not DRAFTS:
+                # Everything else is there, so somebody means to publish it: say it aloud.
+                raise SystemExit(f"video {root.name}: {why}")
+            gaps = [why] if why else []
         if not fields.get("disclosure"):
             raise SystemExit(f"{f}: disclosure is missing: say what is made up and what is measured")
         media = root / "media.webm"

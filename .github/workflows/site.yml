@@ -42,28 +42,35 @@ jobs:
       - name: Fetch the release tags (a video names the release that its journal was replayed on)
         # HEAD goes along because git reports an error when no tag matches and nothing else is asked for.
         run: git fetch --depth=1 --no-tags origin HEAD '+refs/tags/v*:refs/tags/v*'
-      - name: Build static site
-        run: python site/build.py
-      - name: Check the video gate and every published video package
+      - name: Programs that compare a video with its frames, tried on the example package
+        shell: bash
         run: |
-          python -m unittest discover -s tools/tests -p "test_site_videos.py" -v
-          if [ -e site/dist-draft ]; then echo "a draft build does not belong here"; exit 1; fi
-          # A video that tools/video-encode made is decoded here and every picture compared with the small
-          # one of its frame (D-073). The example package shows that this step works, whether or not a
-          # video is published.
+          # The site build has every video that tools/video-encode made decoded and each picture compared
+          # with the small one of its frame (D-073), and stops if that cannot be done. The example shows
+          # that the comparison works, whether or not a video is published.
           sudo apt-get update -q
           sudo apt-get install -y -q dav1d
           decoder="$(command -v dav1d)"
-          report="$(cargo run --locked -q -p fid-outreach -- video-edl --package fixtures/outr/video/edl-encoded \
-            --decoder "$decoder" --json)"
+          cargo build --locked -q -p fid-outreach --bin fid-outreach
+          outreach="$GITHUB_WORKSPACE/target/debug/fid-outreach"
+          report="$("$outreach" video-edl --package fixtures/outr/video/edl-encoded --decoder "$decoder" --json)"
           echo "$report"
           case "$report" in *'"compared":"reduced"'*'"ok":true'*) ;; *) echo "not compared"; exit 1 ;; esac
+          echo "FID_OUTREACH=$outreach" >> "$GITHUB_ENV"
+          echo "DAV1D=$decoder" >> "$GITHUB_ENV"
+      - name: Build static site
+        run: python site/build.py
+      - name: Check the video gate and every published video package
+        shell: bash
+        run: |
+          python -m unittest discover -s tools/tests -p "test_site_videos.py" -v
+          if [ -e site/dist-draft ]; then echo "a draft build does not belong here"; exit 1; fi
           for page in site/dist/videos/*/index.html; do
             [ -e "$page" ] || continue
             slug="$(basename "$(dirname "$page")")"
             author="$(sed -n 's/^author: //p' "content/videos/$slug/video.md")"
-            cargo run --locked -q -p fid-outreach -- video-package --package "content/videos/$slug" \
-              --roster content/videos/roster.txt --author "$author" --decoder "$decoder"
+            "$FID_OUTREACH" video-package --package "content/videos/$slug" \
+              --roster content/videos/roster.txt --author "$author" --decoder "$DAV1D"
           done
       - name: Check static hosting at the origin and a mirror prefix
         run: |
