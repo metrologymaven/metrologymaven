@@ -59,7 +59,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `stats.register_catalog`, `unregister_catalog`, `reindex_catalog`, `save_query_catalog` | Change a catalogue outside the project | No |
 | `view.pick_point`, `view.resolve_lasso`, `view.highlight` | Take every cloud and mesh of the project as the scene | No |
 | `report.save_style`, `report.set_block_style` | Without `report`, take the last one touched | With `report` only |
-| `report.generate_report`, `report.export_pdf`, `export_html`, `export_csv`, `export_spreadsheet` | Collect over the project | Yes: on the branch of a run they show the run alone ([D-121](D-121-the-report-of-a-program-run.md)) |
+| `report.generate_report`, `report.export_pdf`, `export_html`, `export_csv`, `export_spreadsheet` | Collect over the project | Yes: on the branch of a run they show the run alone ([D-125](D-125-the-report-of-a-program-run.md)) |
 | `report.generate_ppap` | Takes the latest reading of every part | No |
 | `align.delete_alignment` | `cascade` and `re_parent` change alignments nobody named | `reject` only |
 | `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |

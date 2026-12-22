@@ -1425,6 +1425,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 &["requests"],
                 obj([
                     (
+                        "note",
+                        obj([
+                            ("type", text("string")),
+                            ("description", text("Said if a request is pending: what this version cannot do with it.")),
+                        ]),
+                    ),
+                    (
                         "not_shown",
                         obj([
                             ("type", text("integer")),

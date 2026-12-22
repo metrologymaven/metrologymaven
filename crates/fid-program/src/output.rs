@@ -6,7 +6,7 @@
 //! wrote. A command that writes into a **folder** names the files itself. The report exports take the
 //! folder and the name in two parameters ([`APART`]): there the name has the placeholder.
 
-use crate::fmt::{Arg, Program, StepKind, Uuid7};
+use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
 use crate::interp::links::Elements;
 use crate::refs::is_file;
 use fid_bus::policy::fs::plain_segment;
@@ -148,6 +148,63 @@ pub fn one_file(def: &CommandDef, args: &BTreeMap<String, CValue>) -> Option<Str
     let args = [a.folder, a.name].map(|k| Some((k.to_owned(), Arg::Literal(CValue::Str(text(k)?)))));
     let args = args.into_iter().collect::<Option<BTreeMap<_, _>>>()?;
     outputs(def, &args).pop().map(|o| o.file)
+}
+
+/// The exports of a report after which something can still fail or change (decision D-125): the file would
+/// look finished, whatever became of the run. After the first export of a report there may only be others.
+pub fn reports_not_last(program: &Program) -> BTreeSet<Uuid7> {
+    let mut out = BTreeSet::new();
+    last_steps(&program.main, &mut out);
+    for sub in &program.subroutines {
+        exports_in(&sub.body, &mut out);
+    }
+    out
+}
+
+fn is_report_export(step: &Step) -> bool {
+    matches!(&step.kind, StepKind::Invoke { command, .. } if apart_of(command).is_some())
+}
+
+/// Every export of a report in `steps`, however deep.
+fn exports_in(steps: &[Step], out: &mut BTreeSet<Uuid7>) {
+    for step in steps {
+        match &step.kind {
+            _ if is_report_export(step) => {
+                out.insert(step.step_id);
+            }
+            StepKind::If { branches, else_body } => {
+                branches.iter().for_each(|b| exports_in(&b.body, out));
+                exports_in(else_body, out);
+            }
+            StepKind::Loop { body, .. } => exports_in(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn last_steps(steps: &[Step], out: &mut BTreeSet<Uuid7>) {
+    /// Whether nothing but reports comes of `step`.
+    fn quiet(step: &Step) -> bool {
+        match &step.kind {
+            StepKind::Invoke { command, .. } => apart_of(command).is_some() || command == "report.generate_report",
+            StepKind::If { branches, else_body } => branches.iter().flat_map(|b| &b.body).chain(else_body).all(quiet),
+            StepKind::Comment { .. } | StepKind::Return { .. } => true,
+            _ => false,
+        }
+    }
+    let loud = steps.iter().rposition(|s| !quiet(s)).unwrap_or(0);
+    for (i, step) in steps.iter().enumerate() {
+        match &step.kind {
+            // The last step that does more may still end with reports itself.
+            StepKind::If { branches, else_body } if i >= loud => {
+                branches.iter().for_each(|b| last_steps(&b.body, out));
+                last_steps(else_body, out);
+            }
+            StepKind::Loop { .. } => exports_in(std::slice::from_ref(step), out),
+            _ if i < loud => exports_in(std::slice::from_ref(step), out),
+            _ => {}
+        }
+    }
 }
 
 /// `args` as they are in a run: some run ID and serial stand for the placeholders in the name of a file,
@@ -293,6 +350,7 @@ pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fmt::Branch;
 
     #[test]
     fn names_of_written_files() {
@@ -314,5 +372,39 @@ mod tests {
             assert!(!is_serial(bad), "{bad}");
         }
         assert!(is_serial("SN-7_a.1"));
+    }
+
+    /// A report is written when nothing can fail any more but another export of a report.
+    #[test]
+    fn a_report_comes_last() {
+        let step = |n: u8, kind: StepKind| Step { step_id: Uuid7::from_parts(1, [n; 10]), kind };
+        let call = |n: u8, command: &str| {
+            step(n, StepKind::Invoke { command: command.into(), major: 1, args: BTreeMap::new(), bind: None })
+        };
+        let (pdf, csv) = (|n| call(n, "report.export_pdf"), |n| call(n, "report.export_csv"));
+        let fit = |n| call(n, "fit.ls_plane");
+        let when = |n, body: Vec<Step>, else_body: Vec<Step>| {
+            step(n, StepKind::If { branches: vec![Branch { cond: "true".into(), body }], else_body })
+        };
+        let comment = |n| step(n, StepKind::Comment { text: "c".into() });
+        let again = |n, body| {
+            let mode = crate::fmt::LoopMode::While { cond: "true".into() };
+            step(n, StepKind::Loop { mode, max_iterations: 2, body })
+        };
+        for (steps, wrong) in [
+            (vec![fit(1), pdf(2), comment(3), csv(4)], vec![]),
+            (vec![fit(1), when(2, vec![pdf(3)], vec![]), csv(4)], vec![]),
+            (vec![when(1, vec![fit(2), pdf(3)], vec![fit(4)]), csv(5)], vec![]),
+            (vec![pdf(1), fit(2), csv(3)], vec![1]),
+            (vec![when(1, vec![pdf(2), fit(3)], vec![csv(4)]), pdf(5)], vec![2]),
+            (vec![when(1, vec![pdf(2)], vec![]), fit(3)], vec![2]),
+            (vec![again(1, vec![pdf(2)])], vec![2]),
+            (vec![fit(1), pdf(2), again(3, vec![fit(4)])], vec![2]),
+        ] {
+            let mut found = BTreeSet::new();
+            last_steps(&steps, &mut found);
+            let wrong: BTreeSet<Uuid7> = wrong.into_iter().map(|n| Uuid7::from_parts(1, [n; 10])).collect();
+            assert_eq!(found, wrong, "{steps:?}");
+        }
     }
 }

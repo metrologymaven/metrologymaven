@@ -735,6 +735,10 @@
       "minimum": 1,
       "type": "integer"
      },
+     "note": {
+      "description": "Said if a request is pending: what this version cannot do with it.",
+      "type": "string"
+     },
      "requests": {
       "items": {
        "additionalProperties": false,

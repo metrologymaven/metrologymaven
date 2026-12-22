@@ -1038,6 +1038,10 @@ REAL = {
         "result_schema": obj_schema(
             ["requests"],
             {
+                "note": {
+                    "type": "string",
+                    "description": "Said if a request is pending: what this version cannot do with it.",
+                },
                 "not_shown": {
                     "type": "integer",
                     "minimum": 1,

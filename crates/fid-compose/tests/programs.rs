@@ -3388,19 +3388,61 @@ fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
     }
 }
 
-/// The requests of a project can be asked for, by a script and by a person. An agent gets no branch of its own
-/// in this build and so files none yet; what the records say is tested in `fid-bus`.
+/// The requests of a project over sessions: an agent asks, the list says that nobody can approve it yet, only the
+/// one who asked withdraws, only a person rejects, and everybody hears of what they do not see.
 #[test]
-fn the_requests_of_a_project_can_be_listed() {
+fn the_requests_of_a_project_are_listed_withdrawn_and_rejected() {
     let base = temp_dir("programs-requests");
     new_project(&base);
-    for human in [false, true] {
-        let mut t = open(&base, human);
-        let listed = done(send(&mut t, "request.list_requests@1", obj(&[("state", s("pending"))])));
-        assert_eq!(field(&listed, "requests"), Some(CValue::Arr(vec![])));
-        let gone = [("request", s(WRITTEN))];
-        assert!(!refused(send(&mut t, "request.withdraw_request@1", obj(&gone))).1.contains("not wired"));
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &id, &digest));
+    drop(t);
+    // Every agent of one computer is the same requester to the bus: it is known by the person who runs it.
+    let agent = |name: &str| {
+        let composition = Composition::workspace().unwrap();
+        let mut host = InProcessHost::with_agent(plain_host(), name, both_roots(&base), composition).unwrap();
+        host.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+        tracker(host.into_transport())
+    };
+    let list = |t: &mut Track| {
+        let CValue::Obj(o) = done(send(t, "request.list_requests@1", obj(&[]))) else { panic!() };
+        let CValue::Arr(rows) = &o["requests"] else { panic!() };
+        let states: Vec<String> = rows.iter().map(|r| text(r, "state")).collect();
+        (states, o.contains_key("note"), o.get("not_shown").cloned())
+    };
+    let mut t = agent("robot");
+    let mut filed = Vec::new();
+    for _ in 0..2 {
+        let e = life(&mut t, "release", &id, &digest);
+        assert_eq!(e.outcome, Outcome::RequestFiled, "{e:?}");
+        filed.push(e.request_id.unwrap());
     }
+    let pending = |n: usize| vec!["pending".to_owned(); n];
+    assert_eq!(list(&mut t), (pending(2), true, None));
+    let withdraw = |t: &mut Track, id: &str| send(t, "request.withdraw_request@1", obj(&[("request", s(id))]));
+    let reject = |t: &mut Track, id: &str| {
+        send(t, "request.reject_request@1", obj(&[("reason", s("not yet")), ("request", s(id))]))
+    };
+    assert_eq!(refused(reject(&mut t, &filed[0])).0, "unknown_command");
+    drop(t);
+    let mut t = open(&base, false);
+    assert_eq!(list(&mut t), (vec![], false, Some(CValue::Num(2.0))));
+    refused(reject(&mut t, &filed[0]));
+    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "not_requester");
+    drop(t);
+    let mut t = agent("robot");
+    done(withdraw(&mut t, &filed[0]));
+    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "invalid_transition");
+    drop(t);
+    let mut t = open(&base, true);
+    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "pending".to_owned()], true, None));
+    done(reject(&mut t, &filed[1]));
+    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
+    drop(t);
+    assert_eq!(list(&mut agent("robot")), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
 }
 
 /// A desk that keeps the summary of a cycle, as the kiosk does.
@@ -4307,7 +4349,7 @@ fn words_of(html: &[u8]) -> String {
     body.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text).collect::<Vec<_>>().join("|")
 }
 
-/// D-121: the last step of a program writes the report, and it shows the part of the run: its values, its
+/// D-125: the last step of a program writes the report, and it shows the part of the run: its values, its
 /// comparison and its features. What the recorded part left in the project is not in it.
 #[test]
 fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
@@ -4417,7 +4459,7 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     assert!(shown.contains("allowed to read the files of the recorded part"), "{shown}");
 }
 
-/// D-121: a program gives the ID of a report and no digest, and replaces no file. A report that every run shares
+/// D-125: a program gives the ID of a report and no digest, and replaces no file. A report that every run shares
 /// shows nothing of the project outside the run.
 #[test]
 fn a_shared_report_shows_nothing_of_the_recorded_part() {
@@ -4458,7 +4500,32 @@ fn a_shared_report_shows_nothing_of_the_recorded_part() {
     }
 }
 
-/// D-121, 5: the folder and the name of a report are two parameters. The name takes the placeholders, and what
+/// D-125, 9: a step after the report could fail, and the file would look finished.
+#[test]
+fn a_program_with_a_step_after_its_report_is_refused() {
+    let base = two_parts("programs-report-last");
+    let mut t = open(&base, true);
+    let report = text(&go(&mut t, "report.create_report@1", &[("title", s("Bracket"))]).1, "report_id");
+    go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+    let args = r#""name":{"literal":"r-{run}.html"},"resolved":{"literal":"REPORT"},"root":{"literal":"root:work"}"#;
+    let id = written_step(1);
+    let export = format!(
+        r#"{{"args":{{{}}},"command":"report.export_html","kind":"invoke","major":1,"step_id":"{id}"}}"#,
+        args.replace("REPORT", &report)
+    );
+    let after = importing(2, r#"{"literal":"root:in/part1.csv"}"#);
+    let rest = r#""params":[],"subroutines":[],"variables":[]"#;
+    let shared = format!(r#""shared_elements":["root:in/map.json","{report}"]"#);
+    let pinned = format!(r#"{shared},"shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
+    let digest = written(&mut t, &base, &format!(r#""main":[{export},{after}],"meta":{{{pinned}}},{rest}"#));
+    assert_eq!(findings(&mut t), ["report_not_last"]);
+    let ran = done(try_out(&mut t, &digest, &[RECORDED]));
+    assert_eq!(failure(&ran), "program_check_failed");
+    let written = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name().to_string_lossy().ends_with(".html");
+    assert!(!std::fs::read_dir(&base).unwrap().any(written), "no report is left");
+}
+
+/// D-125, 5: the folder and the name of a report are two parameters. The name takes the placeholders, and what
 /// cannot be written is refused before the first entry.
 #[test]
 fn a_report_has_the_serial_in_its_name_and_is_refused_before_the_start() {

@@ -14,6 +14,22 @@ use fid_bus::policy::projection::{
 use fid_canon::CValue;
 use std::sync::Arc;
 
+/// So that nobody waits: approving takes a proof that a person is there, which nothing here can give yet (D-072).
+const NOTE: &str =
+    "A pending request cannot be approved in this version yet. A person runs the command themselves, or \
+                    the requester withdraws the request.";
+
+/// The answer of the list, with [`NOTE`] if a request in it is pending.
+fn noted(mut listed: CValue) -> CValue {
+    let state = |r: &CValue| matches!(r, CValue::Obj(r) if r.get("state") == Some(&CValue::Str("pending".into())));
+    if let CValue::Obj(o) = &mut listed {
+        if matches!(o.get("requests"), Some(CValue::Arr(requests)) if requests.iter().any(state)) {
+            o.insert("note".to_owned(), CValue::Str(NOTE.to_owned()));
+        }
+    }
+    listed
+}
+
 struct Requests {
     seen: Option<Arc<Seen>>,
     /// What answers over the records; `None` lists them.
@@ -43,7 +59,7 @@ impl Handler for Requests {
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         match &self.change {
             Some(_) => self.run(view, p, ctx).map(|events| (events, Some(CValue::Obj(Default::default())))),
-            None => Ok((Vec::new(), Some(list_requests(self.book()?.as_ref(), ctx.principal(), p.value())?))),
+            None => Ok((Vec::new(), Some(noted(list_requests(self.book()?.as_ref(), ctx.principal(), p.value())?)))),
         }
     }
 }

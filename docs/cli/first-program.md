@@ -51,7 +51,7 @@ fid program show-results --run <run_id>
 
 Anybody can run a released program, unless one of its steps asks a person: then a person has to start it. The last lines of the answer say how the run ended, and why if it failed.
 
-The report that a step of the program exports, here `bracket-<run_id>.pdf`, shows the part of the run and nothing of the recorded one. It is written while the program still runs, so ask `fid program get-run-state --run <run_id>` whether the run succeeded.
+The report that a step of the program exports, here `bracket-<run_id>.pdf`, shows the part of the run and nothing of the recorded one. Its export comes last in a program, so that a run that fails before it leaves no report. If one of several exports failed, the others are there: ask `fid program get-run-state --run <run_id>` whether the run succeeded.
 
 The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does, for characteristics and for elements with a value, such as fitted features. Look at `origin` and `same_outside`: a value that was typed in while recording is the same in every run and says nothing of the part. `list-runs` lists the runs, the newest first.
 

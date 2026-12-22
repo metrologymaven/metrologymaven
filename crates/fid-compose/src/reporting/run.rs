@@ -1,4 +1,4 @@
-//! A report that a step of a program run writes (decision D-121): it shows the part of the run and
+//! A report that a step of a program run writes (decision D-125): it shows the part of the run and
 //! nothing of the recorded part.
 
 use super::bad;

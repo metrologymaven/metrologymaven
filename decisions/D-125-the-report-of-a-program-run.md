@@ -1,5 +1,5 @@
 ---
-id: D-121
+id: D-125
 title: The report of a program run
 status: accepted
 raised_by: AUTO.RUN.EXEC build
@@ -8,7 +8,7 @@ decide_by: 2026-12-22
 updated: 2026-12-22
 ---
 
-# D-121: The report of a program run
+# D-125: The report of a program run
 
 ## Question
 
@@ -24,6 +24,8 @@ A program is made so that every part gets its report. `report.generate_report@1`
 6. A recorded `report.apply_template@1` without `version` becomes a step with the version that it took.
 7. `unc.propagate_lpu@1` and `unc.propagate_mcm@1` may be in a program. For this, the results that the commands about uncertainties and decisions find on the branch of a run are those of its stage. An ID never finds a result of another part.
 8. `view.set_clip@1`, `view.set_transparency@1` and `view.set_visibility@1` stay outside: a conversion skips them. What an operator sees belongs into an operator step.
+
+9. The export of a report comes last: after it a program may only export reports, and it is in no loop and no subroutine. The check refuses it otherwise (`report_not_last`), and with it the run. So a run that fails or is cancelled in a step before the reports leaves no file that looks finished. If the second of two exports fails, the first one is complete and true, though the run counts as failed.
 
 ## Alternatives
 

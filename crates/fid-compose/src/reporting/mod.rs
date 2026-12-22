@@ -5,7 +5,7 @@
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
 //!
-//! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-121).
+//! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-125).
 
 mod about;
 mod data;
