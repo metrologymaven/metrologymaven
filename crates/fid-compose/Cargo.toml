@@ -114,7 +114,7 @@ fid-unc-inst = { path = "../fid-unc-inst" }
 # features through fid-ctrl). Windows: the SID of the process token through fid-ctrl-acl (the
 # named `unsafe` exception of D-048, layer services).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }

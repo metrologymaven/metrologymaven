@@ -1,6 +1,7 @@
 //! D-101, D-112: an agent hears that the machine settings are not used, and neither why nor any path but the
 //! fixed one. The test calls every command of the program as an agent, for each kind of machine file that
-//! is not used, on a session as `fid mcp` opens it.
+//! is not used, on a session as `fid mcp` opens it. Most commands are refused for other reasons before they
+//! read anything; what they say is checked too.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -46,27 +47,52 @@ fn an_agent_is_not_told_why() {
         let _ = std::fs::remove_file(&path);
         std::os::unix::fs::symlink(target, path).unwrap();
     };
+    let home = pc.base.display().to_string();
     let told = |what: &str| {
         let out = pc.beside("an_agent_is_not_told_why", INSIDE);
         assert!(out.contains("TOLD the end"), "{what}: {out}");
         let told: Vec<&str> = out.lines().filter(|l| l.contains("TOLD ")).collect();
         for line in &told {
-            let hidden = [SECRET, "ada-lovelace", "it is a link", "can change it", "cannot be read", "loked", "chmod"];
+            let hidden = [
+                SECRET,
+                "ada-lovelace",
+                "it is a link",
+                "can change it",
+                "cannot be read",
+                "loked",
+                "chmod",
+                "pich",
+                "policy.toml",
+                "does not show whose",
+                "is not valid",
+                "no setting",
+                &home,
+            ];
             assert!(!hidden.iter().any(|h| line.contains(h)), "{what}: {line}");
         }
-        told.join("\n")
+        let told = told.join("\n");
+        let refused = told.contains("The machine settings are not used; a person can see why");
+        assert_eq!(refused, what != "in order" && what != "a missing folder", "{what}");
+        told
     };
     // In order: the agent works, and does not see the folder either.
     let folder = pc.base.display().to_string();
     assert!(!told("in order").contains(&folder));
 
     link("etc/fiducial/settings.json", &format!("{SECRET}/settings.json"));
-    let said = told("a link");
-    assert!(said.contains("The machine settings are not used; a person can see why"), "{said}");
+    told("a link");
     std::fs::remove_file(&settings).unwrap();
     pc.administer("settings.json", &good.replace("fid-settings/1\"", &format!("fid-settings/2\",\"loked{SECRET}\":1")));
     told("an unknown member");
+    let locked = good.replace("fid-settings/1\"", "fid-settings/2\",\"locked\":{\"report.grid_pich\":25}");
+    pc.administer("settings.json", &locked);
+    told("a name that is no setting");
+    pc.administer("settings.json", &" ".repeat(1024 * 1024 + 1));
+    told("too large");
     pc.administer("settings.json", &good);
+    mode(&pc.base.join("etc"), 0o777);
+    told("others can change the system folder");
+    mode(&pc.base.join("etc"), 0o755);
     mode(&settings, 0o666);
     told("others can change it");
     mode(&settings, 0o644);

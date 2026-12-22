@@ -71,6 +71,8 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     // A setting of each user has no default of the computer, so only a lock has an effect.
     let only_user = pc.refused(None, &["settings", "set-admin-value", "--key", "report.grid_pitch"]).1;
     assert!(only_user.contains("goes into \"locked\"") && !only_user.contains("\"values\""), "{only_user}");
+    let typo = pc.refused(None, &["settings", "set-admin-value", "--key", "report.grid_pich"]).1;
+    assert_eq!(typo, "there is no setting report.grid_pich; see fid settings list-values");
     let short = pc.refused(None, &["settings", "set-admin-value@1", "--key=bus.fs_roots"]).1;
     assert!(short.contains("the line \"bus.fs_roots\": <value>"), "{short}");
     // A value that would stop every command is not one to write.
@@ -401,8 +403,11 @@ fn a_machine_file_that_others_can_change_stops_the_program() {
     std::os::unix::fs::symlink("/no/such/share", &folder).unwrap();
     refuses(&pc, None, &CREATE, "/etc/fiducial is not used: it is a link to /no/such/share.");
     std::fs::remove_file(&folder).unwrap();
-    // No folder at all is the normal case.
+    // No folder at all is the normal case, but not where others can have moved it away.
     pc.done(None, &["registry", "list-commands"]);
+    mode(&pc.base.join("etc"), 0o777);
+    refuses(&pc, None, &["registry", "list-commands"], &format!("/etc {others}"));
+    mode(&pc.base.join("etc"), 0o755);
     std::fs::rename(pc.base.join("etc/kept"), &folder).unwrap();
 
     // The rules file of an earlier design is not read, and not passed over either.

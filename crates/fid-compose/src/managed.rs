@@ -61,16 +61,17 @@ pub fn machine_settings_findings() -> Vec<String> {
             (None, true) => {
                 vec![format!("the machine settings are not read. {}", a.machine.refusal().unwrap_or_default())]
             }
-            (None, false) => a.ignored,
+            // On Windows also a file in the folder that was meant for it first.
+            (None, false) => a.ignored.into_iter().chain(a.elsewhere).collect(),
         },
     }
 }
 
-/// Whether the computer can have a default for the setting `key`; also for one that is unknown here.
-pub fn has_a_default_of_the_computer(key: &str) -> bool {
-    let settings = fid_registry_build::workspace_catalogue().map(|c| fid_registry_build::workspace_settings(&c));
-    let decl = |s: &fid_store::settings::SettingsRegistry| s.get(key).is_none_or(|d| d.allows(Scope::Machine));
-    !matches!(&settings, Ok(Ok(s)) if !decl(s))
+/// Whether the computer can have a default for the setting `key`; `None` if there is no such setting.
+pub fn has_a_default_of_the_computer(key: &str) -> Option<bool> {
+    let catalogue = fid_registry_build::workspace_catalogue().ok()?;
+    let settings = fid_registry_build::workspace_settings(&catalogue).ok()?;
+    settings.get(key).map(|d| d.allows(Scope::Machine))
 }
 
 /// The machine settings of this computer, as they were at one moment.
@@ -82,6 +83,8 @@ pub(crate) struct Administrator {
     pub not_read: bool,
     /// What in the file is ignored, for a person.
     pub ignored: Vec<String>,
+    /// That there is a file in the folder that was meant for it first; it has no say.
+    pub elsewhere: Option<String>,
 }
 
 /// See [`Administrator::stop`].
@@ -132,13 +135,20 @@ impl Administrator {
             read => read,
         };
         Ok(match checked {
-            Ok(machine) => Administrator { machine, stop: None, not_read: false, ignored },
+            Ok(machine) => Administrator { machine, stop: None, not_read: false, ignored, elsewhere: None },
             Err(why) => {
                 let machine = FileStore::refused(&why);
-                use MachineSettingsRefused as R;
-                let not_read =
-                    matches!(why, R::FormerPlace(..)) || matches!(why, R::NotOnWindowsYet) && machine.path().exists();
-                Administrator { machine, stop: why.stops().then(|| Stop(why.to_string())), not_read, ignored }
+                let not_read = matches!(why, MachineSettingsRefused::NotOnWindowsYet) && machine.path().exists();
+                {
+                    let elsewhere = matches!(why, MachineSettingsRefused::FormerPlace(..)).then(|| why.to_string());
+                    Administrator {
+                        machine,
+                        stop: why.stops().then(|| Stop(why.to_string())),
+                        not_read,
+                        ignored,
+                        elsewhere,
+                    }
+                }
             }
         })
     }

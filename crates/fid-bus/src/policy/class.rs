@@ -157,15 +157,17 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
         ClassRule::Refuse(reason) => {
-            let what = if reason == PolicyReason::HumanOnly { "the human-only command" } else { "the command" };
+            // Where a person may, that is what helps.
+            let person = class_rule(PrincipalKind::Human, def.side_effect, def.human_only) == ClassRule::Allow;
+            let what = if person { "a person has to confirm the command" } else { "nobody may run here the command" };
             Err(BusError::Policy(
                 reason,
                 Detail::new(&format!(
-                    "a {} principal may not invoke {what} {}@{} (class {})",
-                    kind.as_str(),
+                    "{what} {}@{} (class {}); this call is that of a {}",
                     def.id,
                     def.major,
-                    def.side_effect.as_str()
+                    def.side_effect.as_str(),
+                    kind.as_str()
                 )),
             ))
         }

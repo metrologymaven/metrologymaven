@@ -240,6 +240,12 @@ pub struct SessionHost {
 }
 
 impl SessionHost {
+    /// Whether there is a provider that can confirm that a person is present. Without one no port becomes
+    /// that of a person.
+    pub fn asks_a_person(&self) -> bool {
+        self.presence.is_some()
+    }
+
     /// A host whose ports carry `os_user` as their authenticated identity, whose upgrades ask
     /// `presence` (none: every upgrade is refused) and read `clock`.
     ///

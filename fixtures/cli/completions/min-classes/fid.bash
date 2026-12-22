@@ -95,18 +95,18 @@ _fid() {
     esac
     if [[ -n $eq ]]; then return 0; fi
     case "${COMP_WORDS[1]} ${COMP_WORDS[2]}" in
-        'align adopt-alignment') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --version' -- "$cur")) ;;
-        'align run-bestfit') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'align set-datum') COMPREPLY=($(compgen -W '--angle --app --confirm-human --dry-run --frame --help --json --major --mode --note --offset --params --project --si --source --version' -- "$cur")) ;;
-        'egress send') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'motion move-axis') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'plugin install-pack') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'probe read-temperature') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'program save-draft') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'project list-features') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'rpt release-report') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'sim run-program') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
-        'trust sign-record') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --si --tolerance --version' -- "$cur")) ;;
+        'align adopt-alignment') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --version' -- "$cur")) ;;
+        'align run-bestfit') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'align set-datum') COMPREPLY=($(compgen -W '--angle --app --confirm-human --dry-run --frame --help --json --major --mode --note --offset --params --project --show-ids --si --source --version' -- "$cur")) ;;
+        'egress send') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'motion move-axis') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'plugin install-pack') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'probe read-temperature') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'program save-draft') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'project list-features') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'rpt release-report') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'sim run-program') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
+        'trust sign-record') COMPREPLY=($(compgen -W '--app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version' -- "$cur")) ;;
     esac
     return 0
 }

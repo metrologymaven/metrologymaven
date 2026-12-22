@@ -35,7 +35,7 @@ If the file exists already, add your folder to its list.
 
 The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
 
-**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On Linux:
 
 ```sh
 sudo mkdir /etc/fiducial
@@ -44,11 +44,20 @@ sudo chmod 755 /etc/fiducial
 sudo chmod 644 /etc/fiducial/settings.json
 ```
 
+On macOS, where the quotation marks are needed because of the blank in the name:
+
+```sh
+sudo mkdir "/Library/Application Support/fiducial"
+sudo nano "/Library/Application Support/fiducial/settings.json"
+sudo chmod 755 "/Library/Application Support/fiducial"
+sudo chmod 644 "/Library/Application Support/fiducial/settings.json"
+```
+
 The last two lines let everybody read the file. Without that, `fid` stops with "permission denied" for everybody but `root`.
 
 If the file cannot be used, no command runs, because `fid` cannot know what the administrator wanted. `fid settings list-values`, `fid doctor` and the help still work, and the message says what is wrong. After a change, run `fid settings list-values` to see that the file is used.
 
-**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew:
+**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew. On macOS write `"/Library/Application Support/fiducial"` in place of `/etc/fiducial`, with the quotation marks:
 
 1. Move the old folder away: `sudo mv /etc/fiducial /etc/fiducial.old`
 2. Create the folder and the file as above. Look at the old file, and take over only the folders and destinations that you know and want. Do not copy or move the file itself.
@@ -77,6 +86,10 @@ An administrator can lock settings for everybody on the computer. Write them und
 - To lock something in a file with the format `fid-settings/1`, change the format to `fid-settings/2` too.
 - A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it.
 
+**A file `policy.toml`** in the same folder is not read by any version of `fid`. On Linux and macOS `fid` does not run while it is there. Move what it locks into `locked` of `settings.json`, and remove it.
+
+**Containers:** a container often does not know the user `root` of the computer. Without the folder `fiducial` the commands that need no project work there. A project does not, because no folder is approved, and the settings are not used if the container cannot show who can change them. Run `fid` outside of the container then, or start the container so that it knows that user.
+
 **Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
 
 ```bat
@@ -85,10 +98,6 @@ notepad "C:\Program Files\Fiducial\settings.json"
 ```
 
 Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
-
-**A file `policy.toml`** in the same folder is not read by any version of `fid`, and `fid` does not run while it is there. Move what it locks into `locked` of `settings.json`, and remove it.
-
-**Containers:** without the folder `fiducial` everything works, whoever `/etc` belongs to. If the folder is there and the container does not know its owner, `fid` cannot check who can change it and does not use it. Run `fid` outside of the container then, or start the container so that it knows the user `root` of the computer.
 
 ## 2. Create the project
 

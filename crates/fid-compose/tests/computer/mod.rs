@@ -171,6 +171,25 @@ impl Computer {
         text
     }
 
+    /// What a person sees of a command on that project at a terminal of 110 columns.
+    pub fn at_a_terminal(&self, args: &[&str]) -> String {
+        let quoted = |a: &&str| format!("'{}'", a.replace('\'', r"'\''"));
+        let typed: Vec<String> = [env!("CARGO_BIN_EXE_fid")].iter().chain(args).map(quoted).collect();
+        let line = format!("stty cols 110; {}", typed.join(" "));
+        let out = Command::new("unshare")
+            .args(self.unshare)
+            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec script -qec "$1" /dev/null"#])
+            .arg(self.base.join("etc"))
+            .arg(line)
+            .env("FID_PROJECT", "root:work/p")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", self.base.join("home"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("this test needs `script` of util-linux");
+        String::from_utf8(out.stdout).unwrap().replace('\r', "")
+    }
+
     /// What the program prints without a session, whatever it thinks of it.
     pub fn shown(&self, args: &[&str]) -> String {
         String::from_utf8(self.process(None, args).stdout).unwrap()

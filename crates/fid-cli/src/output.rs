@@ -5,6 +5,7 @@
 //! [`Output::finish`], which consumes the sink.
 
 use crate::exit::ExitCode;
+use crate::show::People;
 use crate::units::{readable, Units};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::{valid_command_id, Envelope, ErrorCode};
@@ -22,18 +23,26 @@ pub struct Output<'a> {
     stderr: &'a mut dyn Write,
     /// How the readable text shows lengths and angles; `None` is SI.
     units: Option<(Units, Option<CValue>)>,
+    /// How a person at a terminal sees the answer; `None` is the text for a pipe.
+    people: Option<People>,
 }
 
 impl<'a> Output<'a> {
     /// A sink rendering JSON (`json == true`) or human-readable text.
     pub fn new(json: bool, stdout: &'a mut dyn Write, stderr: &'a mut dyn Write) -> Self {
-        Output { json, stdout, stderr, units: None }
+        Output { json, stdout, stderr, units: None, people: None }
     }
 
     /// Shows the lengths and angles of the readable text in `units` (REQ-AUTO.CLI.OUT-005), by the
     /// result schema of the command. JSON stays SI.
     pub fn in_units(mut self, units: Units, schema: Option<&CValue>) -> Self {
         self.units = Some((units, schema.cloned()));
+        self
+    }
+
+    /// Shows the answer for a person at a terminal (REQ-AUTO.CLI.OUT-008). JSON is not changed.
+    pub fn for_people(mut self, people: Option<People>) -> Self {
+        self.people = people;
         self
     }
 
@@ -88,7 +97,7 @@ impl<'a> Output<'a> {
         } else {
             env
         };
-        let Output { json, stdout, stderr, units } = self;
+        let Output { json, stdout, stderr, units, people } = self;
         let bytes = match env.encode() {
             Ok(b) => b,
             Err(e) => return internal(json, stderr, &env.command_id, &format!("envelope could not be encoded: {e}")),
@@ -98,12 +107,13 @@ impl<'a> Output<'a> {
             b.push(b'\n');
             b
         } else {
-            match (&units, &env.result) {
-                (Some((units, schema)), Some(result)) => {
-                    let result = readable(result, schema.as_ref(), *units);
-                    render_human(&Envelope { result: Some(result), ..env.clone() }).into_bytes()
-                }
-                _ => render_human(env).into_bytes(),
+            let result = match (&units, &env.result) {
+                (Some((units, schema)), Some(result)) => Some(readable(result, schema.as_ref(), *units)),
+                (_, result) => result.clone(),
+            };
+            match &people {
+                Some(people) => crate::show::answer(env, result.as_ref(), people).into_bytes(),
+                None => render_human(&Envelope { result, ..env.clone() }).into_bytes(),
             }
         };
         match stdout.write_all(&text).and_then(|()| stdout.flush()) {
@@ -185,7 +195,7 @@ fn project_lines(result: &CValue) -> Vec<String> {
 /// Replaces control characters (including newlines and escape sequences) and the characters that turn the
 /// direction of the text or break a line, so untrusted text cannot forge extra lines, drive the terminal
 /// or show in another order than it has.
-fn sanitize(s: &str) -> String {
+pub(crate) fn sanitize(s: &str) -> String {
     let turns =
         |c| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     s.chars().map(|c| if c.is_control() || turns(c) { '\u{fffd}' } else { c }).collect()

@@ -24,6 +24,7 @@ mod geo_args;
 mod help;
 pub mod output;
 mod scan_args;
+pub mod show;
 pub mod target;
 pub mod tree;
 pub mod units;

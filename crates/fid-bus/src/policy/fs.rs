@@ -835,7 +835,11 @@ fn may_pass_raw(kind: PrincipalKind) -> bool {
 fn raw_refused(kind: PrincipalKind) -> BusError {
     policy(
         PolicyReason::RawPathRefused,
-        &format!("a {} principal must pass a root: handle, not a raw path", kind.as_str()),
+        &format!(
+            "a {} cannot use a path of the computer. Say the file as root:<folder>/<file>, for example \
+             root:import/scan.stl.",
+            kind.as_str()
+        ),
     )
 }
 

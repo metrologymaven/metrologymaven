@@ -314,9 +314,16 @@ pub struct CliTree {
     pub results: Arc<BTreeMap<String, CValue>>,
     /// The units of the readable text, those of the user (`I18N.UNITS.PREF`).
     pub units: Units,
+    /// The columns of the terminal that the answer goes to; `None` for a pipe or a file ([`crate::show`]).
+    pub terminal: Option<usize>,
 }
 
 impl CliTree {
+    /// The tree of a call whose answer goes to a terminal with so many columns, or to none.
+    pub fn with_terminal(self, terminal: Option<usize>) -> CliTree {
+        CliTree { terminal, ..self }
+    }
+
     /// The tree of a call whose readable text has these units.
     pub fn with_units(self, units: Units) -> CliTree {
         CliTree { units, ..self }
@@ -399,12 +406,12 @@ impl CliTree {
         out.push_str(&format!("fid {version}\n"));
         out.push_str(&format!("Manifest: {}\n\n", self.manifest_digest.as_str()));
         out.push_str("USAGE:\n");
-        out.push_str("    fid <domain> <command> [--major <N>] [--json] [--si] [--help]\n");
+        out.push_str("    fid <domain> <command> [--major <N>] [--json] [--si] [--show-ids] [--help]\n");
         out.push_str("    fid <host-subcommand> [args...]\n");
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
         out.push_str(
-            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number.\n\nA length, area or angle that you type needs its unit, such as 0.1mm or 0.1in, whatever the\nsettings say; only 0 may stand alone. A number in JSON, as in --params, is in SI.\n\n",
+            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number. --show-ids adds the IDs to tables. In a pipe, the result is one\nline of JSON.\n\nA length, area or angle that you type needs its unit, such as 0.1mm or 0.1in, whatever the\nsettings say; only 0 may stand alone. A number in JSON, as in --params, is in SI.\n\n",
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
@@ -590,6 +597,7 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         domains,
         results: Arc::default(),
         units: Units::default(),
+        terminal: None,
     };
     Ok((tree, covered))
 }
@@ -622,7 +630,7 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default(), units: Units::default() })
+    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default(), units: Units::default(), terminal: None })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

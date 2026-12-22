@@ -165,8 +165,12 @@ fn by_hand(args: &[String]) -> ExitCode {
     let key = after.or_else(|| args.iter().find_map(|a| a.strip_prefix("--key=")));
     let key = key.filter(|k| fid_store::settings::is_valid_key(k));
     let path = fid_store::settings::machine_config_dir().unwrap_or_default();
-    let default = key.is_none_or(fid_compose::has_a_default_of_the_computer);
-    let said = fid_store::settings::by_hand(&path, key.unwrap_or("<setting>"), Some("<value>"), default);
+    let default = key.map_or(Some(true), fid_compose::has_a_default_of_the_computer);
+    let said = match default {
+        Some(default) => fid_store::settings::by_hand(&path, key.unwrap_or("<setting>"), Some("<value>"), default),
+        // A name that is none stops every command once it is in the file.
+        None => format!("there is no setting {}; see fid settings list-values", key.unwrap_or_default()),
+    };
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{said}");
         return ExitCode::SUCCESS;
@@ -294,12 +298,26 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let project = std::env::var(PROJECT_VARIABLE).ok();
     let mut stdin = std::io::stdin().lock();
     let mut parser = Args { stdin: &mut stdin, handles: &mut CliInputs };
-    let tree = tree.clone().with_units(units);
+    let tree = tree.clone().with_units(units).with_terminal(columns());
     let dispatch = Dispatch { tree: &tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
     target::run(dispatch, args, project.as_deref(), connector, clock, keys, &mut (), &mut stdout, &mut stderr).into()
+}
+
+/// How wide the terminal is that the answer goes to; `None` if it goes to a pipe or a file.
+fn columns() -> Option<usize> {
+    let stdout = std::io::stdout();
+    if !stdout.is_terminal() {
+        return None;
+    }
+    #[cfg(unix)]
+    let width = rustix::termios::tcgetwinsize(&stdout).ok().map(|size| usize::from(size.ws_col));
+    #[cfg(not(unix))]
+    let width = None;
+    let said = || std::env::var("COLUMNS").ok()?.parse().ok();
+    Some(width.filter(|w| *w > 0).or_else(said).unwrap_or(100).clamp(40, 1000))
 }
 
 /// Writes the final envelope through the single output sink.

@@ -30,7 +30,7 @@ fn positionals(cmd: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Flags without a value.
-const SWITCHES: [&str; 6] = ["--json", "--si", "--dry-run", "--app", "--confirm-human", "--version"];
+const SWITCHES: [&str; 7] = ["--json", "--si", "--show-ids", "--dry-run", "--app", "--confirm-human", "--version"];
 
 /// The parameters that may name an approved JSON file instead.
 pub(crate) fn from_file(cmd: &str, flag: &str) -> bool {

@@ -40,13 +40,14 @@ use crate::lifecycle::Warnings;
 use crate::managed::{Administrator, Stop};
 use crate::settings::SettingsFiles;
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
-use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
+use fid_bus::policy::fs::{resolve_folder, Root, RootKind, Roots, MAX_RAW_PATH_BYTES};
 use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
     UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
 use fid_journal::JournalError;
 use fid_store::settings::user_config_dir;
@@ -338,6 +339,8 @@ pub struct InProcessHost {
     machine_not_read: bool,
     machine_ignored: Vec<String>,
     display_units: (Units, Vec<String>),
+    /// Whether there is a way to confirm that a person is present.
+    asks_a_person: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -402,6 +405,7 @@ impl InProcessHost {
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
+        let asks_a_person = host.asks_a_person();
         let port = host.open(kind, label, Arc::clone(&no_project)).map_err(HostError::Bus)?;
         let os_user = OsUser::new(&port.channel().identity)
             .map_err(|e| HostError::bus(&invariant(&format!("port identity: {e:?}"))))?;
@@ -421,7 +425,19 @@ impl InProcessHost {
             machine_not_read: false,
             machine_ignored: Vec::new(),
             display_units: Default::default(),
+            asks_a_person,
         })
+    }
+
+    /// What the command line adds to a refusal. A folder is named by its handle and not by its path.
+    pub(crate) fn advice(&self) -> Advice {
+        let folder = |root: &Root| {
+            let what = if root.kind() == RootKind::Export { "for reading and writing" } else { "for reading" };
+            format!("root:{}/ ({what})", root.id().as_str())
+        };
+        // With settings that are not used, the reason is said elsewhere, and it is not that there is none.
+        let known = self.roots.refusal().is_none();
+        Advice { folders: known.then(|| self.roots.iter().map(folder).collect()), asks_a_person: self.asks_a_person }
     }
 
     /// Whether no command runs but those that show a person why ([`InProcessHost::for_process`]).

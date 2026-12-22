@@ -23,8 +23,8 @@ use fid_types::{CommandId, SideEffect};
 
 use crate::args::escaped;
 use crate::dispatch::{
-    deliver, hinted, params_only_hint, prepare, resolve_visible, usage_detail, visible_view, Dispatch, Prepared,
-    ReservedFlags, TargetTransport,
+    deliver, hinted, params_only_hint, prepare, resolve_visible, usage_detail, visible_view, Advice, Dispatch,
+    Prepared, ReservedFlags, TargetTransport,
 };
 use crate::tree::ResolveOutcome;
 use crate::{ExitCode, Output};
@@ -183,6 +183,10 @@ pub trait Connector {
     fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
         Err(OpenError::Store { code: "no_user_settings".into(), detail: "user settings are unavailable".into() })
     }
+    /// What to add to a refusal that is made before there is a target.
+    fn advice(&self) -> Advice {
+        Advice::default()
+    }
     /// The session without a project.
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport>;
 }
@@ -340,10 +344,11 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    let advice = connector.advice();
     let (prepared, kind) = prepare_for(&mut d, argv, connector.principal_kind());
     let (invocation, reserved, json, view) = match prepared {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
-        Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
+        Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&advice.on(envelope)),
         Prepared::Send { invocation, reserved, json, view } => (invocation, reserved, json, view),
     };
     if argv.iter().any(|a| a == CONFIRM) && !reserved.confirm_human {
@@ -364,14 +369,14 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     };
     let mut transport = match opened {
         Ok(transport) => transport,
-        Err(envelope) => return Output::new(json, stdout, stderr).finish(&envelope),
+        Err(envelope) => return Output::new(json, stdout, stderr).finish(&advice.on(*envelope)),
     };
     show_warnings(transport.as_mut(), json, stdout, stderr);
     let exit = deliver(
         transport.as_mut(),
         invocation,
         &view,
-        (json, reserved.si),
+        (json, reserved.si, reserved.ids),
         (d.version, d.timeout),
         argv,
         clock,

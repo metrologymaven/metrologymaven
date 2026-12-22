@@ -11,8 +11,9 @@
 //! - The bytes are read from the handle of the checked file. The path is never opened again, so a file
 //!   that somebody puts there later changes nothing.
 //! - A file or folder that does not exist gives empty settings. Only "not found" counts as that: every
-//!   other error is a refusal, and never empty settings. Without the folder `fiducial` it does not matter
-//!   whose the system folder is: in a container it can belong to a user who is not known there.
+//!   other error is a refusal, and never empty settings. Without the folder `fiducial` the system folder is
+//!   checked too, since who can write there can have moved it away. Only its owner may be unknown then, as
+//!   in a container that does not know the user `root` of the computer.
 //!
 //! Who counts as an administrator: on Linux and macOS the user `root`; on Windows the group
 //! Administrators, LocalSystem and TrustedInstaller. The user of this process gets no exemption, also if
@@ -91,11 +92,12 @@ impl fmt::Display for MachineSettingsRefused {
             MachineSettingsRefused::NotOnlyAdministrators(p) => {
                 write!(f, "{} is not used: users who are not administrators can change it.", p.display())?;
                 if cfg!(unix) {
-                    write!(
-                        f,
-                        " An administrator has to make it anew if somebody else may have written it, and then: {}",
-                        for_everybody(p)
-                    )?;
+                    f.write_str(" An administrator has to ")?;
+                    // Not the folder of the system, which holds the settings of everything else.
+                    if p.ends_with(MACHINE_DIR) || p.ends_with(SETTINGS_FILE) {
+                        f.write_str("make it anew if somebody else may have written it, and then ")?;
+                    }
+                    write!(f, "correct this: {}", for_everybody(p))?;
                 }
                 write!(f, " {SEE}")
             }
@@ -225,8 +227,15 @@ fn check_former_place(former: Option<PathBuf>, path: &Path) -> Result<(), Machin
 pub(super) fn read_in(base: &Path, admin: sys::Admin) -> Result<Option<Vec<u8>>, MachineSettingsRefused> {
     let Some(system) = opened(None, base, true)? else { return Ok(None) };
     let dir = base.join(MACHINE_DIR);
-    let Some(folder) = opened(Some(&system), &dir, true)? else { return Ok(None) };
-    only_administrators(&system, base, admin)?;
+    let folder = opened(Some(&system), &dir, true)?;
+    let passed = only_administrators(&system, base, admin);
+    let Some(folder) = folder else {
+        return match passed {
+            Err(MachineSettingsRefused::UnknownOwner(_)) => Ok(None),
+            passed => passed.map(|()| None),
+        };
+    };
+    passed?;
     only_administrators(&folder, &dir, admin)?;
     let path = dir.join(SETTINGS_FILE);
     let old = dir.join(OLD_POLICY);
@@ -328,11 +337,14 @@ mod sys {
         Ok(meta.uid() == admin && meta.mode() & 0o022 == 0)
     }
 
-    /// Whether the kernel shows the user nobody because this user namespace does not know the owner. Where
-    /// every user is known, the owner is that user.
+    /// Whether the kernel shows the user nobody because this user namespace does not know the owner, and
+    /// nobody but that owner can write. Where every user is known, the owner is that user.
     pub fn has_unknown_owner(meta: &Metadata) -> bool {
         let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
-        if !cfg!(target_os = "linux") || read("/proc/sys/kernel/overflowuid").trim() != meta.uid().to_string() {
+        if !cfg!(target_os = "linux")
+            || meta.mode() & 0o022 != 0
+            || read("/proc/sys/kernel/overflowuid").trim() != meta.uid().to_string()
+        {
             return false;
         }
         let known: u64 =

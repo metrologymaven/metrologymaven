@@ -205,7 +205,11 @@ impl fmt::Display for RootError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RootError::RawPathRefused { kind, param } => {
-                write!(f, "raw_path_refused: a {kind} principal must pass a root: handle in {param:?}, not a raw path")
+                write!(
+                    f,
+                    "raw_path_refused: a {kind} cannot use a path of the computer in {param:?}. Say the file as \
+                     root:<folder>/<file>, for example root:import/scan.stl."
+                )
             }
             RootError::BadHandle { param } => write!(f, "bad_handle: path_like parameter {param:?} must be a string"),
             RootError::RootConfigHidden { kind, command } => {

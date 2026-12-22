@@ -45,7 +45,7 @@ fn a_refusal_says_what_is_wrong_and_where_to_read_on() {
     assert_eq!(
         MachineSettingsRefused::NotOnlyAdministrators(p.clone()).to_string(),
         "/base/fiducial is not used: users who are not administrators can change it. An administrator has to make it \
-         anew if somebody else may have written it, and then: sudo chown root \"/base/fiducial\" and sudo \
+         anew if somebody else may have written it, and then correct this: sudo chown root \"/base/fiducial\" and sudo \
          chmod 755 \"/base/fiducial\". See docs/cli/first-project.md."
     );
     assert_eq!(
@@ -182,15 +182,21 @@ mod unix {
         assert_eq!(read_in(&t.0, me(&t) + 1), Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone())));
     }
 
-    /// Without the folder there are no machine settings, whoever the system folder belongs to: in a
-    /// container it is often a user who has no name there.
+    /// Who can write into the system folder can move the folder of the settings away, with all that it
+    /// locks. So that there is none counts only if nobody but the administrator could have done it.
     #[test]
-    fn without_a_folder_nobody_is_asked() {
-        let t = Temp::new("container");
+    fn a_folder_that_others_can_have_moved_away_is_not_none() {
+        let t = complete("moved");
+        std::fs::rename(t.dir(), t.0.join("gone")).unwrap();
+        assert_eq!(read(&t), Ok(None));
         mode(&t.0, 0o777);
-        assert_eq!(read_in(&t.0, me(&t) + 1), Ok(None));
-        std::fs::create_dir(t.dir()).unwrap();
-        assert_eq!(read_in(&t.0, me(&t) + 1), Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone())));
+        let why = MachineSettingsRefused::NotOnlyAdministrators(t.0.clone());
+        assert_eq!(read(&t), Err(why.clone()));
+        mode(&t.0, 0o755);
+        assert_eq!(read_in(&t.0, me(&t) + 1), Err(why.clone()));
+        // Nobody makes the folder of the system anew.
+        let text = why.to_string();
+        assert!(text.contains("has to correct this: sudo chown root") && !text.contains("anew"), "{text}");
     }
 
     /// The rules file of an earlier design has no say, and is not passed over either.
