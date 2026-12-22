@@ -1,9 +1,10 @@
 //! Reads STEP files and prints what became of their PMI: the classes of the items, the
-//! unsupported types, and every dimension by its list. A tool for the people who work on the
+//! unsupported types, and every dimension and datum by its list. A tool for the people who work on the
 //! reader.
 //!
 //! `cargo run -p fid-io-pmi --example dim_probe -- [-v] FILE...`
 
+use fid_io_pmi::dat::map_datums;
 use fid_io_pmi::dim::map_dimensions;
 use fid_io_pmi::{read_pmi, PmiClass, PmiGraph};
 use fid_io_reg::{Budget, LimitRequest, Principal};
@@ -74,6 +75,26 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
                 let value = p.value.as_ref().map(|v| format!("{} {}", v.quantity.text(), v.quantity.unit().symbol()));
                 println!("    #{} {what} {:?} {value:?} {:?} {:?}", p.entity, p.kind, p.faces, p.doubts);
             }
+        }
+    }
+    let o = map_datums(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    println!("  datums: {}, systems: {}, unsupported: {}", o.datums.len(), o.systems.len(), o.unsupported.len());
+    for u in &o.unsupported {
+        let name = u.name.as_ref().map(|n| n.as_display().to_string()).unwrap_or_default();
+        println!("    #{} {} {} because of #{} {name}", u.entity, u.kind.as_str(), u.cause, u.because);
+    }
+    if all {
+        for d in &o.datums {
+            println!("    #{} {} {:?} {:?}", d.entity, d.label, d.features, d.doubts);
+            for t in &d.targets {
+                println!("      #{} {} {} {:?} {:?} {:?}", t.entity, t.target.id(), t.form, t.sizes, t.faces, t.doubts);
+            }
+        }
+        for s in &o.systems {
+            let one = |m: &fid_io_pmi::dat::BoxMember| format!("{}{:?}", m.label.as_str(), m.modifiers);
+            let boxes: Vec<_> =
+                s.boxes.iter().map(|b| b.members.iter().map(one).collect::<Vec<_>>().join("-")).collect();
+            println!("    #{} {} {:?}", s.entity, boxes.join(" | "), s.doubts);
         }
     }
     Ok(())

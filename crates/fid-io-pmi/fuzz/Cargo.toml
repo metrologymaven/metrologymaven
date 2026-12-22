@@ -1,0 +1,31 @@
+# cargo-fuzz harness for fid-io-pmi (IO.CAD.PMI.DAT AC-12). Not a workspace member: it needs
+# nightly and libFuzzer. Run from crates/fid-io-pmi, with the fixtures as a start (copied, because
+# libFuzzer adds its finds to the first folder):
+#   cargo +nightly fuzz run pmi_map CORPUS -- -max_total_time=300
+[package]
+name = "fid-io-pmi-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fid-gdt = { path = "../../fid-gdt" }
+fid-io-pmi = { path = ".." }
+fid-io-step = { path = "../../fid-io-step" }
+fid-types = { path = "../../fid-types" }
+
+[[bin]]
+name = "pmi_map"
+path = "fuzz_targets/pmi_map.rs"
+test = false
+doc = false
+bench = false
+
+# Keep this crate out of the parent workspace.
+[workspace]
+members = ["."]

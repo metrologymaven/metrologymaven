@@ -1,0 +1,524 @@
+//! Acceptance criteria of `IO.CAD.PMI.DAT`. Expected values are worked out by hand from the text
+//! of the files, or are what the independent exporter was asked for (`occt/make_parts.py`).
+#![allow(clippy::unwrap_used, clippy::panic)]
+use fid_gdt::chars::model::enums::{MaterialModifier, PrecedenceRank, ReducedDatum, ReferencedComponent};
+use fid_gdt::chars::model::fcf::{CompoundMember, DatumPrecedence, DatumReference, DatumTarget, DatumUse};
+use fid_gdt::chars::model::Wire;
+use fid_gdt::drf::datum::TargetKind;
+use fid_io_pmi::dat::{map_datums, map_datums_with, DatMapOut, DatumModifier, MappedDatum, FORMS, MODIFIERS};
+use fid_io_pmi::dim::{Ask, AuthoredValue, Remark};
+use fid_io_pmi::{read_pmi, PmiBound, PmiError, PmiKind, PmiOptions};
+use fid_io_reg::{Budget, LimitRequest, Principal};
+use fid_io_step::{parse_with, resolve_header, HeaderOptions, ParseOptions};
+use fid_types::Digest;
+use std::path::Path;
+
+fn file(name: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/pmi");
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn map_as(bytes: &[u8], digest: Digest, opts: &PmiOptions) -> Result<DatMapOut, PmiError> {
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let p21 = parse_with(bytes, &mut budget, &ParseOptions::default()).unwrap();
+    let header = resolve_header(&p21, &HeaderOptions::default()).unwrap();
+    map_datums_with(&read_pmi(&p21, &header).unwrap(), &digest, opts)
+}
+
+/// The mapper takes the digest from its caller, so any one will do.
+fn map(text: &str) -> DatMapOut {
+    map_as(text.as_bytes(), Digest::from_bytes([0xab; 32]), &PmiOptions::default()).unwrap()
+}
+
+/// `text` with every one of `changes` made, each of which must be possible.
+fn with(text: &str, changes: &[(&str, &str)]) -> String {
+    changes.iter().fold(text.to_string(), |t, (a, b)| {
+        assert!(t.contains(a), "{a}");
+        t.replacen(a, b, 1)
+    })
+}
+
+fn q(v: &AuthoredValue) -> String {
+    format!("{} {}", v.quantity.text(), v.quantity.unit().symbol())
+}
+
+fn modifier(m: &DatumModifier) -> String {
+    match m {
+        DatumModifier::Projected(l) => format!("PROJECTED {}", l.quantity().text()),
+        m => MODIFIERS.iter().find(|(_, x)| x == m).unwrap().0.to_string(),
+    }
+}
+
+/// `A(MAXIMUM_MATERIAL_REQUIREMENT)-B|C` for each system.
+fn systems(o: &DatMapOut) -> Vec<String> {
+    let member = |m: &fid_io_pmi::dat::BoxMember| {
+        let all: Vec<_> = m.modifiers.iter().map(modifier).collect();
+        let all = if all.is_empty() { String::new() } else { format!("({})", all.join(",")) };
+        format!("{}{all}", m.label.as_str())
+    };
+    let one = |b: &fid_io_pmi::dat::DatumBox| b.members.iter().map(member).collect::<Vec<_>>().join("-");
+    o.systems.iter().map(|s| s.boxes.iter().map(one).collect::<Vec<_>>().join("|")).collect()
+}
+
+/// `A 40:[30]` for each datum: its label and its features with their faces.
+fn features(d: &MappedDatum) -> String {
+    let all: Vec<_> = d.features.iter().map(|f| format!("{}:{:?}", f.entity, f.faces)).collect();
+    format!("{} {}", d.label, all.join(" "))
+}
+
+/// `A3 rectangle target length 10 mm at 1.5/2/0 on []`.
+fn target(t: &fid_io_pmi::dat::MappedTarget) -> String {
+    let sizes: String = t.sizes.iter().map(|(n, v)| format!(" {n} {}", q(v))).collect();
+    let point = |p: &fid_io_pmi::dat::TargetPlacement| {
+        let all: Vec<_> = p.point.iter().map(|v| v.quantity.text().to_string()).collect();
+        format!(" at {}", all.join("/"))
+    };
+    let at = t.placement.as_ref().map_or(String::new(), point);
+    format!("{} {}{sizes}{at} on {:?}", t.target.id(), t.form, t.faces)
+}
+
+fn doubts(d: &[fid_io_pmi::dat::DatumDoubt]) -> Vec<&'static str> {
+    d.iter().map(|d| d.as_str()).collect()
+}
+
+fn remarks(r: &[Remark]) -> Vec<(u64, &'static str, String)> {
+    r.iter().map(|r| (r.entity, r.what, r.text.as_display().to_string())).collect()
+}
+
+/// Entity, reason, the entity that is the reason and the name of everything unsupported.
+fn refused(o: &DatMapOut) -> Vec<(u64, &'static str, u64, String)> {
+    let name = |n: &Option<fid_io_reg::UntrustedText>| n.as_ref().map_or(String::new(), |n| n.as_display().to_string());
+    o.unsupported.iter().map(|u| (u.entity, u.cause, u.because, name(&u.name))).collect()
+}
+
+fn references(text: &str) -> Vec<DatumReference> {
+    map(text).systems[0].references(ReferencedComponent::Actual)
+}
+
+fn single(r: &DatumReference) -> &DatumUse {
+    let DatumTarget::Datum(u) = &r.datum else { panic!("{r:?}") };
+    u
+}
+
+const MMB: &str = "MAXIMUM_MATERIAL_REQUIREMENT";
+
+#[test]
+fn ac1_three_datums_and_their_system() {
+    let o = map(&file("dat/abc_drf.stp"));
+    assert_eq!(o.datums.iter().map(features).collect::<Vec<_>>(), ["A 40:[30]", "B 41:[31]", "C 42:[32]"]);
+    assert!(o.datums.iter().all(|d| d.doubts.is_empty() && d.remarks.is_empty() && d.targets.is_empty()));
+    assert_eq!(systems(&o), ["A|B|C"]);
+    let s = &o.systems[0];
+    let ranks: Vec<_> = s.boxes.iter().map(|b| b.rank).collect();
+    assert_eq!(ranks, [PrecedenceRank::Primary, PrecedenceRank::Secondary, PrecedenceRank::Tertiary]);
+    assert_eq!((s.entity, s.boxes[0].entity, s.boxes[0].members[0].datum), (90, 80, 50));
+    assert!(o.unsupported.is_empty() && s.doubts.is_empty());
+    assert_eq!((o.state, o.interpretation), ("read_from_file_not_confirmed", "provisional"));
+}
+
+#[test]
+fn ac2_ac7_a_common_datum_and_what_has_to_be_asked() {
+    let text = file("dat/common_ab_mmb.stp");
+    let o = map(&text);
+    assert_eq!(systems(&o), [format!("A({MMB})-B({MMB})|C")]);
+    assert_eq!(o.systems[0].asks, [Ask::ReferencedComponent]);
+    for component in [ReferencedComponent::Nominal, ReferencedComponent::Actual] {
+        let r = o.systems[0].references(component);
+        assert_eq!(r[1].precedence, DatumPrecedence::Known(PrecedenceRank::Secondary));
+        let DatumTarget::Compound(c) = &r[0].datum else { panic!() };
+        for (m, label) in c.members.iter().zip(["A", "B"]) {
+            let CompoundMember::Datum(u) = m else { panic!() };
+            assert_eq!((u.label.as_str(), u.material, u.component), (label, MaterialModifier::Maximum, component));
+        }
+        let u = single(&r[1]);
+        assert_eq!((u.label.as_str(), u.material, u.component), ("C", MaterialModifier::None, component));
+        // The model takes what was made.
+        assert!(r.iter().all(|r| DatumReference::from_value(&r.to_value()).unwrap() == *r));
+    }
+}
+
+#[test]
+fn ac3_targets_with_sizes_and_positions() {
+    let o = map(&file("dat/targets.stp"));
+    let [a] = o.datums.as_slice() else { panic!() };
+    let targets: Vec<_> = a.targets.iter().map(target).collect();
+    let rectangle = "A3 rectangle target length 10 mm target width 5 mm at 50/30/0 on []";
+    assert_eq!(targets, ["A1 point at 1.5/2/0 on []", "A2 point at 90/2/0 on []", rectangle]);
+    let kinds: Vec<_> = a.targets.iter().map(|t| t.target.kind()).collect();
+    assert_eq!(kinds, [TargetKind::Point, TargetKind::Point, TargetKind::Area]);
+    let p = a.targets[1].placement.as_ref().unwrap();
+    assert_eq!((&*p.point[0].lexeme, p.axis.as_ref().unwrap().join(" ")), ("9.E1", "0. 0. 1.".to_string()));
+    assert_eq!(a.targets[2].target.geometry().as_str(), format!("step.{}.120", "ab".repeat(16)));
+    assert!(o.unsupported.is_empty());
+    assert_eq!(doubts(&a.targets[0].doubts), ["target_without_face"]);
+}
+
+const SIMPLE: &str = "SIMPLE_DATUM_REFERENCE_MODIFIER(.NO_SUCH_MODIFIER.)";
+
+/// System A with these modifiers.
+fn modified(modifiers: &str) -> String {
+    with(&file("dat/unknown_modifier.stp"), &[(SIMPLE, modifiers)])
+}
+
+#[test]
+fn ac4_an_unknown_modifier() {
+    let o = map(&file("dat/unknown_modifier.stp"));
+    assert_eq!((o.datums.len(), o.systems.len()), (1, 0));
+    let why = |name: &str| (90, "modifier_unknown", 80, name.to_string());
+    assert_eq!(refused(&o), [(80, "owner_unsupported", 90, String::new()), why("NO_SUCH_MODIFIER")]);
+    // Known to the schema, but the model has no member for it.
+    assert_eq!(refused(&map(&modified("SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)")))[1], why("FREE_STATE"));
+    assert_eq!(refused(&map(&modified("OTHER(.PLANE.)")))[1], why("OTHER"));
+    assert_eq!(refused(&map(&modified("'PLANE'")))[1], why(""));
+}
+
+#[test]
+fn ac5_the_same_file_the_same_result() {
+    let text = file("dat/targets.stp");
+    assert_eq!(map(&text), map(&text));
+    let other = map_as(text.as_bytes(), Digest::from_bytes([1; 32]), &PmiOptions::default()).unwrap();
+    assert_ne!(other.datums[0].targets[0].target, map(&text).datums[0].targets[0].target);
+}
+
+/// The members of a datum use that differ from one without modifiers, as the model writes them.
+fn members(text: &str) -> Vec<String> {
+    let of = |t: &str| {
+        let fid_canon::CValue::Obj(o) = single(&references(t)[0]).to_value() else { panic!() };
+        o
+    };
+    let plain =
+        of(&with(text, &[]).replace(&text[text.find("#50,(").unwrap()..text.find("#90=").unwrap()], "#50,$);\n"));
+    of(text)
+        .into_iter()
+        .filter(|(k, v)| plain.get(k) != Some(v))
+        .map(|(k, v)| format!("{k}={}", String::from_utf8(fid_canon::to_canonical_bytes(&v).unwrap()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn ac6_every_modifier_has_its_member() {
+    let expected = [
+        ("ANY_CROSS_SECTION", "section=\"ACS\""),
+        ("ANY_LONGITUDINAL_SECTION", "section=\"ALS\""),
+        ("BASIC", "simulator_size={\"basic\":\"BASIC\"}"),
+        ("CONTACTING_FEATURE", "contacting_feature=true"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_U", "degrees_of_freedom=[\"U\"]"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_V", "degrees_of_freedom=[\"V\"]"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_W", "degrees_of_freedom=[\"W\"]"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_X", "degrees_of_freedom=[\"X\"]"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_Y", "degrees_of_freedom=[\"Y\"]"),
+        ("DEGREE_OF_FREEDOM_CONSTRAINT_Z", "degrees_of_freedom=[\"Z\"]"),
+        ("DISTANCE_VARIABLE", "distance_variable=true"),
+        ("LEAST_MATERIAL_REQUIREMENT", "material=\"LEAST\""),
+        ("LINE", "reduced=\"SL\""),
+        ("MAJOR_DIAMETER", "diameter=\"MD\""),
+        ("MAXIMUM_MATERIAL_REQUIREMENT", "material=\"MAXIMUM\""),
+        ("MINOR_DIAMETER", "diameter=\"LD\""),
+        ("ORIENTATION", "constrain_orientation=true"),
+        ("PITCH_DIAMETER", "diameter=\"PD\""),
+        ("PLANE", "reduced=\"PL\""),
+        ("POINT", "reduced=\"PT\""),
+        ("TRANSLATION", "translation=true"),
+    ];
+    assert_eq!(MODIFIERS.iter().map(|m| m.0).collect::<Vec<_>>(), expected.map(|e| e.0));
+    for (name, member) in expected {
+        // One exporter writes the type of the select, another does not.
+        for form in [format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.{name}.)"), format!(".{name}.")] {
+            assert_eq!(members(&modified(&form)), [member], "{form}");
+        }
+    }
+    assert_eq!(members(&modified(".PLANE.,.BASIC.")).len(), 2);
+    let two = members(&modified(".DEGREE_OF_FREEDOM_CONSTRAINT_X.,.DEGREE_OF_FREEDOM_CONSTRAINT_U."));
+    assert_eq!(two, ["degrees_of_freedom=[\"X\",\"U\"]"]);
+    for twice in [".PLANE.,.POINT.", ".BASIC.,.BASIC.", ".LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT."] {
+        assert_eq!(refused(&map(&modified(twice)))[1].1, "modifier_conflict", "{twice}");
+    }
+    assert!(FORMS.windows(2).all(|w| w[0].0 < w[1].0));
+}
+
+/// Modifiers with a value are entities of their own.
+#[test]
+fn ac6_a_projected_datum() {
+    let entity = |kind: &str, value: &str| {
+        let more = format!(
+            "#81=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.50),#10);\n\
+             #82=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.{kind}.,{value});\n#90="
+        );
+        with(&modified("#82"), &[("#90=", &more)])
+    };
+    let r = references(&entity("PROJECTED", "#81"));
+    assert_eq!(single(&r[0]).projected.as_ref().unwrap().quantity().text(), "12.50");
+    assert!(map(&entity("PROJECTED", "#81")).unsupported.is_empty());
+    let why = |kind, value| {
+        let o = map(&entity(kind, value));
+        assert!(o.systems.is_empty());
+        let r = refused(&o).into_iter().find(|r| r.0 == 90).unwrap();
+        (r.1, r.2, r.3)
+    };
+    assert_eq!(why("SPHERICAL", "#81"), ("modifier_unknown", 82, "SPHERICAL".into()));
+    assert_eq!(why("PROJECTED", "$"), ("modifier_without_value", 82, String::new()));
+    assert_eq!(why("PROJECTED", "#999"), ("reference_undefined", 999, String::new()));
+}
+
+#[test]
+fn ac6_modifiers_on_a_whole_common_datum() {
+    let whole = |m: &str| {
+        with(
+            &file("dat/common_ab_mmb.stp"),
+            &[("COMMON_DATUM_LIST((#83,#84)),$", &format!("COMMON_DATUM_LIST((#83,#84)),({m})"))],
+        )
+    };
+    let DatumTarget::Compound(c) = references(&whole(".PLANE.")).remove(0).datum else { panic!() };
+    assert_eq!(c.reduced, Some(ReducedDatum::Pl));
+    let o = map(&whole(".MAXIMUM_MATERIAL_REQUIREMENT."));
+    assert!(o.systems.is_empty());
+    assert_eq!(refused(&o).last().unwrap(), &(90, "modifier_on_common_datum", 80, String::new()));
+}
+
+#[test]
+fn ac8_what_looks_wrong_is_named_and_kept() {
+    let abc = file("dat/abc_drf.stp");
+    let o = map(&with(&abc, &[(".F.,'B')", ".F.,'A')")]));
+    assert_eq!(o.datums.iter().map(|d| doubts(&d.doubts).len()).collect::<Vec<_>>(), [1, 1, 0]);
+    assert_eq!((systems(&o), doubts(&o.systems[0].doubts)), (vec!["A|A|C".into()], vec!["label_of_two_datums"]));
+    // A datum without a feature: its feature belongs to B, which then has two.
+    let o = map(&with(&abc, &[("#40,#50);", "#40,#51);")]));
+    assert_eq!(o.datums.iter().map(features).collect::<Vec<_>>(), ["A ", "B 40:[30] 41:[31]", "C 42:[32]"]);
+    assert_eq!(
+        (doubts(&o.datums[0].doubts), doubts(&o.datums[1].doubts)),
+        (vec!["no_feature"], vec!["several_features"])
+    );
+    let o = map(&with(&abc, &[("#70=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#20,#30);\n", "")]));
+    assert_eq!((features(&o.datums[0]), doubts(&o.datums[0].doubts)), ("A 40:[]".into(), vec!["feature_without_face"]));
+    let o = map(&with(&abc, &[(".F.,#51,$)", ".F.,#50,$)")]));
+    assert_eq!((systems(&o), doubts(&o.systems[0].doubts)), (vec!["A|A|C".into()], vec!["datum_twice"]));
+
+    let targets = file("dat/targets.stp");
+    let o = map(&with(&targets, &[("'point',#21,.T.,'2')", "'point',#21,.T.,'1')")]));
+    assert_eq!((o.datums[0].targets.len(), doubts(&o.datums[0].doubts)), (3, vec!["target_number_twice"]));
+    let o = map(&with(&targets, &[("LENGTH_MEASURE(5.)", "LENGTH_MEASURE(0.)")]));
+    assert_eq!(doubts(&o.datums[0].targets[2].doubts), ["target_without_face", "size_not_positive"]);
+    let o = map(&with(&targets, &[("'rectangle'", "'circular curve'")]));
+    assert_eq!((o.datums[0].targets.len(), doubts(&o.datums[0].doubts)), (2, vec!["target_unsupported"]));
+    assert_eq!(refused(&o), [(120, "target_form_unknown", 120, "circular curve".into())]);
+}
+
+/// Each case: a change, and what is unsupported after it.
+#[test]
+fn ac8_nothing_is_missing() {
+    let abc = file("dat/abc_drf.stp");
+    let targets = file("dat/targets.stp");
+    let why = |text: &str, changes: &[(&str, &str)]| -> Vec<(u64, &'static str, u64)> {
+        let o = map(&with(text, changes));
+        refused(&o).into_iter().map(|(a, b, c, _)| (a, b, c)).collect()
+    };
+    // A system goes with everything in it; its datums stay.
+    let gone = |r: (u64, &'static str, u64)| {
+        let all = [80, 81, 82].map(|n| (n, "owner_unsupported", 90));
+        let mut all: Vec<_> = all.into_iter().filter(|a| a.0 != r.0).collect();
+        all.push(r);
+        all.sort_unstable();
+        all
+    };
+    let system = "(#80,#81,#82)";
+    for (to, cause, because) in [
+        ("(#80,#81,#999)", "reference_undefined", 999),
+        ("(#80,#81,#30)", "reference_unknown", 30),
+        ("()", "system_incomplete", 90),
+        ("(#80,#81,#50)", "reference_unknown", 50),
+        ("(#80,#81,#82,#80,#81,#82)", "too_many_datums", 90),
+    ] {
+        let got = why(&abc, &[(system, to)]);
+        assert!(got.contains(&(90, cause, because)), "{to}: {got:?}");
+    }
+    assert_eq!(why(&abc, &[(".F.,#51,$)", ".F.,#41,$)")]), gone((90, "datum_unknown", 41)));
+    // An undefined datum: the box says so itself, and the system names what is missing.
+    let got = why(&abc, &[(".F.,#51,$)", ".F.,#999,$)")]);
+    assert!(got.contains(&(90, "reference_undefined", 999)) && got.contains(&(81, "reference_undefined", 999)));
+    // A datum that cannot be taken over takes its feature and its system along.
+    let got = why(&abc, &[(".F.,'B')", ".F.,'b')")]);
+    let mut all = gone((90, "datum_unsupported", 51));
+    all.extend([(41, "owner_unsupported", 51), (51, "label_unknown", 51)]);
+    all.sort_unstable();
+    assert_eq!(got, all);
+    // Parts that belong to nothing.
+    assert_eq!(why(&abc, &[(system, "(#80,#81)")]), [(82, "reference_without_system", 82)]);
+    let lone = why(&abc, &[("#62=SHAPE_ASPECT_RELATIONSHIP('','',#42,#52);\n", "")]);
+    assert_eq!(lone, [(42, "feature_without_datum", 42)]);
+    let lone = why(&targets, &[("#101=SHAPE_ASPECT_RELATIONSHIP('','',#100,#50);\n", "")]);
+    assert_eq!(lone, [(100, "target_without_datum", 100)]);
+    // A box that names a feature where no box has one does not make it a part of the system.
+    let stray = [
+        ("#62=SHAPE_ASPECT_RELATIONSHIP('','',#42,#52);", "#62=SHAPE_ASPECT_RELATIONSHIP('','',#41,#52);"),
+        ("#82=DATUM_REFERENCE_COMPARTMENT('','',#21,", "#82=DATUM_REFERENCE_COMPARTMENT('','',#42,"),
+    ];
+    assert_eq!(why(&abc, &stray), [(42, "feature_without_datum", 42)]);
+    // Types that the reader does not model.
+    let got = why(&abc, &[("#90=", "#91=DATUM_REFERENCE(1,#50);\n#92=COMMON_DATUM('','',#21,.F.,'A-B');\n#90=")]);
+    assert_eq!(got, [(91, "type_not_supported", 91), (92, "type_not_supported", 92)]);
+    assert!(why(&abc, &[("#51=DATUM(", "#51=COMMON_DATUM(")]).contains(&(51, "type_not_supported", 51)));
+    // A plain aspect is no datum feature.
+    let got = why(&abc, &[("#40=DATUM_FEATURE", "#40=SHAPE_ASPECT")]);
+    assert!(got.contains(&(50, "feature_unknown", 40)), "{got:?}");
+
+    // Targets.
+    let two = "#200=DATUM('','',#21,.F.,'B');\n#201=SHAPE_ASPECT_RELATIONSHIP('','',#100,#200);\n#100=";
+    assert_eq!(why(&targets, &[("#100=", two)]), [(100, "target_of_two_datums", 200)]);
+    for (from, to, cause, because) in [
+        ("'target width'", "'target depth'", "target_size_unknown", 128),
+        (",#127,#128", ",#127", "target_size_missing", 120),
+        ("'target width'", "'target length'", "several_values", 128),
+        (".T.,'3')", ".T.,'A3')", "target_number_unknown", 120),
+        (".T.,'3')", ".T.,'100')", "target_number_unknown", 120),
+        ("'rectangle'", "'area'", "target_size_unknown", 127),
+        ("(#123,#127,#128)", "(#123,#103,#127,#128)", "several_positions", 103),
+        ("('',(50.,30.,0.))", "('',(50.,30.))", "no_geometry", 120),
+    ] {
+        let got = why(&targets, &[(from, to)]);
+        assert!(got.len() == 1 && got[0].1 == cause && got[0].2 == because, "{from}: {got:?}");
+    }
+}
+
+#[test]
+fn ac8_ac9_what_else_the_file_says() {
+    let text = with(
+        &file("dat/targets.stp"),
+        &[
+            ("#40=DATUM_FEATURE('','',", "#40=DATUM_FEATURE('Simple Datum.1','A',"),
+            ("('','rectangle',", "('Target.3','rectangle',"),
+            (",#127,#128", ",#127,#128,#6"),
+        ],
+    );
+    let o = map(&text);
+    let a = &o.datums[0];
+    assert_eq!(remarks(&a.remarks), [(40, "name", "Simple Datum.1".into())]);
+    assert_eq!(
+        remarks(&a.targets[2].remarks),
+        [(120, "name", "Target.3".into()), (6, "other_geometry", "DIRECTION".into())]
+    );
+    // A size that is a datum feature, and every item as a complex instance.
+    let text = with(
+        &file("dat/abc_drf.stp"),
+        &[
+            (
+                "#40=DATUM_FEATURE('','',#21,.T.);",
+                "#40=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#21,.T.,#40,'diameter');",
+            ),
+            ("#51=DATUM('','',#21,.F.,'B');", "#51=(DATUM('B')SHAPE_ASPECT('','',#21,.F.));"),
+            (
+                "#81=DATUM_REFERENCE_COMPARTMENT('','',#21,.F.,#51,$);",
+                "#81=(DATUM_REFERENCE_COMPARTMENT()GENERAL_DATUM_REFERENCE(#51,(.PLANE.))SHAPE_ASPECT('','',#21,.F.));",
+            ),
+            (
+                "#90=DATUM_SYSTEM('','',#21,.F.,(#80,#81,#82));",
+                "#90=(DATUM_SYSTEM((#80,#81,#82))SHAPE_ASPECT('frame','',#21,.F.));",
+            ),
+        ],
+    );
+    let o = map(&text);
+    assert_eq!((systems(&o), features(&o.datums[0])), (vec!["A|B(PLANE)|C".into()], "A 40:[30]".into()));
+    assert_eq!(remarks(&o.systems[0].remarks), [(90, "name", "frame".into())]);
+    assert!(o.unsupported.is_empty(), "{:?}", o.unsupported);
+}
+
+#[test]
+fn ac9_the_files_of_an_independent_exporter() {
+    let cases: [(&str, &[&str], usize); 7] = [
+        ("position_mmc_abc", &["A|B|C"], 3),
+        ("position_mmb", &["A|B(MAXIMUM_MATERIAL_REQUIREMENT)"], 2),
+        ("common_datum", &["A-B"], 2),
+        ("profile_free_state", &["A"], 1),
+        ("common_mmb", &["A(MAXIMUM_MATERIAL_REQUIREMENT)-B(MAXIMUM_MATERIAL_REQUIREMENT)|C"], 3),
+        (
+            "datum_modifiers",
+            &["A(PLANE,CONTACTING_FEATURE)|B(ANY_CROSS_SECTION,DEGREE_OF_FREEDOM_CONSTRAINT_X,DEGREE_OF_FREEDOM_CONSTRAINT_W)|C"],
+            3,
+        ),
+        ("datum_targets", &["A|B"], 2),
+    ];
+    for (name, expected, count) in cases {
+        let o = map(&file(&format!("occt/{name}.stp")));
+        assert_eq!((systems(&o), o.datums.len()), (expected.iter().map(|s| s.to_string()).collect(), count), "{name}");
+        assert!(o.unsupported.is_empty(), "{name}: {:?}", o.unsupported);
+        for d in &o.datums {
+            assert!(d.doubts.is_empty(), "{name}: {d:?}");
+            // Each datum was put on one face, a target on the face it lies on.
+            assert!(d.features.iter().all(|f| f.faces.len() == 1));
+            assert_eq!(d.features.is_empty(), !d.targets.is_empty());
+        }
+    }
+    let o = map(&file("occt/datum_targets.stp"));
+    let targets: Vec<_> =
+        o.datums[0].targets.iter().map(|t| target(t).split(" on ").next().unwrap().to_string()).collect();
+    let rectangle = "A2 rectangle target length 10 mm target width 5 mm at 50/30/0";
+    assert_eq!(targets, ["A1 point at 10/10/0", rectangle, "A3 circle target diameter 8 mm at 90/50/0"]);
+    let faces: Vec<_> = o.datums[0].targets.iter().map(|t| t.faces.clone()).collect();
+    assert!(faces[0].len() == 1 && faces.iter().all(|f| *f == faces[0]), "{faces:?}");
+}
+
+#[test]
+fn ac10_many_datums_on_one_large_feature() {
+    let mut text = file("dat/abc_drf.stp");
+    let faces: Vec<String> = (1000..2000).map(|n| format!("#{n}")).collect();
+    let mut more: String = faces.iter().map(|f| format!("{f}=ADVANCED_FACE('',(),#3,.T.);\n")).collect();
+    more += &format!("#700=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#20,({}));\n", faces.join(","));
+    for n in 3000..3100 {
+        more += &format!("#{n}=DATUM('','',#21,.F.,'A');\n#{}=SHAPE_ASPECT_RELATIONSHIP('','',#40,#{n});\n", n + 1000);
+    }
+    text = with(&text, &[("#90=", &(more + "#90="))]);
+    let digest = Digest::from_bytes([0; 32]);
+    let small = PmiOptions { max_alloc_bytes: 1 << 20, ..PmiOptions::default() };
+    let e = map_as(text.as_bytes(), digest, &small).unwrap_err();
+    assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Alloc, value: 1 << 20 });
+    assert_eq!(map_as(text.as_bytes(), digest, &PmiOptions::default()).unwrap().datums.len(), 103);
+    // One box with many elements in many systems.
+    let elements: Vec<String> = (1000..1500).map(|n| format!("#{n}")).collect();
+    let mut more: String =
+        elements.iter().map(|e| format!("{e}=DATUM_REFERENCE_ELEMENT('','',#21,.F.,#50,$);\n")).collect();
+    more +=
+        &format!("#600=DATUM_REFERENCE_COMPARTMENT('','',#21,.F.,COMMON_DATUM_LIST(({})),$);\n", elements.join(","));
+    more += &(2000..2100).map(|n| format!("#{n}=DATUM_SYSTEM('','',#21,.F.,(#600));\n")).collect::<String>();
+    let text = with(&file("dat/abc_drf.stp"), &[("#90=", &(more + "#90="))]);
+    assert!(map_as(text.as_bytes(), digest, &small).is_err());
+    assert_eq!(map_as(text.as_bytes(), digest, &PmiOptions::default()).unwrap().systems.len(), 101);
+}
+
+fn lines(o: &DatMapOut) -> Vec<String> {
+    let said = |d: &[fid_io_pmi::dat::DatumDoubt]| d.iter().map(|d| format!(" ?{}", d.as_str())).collect::<String>();
+    let mut out = Vec::new();
+    for d in &o.datums {
+        out.push(format!("#{} datum {}{}", d.entity, features(d).trim_end(), said(&d.doubts)));
+        out.extend(d.targets.iter().map(|t| format!("#{} target {}{}", t.entity, target(t), said(&t.doubts))));
+    }
+    out.extend(o.systems.iter().zip(systems(o)).map(|(s, t)| format!("#{} system {t}{}", s.entity, said(&s.doubts))));
+    let kind = |k: PmiKind| k.as_str();
+    out.extend(o.unsupported.iter().map(|u| format!("#{} {} unsupported {}", u.entity, kind(u.kind), u.cause)));
+    out
+}
+
+#[test]
+#[ignore = "needs the AP242 files of NIST in the folder FID_NIST_PMI (fixtures/io/cad/pmi/nist/README.md)"]
+fn ac11_the_files_of_nist() {
+    let folder = std::env::var("FID_NIST_PMI").unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect();
+    names.retain(|p| p.file_name().unwrap().to_string_lossy().contains("_ap242-"));
+    names.sort();
+    assert_eq!(names.len(), 17);
+    let mut got = String::from(
+        "# Datums, targets and datum systems that this program reads from the files of NIST (README.md).\n",
+    );
+    for path in names {
+        let bytes = std::fs::read(&path).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+        let p21 = parse_with(&bytes, &mut budget, &ParseOptions::default()).unwrap();
+        let header = resolve_header(&p21, &HeaderOptions::default()).unwrap();
+        let o = map_datums(&read_pmi(&p21, &header).unwrap(), &digest).unwrap();
+        got += &format!("== {} {}\n", path.file_name().unwrap().to_string_lossy(), digest.as_str());
+        got.extend(lines(&o).into_iter().map(|l| l + "\n"));
+    }
+    if let Ok(out) = std::env::var("FID_NIST_PMI_OUT") {
+        std::fs::write(out, &got).unwrap();
+    }
+    assert!(got == file("nist/expected-datums.txt"), "other datums than expected; FID_NIST_PMI_OUT=<file> writes them");
+}

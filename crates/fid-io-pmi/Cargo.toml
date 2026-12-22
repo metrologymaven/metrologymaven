@@ -11,8 +11,8 @@ repository.workspace = true
 # The parsed exchange structure (IO.CAD.STEP.P21) and the resolved unit contexts
 # (IO.CAD.STEP.HDR) this reader walks. Same layer (services).
 fid-io-step = { path = "../fid-io-step" }
-# The characteristic model that dimensions become (IO.CAD.PMI.DIM; same layer), its quantities
-# with their units, digests and untrusted text.
+# The model that dimensions and datums become (IO.CAD.PMI.DIM, IO.CAD.PMI.DAT; same layer), its
+# quantities with their units, digests and untrusted text.
 fid-gdt = { path = "../fid-gdt" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-io-reg = { path = "../fid-io-reg" }

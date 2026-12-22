@@ -14,3 +14,6 @@ What OCCT writes and what was asked of it are not always the same, so these file
 - A diameter zone is a `TOLERANCE_ZONE` beside the tolerance.
 - Modifiers of a dimension are `DESCRIPTIVE_REPRESENTATION_ITEM`s in its representation, minimum or maximum is a `TYPE_QUALIFIER`, and limits of size differ from the nominal value by the name of the value only.
 - **An angle is in the wrong unit.** Asked for 90 degrees, `angle` says 90 with the unit radian.
+- Modifiers of a datum are written with their type (`SIMPLE_DATUM_REFERENCE_MODIFIER(.PLANE.)`) on a box of its own and without it (`.MAXIMUM_MATERIAL_REQUIREMENT.`) on an element of a common datum (`common_mmb`, `datum_modifiers`).
+- A modifier with a value is broken: asked for a projected datum of 12.5, OCCT reports an error and writes `$` in place of the value. No file here has one.
+- `datum_targets`: a target is a `PLACED_DATUM_TARGET_FEATURE` tied to an aspect with the face by `FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`. Its datum has no `DATUM_FEATURE`.

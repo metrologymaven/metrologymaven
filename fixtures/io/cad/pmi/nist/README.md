@@ -1,6 +1,6 @@
 # The AP242 files of the NIST MBE PMI project
 
-The files themselves are **not in this repository**. D-038 allows outside data in the test suites only as an optional local file with a digest. Here are the digests and what this program reads from the files (`expected.txt`), and what became of the comparison with the drawings.
+The files themselves are **not in this repository**. D-038 allows outside data in the test suites only as an optional local file with a digest. Here are the digests and what this program reads from the files (`expected.txt` the dimensions, `expected-datums.txt` the datums), and what became of the comparison with the drawings.
 
 **Source:** [MBE PMI Validation and Conformance Testing](https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0), National Institute of Standards and Technology, whom we thank for them. Archive `NIST-PMI-STEP-Files.zip`, fetched 2026-12-22, SHA-256 `8fa78429e6d8d9b0d7681d223b6aa9ec98c3772185c55b1a0e3679b21c181911`.
 
@@ -12,7 +12,7 @@ To repeat the test:
 
     curl -L -o nist.zip https://www.nist.gov/document/nist-pmi-step-files
     unzip nist.zip
-    FID_NIST_PMI=$PWD/NIST-PMI-STEP-Files cargo test -p fid-io-pmi --test dim ac13 -- --ignored
+    FID_NIST_PMI=$PWD/NIST-PMI-STEP-Files cargo test -p fid-io-pmi --test dim --test dat of_nist -- --ignored
 
 ## Dimensions compared with what NIST drew (2026-12-22)
 
@@ -44,3 +44,33 @@ By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the fe
 - **Not data:** `stc_07` ties the texts of four depths to the radius of a groove; `stc_10` has the diameter and depth of the M3 threads, but their class only as text; `ftc_08` tg has no data of PMI at all, as NIST says.
 - `ctc_01`, `ctc_03`: five dimensions that carry a geometric tolerance have no value in the file and none on the drawing. They are listed as untoleranced and not counted here. `ftc_09` #9192 (3.000 inch, `unsupported`) is not in the index and not counted either.
 - `ctc_03` and others write .438 as `0.438000000001753`. That is the number of the file; how many decimals to show is a remark.
+
+## Datums compared with what NIST drew (2026-12-22)
+
+By the same agent. The systems of `ftc_*` were compared by a script with the frames in the text of NIST's feature indexes, including the modifier M; those of `ctc_*` and `stc_*` by eye with the drawings. Nobody has repeated it. That the faces are the drawn ones was not checked.
+
+| File | Datums | Targets | Different systems | Systems as drawn | Datums whose feature has no face in the file |
+|---|---|---|---|---|---|
+| ctc_01 | 3 | 0 | 2 | 2 | 0 |
+| ctc_02 | 10 | 9 | 14 | 14 | 1 (D) |
+| ctc_03 | 6 | 0 | 6 | 6 | 2 (D, E) |
+| ctc_04 | 8 | 0 | 5 | 5 | 0 |
+| ctc_05 | 4 | 2 | 5 | 5 | 0 |
+| ftc_06 | 10 | 4 and 2 unsupported | 12 | 12 | 4 (A, C, D, E) |
+| ftc_07 | 5 | 0 | 5 | 5 | 0 |
+| ftc_08 | 11 | 0 | 9 | 9 | 0 |
+| ftc_08 tg | 0 | 0 | 0 | 0 | 0 |
+| ftc_09 | 8 | 0 | 8 | 8 | 0 |
+| ftc_10 | 11 | 4 | 12 | 12 | 0 |
+| ftc_11 | 2 | 0 | 1 | 1 | 0 |
+| stc_06 | 6 | 0 | 9 | 9 | 0 |
+| stc_07 | 5 | 0 | 5 | 5 | 0 |
+| stc_08 | 8 | 0 | 9 | 9 | 2 (A, D) |
+| stc_09 | 8 | 0 | 8 | 8 | 0 |
+| stc_10 | 9 | 0 | 12 | 12 | 0 |
+| Sum | 114 | 19 and 2 unsupported | 122 | 122 | 9 |
+
+- No drawn system is missing, and none is in a file that is not drawn (`ftc_08` tg has no data of PMI at all).
+- **Unsupported:** the targets G1 and H1 of `ftc_06`, circular lines, for which `GDT.DRF.DATUM` has no kind.
+- **Not in the file:** that L1 and L2 of `ftc_10` are movable; the faces of nine datum features, whose entities nothing ties to geometry.
+- Three files (`ftc_08`, `ftc_11`, `stc_10`) tie a datum feature to its face through a second aspect (`IO.CAD.PMI.READ`, REQ-012).

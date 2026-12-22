@@ -130,6 +130,8 @@ pub enum Ask {
     /// Whether a distance or an angle between features is taken along a line, in a plane or in
     /// space. Without it the characteristic has no nominal record.
     AnalysisMode,
+    /// Whether a datum is taken from the nominal or from the measured feature.
+    ReferencedComponent,
 }
 
 impl Ask {
@@ -137,6 +139,7 @@ impl Ask {
     pub fn as_str(self) -> &'static str {
         match self {
             Ask::AnalysisMode => "analysis_mode",
+            Ask::ReferencedComponent => "referenced_component",
         }
     }
 }
@@ -181,7 +184,7 @@ impl Doubt {
 pub struct Remark {
     /// The entity that says it.
     pub entity: u64,
-    /// What it is: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
+    /// What it is, for a dimension: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
     pub what: &'static str,
     /// The words of the file.
     pub text: UntrustedText,
@@ -261,17 +264,17 @@ pub struct DimMapOut {
     pub unsupported: Vec<UnsupportedDimension>,
 }
 
-struct Refused {
-    because: u64,
-    cause: &'static str,
-    name: Option<UntrustedText>,
+pub(crate) struct Refused {
+    pub(crate) because: u64,
+    pub(crate) cause: &'static str,
+    pub(crate) name: Option<UntrustedText>,
 }
 
-fn refuse<T>(because: u64, cause: &'static str) -> Result<T, Refused> {
+pub(crate) fn refuse<T>(because: u64, cause: &'static str) -> Result<T, Refused> {
     Err(Refused { because, cause, name: None })
 }
 
-fn unknown<T>(because: u64, cause: &'static str, name: UntrustedText) -> Result<T, Refused> {
+pub(crate) fn unknown<T>(because: u64, cause: &'static str, name: UntrustedText) -> Result<T, Refused> {
     Err(Refused { because, cause, name: Some(name) })
 }
 
@@ -316,7 +319,7 @@ pub fn plain_number(lexeme: &str) -> Option<String> {
     Some(if part.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{part}") })
 }
 
-fn unit_of(u: ValueUnit) -> Option<Unit> {
+pub(crate) fn unit_of(u: ValueUnit) -> Option<Unit> {
     Some(match u {
         ValueUnit::Length(l) => Unit::Length(match l {
             StepLengthUnit::M => LengthUnit::M,
@@ -335,7 +338,7 @@ fn unit_of(u: ValueUnit) -> Option<Unit> {
 }
 
 /// The value of a measure, whose unit must be one of `family`.
-fn authored(v: &PmiValue, family: Family) -> Result<AuthoredValue, Refused> {
+pub(crate) fn authored(v: &PmiValue, family: Family) -> Result<AuthoredValue, Refused> {
     let Some(unit) = unit_of(v.unit) else { return refuse(v.measure, "unit_unresolved") };
     if matches!(unit, Unit::Length(_)) != (family == Family::Linear) {
         return refuse(v.measure, "unit_mismatch");
@@ -348,28 +351,35 @@ fn authored(v: &PmiValue, family: Family) -> Result<AuthoredValue, Refused> {
     if let Some(t) = v.measure_type.as_ref().filter(|t| !types.contains(&t.as_str())) {
         return unknown(v.measure, "measure_mismatch", UntrustedText::new(t.as_str()));
     }
-    let Some(lexeme) = v.lexeme.clone() else { return refuse(v.measure, "value_is_no_number") };
-    let Some(text) = plain_number(&lexeme) else {
+    match &v.lexeme {
+        Some(lexeme) => number(lexeme, unit, v.measure),
+        None => refuse(v.measure, "value_is_no_number"),
+    }
+}
+
+/// A number of entity `n` as the file spells it, in `unit`.
+pub(crate) fn number(lexeme: &str, unit: Unit, n: u64) -> Result<AuthoredValue, Refused> {
+    let Some(text) = plain_number(lexeme) else {
         let number = lexeme.parse::<f64>().is_ok();
-        return refuse(v.measure, if number { "value_beyond_model" } else { "value_is_no_number" });
+        return refuse(n, if number { "value_beyond_model" } else { "value_is_no_number" });
     };
     match AuthoredQuantity::parse(&text, unit) {
-        Ok(quantity) => Ok(AuthoredValue { quantity, lexeme }),
-        Err(_) => refuse(v.measure, "value_beyond_model"),
+        Ok(quantity) => Ok(AuthoredValue { quantity, lexeme: Box::from(lexeme) }),
+        Err(_) => refuse(n, "value_beyond_model"),
     }
 }
 
 /// Text of the file as a table key.
-fn word(t: &StepText) -> String {
+pub(crate) fn word(t: &StepText) -> String {
     t.to_untrusted().as_display().to_string()
 }
 
-fn joined(types: &[Ident]) -> UntrustedText {
+pub(crate) fn joined(types: &[Ident]) -> UntrustedText {
     let names: Vec<&str> = types.iter().map(|t| t.as_str()).collect();
     UntrustedText::from_string(names.join("+"))
 }
 
-fn types(item: &PmiItem) -> UntrustedText {
+pub(crate) fn types(item: &PmiItem) -> UntrustedText {
     joined(&item.types)
 }
 
@@ -394,18 +404,18 @@ fn is_dimension(item: &PmiItem) -> bool {
 }
 
 /// Parameter `i` of the part `name`.
-fn param<'a>(item: &'a PmiItem, name: &str, i: usize) -> Option<&'a Param> {
+pub(crate) fn param<'a>(item: &'a PmiItem, name: &str, i: usize) -> Option<&'a Param> {
     item.raw.iter().find(|(n, _)| n.as_str() == name).and_then(|(_, p)| p.get(i))
 }
 
-fn text_of(p: Option<&Param>) -> Option<&StepText> {
+pub(crate) fn text_of(p: Option<&Param>) -> Option<&StepText> {
     match p {
         Some(Param::Str(t)) => Some(t),
         _ => None,
     }
 }
 
-fn ref_of(p: Option<&Param>) -> Option<u64> {
+pub(crate) fn ref_of(p: Option<&Param>) -> Option<u64> {
     match p {
         Some(Param::Ref(r)) => Some(*r),
         _ => None,
@@ -545,7 +555,7 @@ const TIE: &str = "MEASURE_QUALIFICATION";
 /// How many digits the author wants shown. It says nothing about the value.
 const FORMAT: &str = "VALUE_FORMAT_TYPE_QUALIFIER";
 
-fn is_qualifier(n: &PmiNote) -> bool {
+pub(crate) fn is_qualifier(n: &PmiNote) -> bool {
     !has_type(n, TIE) && !has_type(n, FORMAT) && !is_design(n)
 }
 
@@ -631,7 +641,7 @@ struct Limits {
     as_limits: bool,
 }
 
-fn model(entity: u64) -> impl Fn(ModelError) -> Refused {
+pub(crate) fn model(entity: u64) -> impl Fn(ModelError) -> Refused {
     move |e| {
         let reason = match e {
             ModelError::InvalidFcf { reason } | ModelError::InvalidCharacteristic { reason, .. } => reason,
@@ -947,7 +957,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
 }
 
 /// Charges the entries and texts of an item that a result can hold.
-fn charge_texts(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
+pub(crate) fn charge_texts(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
     let mut charge = |t: Option<&StepText>| {
         meter.step(1)?;
         let bytes = t.map_or(0, |t| u64::try_from(t.len()).unwrap_or(u64::MAX));

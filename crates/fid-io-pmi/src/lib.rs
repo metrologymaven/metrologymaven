@@ -25,6 +25,7 @@
 //! Output is deterministic (D0): items in ascending entity number, lists sorted.
 
 pub mod context;
+pub mod dat;
 pub mod dim;
 pub mod names;
 mod read;

@@ -65,15 +65,24 @@ class Part:
         o.SetTypeOfValue(K('GeomToleranceTypeValue_'+zone)); o.SetMaterialRequirementModifier(K('GeomToleranceMatReqModif_'+mat))
         for m in mods: o.AddModifier(K('GeomToleranceModif_'+m))
         XCAFDoc_GeomTolerance.Set_s(l).SetObject(o)
-        for pos,name,face,dm in datums:
+        for pos,name,face,dm,*more in datums:
             d=s.dt.AddDatum(); s.dt.SetDatum(s.seq([face]),d)
             b=D.XCAFDimTolObjects_DatumObject(); b.SetName(TCollection_HAsciiString(name)); b.SetPosition(pos)
             for m in dm: b.AddModifier(K('DatumSingleModif_'+m))
+            if more: more[0](b)
             XCAFDoc_Datum.Set_s(d).SetObject(b); s.dt.SetDatumToGeomTol(d,l)
     def write(s,path):
         w=STEPCAFControl_Writer(); w.SetDimTolMode(True)
         assert w.Transfer(s.doc,STEPControl_AsIs); print(path,w.Write(path))
 
+def target(number,form,point,length=0.,width=0.):
+    def f(b):
+        b.IsDatumTarget(True); b.SetDatumTargetType(K('DatumTargetType_'+form)); b.SetDatumTargetNumber(number)
+        b.SetDatumTargetAxis(gp_Ax2(gp_Pnt(*point),gp_Dir(0,0,1)))
+        if length: b.SetDatumTargetLength(length)
+        if width: b.SetDatumTargetWidth(width)
+    return f
+MMR=('MaximumMaterialRequirement',)
 ABC=[(1,'A','z0',()),(2,'B','y0',()),(3,'C','x0',())]
 cases={
  'dia_pm':lambda p:p.dim('Size_Diameter',['hole1'],value=10.,tol=(0.05,0.1)),
@@ -91,6 +100,11 @@ cases={
  'position_mmb':lambda p:p.tol('Position',['hole1'],0.1,'Diameter',datums=[ABC[0],(2,'B','hole2',('MaximumMaterialRequirement',))]),
  'common_datum':lambda p:p.tol('TotalRunout',['z1'],0.1,datums=[(1,'A','hole1',()),(1,'B','hole2',())]),
  'profile_free_state':lambda p:p.tol('ProfileOfSurface',['z1'],0.4,mods=('Free_State',),datums=ABC[:1]),
+ 'common_mmb':lambda p:p.tol('Position',['z1'],0.1,datums=[(1,'A','hole1',MMR),(1,'B','hole2',MMR),(2,'C','z0',())]),
+ 'datum_modifiers':lambda p:p.tol('Position',['hole1'],0.1,'Diameter',datums=[(1,'A','z0',('Plane','ContactingFeature')),
+   (2,'B','hole2',('AnyCrossSection','DegreeOfFreedomConstraintX','DegreeOfFreedomConstraintW')),(3,'C','x0',())]),
+ 'datum_targets':lambda p:p.tol('Position',['hole1'],0.1,'Diameter',datums=[(1,'A','z0',(),target(1,'Point',(10.,10.,0.))),
+   (1,'A','z0',(),target(2,'Rectangle',(50.,30.,0.),10.,5.)),(1,'A','z0',(),target(3,'Circle',(90.,50.,0.),8.)),(2,'B','y0',())]),
 }
 if __name__=='__main__':
     from OCP.STEPCAFControl import STEPCAFControl_Controller
