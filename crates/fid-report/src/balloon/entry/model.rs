@@ -1,4 +1,4 @@
-//! What a person did: a reading and its void.
+//! What was entered: a reading and its void.
 
 use super::error::EntryError;
 use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
@@ -8,9 +8,9 @@ use crate::fmt::GaugeId;
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{RunId, StageId};
-use fid_gdt::dmt_flow::roster::PrincipalIdentity;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_project::Uuid;
+use fid_types::PrincipalKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -33,6 +33,33 @@ impl ReadingId {
 impl fmt::Display for ReadingId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Who entered or voided a reading, as the bus knows the caller: its kind and its name, as `human:ada`
+/// or `agent:Claude Code`.
+/// It is never `human:` for somebody who is none (D-072).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Actor(String);
+
+impl Actor {
+    /// Most characters with the kind.
+    pub const MAX_CHARS: usize = 256;
+
+    /// `None` for a name that is empty, too long or has a control character.
+    pub fn new(kind: PrincipalKind, name: &str) -> Option<Actor> {
+        Actor::parse(&format!("{kind}:{name}"))
+    }
+
+    pub fn parse(s: &str) -> Option<Actor> {
+        let (kind, name) = s.split_once(':')?;
+        let known = PrincipalKind::parse(kind).is_ok();
+        let fits = !name.trim().is_empty() && s.chars().count() <= Actor::MAX_CHARS;
+        (known && fits && !s.chars().any(char::is_control)).then(|| Actor(s.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -77,7 +104,7 @@ pub struct ManualReading {
     pub value: Untrusted<Text>,
     pub gauge: GaugeId,
     pub flags: BTreeSet<ReadingFlag>,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub entered_at: Utc,
     pub note: Option<Untrusted<Text>>,
 }
@@ -122,7 +149,7 @@ impl ManualReading {
             value: untrusted(m, "value", MAX_VALUE_BYTES)?.ok_or(EntryError::Event("value"))?,
             gauge: GaugeId::new(string(m, "gauge")?).ok_or(EntryError::Event("gauge"))?,
             flags: flags.iter().map(flag).collect::<Option<_>>().ok_or(EntryError::Event("flags"))?,
-            operator: PrincipalIdentity::parse(string(m, "operator")?).map_err(|_| EntryError::Event("operator"))?,
+            operator: Actor::parse(string(m, "operator")?).ok_or(EntryError::Event("operator"))?,
             entered_at: Utc::parse(string(m, "entered_at")?).ok_or(EntryError::Event("entered_at"))?,
             note: untrusted(m, "note", MAX_REMARK_BYTES)?,
         })
@@ -133,7 +160,7 @@ impl ManualReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoidInfo {
     pub reason: Untrusted<Text>,
-    pub by: PrincipalIdentity,
+    pub by: Actor,
     pub at: Utc,
 }
 
@@ -147,7 +174,7 @@ impl VoidInfo {
         let m = members(v, &["at", "by", "reason"])?;
         Ok(VoidInfo {
             reason: untrusted(m, "reason", MAX_REMARK_BYTES)?.ok_or(EntryError::Event("reason"))?,
-            by: PrincipalIdentity::parse(string(m, "by")?).map_err(|_| EntryError::Event("by"))?,
+            by: Actor::parse(string(m, "by")?).ok_or(EntryError::Event("by"))?,
             at: Utc::parse(string(m, "at")?).ok_or(EntryError::Event("at"))?,
         })
     }

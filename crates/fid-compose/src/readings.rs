@@ -1,9 +1,8 @@
 //! Readings from hand gauges (`RPT.BALLOON.ENTRY`, `RPT.BALLOON.GAUGE`) on the open project.
 //!
-//! **Entering and voiding** are missing, and the commands say so instead of pretending.
-//!
-//! They are for a person only, and wait for a decision of the project owner (D-072). The bus refuses anybody
-//! who is no person. A person gets [`WAITS`]. Nothing is stored, so the list of readings of a project is empty.
+//! **Entering and voiding** are open to everybody (D-072) and still missing here, and the commands say so instead of
+//! pretending. A reading becomes a result only by the drawing standard of its plan, and no command of this program
+//! sets one yet ([`WAITS`]). Nothing is stored, so the list of readings of a project is empty.
 //!
 //! **The check of a gauge** reads the register of the project ([`crate::gauges`]) as it was on the date of the
 //! measurement. An instrument model gives no uncertainty class until `UNC` accepts it, so every answer says
@@ -23,8 +22,8 @@ use fid_unc_inst::register::InstrumentRegister;
 use crate::sources::ProjectParts;
 use crate::uncertainty::{failed, invalid, not_now, unknown};
 
-const WAITS: &str = "readings cannot be entered or voided yet: who may do it, and how a person confirms it, waits for \
-                     decision D-072 of the project owner";
+const WAITS: &str = "readings cannot be entered or voided yet: a reading needs the drawing standard of its plan, and \
+                     this program has no command that sets one";
 
 struct Gauges(InstrumentRegister);
 impl GaugeRegister for Gauges {

@@ -38,11 +38,12 @@ pub struct EntryReplay {
 /// Runs the events again, from no readings and no results, with the recorded IDs, people and times.
 /// `env` is what the commands read then. An entry is made again from what was typed, and the whole
 /// event must come out byte for byte, with its record.
-pub fn replay(events: &[RecordedEntry], env: EntryEnv<'_>) -> EntryReplay {
+pub fn replay(events: &[RecordedEntry], env: EntryEnv<'_>, principal: Principal) -> EntryReplay {
     let (mut readings, mut results) = (ReadingStore::new(), ResultStore::new());
     let mut steps = Vec::with_capacity(events.len());
     for recorded in events {
-        let same = step(&mut readings, &mut results, env, recorded).is_ok_and(|bytes| bytes == recorded.event);
+        let same =
+            step(principal, &mut readings, &mut results, env, recorded).is_ok_and(|bytes| bytes == recorded.event);
         steps.push(if same { ReplayOutcome::Identical } else { ReplayOutcome::Divergent });
         if !same {
             break;
@@ -53,6 +54,7 @@ pub fn replay(events: &[RecordedEntry], env: EntryEnv<'_>) -> EntryReplay {
 
 /// Runs one event again and returns the bytes of the event it makes now.
 fn step(
+    principal: Principal,
     readings: &mut ReadingStore,
     results: &mut ResultStore,
     env: EntryEnv<'_>,
@@ -70,7 +72,7 @@ fn step(
                 gauge: Some(r.gauge),
                 note: r.note.map(|n| n.untrusted_value().as_str().to_string()),
             };
-            let entered = enter_reading(readings, results, env, Principal::Human, stamp, req, false)?;
+            let entered = enter_reading(readings, results, env, principal, stamp, req, false)?;
             commit_reading(readings, results, &entered, recorded.journal_entry)?;
             entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
         }
@@ -91,7 +93,7 @@ fn step(
                 gauge: Some(first.gauge.clone()),
                 values: all.iter().map(typed).collect::<Result<_, EntryError>>()?,
             };
-            let entered = enter_series(readings, results, env, Principal::Human, stamp, &req, false)
+            let entered = enter_series(readings, results, env, principal, stamp, &req, false)
                 .map_err(|_| EntryError::Event("the series is refused"))?;
             commit_series(readings, results, &entered, recorded.journal_entry)?;
             entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
@@ -99,7 +101,7 @@ fn step(
         Event::Void(v) => {
             let reason = v.void.reason.untrusted_value().as_str().to_string();
             let req = VoidReading { reading: v.reading, reason };
-            let done = void_reading(readings, results, Principal::Human, v.void.by, v.void.at, &req, false)?;
+            let done = void_reading(readings, results, principal, v.void.by, v.void.at, &req, false)?;
             done.event().ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
         }
     }

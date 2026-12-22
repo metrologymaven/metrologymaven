@@ -12,10 +12,11 @@ fn refused(e: templ::Error) -> BusError {
 }
 fn actor(ctx: &HandlerCtx) -> Actor {
     let id = ctx.principal().id().as_str().to_string();
-    if ctx.principal().kind() == PrincipalKind::Human {
-        Actor::Human { user: id }
-    } else {
-        Actor::Agent { agent: id, session: ctx.session_number().to_string() }
+    let session = ctx.session_number().to_string();
+    match ctx.principal().kind() {
+        PrincipalKind::Human => Actor::Human { user: id },
+        PrincipalKind::Agent => Actor::Agent { agent: id, session },
+        kind => Actor::Program { kind, name: id, session },
     }
 }
 fn save(store: &Store, v: &Version, id: &str, report: Option<map::ImportReport>) -> Reply {

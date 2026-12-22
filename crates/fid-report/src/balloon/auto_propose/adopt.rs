@@ -1,4 +1,4 @@
-//! A person accepts proposals: each becomes one `report.add_char_balloon@1`, all of them or none.
+//! Proposals are accepted, by whoever may write (D-072): each becomes one `report.add_char_balloon@1`, all of them or none.
 
 use super::command::{is_on, ProposeEvent};
 use super::error::ProposeError;
@@ -14,7 +14,7 @@ use fid_gdt::dmt_flow::roster::Dialect;
 use fid_io_reg::Principal;
 use std::collections::BTreeSet;
 
-/// One accepted proposal, with what the person changed.
+/// One accepted proposal, with what was changed in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Accepted {
     pub number: u32,
@@ -30,7 +30,7 @@ impl Accepted {
     }
 }
 
-/// What a person decided about a list of proposals.
+/// What was decided about a list of proposals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adoption {
     pub plan: String,
@@ -51,9 +51,6 @@ pub fn adopt(
     (event, proposals): (&ProposeEvent, &Proposals),
     adoption: Adoption,
 ) -> Result<Vec<CharBalloon>, ProposeError> {
-    if principal != Principal::Human {
-        return Err(ProposeError::HumanRequired);
-    }
     if ProposeEvent::new(event.params.clone(), proposals)? != *event {
         return Err(ProposeError::BadParams("the proposals are not those of the event"));
     }

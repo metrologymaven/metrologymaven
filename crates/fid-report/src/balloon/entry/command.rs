@@ -2,7 +2,7 @@
 
 use super::error::EntryError;
 use super::event::{EnterEvent, VoidEvent};
-use super::model::{text, ManualReading, ReadingFlag, ReadingId, VoidInfo};
+use super::model::{text, Actor, ManualReading, ReadingFlag, ReadingId, VoidInfo};
 use super::store::{reading_value, Reading, ReadingStore};
 use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
 use crate::balloon::gauge::{self, Calibration, GaugeRegister, GaugeStatus, GaugeUncertainty};
@@ -21,7 +21,7 @@ use fid_gdt::chars::record::{
     ResultRecordBuilder, ResultStore, RunId, StageId, Uncertainty,
 };
 use fid_gdt::chars::spec::SpecError;
-use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
+use fid_gdt::dmt_flow::roster::Date;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_io_reg::Principal;
 use fid_kdec::{Decision, RuleRef};
@@ -70,7 +70,7 @@ pub trait RunStages {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
     pub id: ReadingId,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub at: Utc,
 }
 
@@ -95,6 +95,8 @@ pub struct EntryWarning {
 /// A reading that can be committed.
 #[derive(Debug, Clone)]
 pub struct Entered {
+    /// Whose view of the project it was made in.
+    pub(super) principal: Principal,
     pub(super) reading: ManualReading,
     pub(super) warnings: Vec<EntryWarning>,
     pub(super) builder: ResultRecordBuilder<Interpreted>,
@@ -231,7 +233,9 @@ fn flags(checked: &gauge::GaugeCheckResult, literal: &AuthoredLiteral, day: Date
 
 /// Plans `report.enter_reading@1` (`REQ-001` to `REQ-007`) and changes nothing.
 ///
-/// Checks, in this order: a person; the note; the characteristic, as a person sees it; the value and
+/// `principal` says whose view of the project counts; who acts is in `stamp`, and anybody may (D-072).
+///
+/// Checks, in this order: the note; the characteristic, as `principal` sees it; the value and
 /// its unit; the gauge on the UTC day of the entry; no result for the characteristic in this run;
 /// then the governing spec and the record itself.
 pub fn enter_reading(
@@ -243,25 +247,23 @@ pub fn enter_reading(
     req: EnterReading,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired);
-    }
-    plan((readings, results), env, stamp, req, None, dry_run)
+    plan((readings, results), env, principal, stamp, req, None, dry_run)
 }
 
 /// What every reading of a series has in common, checked once: the characteristic, the gauge on the
 /// UTC day of the entry, and the governing spec.
 pub(super) fn check_shared(
     env: EntryEnv<'_>,
+    principal: Principal,
     characteristic: &CharId,
     gauge: Option<&GaugeId>,
     at: &Utc,
 ) -> Result<(), EntryError> {
-    let branch = Branch::for_principal(Principal::Human);
+    let branch = Branch::for_principal(principal);
     let stored = env.gdt.get(branch, characteristic).ok_or(EntryError::NotFound("characteristic"))?;
     quantity(stored.characteristic())?;
     usable(env, gauge.ok_or(EntryError::WithoutGauge)?, day_of(at)?)?;
-    let spec = env.gdt.specs.require_governing_spec(Principal::Human, characteristic.as_str(), &env.gdt.dprof)?;
+    let spec = env.gdt.specs.require_governing_spec(principal, characteristic.as_str(), &env.gdt.dprof)?;
     env.gdt.dprof.resolve(branch, spec.defaults_profile()).map_err(SpecError::from)?;
     Ok(())
 }
@@ -279,17 +281,17 @@ fn usable(env: EntryEnv<'_>, gauge: &GaugeId, day: Date) -> Result<(), EntryErro
     Ok(())
 }
 
-/// [`enter_reading`] by a person, for a stage of the run if one is given. Whether the stage is one of
+/// [`enter_reading`] for a stage of the run if one is given. Whether the stage is one of
 /// the run is not checked here.
 pub(super) fn plan(
     (readings, results): (&ReadingStore, &ResultStore),
     env: EntryEnv<'_>,
+    principal: Principal,
     stamp: Stamp,
     req: EnterReading,
     stage: Option<StageId>,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    let principal = Principal::Human;
     let note = req.note.as_deref().map(remark).transpose()?;
     let branch = Branch::for_principal(principal);
     let stored = env.gdt.get(branch, &req.characteristic).ok_or(EntryError::NotFound("characteristic"))?;
@@ -350,7 +352,7 @@ pub(super) fn plan(
         .input_digests(InputDigests::new(vec![digest_bytes(&input)])?)
         .interpretation(&[], Some(profile.doc()), env.register);
     let trial = builder.clone().journal_entry(Digest::TOMBSTONE).finish()?;
-    Ok(Entered { reading, warnings, builder, trial, dry_run })
+    Ok(Entered { principal, reading, warnings, builder, trial, dry_run })
 }
 
 /// Puts a reading and its result into the stores. `journal_entry` is the hash of the entry that has
@@ -369,7 +371,7 @@ pub fn commit_reading<'s>(
         return Err(EntryError::Event("the reading ID is taken"));
     }
     let record = entered.builder.clone().journal_entry(journal_entry).finish()?;
-    results.commit(Principal::Human, record.clone())?;
+    results.commit(entered.principal, record.clone())?;
     readings.push(Reading { reading: entered.reading.clone(), record, void: None })?;
     readings.get(id).ok_or(EntryError::NotFound("reading"))
 }
@@ -412,14 +414,11 @@ pub fn void_reading(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
     principal: Principal,
-    by: PrincipalIdentity,
+    by: Actor,
     at: Utc,
     req: &VoidReading,
     dry_run: bool,
 ) -> Result<Voided, EntryError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired);
-    }
     let void = VoidInfo { reason: remark(&req.reason)?, by, at };
     let stored = readings.get_mut(req.reading).ok_or(EntryError::NotFound("reading"))?;
     if stored.void.is_some() {
@@ -507,7 +506,7 @@ pub fn execute_void(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
     principal: Principal,
-    by: PrincipalIdentity,
+    by: Actor,
     at: Utc,
     v: &CValue,
     dry_run: bool,

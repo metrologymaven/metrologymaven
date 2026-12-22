@@ -17,7 +17,7 @@ use fid_report::tmpl::{
     format,
     ver::{MemoryTemplateBackend, SaveSource, TemplateBackend, TemplateEvent},
 };
-use fid_types::Digest;
+use fid_types::{Digest, PrincipalKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
@@ -83,8 +83,34 @@ fn read(roots: &RootSet, source: &str, max: u64) -> Result<Vec<u8>> {
 
 #[derive(Debug, Clone)]
 pub enum Actor {
-    Human { user: String },
-    Agent { agent: String, session: String },
+    Human {
+        user: String,
+    },
+    Agent {
+        agent: String,
+        session: String,
+    },
+    /// Neither a person nor an agent.
+    Program {
+        kind: PrincipalKind,
+        name: String,
+        session: String,
+    },
+}
+impl Actor {
+    /// What the record calls it.
+    fn kind(&self) -> PrincipalKind {
+        match self {
+            Self::Human { .. } => PrincipalKind::Human,
+            Self::Agent { .. } => PrincipalKind::Agent,
+            Self::Program { kind, .. } => *kind,
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            Self::Human { user: name } | Self::Agent { agent: name, .. } | Self::Program { name, .. } => name,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Branch {
@@ -145,6 +171,7 @@ impl Draft {
     }
 }
 /// The report CAS, branch views and migration journal are mutated only after validation.
+#[derive(Clone)]
 pub struct Store {
     project: Uuid,
     branches: BTreeMap<Branch, MemoryTemplateBackend>,

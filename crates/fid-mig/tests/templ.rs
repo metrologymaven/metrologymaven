@@ -18,7 +18,7 @@ use fid_report::bind::{
     FieldId, JournalHead,
 };
 use fid_report::doc::Untrusted;
-use fid_types::Digest;
+use fid_types::{Digest, PrincipalKind};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 fn id(n: u32) -> Uuid {
     Uuid::parse(&format!("018ee362-73fa-7000-8000-{n:012}")).unwrap()
@@ -128,7 +128,25 @@ fn forms() {
     assert!(store.branch(&Branch::Working).is_none());
     let d = *store.draft(&v).unwrap().form().digest();
     let stamp = "2026-12-19T00:00:00Z";
-    assert_eq!(store.adopt_form_map(&agent, &v, &d, stamp).unwrap_err().code, "adopter_not_human");
+    // Anybody may adopt (D-072), and the record says who it was.
+    for (who, name, kind) in [
+        (&agent, "agent-1", "agent"),
+        (&human, "qa-1", "human"),
+        (
+            &Actor::Program { kind: PrincipalKind::Script, name: "nightly".into(), session: "s2".into() },
+            "nightly",
+            "script",
+        ),
+    ] {
+        let mut store = store.clone();
+        let adopted = store.adopt_form_map(who, &v, &d, stamp).unwrap();
+        let shown = store.snapshot(&adopted).unwrap();
+        let text = String::from_utf8(to_canonical_bytes(&shown).unwrap()).unwrap();
+        assert!(text.contains(&format!(r#""by":"{name}""#)) && text.contains(&format!(r#""kind":"{kind}""#)), "{text}");
+        let mut again = Store::new(id(0));
+        again.replay_snapshot(&store.snapshot(&v).unwrap()).unwrap();
+        assert_eq!(again.replay_snapshot(&shown).unwrap(), adopted);
+    }
     assert_eq!(
         store.adopt_form_map(&human, &v, &Digest::from_bytes([0; 32]), stamp).unwrap_err().code,
         "digest_mismatch"

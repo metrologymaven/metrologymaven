@@ -18,7 +18,7 @@ from mcp import Client, MCPError, StdioServerParameters
 
 # Commands that the product has and that no agent is offered.
 HIDDEN = ["project.create_project", "decide.set_default_rule", "journal.promote_protected_branch"]
-ENABLED = ["project.list_elements@1", "project.create_group@1", "geo.create_point_set@1", "migrate.adopt_form_map@1"]
+ENABLED = ["project.list_elements@1", "project.create_group@1", "geo.create_point_set@1", "align.adopt_alignment@1"]
 
 
 async def outcome(client, tool, arguments):
@@ -39,8 +39,8 @@ async def session(server, mode, commands):
         assert (await outcome(client, "project_create_group", {"name": mode}))[0] == "committed"
         missing = await outcome(client, "project_create_group", {})
         assert missing[0] == "failed" and "`name`" in missing[1], missing
-        form = {"template": "t", "expected_digest": "x"}
-        assert (await outcome(client, "migrate_adopt_form_map", form))[0] == "request_filed"
+        adoption = {"alignment": "t", "expected_digest": "sha256:" + "0" * 64}
+        assert (await outcome(client, "align_adopt_alignment", adoption))[0] == "request_filed"
         # A tool that is hidden and one that does not exist get the same words.
         assert set(HIDDEN) <= commands, set(HIDDEN) - commands
         refusals = []

@@ -2,9 +2,7 @@
 
 use super::model::ReadingFlag;
 use super::{MAX_REMARK_BYTES, MAX_SERIES, MAX_VALUE_BYTES};
-use crate::balloon::register::defs::{
-    def_for_person, def_since, id, num, object, pattern, strs, text, Spec, CHAR_PATTERN,
-};
+use crate::balloon::register::defs::{def_since, id, num, object, pattern, strs, text, Spec, CHAR_PATTERN};
 use crate::doc::model::obj;
 use crate::fmt::GaugeId;
 use fid_canon::CValue;
@@ -80,7 +78,11 @@ fn reading_schema() -> CValue {
     let flags: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.as_str()).collect();
     let void = object(
         &["at", "by", "reason"],
-        obj([("at", string("UTC time.")), ("by", string("The person.")), ("reason", marked("The reason."))]),
+        obj([
+            ("at", string("UTC time.")),
+            ("by", string("Who did it: human:, agent: or script: and the name.")),
+            ("reason", marked("The reason.")),
+        ]),
     );
     let names =
         ["characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "result", "run", "value", "void"];
@@ -93,7 +95,7 @@ fn reading_schema() -> CValue {
             ("gauge", string("The gauge.")),
             ("id", id("Reading ID (UUIDv7).")),
             ("note", or_null(marked("The note."))),
-            ("operator", string("The person who entered it.")),
+            ("operator", string("Who entered it: human:, agent: or script: and the name.")),
             ("result", result_schema()),
             ("run", pattern(CHAR_PATTERN, "The run.")),
             ("stage", pattern(CHAR_PATTERN, "The stage of the run; only in a series.")),
@@ -131,11 +133,11 @@ fn series_def() -> Result<CommandDef, DefError> {
         ("items", typed(longest, false, "The stage and the value with its unit, for example S1=12.004 mm.")),
         ("description", text(&format!("One value for each stage, in the order to record; at most {MAX_SERIES}."))),
     ]);
-    def_for_person(
+    def_since(
         Spec {
             name: "report.enter_series_reading",
             title: "Enter a series of readings from a hand gauge",
-            description: "Records the values that a person read with one gauge for one characteristic on several \
+            description: "Records the values that were read with one gauge for one characteristic on several \
                           parts, the stages of a run. Each is checked like a single reading, and either all of \
                           them are recorded or none.",
             params: object(
@@ -161,8 +163,8 @@ fn series_def() -> Result<CommandDef, DefError> {
     )
 }
 
-/// `report.enter_reading@1`, `report.void_reading@1` (`W2`, only a person), `report.list_reading@1`
-/// (`R0`) and `report.enter_series_reading@1` (`W2`, only a person).
+/// `report.enter_reading@1`, `report.void_reading@1` (`W2`), `report.list_reading@1`
+/// (`R0`) and `report.enter_series_reading@1` (`W2`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let codes: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.warning()).collect();
     let warning = object(
@@ -170,11 +172,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         obj([("code", words(&codes, "Warning code.")), ("detail", string("What was found."))]),
     );
     let dry_run = || ("dry_run", obj([("type", text("boolean"))]));
-    let enter = def_for_person(
+    let enter = def_since(
         Spec {
             name: "report.enter_reading",
             title: "Enter a reading from a hand gauge",
-            description: "Records one value that a person read from a gauge for a characteristic in a run, exactly \
+            description: "Records one value that was read from a gauge for a characteristic in a run, exactly \
                           as typed, as a result with the basis DIRECT_READING. A characteristic has one reading in \
                           a run; another one needs the first to be voided.",
             params: object(
@@ -195,7 +197,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         },
         LIFECYCLE_SINCE,
     )?;
-    let void = def_for_person(
+    let void = def_since(
         Spec {
             name: "report.void_reading",
             title: "Void a reading",

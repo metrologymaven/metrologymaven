@@ -1,10 +1,10 @@
 //! Readings taken with a hand gauge (`RPT.BALLOON.ENTRY.RECORD`).
 //!
-//! - `report.enter_reading@1` (`W2`, only a person) records one typed value as a result with the
+//! - `report.enter_reading@1` (`W2`) records one typed value as a result with the
 //!   basis `DIRECT_READING`;
-//! - `report.enter_series_reading@1` (`W2`, only a person) records one for each of several stages of a
+//! - `report.enter_series_reading@1` (`W2`) records one for each of several stages of a
 //!   run, all in one event or none (`RPT.BALLOON.ENTRY.SERIES`, module [`series`]);
-//! - `report.void_reading@1` (`W2`, only a person) takes a reading back, with a reason;
+//! - `report.void_reading@1` (`W2`) takes a reading back, with a reason;
 //! - `report.list_reading@1` (`R0`) lists them, voided ones too.
 //!
 //! A reading is two things: what the person did ([`ManualReading`]: the value exactly as typed, the
@@ -35,16 +35,16 @@ pub use command::{
 pub use defs::command_defs;
 pub use error::EntryError;
 pub use event::{EnterEvent, SeriesEvent, VoidEvent};
-pub use model::{ManualReading, ReadingFlag, ReadingId, VoidInfo};
+pub use model::{Actor, ManualReading, ReadingFlag, ReadingId, VoidInfo};
 pub use replay::{replay, EntryReplay, RecordedEntry};
 pub use series::{commit_series, enter_series, execute_series, EnterSeries, EnteredSeries, SeriesError, SeriesStamp};
 pub use store::{Reading, ReadingStore};
 
-/// Command and event ID: enter one reading (`W2`, only a person).
+/// Command and event ID: enter one reading (`W2`).
 pub const ENTER_READING: &str = "report.enter_reading@1";
-/// Command and event ID: enter a series of readings (`W2`, only a person).
+/// Command and event ID: enter a series of readings (`W2`).
 pub const ENTER_SERIES_READING: &str = "report.enter_series_reading@1";
-/// Command and event ID: void a reading (`W2`, only a person).
+/// Command and event ID: void a reading (`W2`).
 pub const VOID_READING: &str = "report.void_reading@1";
 /// Command ID: list readings (`R0`, not journaled).
 pub const LIST_READING: &str = "report.list_reading@1";

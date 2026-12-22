@@ -8,7 +8,7 @@ use common::*;
 use fid_bus::{handler::Event, policy::fs::Roots};
 use fid_bus_api::PortKind;
 use fid_canon::CValue::{self, Arr, Obj, Str};
-use fid_compose::ProjectRef;
+use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_store::{OpenMode, Store};
 use fid_surface::Outcome;
 use std::{fs, path::Path};
@@ -139,7 +139,7 @@ fn import_transcriptions_check_and_fill_stored_template() {
     let bindings = fs::read_to_string(&file)
         .unwrap()
         .replace(r#""field": "characteristic_id""#, r#""field": "actual", "labels_for": "actual""#);
-    fs::write(&file, bindings).unwrap();
+    fs::write(&file, &bindings).unwrap();
     let import = send(
         &mut project(&base),
         "import.results_csv@1",
@@ -189,7 +189,67 @@ fn import_transcriptions_check_and_fill_stored_template() {
     assert_eq!(cells[&(2, 2)].value().unwrap(), "+1.00E-2");
     assert!(cells[&(2, 1)].value().unwrap().contains("transcribed from Caliper 1.5"));
     assert_eq!(journal_headers(&base.join("p")).len(), 3);
+
+    // Anybody adopts a form (D-072), and the record says who it was. Then it can be filled for a release.
+    fs::write(base.join("in/bindings.json"), &bindings).unwrap();
+    for kind in ["agent", "script"] {
+        // The branch of an agent is that of its session.
+        let mut open = if kind == "agent" { agent(&base, "claude") } else { project(&base) };
+        let mut ok = |command: &str, params: &[(&str, CValue)]| {
+            let done = send(&mut open, command, obj(params));
+            done.result.unwrap_or_else(|| panic!("{kind} {command}: {:?}", done.error))
+        };
+        let own = [("name", s(kind)), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))];
+        let own = ok("migrate.import_form@1", &own);
+        let of = |v: &CValue, key: &str| s(&text_at(v, &[key]).unwrap());
+        let (template, digest) = (of(&own, "template_version"), of(&own, "form_map_digest"));
+        let adopted = ok("migrate.adopt_form_map@1", &[("template", template), ("expected_digest", digest)]);
+        ok(
+            "migrate.fill_form@1",
+            &[
+                ("template", of(&adopted, "template_version")),
+                ("run", s("active")),
+                ("form", s("root://src/blank.xlsx")),
+                ("target", s(&format!("root:work/{kind}.xlsx"))),
+                ("release", CValue::Bool(true)),
+            ],
+        );
+        assert!(base.join(format!("{kind}.xlsx")).exists());
+        drop(open);
+        let entry = format!("{:?}", import_events(&base, "migrate.adopt_form_map@1"));
+        assert!(entry.contains(&format!(r#""kind": Str("{kind}")"#)), "{entry}");
+    }
     fs::remove_dir_all(base).unwrap();
+}
+
+/// The snapshots that `command` has stored on any branch.
+fn import_events(base: &Path, command: &str) -> Vec<CValue> {
+    use fid_journal::{Field, Journal};
+    let store = Store::open(&base.join("p"), OpenMode::Write).unwrap();
+    let mut found = Vec::new();
+    Journal::on_store(&store, "record")
+        .unwrap()
+        .for_each_verified_entry::<()>(|entry| {
+            let Some(Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+            for event in events {
+                let event = Event::from_value(event.clone()).unwrap();
+                if text_at(event.body(), &["command"]).as_deref() == Some(command) {
+                    found.push(event.body().clone());
+                }
+            }
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    found
+}
+
+fn agent(base: &Path, client: &str) -> Track {
+    let roots =
+        Roots::from_value(&Arr(vec![root(base, "work", "export"), root(&base.join("in"), "src", "import")])).unwrap();
+    let mut h = InProcessHost::with_agent(plain_host(), client, roots, Composition::workspace().unwrap()).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
 }
 
 #[test]

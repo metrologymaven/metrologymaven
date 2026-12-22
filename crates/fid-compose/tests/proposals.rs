@@ -208,8 +208,12 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     group(&mut t, "first");
     drop(t);
     let mut t = agent(&base, "claude");
-    let params = obj(&[("template", s(HIDDEN)), ("expected_digest", s("x")), ("note", s(HIDDEN))]);
-    let filed = send(&mut t, "migrate.adopt_form_map@1", params);
+    let params = obj(&[
+        ("alignment", s(HIDDEN)),
+        ("expected_digest", s(&format!("sha256:{}", "0".repeat(64)))),
+        ("note", s(HIDDEN)),
+    ]);
+    let filed = send(&mut t, "align.adopt_alignment@1", params);
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
     drop(t);
 

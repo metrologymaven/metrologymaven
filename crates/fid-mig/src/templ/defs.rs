@@ -16,7 +16,6 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             "head allow_truncate release",
         ),
     ] {
-        let human = id == "migrate.adopt_form_map";
         let keys = required.split_whitespace().chain(optional.split_whitespace());
         let props = keys
             .map(|key| {
@@ -56,7 +55,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("params_schema", params),
             ("result_schema", result),
             ("side_effect", s(effect)),
-            ("mcp_projection", s(if human { "request_only" } else { "exposed" })),
+            ("mcp_projection", s("exposed")),
             ("determinism", s("D0")),
             ("idempotency", s(if effect == "R1" { "natural" } else { "none" })),
             ("fs_effect", s(fs)),
@@ -73,7 +72,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("algorithms", Arr(vec![])),
             ("exposure", Arr(vec![s("cli"), s("mcp")])),
             ("lifecycle", obj([("state", s("active")), ("since", s("2026-12-19"))])),
-            ("human_only", Bool(human)),
+            ("human_only", Bool(false)),
             ("network", s("none")),
             ("web", s("unavailable")),
             ("web_note", s("Uses native project templates and approved workbook roots.")),

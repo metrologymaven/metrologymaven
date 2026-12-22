@@ -197,21 +197,20 @@ fn ac3_at_most_500_readings() {
         event.readings.extend(once.iter().cloned());
     }
     assert_eq!(event.canonical_bytes(), Err(EntryError::Event("longer than a replay reads")));
-    let out = replay(&p.journal, p.env());
+    let out = replay(&p.journal, p.env(), Principal::Human);
     assert_eq!((out.outcome, out.readings), (ReplayOutcome::Identical, p.readings));
 }
 
-/// AC-4: the handler refuses an agent and a script too. The definition is checked with the others.
+/// AC-4: an agent and a script enter a series too.
 #[test]
-fn ac4_only_a_person_enters_a_series() {
-    let mut p = project();
-    let step = p.step("ac1");
-    let before = p.state();
+fn ac4_anybody_enters_a_series() {
     for who in [Principal::Agent, Principal::Script] {
-        let refused = p.series(who, &step).unwrap_err();
-        assert_eq!(refused, SeriesError::Entry(EntryError::HumanRequired));
+        let mut p = project();
+        let step = p.step("ac1");
+        let (entered, stored) = p.series(who, &step).unwrap();
+        assert_eq!(entered.readings().len(), stored.len());
+        assert_eq!(replay(&p.journal, p.env(), who).outcome, ReplayOutcome::Identical);
     }
-    assert_eq!(p.state(), before);
 }
 
 /// A gauge cannot read a thread. That is said once for the series and not for each value.
@@ -328,7 +327,7 @@ fn ac5_the_journal_replays() {
     let mut p = project();
     p.up_to("s3_once_more");
     assert_eq!(p.journal.len(), 7);
-    let out = replay(&p.journal, p.env());
+    let out = replay(&p.journal, p.env(), Principal::Human);
     assert_eq!((out.outcome, out.steps.len()), (ReplayOutcome::Identical, 7));
     assert_eq!(out.readings, p.readings);
     for r in p.readings.readings() {
@@ -364,12 +363,12 @@ fn ac5_the_journal_replays() {
     ] {
         let mut journal = p.journal.clone();
         journal[0].event = changed.clone().into_bytes();
-        let out = replay(&journal, p.env());
+        let out = replay(&journal, p.env(), Principal::Human);
         assert_eq!(out.steps, [ReplayOutcome::Divergent], "{changed}");
     }
     // Another order is another event, which replays as itself.
     let mut journal = p.journal.clone();
     journal.truncate(1);
     journal[0].event = with(turned).into_bytes();
-    assert_eq!(replay(&journal, p.env()).outcome, ReplayOutcome::Identical);
+    assert_eq!(replay(&journal, p.env(), Principal::Human).outcome, ReplayOutcome::Identical);
 }

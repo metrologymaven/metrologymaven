@@ -42,11 +42,18 @@ impl Store {
         if form.digest.as_str() != text(o, "form_map_digest")? {
             return Err("digest_mismatch".into());
         }
+        let kind = match p.get("kind") {
+            None => None,
+            Some(Str(kind)) => Some(PrincipalKind::parse(kind).map_err(|_| "template_store_invalid")?),
+            Some(_) => return Err("template_store_invalid".into()),
+        };
         let provenance = match text(p, "state")? {
             "human" => Provenance::Human,
-            "proposed" => Provenance::Proposed { agent: text(p, "agent")?.into(), session: text(p, "session")?.into() },
+            "proposed" => {
+                Provenance::Proposed { agent: text(p, "agent")?.into(), session: text(p, "session")?.into(), kind }
+            }
             "adopted" if text(p, "digest")? == form.digest.as_str() => {
-                Provenance::Adopted { by: text(p, "by")?.into(), at: text(p, "at")?.into(), digest: form.digest }
+                Provenance::Adopted { by: text(p, "by")?.into(), at: text(p, "at")?.into(), digest: form.digest, kind }
             }
             _ => return Err("template_store_invalid".into()),
         };

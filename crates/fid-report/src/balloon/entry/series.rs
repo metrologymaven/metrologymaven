@@ -14,7 +14,7 @@ use super::command::{char_id, check_shared, gauge_id, optional, params, plan, re
 use super::command::{EnterReading, Entered, EntryEnv, Stamp};
 use super::error::EntryError;
 use super::event::SeriesEvent;
-use super::model::{text, ReadingId};
+use super::model::{text, Actor, ReadingId};
 use super::store::{reading_value, Reading, ReadingStore};
 use super::MAX_SERIES;
 use crate::doc::model::obj;
@@ -23,7 +23,6 @@ use crate::json_num::num_usize;
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{ResultStore, RunId, StageId};
-use fid_gdt::dmt_flow::roster::PrincipalIdentity;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -95,7 +94,7 @@ impl From<EntryError> for SeriesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesStamp {
     pub ids: Vec<ReadingId>,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub at: Utc,
 }
 
@@ -130,6 +129,7 @@ impl EnterSeries {
 /// A series that can be committed.
 #[derive(Debug, Clone)]
 pub struct EnteredSeries {
+    principal: Principal,
     readings: Vec<Entered>,
     dry_run: bool,
 }
@@ -178,7 +178,7 @@ impl EnteredSeries {
 
 /// Plans `report.enter_series_reading@1` (`REQ-001` to `REQ-005`) and changes nothing.
 ///
-/// Checks, in this order: a person; the number of values; what all of them share; then each value: its
+/// Checks, in this order: the number of values; what all of them share; then each value: its
 /// form, its stage, and what [`super::enter_reading`] checks.
 pub fn enter_series(
     readings: &ReadingStore,
@@ -189,9 +189,6 @@ pub fn enter_series(
     req: &EnterSeries,
     dry_run: bool,
 ) -> Result<EnteredSeries, SeriesError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired.into());
-    }
     match req.values.len() {
         0 => return Err(EntryError::BadParams("values").into()),
         n if n > MAX_SERIES => return Err(SeriesError::TooLong(n)),
@@ -201,7 +198,7 @@ pub fn enter_series(
     if stamp.ids.len() != req.values.len() || distinct.len() != stamp.ids.len() {
         return Err(EntryError::Event("one new ID for each reading").into());
     }
-    check_shared(env, &req.characteristic, req.gauge.as_ref(), &stamp.at)?;
+    check_shared(env, principal, &req.characteristic, req.gauge.as_ref(), &stamp.at)?;
 
     let (mut seen, mut entered, mut failures) = (BTreeSet::new(), Vec::new(), Vec::new());
     for (index, (typed, id)) in req.values.iter().zip(&stamp.ids).enumerate() {
@@ -220,7 +217,7 @@ pub fn enter_series(
                 gauge: req.gauge.clone(),
                 note: None,
             };
-            plan((readings, results), env, stamp, one, Some(stage), dry_run)
+            plan((readings, results), env, principal, stamp, one, Some(stage), dry_run)
         });
         match one {
             Ok(one) => entered.push(one),
@@ -230,7 +227,7 @@ pub fn enter_series(
     if !failures.is_empty() {
         return Err(SeriesError::Invalid(failures));
     }
-    Ok(EnteredSeries { readings: entered, dry_run })
+    Ok(EnteredSeries { principal, readings: entered, dry_run })
 }
 
 /// Splits `S1=12.004 mm`. The ID of a stage has no `=`.
@@ -259,7 +256,7 @@ pub fn commit_series<'s>(
         let record = one.builder.clone().journal_entry(journal_entry).finish()?;
         added.push(Reading { reading: one.reading.clone(), record, void: None });
     }
-    results.commit_all(Principal::Human, added.iter().map(|r| r.record.clone()).collect())?;
+    results.commit_all(entered.principal, added.iter().map(|r| r.record.clone()).collect())?;
     let first = readings.readings().len();
     for reading in added {
         readings.push(reading)?;

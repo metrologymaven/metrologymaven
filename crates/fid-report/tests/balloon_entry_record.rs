@@ -22,7 +22,7 @@ use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::model::Characteristic;
 use fid_gdt::chars::record::{get_result, EvaluationBasis, Quantity, RecordError, ResultStore, RunId, StageId};
 use fid_gdt::chars::spec::load_project;
-use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
+use fid_gdt::dmt_flow::roster::Date;
 use fid_gdt::dmt_flow::status::{JournalExtract, Utc};
 use fid_io_reg::Principal;
 use fid_kdec::{Catalog, Decision, EvidenceBasis, NotDecidableReason, Outcome, RuleRef};
@@ -31,8 +31,8 @@ use fid_registry::{Catalogue, SideEffect};
 use fid_replay::ReplayOutcome;
 use fid_report::balloon::char as from_balloon;
 use fid_report::balloon::entry::{
-    command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Entered, EntryEnv, EntryError,
-    Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Voided,
+    command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Actor, Entered, EntryEnv,
+    EntryError, Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Voided,
 };
 use fid_report::balloon::gauge::{GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution};
 use fid_report::balloon::sheet::{DrawingRevId, SheetId, SheetInfo};
@@ -211,7 +211,7 @@ struct Project {
     units: Catalogue,
     unc: Unc,
     register: RegisterView,
-    operator: PrincipalIdentity,
+    operator: Actor,
     steps: Vec<Map>,
     readings: ReadingStore,
     results: ResultStore,
@@ -242,7 +242,7 @@ impl Project {
             units: Catalogue::geo_frame().unwrap(),
             unc: Unc { ruled, outcome: Outcome::Conforms, silent: false },
             register: RegisterView::none(&journal),
-            operator: PrincipalIdentity::parse(st(&obj(&f)["operator"])).unwrap(),
+            operator: Actor::parse(st(&obj(&f)["operator"])).unwrap(),
             steps,
             readings: ReadingStore::new(),
             results: ResultStore::new(),
@@ -420,24 +420,28 @@ fn ac5_only_a_person_enters_or_voids() {
     let names: Vec<&str> = defs.iter().map(|d| d.id.as_str()).collect();
     let all = ["report.enter_reading", "report.void_reading", "report.list_reading", "report.enter_series_reading"];
     assert_eq!(names, all);
-    for (d, human_only) in defs.iter().zip([true, true, false, true]) {
-        assert_eq!(d.human_only, human_only, "{}", d.id.as_str());
-        assert_eq!(d.side_effect, if human_only { SideEffect::W2 } else { SideEffect::R0 });
+    for (d, writes) in defs.iter().zip([true, true, false, true]) {
+        assert!(!d.human_only, "{}", d.id.as_str());
+        assert_eq!(d.side_effect, if writes { SideEffect::W2 } else { SideEffect::R0 });
         for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
-            let refused = !matches!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow);
-            assert_eq!(refused, human_only, "{} {kind:?}", d.id.as_str());
+            assert!(matches!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow), "{} {kind:?}", d.id);
         }
     }
-    let mut p = Project::new();
-    p.enter("ac1");
-    let before = p.state();
-    for who in [Principal::Agent, Principal::Script] {
-        for name in ["last_day", "ac6_void"] {
-            let step = p.step(name);
-            assert_eq!(p.run(who, &step).unwrap_err(), EntryError::HumanRequired);
-        }
+    // The record names who it was.
+    for (who, name) in [(Principal::Agent, "agent:Claude Code"), (Principal::Script, "script:nightly import")] {
+        let mut p = Project::new();
+        p.operator = Actor::parse(name).unwrap();
+        let Done::Entered(done) = p.run(who, &p.step("ac1")).unwrap() else { panic!("voided") };
+        assert_eq!(done.0.reading().operator.as_str(), name);
+        p.run(who, &p.step("ac6_void")).unwrap();
+        let [reading] = p.readings.readings() else { panic!("one reading") };
+        assert_eq!(reading.void().unwrap().by.as_str(), name);
+        assert_eq!(replay(&p.journal, p.env(), who).outcome, ReplayOutcome::Identical);
     }
-    assert_eq!(p.state(), before);
+    for none in ["Claude", "robot:x", "agent:", "agent: ", "human:a\u{1b}b"] {
+        assert_eq!(Actor::parse(none), None, "{none:?}");
+    }
+    assert_eq!(Actor::new(PrincipalKind::Agent, "Claude Code"), Actor::parse("agent:Claude Code"));
 }
 
 /// AC-6: a voided reading is listed with its reason and is no longer the result.
@@ -510,7 +514,7 @@ fn ac7_the_journal_replays() {
     for step in p.steps.clone() {
         let _ = p.run(Principal::Human, &step);
     }
-    let out = replay(&p.journal, p.env());
+    let out = replay(&p.journal, p.env(), Principal::Human);
     assert_eq!((out.outcome, out.steps.len()), (ReplayOutcome::Identical, p.journal.len()));
     assert_eq!(out.readings, p.readings);
     for r in p.readings.readings() {
@@ -542,10 +546,10 @@ fn ac7_the_journal_replays() {
     ] {
         let mut journal = p.journal.clone();
         journal[0].event = changed.clone().into_bytes();
-        let out = replay(&journal, p.env());
+        let out = replay(&journal, p.env(), Principal::Human);
         assert_eq!(out.steps, [ReplayOutcome::Divergent], "{changed}");
     }
     // A void whose reading is not there.
-    let out = replay(&p.journal[1..], p.env());
+    let out = replay(&p.journal[1..], p.env(), Principal::Human);
     assert_eq!(out.outcome, ReplayOutcome::Divergent);
 }
