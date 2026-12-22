@@ -421,7 +421,10 @@ fn read_csv(bytes: &[u8]) -> Result<Table, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?.trim_start_matches('\u{feff}');
     // An empty line inside may be a row whose only cell is empty: left out, it would run no part and
     // give the rows after it other numbers.
-    let lines = text.trim_end_matches(['\r', '\n']).lines().map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let one_column = text.lines().next().is_some_and(|h| !h.contains(','));
+    // In a table of one column a last empty line is such a row too, apart from the file's own end.
+    let body = if one_column { text } else { text.trim_end_matches(['\r', '\n']) };
+    let lines = body.lines().map(|l| l.strip_suffix('\r').unwrap_or(l));
     let mut rows = lines
         .enumerate()
         .map(|(i, l)| if l.is_empty() { Err(format!("line {} is empty", i.saturating_add(1))) } else { Ok((i, l)) })
@@ -620,7 +623,16 @@ fn resume(
     let CValue::Obj(o) = params else { return Err(schema(&"the parameters are no object")) };
     let left = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final());
     let named = text(o.get("batch")).and_then(Uuid7::parse);
-    let found = batch_with_runs(project, view, |b, runs| named.map_or_else(|| left(b, runs), |id| b.id == id))?;
+    // Without an ID the batch that was cut off, since its caller never saw one. One that only has
+    // entries that could not start ended with an answer, so it comes after.
+    let cut = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final() && e.error.is_none());
+    let found = match named {
+        Some(id) => batch_with_runs(project, view, |b, _| b.id == id)?,
+        None => match batch_with_runs(project, view, cut)? {
+            None => batch_with_runs(project, view, left)?,
+            found => found,
+        },
+    };
     let (batch, runs) = found.ok_or_else(not_found)?;
     let refuse = |what: &str| BusError::Precondition(PreconditionReason::False, Detail::new(what));
     if !left(&batch, &runs) {

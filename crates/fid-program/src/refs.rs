@@ -53,7 +53,8 @@ pub const FILE_IN_CALL: &str = "file_in_call";
 /// What a run would show as this part's and is another's: a file of a part ([`crate::output::is_part_file`])
 /// among the shared ones, or a recorded result.
 pub const NOT_SHAREABLE: &str = "not_shareable";
-/// A shared file without its digest in `meta.shared_files`.
+/// A shared file without its digest in `meta.shared_files`, or with a placeholder in its name: the
+/// digest would be another file's.
 pub const UNPINNED_FILE: &str = "unpinned_file";
 /// More links and steps than the path analysis covers.
 pub const TOO_MANY_LINKS: &str = "too_many_links";
@@ -235,7 +236,7 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
         if elements.shared.contains(&r.file) {
             if crate::output::is_part_file(&r.command.id, &r.param) {
                 out.push((Some(r.step), NOT_SHAREABLE, vec![r.file]));
-            } else if !elements.pins.contains_key(&r.file) {
+            } else if !elements.pins.contains_key(&r.file) || crate::output::has_placeholder(&r.file) {
                 out.push((Some(r.step), UNPINNED_FILE, vec![r.file]));
             }
         }

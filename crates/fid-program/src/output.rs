@@ -117,9 +117,16 @@ pub fn is_part_file(command: &str, param: &str) -> bool {
 }
 
 /// The files that `program` shares and a step reads, with the digest each must have.
-pub fn shared_files(program: &Program, manifest: &Manifest, elements: &Elements) -> BTreeMap<String, Digest> {
-    let read = reads(program, manifest).into_iter();
-    read.filter_map(|r| elements.pins.get(&r.file).copied().map(|d| (r.file, d))).collect()
+pub fn shared_files(program: &Program, elements: &Elements) -> BTreeMap<String, Digest> {
+    let mut out = BTreeMap::new();
+    crate::check::each_step(program, &mut |s| {
+        let StepKind::Invoke { args, .. } = &s.kind else { return };
+        out.extend(args.values().filter_map(|a| match a {
+            Arg::Literal(CValue::Str(file)) => elements.pins.get(file).map(|d| (file.clone(), *d)),
+            _ => None,
+        }));
+    });
+    out
 }
 
 /// Every file handle written into a call of a subroutine: the step and the parameter. Nobody sees

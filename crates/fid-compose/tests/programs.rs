@@ -1473,6 +1473,8 @@ struct Script {
     /// Pause at the start of this step (from 1), cancel at the start of this one.
     pause_at: Option<usize>,
     cancel_at: Option<usize>,
+    /// At the start of this step, write this into the file.
+    change_at: Option<(usize, std::path::PathBuf, String)>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
 }
@@ -1484,6 +1486,9 @@ impl RunHost for Desk {
         let mut s = self.0.lock().unwrap();
         let Some(p) = progress else { return };
         s.stages.push(p.stage());
+        if let Some((_, file, content)) = s.change_at.as_ref().filter(|c| c.0 == p.index) {
+            std::fs::write(file, content).unwrap();
+        }
         if s.pause_at == Some(p.index) {
             assert!(self.1.pause());
         }
@@ -2662,8 +2667,146 @@ fn an_operator_runs_a_part_with_its_file_and_serial() {
     let shown = choices(&done(send(&mut t, "program.list_operator_programs@1", obj(&[])))).unwrap();
     assert_eq!(shown[0].files, ["input_1"]);
     let files = [("input_1".to_string(), "root:in/part2.csv".to_string())].into();
-    let ask = shown[0].run_params(None, Some("SN-7"), &files).unwrap();
+    let ask = shown[0].run_params(None, Some("SN-7"), &files, &Default::default()).unwrap();
     let ran = send(&mut t, "program.run@1", ask);
     assert_eq!(text(&started(&base.join("p"), &text(&done(ran.clone()), "branch")), "serial"), "SN-7");
     assert_eq!(measured(&base, ran), "part2");
+}
+
+/// Fifth review: what the run recorded at its start is what the steps read, or it stops. An operator
+/// step in between can take hours.
+#[test]
+fn a_file_that_changes_during_the_run_stops_it() {
+    let group = |n: u32| {
+        let id = written_step(n);
+        let args = r#"{"name":{"literal":"G"}}"#;
+        format!(r#"{{"args":{args},"command":"project.create_group","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    for (file, code) in [("in/map.json", "shared_file_changed"), ("in/part2.csv", "input_changed")] {
+        let base = two_parts("programs-changed-file");
+        let mut t = open(&base, true);
+        let main = [group(5), importing(1, INPUT_1), exporting_to(3, OUT)].join(",");
+        let param = file_param("input_1", "part1");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        drop(t);
+        let other = std::fs::read_to_string(base.join(file)).unwrap() + "\n";
+        let change_at = Some((1, base.join(file), other));
+        let (mut t, _) = open_desk(&base, true, Script { change_at, ..Script::default() });
+        let ran = done(try_out(&mut t, &digest, &[input("part2")]));
+        assert_eq!(failure(&ran), code, "{ran:?}");
+        let kept = ["program.run", "project.create_group", "project.finalise_run"];
+        assert_eq!(on(&entries(&base.join("p")), &text(&ran, "branch")), kept);
+    }
+}
+
+/// A file a step names with the serial is recorded under the name it has in the run, and it is never
+/// a shared one: the digest in the program would be another file's.
+#[test]
+fn a_file_named_by_the_serial_is_recorded() {
+    let base = two_parts("programs-step-file");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, r#"{"literal":"root:in/{serial}.csv"}"#), exporting_to(3, OUT));
+    let doc = format!(r#"{MAPPED},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[("serial", s("part2"))]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let record = started(&base.join("p"), &text(&ran, "branch"));
+    let want = obj(&[("root:in/part2.csv", s(&held(&base, "in/part2.csv")))]);
+    assert_eq!(field(&record, "step_files"), Some(want));
+    assert!(refused(try_out(&mut t, &digest, &[("serial", s("part9"))])).1.starts_with("input_unreadable"));
+    drop(t);
+
+    let base = two_parts("programs-shared-serial");
+    std::fs::copy(base.join("in/map.json"), base.join("in/m-{serial}.json")).unwrap();
+    let mut t = open(&base, true);
+    let name = "root:in/m-{serial}.json";
+    let meta = format!(
+        r#""meta":{{"shared_elements":["{name}"],"shared_files":{{"{name}":"{}"}},"title":"T"}}"#,
+        held(&base, "in/m-{serial}.json")
+    );
+    let main = format!("{},{}", importing(1, INPUT_1).replace("root:in/map.json", name), exporting_to(3, OUT));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{meta},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    assert_eq!(findings(&mut t), ["unpinned_file"]);
+    assert!(refused(try_out(&mut t, &digest, &[input("part2"), ("serial", s("A"))])).1.starts_with("unpinned_file"));
+}
+
+/// A recorded file in a variant is the recorded one under any name, and what no step reads is
+/// nobody's concern.
+#[cfg(unix)]
+#[test]
+fn a_variant_hides_no_recorded_file_behind_a_link() {
+    let base = two_parts("programs-variant-link");
+    std::os::unix::fs::symlink(base.join("in"), base.join("in/l")).unwrap();
+    let mut t = open(&base, true);
+    let variants = r#"{"binding":{"input_1":"root:in/l/part1.csv"},"name":"L"},{"binding":{"input_1":"root:in/part2.csv","old":"root:in/part1.csv"},"name":"U"}"#;
+    let doc = format!(
+        r#"{MAPPED},"params":[{},{}],"variants":[{variants}],"variables":[],"subroutines":[],"main":[{},{}]"#,
+        file_param("old", "part1"),
+        file_param("input_1", "part1"),
+        importing(1, INPUT_1),
+        exporting_to(3, OUT)
+    );
+    let digest = written(&mut t, &base, &doc);
+    let (_, why) = refused(try_out(&mut t, &digest, &[("variant", s("L"))]));
+    assert!(why.starts_with("recorded_input") && why.contains("from the variant"), "{why}");
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[("variant", s("U"))])), "part2");
+    let both = obj(&[("input_1", s("root:in/part2.csv")), ("old", s("root:in/part1.csv"))]);
+    assert_eq!(measured(&base, try_out(&mut t, &digest, &[("inputs", both), RECORDED])), "part2");
+}
+
+/// Two exports to one file, one after the other, are known to fail before the first step.
+#[test]
+fn a_run_writes_no_file_twice() {
+    let base = two_parts("programs-same-file");
+    let mut t = open(&base, true);
+    let main = [importing(1, INPUT_1), exporting_to(3, OUT), exporting_to(4, OUT)].join(",");
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let (_, why) = refused(try_out(&mut t, &digest, &[input("part2")]));
+    assert!(why.starts_with("output_unusable") && why.contains("two steps write it"), "{why}");
+}
+
+/// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a
+/// refused entry.
+#[test]
+fn a_resume_finds_the_batch_that_was_cut_off() {
+    let base = two_parts("programs-which-batch");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+    let batch = |serials: &[&str]| {
+        let row = |n: &&str| obj(&[input("part2"), ("serial", s(n))]);
+        obj(&[("bindings", CValue::Arr(serials.iter().map(row).collect())), ("program", s(WRITTEN))])
+    };
+    let cancelled = || Script { cancel_at: Some(1), ..Script::default() };
+    let (mut t, _) = open_desk(&base, false, cancelled());
+    let cut = done(send(&mut t, "program.run_batch@1", batch(&["A", "B"])));
+    assert_eq!(states(&cut), ["cancelled", "pending"]);
+    drop(t);
+    // The second is cut off too, and its first file then gets in the way: its resume ends with that.
+    let (mut t, _) = open_desk(&base, false, cancelled());
+    let later = done(send(&mut t, "program.run_batch@1", batch(&["C", "D"])));
+    drop(t);
+    std::fs::write(base.join("C.dfq"), "in the way").unwrap();
+    let mut t = open(&base, false);
+    let resume = |t: &mut Track| done(send(t, "program.resume_batch@1", obj(&[])));
+    let ended = resume(&mut t);
+    assert_eq!(
+        (text(&ended, "batch_id"), states(&ended)),
+        (text(&later, "batch_id"), vec!["failed".into(), "succeeded".into()])
+    );
+    let first = resume(&mut t);
+    assert_eq!((text(&first, "batch_id"), states(&first)), (text(&cut, "batch_id"), vec!["succeeded".into(); 2]));
+    std::fs::remove_file(base.join("C.dfq")).unwrap();
+    let last = resume(&mut t);
+    assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
 }

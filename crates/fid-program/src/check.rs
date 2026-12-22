@@ -473,7 +473,7 @@ pub fn check_program(
     };
     let mut result = c.finish(program_digest, manifest_digest, program_class, steps);
     if let Ok(elements) = Elements::read(&parsed.meta) {
-        result.shared_files = output::shared_files(&parsed, manifest, &elements);
+        result.shared_files = output::shared_files(&parsed, &elements);
     }
     result
 }

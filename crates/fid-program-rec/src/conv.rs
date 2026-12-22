@@ -329,10 +329,10 @@ pub(crate) fn convert_if(
                     let Some(handle) = text_of(v) else { continue };
                     if elements.shared.contains(handle) {
                         used.insert(handle.to_owned());
+                        if is_part_file(&c.command, k) {
+                            return Err(ConvError::NotShareable(handle.to_owned()));
+                        }
                         if def.fs_effect == FsEffect::ReadRoot && !elements.pins.contains_key(handle) {
-                            if is_part_file(&c.command, k) {
-                                return Err(ConvError::NotShareable(handle.to_owned()));
-                            }
                             let digest = (project.digest)(def, k, handle);
                             let digest = digest.ok_or_else(|| ConvError::Unreadable(handle.to_owned()))?;
                             elements.pins.insert(handle.to_owned(), digest);

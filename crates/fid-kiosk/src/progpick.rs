@@ -32,6 +32,10 @@ pub struct Choice {
     pub serial_pattern: Option<String>,
     /// The parameters that take a file of the part: every run names its own.
     pub files: Vec<String>,
+    /// The other parameters a run needs and the program gives no value for.
+    pub values: Vec<String>,
+    /// A file is named by the serial, so a run needs one.
+    pub needs_serial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +50,9 @@ pub enum PickError {
     BadList,
     /// The part's file for this parameter is missing.
     FileMissing(String),
+    /// The value of this parameter is missing.
+    ValueMissing(String),
+    SerialMissing,
 }
 
 impl PickError {
@@ -57,6 +64,8 @@ impl PickError {
             PickError::BadPattern => "BadPattern",
             PickError::BadList => "BadList",
             PickError::FileMissing(_) => "FileMissing",
+            PickError::ValueMissing(_) => "ValueMissing",
+            PickError::SerialMissing => "SerialMissing",
         }
     }
 }
@@ -88,15 +97,17 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
         let Some(CValue::Num(version)) = o.get("version") else { return None };
         let Some(CValue::Arr(variants)) = o.get("variants") else { return None };
         let Some(CValue::Arr(required)) = o.get("required_params") else { return None };
-        let mut files = Vec::new();
+        let Some(CValue::Bool(needs_serial)) = o.get("needs_serial") else { return None };
+        let (mut files, mut values) = (Vec::new(), Vec::new());
         for p in required {
             let CValue::Obj(p) = p else { return None };
-            if text(p.get("type"))? == "data_handle" {
-                files.push(text(p.get("name"))?.to_owned());
-            }
+            let list = if text(p.get("type"))? == "data_handle" { &mut files } else { &mut values };
+            list.push(text(p.get("name"))?.to_owned());
         }
         Some(Choice {
             files,
+            values,
+            needs_serial: *needs_serial,
             program: Uuid7::parse(text(o.get("program_id"))?)?,
             digest: text(o.get("program_digest"))?.to_owned(),
             version: *version as u32,
@@ -111,15 +122,19 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
 }
 
 impl Choice {
-    /// The parameters of `program.run@1` for one part: this version, the chosen variant, the serial
-    /// and the part's files by parameter. A serial that [`serial`] took and no run would, since it can
+    /// The parameters of `program.run@1` for one part: this version, the chosen variant or the values
+    /// the program asks for, the serial and the part's files by parameter. A serial that [`serial`] took and no run would, since it can
     /// become part of a file name, is refused here, before the operator clamps the part.
     pub fn run_params(
         &self,
         variant: Option<&str>,
         serial: Option<&str>,
         files: &BTreeMap<String, String>,
+        values: &BTreeMap<String, CValue>,
     ) -> Result<CValue, PickError> {
+        if self.needs_serial && serial.is_none() {
+            return Err(PickError::SerialMissing);
+        }
         if serial.is_some_and(|s| !is_serial(s)) {
             return Err(PickError::SerialInvalid);
         }
@@ -128,10 +143,15 @@ impl Choice {
         if let Some(missing) = open.filter(|_| variant.is_none()) {
             return Err(PickError::FileMissing(missing.clone()));
         }
+        let open = self.values.iter().find(|v| !values.contains_key(*v));
+        if let Some(missing) = open.filter(|_| variant.is_none()) {
+            return Err(PickError::ValueMissing(missing.clone()));
+        }
         let s = |t: &str| CValue::Str(t.to_owned());
         let opt = |t: Option<&str>| t.map_or(CValue::Null, s);
         let inputs = files.iter().map(|(k, v)| (k.clone(), s(v))).collect();
         let pairs = [
+            ("binding", CValue::Obj(values.clone())),
             ("inputs", CValue::Obj(inputs)),
             ("program", s(&self.program.to_string())),
             ("program_digest", s(&self.digest)),

@@ -250,7 +250,8 @@ pub(crate) fn principal_rule(
     }
 }
 
-fn sha256_stream(mut r: impl Read) -> Result<Digest, String> {
+/// The digest of all that `r` gives; `Err` is display-safe.
+pub fn sha256_stream(mut r: impl Read) -> Result<Digest, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; HASH_CHUNK];
     loop {
@@ -347,6 +348,7 @@ pub fn prepare_run(
         principal: principal.reference(),
         serial: None,
         shared_files: BTreeMap::new(),
+        step_files: BTreeMap::new(),
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

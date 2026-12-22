@@ -46,6 +46,9 @@ fn hash(n: u8) -> EntryHash {
 }
 
 impl RunBus for Bus {
+    fn file_digest(&self, _: &Principal, _: &fid_registry::CommandDef, _: &str, _: &str) -> Result<Digest, String> {
+        Err("this bus has no files".into())
+    }
     fn working_branch(&self, _: &Principal) -> Result<String, BusError> {
         self.heads.borrow_mut().entry("main".into()).or_insert(1);
         Ok("main".into())

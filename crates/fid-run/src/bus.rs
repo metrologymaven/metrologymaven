@@ -20,7 +20,7 @@
 
 use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
-    prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
+    prepare_run, sha256_stream, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
 use crate::record::{run_branch, run_stage, Outcome, RunRecord};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
@@ -33,13 +33,15 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, reads, resolve, wants_serial, words, written,
+    call_files, has_placeholder, is_part_file, is_serial, reads, resolve, wants_serial, words, writes_file, written,
 };
-use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, Uuid7};
+use fid_program::{
+    binding_from_value, binding_to_value, Arg, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
+};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_program_rec::state::{EntryMeta, ProgramState};
-use fid_registry::{CommandDef, DefError, Manifest};
+use fid_registry::{CommandDef, CommandRef, DefError, Manifest};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -351,7 +353,8 @@ pub fn plan(
     // A file named apart is bound, unless it is only a default that this run may read unnamed.
     let with_files = |mut binding: Binding| {
         for (param, handle) in &request.inputs {
-            if !request.use_recorded_inputs || defaults.get(param) != Some(handle) {
+            let unnamed = request.use_recorded_inputs && used.contains(param);
+            if !unnamed || defaults.get(param) != Some(handle) {
                 binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
             }
         }
@@ -412,15 +415,17 @@ pub fn plan(
             |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));
         let made = |read: &str, target: &str| place(read).is_some_and(|p| Some(p) == place(target));
         let mut recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding(), &used, &made);
-        // What a variant takes from the recording is still the recorded part's.
-        let there: BTreeSet<String> =
-            defaults.values().cloned().chain(reads(&parsed, manifest).into_iter().map(|r| r.file)).collect();
+        // What a variant takes from the recording is still the recorded part's, however it is spelled.
+        let at = |file: &str| place(file).ok_or_else(|| file.to_owned());
+        let there: BTreeSet<_> =
+            defaults.values().map(|f| at(f)).chain(reads(&parsed, manifest).into_iter().map(|r| at(&r.file))).collect();
         let named = |param: &String| request.inputs.contains_key(param) || request.binding.contains_key(param);
         let taken = plan.record.inputs().iter().filter(|(param, i)| {
             request.variant.is_some()
                 && plan.record.binding().contains_key(*param)
                 && !named(param)
-                && there.contains(&i.handle)
+                && used.contains(*param)
+                && there.contains(&at(&i.handle))
         });
         recorded.extend(taken.map(|(param, i)| format!("{param} ({}, from the variant)", i.handle)));
         if !recorded.is_empty() {
@@ -437,7 +442,8 @@ pub fn plan(
             return Err(schema(&format!("not_shareable: {} is the file of a part; every run names its own", r.file)));
         }
         let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
-        let pinned = elements.pins.get(&r.file).ok_or_else(|| {
+        let pin = elements.pins.get(&r.file).filter(|_| !has_placeholder(&r.file));
+        let pinned = pin.ok_or_else(|| {
             schema(&format!("unpinned_file: the program does not say what the shared file {} holds", r.file))
         })?;
         let seen = known.shared.borrow().get(&r.file).copied();
@@ -451,6 +457,31 @@ pub fn plan(
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
         }
         plan.record.shared_files.insert(r.file, now);
+    }
+    for r in reads(&parsed, manifest).into_iter().filter(|r| has_placeholder(&r.file)) {
+        // What an earlier step of the run writes is not there yet.
+        if elements.files.contains_key(&r.file) {
+            continue;
+        }
+        let Some(file) = resolve(&r.file, &run_id.to_string(), request.serial.as_deref()) else { continue };
+        let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
+        let read = project.open_input(principal, &r.param, &file).and_then(sha256_stream);
+        let digest = read.map_err(|why| schema(&format!("input_unreadable: {} of {}: {why}", r.param, def.id)))?;
+        plan.record.step_files.insert(file, digest);
+    }
+    // One after the other in the main program, so both would run: the second would find the file.
+    let mut twice = BTreeSet::new();
+    for step in &parsed.main {
+        let StepKind::Invoke { command, major, args, .. } = &step.kind else { continue };
+        let key = CommandRef { id: command.clone(), major: *major };
+        let Some(def) = manifest.commands.get(&key) else { continue };
+        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
+            let Arg::Literal(CValue::Str(file)) = a else { continue };
+            if !twice.insert(file.clone()) {
+                let what = format!("output_unusable: {file}: two steps write it ({name} of step {})", step.step_id);
+                return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+            }
+        }
     }
     // Two handles may lead to one place, and some disks do not tell capitals apart.
     let place = |file: &str| {

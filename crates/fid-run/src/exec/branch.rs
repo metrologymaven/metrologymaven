@@ -70,7 +70,8 @@ use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::Uuid7;
-use fid_types::CommandId;
+use fid_registry::CommandDef;
+use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -108,6 +109,11 @@ pub trait RunBus {
     /// tell what the run made from what was there. What only another branch holds is not there, and
     /// counts as new: an importer gives the same file the same ID on every branch.
     fn known_identities(&self) -> Result<BTreeSet<String>, BusError>;
+
+    /// The digest of the file `handle` as argument `param` of `def` reads it now; `Err` is
+    /// display-safe. A run compares it with its record before each step that reads the file.
+    fn file_digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str)
+        -> Result<Digest, String>;
 
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
     /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's

@@ -75,7 +75,7 @@ fn the_sign_says_conforms_only_when_everything_does() {
 
 fn listed(digest: &str) -> CValue {
     json(&format!(
-        r#"{{"programs":[{{"program_digest":"{digest}","program_id":"{}","required_params":[],"serial_pattern":"[A-Z]{{2}}[0-9]{{6}}",
+        r#"{{"programs":[{{"needs_serial":true,"program_digest":"{digest}","program_id":"{}","required_params":[],"serial_pattern":"[A-Z]{{2}}[0-9]{{6}}",
         "title":{{"text":"<i>bracket</i>","untrusted":true}},"variants":[{{"text":"B-120","untrusted":true}}],"version":2}}]}}"#,
         id(1)
     ))
@@ -122,18 +122,25 @@ fn a_choice_starts_a_run_of_this_part() {
     let text = String::from_utf8(fid_canon::to_canonical_bytes(&list).unwrap()).unwrap();
     let file = r#""required_params":[{"name":"scan","quantity_kind":null,"type":"data_handle"},{"name":"gap","quantity_kind":"length","type":"quantity"}]"#;
     let shown = choices(&json(&text.replace(r#""required_params":[]"#, file))).unwrap();
-    assert_eq!(shown[0].files, ["scan"]);
+    assert_eq!((shown[0].files.as_slice(), shown[0].values.as_slice()), (&["scan".into()][..], &["gap".into()][..]));
+    let gap = std::collections::BTreeMap::from([("gap".to_string(), json(r#"{"unit":"mm","value":"2"}"#))]);
+    let unset = std::collections::BTreeMap::new();
     let files = std::collections::BTreeMap::from([("scan".to_string(), "root:in/p7.ply".to_string())]);
-    let got = shown[0].run_params(Some("B-120"), Some("AB123456"), &files).unwrap();
+    let got = shown[0].run_params(Some("B-120"), Some("AB123456"), &files, &unset).unwrap();
     let want = format!(
-        r#"{{"inputs":{{"scan":"root:in/p7.ply"}},"program":"{}","program_digest":"sha256:aa","serial":"AB123456","variant":"B-120"}}"#,
+        r#"{{"binding":{{}},"inputs":{{"scan":"root:in/p7.ply"}},"program":"{}","program_digest":"sha256:aa","serial":"AB123456","variant":"B-120"}}"#,
         id(1)
     );
     assert_eq!(got, json(&want));
     let none = std::collections::BTreeMap::new();
-    assert_eq!(shown[0].run_params(None, None, &none), Err(PickError::FileMissing("scan".into())));
+    let serial = Some("AB123456");
+    assert_eq!(shown[0].run_params(None, None, &files, &gap), Err(PickError::SerialMissing));
+    assert_eq!(shown[0].run_params(None, serial, &none, &gap), Err(PickError::FileMissing("scan".into())));
+    assert_eq!(shown[0].run_params(None, serial, &files, &unset), Err(PickError::ValueMissing("gap".into())));
+    let CValue::Obj(own) = shown[0].run_params(None, serial, &files, &gap).unwrap() else { panic!() };
+    assert_eq!(own["binding"], CValue::Obj(gap));
     for bad in ["é", "A B", "../A", "A."] {
-        assert_eq!(shown[0].run_params(None, Some(bad), &files).unwrap_err().code(), "SerialInvalid", "{bad}");
+        assert_eq!(shown[0].run_params(None, Some(bad), &files, &unset).unwrap_err().code(), "SerialInvalid", "{bad}");
     }
 }
 

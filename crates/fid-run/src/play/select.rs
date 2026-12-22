@@ -14,7 +14,7 @@ use fid_canon::{parse, CValue};
 use fid_program::{Family, ParamDecl, ParamType, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
-use fid_registry::{CommandDef, DefError};
+use fid_registry::{CommandDef, DefError, Manifest};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -22,8 +22,8 @@ const DEF: &str = r#"{
  "id":"program.list_operator_programs","major":1,"title":"List operator programs",
  "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs, which are those without a default and the files of the part. With a station, only programs whose meta.stations names it.",
  "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
-  "program_digest":{"type":"string"},"program_id":{"type":"string"},
+ "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
+  "needs_serial":{"type":"boolean"},"program_digest":{"type":"string"},"program_id":{"type":"string"},
   "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","quantity_kind","type"],"properties":{"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
   "serial_pattern":{"type":["string","null"]},"title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
  "side_effect":"R0","mcp_projection":"exposed","determinism":"D0","idempotency":"natural","fs_effect":"none","undo":"not_undoable",
@@ -43,6 +43,8 @@ struct Entry {
     variants: Vec<String>,
     required: Vec<ParamDecl>,
     serial_pattern: Option<String>,
+    /// A file is named by the serial, so a run needs one.
+    needs_serial: bool,
 }
 
 fn s(v: &str) -> CValue {
@@ -67,6 +69,7 @@ impl Entry {
             ])
         };
         obj([
+            ("needs_serial", CValue::Bool(self.needs_serial)),
             ("program_digest", s(&self.digest)),
             ("program_id", s(&self.id.to_string())),
             ("required_params", CValue::Arr(self.required.iter().map(param).collect())),
@@ -86,6 +89,7 @@ fn is_for(program: &Program, station: &str) -> bool {
 fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -> Result<CValue, BusError> {
     let state = state_at(project, view)?;
     let mut out = Vec::new();
+    let manifest = Manifest::from_json(&project.manifest().export().bytes).map_err(|e| invariant(&e.to_string()))?;
     for id in state.life().artifacts() {
         let ArtifactId::Program(program_id) = id else { continue };
         let newest = state.life().versions(id).into_iter().rfind(|v| v.state == LifeState::Released);
@@ -108,6 +112,7 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
             title,
             id: *program_id,
             version: v.version,
+            needs_serial: fid_program::output::wants_serial(&program, &manifest),
             digest: v.digest.as_str().to_owned(),
             variants: family.variants().iter().map(|v| v.name.clone()).collect(),
             serial_pattern: text(program.meta.get("serial_pattern")).map(str::to_owned),

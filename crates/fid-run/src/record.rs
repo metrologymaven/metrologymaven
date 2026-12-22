@@ -17,6 +17,7 @@
 //!  "run_id": "<uuidv7>",
 //!  "serial": "<serial>" | null,              the part's serial, as given
 //!  "shared_files": {"<handle>": "sha256:<hex>", ...},  the program's files that every run reads
+//!  "step_files": {"<handle>": "sha256:<hex>", ...},  the files steps name with a placeholder
 //!  "trial": <bool>,                         as requested
 //!  "use_recorded_inputs": <bool>,           files of the recording may be read
 //!  "variant": "<name>" | null}
@@ -48,7 +49,7 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 16] = [
+pub const RECORD_KEYS: [&str; 17] = [
     "binding",
     "branch",
     "inputs",
@@ -62,6 +63,7 @@ pub const RECORD_KEYS: [&str; 16] = [
     "run_id",
     "serial",
     "shared_files",
+    "step_files",
     "trial",
     "use_recorded_inputs",
     "variant",
@@ -69,7 +71,7 @@ pub const RECORD_KEYS: [&str; 16] = [
 
 /// The members that records of older builds do not have: they gave no serial, shared no files that
 /// they knew of, and nobody said that recorded files may be read.
-const LATER_KEYS: [&str; 3] = ["serial", "shared_files", "use_recorded_inputs"];
+const LATER_KEYS: [&str; 4] = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -131,6 +133,7 @@ pub struct RunRecord {
     pub(crate) principal: PrincipalRef,
     pub(crate) serial: Option<String>,
     pub(crate) shared_files: BTreeMap<String, Digest>,
+    pub(crate) step_files: BTreeMap<String, Digest>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -195,6 +198,11 @@ impl RunRecord {
     pub fn principal(&self) -> &PrincipalRef {
         &self.principal
     }
+    /// The files that steps name with a placeholder, under the names of this run.
+    pub fn step_files(&self) -> &BTreeMap<String, Digest> {
+        &self.step_files
+    }
+
     /// The files of the program that every run shares, with the digest each had.
     pub fn shared_files(&self) -> &BTreeMap<String, Digest> {
         &self.shared_files
@@ -249,7 +257,7 @@ impl RunRecord {
                 (k.clone(), CValue::Obj(o))
             })
             .collect();
-        let pairs: [(&str, CValue); 16] = [
+        let pairs: [(&str, CValue); 17] = [
             ("binding", binding_to_value(&self.binding)),
             ("branch", opt_str(&self.branch)),
             ("inputs", CValue::Obj(inputs)),
@@ -262,7 +270,8 @@ impl RunRecord {
             ("program_version", self.program_version.map_or(CValue::Null, |v| CValue::Num(f64::from(v)))),
             ("run_id", s(&self.run_id.to_string())),
             ("serial", opt_str(&self.serial)),
-            ("shared_files", CValue::Obj(self.shared_files.iter().map(|(f, d)| (f.clone(), s(d.as_str()))).collect())),
+            ("shared_files", files_value(&self.shared_files)),
+            ("step_files", files_value(&self.step_files)),
             ("trial", CValue::Bool(self.trial)),
             ("use_recorded_inputs", CValue::Bool(self.use_recorded_inputs)),
             ("variant", opt_str(&self.variant)),
@@ -358,18 +367,8 @@ impl RunRecord {
                 Some(CValue::Str(t)) if is_serial(t) => Some(t.clone()),
                 Some(_) => return Err(RecordError("serial")),
             },
-            shared_files: match o.get("shared_files") {
-                None => BTreeMap::new(),
-                Some(CValue::Obj(files)) => files
-                    .iter()
-                    .map(|(f, d)| match d {
-                        CValue::Str(d) => Some((f.clone(), Digest::parse(d).ok()?)),
-                        _ => None,
-                    })
-                    .collect::<Option<_>>()
-                    .ok_or(RecordError("shared_files"))?,
-                Some(_) => return Err(RecordError("shared_files")),
-            },
+            shared_files: read_files(o, "shared_files")?,
+            step_files: read_files(o, "step_files")?,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,
@@ -377,6 +376,35 @@ impl RunRecord {
             outcome: Outcome::parse(text("outcome")?).ok_or(RecordError("outcome"))?,
         })
     }
+}
+
+fn files_value(files: &BTreeMap<String, Digest>) -> CValue {
+    CValue::Obj(files.iter().map(|(f, d)| (f.clone(), s(d.as_str()))).collect())
+}
+
+/// Handles and their digests under `key`; a record of an older build has none.
+fn read_files(o: &BTreeMap<String, CValue>, key: &'static str) -> Result<BTreeMap<String, Digest>, RecordError> {
+    let one = |(f, d): (&String, &CValue)| match d {
+        CValue::Str(d) => Some((f.clone(), Digest::parse(d).ok()?)),
+        _ => None,
+    };
+    match o.get(key) {
+        None => Ok(BTreeMap::new()),
+        Some(CValue::Obj(files)) => files.iter().map(one).collect::<Option<_>>().ok_or(RecordError(key)),
+        Some(_) => Err(RecordError(key)),
+    }
+}
+
+/// The `program.run@1` parameters as older builds sent them, without the [`LATER_KEYS`]; `None` for a
+/// record that says more than they could.
+pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
+    let plain = record.serial.is_none()
+        && !record.use_recorded_inputs
+        && record.shared_files.is_empty()
+        && record.step_files.is_empty();
+    let CValue::Obj(mut params) = run_params(record) else { return None };
+    params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
+    plain.then_some(CValue::Obj(params))
 }
 
 /// The `program.run@1` parameters of `record` (module docs).
@@ -448,6 +476,7 @@ pub const RECORD_SCHEMA: &str = r#"{
     "program_version": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
     "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
     "shared_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+    "step_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},
     "trial": {"type": "boolean"},
     "use_recorded_inputs": {"type": "boolean"},

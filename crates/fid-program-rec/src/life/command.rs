@@ -53,6 +53,7 @@ use crate::adopt::{is_person, ProvenanceStore, ScriptId, Target, UUID7_PATTERN};
 use fid_bus::principal::{Principal, PrincipalRef};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_program::interp::links::Elements;
+use fid_program::output::shared_files;
 use fid_program::{Program, Uuid7};
 use fid_registry::def::Projection;
 use fid_registry::{
@@ -661,7 +662,7 @@ pub(crate) fn plan(
     let mut result = LifeResult::from_event(&prepared.event);
     if let (Verb::Release, ArtifactId::Program(_)) = (call.verb, &id) {
         let program = view.store.frozen_bytes(&id, result.version).and_then(|b| Program::parse(b).ok());
-        let pins = program.and_then(|p| Elements::read(&p.meta).ok()).map(|e| e.pins).unwrap_or_default();
+        let pins = program.and_then(|p| Some(shared_files(&p, &Elements::read(&p.meta).ok()?))).unwrap_or_default();
         result.shared_files = Some(pins.iter().map(|(file, d)| format!("{file} {}", d.as_str())).collect());
     }
     Ok((prepared.event, result))

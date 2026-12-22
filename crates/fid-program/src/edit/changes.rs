@@ -43,14 +43,14 @@ impl Change {
 type Named = BTreeMap<String, CValue>;
 
 fn by_name(list: &[Opaque]) -> Named {
-    let mut out = Named::new();
+    let (mut out, mut seen) = (Named::new(), BTreeMap::<String, usize>::new());
     for (i, o) in list.iter().enumerate() {
         // The check refuses a second one of a name, but a draft may have it.
-        let (name, mut own, mut n) = (name_of(i, o), name_of(i, o), 1usize);
-        while out.contains_key(&own) {
-            n = n.saturating_add(1);
-            own = format!("{name} ({n})");
-        }
+        let name = name_of(i, o);
+        let n = seen.entry(name.clone()).or_default();
+        *n = n.saturating_add(1);
+        // A name has no NUL, so no other name can be this one.
+        let own = if *n == 1 { name } else { format!("{name}\0({n})") };
         out.insert(own, CValue::Obj(o.clone()));
     }
     out
@@ -155,10 +155,16 @@ pub fn changes(before: Option<&Program>, after: &Program) -> Vec<Change> {
                 Some(b) => ("changed", Some(b.clone())),
                 None => ("added", None),
             };
-            out.push(Change { what, name: name.clone(), change, before: b, after: Some(v.clone()) });
+            out.push(Change { what, name: name.replace('\0', " "), change, before: b, after: Some(v.clone()) });
         }
         for (name, v) in was.iter().filter(|(n, _)| !now.contains_key(*n)) {
-            out.push(Change { what, name: name.clone(), change: "removed", before: Some(v.clone()), after: None });
+            out.push(Change {
+                what,
+                name: name.replace('\0', " "),
+                change: "removed",
+                before: Some(v.clone()),
+                after: None,
+            });
         }
     }
     let Some(before) = before else { return out };

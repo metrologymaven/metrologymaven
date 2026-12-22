@@ -24,6 +24,7 @@
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
+use fid_bus::policy::fs::resolve;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -34,15 +35,16 @@ use fid_journal::GENESIS_PREV;
 use fid_program::interp::RunEvent;
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
-use fid_registry::Manifest;
+use fid_registry::{CommandDef, Manifest};
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
+use fid_run::sha256_stream;
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
     RunPlan, RunRecord,
 };
-use fid_types::CommandId;
+use fid_types::{CommandId, Digest};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -99,6 +101,18 @@ impl RunBus for Session<'_> {
         let Some((_, forked)) = run.as_ref().filter(|(name, _)| name == branch) else { return Ok(None) };
         let host = self.open.programs(self.composition.free_parts(), branch);
         runs_at(&host, forked.view()?.as_ref(), run_id)
+    }
+
+    fn file_digest(
+        &self,
+        principal: &Principal,
+        def: &CommandDef,
+        param: &str,
+        handle: &str,
+    ) -> Result<Digest, String> {
+        let file = resolve(principal, def, param, handle, &self.composition.free_parts().roots);
+        let file = file.and_then(|f| f.open_read()).map_err(|e| e.detail().as_untrusted_str().to_owned())?;
+        sha256_stream(file)
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {

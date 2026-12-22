@@ -255,7 +255,7 @@ fn a_record_of_an_older_build_reads() {
     let w = World::at("released");
     let r = prepare(&w, identified(), b120(), &w.agent, RunFlags::default()).unwrap().record;
     let fid_canon::CValue::Obj(whole) = r.to_value() else { panic!() };
-    let later = ["serial", "shared_files", "use_recorded_inputs"];
+    let later = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
     let mut old = whole.clone();
     old.retain(|k, _| !later.contains(&k.as_str()));
     assert_eq!(old.len(), 13);

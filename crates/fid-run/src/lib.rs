@@ -51,8 +51,8 @@ pub use exec::retarget::{
 };
 pub use ledger::{run_started, Applied, RunEntry, RunLedger, RUN_COMMAND, RUN_STARTED};
 pub use prepare::{
-    decided_lifecycle, prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds,
-    RunPlan,
+    decided_lifecycle, prepare_run, sha256_stream, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags,
+    RunIds, RunPlan,
 };
 pub use record::{
     record_schema, run_branch, run_params, run_stage, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS,
