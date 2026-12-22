@@ -20,7 +20,7 @@ use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
-    session::{RecordingSession, Segment, SessionObserver, SourceKind, FLUSH},
+    session::{note_lost, LostList, RecordingSession, Segment, SegmentSender, SessionObserver, SourceKind, FLUSH},
 };
 use fid_capture::track::sample;
 use fid_capture_video::encode::MAX_SEGMENT_BYTES;
@@ -30,7 +30,13 @@ use fid_project::uuid_v7;
 use fid_project_cmd::SharedSource;
 use fid_store::{cas::PutOpts, Store};
 use fid_types::{CommandId, Digest, PrincipalKind};
-use fid_view_defs::capture::{ATTACH_SEGMENT, ATTACH_TRACK, GET_RECORDING_STATUS, START_RECORDING, STOP_RECORDING};
+use fid_view_defs::capture::{
+    ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
+    STOP_RECORDING, TAKE_SCREENSHOT,
+};
+/// Commands of a person whose result may say `unattached`.
+const SAYS_MISSING: [&str; 6] =
+    [START_RECORDING, STOP_RECORDING, GET_RECORDING_STATUS, TAKE_SCREENSHOT, RENDER_ANIMATION, EXPORT_MEDIA];
 use std::{
     collections::BTreeMap,
     fmt,
@@ -38,8 +44,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What an observer still sends after its recording stopped.
-struct Rest {
+/// What an observer sends for a recording, until it is done.
+struct Feed {
     recording: String,
     source: SourceKind,
     segments: Receiver<Segment>,
@@ -65,16 +71,15 @@ pub struct Live {
     pub(crate) flag: Arc<RecordingFlag>,
     observers: Vec<Arc<dyn SessionObserver>>,
     store: Arc<OnceLock<Weak<Store>>>,
-    /// Observers that were not done when a recording stopped, with its ID.
-    late: Arc<Mutex<Vec<Rest>>>,
+    /// Of the running recording, and of those before it whose observers were not done in time.
+    feeds: Arc<Mutex<Vec<Feed>>>,
     held: Arc<Mutex<Vec<Held>>>,
     /// The recording that runs in this process, from the entry of its start to that of its stop.
     session: Arc<Mutex<Option<RecordingSession>>>,
     /// The recording whose observers have been told to stop. They are told once. While its stop entry
     /// is not written it is neither active nor over.
     stopping: Arc<Mutex<Option<String>>>,
-    /// Segments that are gone, by recording: refused for what they are, or over the bound above.
-    lost: Arc<Mutex<Vec<(String, String)>>>,
+    lost: LostList,
 }
 impl fmt::Debug for Live {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -94,7 +99,11 @@ impl Live {
     fn begin(&self, session: &RecordingSession) {
         self.flag.set_recording(true, Some(&session.id));
         *locked(&self.session) = Some(session.clone());
-        self.taking_part().for_each(|o| o.started(session));
+        for o in self.observers.iter().filter(|o| session.sources.contains(&o.source())) {
+            let (out, segments) = SegmentSender::new(&session.id, &self.lost);
+            locked(&self.feeds).push(Feed { recording: session.id.clone(), source: o.source(), segments });
+            o.started(session, out);
+        }
     }
     /// The observers of the sources that the running recording has.
     fn taking_part(&self) -> impl Iterator<Item = &Arc<dyn SessionObserver>> {
@@ -257,11 +266,28 @@ impl Session {
         if self.live.runs(&session) && self.policy.current().mandated() {
             return Err(mandated());
         }
-        Ok(obj([
-            ("recording_id", text(&session.id)),
-            ("segments", V::Arr(attached(view.project_events(), &session.id))),
-            ("stopped_mono_ns", text(&crate::host_time().mono_ns.to_string())),
-        ]))
+        let mut out = BTreeMap::from([
+            ("recording_id".to_owned(), text(&session.id)),
+            ("segments".to_owned(), V::Arr(attached(view.project_events(), &session.id))),
+            ("stopped_mono_ns".to_owned(), text(&crate::host_time().mono_ns.to_string())),
+        ]);
+        // What the entry does not list as missing, nobody can find out later.
+        let lost = locked(&self.live.lost);
+        let missing = lost
+            .iter()
+            .filter(|l| l.recording == session.id)
+            .map(|l| obj([("source", text(&l.source)), ("seq", V::Num(l.seq.into())), ("why", text(&l.why))]));
+        let missing: Vec<_> = missing.collect();
+        if !missing.is_empty() {
+            out.insert("missing".into(), V::Arr(missing));
+        }
+        let feeds = locked(&self.live.feeds);
+        let unfinished = feeds.iter().filter(|f| f.recording == session.id).map(|f| text(f.source.as_str()));
+        let unfinished: Vec<_> = unfinished.collect();
+        if !unfinished.is_empty() {
+            out.insert("unfinished".into(), V::Arr(unfinished));
+        }
+        Ok(V::Obj(out))
     }
 
     fn status(&self, view: &dyn StateView) -> V {
@@ -345,7 +371,7 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
     let command = asked.command.as_str();
     // With every call, so that a crash costs no more than what was finished since the last one.
     if !asked.dry_run {
-        live.collect();
+        live.take(Instant::now());
         live.settle(port, matches!(command, STOP_RECORDING | GET_RECORDING_STATUS));
     }
     if command == STOP_RECORDING && !asked.dry_run {
@@ -359,15 +385,9 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
         if let Some(recording) = live.flag.recording_id() {
             let told = locked(&live.stopping).replace(recording.clone());
             if told.as_ref() != Some(&recording) {
-                let rest = live.taking_part().map(|o| Rest {
-                    recording: recording.clone(),
-                    source: o.source(),
-                    segments: o.stopping(&recording),
-                });
-                let rest: Vec<_> = rest.collect();
-                locked(&live.late).extend(rest);
+                live.taking_part().for_each(|o| o.stopping(&recording));
             }
-            live.wait(Instant::now() + FLUSH);
+            live.take(Instant::now() + FLUSH);
             live.settle(port, true);
             // The entry of the stop would meet the same full disk. A commit that fails half way
             // closes the bus for good, and with it the way to keep these segments.
@@ -396,43 +416,33 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
             _ => {}
         }
     }
-    if asked.dry_run || !matches!(command, STOP_RECORDING | GET_RECORDING_STATUS) {
+    // Only the capture commands have a place for it in their answers.
+    if asked.dry_run || !SAYS_MISSING.contains(&command) {
         return reply;
     }
     live.report(reply)
 }
 
 impl Live {
-    /// Takes what the observers have finished.
-    fn collect(&self) {
-        if let Some(recording) = self.flag.recording_id() {
-            for segment in self.taking_part().flat_map(|o| o.ready()) {
-                self.hold(&recording, segment);
-            }
-        }
-        self.wait(Instant::now());
-    }
-
-    /// Takes what stopped observers still send, until the deadline. Who is not done stays in `late`.
-    fn wait(&self, deadline: Instant) {
+    /// Takes what the observers have finished until the deadline, or until all are done.
+    fn take(&self, deadline: Instant) {
         use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-        let mut late = std::mem::take(&mut *locked(&self.late));
-        late.retain(|rest| loop {
-            match rest.segments.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(segment) => self.hold(&rest.recording, segment),
+        let mut feeds = std::mem::take(&mut *locked(&self.feeds));
+        feeds.retain(|feed| loop {
+            match feed.segments.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(segment) => self.hold(&feed.recording, segment),
                 Err(Disconnected) => return false,
                 Err(Timeout) => return true,
             }
         });
-        locked(&self.late).append(&mut late);
+        locked(&self.feeds).append(&mut feeds);
     }
 
     fn hold(&self, recording: &str, segment: Segment) {
         let mut held = locked(&self.held);
-        let bytes: usize = held.iter().map(|h| size(&h.segment)).sum();
-        if bytes + size(&segment) > MAX_HELD_BYTES {
-            let why = format!("{} was dropped: too much is waiting to be stored", name(&segment));
-            locked(&self.lost).push((recording.to_owned(), why));
+        let bytes: usize = held.iter().map(|h| h.segment.bytes()).sum();
+        if bytes + segment.bytes() > MAX_HELD_BYTES {
+            note_lost(&self.lost, recording, &segment, "too much is waiting to be stored");
             return;
         }
         held.push(Held {
@@ -455,8 +465,7 @@ impl Live {
             match attach(port, self, &h.recording, &h.segment) {
                 Ok(()) => {}
                 Err(Refused::Segment(why)) => {
-                    let why = format!("{} was refused: {why}", name(&h.segment));
-                    locked(&self.lost).push((h.recording, why));
+                    note_lost(&self.lost, &h.recording, &h.segment, &why);
                 }
                 Err(Refused::Now(why)) => {
                     h.why = why;
@@ -467,40 +476,26 @@ impl Live {
         }
     }
 
-    /// Adds to the answer what is not in the journal, each with its recording. What is lost is said
-    /// once a recording is over and then forgotten; the journal has its gap.
+    /// Adds to the answer what is not in the journal, each with its recording. A loss is said again
+    /// until its recording is over, whose stop entry lists it, and then once more.
     fn report(&self, reply: ApiReply) -> ApiReply {
         let running = self.flag.recording_id();
         let said = !matches!(reply, ApiReply::Failed(_));
         let mut why: Vec<String> = Vec::new();
-        locked(&self.lost).retain(|(recording, what)| {
-            why.push(format!("recording {recording}: {what}"));
-            !said || running.as_ref() == Some(recording)
+        locked(&self.lost).retain(|l| {
+            why.push(format!("recording {}: {} segment {} is lost: {}", l.recording, l.source, l.seq, l.why));
+            !said || running.as_ref() == Some(&l.recording)
         });
-        why.extend(
-            locked(&self.held)
-                .iter()
-                .map(|h| format!("recording {}: {} waits: {}", h.recording, name(&h.segment), h.why)),
-        );
-        why.extend(locked(&self.late).iter().map(|r| {
-            let source = r.source.as_str();
-            format!("recording {}: {source} has not finished; the rest is lost if the program ends now", r.recording)
+        why.extend(locked(&self.held).iter().map(|h| {
+            let (source, seq) = (h.segment.source(), h.segment.seq());
+            format!("recording {}: {source} segment {seq} waits: {}", h.recording, h.why)
+        }));
+        let late = |f: &&Feed| running.as_ref() != Some(&f.recording) || self.stops(&f.recording);
+        why.extend(locked(&self.feeds).iter().filter(late).map(|f| {
+            let source = f.source.as_str();
+            format!("recording {}: {source} has not finished; the rest is lost if the program ends now", f.recording)
         }));
         unattached(reply, &why)
-    }
-}
-
-/// How messages name a segment.
-fn name(s: &Segment) -> String {
-    match s {
-        Segment::Video { source, seq, .. } => format!("{source} segment {seq}"),
-        Segment::Track { viewport, segment } => format!("view track {viewport} segment {}", segment.seq),
-    }
-}
-fn size(s: &Segment) -> usize {
-    match s {
-        Segment::Video { webm, manifest, .. } => webm.len() + manifest.len(),
-        Segment::Track { segment, .. } => segment.bytes.len(),
     }
 }
 

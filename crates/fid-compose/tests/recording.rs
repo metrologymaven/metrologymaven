@@ -7,7 +7,7 @@ use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
 use fid_capture::rec::policy::{Permission, Policy, Recording, RecordingPolicy};
-use fid_capture::rec::session::{RecordingSession, Segment, SessionObserver, SourceKind};
+use fid_capture::rec::session::{RecordingSession, Segment, SegmentSender, SessionObserver, SourceKind, FEED};
 use fid_capture::track::sample::{Sampler, INTERVAL_NS};
 use fid_capture_video::encode::{EncodeParams, Preset, TimedFrame};
 use fid_capture_video::pipe::{Finished, FrameMeta, PushError, SegmentWriter, Sink, Source, StopReason, VideoPipeline};
@@ -16,7 +16,7 @@ use fid_geo_cmd::scan_def::text;
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
 use std::path::Path;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 
 const START: &str = "capture.start_recording@1";
 const STOP: &str = "capture.stop_recording@1";
@@ -28,10 +28,11 @@ struct Fake {
     kind: SourceKind,
     told: Mutex<Vec<String>>,
     keyframes: u64,
+    out: Mutex<Option<SegmentSender>>,
 }
 impl Fake {
     fn new(kind: SourceKind, keyframes: u64) -> Arc<Self> {
-        Arc::new(Self { kind, told: Mutex::default(), keyframes })
+        Arc::new(Self { kind, told: Mutex::default(), keyframes, out: Mutex::default() })
     }
     fn told(&self) -> Vec<String> {
         self.told.lock().unwrap().iter().map(|t| t.split(' ').next().unwrap().to_owned()).collect()
@@ -41,12 +42,13 @@ impl SessionObserver for Fake {
     fn source(&self) -> SourceKind {
         self.kind
     }
-    fn started(&self, session: &RecordingSession) {
+    fn started(&self, session: &RecordingSession, out: SegmentSender) {
         self.told.lock().unwrap().push(format!("started {}", session.id));
+        *self.out.lock().unwrap() = Some(out);
     }
-    fn stopping(&self, recording: &str) -> mpsc::Receiver<Segment> {
+    fn stopping(&self, recording: &str) {
         self.told.lock().unwrap().push(format!("stopping {recording}"));
-        let (send, receive) = mpsc::channel();
+        let out = self.out.lock().unwrap().take().unwrap();
         let mut sampler = Sampler::new(recording.into(), "main".into(), 0);
         let mut segments = vec![];
         for i in 0..self.keyframes {
@@ -55,9 +57,8 @@ impl SessionObserver for Fake {
         }
         segments.extend(sampler.finish().unwrap());
         for segment in segments {
-            send.send(Segment::Track { viewport: "main".into(), segment }).unwrap();
+            assert!(out.send(Segment::Track { viewport: "main".into(), segment }));
         }
-        receive
     }
 }
 
@@ -162,23 +163,26 @@ fn ac1_ac5_a_person_records_and_the_stop_lists_every_segment() {
 }
 
 /// Hands on what the pipeline finishes.
-struct Send(mpsc::Sender<Segment>);
+struct Send(SegmentSender);
 impl Sink for Send {
     fn attach(&mut self, s: &Finished) -> Result<(), StopReason> {
         let (webm, manifest) = (s.webm.clone(), s.manifest.clone());
         let segment = Segment::Video { source: Source::Viewport.as_str(), seq: s.seq, webm, manifest };
-        self.0.send(segment).map_err(|_| StopReason::NotAttached)
+        self.0.send(segment).then_some(()).ok_or(StopReason::NotAttached)
     }
 }
 /// A viewport that has shown 25 s at 30 frames a second when the recording stops.
-struct Screen;
+#[derive(Default)]
+struct Screen(Mutex<Option<SegmentSender>>);
 impl SessionObserver for Screen {
     fn source(&self) -> SourceKind {
         SourceKind::ViewportVideo
     }
-    fn started(&self, _: &RecordingSession) {}
-    fn stopping(&self, recording: &str) -> mpsc::Receiver<Segment> {
-        let (send, receive) = mpsc::channel();
+    fn started(&self, _: &RecordingSession, out: SegmentSender) {
+        *self.0.lock().unwrap() = Some(out);
+    }
+    fn stopping(&self, recording: &str) {
+        let send = self.0.lock().unwrap().take().unwrap();
         let params = EncodeParams { width: 2, height: 2, preset: Preset::Realtime, fps_hint: 30, threads: 1 };
         let writer = SegmentWriter::new(Times::default(), params, recording.into(), Source::Viewport);
         let mut pipeline = VideoPipeline::start(writer, Send(send)).unwrap();
@@ -190,7 +194,6 @@ impl SessionObserver for Screen {
             }
         }
         assert_eq!(pipeline.stop().1, None);
-        receive
     }
 }
 
@@ -199,7 +202,7 @@ impl SessionObserver for Screen {
 fn a_25_second_video_is_attached_as_three_segments() {
     let base = temp_dir("recording-video");
     let dir = new_project(&base);
-    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Screen));
+    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Screen::default()));
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -282,22 +285,24 @@ fn an_interrupted_recording_is_reported_and_never_resumed() {
 }
 
 /// Sends segments of which every second one is not what its file says.
-struct Liar;
+#[derive(Default)]
+struct Liar(Mutex<Option<SegmentSender>>);
 impl SessionObserver for Liar {
     fn source(&self) -> SourceKind {
         SourceKind::ViewTrack
     }
-    fn started(&self, _: &RecordingSession) {}
-    fn stopping(&self, recording: &str) -> mpsc::Receiver<Segment> {
-        let (send, receive) = mpsc::channel();
+    fn started(&self, _: &RecordingSession, out: SegmentSender) {
+        *self.0.lock().unwrap() = Some(out);
+    }
+    fn stopping(&self, recording: &str) {
+        let out = self.0.lock().unwrap().take().unwrap();
         for (i, name) in ["another recording", recording, "a third", recording].into_iter().enumerate() {
             let viewport = format!("view {i}");
             let mut sampler = Sampler::new(name.into(), viewport.clone(), 0);
             sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
             let segment = sampler.finish().unwrap().unwrap();
-            send.send(Segment::Track { viewport, segment }).unwrap();
+            assert!(out.send(Segment::Track { viewport, segment }));
         }
-        receive
     }
 }
 /// The stop is done, so a caller must not take it for undone and repeat it.
@@ -305,7 +310,7 @@ impl SessionObserver for Liar {
 fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     let base = temp_dir("recording-unattached");
     let dir = new_project(&base);
-    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Liar));
+    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Liar::default()));
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -318,6 +323,13 @@ fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     assert!(matches!(&stopped["segments"], V::Arr(kept) if kept.len() == 2), "{stopped:?}");
     let V::Str(why) = &stopped["unattached"] else { panic!("{stopped:?}") };
     assert_eq!(why.matches("says something else").count(), 2, "{why}");
+    // The journal says it for good: the stop entry lists both, and the check shows them as gaps.
+    let V::Arr(missing) = &stopped["missing"] else { panic!("{stopped:?}") };
+    let of: Vec<_> = missing.iter().map(|m| text_at(m, &["source"]).unwrap()).collect();
+    assert_eq!(of, ["view_track:view 0", "view_track:view 2"]);
+    let check = obj(&[("recording", stopped["recording_id"].clone())]);
+    let V::Arr(gaps) = result(send(&mut t, "capture.verify_media@1", check))["gaps"].clone() else { panic!() };
+    assert_eq!(gaps.iter().map(|g| text_at(g, &["source"]).unwrap()).collect::<Vec<_>>(), of);
     // Said once. A later recording is not blamed for it, and neither is an idle project.
     let status = result(send(&mut t, STATUS, obj(&[])));
     assert_eq!((&status["active"], status.get("unattached")), (&V::Bool(false), None));
@@ -342,7 +354,7 @@ fn a_segment_that_cannot_be_stored_waits_and_is_attached_later() {
     let said = format!("{stopped:?}");
     assert_eq!(stopped.outcome, Outcome::Failed, "{said}");
     assert!(
-        said.contains("StopWaits") && said.contains("view track main segment 0 waits: it cannot be stored"),
+        said.contains("StopWaits") && said.contains("view_track:main segment 0 waits: it cannot be stored"),
         "{said}"
     );
     std::fs::remove_file(&tmp).unwrap();
@@ -362,19 +374,20 @@ fn a_segment_that_cannot_be_stored_waits_and_is_attached_later() {
 }
 
 /// Sends a segment that is too large to be read back, for a recording that it is not part of or is.
-struct Huge(SourceKind);
+struct Huge(SourceKind, Mutex<Option<SegmentSender>>);
 impl SessionObserver for Huge {
     fn source(&self) -> SourceKind {
         self.0
     }
-    fn started(&self, _: &RecordingSession) {}
-    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
+    fn started(&self, _: &RecordingSession, out: SegmentSender) {
+        *self.1.lock().unwrap() = Some(out);
+    }
+    fn stopping(&self, _: &str) {
         let bytes = vec![b' '; fid_capture::track::sample::MAX_SEGMENT_BYTES + 1];
         let digest = fid_types::Digest::from_bytes([0; 32]);
         let segment = fid_capture::track::sample::TrackSegment { seq: 0, bytes, digest };
-        let (send, receive) = mpsc::channel();
-        send.send(Segment::Track { viewport: "main".into(), segment }).unwrap();
-        receive
+        let out = self.1.lock().unwrap().take().unwrap();
+        assert!(out.send(Segment::Track { viewport: "main".into(), segment }));
     }
 }
 #[test]
@@ -383,8 +396,8 @@ fn a_segment_that_can_never_be_attached_does_not_hold_up_the_stop() {
     let dir = new_project(&base);
     let composition = Composition::workspace()
         .unwrap()
-        .with_recording_observer(Arc::new(Huge(SourceKind::ViewTrack)))
-        .with_recording_observer(Arc::new(Huge(SourceKind::ViewportVideo)));
+        .with_recording_observer(Arc::new(Huge(SourceKind::ViewTrack, Mutex::default())))
+        .with_recording_observer(Arc::new(Huge(SourceKind::ViewportVideo, Mutex::default())));
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -402,12 +415,44 @@ fn a_segment_that_can_never_be_attached_does_not_hold_up_the_stop() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The person is away while a source goes on: what waits is bounded, and what did not fit is said at the
+/// next capture command and in the journal.
+#[test]
+fn an_idle_person_costs_segments_but_neither_memory_nor_silence() {
+    let base = temp_dir("recording-idle");
+    let dir = new_project(&base);
+    let slow = Arc::new(Slow::default());
+    let composition = Composition::workspace().unwrap().with_recording_observer(slow.clone());
+    let roots = roots("work", "export", &base);
+    let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let id = result(send(&mut t, START, sources(&["view_track"])))["recording_id"].clone();
+    let V::Str(recording) = &id else { panic!() };
+    let out = slow.0.lock().unwrap().take().unwrap();
+    // One waits already, from the start.
+    let kept: Vec<bool> = (0..FEED + 2).map(|i| out.send(track_segment(recording, &format!("view {i}")))).collect();
+    assert_eq!(kept.iter().filter(|k| **k).count(), FEED - 1);
+    send(&mut t, READ, obj(&[]));
+    assert!(out.send(track_segment(recording, "view after")), "there is room again");
+    // A capture command that fails for its own reason says it as well.
+    let failed = send(&mut t, "capture.take_screenshot@1", obj(&[("width", V::Num(1.)), ("height", V::Num(1.))]));
+    assert!(format!("{failed:?}").contains("is lost: the program did not store"), "{failed:?}");
+    drop(out);
+    let stopped = result(send(&mut t, STOP, obj(&[])));
+    assert!(matches!(&stopped["missing"], V::Arr(m) if m.len() == 3), "{stopped:?}");
+    let checked = result(send(&mut t, "capture.verify_media@1", obj(&[("recording", id.clone())])));
+    assert!(matches!(&checked["gaps"], V::Arr(g) if g.len() == 3), "{checked:?}");
+    assert!(matches!(&checked["segments"], V::Arr(g) if g.len() == FEED + 1), "{checked:?}");
+    drop(t);
+    drop(dir);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// Finishes one segment while it records, and a second one only long after the stop.
 #[derive(Default)]
-struct Slow {
-    ready: Mutex<Vec<Segment>>,
-    late: Mutex<Option<mpsc::Sender<Segment>>>,
-}
+struct Slow(Mutex<Option<SegmentSender>>);
 fn track_segment(recording: &str, viewport: &str) -> Segment {
     let mut sampler = Sampler::new(recording.into(), viewport.into(), 0);
     sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
@@ -417,17 +462,11 @@ impl SessionObserver for Slow {
     fn source(&self) -> SourceKind {
         SourceKind::ViewTrack
     }
-    fn started(&self, session: &RecordingSession) {
-        self.ready.lock().unwrap().push(track_segment(&session.id, "early"));
+    fn started(&self, session: &RecordingSession, out: SegmentSender) {
+        assert!(out.send(track_segment(&session.id, "early")));
+        *self.0.lock().unwrap() = Some(out);
     }
-    fn ready(&self) -> Vec<Segment> {
-        std::mem::take(&mut *self.ready.lock().unwrap())
-    }
-    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
-        let (send, receive) = mpsc::channel();
-        *self.late.lock().unwrap() = Some(send);
-        receive
-    }
+    fn stopping(&self, _: &str) {}
 }
 #[test]
 fn a_source_that_does_not_finish_in_time_is_named_and_its_segment_comes_later() {
@@ -449,9 +488,10 @@ fn a_source_that_does_not_finish_in_time_is_named_and_its_segment_comes_later() 
     assert!((4..20).contains(&from.elapsed().as_secs()), "waits its five seconds and no longer");
     assert!(matches!(&stopped["segments"], V::Arr(s) if s.len() == 1));
     assert!(matches!(&stopped["unattached"], V::Str(s) if s.contains("view_track has not finished")), "{stopped:?}");
+    assert_eq!(stopped["unfinished"], V::Arr(vec![text("view_track")]));
     let V::Str(recording) = &id else { panic!() };
-    let sender = slow.late.lock().unwrap().take().unwrap();
-    sender.send(track_segment(recording, "late")).unwrap();
+    let sender = slow.0.lock().unwrap().take().unwrap();
+    assert!(sender.send(track_segment(recording, "late")));
     drop(sender);
     let status = result(send(&mut t, STATUS, obj(&[])));
     assert_eq!((&status["active"], status.get("unattached")), (&V::Bool(false), None), "{status:?}");

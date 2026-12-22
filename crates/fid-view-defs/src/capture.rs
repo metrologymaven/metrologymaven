@@ -210,6 +210,7 @@ fn screenshot() -> Spec {
         result: record(
             &["image_digest", "manifest_digest", "mono_ns"],
             [
+                ("unattached", unattached()),
                 ("image_digest", field("string", "SHA-256 of the stored PNG.")),
                 ("manifest_digest", field("string", "SHA-256 of the image manifest.")),
                 ("mono_ns", field("string", "Monotonic time of the journal's clock, in nanoseconds.")),
@@ -293,6 +294,7 @@ fn start() -> Spec {
         result: record(
             &["recording_id", "sources", "started_mono_ns"],
             [
+                ("unattached", unattached()),
                 ("recording_id", id()),
                 ("sources", sources(1.)),
                 ("viewport", field("string", "Viewport that is recorded.")),
@@ -323,6 +325,32 @@ fn stop() -> Spec {
                 (
                     "segments",
                     obj([("type", s("array")), ("items", field("string", "SHA-256 of an attached segment."))]),
+                ),
+                (
+                    "missing",
+                    obj([
+                        ("type", s("array")),
+                        ("description", s("Segments that were recorded and lost.")),
+                        (
+                            "items",
+                            record(
+                                &["source", "seq", "why"],
+                                [
+                                    ("source", field("string", "What was recorded.")),
+                                    ("seq", count(0., 4_294_967_295., "Position in the recording.")),
+                                    ("why", field("string", "Why it is lost.")),
+                                ],
+                            ),
+                        ),
+                    ]),
+                ),
+                (
+                    "unfinished",
+                    obj([
+                        ("type", s("array")),
+                        ("description", s("Sources that did not finish in time. Their last segments may follow.")),
+                        ("items", field("string", "Source.")),
+                    ]),
                 ),
                 ("unattached", unattached()),
                 ("stopped_mono_ns", field("string", "Monotonic stop time of the journal's clock, in nanoseconds.")),
@@ -439,22 +467,25 @@ fn export() -> Spec {
         ),
         result: record(
             &["files"],
-            [(
-                "files",
-                obj([
-                    ("type", s("array")),
-                    (
-                        "items",
-                        record(
-                            &["name", "digest"],
-                            [
-                                ("name", field("string", "File name in the root.")),
-                                ("digest", field("string", "SHA-256 of the file.")),
-                            ],
+            [
+                ("unattached", unattached()),
+                (
+                    "files",
+                    obj([
+                        ("type", s("array")),
+                        (
+                            "items",
+                            record(
+                                &["name", "digest"],
+                                [
+                                    ("name", field("string", "File name in the root.")),
+                                    ("digest", field("string", "SHA-256 of the file.")),
+                                ],
+                            ),
                         ),
-                    ),
-                ]),
-            )],
+                    ]),
+                ),
+            ],
         ),
     }
 }

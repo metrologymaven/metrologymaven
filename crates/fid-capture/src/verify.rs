@@ -12,6 +12,8 @@ const ATTACH: [&str; 2] = ["capture.attach_segment", "capture.attach_track_segme
 const MAX_GAPS: usize = 100_000;
 /// The command that makes a video of its own.
 const ANIMATION: &str = "capture.render_animation";
+/// The command whose entry lists what a recording lost.
+const STOP: &str = "capture.stop_recording";
 /// Source of a view-track segment, whose entry names a viewport instead.
 const TRACK: &str = "view_track";
 
@@ -50,7 +52,7 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
                 }
             }
         }
-        if matches!(&entry.header.body, HeaderBody::Command(c) if c.id == ANIMATION) {
+        if matches!(&entry.header.body, HeaderBody::Command(c) if [ANIMATION, STOP].contains(&c.id.as_str())) {
             if let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) {
                 made.extend(events.iter().filter_map(|e| segments_of(e, recording)).flatten());
             }
@@ -105,12 +107,21 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
     Ok(row([("chain", text("ok")), ("segments", V::Arr(segments)), ("gaps", V::Arr(gaps))]))
 }
 
-/// Source and number of the segments of an animation, when it belongs to this recording.
+/// Source and number of the segments that an entry says were made, when it is of this recording.
 fn segments_of(event: &V, recording: &str) -> Option<Vec<(String, u32)>> {
     let V::Obj(event) = event else { return None };
     let V::Obj(body) = event.get("body")? else { return None };
     if body.get("recording_id") != Some(&text(recording)) {
         return None;
+    }
+    // The stop of a recording lists the attached segments as plain digests, and the lost ones here.
+    if let Some(V::Arr(missing)) = body.get("missing") {
+        let named = |m: &V| {
+            let V::Obj(m) = m else { return None };
+            let Some(V::Str(source)) = m.get("source") else { return None };
+            Some((source.clone(), seq_of(m)?))
+        };
+        return Some(missing.iter().filter_map(named).collect());
     }
     let V::Arr(segments) = body.get("segments")? else { return None };
     let number = |s: &V| if let V::Obj(s) = s { seq_of(s) } else { None };

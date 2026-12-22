@@ -660,6 +660,52 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// How a published sequence can be made again by a build without a video encoder. There is no replay
+/// command yet, so this runs the recorded commands: in the same project, with the parameters that the
+/// journal has, every frame and the manifest are the same bytes. In a new project the results are the
+/// same too, but the software draws new IDs, and the legend prints a digest that depends on them.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_recorded_sequence_is_made_again_without_an_encoder() {
+    let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
+        let V::Arr(f) = &m["frames"] else { panic!() };
+        f.iter().map(|f| text_at(f, &["image"]).unwrap()).collect()
+    };
+    let made = [0, 1].map(|i| {
+        let base = temp_dir(&format!("capture-again-{i}"));
+        let dir = new_project(&base);
+        let (_, _, [_, (field, _), _]) = compared(&base);
+        let draw = |legend: bool| {
+            let shown = [("field", text(&field)), ("legend", V::Bool(legend)), ("start_view", text("fit:top"))];
+            let e = send(&mut files(&base), RENDER, turntable(2., &shown));
+            assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+            manifest(&dir, &e)
+        };
+        let (plain, with_legend) = (draw(false), draw(true));
+        // The parameters as the journal has them, by a host that has no encoder.
+        let mut args = vec![];
+        let store = Store::open(&dir, OpenMode::Read).unwrap();
+        fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+            if matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "capture.render_animation") {
+                args.push(e.payload.values[&fid_journal::Field::Args].clone());
+            }
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        drop(store);
+        assert_eq!(args.len(), 2);
+        assert!(args.iter().all(|a| matches!(a, V::Obj(a) if !a.contains_key("video_fps"))));
+        let again = send(&mut files(&base), RENDER, args.remove(1));
+        assert_eq!(manifest(&dir, &again), with_legend);
+        std::fs::remove_dir_all(base).unwrap();
+        (images(&plain), images(&with_legend), with_legend["legend"].clone().into_rows())
+    });
+    let [(plain, legend, rows), (plain_2, legend_2, rows_2)] = made;
+    assert_eq!((plain, rows), (plain_2, rows_2), "the same geometry, colours and counts");
+    assert_ne!(legend, legend_2, "the digest of the result is printed in the legend");
+}
+
 trait Rows {
     fn into_rows(self) -> V;
 }
