@@ -40,7 +40,8 @@
 //! **Finalising** (REQ-005, [`finalise`]). The run branch's head is read first (no head: the
 //! Run entity was never written, `not_found`), then the Run entity; if its outcome is no
 //! longer `pending` the call is `already_final` and nothing is written. Otherwise
-//! `project.finalise_run@1` `{"outcome": <outcome>, "run": "<run_id>"}` is committed on the run
+//! `project.finalise_run@1` `{"outcome": <outcome>, "run": "<run_id>"}`, with the steps the run sent
+//! ([`crate::steps`]) and the files it read without naming them, is committed on the run
 //! branch with `expected_head` set to the head read before the entity, so any commit to the run
 //! branch after that read (another finalisation included) makes the bus refuse this one. That
 //! guard holds only as far as the bus enforces `expected_head` and the (not yet defined)
@@ -60,8 +61,11 @@
 //! Determinism D0 apart from the run ID and the branch name derived from it. No floating
 //! point, no clock, no randomness.
 
+use crate::exec::retarget::StepKey;
+use crate::play::said::Said;
 use crate::prepare::RunPlan;
 use crate::record::{run_branch, Outcome, RunRecord};
+use crate::steps::SentStep;
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason};
 use fid_bus::handler::EntityId;
 use fid_bus::principal::{Principal, PrincipalRef};
@@ -70,13 +74,14 @@ use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::Uuid7;
-use fid_types::CommandId;
-use std::collections::BTreeMap;
+use fid_types::{CommandId, Digest};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The command that creates the run branch.
 pub const CREATE_BRANCH_COMMAND: &str = "journal.create_branch@1";
-/// The command that writes the Run entity as the run branch's first entry.
+/// The command that writes the Run entity as the run branch's first entry, on a bus that does not
+/// override [`RunBus::start_run`].
 pub const CREATE_RUN_COMMAND: &str = "project.create_run@1";
 /// The command that writes the Run entity's final outcome.
 pub const FINALISE_RUN_COMMAND: &str = "project.finalise_run@1";
@@ -98,8 +103,53 @@ pub trait RunBus {
     fn branch_head(&self, branch: &str) -> Result<Option<EntryHash>, BusError>;
     /// The Run entity of run `run_id` as committed on `branch`, if any.
     fn run_record(&self, branch: &str, run_id: Uuid7) -> Result<Option<RunRecord>, BusError>;
-    /// Runs `inv` through the bus under `principal`, committed on exactly `branch` (trait docs).
+    /// Runs `inv` through the bus under `principal`, committed on exactly `branch` (trait docs). A
+    /// committed result carries the events of its entry.
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError>;
+
+    /// Every identity ([`fid_program::interp::links`]) in the commands that lead to the head the
+    /// run's branch starts from: read once when a run starts, so that [`crate::execute_run`] can
+    /// tell what the run made from what was there. What only another branch holds is not there, and
+    /// counts as new: an importer gives the same file the same ID on every branch.
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError>;
+
+    /// The file whose content is not the one the run recorded, or that could not be opened, if the start or a
+    /// step was refused one since this was asked last: the code and the message.
+    fn refused_file(&self) -> Option<(&'static str, String)>;
+
+    /// The files that steps of the run read although its record does not name them. The default knows none.
+    fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
+        Vec::new()
+    }
+
+    /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
+    /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
+    /// bus commits `program.run@1` with the run's parameters instead (decision D-081): its
+    /// `RunStarted` event is the Run entity ([`crate::ledger`]).
+    fn start_run(&self, principal: &Principal, branch: &str, record: &RunRecord) -> Result<CommandResult, BusError> {
+        let id = CommandId::parse(CREATE_RUN_COMMAND)
+            .map_err(|_| BusError::Internal(InternalReason::InvariantViolated, Detail::new("command id")))?;
+        let mut inv = Invocation::new(id, obj([("record", record.to_value())]));
+        inv.expected_head = Some(GENESIS_PREV);
+        self.execute(principal, branch, &inv)
+    }
+}
+
+/// A file that a step read, and that neither the program nor the run's record names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnrecordedFile {
+    pub handle: String,
+    pub digest: Digest,
+    /// The step that read it.
+    pub step: String,
+}
+
+impl UnrecordedFile {
+    /// `{"digest", "handle", "step"}`.
+    pub fn to_value(&self) -> CValue {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        obj([("digest", text(self.digest.as_str())), ("handle", text(&self.handle)), ("step", text(&self.step))])
+    }
 }
 
 /// The step of [`open_run_target`] that failed.
@@ -293,18 +343,29 @@ impl RunTarget {
         self.send(bus, inv)
     }
 
+    /// Commits an operator's answer ([`crate::play::answer`]) to the run branch. It is no step, and
+    /// no step can send it: [`step_allowed`] refuses the command.
+    pub(crate) fn answer(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<EntryHash, ExecError> {
+        if inv.command.as_str() != crate::play::answer::ANSWER_STEP {
+            return Err(ExecError::CommandNotAllowed { command: inv.command.as_str().to_owned() });
+        }
+        committed(self.send(bus, inv)?).map_err(|e| {
+            ExecError::Bus(BusError::Internal(fid_bus::error::InternalReason::HandlerFailed, Detail::new(e)))
+        })
+    }
+
     fn send(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<CommandResult, ExecError> {
         bus.execute(&self.principal, self.branch.as_str(), inv).map_err(ExecError::Bus)
     }
 }
 
 /// Whether a run step may issue `command` through [`RunTarget::commit`]: never a `journal.*`
-/// command (branch creation, protection, co-editing, promotion and its requests) nor one of
-/// the two Run entity writes of this module, at any major version.
+/// command (branch creation, protection, co-editing, promotion and its requests), nor a
+/// `program.*` or `script.*` command (a run neither starts another run nor changes programs), nor
+/// a write of a Run entity or a batch record, at any major version. `program.check@1` refuses the
+/// same commands.
 pub fn step_allowed(command: &CommandId) -> bool {
-    let name = command.name();
-    let entity_write = [CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND].iter().any(|c| c.split('@').next() == Some(name));
-    !(name.starts_with("journal.") || entity_write)
+    fid_program::check::run_may_issue(command.name())
 }
 
 fn command(id: &str) -> Result<CommandId, &'static str> {
@@ -380,11 +441,8 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
     // 4. Run entity, the branch's first entry.
     let stage = SetupStage::RunEntity;
     let entity = record.clone().with_branch(name.as_str());
-    let create_run = command(CREATE_RUN_COMMAND).map_err(|w| refused(stage, Some(&name), w))?;
-    let mut inv = Invocation::new(create_run, obj([("record", entity.to_value())]));
-    inv.expected_head = Some(GENESIS_PREV);
     let result =
-        bus.execute(principal, name.as_str(), &inv).map_err(|e| setup(stage, Some(&name), SetupCause::Bus(e)))?;
+        bus.start_run(principal, name.as_str(), &entity).map_err(|e| setup(stage, Some(&name), SetupCause::Bus(e)))?;
     let run_entry = committed(result).map_err(|w| refused(stage, Some(&name), w))?;
 
     Ok(RunTarget { run_id, branch: name, fork_point, run_entity, run_entry, principal: principal.clone() })
@@ -393,6 +451,18 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
+    finalise_with(bus, target, outcome, None, None)
+}
+
+/// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109), and
+/// with why the run failed and at which step.
+pub(crate) fn finalise_with(
+    bus: &dyn RunBus,
+    target: &RunTarget,
+    outcome: FinalOutcome,
+    steps: Option<Result<&[SentStep], &str>>,
+    failure: Option<(&Said, Option<&StepKey>)>,
+) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
     let missing = || {
         ExecError::Bus(BusError::NotFound(
@@ -409,10 +479,34 @@ pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> 
     }
     let id = command(FINALISE_RUN_COMMAND)
         .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
-    let params = obj([
-        ("outcome", CValue::Str(outcome.outcome().as_str().to_owned())),
-        ("run", CValue::Str(target.run_id.to_string())),
+    let mut params = BTreeMap::from([
+        ("outcome".to_owned(), CValue::Str(outcome.outcome().as_str().to_owned())),
+        ("run".to_owned(), CValue::Str(target.run_id.to_string())),
     ]);
+    let files = bus.unrecorded_files();
+    if !files.is_empty() {
+        let files = files.iter().map(UnrecordedFile::to_value).collect();
+        params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
+    }
+    if let Some((why, step)) = failure {
+        // A code with its reason has at most 200 characters; what the interpreter gives is shorter.
+        let code: String = why.code.chars().take(200).collect();
+        let text = |t: &str| CValue::Str(t.to_owned());
+        let failure = BTreeMap::from([
+            ("code".to_owned(), text(&code)),
+            ("step".to_owned(), step.map_or(CValue::Null, |k| text(&k.step_id.to_string()))),
+            ("text".to_owned(), text(&why.text)),
+        ]);
+        params.insert("failure".to_owned(), CValue::Obj(failure));
+    }
+    match steps {
+        Some(Ok(steps)) => {
+            params.insert("steps".to_owned(), CValue::Arr(steps.iter().map(SentStep::to_value).collect()))
+        }
+        Some(Err(why)) => params.insert("steps_missing".to_owned(), CValue::Str(why.chars().take(500).collect())),
+        None => None,
+    };
+    let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);
     let result = target.send(bus, &inv)?;

@@ -9,7 +9,6 @@ use rusqlite::{params_from_iter, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
 pub const COMMAND: &str = "stats.query_results@1";
 pub const CLI: &str = "fid stats query-results";
-pub const MCP: &str = "stats_query_results";
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum QueryError {

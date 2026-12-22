@@ -15,7 +15,7 @@ depends_on: [AUTO.MCP.SESS, AUTO.CTRL.CLIENT]
 cli: [fid mcp, fid mcp --bridge, fid mcp --headless]
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AUTO.MCP.MODES: Bridge, headless and auto modes
@@ -47,7 +47,7 @@ Where an MCP session's commands execute. Bridge mode forwards every tool call to
 
 ## Interfaces
 
-- **Offers:** `fid mcp [--bridge | --headless] [--server <profile>]`.
+- **Offers:** `fid mcp [--bridge | --headless] [--server <profile>] [--tools all|front-door]`.
 - **Consumes:** `AUTO.MCP.SESS`; `AUTO.CTRL.CLIENT`; CORE settings (read); `PLAT` app launch.
 
 ## Decomposition hints

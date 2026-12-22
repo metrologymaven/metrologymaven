@@ -25,7 +25,11 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
     let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| failed("manifest", &e))?;
     let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
     let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
-    parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))
+    let mut tree = parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))?;
+    for (id, _) in crate::unwired_list() {
+        tree.not_available.insert(CommandId::parse(&id).map_err(|e| failed("command tree", &e))?);
+    }
+    Ok(tree)
 }
 
 /// The parameter schema of a command in the manifest in force.
@@ -104,16 +108,29 @@ impl Connector for HostConnector {
         Ok(Box::new(Session { transport, kind: TargetKind::None }))
     }
 
+    fn app(&self) -> Option<fid_ctrl::client::Target> {
+        crate::mcp::app_target()
+    }
+
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
         Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
     }
+}
+
+/// When the holder took the lock, in UTC to the second.
+pub(crate) fn since(h: &fid_store::layout::LockInfo) -> String {
+    fid_journal::stream::format_utc(std::time::Duration::from_secs(h.started)).replace(".000000000Z", "Z")
+}
+
+fn holder_of(h: fid_store::layout::LockInfo) -> Holder {
+    Holder { pid: h.pid, since: since(&h), host: h.host }
 }
 
 fn open_error(e: HostError) -> OpenError {
     match e {
         HostError::Bus(e) => OpenError::Bus(e),
         HostError::Store { code, holder, advice, .. } if code == "locked" || advice.is_some() => {
-            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }), advice }
+            OpenError::Locked { holder: holder.map(holder_of), advice }
         }
         HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
         HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },

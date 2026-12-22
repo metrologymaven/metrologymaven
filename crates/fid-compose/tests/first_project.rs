@@ -13,6 +13,7 @@ mod common;
 use common::{lock_record, temp_dir, text_at};
 use fid_canon::CValue;
 use fid_surface::{Envelope, ErrorCode, Outcome};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -63,6 +64,34 @@ impl Computer {
         self.base.join("etc/fiducial/settings.json")
     }
 
+    /// `fid` on this computer.
+    fn program(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("unshare");
+        command
+            .args(self.unshare)
+            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .arg(self.base.join("etc"))
+            .arg(env!("CARGO_BIN_EXE_fid"))
+            .args(args)
+            .env("HOME", self.base.join("home"));
+        for name in ["FID_PROJECT", "XDG_CONFIG_HOME", "FID_CTRL_RUNTIME_DIR", "FID_CTRL_TOKEN_FILE"] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    /// `fid mcp` with the lines that a client sends: how it ends, its answers and what it says to the person.
+    fn mcp(&self, args: &[&str], lines: &[&str]) -> (i32, String, String) {
+        let mut command = self.program(&[&["mcp"], args].concat());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        // A program that has refused to start reads nothing.
+        let _ = child.stdin.take().unwrap().write_all((lines.join("\n") + "\n").as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let utf8 = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code().unwrap(), utf8(out.stdout), utf8(out.stderr))
+    }
+
     /// One `fid` process; `project` is what `FID_PROJECT` names.
     fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
         let (code, envelope, _) = self.fid_with_messages(project, args);
@@ -71,16 +100,9 @@ impl Computer {
 
     /// Also with what the process wrote to stderr.
     fn fid_with_messages(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope, String) {
-        let out = Command::new("unshare")
-            .args(self.unshare)
-            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
-            .arg(self.base.join("etc"))
-            .arg(env!("CARGO_BIN_EXE_fid"))
-            .args(args)
+        let out = self
+            .program(args)
             .arg("--json")
-            .env_remove("FID_PROJECT")
-            .env_remove("XDG_CONFIG_HOME")
-            .env("HOME", self.base.join("home"))
             .envs(project.map(|p| ("FID_PROJECT", p)))
             .stdin(Stdio::null())
             .output()
@@ -385,4 +407,172 @@ fn machine_settings_that_others_can_change_approve_nothing() {
     std::fs::rename(&real, pc.settings()).unwrap();
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
     pc.done(None, &create);
+}
+
+const HELLO: &str = r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"new","version":"1"}}}"#;
+const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+const CREATE: &str = "fid project create-project --target root:<root id>/<new name>";
+const GUIDE: &str = "docs/cli/connect-an-agent.md";
+
+/// The first minutes of a person who connects an agent: whatever is missing, the program says what to do next.
+#[test]
+fn a_person_who_connects_an_agent_is_told_the_next_step() {
+    let pc = Computer::new("first-agent");
+    assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(GUIDE).exists());
+    let told = |args: &[&str], exit: i32, parts: &[&str]| {
+        let (code, out, err) = pc.mcp(args, &[HELLO]);
+        assert_eq!((code, out.as_str()), (exit, ""), "{args:?}: {err}");
+        for part in parts {
+            assert!(err.contains(part), "{args:?} does not say {part:?}: {err}");
+        }
+    };
+    // The client only knows the name of the program.
+    told(&[], 6, &["no app is running", "fid mcp --project root:<root id>/<project>", GUIDE]);
+    told(&["--bridge"], 6, &["fid mcp --project root:<root id>/<project>", GUIDE]);
+    told(&["--projekt"], 2, &["fid mcp --help"]);
+    told(&["--project", "/home/ada/part"], 3, &["root:<root id>/<path>", GUIDE]);
+    told(
+        &["--project", "root:work/part"],
+        3,
+        &["no folder is approved", "bus.fs_roots", "/etc/fiducial/settings.json"],
+    );
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    told(&["--project", "root:wrok/part"], 3, &["root:wrok is no approved folder", "/etc/fiducial/settings.json"]);
+    told(&["--project", "root:work/part"], 4, &["root:work/part is no project", CREATE]);
+    std::fs::create_dir(work.join("notes")).unwrap();
+    told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
+    told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
+
+    // Without a project the client is told at once, and again when it tries.
+    let call = |tool: &str, args: &str| {
+        format!(r#"{{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#)
+    };
+    let enable = call("tools_enable_tools", r#"{"commands":["project.list_elements@1"]}"#);
+    let list = call("project_list_elements", "{}");
+    let (code, out, _) = pc.mcp(&["--headless"], &[HELLO, READY, &list, &enable, &list]);
+    let answers: Vec<&str> = out.lines().filter(|l| l.contains("\"id\"")).collect();
+    assert_eq!((code, answers.len()), (0, 4), "{out}");
+    assert!(answers[0].contains("No project is open") && answers[0].contains(GUIDE), "{out}");
+    assert!(answers[1].contains("unknown tool: project_list_elements; ") && answers[1].contains("tools_enable_tools"));
+    assert!(answers[3].contains("no project open; a person names one with `--project"), "{out}");
+    let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+    assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
+
+    // As the guide says it, it works, and nothing is said of a missing project.
+    pc.done(None, &["project", "create-project", "--target", "root:work/part", "--label", "Part"]);
+    let (code, out, err) = pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &list]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("o project") && out.contains("\"outcome\":\"computed\""), "{out}");
+}
+
+/// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A
+/// setting of another area is no matter of this command.
+#[test]
+fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
+    let pc = Computer::new("first-setting");
+    let write = |path: &Path, value: &str| {
+        let values = format!(r#"{{"mcp.app_closed_action":"{value}","view.other":1}}"#);
+        std::fs::write(path, format!(r#"{{"format":"fid-settings/1","values":{values}}}"#)).unwrap();
+        mode(path, 0o644);
+    };
+    let user = pc.base.join("home/.config/fiducial");
+    std::fs::create_dir_all(&user).unwrap();
+    let user = user.join("settings.json");
+    write(&user, "headless");
+    assert_eq!(pc.mcp(&[], &[HELLO]).0, 0);
+    for (path, why) in [(&user, "user: invalid_value"), (&pc.settings(), "machine: scope_not_allowed")] {
+        write(&user, "headless");
+        write(path, "alwayss");
+        let (code, out, err) = pc.mcp(&[], &[HELLO]);
+        assert_eq!((code, out.as_str()), (6, ""), "{err}");
+        assert!(err.contains(&format!("setting mcp.app_closed_action in scope {why}")), "{err}");
+        assert!(!err.contains("alwayss") && !err.contains("view.other"), "{err}");
+    }
+}
+
+/// LIFE AC-8 as a user meets it: a project that was written, read and closed is copied into an import
+/// folder and read there. Nothing in the folder changes, and nothing is written.
+#[test]
+fn a_used_project_opens_from_an_import_folder() {
+    let pc = Computer::new("import");
+    let (work, inbox) = (pc.base.join("work"), pc.base.join("in"));
+    pc.approve(&[("work", "export", &work), ("in", "import", &inbox)]);
+    let project = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(project, &["project", "create-part", "--label", "Bracket"]);
+    let (_, there) = pc.done(project, &["project", "list-elements"]);
+    assert!(work.join("p/project.db-wal").exists(), "the case of this test: a read left an empty log");
+    let copied = Command::new("cp").arg("-r").arg(work.join("p")).arg(&inbox).status().unwrap();
+    assert!(copied.success());
+    let files = || {
+        let listed = Command::new("sh")
+            .args(["-c", r#"cd "$0" && find . -type f -exec sha256sum {} + | sort -k2 && find . -type d | sort"#])
+            .arg(inbox.join("p"))
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    let before = files();
+    assert!(before.contains("project.db"));
+    let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:in/p"]);
+    let CValue::Obj(opened) = opened else { panic!("{opened:?}") };
+    assert_eq!(opened.get("read_only"), Some(&CValue::Bool(true)));
+    assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
+    pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
+    assert_eq!(files(), before);
+}
+
+/// A document in an approved folder, as people save one: `--params root:in/<name>.json`.
+#[test]
+fn a_params_document_is_read_from_an_approved_folder_only() {
+    let c = Computer::new("params-file");
+    c.approve(&[("work", "export", &c.base.join("work")), ("in", "import", &c.base.join("in"))]);
+    let put = |name: &str, bytes: &[u8]| std::fs::write(c.base.join(name), bytes).unwrap();
+    let create = ["project", "create-project", "--target", "root:work/p", "--params"];
+    let document = r#"{"label":"Gehäuse Ø 5"}"#;
+
+    // Nothing is made while a document is refused.
+    put("in/latin.json", b"{\"label\":\"Geh\xe4use\"}");
+    let units = |swap: bool| -> Vec<u8> {
+        let pair = |u: u16| if swap { u.to_be_bytes() } else { u.to_le_bytes() };
+        std::iter::once(0xfeff).chain(document.encode_utf16()).flat_map(pair).collect()
+    };
+    put("in/utf16.json", &units(false));
+    put("in/utf16be.json", &units(true));
+    put("in/params.txt", document.as_bytes());
+    put("work/params.json", document.as_bytes());
+    put("home/params.json", document.as_bytes());
+    std::os::unix::fs::symlink(c.base.join("home/params.json"), c.base.join("in/outside.json")).unwrap();
+    std::os::unix::fs::symlink(c.base.join("home"), c.base.join("in/folder")).unwrap();
+    let folder = "a .json file in an approved import folder";
+    for (file, why) in [
+        // `>` in Windows PowerShell 5.1 writes this.
+        ("root:in/utf16.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/utf16be.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/latin.json", "is not valid JSON"),
+        ("root:in/params.txt", folder),
+        ("root:in/none.json", folder),
+        // A folder for writing, one that nobody approved, and ways out of the approved one.
+        ("root:work/params.json", folder),
+        ("root:home/params.json", folder),
+        ("root:in/outside.json", folder),
+        ("root:in/folder/params.json", folder),
+        ("root:in/../home/params.json", ""),
+    ] {
+        let (_, message) = c.refused(None, &[&create[..], &[file]].concat());
+        assert!(message.contains(why), "{file}: {message}");
+        assert!(!message.contains(c.base.to_str().unwrap()), "{message}");
+        assert!(!c.base.join("work/p").exists(), "{file}");
+    }
+
+    // With the byte order mark that Notepad and `Set-Content -Encoding utf8` write; and umlauts arrive.
+    put("in/notepad.json", format!("\u{feff}{}\r\n", document).as_bytes());
+    c.done(None, &[&create[..], &["root:in/notepad.json"]].concat());
+    let projects = c.done(None, &["project", "list-projects"]).1;
+    assert_eq!(text(&items(&projects, "projects")[0], "label"), "Gehäuse Ø 5");
+    // A link that stays in the approved folder leads to an approved file.
+    put("in/plain.json", br#"{"label":"Teil"}"#);
+    std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
+    c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
 }

@@ -267,6 +267,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Capture (VIZ.CAPTURE.REC.POLICY first): recording-policy keys and fail-closed evaluation over fid-store
 # settings (model); viewer because screenshots and video will need fid-render.
 "fid-capture" = "viewer"
+# Kiosk logic without a UI toolkit (VIZ.KIOSK): over fid-program (services) and fid-overlay (viewer).
+"fid-kiosk" = "viewer"
 # App manifest schema, validation and start-up loader (ECO.APPS.MANIFEST.SCHEMA): shared app
 # machinery below the `app` crates; over fid-registry and fid-store (model).
 "fid-app-manifest" = "viewer"

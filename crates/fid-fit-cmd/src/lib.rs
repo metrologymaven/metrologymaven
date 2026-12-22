@@ -549,8 +549,7 @@ impl Handler for FitHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = fid_project_cmd::lock_source(&self.source);
         let made = match &self.command {
             Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
             None => {

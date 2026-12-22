@@ -124,10 +124,15 @@ fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid
         let plan = match tree.stage(&stage) {
             Some(record) if stage != default => {
                 let id = EntityId::new(&record.run().to_string()).map_err(|_| failed("bad run ID"))?;
-                let run = view.entity(&id).ok_or_else(|| failed("a stage has no run"))?;
-                match Container::from_value(run.body).map_err(failed)? {
-                    Container::Run(run) => run.plan,
-                    _ => return Err(failed("a stage has no run")),
+                match view.entity(&id) {
+                    Some(run) => match Container::from_value(run.body).map_err(failed)? {
+                        Container::Run(run) => run.plan,
+                        _ => return Err(failed("a stage has no run")),
+                    },
+                    // The stage of a program run in a project without containers names that run
+                    // (decision D-099): nobody has said for which plan it measures.
+                    None if record.label().as_untrusted_str() == format!("run/{}", record.run()) => default,
+                    None => return Err(failed("a stage has no run")),
                 }
             }
             _ => default,

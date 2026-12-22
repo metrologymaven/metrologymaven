@@ -825,7 +825,9 @@ impl Journal {
     }
 
     /// Verify only the suffix after a previously verified (sequence, hash)
-    /// cursor. Reject gaps and broken links before handing entries to the caller.
+    /// cursor. Reject gaps and broken links before handing entries to the caller, and
+    /// a journal in which the cursor's own entry is gone or another one, also when
+    /// nothing follows it. What lies before the cursor is not read again.
     /// An inclusive upper bound pins a reader to its original snapshot head.
     pub fn visit_verified_range<E>(
         store: &Store,
@@ -843,6 +845,14 @@ impl Journal {
         type GuardedRow = (i64, String, String, String, String, Option<String>, String, Option<Vec<u8>>);
         store
             .read(|conn| {
+                if after.is_some() {
+                    let mut st = conn.prepare("SELECT hash FROM entries WHERE seq = ?1")?;
+                    let mut rows = st.query_map([lower_bound], |r| r.get::<_, String>(0))?;
+                    if rows.next().transpose()?.as_deref() != Some(prev.to_string().as_str()) {
+                        let what = format!("entry {lower}: it is not the one that was read before");
+                        return Ok(Err(JournalError::ChainInvalid(what)));
+                    }
+                }
                 let mut st = conn.prepare(
                     "SELECT seq, hash, stream, branch, kind, prev_hash, \
                             typeof(header), \

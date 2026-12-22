@@ -10,6 +10,8 @@
 //! - puts the program folder of `fid` and `fid-verify` on `PATH`;
 //! - for an app, writes the registration `packaging/registration.toml` names
 //!   (`ECO.REL.PKG.REG`) and offers the app for the project files without taking the default;
+//! - puts an app into the Start menu unless `FID_SHORTCUTS=0` is given, and takes another install folder
+//!   with `INSTALLDIR`, below which each program has its own: the two properties of `PLAT.DEPLOY.SILENT`, the same in every MSI (D-117);
 //! - runs no custom action, so nothing in it can use the network.
 //!
 //! The installer source is generated from `packaging/windows/product.wxs.in` and compiled by the
@@ -35,6 +37,8 @@ use std::process::{Command, ExitCode};
 /// The two scope components and when Windows Installer picks them: it clears `ALLUSERS` in a
 /// per-user install.
 const SCOPES: [(&str, &str); 2] = [("user", "NOT ALLUSERS"), ("machine", "ALLUSERS")];
+/// When an app gets its entry in the Start menu.
+const SHORTCUT: &str = "FID_SHORTCUTS = \"1\"";
 
 /// `rel pkg-win`.
 pub fn cli(args: &[String]) -> ExitCode {
@@ -113,6 +117,9 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     for (scope, condition) in SCOPES {
         writer.scope(b, e, m, win_key, scope, condition)?;
     }
+    if let Some(key) = win_key {
+        writer.shortcut(e, key);
+    }
     let refs: String = writer.refs.iter().map(|r| format!("      <ComponentRef Id=\"{r}\"/>\n")).collect();
 
     let id = |what: &str| code(what).to_string().to_uppercase();
@@ -122,7 +129,15 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     });
     let product = format!("{key}/{}", b.plan.version);
     let folder = pkg::install_dir(ws, "windows", "{local_app_data}/Programs/")?;
-    let slots: [(&str, String); 14] = [
+    // The folder of the program itself, `ProgramDir`, is not in capital letters, so nobody can set it: two
+    // programs never share one, and the removal of one leaves the files of the other.
+    // `Secure`: an administrator's own process hands them on to the installer service.
+    let properties = "    <Property Id=\"INSTALLDIR\" Secure=\"yes\"/>\n    \
+         <Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>";
+    let menu = win_key.map_or("", |_| "\n      <Directory Id=\"ProgramMenuFolder\"/>");
+    let slots: [(&str, String); 16] = [
+        ("PROPERTIES", properties.into()),
+        ("MENU", menu.into()),
         ("GUARD", guard(b, e, win_key)?),
         ("PRODUCT_CODE", id(&format!("product/{product}"))),
         ("PACKAGE_CODE", id(&format!("package/{product}/{hex}"))),
@@ -222,7 +237,10 @@ impl Writer<'_> {
             self.component(depth, format!("c{n}"), path, &body);
         }
         for (name, sub) in &f.folders {
-            let _ = writeln!(self.out, "{pad}<Directory Id=\"d{}\" Name=\"{name}\">", self.folders);
+            // On a removal Windows Installer knows the folders that have files of the package, wherever they
+            // are, and takes others for the usual ones. So what is undone then names the folder of the program.
+            let id = if *name == "bin" && depth == 6 { "BinDir".to_string() } else { format!("d{}", self.folders) };
+            let _ = writeln!(self.out, "{pad}<Directory Id=\"{id}\" Name=\"{name}\">");
             self.folders += 1;
             self.folder(sub, depth + 1);
             let _ = writeln!(self.out, "{pad}</Directory>");
@@ -240,7 +258,7 @@ impl Writer<'_> {
         scope: &str,
         condition: &str,
     ) -> Result<(), String> {
-        let exe = format!("[INSTALLDIR]bin\\{}", e.program());
+        let exe = format!("[ProgramDir]bin\\{}", e.program());
         let version = &b.plan.version;
         let mut body = format!("              <Condition>{condition}</Condition>\n");
         let mut value = |key: &str, name: Option<&str>, value: &str, main: bool| {
@@ -269,17 +287,30 @@ impl Writer<'_> {
             let system = if scope == "machine" { "yes" } else { "no" };
             let _ = writeln!(
                 body,
-                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[INSTALLDIR]bin\" \
+                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[BinDir]\" \
                  Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"{system}\"/>"
             );
         }
         // Windows Installer removes the package's own folders; the shared one goes when it is empty.
         let _ = writeln!(
             body,
-            "              <RemoveFolder Id=\"product_{scope}\" Directory=\"PRODUCTDIR\" On=\"uninstall\"/>"
+            "              <RemoveFolder Id=\"product_{scope}\" Directory=\"INSTALLDIR\" On=\"uninstall\"/>"
         );
         self.component(6, format!("scope_{scope}"), &format!("scope/{scope}"), &body);
         Ok(())
+    }
+
+    /// The entry of an app in the Start menu, for the user or for everybody as the install is.
+    fn shortcut(&mut self, e: &Entry, key: &str) {
+        let body = format!(
+            "              <Condition>{SHORTCUT}</Condition>\n              \
+             <Shortcut Id=\"start_menu\" Directory=\"ProgramMenuFolder\" Name=\"{}\" \
+             Target=\"[ProgramDir]bin\\{}\"/>\n              \
+             <RegistryValue Root=\"HKMU\" Key=\"{key}\" Name=\"shortcut\" Type=\"string\" Value=\"yes\" KeyPath=\"yes\"/>\n",
+            xml(&e.title()),
+            e.program(),
+        );
+        self.component(6, "shortcut".into(), "shortcut", &body);
     }
 }
 
@@ -338,6 +369,9 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
                     "UPDATE `Component` SET `Condition` = '{condition}' WHERE `Component` = 'scope_{scope}'"
                 ));
             }
+            if source.contains("<Shortcut ") {
+                sql.push(format!("UPDATE `Component` SET `Condition` = '{SHORTCUT}' WHERE `Component` = 'shortcut'"));
+            }
             if source.contains("<Environment ") {
                 sql.push(
                     "CREATE TABLE `Environment` (`Environment` CHAR(72) NOT NULL, `Name` CHAR(255) NOT NULL \
@@ -349,7 +383,7 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
                 for ((scope, _), prefix) in SCOPES.iter().zip(["=-", "=-*"]) {
                     sql.push(format!(
                         "INSERT INTO `Environment` (`Environment`, `Name`, `Value`, `Component_`) VALUES \
-                         ('path_{scope}', '{prefix}PATH', '[~];[INSTALLDIR]bin', 'scope_{scope}')"
+                         ('path_{scope}', '{prefix}PATH', '[~];[BinDir]', 'scope_{scope}')"
                     ));
                 }
                 for (action, at) in [("RemoveEnvironmentStrings", 3300), ("WriteEnvironmentStrings", 5200)] {
@@ -369,7 +403,10 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
                 _ => PathBuf::from(name),
             };
             run(tool("candle.exe"), &["-nologo", "-arch", arch, "-o", "product.wixobj", "product.wxs"])?;
-            run(tool("light.exe"), &["-nologo", "-spdb", "-o", "package.msi", "product.wixobj"])?;
+            // These two checks want a shortcut that belongs to one user. Ours belongs to whom the install does.
+            let silent = ["-sice:ICE43", "-sice:ICE57"];
+            let args = [&["-nologo", "-spdb"][..], &silent, &["-o", "package.msi", "product.wixobj"]].concat();
+            run(tool("light.exe"), &args)?;
         }
         other => return Err(format!("unknown --toolset {other}: use wix3 or wixl")),
     }
@@ -431,13 +468,16 @@ mod tests {
             "<Property Id=\"ALLUSERS\" Value=\"2\" Secure=\"yes\"/>",
             "<Property Id=\"MSIINSTALLPERUSER\" Value=\"1\" Secure=\"yes\"/>",
             "<Property Id=\"FULLVERSION\" Value=\"1.4.0-beta.1\"/>",
+            "<Property Id=\"INSTALLDIR\" Secure=\"yes\"/>",
+            "<Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>",
             " Version=\"1.4.0\" ",
-            "<Directory Id=\"PRODUCTDIR\" Name=\"Fiducial\">",
-            "Name=\"PATH\" Value=\"[INSTALLDIR]bin\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
+            "<Directory Id=\"INSTALLDIR\" Name=\"Fiducial\">",
+            "Name=\"PATH\" Value=\"[BinDir]\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }
-        assert!(!text.contains("CustomAction"));
+        // A program for the command line is not in the Start menu.
+        assert!(!text.contains("CustomAction") && !text.contains("Shortcut ") && !text.contains("ProgramMenu"));
         // The settings of the machine are beside the packages (D-101): not in them, and with no rights,
         // removal of files or folders with contents that could touch them.
         for not in ["settings.json", "Permission", "RemoveFile", "RemoveFolderEx", "CreateFolder"] {
@@ -478,13 +518,16 @@ mod tests {
         let reg = pkg::registration(&repo().join("fixtures/rel/pkgwin/registration.toml"), "report")?;
         let text = source(&b, &e, &m, &payload(&b, &e), Some(&reg.win_key))?;
         for want in [
-            "Key=\"Software\\Metrology Maven\\Apps\\report\" Name=\"exe\" Type=\"string\" Value=\"[INSTALLDIR]bin\\report.exe\"",
+            "Key=\"Software\\Metrology Maven\\Apps\\report\" Name=\"exe\" Type=\"string\" Value=\"[ProgramDir]bin\\report.exe\"",
             "Key=\"Software\\Classes\\.fid\\OpenWithProgids\" Name=\"MetrologyMaven.report.Project\"",
-            "Value=\"&quot;[INSTALLDIR]bin\\report.exe&quot; &quot;%1&quot;\"",
+            "Value=\"&quot;[ProgramDir]bin\\report.exe&quot; &quot;%1&quot;\"",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }
         assert!(!text.contains("<Environment "));
+        assert_eq!(text.matches("<Shortcut ").count(), 1);
+        assert!(text.contains("<Condition>FID_SHORTCUTS = \"1\"</Condition>"));
+        assert!(text.contains("Name=\"Metrology Maven Report\" Target=\"[ProgramDir]bin\\report.exe\""), "{text}");
         Ok(())
     }
 }

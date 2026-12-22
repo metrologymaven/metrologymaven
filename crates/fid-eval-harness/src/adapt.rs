@@ -919,28 +919,31 @@ pub fn check_profile(profile: &str) -> Result<(), SandboxError> {
 pub struct McpCommand {
     /// The harness tap (`fid-eval`, whose `tap` subcommand relays stdio).
     pub tap: String,
+    /// The options of the tap: where it logs, and the budget.
+    pub tap_args: Vec<String>,
     /// The product CLI (`fid`).
     pub fid: String,
 }
 
 impl Default for McpCommand {
     fn default() -> McpCommand {
-        McpCommand { tap: "fid-eval".to_string(), fid: "fid".to_string() }
+        McpCommand { tap: "fid-eval".to_string(), tap_args: Vec::new(), fid: "fid".to_string() }
     }
 }
 
 /// The MCP client configuration given to the agent (REQ-002), as canonical JSON in the common
 /// `mcpServers` shape: exactly one server, [`MCP_SERVER_NAME`], whose command is the tap in
-/// front of `fid mcp --headless --server <profile> --project <project>`.
-pub fn mcp_config(profile: &str, project: &Path, cmd: &McpCommand) -> Result<Vec<u8>, SandboxError> {
+/// front of `fid mcp --headless --server <profile> --project <project>`. `project` is a `root:` handle,
+/// since `fid` takes no path.
+pub fn mcp_config(profile: &str, project: &str, cmd: &McpCommand) -> Result<Vec<u8>, SandboxError> {
     check_profile(profile)?;
-    let proj = project
-        .to_str()
-        .filter(|s| project.is_absolute() && !s.starts_with('-'))
-        .ok_or_else(|| SandboxError::new(ErrorCode::InvalidWorkDir, "sandbox project path is not absolute UTF-8"))?;
+    if !project.starts_with("root:") || project.chars().any(char::is_control) {
+        return Err(SandboxError::new(ErrorCode::InvalidWorkDir, "the sandbox project is not a root: handle"));
+    }
     let s = |v: &str| CValue::Str(v.to_string());
-    let args = ["tap", "--", cmd.fid.as_str(), "mcp", "--headless", "--server", profile, "--project", proj];
-    let args: Vec<CValue> = args.iter().map(|a| CValue::Str((*a).to_string())).collect();
+    let server = ["--", cmd.fid.as_str(), "mcp", "--headless", "--server", profile, "--project", project];
+    let args = std::iter::once("tap").chain(cmd.tap_args.iter().map(String::as_str)).chain(server);
+    let args: Vec<CValue> = args.map(|a| CValue::Str(a.to_string())).collect();
     let mut server = BTreeMap::new();
     server.insert("command".to_string(), s(cmd.tap.as_str()));
     server.insert("args".to_string(), CValue::Arr(args));

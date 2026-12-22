@@ -26,6 +26,8 @@ pub const MAX_OP_BYTES: usize = 64;
 pub const MAX_HELLO_VERSIONS: usize = 64;
 /// The version-negotiation operation.
 pub const HELLO_OP: &str = "hello";
+/// Field of the `hello` event of an authenticated connection: the digest of the app's manifest.
+pub const MANIFEST_DIGEST: &str = "manifest_digest";
 /// The screenshot operation, whose reply gets the larger bound. The name is owned by
 /// AUTO.CTRL.UIOPS, which is not yet specified [unverified].
 pub const SCREENSHOT_OP: &str = "ui.screenshot";

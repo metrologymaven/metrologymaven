@@ -67,11 +67,13 @@ Answers `stats.query_results@1`: a typed `CatalogQuery` (filters, sort keys, pag
 
 ## Build prompt
 
-> In crate `fid-catalog`, module `query`, implement `stats.query_results@1` (R0, `--json`; CLI `fid stats query-results`; MCP name derived) over a typed `CatalogQuery` (filters, sort keys, page size 1–10 000, keyset cursor). Build SQL only from fixed fragments and bind every value; never interpolate user text. Order by the requested keys then record ID (default part, characteristic, timestamp, record ID). Cursor = query digest plus last sort tuple; reject cursors from another query (`stats.cursor_mismatch`). Expose `execute(catalog, query)` and `sort_tuple` for cross-catalog merging. Tests AC-1 to AC-5 (seeded fixtures `query_10k`, `query_1m`). CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/query/exec/NODE.md`.
+> In crate `fid-catalog`, module `query`, implement `stats.query_results@1` (R0, `--json`; CLI `fid stats query-results`; not offered to agents and not on MCP (D-083, item 12)) over a typed `CatalogQuery` (filters, sort keys, page size 1–10 000, keyset cursor). Build SQL only from fixed fragments and bind every value; never interpolate user text. Order by the requested keys then record ID (default part, characteristic, timestamp, record ID). Cursor = query digest plus last sort tuple; reject cursors from another query (`stats.cursor_mismatch`). Expose `execute(catalog, query)` and `sort_tuple` for cross-catalog merging. Tests AC-1 to AC-5 (seeded fixtures `query_10k`, `query_1m`). CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/query/exec/NODE.md`.
 
 ## Open questions
 
 - **Built beyond the requirements: the characteristic with its plan.** An ID belongs to its plan, so the same ID in two plans of a project is two characteristics. The filter takes `<plan>/<ID>` or the ID alone. An ID alone that more than one plan of one project has, within the part and revision of the query, is refused with `stats.characteristic_ambiguous`, and the message names each of them with its plan. Imported results have the import in place of a plan and are never the reason for a refusal. Between projects there is no refusal, because nothing says whether two plans are the same drawing: each row shows its plan.
+- 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list still has the reserved name, because `tools/scope.py` wants one for every feature leaf (CONSTITUTION C3 and C4); no such tool exists.
+- `query_results` is R0, but the first call of a user makes files: the user's catalog settings journal and the index beside it.
 
 ## Children
 

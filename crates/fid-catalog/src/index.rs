@@ -10,7 +10,6 @@ pub use imports::{transcription_changes, Transcription};
 
 pub const COMMAND: &str = "stats.reindex_catalog@1";
 pub const CLI: &str = "fid stats reindex-catalog";
-pub const MCP: &str = "stats_reindex_catalog";
 /// The tag of an entry on whose result a decision is stored. `decision_outcome` is that of the record,
 /// which was made before anybody decided.
 pub const DECIDED_TAG: &str = "a decision was stored, see the project";

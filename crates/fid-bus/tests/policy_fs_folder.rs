@@ -528,7 +528,18 @@ fn ac10_read_folder_refusals() {
         assert_eq!(refused(&t, resolve(&read_def(), h)), "policy/bad_root", "{h}");
     }
     // An unknown root, and a command that declares no file effect.
-    assert_eq!(refused(&t, resolve(&read_def(), "root:nowhere/pkg")), "policy/bad_root");
+    let unknown = resolve(&read_def(), "root:nowhere/pkg");
+    let told = unknown.as_ref().unwrap_err().detail().as_untrusted_str();
+    assert!(told.contains("approved roots: shared, shop, work") && !told.contains("nowhere"), "{told}");
+    assert_eq!(refused(&t, unknown), "policy/bad_root");
+    let script =
+        resolve_read_folder(&principal(PrincipalKind::Script), &read_def(), "target", "root:nowhere/pkg", &roots);
+    let script = script.unwrap_err();
+    let told = script.detail().as_untrusted_str();
+    assert!(
+        told.contains("the root `nowhere`") && told.contains("shared (import), shop (import), work (export)"),
+        "{told}"
+    );
     assert_eq!(refused(&t, resolve(&def("test.none", "R0", "none"), "root:shared/pkg")), "policy/bad_root");
     // An agent's raw path.
     let raw = t.p("shared/pkg").to_string_lossy().to_string();

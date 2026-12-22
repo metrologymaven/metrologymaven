@@ -16,7 +16,7 @@ uses_artifacts: [ECO.REL.PKG.WIN, ECO.REL.PKG.LINUX, ECO.REL.PKG.MAC, PLAT.DEPLO
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # PLAT.DEPLOY.SILENT: Silent enterprise install
@@ -28,7 +28,7 @@ Makes the apps deployable across a fleet by enterprise software-distribution too
 ## Scope
 
 **In:**
-- Windows: an MSI that installs and uninstalls silently, per machine, with documented public properties (install directory, which apps, shortcuts)
+- Windows: an MSI that installs and uninstalls silently, per machine, with documented public properties (install directory, shortcuts); one MSI per program, so which apps is chosen by which MSIs are rolled out (D-117)
 - Exit-code and log-file contract
 - Linux and macOS unattended install paths (package formats and a scripted install)
 - Clean uninstall: removing program files while leaving user projects and data untouched
@@ -43,7 +43,7 @@ Makes the apps deployable across a fleet by enterprise software-distribution too
 
 - **REQ-PLAT.DEPLOY.SILENT-001** The Windows MSI shall install and uninstall with no user interface when run with the standard quiet switch, and shall return 0 on success, 3010 when a restart is required and a documented non-zero code otherwise [unverified: MSI exit-code conventions to be checked].
 - **REQ-PLAT.DEPLOY.SILENT-002** The silent installer shall write a log file to a caller-specified path containing each step and any error.
-- **REQ-PLAT.DEPLOY.SILENT-003** The MSI shall expose documented public properties for install directory, the set of apps to install and shortcut creation.
+- **REQ-PLAT.DEPLOY.SILENT-003** Every program shall have its own MSI, and all of them shall expose the same documented public properties for install directory and shortcut creation (D-117).
 - **REQ-PLAT.DEPLOY.SILENT-004** When a newer MSI is installed silently over an older one, the upgrade shall complete without user interaction and keep user settings and projects.
 - **REQ-PLAT.DEPLOY.SILENT-005** When uninstalled silently, the installer shall remove all program files and shall leave user projects, user settings and the managed policy file in place.
 - **REQ-PLAT.DEPLOY.SILENT-006** The project shall document an unattended install command for each Tier 1 Linux and macOS platform with the same exit-code and log contract.

@@ -122,8 +122,9 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
 /// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
-/// project that the result is about, and the result as canonical JSON. Control characters in text
-/// from the bus are replaced.
+/// project that the result is about, and the result as canonical JSON. What a person must not miss in
+/// the result follows on lines of its own ([`notices`]). Control characters in text from the bus are
+/// replaced.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
@@ -145,6 +146,7 @@ pub fn render_human(env: &Envelope) -> String {
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
         }
+        notices(r, &mut s);
     }
     s
 }
@@ -163,6 +165,44 @@ fn project_lines(result: &CValue) -> Vec<String> {
             _ => line(result).into_iter().collect(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// The most `warning:` lines; the result has them all.
+const MAX_WARNINGS: usize = 20;
+
+/// The parts of a result that say something is wrong although the command itself went well:
+/// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
+/// `warning: <text>` for each of its `warnings`.
+fn notices(result: &CValue, s: &mut String) {
+    let CValue::Obj(o) = result else { return };
+    let text = |v: Option<&CValue>| match v {
+        Some(CValue::Str(t)) => Some(sanitize(t)),
+        _ => None,
+    };
+    let outcome = text(o.get("outcome"));
+    let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
+    if let Some(outcome) = outcome.filter(|o| error.is_some() || o == "cancelled") {
+        s.push_str(&format!("outcome: {outcome}\n"));
+    }
+    if let Some(CValue::Obj(e)) = error {
+        for (label, key) in [("reason", "text"), ("advice", "advice")] {
+            if let Some(t) = text(e.get(key)) {
+                s.push_str(&format!("{label}: {t}\n"));
+            }
+        }
+    }
+    let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
+    for w in warnings.iter().take(MAX_WARNINGS) {
+        let said = match w {
+            CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
+            w => text(Some(w)),
+        };
+        let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        s.push_str(&format!("warning: {}\n", said.unwrap_or_else(raw)));
+    }
+    if let Some(more @ 1..) = warnings.len().checked_sub(MAX_WARNINGS) {
+        s.push_str(&format!("warning: and {more} more, in the result\n"));
     }
 }
 

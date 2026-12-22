@@ -51,6 +51,9 @@ const V2_DIGEST: &str = "sha256:54d2543ddeca083e52dd316b2c85eddcb6ee7493feb06fe3
 /// Digest of the frozen v3 baseline (v2 plus `precondition/invalid_transition`), pinned the
 /// same way. Never change this constant.
 const V3_DIGEST: &str = "sha256:c0f4953d20d43b8d5c88a585455d91d02c3e3da2b22677fef74fbf89a9e65fcd";
+/// Digest of the frozen v4 baseline (v3 plus `precondition/no_project`), pinned the same way. Never
+/// change this constant.
+const V4_DIGEST: &str = "sha256:59508a30de4719ae2f51b86279e86ec4f15f62b489383fef4985efd77783e31b";
 
 /// Checks that frozen baseline `vN` still has its pinned digest, file and digest file alike,
 /// and returns its bytes without the trailing newline.
@@ -64,17 +67,18 @@ fn frozen(n: u32, pinned: &str) -> Vec<u8> {
 }
 
 /// AC-1: the generated file lists exactly the twelve codes and equals the newest frozen
-/// baseline, `bus-errors.v3.json`, with the committed digest (both fixtures come from
-/// `make_bus_errors.py`). The v1 and v2 baselines stay frozen.
+/// baseline, `bus-errors.v4.json`, with the committed digest (both fixtures come from
+/// `make_bus_errors.py`). The older baselines stay frozen.
 #[test]
 fn ac1_generated_file_and_digest() {
     let bytes = bus_errors_json().unwrap();
     frozen(1, V1_DIGEST);
     frozen(2, V2_DIGEST);
-    let newest = frozen(3, V3_DIGEST);
+    frozen(3, V3_DIGEST);
+    let newest = frozen(4, V4_DIGEST);
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), String::from_utf8(newest).unwrap());
-    assert_eq!(bus_errors_digest().unwrap().to_string(), V3_DIGEST);
-    assert_eq!(fid_canon::digest_bytes(&bytes).to_string(), V3_DIGEST);
+    assert_eq!(bus_errors_digest().unwrap().to_string(), V4_DIGEST);
+    assert_eq!(fid_canon::digest_bytes(&bytes).to_string(), V4_DIGEST);
 
     let CValue::Obj(o) = parse(&bytes).unwrap() else { panic!("not an object") };
     let Some(CValue::Obj(codes)) = o.get("codes") else { panic!("no codes") };
@@ -134,6 +138,21 @@ fn v3_is_v2_plus_invalid_transition() {
     let e = BusError::Precondition(PreconditionReason::InvalidTransition, Detail::empty());
     assert_eq!((e.code(), e.reason()), (Code::Precondition, "invalid_transition"));
     assert_eq!(PreconditionReason::from_wire("invalid_transition"), Some(PreconditionReason::InvalidTransition));
+}
+
+/// REQ-003: v4 is v3 plus `precondition/no_project` only (AUTO.SURF.COMPOSE), and the current build keeps
+/// all of v4.
+#[test]
+fn v4_is_v3_plus_no_project() {
+    let v3 = parse_catalog(&read(&format!("{FIXTURE_DIR}/bus-errors.v3.json"))).unwrap();
+    let v4 = parse_catalog(&read(&format!("{FIXTURE_DIR}/bus-errors.v4.json"))).unwrap();
+    assert_eq!(check_compatible(&v4, &current_catalog()), Ok(()));
+    let mut grown = v3.clone();
+    grown.get_mut("precondition").unwrap().insert("no_project".to_string());
+    assert_eq!(grown, v4);
+    let e = BusError::Precondition(PreconditionReason::NoProject, Detail::empty());
+    assert_eq!((e.code(), e.reason()), (Code::Precondition, "no_project"));
+    assert_eq!(PreconditionReason::from_wire("no_project"), Some(PreconditionReason::NoProject));
 }
 
 /// AC-2 (error path): renaming `conflict` to `head_conflict` fails, naming `conflict`.

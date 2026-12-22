@@ -1,0 +1,6 @@
+#!/bin/sh
+# Asks a question while it is installed.
+set -eu
+echo "Continue? [y/n]"
+read -r answer
+[ "$answer" = y ]

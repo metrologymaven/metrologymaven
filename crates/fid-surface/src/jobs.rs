@@ -911,6 +911,20 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
         Ok(())
     }
 
+    /// Waits `timeout` from now for an invocation that has not ended. For a surface that lives as long as the bus
+    /// and must not lose sight of a job: after a deadline nothing reports the job's end or cancels it. False if there
+    /// is nothing to wait for.
+    pub fn extend(&mut self, id: InvocationId, timeout: Duration) -> bool {
+        let deadline = self.now().saturating_add(timeout);
+        match self.invs.get_mut(&id) {
+            Some(inv) if inv.waiting() => {
+                inv.deadline = inv.deadline.max(deadline);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Reads pending events (at most [`MAX_EVENTS_PER_PUMP`]), then ends every waiting
     /// invocation whose deadline has passed. Events read before the deadline check win a
     /// race with it. Returns the number of events read.

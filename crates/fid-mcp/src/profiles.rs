@@ -46,6 +46,9 @@ pub const MAX_INDEX_DEPTH: usize = 32;
 /// The authored `core` profile TOML embedded in `fid-mcp` (Scope: `AUTO.MCP.SRV`).
 pub const CORE_PROFILE_TOML: &str = include_str!("../profiles/core.toml");
 
+/// Embedded `inspect` profile: every domain an agent may use, for a whole inspection.
+pub const INSPECT_PROFILE_TOML: &str = include_str!("../profiles/inspect.toml");
+
 const ALLOWED_KEYS: [&str; 7] = ["format", "version", "name", "title", "domains", "commands", "front_door"];
 
 /// Parsed `fid.mcp-profile` v1 declaration before resolution against a manifest projection.
@@ -368,6 +371,15 @@ pub fn is_projectable_mcp(sp: &SurfaceProjection) -> bool {
     }
     let on_mcp = sp.exposure.iter().any(|e| e == SURFACE);
     decide(sp.side_effect, sp.mcp_projection.declared_form(), sp.human_only, on_mcp).is_some()
+}
+
+/// The profiles embedded in the program, as (file name, contents).
+pub const SHIPPED_PROFILES: [(&str, &str); 2] =
+    [("core.toml", CORE_PROFILE_TOML), ("inspect.toml", INSPECT_PROFILE_TOML)];
+
+/// The [`SHIPPED_PROFILES`], parsed.
+pub fn shipped_profiles() -> Result<Vec<ProfileSpec>, ProfileError> {
+    SHIPPED_PROFILES.iter().map(|(name, text)| parse_profile_bytes(name, text.as_bytes())).collect()
 }
 
 // ------------------------------------------------------------------ resolution & CI checks
