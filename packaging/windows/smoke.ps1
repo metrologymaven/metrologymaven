@@ -54,7 +54,7 @@ try {
         $file = "$Result.$verb.log"
         $a = @("/$verb", "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$file`"") + $options
         $p = Start-Process msiexec.exe -ArgumentList $a -Wait -PassThru
-        if ($p.ExitCode -ne 0) { Fail "msiexec /$verb exit code $($p.ExitCode)`n$((Get-Content $file -Tail 60) -join "`n")" }
+        if ($p.ExitCode -ne 0) { Fail "msiexec /$verb exit code $($p.ExitCode)`n$((Get-Content $file | Select-String -Pattern 'error|return value 3|status:|Info 1|policy' | Select-Object -Last 30) -join "`n")" }
     }
     Msi 'i'
     $exe = Join-Path $base "$Package\bin\$Program.exe"
@@ -97,6 +97,15 @@ New-LocalUser $user -Password $secure | Out-Null
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
 $profileDir = Join-Path $env:SystemDrive "Users\$user"
 
+# Windows Server lets only administrators install an MSI unless this policy says otherwise (error
+# 1625). Windows 10 and 11, the supported systems, have no such default: test what they do.
+$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
+$server = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1
+if ($server) {
+    New-Item -Force $policy | Out-Null
+    Set-ItemProperty $policy -Name DisableMSI -Value 0 -Type DWord
+}
+
 $fwlog = Join-Path $work 'firewall.log'
 Set-NetFirewallProfile -All -Enabled True -LogBlocked True -LogFileName $fwlog
 $blocked = @(
@@ -123,6 +132,7 @@ try {
     $drops = @(Get-Content $fwlog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' SEND' })
     Assert ($drops.Count -eq 0) "outbound attempts were blocked:`n$($drops -join "`n")"
 } finally {
+    if ($server) { Remove-ItemProperty $policy -Name DisableMSI }
     Get-NetFirewallRule -DisplayName 'mm-smoke' | Remove-NetFirewallRule
     Remove-LocalUser $user
 }
