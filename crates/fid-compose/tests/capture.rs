@@ -721,17 +721,31 @@ fn a_field_of_another_stage_is_not_drawn() {
     let stages = [stage("1"), stage("2")];
     let go = |n: usize| done(&base, "project.set_active_stage@1", obj(&[("stage", text(&stages[n]))]));
     go(0);
-    let (_, _, [(field, _), ..]) = compared(&base);
-    let said = notes(&base, &[("field", text(&field))]);
+    let (nominal, scan, [(field, _), ..]) = compared(&base);
+    // What was made from the meshes belongs to the stage as they do, over any number of steps. No entry
+    // of such a comparison names a value of the stage.
+    let smooth = |mesh: &str| {
+        let params = obj(&[("mesh", text(mesh)), ("max_displacement", n(0.00001)), ("iterations", n(1.))]);
+        let made = done(&base, "mesh.smooth@1", params);
+        let V::Arr(outputs) = &find(&made, "outputs").unwrap() else { panic!("{made:?}") };
+        text_at(&outputs[0], &["element"]).unwrap()
+    };
+    let (nominal, once) = (smooth(&nominal), smooth(&scan));
+    let twice = smooth(&once);
+    let (derived, ..) = field_in(&base, (&twice, &nominal), "none", 0.002);
+    let fields = [field, derived];
+    let said = fields.each_ref().map(|f| notes(&base, &[("field", text(f))]));
     go(1);
     let before = journal_headers(&dir).len();
-    let e = send(&mut files(&base), SHOT, picture(Some(&field), true));
-    assert!(format!("{e:?}").contains("field_outdated"), "{e:?}");
+    for field in &fields {
+        let e = send(&mut files(&base), SHOT, picture(Some(field), true));
+        assert!(format!("{e:?}").contains("field_outdated"), "{e:?}");
+    }
     assert_eq!(journal_headers(&dir).len(), before);
     // A picture of the whole project is still made, and says it.
     assert!(notes(&base, &[]).contains(&"data changed since the comparison".to_owned()));
     go(0);
-    assert_eq!(notes(&base, &[("field", text(&field))]), said);
+    assert_eq!(fields.each_ref().map(|f| notes(&base, &[("field", text(f))])), said);
     std::fs::remove_dir_all(base).unwrap();
 }
 

@@ -19,7 +19,7 @@ use fid_geo_cmd::{scan_def::obj, valued::current_value};
 use fid_geo_frame::Rigid;
 use fid_project::Uuid;
 use fid_scan_cmd::Element;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SCAN_TO_SCAN: &str = "compare.surface_actual@1";
 pub(super) const CHANGED: &str = "field_outdated: in the active stage, the scan or what it was compared with is not \
@@ -68,26 +68,48 @@ fn made_by(field: Uuid, state: &dyn StateView) -> Option<&V> {
     state.project_events().iter().rev().map(|(_, e)| e.body()).find(|b| made(b))
 }
 
+/// The elements that an entry of a scan command was given. The alignment is not one of them: `of` looks
+/// after that.
+fn inputs(body: &V) -> Vec<Uuid> {
+    let Some(V::Obj(params)) = part(body, "params") else { return Vec::new() };
+    let given = params.iter().filter(|(key, _)| *key != "alignment").flat_map(|(_, v)| match v {
+        V::Arr(list) => list.as_slice(),
+        one => std::slice::from_ref(one),
+    });
+    given.filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None }).collect()
+}
+
 /// Whether what was measured and what it was compared with still are what `field` was computed from: the
-/// elements that the picture is made of, and the values that the active stage has now.
+/// elements that the picture is made of, and the values that the active stage has now. An element that a
+/// command made from others, such as a smoothed mesh, has no value of its own in a stage, so those are
+/// followed back to the ones that have.
 pub(super) fn is_current(field: Uuid, snapshot: &Snapshot, state: &dyn StateView) -> Result<bool, BusError> {
     let elements = &snapshot.project.elements;
     let Some(Element::Field { actual, field: values }) = elements.get(&field) else { return Ok(false) };
     if elements.get(actual).is_none_or(|e| e.digest() != values.provenance().actual_digest) {
         return Ok(false);
     }
-    let Some(V::Obj(bindings)) = made_by(field, state).and_then(|b| part(b, "bindings")) else { return Ok(true) };
-    for (id, then) in bindings {
-        // An alignment is bound by its pose, which is not a text; `of` looks after that.
-        let V::Str(then) = then else { continue };
-        let entity = state.entity(&EntityId::new(id)?);
-        let (Ok(id), Some(entity)) = (Uuid::parse(id), entity) else { return Ok(false) };
-        let stage = active_stage(state, snapshot.project.namespace)?;
-        match current_value(state, &id, entity.kind, &stage) {
-            Ok((now, _)) if now.as_str() == then => {}
-            // Another value, or none in this stage.
-            Ok(_) | Err(BusError::Precondition(..)) => return Ok(false),
-            Err(e) => return Err(e),
+    let stage = active_stage(state, snapshot.project.namespace)?;
+    let (mut open, mut seen) = (vec![field], BTreeSet::new());
+    while let Some(made) = open.pop() {
+        if !seen.insert(made) {
+            continue;
+        }
+        // What no command made was there from the start.
+        let Some(body) = made_by(made, state) else { continue };
+        open.extend(inputs(body));
+        let Some(V::Obj(bindings)) = part(body, "bindings") else { continue };
+        for (id, then) in bindings {
+            // An alignment is bound by its pose, which is not a text; `of` looks after that.
+            let V::Str(then) = then else { continue };
+            let entity = state.entity(&EntityId::new(id)?);
+            let (Ok(id), Some(entity)) = (Uuid::parse(id), entity) else { return Ok(false) };
+            match current_value(state, &id, entity.kind, &stage) {
+                Ok((now, _)) if now.as_str() == then => {}
+                // Another value, or none in this stage.
+                Ok(_) | Err(BusError::Precondition(..)) => return Ok(false),
+                Err(e) => return Err(e),
+            }
         }
     }
     Ok(true)
