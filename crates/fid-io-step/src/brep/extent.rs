@@ -139,12 +139,30 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
 }
 
 fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
-    // A boundary that cannot be decided counts as no boundary: the extent is then too large
-    // rather than too small.
+    // Where the boundary cannot be decided, all between its ends counts as inside: the extent is then
+    // rather too large than too small, but not by more than the face is long. A chamfer would reach to the
+    // far tip of its cone otherwise.
     let known = index.as_ref().is_some_and(|i| i.undecidable().is_none());
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for g in index.iter().flat_map(|i| i.segments()) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(g.bbox[0][k]);
+            hi[k] = hi[k].max(g.bbox[1][k]);
+        }
+    }
+    let round_u = s.as_analytic().is_some();
+    let round_v = matches!(s.as_analytic(), Some(AnalyticSurface::Torus(_)));
+    let between = |k: usize, t: f64, round: bool| {
+        // The next copy of `t` that is not below the first end.
+        let t = if round && lo[k].is_finite() { t + ((lo[k] - t) / TAU).ceil() * TAU } else { t };
+        t >= lo[k] && t <= hi[k]
+    };
     let inside = |u: f64, v: f64| match &index {
         Some(i) if known => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
-        _ => true,
+        // All values of `u` meet at a tip.
+        Some(_) if lo[0].is_finite() => between(1, v, round_v) && (is_tip(s, v) || between(0, u, round_u)),
+        _ => !matches!(s.as_analytic(), Some(AnalyticSurface::Cone(_))),
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
@@ -188,19 +206,21 @@ fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         return;
     }
     if let Some(n) = s.as_nurbs() {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for g in index.iter().filter(|_| known).flat_map(|i| i.segments()) {
-            for k in 0..2 {
-                lo[k] = lo[k].min(g.bbox[0][k]);
-                hi[k] = hi[k].max(g.bbox[1][k]);
-            }
-        }
         let ((u0, u1), (v0, v1)) = n.domain();
         let whole = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
         let range =
             if whole { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
         patch(n, range, &inside, out);
+    }
+}
+
+/// Whether the points of a cone at `v` are one.
+fn is_tip(s: &SurfaceDef, v: f64) -> bool {
+    match s.as_analytic() {
+        Some(AnalyticSurface::Cone(c)) => {
+            fid_num::f::tan(c.half_angle()).is_ok_and(|t| (c.radius() + v * t).abs() <= DEFAULT_TOL_M)
+        }
+        _ => false,
     }
 }
 

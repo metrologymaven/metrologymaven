@@ -174,6 +174,8 @@ struct Rep<'a> {
     items: BTreeSet<u64>,
     units: Units,
     shape: bool,
+    /// A drawing or a saved view (`draughting_model`). It shows a shape again and places nothing.
+    view: bool,
 }
 
 /// A relation between two representations, with its transformation if it has one.
@@ -260,7 +262,7 @@ pub fn read_products(
     let placed: BTreeSet<u64> = t.maps.values().map(|&(_, rep)| rep).collect();
     for (&n, rep) in &t.reps {
         let holds = |i: &u64| bodies.contains(i) || mapped.contains(i);
-        if owner.contains_key(&n) || !rep.shape || !(placed.contains(&n) || rep.items.iter().any(holds)) {
+        if owner.contains_key(&n) || !rep.shape || rep.view || !(placed.contains(&n) || rep.items.iter().any(holds)) {
             continue;
         }
         let mut reps = BTreeSet::from([n]);
@@ -356,7 +358,8 @@ fn tables<'a>(file: &'a P21File, header: &StepHeaderInfo) -> Result<Tables<'a>, 
                     let refs = items.iter().filter_map(|i| if let Param::Ref(r) = i { Some(*r) } else { None });
                     let units = Units { length: c.length_factor_m, angle: 1.0 };
                     let shape = inst.parts.iter().any(|(k, _)| k.as_str().ends_with("SHAPE_REPRESENTATION"));
-                    t.reps.insert(n, Rep { name: name_param, items: refs.collect(), units, shape });
+                    let view = inst.parts.iter().any(|(k, _)| k.as_str() == "DRAUGHTING_MODEL");
+                    t.reps.insert(n, Rep { name: name_param, items: refs.collect(), units, shape, view });
                 }
             }
         }
@@ -414,7 +417,7 @@ fn occurrences(
     let mut mapped: BTreeMap<(u64, u64), Vec<Mapped>> = BTreeMap::new();
     let mut inside: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let items: BTreeSet<u64> = t.mapped.iter().map(|&(m, _, _)| m).collect();
-    for (&r, rep) in &t.reps {
+    for (&r, rep) in t.reps.iter().filter(|(_, rep)| !rep.view) {
         for &item in rep.items.intersection(&items) {
             inside.entry(item).or_default().push(r);
         }

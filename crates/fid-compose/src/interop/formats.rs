@@ -84,7 +84,9 @@ pub(crate) fn assets(host: &Host) -> Result<&Assets, BusError> {
 /// The refusal of an import, under the bus code of its kind.
 pub(crate) fn import_refused(e: fid_io_reg::env::import::ImportError) -> BusError {
     let (family, reason) = e.bus_code();
-    let detail = format!("{}: {e}", e.code());
+    // Some texts begin with the code, others are a sentence.
+    let (code, text) = (e.code(), e.to_string());
+    let detail = if text.starts_with(code) { text } else { format!("{code}: {text}") };
     BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e))
 }
 

@@ -151,6 +151,25 @@ fn mapped_items_place_a_representation() {
     assert_eq!(put(&tree.instances[2].placement, [6.0, 2.0, 3.0]), [-2.0, 21.0, 3.0]);
 }
 
+/// A saved view shows the part again. That is not a second part.
+#[test]
+fn a_view_of_a_part_is_no_part() {
+    let t = text("asm/mapped.stp");
+    let (_, before) = read(&t).unwrap();
+    let [screw, _] = entities(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION")[..] else { panic!() };
+    let line = t.lines().find(|l| l.starts_with(&format!("#{screw}="))).unwrap();
+    let context = line.rsplit(',').next().unwrap();
+    let map = entities(&t, "REPRESENTATION_MAP")[0];
+    let map = t.lines().find(|l| l.starts_with(&format!("#{map}="))).unwrap();
+    let origin = map.split(['(', ',']).nth(1).unwrap();
+    let view = format!(
+        "#99001=MAPPED_ITEM('',#99002,{origin});\n#99002=REPRESENTATION_MAP({origin},#{screw});\n\
+         #99003=(DRAUGHTING_MODEL()REPRESENTATION('Top',(#99001),{context}SHAPE_REPRESENTATION());\n{line}"
+    );
+    let (_, after) = read(&t.replacen(line, &view.replace(");SHAPE", ")SHAPE"), 1)).unwrap();
+    assert_eq!(after, before);
+}
+
 #[test]
 fn an_occurrence_of_no_product_is_malformed() {
     let t = text("asm/two_bolts.stp");

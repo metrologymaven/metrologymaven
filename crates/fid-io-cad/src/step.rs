@@ -470,6 +470,20 @@ impl Reader for StepReader {
         listed.build(&build)?;
         if build.bodies.is_empty() {
             let empty = build.empty.iter().map(|o| format!("{} #{}: {}", o.type_name, o.entity, o.cause));
+            let facets: Vec<String> = build
+                .unused
+                .iter()
+                .filter(|(kind, _)| kind.starts_with("TESSELLATED_"))
+                .map(|(kind, n)| format!("{n} {kind}"))
+                .collect();
+            if build.empty.is_empty() && !facets.is_empty() {
+                let why = format!(
+                    "the file holds the part only as facets ({}), not with its exact surfaces. Export it again with \
+                     exact geometry (a B-rep). Or export the facets as STL, OBJ or 3MF and import that as the nominal",
+                    facets.join(", ")
+                );
+                return Err(sink.reject("step_no_body", None, [why]));
+            }
             let types: Vec<String> =
                 empty.chain(build.unused.iter().map(|(kind, n)| format!("no body: {n} {kind}"))).collect();
             return Err(sink.reject("step_no_body", None, types));
