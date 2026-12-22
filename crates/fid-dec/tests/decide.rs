@@ -588,3 +588,33 @@ fn no_way_to_state_u_makes_the_guard_band_narrower() {
         }
     }
 }
+
+/// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
+#[test]
+fn an_agent_chooses_rules_on_its_own_branch_only() {
+    for (kind, branch, reason) in [
+        (PrincipalKind::Agent, MAIN, "not_agent_branch"),
+        (PrincipalKind::Script, AGENT_BRANCH, "agent_branch"),
+        (PrincipalKind::Human, AGENT_BRANCH, "agent_branch"),
+    ] {
+        let (mut rules, mut journal) = (Rules::default(), Journal::default());
+        let mut ctx = DecCtx {
+            principal: &principal(kind),
+            branch,
+            results: &Project,
+            declarations: &Declarations::default(),
+            book: &book(),
+            rules: &mut rules,
+            new_id: &mut || Ok("b".to_owned()),
+            journal: &mut journal,
+        };
+        for (command, params) in [
+            (BIND_RULE, bind(r#"["E-1"]"#, SIMPLE)),
+            (CHANGE_RULE, format!(r#"{{"chars":["F-1"],"rule":"{SIMPLE}","reason":"r"}}"#)),
+        ] {
+            let e = dispatch(&mut ctx, command, &parse(params.as_bytes()).unwrap()).unwrap_err();
+            assert_eq!(e, DecError::PolicyRefused { reason }, "{command} {kind:?} {branch}");
+        }
+        assert!(journal.events.is_empty());
+    }
+}
