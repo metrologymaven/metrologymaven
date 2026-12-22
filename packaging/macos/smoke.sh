@@ -42,6 +42,7 @@ else
     tar -xzf "$archive" -C "$work"
     cd "$work"/*
     # The commands of the install note itself.
+    # shellcheck disable=SC2016 # the backticks are Markdown fences
     sed -n '/^```sh$/,/^```$/p' docs/INSTALL.md | sed '/^```/d' >"$work/install"
     [ -s "$work/install" ]
     offline sh -eu "$work/install"
