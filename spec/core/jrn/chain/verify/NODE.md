@@ -43,7 +43,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-007** When payloads have been removed, verification shall still pass for headers and blobs and shall report the number of entries without payload.
 
 - **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) While the payload of an entry is present, verification shall fail with kind `blob` unless the blobs in the rows of role `source` of the entry are exactly those that its replay record names.
-- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint, if there is one, and the number of verified entries after it.
+- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint of the journal, if there is one, and the number of verified entries after it; a failed verification shall report neither.
 - **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
 
 ## Acceptance criteria

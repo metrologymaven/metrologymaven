@@ -44,7 +44,7 @@ Makes a replay see exactly what the recording saw. Every class-N input (instrume
 
 - **REQ-CORE.RPL.EXEC.SUBST-008** (D-076) A replay shall accept every record that the journal can hold, including one with 65,536 decisions.
 
-- **REQ-CORE.RPL.EXEC.SUBST-009** (D-076) The conversion of a recorded entry for a replay shall apply REQ-007 to every entry of a command whose payload is present, whichever span source it comes from.
+- **REQ-CORE.RPL.EXEC.SUBST-009** (D-076) The conversion of a recorded entry for a replay shall apply REQ-007 to every entry of a command whose payload is present, whichever span source it comes from, and shall refuse an entry whose observations or decisions differ from its replay record.
 
 ## Acceptance criteria
 
