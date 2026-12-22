@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid unc bind-model, fid unc adopt-model]
 mcp: [unc_bind_model]
 journal: [unc.bind_model@1, unc.adopt_model@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # UNC.MODEL.BIND: Model binding to characteristics and human adoption
@@ -49,7 +49,7 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/unc/bind/bore.fidproj` (one diameter characteristic `C-010`) and validated model `um:bore-ls@1.0.0` from `fixtures/unc/bind/um_bore_ls.json`, when `fid unc bind-model --model um:bore-ls@1.0.0 --char C-010 --map d:C-010.value --json` runs as a human, then the binding is stored with the model digest and one `unc.bind_model@1` event is journaled.
+- **AC-1** Given `fixtures/unc/bind/bore.fidproj` (one diameter characteristic `C-010`) and validated model `um:bore-ls@1.0.0` from `fixtures/unc/bind/um_bore_ls.json`, when `fid unc bind-model --model um:bore-ls@1.0.0 --char C-010 --map d:C-010.value --map <thermal input>:model --json` runs as a human, then the binding is stored with the model digest and one `unc.bind_model@1` event is journaled.
 - **AC-2** (error path) Given the same project, when binding with an unmapped input, then it fails with `input_unmapped` and the journal head is unchanged.
 - **AC-3** (agent proposal) Given the model created through MCP by an agent principal, when `model_releasable` is queried, then it returns false; after a human runs `fid unc adopt-model --model um:bore-ls@1.0.0#<digest>`, it returns true.
 - **AC-4** (error path) Given an agent principal calling adopt through the control channel, then it fails with `principal_not_human`; and the MCP tool list generated from the registry contains no `unc_adopt_model`.
@@ -81,6 +81,8 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 
 ## Open questions
 
+- **Every input is named** ([D-088](../../../../decisions/D-088-every-model-input-is-in-the-map.md)): an input that keeps what the model declares is mapped to `model`. AC-1 was corrected; it left out the thermal input, which REQ-002 refuses.
+- **What a mapped value does in propagation** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (proposed, provisional). This leaf only stores the map.
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
 - Whether adoption should instead be a generic CORE.JRN promotion of the agent branch that contains the model is for CORE to confirm; this leaf keeps an explicit digest-level adoption so the release gate has one fact to check.
 
