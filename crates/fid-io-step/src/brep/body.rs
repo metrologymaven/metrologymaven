@@ -4,9 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_cad::{
+    derive_pcurves,
     validate, Body, BodyBuilder, Curve2, Defect, EntityIx, Sense, SurfaceDef, ValidationReport, DEFAULT_TOL_M,
 };
 
+use super::extent::extent;
+use super::side::{look, Sides};
 use super::edge::{dist, hull, range, resolve, Range, Ranged};
 use super::trim::trim;
 use super::{is, omission, surface, Adjustment, AdjustmentCode, BrepError, Cause, Omitted, Run, ShellIn};
@@ -30,6 +33,9 @@ pub(super) struct Made {
     pub adjustments: Vec<Adjustment>,
     pub approximations: BTreeMap<u64, Approx>,
     pub validation: Result<ValidationReport, &'static str>,
+    pub extent_m: Option<([f64; 3], [f64; 3])>,
+    pub blind: Vec<(u64, &'static str)>,
+    pub turned: BTreeSet<u64>,
 }
 
 /// An edge of the file: its geometry and the vertices at the start and the end of its range.
@@ -528,6 +534,52 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// The faces of closed shells that run along an edge in the same direction as the face on its other
+    /// side, so that one of the two shows its inside: of each connected part of a shell the smaller group.
+    fn faces_against(&self) -> BTreeSet<u64> {
+        let mut out = BTreeSet::new();
+        for (_, closed, faces) in &self.shells {
+            if !closed {
+                continue;
+            }
+            let mut uses: BTreeMap<Key, Vec<(usize, bool)>> = BTreeMap::new();
+            for (k, f) in faces.iter().enumerate() {
+                f.loops.iter().flat_map(|l| &l.uses).for_each(|u| uses.entry(u.edge).or_default().push((k, u.along)));
+            }
+            let mut beside: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
+            for list in uses.values() {
+                let [(a, x), (b, y)] = list[..] else { continue };
+                if a != b {
+                    for (from, to) in [(a, b), (b, a)] {
+                        if let Some(l) = beside.get_mut(from) {
+                            l.push((to, x == y));
+                        }
+                    }
+                }
+            }
+            let mut group: Vec<Option<bool>> = vec![None; faces.len()];
+            for first in 0..faces.len() {
+                if group.get(first).copied().flatten().is_some() {
+                    continue;
+                }
+                let (mut stack, mut sides) = (vec![(first, false)], [Vec::new(), Vec::new()]);
+                while let Some((k, side)) = stack.pop() {
+                    let Some(slot @ None) = group.get_mut(k) else { continue };
+                    *slot = Some(side);
+                    if let (Some(f), Some(s)) = (faces.get(k), sides.get_mut(usize::from(side))) {
+                        s.push(f.entity);
+                    }
+                    stack.extend(beside.get(k).into_iter().flatten().map(|&(to, against)| (to, side != against)));
+                }
+                let [a, b] = sides;
+                out.extend(if b.len() <= a.len() { b } else { a });
+            }
+        }
+        out
+    }
+}
+
 /// The coedges of the plan with their surface, in canonical order.
 fn coedges(plan: &Plan) -> impl Iterator<Item = (&SurfaceDef, Use)> {
     plan.shells
@@ -583,15 +635,69 @@ fn curve_bytes(c: Option<&Curve2>) -> u64 {
     c.and_then(Curve2::as_nurbs).map_or(0, |n| 64 * n.ctrl().len() as u64)
 }
 
-/// Builds one body of `shells`. `Err` holds the omissions when no face is left.
+/// What becomes a body.
+pub(super) struct Source<'s> {
+    /// The solid, model or shell.
+    pub entity: u64,
+    pub shells: &'s [ShellIn],
+    /// All shells after the first one are around voids.
+    pub solid: bool,
+    pub tol: f64,
+    pub id: [u8; 16],
+}
+
+/// Builds one body. `Err` holds the omissions when no face is left.
+///
+/// A closed shell that shows its inside as a whole is turned round: what is outside of a closed surface
+/// does not depend on its flags.
 pub(super) fn build(
     run: &mut Run<'_>,
-    shells: &[ShellIn],
-    tol: f64,
-    id: [u8; 16],
-    mut omitted: Vec<Omitted>,
+    source: &Source<'_>,
+    omitted: &[Omitted],
     seen: &mut BTreeSet<u64>,
 ) -> Result<Result<Made, Vec<Omitted>>, BrepError> {
+    let (made, inside_out) = match build_once(run, source, omitted.to_vec(), seen)? {
+        Ok(m) => m,
+        Err(left) => return Ok(Err(left)),
+    };
+    if inside_out.is_empty() || !made.turned.is_empty() {
+        let mut made = made;
+        // Some faces are turned and the rest shows its inside: what is right cannot be told.
+        made.turned.extend(source.shells.iter().filter(|s| inside_out.contains(&s.entity)).flat_map(|s| {
+            s.faces.iter().map(|f| f.0)
+        }));
+        return Ok(Ok(made));
+    }
+    let mut shells = source.shells.to_vec();
+    for s in shells.iter_mut().filter(|s| inside_out.contains(&s.entity)) {
+        s.faces.iter_mut().for_each(|f| f.1 = !f.1);
+    }
+    let again = Source { shells: &shells, ..*source };
+    let (mut made, left) = match build_once(run, &again, omitted.to_vec(), seen)? {
+        Ok(m) => m,
+        Err(left) => return Ok(Err(left)),
+    };
+    for s in &shells {
+        if left.contains(&s.entity) {
+            made.turned.extend(s.faces.iter().map(|f| f.0));
+        } else if inside_out.contains(&s.entity) {
+            let faces = Some(s.faces.len() as f64);
+            made.adjustments.push(Adjustment { code: AdjustmentCode::ShellTurned, entity: s.entity, value: faces });
+        }
+    }
+    made.adjustments.sort_by_key(|a| (a.code, a.entity));
+    Ok(Ok(made))
+}
+
+/// Builds one body and says which of its closed shells show their inside.
+#[allow(clippy::type_complexity)]
+fn build_once(
+    run: &mut Run<'_>,
+    source: &Source<'_>,
+    mut omitted: Vec<Omitted>,
+    seen: &mut BTreeSet<u64>,
+) -> Result<Result<(Made, BTreeSet<u64>), Vec<Omitted>>, BrepError> {
+    let Source { entity, shells, solid, tol, id } = *source;
     let mut work = Work {
         run,
         tol,
@@ -638,7 +744,7 @@ pub(super) fn build(
     let mut validation = check(&body);
     // What the validation could not trim: an apex or a pole that the digits of the file put a
     // little aside, or an edge off its surface.
-    let failed: BTreeSet<usize> = validation
+    let mut failed: BTreeSet<usize> = validation
         .iter()
         .flat_map(|v| v.defects.iter())
         .filter_map(|d| match d {
@@ -649,6 +755,11 @@ pub(super) fn build(
             _ => None,
         })
         .collect();
+    // A comparison trims within its own tolerance, which is closer than that of the file.
+    let derive = |body: &Body| derive_pcurves(body, DEFAULT_TOL_M);
+    let mut pcurves = derive(&body);
+    work.run.step(entity, 0)?;
+    failed.extend(pcurves.iter().flat_map(|p| p.curves.iter().enumerate()).filter(|(_, c)| c.is_err()).map(|(i, _)| i));
     if !failed.is_empty() {
         let before = cut.len();
         trims(&mut work, &plan, |i, _| failed.contains(&i), &mut cut)?;
@@ -656,14 +767,36 @@ pub(super) fn build(
             if let Ok(b) = plan.builder(id, &work, &cut, &mut Vec::new()).build() {
                 body = b;
                 validation = check(&body);
+                pcurves = derive(&body);
             }
         }
     }
+    let mut sides = Sides::default();
+    let mut extent_m = None;
+    if let Ok(pcurves) = &pcurves {
+        let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
+        let outer = if solid { usize::from(first) } else { plan.shells.len() };
+        sides = look(work.run, &body, pcurves, outer, entity)?;
+        extent_m = extent(&body, pcurves);
+    }
+    let shell_at = |place: &usize| plan.shells.get(*place).map(|s| s.0);
+    let mut turned = plan.faces_against();
+    turned.append(&mut sides.turned);
+    if turned.is_empty() {
+        for s in sides.unseen.iter().filter_map(shell_at) {
+            work.note(AdjustmentCode::SideUnknown, s, None);
+        }
+    }
+    let inside_out = sides.inside_out.iter().filter_map(shell_at).collect();
     let mut notes = std::mem::take(&mut work.notes);
     notes.append(&mut from_plan);
     let faces = plan.shells.iter().flat_map(|s| s.2.iter()).map(|f| f.entity).collect();
     omitted.sort_by_key(|o| o.entity);
     notes.sort_by_key(|a| (a.code, a.entity));
     notes.dedup();
-    Ok(Ok(Made { body, faces, omitted, adjustments: notes, approximations: work.approximations, validation }))
+    let approximations = work.approximations;
+    let blind = sides.blind;
+    let made =
+        Made { body, faces, omitted, adjustments: notes, approximations, validation, extent_m, blind, turned };
+    Ok(Ok((made, inside_out)))
 }

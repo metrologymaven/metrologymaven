@@ -19,6 +19,9 @@ fid-num = { path = "../fid-num" }
 fid-geo-cad = { path = "../fid-geo-cad" }
 # IO.CAD.STEP.ASM: rigid placements (kernel layer). Already in the tree through fid-geo-cad.
 fid-geo-frame = { path = "../fid-geo-frame" }
+# IO.CAD.STEP.BREP: whether a body can be compared with, asked with the projection and the sign rule that
+# comparisons use (kernel layer, zero third-party dependencies).
+fid-geo-dist = { path = "../fid-geo-dist" }
 
 [dev-dependencies]
 # IO.CAD.STEP.HDR tests build a real SourceProvenance, whose principal draft holds a CValue.

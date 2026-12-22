@@ -259,9 +259,16 @@ pub fn read_products(
         }
     }
     let mapped: BTreeSet<u64> = t.mapped.iter().map(|&(m, _, _)| m).collect();
-    let placed: BTreeSet<u64> = t.maps.values().map(|&(_, rep)| rep).collect();
+    // What only a view maps is placed nowhere.
+    let shown: BTreeSet<u64> = t.reps.values().filter(|r| !r.view).flat_map(|r| r.items.iter().copied()).collect();
+    let maps = t.mapped.iter().filter(|(m, _, _)| shown.contains(m)).filter_map(|(_, map, _)| t.maps.get(map));
+    let placed: BTreeSet<u64> = maps.map(|&(_, rep)| rep).collect();
+    // The bodies that products have. A representation without a product that holds one of them again, and is
+    // placed nowhere, is no second part.
+    let of_products: BTreeSet<u64> =
+        owner.keys().filter_map(|r| t.reps.get(r)).flat_map(|r| r.items.intersection(bodies)).copied().collect();
     for (&n, rep) in &t.reps {
-        let holds = |i: &u64| bodies.contains(i) || mapped.contains(i);
+        let holds = |i: &u64| (bodies.contains(i) && !of_products.contains(i)) || mapped.contains(i);
         if owner.contains_key(&n) || !rep.shape || rep.view || !(placed.contains(&n) || rep.items.iter().any(holds)) {
             continue;
         }
@@ -278,8 +285,14 @@ pub fn read_products(
             Some(&formation) => product(file, formation),
             None => PartDef { name: t.reps.get(&part).and_then(|r| text(r.name)), ..PartDef::default() },
         };
-        let inside: BTreeSet<u64> =
-            reps.iter().filter_map(|r| t.reps.get(r)).flat_map(|r| r.items.intersection(bodies)).copied().collect();
+        let again = !t.definitions.contains_key(&part) && !reps.iter().any(|r| placed.contains(r));
+        let inside: BTreeSet<u64> = reps
+            .iter()
+            .filter_map(|r| t.reps.get(r))
+            .flat_map(|r| r.items.intersection(bodies))
+            .filter(|b| !(again && of_products.contains(b)))
+            .copied()
+            .collect();
         left.retain(|b| !inside.contains(b));
         def.bodies = inside.into_iter().collect();
         tree.parts.insert(part, def);

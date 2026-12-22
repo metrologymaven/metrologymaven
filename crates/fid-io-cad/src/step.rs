@@ -349,35 +349,20 @@ fn entity_map(build: &BrepBuild, source: &BlobRef) -> Result<Vec<u8>, IoError> {
 struct Sizes(BTreeMap<(u64, [[u64; 3]; 3]), Corners>);
 /// The lowest and the highest corner of a box, in metres.
 type Corners = Option<[[f64; 3]; 2]>;
-/// Whether the kernel does not know which part of a surface belongs to the body, on a face that is
-/// not the whole surface: one that shares an edge with another face. The box around the body
-/// would then be that of the whole surface, which is too large.
-fn cut_somewhere_unknown(b: &StepBody) -> bool {
-    let Ok(checked) = &b.validation else { return true };
-    let mut faces_of: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    for c in b.body.coedges() {
-        if let Some(l) = b.body.r#loop(c.r#loop()) {
-            faces_of.entry(c.edge()).or_default().insert(l.face());
-        }
-    }
-    let shared = |f: &TopologyId| {
-        let Some(EntityIx::Face(ix)) = b.body.lookup(f) else { return true };
-        faces_of.values().any(|faces| faces.len() > 1 && faces.contains(&ix))
-    };
-    checked.unchecked.iter().any(|u| u.check == DefectKind::SelfIntersectingLoop && shared(&u.entity))
-}
 
 impl Sizes {
     /// The size of `b` at `place`, without a box when none can be told.
     fn of(&mut self, b: &StepBody, place: &Rigid) -> ElementSize {
         let turn = place.r();
-        let own = b.extent_m.map(|(lo, hi)| [lo, hi]).filter(|_| !cut_somewhere_unknown(b));
+        let own = b.extent_m.map(|(lo, hi)| [lo, hi]);
         let corners = if own.is_none() || turn == Rigid::IDENTITY.r() {
             own
         } else {
             let measured = || {
                 let turned = Rigid::new(turn, [0.0; 3]).ok().and_then(|r| doc::placed(&b.body, &r).ok());
-                turned.and_then(|t| extent(&t)).map(|(lo, hi)| [lo, hi])
+                turned
+                    .and_then(|t| extent(&t, &fid_geo_cad::derive_pcurves(&t, fid_geo_cad::DEFAULT_TOL_M).ok()?))
+                    .map(|(lo, hi)| [lo, hi])
             };
             *self.0.entry((b.entity, turn.map(|row| row.map(f64::to_bits)))).or_insert_with(measured)
         };
