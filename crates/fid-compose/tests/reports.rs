@@ -71,8 +71,12 @@ fn a_report_belongs_to_the_project_id_and_stays_in_a_copy() {
     };
     let mut t = open(&base, "p");
     let first = text_at(&create(&mut t, made.project).result.unwrap(), &["report_id"]).unwrap();
-    let refused = create(&mut t, made.namespace).error.unwrap().message;
-    assert!(refused.contains(&format!("report.not_found: {}", made.namespace)), "{refused}");
+    // Its namespace means the open project too, and anything else is refused with the ID to use.
+    let by_namespace = create(&mut t, made.namespace);
+    assert_eq!(by_namespace.outcome, Outcome::Committed, "{:?}", by_namespace.error);
+    let other = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0009);
+    let refused = create(&mut t, other).error.unwrap().message;
+    assert!(refused.contains(&other.to_string()) && refused.contains(&made.project.to_string()), "{refused}");
     // Without a project, it is the open one.
     let second = done(&mut t, "report.create_report@1", &[("title", s("Second"))]);
     let second = text_at(&second, &["report_id"]).unwrap();

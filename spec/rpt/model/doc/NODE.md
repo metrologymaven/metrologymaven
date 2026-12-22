@@ -61,7 +61,7 @@ The pure-data report document: a report is an ordered list of pages, and each pa
 ## Design
 
 - **Registry commands** (all W2 except `show_report`, which is R0):
-  - `report.create_report@1(title: Text, project?: ProjectRef) -> ReportSummary`
+  - `report.create_report@1(title: Text, project?: ProjectRef) -> ReportSummary`. `project` is the open project if absent; its ID and its namespace name it, and any other ID is refused with the ID of the open one
   - `report.add_page@1(report: ReportId, after: Option<PageId>) -> PageId`
   - `report.remove_page@1(report: ReportId, page: PageId, force: bool) -> ()`; with `force`, its blocks are removed too
   - `report.add_block@1(report: ReportId, page: PageId, after: Option<BlockId>, kind: BlockKindId, payload: CanonicalJson) -> BlockId`

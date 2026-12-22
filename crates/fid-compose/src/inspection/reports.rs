@@ -105,19 +105,29 @@ pub(crate) fn book(project: Uuid, view: &dyn StateView) -> Result<Book, BusError
     book.backend.set_project(project);
     Ok(book)
 }
+/// `args` with the ID of the open project, so that the entry always names it. The caller can leave it out, or
+/// give the namespace: `project create-project` returns both.
+fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
+    let V::Obj(args) = args else { return Err(bad("the parameters are no object")) };
+    if let Some(given) = args.get("project") {
+        let id = if let V::Str(given) = given { Uuid::parse(given).ok() } else { None };
+        if id.is_none_or(|id| id != a.project && id != a.namespace) {
+            let given = if let V::Str(given) = given { given.as_str() } else { "the value of project" };
+            return Err(bad(&format!(
+                "report.not_found: {given} is not the open project, which is {}. Leave project out to use the open one",
+                a.project
+            )));
+        }
+    }
+    let mut args = args.clone();
+    args.insert("project".into(), V::Str(a.project.to_string()));
+    Ok(V::Obj(args))
+}
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
     let mut book = book(a.project, view)?;
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
-    // The entry always names the project, also when the caller leaves it out.
-    let named = match args {
-        V::Obj(args) if cmd == doc::CREATE_REPORT && !args.contains_key("project") => {
-            let mut args = args.clone();
-            args.insert("project".into(), V::Str(a.project.to_string()));
-            Some(V::Obj(args))
-        }
-        _ => None,
-    };
+    let named = (cmd == doc::CREATE_REPORT).then(|| in_open_project(a, args)).transpose()?;
     let args = named.as_ref().unwrap_or(args);
     let result = book.apply(cmd, args, &mut ids)?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
