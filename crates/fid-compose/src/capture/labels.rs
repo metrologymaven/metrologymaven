@@ -202,3 +202,77 @@ fn behind(p: Point, eye: Point, meshes: &[Mesh]) -> bool {
         u >= 0. && v >= 0. && u + v <= 1. && t > 1e-3 && t < 1.
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use fid_types::Digest;
+
+    fn label() -> Label {
+        Label {
+            anchor: [0.; 3],
+            frame: fid_geo_types::FrameRef::from_bytes([1; 16]),
+            value: Some(0.00010004),
+            quantity: "deviation".into(),
+            source: Uuid::from_u128(1),
+            source_digest: Digest::from_bytes([2; 32]),
+            edge_limited: false,
+            note: Some("after 1 of 200 points were left out by a person".into()),
+            stale: false,
+            judged: Some(Judged {
+                characteristic: "Flatness 1".into(),
+                lower: -0.0001,
+                upper: 0.0001,
+                decision: "NONCONFORMS".into(),
+                reason: None,
+                help: None,
+                record: None,
+                evaluation_basis: None,
+                uncertainty: None,
+                provisional: true,
+            }),
+        }
+    }
+    fn says(l: &Label) -> Content {
+        let fields = vec![Field::Name, Field::Deviation, Field::Tolerance, Field::Status];
+        let s = source(Uuid::from_u128(3), l, &Some).unwrap();
+        resolve(&s, &Template::new(fields).unwrap(), LengthUnit::Mm, &Pen::new().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_decision_is_shown_with_its_limits_and_that_it_is_provisional() {
+        let c = says(&label());
+        assert_eq!(c.state, Some(DisplayState::Nonconforms));
+        let numbers = |i: usize| c.lines[i].numbers.iter().map(|n| n.text.as_str()).collect::<Vec<_>>();
+        // The value does not read as the limit that it is beyond.
+        assert_eq!(
+            (c.lines[0].words.as_str(), numbers(1), numbers(2)),
+            ("Flatness 1", vec!["0.10004"], vec!["-0.1", "0.1"])
+        );
+        assert_eq!(c.remarks.join(" "), "interpretation: provisional after 1 of 200 points were left out by a person");
+        assert!(c.remarks.iter().all(|r| r.len() <= 40));
+    }
+
+    #[test]
+    fn no_word_becomes_a_verdict_by_mistake() {
+        let mut l = label();
+        for (decision, state) in [
+            ("CONFORMS", DisplayState::Conforms),
+            ("NOT_DECIDABLE", DisplayState::NotDecidable),
+            ("INDETERMINATE", DisplayState::Indeterminate),
+            ("conforms, perhaps", DisplayState::NotDecidable),
+        ] {
+            l.judged.as_mut().unwrap().decision = decision.into();
+            assert_eq!(says(&l).state, Some(state), "{decision}");
+        }
+        l.judged = None;
+        assert_eq!(says(&l).state, None, "nobody decided");
+        l.stale = true;
+        assert_eq!(says(&l).state, Some(DisplayState::Stale));
+        l.value = None;
+        let c = says(&l);
+        assert_eq!(c.state, Some(DisplayState::Stale), "out of date holds without a value too");
+        assert!(c.lines.iter().all(|l| l.numbers.is_empty()) && c.lines.iter().any(|l| l.words == "no value"), "{c:?}");
+    }
+}

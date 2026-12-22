@@ -191,7 +191,13 @@ fn screenshot() -> Spec {
             "properties",
             obj([
                 ("legend", field("boolean", "Draw the legend of the colour map.")),
-                ("labels", field("boolean", "Draw the labels on the field beside the part, each with a line to its point. Needs field.")),
+                (
+                    "labels",
+                    field(
+                        "boolean",
+                        "Draw the labels on the field beside the part, each with a line to its point. Needs field.",
+                    ),
+                ),
             ]),
         ),
     ]);
