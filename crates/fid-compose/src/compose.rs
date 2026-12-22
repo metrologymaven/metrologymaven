@@ -471,7 +471,6 @@ impl Composition {
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
-        env: Arc<dyn BusEnv>,
         activity: PathBuf,
     ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
@@ -488,7 +487,7 @@ impl Composition {
             router: Arc::new(router),
             journal,
             streams: Streams::new(activity),
-            env,
+            env: Arc::new(SystemEnv),
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
         });
@@ -503,7 +502,7 @@ impl Composition {
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         let activity = std::env::temp_dir().join("fid-no-project-activity");
-        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, Arc::new(SystemEnv), activity)?;
+        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
 
@@ -512,16 +511,29 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
-        self.compose(project, None).map(|(composed, _)| composed)
+        let Composed { handlers, state, record, table, upgrades, hold, opening } = self.compose(project, None)?;
+        let root = hold.root().to_path_buf();
+        let namespace = state.past.as_ref().map(|p| p.namespace).ok_or_else(|| invariant("no project"))?;
+        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
+        bus.register_hook(Arc::new(StateHook {
+            state: Arc::clone(&state),
+            displays: self.free.displays.clone(),
+            initial: Arc::clone(&self.free.viewport),
+            namespace,
+        }));
+        bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        bus.set_replay_context([("namespace".to_string(), namespace.to_string())].into());
+        if let Some(opening) = &opening {
+            bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
+        }
+        let parts: Arc<dyn CallParts> = state;
+        let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
+        Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(hold), opening } })
     }
 
-    /// [`Composition::compose_project`], or with `again` the bus of a replay on a scratch project.
-    /// Also the state behind the bus.
-    fn compose(
-        &self,
-        project: OpenedProject,
-        again: Option<replay::Again>,
-    ) -> Result<(ComposedProject, Arc<ProjectState>), BusError> {
+    /// The handlers of `project` and what a bus of it is made of; with `again` those of a replay on a
+    /// scratch project.
+    fn compose(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
@@ -561,7 +573,7 @@ impl Composition {
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let mut opening = None;
-        let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
+        let (record, upgrades, hold): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
                     let ctx = UpgradeContext {
@@ -582,11 +594,6 @@ impl Composition {
                 }
             };
         let replays = again.is_some();
-        let mut env: Arc<dyn BusEnv> = Arc::new(SystemEnv);
-        let (mut record, mut upgrades, mut table) = (record, upgrades, table);
-        if let Some(a) = again {
-            (record, upgrades, table, env) = (a.journal, None, Some(a.table), a.env);
-        }
         let past = Past { store: scan, namespace, identified, base };
         let state = Arc::new(ProjectState {
             cell: Mutex::new(Cell { held, pending: 0, at }),
@@ -621,33 +628,26 @@ impl Composition {
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             replay: None,
-            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
+            free: FreeParts { project_root: Some(Arc::new(root)), ..self.free.clone() },
         };
         // A replay has no replay inside.
         if !replays {
             parts.replay = Some(Arc::new(replay::Replayer { composition: self.clone(), past, scratch: None }));
         }
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, env, root.join("tmp").join("activity"))?;
-        // A replay sets the state for each command, and nothing that it runs is installed.
-        if !replays {
-            bus.register_hook(Arc::new(StateHook {
-                state: Arc::clone(&state),
-                displays: self.free.displays.clone(),
-                initial: Arc::clone(&self.free.viewport),
-                namespace,
-            }));
-        }
-        bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
-        bus.set_replay_context([("namespace".to_string(), namespace.to_string())].into());
-        if let Some(opening) = &opening {
-            bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
-        }
-        let parts: Arc<dyn CallParts> = Arc::clone(&state) as Arc<dyn CallParts>;
-        let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), hold: Some(guard), opening };
-        Ok((ComposedProject { bus, guard }, state))
+        Ok(Composed { handlers, state, record, table, upgrades, hold, opening })
     }
+}
+
+/// What the bus of a project is made of.
+struct Composed {
+    handlers: HandlerSet,
+    state: Arc<ProjectState>,
+    record: Arc<dyn RecordJournal>,
+    table: Option<Arc<BranchHook>>,
+    upgrades: Option<UpgradeJournal>,
+    hold: ProjectHold,
+    opening: Option<Arc<Opening>>,
 }
 
 // ------------------------------------------------------------------ opened projects
@@ -1500,6 +1500,13 @@ impl GeometryHost for ProjectState {
 
 impl CallParts for ProjectState {
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        self.view_of_head()
+    }
+}
+
+impl ProjectState {
+    /// The inputs of a call: the state at the head of the branch.
+    fn view_of_head(&self) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
             return Err(BusError::Conflict(

@@ -264,15 +264,8 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     gaps
 }
 
-/// The commands of a person that `journal.replay_exact@1` cannot run.
-const ONLY_A_PERSON: [&str; 5] = [
-    "accept.import_timing@1",
-    // From a path of the computer; the event names the kind of principal as well.
-    "import.qif_json@1",
-    "journal.protect_branch@1",
-    "journal.set_branch_coediting@1",
-    "migrate.adopt_form_map@1",
-];
+/// The command of a person that `journal.replay_exact@1` never runs: it is W3 (D-107).
+const NEVER_RUN: [&str; 1] = ["journal.protect_branch@1"];
 
 /// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
 /// identical, and the project is as it was.
@@ -289,8 +282,7 @@ fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<Str
     let (mut wrong, mut whole) = (Vec::new(), true);
     for (item, step) in items.iter().zip(&lab.steps) {
         assert_eq!(text_at(item, &["command"]).unwrap(), step.command);
-        // A replay is nobody, so what only a person may do is not checked.
-        let refused = step.who == Who::Human && ONLY_A_PERSON.contains(&step.command.as_str());
+        let refused = NEVER_RUN.contains(&step.command.as_str());
         let expected = if refused || gaps.contains_key(&step.command) { "NOT_REPLAYABLE" } else { "IDENTICAL" };
         whole &= expected == "IDENTICAL";
         if let Some(gaps) = gaps.get(&step.command) {
@@ -302,6 +294,8 @@ fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<Str
         }
     }
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), items.len(), wrong.join("\n"));
+    let note = lab.steps.iter().any(|s| s.who == Who::Human).then(|| fid_journal::replay::NOT_CHECKED.to_string());
+    assert_eq!(text_at(&report, &["recorded_by", "note"]), note);
     let aggregate = if whole { "IDENTICAL" } else { "NOT_REPLAYABLE" };
     assert_eq!(text_at(&report, &["aggregate"]).unwrap(), aggregate);
     let after: Vec<_> = entries(&lab.base.join("p")).iter().map(|e| e.header().hash).collect();
@@ -930,5 +924,28 @@ fn an_import_without_its_file_is_named() {
     let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
     assert_eq!(outcomes, ["NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
     assert!(text_at(&items[0], &["reason"]).unwrap().contains(&digest.to_string()), "{report:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// D-107, 6 and 8: an import by a person is replayed from the copy of its file, by handle too. An export by
+/// a person is named and never run. The report says that nobody checked who it was.
+#[test]
+fn an_export_of_a_person_is_never_run() {
+    let mut lab = Lab::new("replay-person-export");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.step("import.qif_json@1", &[("source", s("root:src/data.json"))], Who::Human);
+    let document = imported(&lab, "qif.document");
+    lab.step("export.qif_json@1", &[("source", document), ("target", s("root:work/out.json"))], Who::Human);
+    let written = fs::read(lab.base.join("out.json")).unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["IDENTICAL", "NOT_REPLAYABLE"], "{report:?}");
+    assert!(text_at(&items[1], &["reason"]).unwrap().contains("an export that a person made"), "{report:?}");
+    assert_eq!(text_at(&report, &["recorded_by", "note"]).unwrap(), fid_journal::replay::NOT_CHECKED);
+    assert_eq!(fs::read(lab.base.join("out.json")).unwrap(), written);
     fs::remove_dir_all(&lab.base).unwrap();
 }

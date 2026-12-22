@@ -8,6 +8,7 @@ pub mod pipeline;
 pub mod policy;
 pub mod port;
 pub mod principal;
+pub mod recorded_run;
 pub mod route;
 mod unicode16;
 pub mod unit;

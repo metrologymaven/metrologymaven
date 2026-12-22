@@ -3,9 +3,9 @@
 //!
 //! `fid_replay::replay_span` walks the branch and compares; this module is the bus it runs on. Every
 //! change goes the whole way of a command, through its handler to the commit, as whoever recorded it
-//! and with the clock, random bits, files and salts that its entry holds. The journal at the end
-//! ([`Capture`]) takes the finished entry and appends nothing. So events, outputs and decisions are
-//! computed again, and compared bit by bit.
+//! and with the clock, random bits, files and salts that its entry holds. The journal at the end takes
+//! the finished entry and appends nothing. So events, outputs and decisions are computed again, and
+//! compared bit by bit.
 //!
 //! # Where it runs
 //!
@@ -17,11 +17,8 @@
 //!
 //! # As whom
 //!
-//! A change of a script runs as a script of the recorded identity. Nothing here can be a person: that
-//! takes a confirmation, and no program gives itself one. A change that a person recorded runs as a
-//! script of the same identity too. In the event of a new container the kind is then put back as the
-//! entry has it ([`as_recorded`]). If anything else differs, or the command refuses a script, nobody can
-//! tell whether that is why, and the entry is `NOT_REPLAYABLE`. Changes of agents are not replayed yet:
+//! With the kind of principal that the entry names, on a [`RecordedRun`], which can commit nothing
+//! (D-107). That checks the calculation, not who made the entry. Changes of agents are not replayed yet:
 //! this composition has no agent sessions.
 //!
 //! # What is not replayed
@@ -30,16 +27,13 @@
 //! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
 
 use super::*;
+use crate::observe::Outside;
 use fid_bus::error::{NotFoundReason, ValidationReason};
 use fid_bus::handler::CancelToken;
-use fid_bus::port::{LocalPort, SessionHost};
-use fid_bus::principal::{OsUser, SessionId};
-use fid_bus_api::{ApiReply, BusCall, BusPort, PortKind};
+use fid_bus::recorded_run::{NotRun, RecordedRun, RecordedRunParts, RecordedState};
+use fid_bus::route::BranchState;
 use fid_journal::replay::REPORT_SCHEMA;
-use fid_journal::{
-    build, DraftBody, EntryDraft, EntryHeader, EntryKind, EntryPayload, Field, HeadMove, HeaderBody, RecordedSalts,
-    ReplayRecord,
-};
+use fid_journal::{EntryHeader, EntryKind, EntryPayload, Field, HeaderBody, ReplayRecord, VerifiedEntry};
 use fid_journal_cmd::{ReplayQuery, ReplaySource as ReplayHost};
 use fid_registry::lifecycle::LifecycleDecl;
 use fid_replay::run::{
@@ -65,17 +59,12 @@ const MAX_STATES: usize = 64;
 const WINDOW_BYTES: u64 = 16 << 20;
 /// Commands that are folded again, over the whole replay, for states that are not kept any more.
 const MAX_REFOLDED: u64 = 1_000_000;
-/// Principals whose port is kept open.
-const MAX_PORTS: usize = 64;
 
 /// What the bus of a replay has in place of that of an open project ([`Composition::compose`]).
 pub(super) struct Again {
     pub(super) namespace: Uuid,
     pub(super) identified: bool,
-    pub(super) journal: Arc<dyn RecordJournal>,
-    pub(super) table: Arc<BranchHook>,
     pub(super) tree: Arc<Mutex<UndoTree>>,
-    pub(super) env: Arc<dyn BusEnv>,
 }
 
 // ------------------------------------------------------------------ the scratch project
@@ -196,14 +185,13 @@ impl Scratch {
     }
 }
 
-/// The journal of the replay bus: that of the scratch project, except that it keeps the entry that a
-/// command would have appended and appends nothing.
-struct Capture {
+/// The scratch project as a command finds it.
+struct Then {
     store: Arc<Store>,
-    taken: Mutex<Option<EntryDraft>>,
+    state: Arc<ProjectState>,
 }
 
-impl RecordJournal for Capture {
+impl RecordedState for Then {
     fn tail(&self) -> Result<Option<(u64, Digest)>, BusError> {
         ReadOnlyJournal(Arc::clone(&self.store)).tail()
     }
@@ -212,34 +200,8 @@ impl RecordJournal for Capture {
         ReadOnlyJournal(Arc::clone(&self.store)).branch_head(branch)
     }
 
-    fn append(&self, req: AppendRequest) -> Result<EntryHash, AppendFailure> {
-        let error = match self.taken.lock() {
-            Ok(mut taken) => {
-                *taken = Some(req.draft);
-                invariant("a replay appends nothing")
-            }
-            Err(_) => poisoned(),
-        };
-        Err(AppendFailure { error, outcome: AppendOutcome::NotAppended })
-    }
-}
-
-/// The time and the seed of a replayed call. The seed is the recorded one. The time goes into nothing
-/// that is compared: what a handler puts in an event comes from its observations.
-#[derive(Default)]
-struct Env(AtomicU64);
-
-impl BusEnv for Env {
-    fn now(&self) -> fid_journal::EntryTime {
-        SystemEnv.now()
-    }
-
-    fn seed(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
-    }
-
-    fn request_id(&self) -> Result<RequestId, BusError> {
-        Err(invariant("a replay files no request"))
+    fn inputs(&self) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        self.state.view_of_head()
     }
 }
 
@@ -258,8 +220,6 @@ struct Steps {
     scratch: Scratch,
     /// Why the scratch project ends here, once it could not be continued.
     broken: Option<String>,
-    /// By identity of the principal.
-    ports: BTreeMap<String, LocalPort>,
     /// The states after the last entries, by the hash of the entry.
     states: VecDeque<(Digest, Held)>,
     /// The entries since the branch table was read may have changed it.
@@ -287,48 +247,11 @@ struct Replay<'a> {
     from: u64,
     entries: RefCell<BTreeMap<u64, ReplayEntry>>,
     steps: RefCell<Steps>,
-    /// After `steps`: a port keeps its bus, and the scratch project goes with both.
-    bus: Arc<LocalBus>,
-    state: Arc<ProjectState>,
-    journal: Arc<Capture>,
+    run: RecordedRun,
+    then: Arc<Then>,
     table: Arc<BranchHook>,
     /// Of the entries in the scratch project.
     tree: Arc<Mutex<UndoTree>>,
-    env: Arc<Env>,
-}
-
-/// The events of a change that a person recorded and a script ran again: a new container says who made
-/// it. Only the kind of exactly that principal is put back, so whatever else differs still does.
-fn as_recorded(events: &mut [CValue], identity: &str) {
-    let principal = |kind: &str| object(vec![("id", text(identity)), ("kind", text(kind))]);
-    for event in events {
-        let CValue::Obj(event) = event else { continue };
-        if event.get("type") != Some(&text(CONTAINER_CREATED)) {
-            continue;
-        }
-        if let Some(CValue::Obj(body)) = event.get_mut("body") {
-            if body.get("created_by") == Some(&principal("script")) {
-                body.insert("created_by".to_string(), principal("human"));
-            }
-        }
-    }
-}
-
-/// `error` for a change that a person recorded: it ran as a script, which may be the reason.
-fn for_a_person(error: BusStepError) -> BusStepError {
-    if error.code == BusStepError::NOT_REPLAYABLE {
-        return error;
-    }
-    cannot(format!("a person recorded the change, and a replay runs it as a script: {}", error.message))
-}
-
-/// One recorded call.
-struct Recalled<'a> {
-    header: &'a EntryHeader,
-    payload: &'a EntryPayload,
-    call: BusCall,
-    record: ReplayRecord,
-    files: BTreeMap<[u8; 32], Arc<[u8]>>,
 }
 
 fn cannot(why: impl fmt::Display) -> BusStepError {
@@ -366,19 +289,27 @@ impl<'a> Replay<'a> {
     ) -> Result<Replay<'a>, BusError> {
         let scratch = Scratch::new(parent)?;
         let tree = Arc::new(Mutex::new(UndoTree::new()));
-        let journal = Arc::new(Capture { store: Arc::clone(&scratch.store), taken: Mutex::default() });
         let table = Arc::new(BranchHook::new(Branches::default()));
-        let env = Arc::new(Env::default());
-        let again = Again {
-            namespace: past.namespace,
-            identified: past.identified,
-            journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
-            table: Arc::clone(&table),
-            tree: Arc::clone(&tree),
-            env: Arc::clone(&env) as Arc<dyn BusEnv>,
-        };
+        let again = Again { namespace: past.namespace, identified: past.identified, tree: Arc::clone(&tree) };
         let project = OpenedProject { inner: Inner::ReadOnly { store: Arc::clone(&scratch.store) } };
-        let (composed, state) = composition.compose(project, Some(again))?;
+        let Composed { handlers, state, .. } = composition.compose(project, Some(again))?;
+        let then = Arc::new(Then { store: Arc::clone(&scratch.store), state: Arc::clone(&state) });
+        let activity = scratch.roots.join("activity");
+        let run = RecordedRun::new(RecordedRunParts {
+            table: Arc::clone(&composition.table),
+            handlers,
+            state: Arc::clone(&then) as Arc<dyn RecordedState>,
+            outputs: state as Arc<dyn OutputSource>,
+            branches: Arc::clone(&table) as Arc<dyn BranchState>,
+            streams: Streams::new(Arc::new(ActivityLog::new(
+                activity,
+                ActivityLogConfig::default(),
+                composition.manifests,
+            ))),
+            stream: RECORD_STREAM.to_string(),
+            branch: BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?,
+            manifests: composition.manifests,
+        })?;
         Ok(Replay {
             composition,
             past,
@@ -389,18 +320,15 @@ impl<'a> Replay<'a> {
             steps: RefCell::new(Steps {
                 scratch,
                 broken: None,
-                ports: BTreeMap::new(),
                 states: VecDeque::new(),
                 branched: true,
                 refolded: 0,
                 moved: Vec::new(),
             }),
-            bus: Arc::clone(composed.bus()),
-            state,
-            journal,
+            run,
+            then,
             table,
             tree,
-            env,
         })
     }
 
@@ -453,7 +381,7 @@ impl<'a> Replay<'a> {
                 None
             }
             HeaderBody::HeadMove(moved) => Some(moved.to),
-            HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) => self.journal.branch_head(&row.branch)?,
+            HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) => self.then.branch_head(&row.branch)?,
         };
         let held = same_as.and_then(|h| steps.states.iter().find(|(at, _)| *at == h)).map(|(_, held)| held.clone());
         if let Some(held) = held {
@@ -487,53 +415,19 @@ impl<'a> Replay<'a> {
         Ok(held)
     }
 
-    /// The port for whoever recorded `header`.
-    fn port<'p>(
+    /// Runs what `entry` records with `run`. The scratch project is where it was then.
+    fn again<T>(
         &self,
-        ports: &'p mut BTreeMap<String, LocalPort>,
-        header: &EntryHeader,
-        payload: &EntryPayload,
-    ) -> Result<&'p mut LocalPort, BusStepError> {
-        let Some(CValue::Str(identity)) = payload.values.get(&Field::Identity) else {
-            return Err(cannot("who recorded the entry is not in the project"));
-        };
-        match header.principal.kind {
-            fid_types::PrincipalKind::Script | fid_types::PrincipalKind::Human => {}
-            other => return Err(cannot(format!("a change of a {other} principal is not replayed yet"))),
-        }
-        if !ports.contains_key(identity) {
-            if ports.len() >= MAX_PORTS {
-                ports.clear();
-            }
-            let port = self.open(identity).map_err(|e| cannot(format!("the replay port: {e}")))?;
-            ports.insert(identity.clone(), port);
-        }
-        ports.get_mut(identity).ok_or_else(|| cannot("the replay has no port"))
-    }
-
-    fn open(&self, identity: &str) -> Result<LocalPort, String> {
-        let user = OsUser::new(identity).map_err(|e| e.to_string())?;
-        let host = SessionHost::new(user, None, Box::new(SystemUpgradeClock)).map_err(|e| e.to_string())?;
-        let label = SessionId::new("fid-compose/replay").map_err(|e| e.to_string())?;
-        // A script: nobody has confirmed anything.
-        Arc::new(host).open(PortKind::Cli, label, Arc::clone(&self.bus)).map_err(|e| e.detail().to_string())
-    }
-
-    /// Runs one recorded call and returns the entry that it would append. The scratch project is where
-    /// it was then.
-    fn run(&self, steps: &mut Steps, again: &Recalled<'_>) -> Result<EntryDraft, BusStepError> {
-        let def = self
-            .composition
-            .defs
-            .get(again.call.command.as_str())
-            .ok_or_else(|| cannot("this program does not have the command"))?;
-        let outside =
-            crate::observe::Outside { files: again.files.clone(), roots: self.roots(steps, def, &again.call.params)? };
-        let head = self.journal.branch_head(WORKING_BRANCH).map_err(cannot)?.unwrap_or(GENESIS_PREV);
+        steps: &mut Steps,
+        entry: &VerifiedEntry,
+        record: &ReplayRecord,
+        outside: Outside,
+        run: impl FnOnce() -> Result<T, NotRun>,
+    ) -> Result<T, BusStepError> {
+        let head = self.then.branch_head(WORKING_BRANCH).map_err(cannot)?.unwrap_or(GENESIS_PREV);
         let held = self.state_at(steps, head)?;
-        let locked = || cannot("a lock of the replay is poisoned");
         {
-            let mut cell = self.state.cell.lock().map_err(|_| locked())?;
+            let mut cell = self.then.state.cell.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?;
             (cell.held, cell.at, cell.pending) = (held, head, 0);
         }
         if steps.branched {
@@ -541,28 +435,29 @@ impl<'a> Replay<'a> {
             self.table.replace(table).map_err(cannot)?;
             steps.branched = false;
         }
-        if let HeaderBody::Command(c) = &again.header.body {
-            self.env.0.store(c.seed, Ordering::SeqCst);
-        }
-        *self.journal.taken.lock().map_err(|_| locked())? = None;
-
-        let port = self.port(&mut steps.ports, again.header, again.payload)?;
-        let salts = again.payload.recorded_salts();
-        let (reply, read) = crate::observe::replay(&again.record, &salts, Some(outside), || port.call(&again.call));
-        let taken = self.journal.taken.lock().map_err(|_| locked())?.take();
-        // What the command gave means nothing if it did not read what was recorded.
-        if let Err(e) = read {
-            let why = match (&taken, &reply) {
-                (None, ApiReply::Failed(e)) => format!("the command fails: {}: {}", e.reason(), e.detail()),
-                _ => format!("the command reads other inputs: {e:?}"),
-            };
-            return Err(differs("observation_mismatch", why));
-        }
-        match (taken, reply) {
-            (Some(draft), _) => Ok(draft),
+        let (given, read) = crate::observe::replay(record, &entry.payload().recorded_salts(), Some(outside), run);
+        let failed = |e: &BusError| format!("the command fails: {e}");
+        match (given, read) {
+            // These come before the command reads anything.
+            (Err(NotRun::Never(why)), _) => Err(cannot(why)),
+            (Err(NotRun::NotAllowed(why)), _) => {
+                let kind = entry.header().principal.kind;
+                let why = format!("a {kind} principal cannot have made the entry: {why}");
+                // Under other rules it may have been allowed.
+                let same = entry.header().manifests.registry == self.composition.manifests.registry;
+                Err(if same {
+                    differs("not_allowed", why)
+                } else {
+                    cannot(format!("{why}, by the rules of this program"))
+                })
+            }
+            // What the command gave means nothing if it did not read what was recorded.
+            (Err(NotRun::Failed(e)), Err(_)) => Err(differs("observation_mismatch", failed(&e))),
+            (_, Err(e)) => Err(differs("observation_mismatch", format!("the command reads other inputs: {e:?}"))),
             // The recorded call succeeded, so this is a difference.
-            (None, ApiReply::Failed(e)) => Err(differs(e.code(), format!("{}: {}", e.reason(), e.detail()))),
-            (None, _) => Err(differs("no_entry", "the command commits nothing")),
+            (Err(NotRun::Failed(e)), Ok(())) => Err(differs(e.code().as_str(), failed(&e))),
+            (Err(NotRun::NoEntry), Ok(())) => Err(differs("no_entry", "the command commits nothing")),
+            (Ok(given), Ok(())) => Ok(given),
         }
     }
 
@@ -615,6 +510,9 @@ impl<'a> Replay<'a> {
             }
         }
         self.on_main()?;
+        if ctx.call.command != ctx.call.recorded_command {
+            return Err(cannot("the command was changed since, and no change of old arguments is known here"));
+        }
         // The loop has asked for a complete record. The program has to know the command as one whose
         // record can be complete.
         if crate::observe::AUDITED.binary_search(&command.as_str()).is_err() {
@@ -641,68 +539,24 @@ impl<'a> Replay<'a> {
             .map_err(|e| cannot(format!("the recorded events do not fit the project: {}", e)))?;
         steps.keep(entry.header.hash, after);
 
-        let call = BusCall { command: command.clone(), params: ctx.call.args.clone(), dry_run: false };
-        let again = Recalled { header: &entry.header, payload, call, record: record.clone(), files };
-        let person = entry.header.principal.kind == fid_types::PrincipalKind::Human;
-        let mut draft = self.run(steps, &again).map_err(|e| if person { for_a_person(e) } else { e })?;
-        let DraftBody::Command(made) = &mut draft.body else {
-            return Err(differs("entry_kind", "the command gives an entry of another kind"));
-        };
-        if person {
-            let Some(CValue::Str(identity)) = payload.values.get(&Field::Identity) else {
-                return Err(cannot("who recorded the entry is not in the project"));
-            };
-            as_recorded(&mut made.events, identity);
-            if payload.values.get(&Field::Events) != Some(&CValue::Arr(made.events.clone())) {
-                return Err(for_a_person(differs("events", "the events differ")));
-            }
-            // The body of a container is an output, with the kind in it.
-            let mut now = before.clone();
-            now.apply(&events).map_err(cannot)?;
-            made.outputs = outputs_between(&before, &now, &events).map_err(cannot)?;
-            draft.principal.kind = entry.header.principal.kind;
-            draft.ai_assistance = entry.header.ai_assistance;
-        }
-        let outputs = made
-            .outputs
-            .iter()
-            .map(|o| {
-                let kind = o.entity.clone().unwrap_or_else(|| "output".to_string());
-                RecordedOutput::new(kind, None, fid_types::Digest::from_bytes(o.digest.0))
-            })
-            .collect();
-        let decisions = made.replay.as_ref().map(|r| r.decisions.clone()).unwrap_or_default();
+        let entry = verified(entry, payload)?;
+        let def = self.composition.defs.get(command.as_str());
+        let def = def.ok_or_else(|| cannot("this program does not have the command"))?;
+        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)? };
+        let made = self.again(steps, &entry, &record, outside, || self.run.command(&entry))?;
         let same = made.outputs == recorded.outputs
-            && payload.values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
-        let out = DispatchOutput { events: made.events.clone(), outputs, decisions, ..DispatchOutput::default() };
-        // With other events or outputs the loop has the finding. Otherwise the whole entry is compared,
-        // with the time, the program and the record of the recording.
-        if same {
-            made.replay = Some(Box::new(record));
-            draft.time = entry.header.time.clone();
-            draft.manifests = entry.header.manifests;
-            self.same_entry(&draft, &entry.header, payload)?;
+            && made.decisions == record.decisions
+            && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
+        // With other events, outputs or decisions the loop has the finding.
+        if same && !made.differs.is_empty() {
+            return Err(header_differs(&made.differs));
         }
-        Ok(out)
-    }
-
-    /// Whether `draft` in the place of the recorded entry gives that entry, hash and all.
-    fn same_entry(&self, draft: &EntryDraft, header: &EntryHeader, payload: &EntryPayload) -> Result<(), BusStepError> {
-        let mut salts: RecordedSalts = payload.recorded_salts();
-        let built = build(draft, header.seq, header.prev, &mut salts)
-            .map_err(|e| differs("header", format!("the replayed entry cannot be built: {e}")))?;
-        if built.header.hash == header.hash {
-            return Ok(());
-        }
-        let (CValue::Obj(new), CValue::Obj(old)) = (built.header.to_value(), header.to_value()) else {
-            return Err(differs("header", "the replayed entry has another header"));
+        let output = |o: &OutputDigest| {
+            let kind = o.entity.clone().unwrap_or_else(|| "output".to_string());
+            RecordedOutput::new(kind, None, fid_types::Digest::from_bytes(o.digest.0))
         };
-        let keys: BTreeSet<&String> = new.keys().chain(old.keys()).filter(|k| *k != "hash").collect();
-        let names: Vec<&str> = keys.into_iter().filter(|k| new.get(*k) != old.get(*k)).map(String::as_str).collect();
-        Err(differs(
-            "header",
-            format!("events and outputs are the same, but the entry differs in: {}", names.join(", ")),
-        ))
+        let outputs = made.outputs.iter().map(output).collect();
+        Ok(DispatchOutput { events: made.events, outputs, decisions: made.decisions, ..DispatchOutput::default() })
     }
 
     /// The bus of this composition commits to the working branch, so it cannot make an entry of another.
@@ -762,21 +616,24 @@ impl<'a> Replay<'a> {
         };
         params.push(("steps", CValue::Num(distance as f64)));
         let command = fid_types::CommandId::parse(name).map_err(cannot)?;
-        let call = BusCall { command, params: object(params), dry_run: false };
-        let again =
-            Recalled { header: &entry.header, payload, call, record: ReplayRecord::default(), files: BTreeMap::new() };
-        let mut draft = self.run(steps, &again)?;
-        match &draft.body {
-            DraftBody::HeadMove(HeadMove { from, to }) if (from, to) == (&moved.from, &moved.to) => {}
-            _ => return Err(differs("head_move", "the command moves the head to another state")),
+        let entry = verified(entry, payload)?;
+        let run = || self.run.head_move(&entry, &command, object(params));
+        let differing = self.again(steps, &entry, &ReplayRecord::default(), Outside::default(), run)?;
+        if differing.is_empty() {
+            return Ok(());
         }
-        draft.time = entry.header.time.clone();
-        draft.manifests = entry.header.manifests;
-        // An undo is the same whoever does it.
-        draft.principal.kind = entry.header.principal.kind;
-        draft.ai_assistance = entry.header.ai_assistance;
-        self.same_entry(&draft, &entry.header, payload)
+        Err(header_differs(&differing))
     }
+}
+
+/// The entry with its checks, which the loop has made of the same parts.
+fn verified(entry: &ReplayEntry, payload: &EntryPayload) -> Result<VerifiedEntry, BusStepError> {
+    VerifiedEntry::check(entry.header.clone(), payload.clone())
+        .map_err(|e| differs("payload_commitment_mismatch", format!("{e:?}")))
+}
+
+fn header_differs(names: &[String]) -> BusStepError {
+    differs("header", format!("events and outputs are the same, but the entry differs in: {}", names.join(", ")))
 }
 
 impl ReplayBus for Replay<'_> {
@@ -876,6 +733,8 @@ struct Findings {
     kernels: BTreeSet<String>,
     attested: bool,
     any: bool,
+    /// The kinds of principal that the entries with a change name.
+    kinds: BTreeSet<&'static str>,
     /// Entries of the span on other branches, and whether the replay was asked for one branch only.
     elsewhere: Vec<CValue>,
     one_branch: bool,
@@ -938,6 +797,9 @@ impl Findings {
             self.kernels.insert(m.kernel.to_string());
             self.attested &= fid_journal::same_attested_kernel(&m.kernel, kernel);
             self.any = true;
+            if matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
+                self.kinds.insert(e.header.principal.kind.as_str());
+            }
         }
     }
 
@@ -1238,6 +1100,11 @@ impl Replayer {
             ("skipped", number(found.skipped.len() as u64)),
             ("other_branches", number(found.elsewhere.len() as u64)),
         ]);
+        let mut recorded_by = vec![("kinds", CValue::Arr(found.kinds.iter().map(|k| text(k)).collect()))];
+        if found.kinds.contains("human") {
+            recorded_by.push(("note", text(fid_journal::replay::NOT_CHECKED)));
+        }
+        let recorded_by = object(recorded_by);
         let first = found.items.iter().find(|(_, (o, _))| *o == ReplayOutcome::Divergent).map(|(seq, _)| *seq);
         let mut report = vec![
             ("schema", text(REPORT_SCHEMA)),
@@ -1262,6 +1129,7 @@ impl Replayer {
             // true. Nothing here checks a signature (D-076).
             ("signature", text("not_checked")),
             ("trusted_head", text(trusted)),
+            ("recorded_by", recorded_by),
             ("aggregate", text(aggregate.as_str())),
             ("cancelled", CValue::Bool(found.cancelled)),
             ("counts", counts),

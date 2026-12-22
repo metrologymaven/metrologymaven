@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 pub const REPLAY_EXACT: &str = "journal.replay_exact";
 /// `journal.replay_verify@1`.
 pub const REPLAY_VERIFY: &str = "journal.replay_verify";
+/// What a report says next to its outcome when entries name a person (D-107).
+pub const NOT_CHECKED: &str = "The file says a person made these entries. This was not checked. IDENTICAL confirms \
+                               the calculation, not an approval.";
 /// The value of `schema` in the result.
 pub const REPORT_SCHEMA: &str = "replay-report@1";
 
@@ -156,6 +159,7 @@ fn result() -> CValue {
             "kernel",
             "signature",
             "trusted_head",
+            "recorded_by",
             "aggregate",
             "cancelled",
             "entries",
@@ -186,6 +190,16 @@ fn result() -> CValue {
                 status(
                     &["not_checked", "same", "other"],
                     "Whether the head is the one that the reader has from another source and trusts.",
+                ),
+            ),
+            (
+                "recorded_by",
+                object(
+                    &["kinds"],
+                    obj([
+                        ("kinds", list("The kinds of principal that the entries name. Not checked.", string("Kind."))),
+                        ("note", string("What that means for the outcome, if a person is among them.")),
+                    ]),
                 ),
             ),
             ("aggregate", outcome("The worst outcome of the entries; NOT_REPLAYABLE if nothing was replayed.")),

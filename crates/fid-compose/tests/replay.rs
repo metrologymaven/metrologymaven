@@ -264,6 +264,19 @@ fn forge(dir: &Path, like: &ReplayEntry, change: impl FnOnce(&mut CValue)) {
 }
 
 fn append(dir: &Path, branch: &str, like: &ReplayEntry, record: Option<&CValue>, change: impl FnOnce(&mut CValue)) {
+    let (kind, registry) = (PrincipalKind::Script, like.header.manifests.registry);
+    append_as(dir, branch, like, record, kind, registry, change);
+}
+
+fn append_as(
+    dir: &Path,
+    branch: &str,
+    like: &ReplayEntry,
+    record: Option<&CValue>,
+    kind: PrincipalKind,
+    registry: fid_canon::Digest,
+    change: impl FnOnce(&mut CValue),
+) {
     let HeaderBody::Command(c) = &like.header.body else { panic!() };
     let payload = like.payload.as_ref().unwrap();
     let mut events = payload.values[&Field::Events].clone();
@@ -271,7 +284,10 @@ fn append(dir: &Path, branch: &str, like: &ReplayEntry, record: Option<&CValue>,
     let CValue::Arr(events) = events else { panic!() };
     let (location, lock) = ProjectLocation::open(dir, OpenMode::Write).unwrap();
     let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
-    let logical_parent = like.header.logical_parent;
+    // Without the confirmation of a person that came before it, the entry follows the last one here.
+    let known = |parent: &fid_canon::Digest| all_headers(dir).iter().any(|h| at(h, &["hash"]) == parent.to_string());
+    let tail = journal.tail().unwrap().map(|t| t.hash);
+    let logical_parent = like.header.logical_parent.filter(known).or(tail);
     let body = DraftBody::Command(CommandDraft {
         id: c.id.clone(),
         major: c.major,
@@ -292,13 +308,9 @@ fn append(dir: &Path, branch: &str, like: &ReplayEntry, record: Option<&CValue>,
         branch: branch.into(),
         logical_parent,
         time: host_time(),
-        principal: PrincipalDraft {
-            kind: PrincipalKind::Script,
-            identity: payload.values[&Field::Identity].clone(),
-            on_behalf_of: None,
-        },
+        principal: PrincipalDraft { kind, identity: payload.values[&Field::Identity].clone(), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { ..like.header.manifests },
+        manifests: Manifests { registry, ..like.header.manifests },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
@@ -460,4 +472,47 @@ fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
     made(&mut t, "geo.convert_chunks@1", &to("memory", &chunked));
     let report = replay(&mut t, &[]);
     assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
+}
+
+/// D-107, 5: an entry of a script for a command that only a person may run cannot have come about as it
+/// says. If it names another registry, the rules may have been others.
+#[test]
+fn an_entry_that_its_principal_could_not_make_is_no_match() {
+    let base = temp_dir("replay-rights");
+    let dir = new_project(&base);
+    points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let copies = ["same", "script", "older"].map(|name| {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        copy
+    });
+    let mut person = host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    person.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    person.confirm_human().unwrap();
+    let mut t = tracker(person.into_transport());
+    let params = [("branch", s("main")), ("agent_session", s("a1")), ("allow", CValue::Bool(true))];
+    let e = send(&mut t, "journal.set_branch_coediting@1", obj(&params));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
+    let last = journal_all(&dir);
+    let like = entries(&dir, last).pop().unwrap();
+    let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    append_as(&copies[0], "main", &like, record, PrincipalKind::Human, now, |_| {});
+    append_as(&copies[1], "main", &like, record, PrincipalKind::Script, now, |_| {});
+    append_as(&copies[2], "main", &like, record, PrincipalKind::Script, other, |_| {});
+    for (name, outcome) in [("same", "IDENTICAL"), ("script", "DIVERGENT"), ("older", "NOT_REPLAYABLE")] {
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {report:?}");
+        assert_eq!(at(&report, &["aggregate"]), outcome);
+        if outcome != "IDENTICAL" {
+            assert!(at(item, &["reason"]).contains("a script principal cannot have made the entry"), "{item:?}");
+        }
+    }
+}
+
+fn journal_all(dir: &Path) -> u64 {
+    all_headers(dir).len() as u64
 }
