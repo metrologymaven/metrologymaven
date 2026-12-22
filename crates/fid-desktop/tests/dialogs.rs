@@ -261,3 +261,119 @@ fn every_offered_accessibility_action_does_something() {
     let form = session.form().unwrap();
     assert_eq!(form.value_at("name"), Some(&fid_shell::FieldValue::Text("Spoken".into())));
 }
+
+/// Until something is so, for at most a minute.
+fn until(session: &mut fid_desktop::Session, what: &str, mut done: impl FnMut(&mut fid_desktop::Session) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(session) {
+        assert!(start.elapsed().as_secs() < 60, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A command that takes long: the window goes on, says what runs, and can stop it.
+#[test]
+fn a_long_command_leaves_the_window_free_and_can_be_cancelled() {
+    let project = Project::new("long");
+    let mut session = project.open(OpenMode::Write);
+    // A fine surface over 8,100 points takes seconds in a test build.
+    let height = |x: f64, y: f64| (((x * 0.1).sin() + (y * 0.07).cos()) * 1e3).round() / 1e3;
+    let cloud = points(&mut session, "Scan", sheet(90, height));
+    let normals = commit(&mut session, "cloud.estimate_normals@1", &[("cloud", s(&cloud)), ("k", V::Num(12.))]);
+    let toward = [("cloud", s(&normals)), ("mode", s("propagate")), ("axis", s("z"))];
+    let oriented = commit(&mut session, "cloud.orient_normals@1", &toward);
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bell = std::sync::Arc::clone(&woken);
+    session.run_in_background(move || {
+        bell.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let entries = project.entries();
+    let command = CommandId::parse("mesh.polygonize_cloud@1").unwrap();
+    let args = [("cloud", s(&oriented)), ("resolution", V::Num(0.0002)), ("max_gap", V::Num(0.003))];
+    let args: BTreeMap<String, V> = args.map(|(k, v)| (k.to_string(), v)).into();
+    session.open_form(&command, &args);
+    see(&mut session, "long-form");
+    let start = std::time::Instant::now();
+    assert!(session.activate(&format!("{FORM}/action/submit")));
+    // The press returned while the command runs, and the form made room for the view.
+    let took = start.elapsed();
+    assert!(session.is_waiting() && session.dialog().is_none());
+    let camera = session.camera().live;
+    session.drag(fid_desktop::session::Drag::Orbit, 30., 0.);
+    assert_ne!(session.camera().live, camera);
+    let shown = see(&mut session, "long-running");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/running").unwrap().name.contains(" s"));
+    // Nothing else starts meanwhile, and the window says why.
+    session.open_palette();
+    assert_eq!(session.dialog(), None);
+    let shown = see(&mut session, "long-wait");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/running").unwrap().name.starts_with("Wait"));
+    assert!(session.is_waiting(), "the command ended before it could be cancelled");
+    assert!(session.activate("viz.viewport/cancel"));
+    until(&mut session, "the command stops", |s| s.poll() && !s.is_waiting());
+    let stopped = start.elapsed();
+    println!("returned after {took:?}, stopped after {stopped:?}");
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    // The form is back as it was typed, the project is as it was, and one line says so.
+    assert_eq!(session.dialog(), Some(FORM));
+    assert_eq!(
+        session.form().unwrap().value_at("max_gap"),
+        Some(&fid_shell::FieldValue::Decimal { text: "0.003".into(), unit: "m".into() })
+    );
+    assert_eq!((project.entries(), session.problems().len()), (entries, 1));
+    session.key(Key::Escape, Mods::default());
+
+    // The same way a command ends well: its result is in the tree and in the view.
+    session.open_form(&CommandId::parse("cloud.subsample_random@1").unwrap(), &BTreeMap::new());
+    session.key(Key::Escape, Mods::default());
+    let rows = session.tree().shown().len();
+    session.open_form(
+        &CommandId::parse("cloud.estimate_normals@1").unwrap(),
+        &BTreeMap::from([("cloud".into(), s(&cloud)), ("k".into(), V::Num(6.))]),
+    );
+    session.key(Key::Enter, Mods::default());
+    until(&mut session, "the command ends", |s| {
+        s.poll();
+        !s.is_waiting()
+    });
+    assert_eq!((project.entries(), session.tree().shown().len(), session.dialog()), (entries + 1, rows + 1, None));
+    assert_eq!(session.scene().0.points.len(), rows + 1);
+}
+
+#[test]
+fn a_refused_command_in_the_background_brings_its_form_back() {
+    let project = Project::new("refused");
+    let mut session = project.open(OpenMode::Write);
+    session.run_in_background(|| {});
+    let command = CommandId::parse("cloud.estimate_normals@1").unwrap();
+    let missing = "00000000-0000-4000-8000-000000000001";
+    session.open_form(&command, &BTreeMap::from([("cloud".into(), s(missing)), ("k".into(), V::Num(6.))]));
+    session.key(Key::Enter, Mods::default());
+    session.finish();
+    assert_eq!(session.dialog(), Some(FORM));
+    let form = session.form().unwrap();
+    assert!(!form.form_errors().is_empty() || !form.field_errors().is_empty());
+    assert_eq!(session.problems().len(), 1);
+}
+
+#[test]
+fn closing_while_a_command_runs_releases_the_project() {
+    let project = Project::new("closed");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Scan", sheet(90, |x, _| (x * 3.).round() / 100.));
+    let entries = project.entries();
+    session.run_in_background(|| {});
+    session.open_form(
+        &CommandId::parse("cloud.estimate_normals@1").unwrap(),
+        &BTreeMap::from([("cloud".into(), s(&cloud)), ("k".into(), V::Num(30.))]),
+    );
+    session.key(Key::Enter, Mods::default());
+    assert!(session.is_waiting());
+    drop(session);
+    // The lock is free again, and the project is whole: with the entry, or without it.
+    let session = project.open(OpenMode::Write);
+    assert!((entries..=entries + 1).contains(&project.entries()));
+    assert!(session.problems().is_empty());
+}

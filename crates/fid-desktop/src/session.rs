@@ -5,6 +5,7 @@ use crate::dialog::{self, Dialogs, Step};
 use crate::input::{Key, Mods};
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Rect, Target};
 use crate::view3d::View3d;
+use crate::worker::{Worker, WorkerPort};
 use crate::DesktopError;
 use crate::{names, triad};
 use fid_bus_api::PortKind;
@@ -27,8 +28,9 @@ use fid_uuid::Uuid;
 use fid_view::draw::{dot, sub, MeshDisplayMode, Scene};
 use fid_view::nav::{BoundingSphere, CameraController, StdView};
 use fid_view::state::{default_view_state, ViewState};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// The panel with the 3D view.
 pub const VIEWPORT_PANEL_ID: &str = "viz.viewport";
@@ -64,6 +66,10 @@ struct ViewportChrome {
     stale: bool,
     /// The deviation field whose colours are shown.
     key: Option<Key3d>,
+    /// The command that runs, and for how many seconds.
+    running: Option<(String, u64)>,
+    /// Something was asked for that must wait for that command.
+    wait: bool,
 }
 
 /// The key of a colour map.
@@ -75,6 +81,19 @@ struct Key3d {
     unit: &'static str,
     rows: Vec<KeyRow>,
     no_data: u64,
+}
+
+/// A call whose reply comes later.
+#[derive(Debug, Clone)]
+struct Waiting {
+    ticket: u64,
+    command: CommandId,
+    since: Instant,
+    /// The view is published; no one asked for a command.
+    view: bool,
+    /// The form of the command is kept, to come back if the command fails.
+    form: bool,
+    cancelled: bool,
 }
 
 /// How the pointer moves the camera.
@@ -96,6 +115,9 @@ struct ViewportText {
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
     reference: MessageId,
+    running: MessageId,
+    wait: MessageId,
+    cancel: MessageId,
     /// Title, above, at, below, between, with a count, no value.
     key: [MessageId; 7],
 }
@@ -104,6 +126,15 @@ struct ViewportText {
 /// [`Session::paint`] gives the window's pixels and the slots of the 3D view.
 pub struct Session {
     bus: ShellBus,
+    worker: Worker,
+    /// Whether commands run while the window goes on.
+    background: bool,
+    /// The calls that have not answered yet, in order.
+    waiting: VecDeque<Waiting>,
+    /// The view must be published again when nothing waits any more.
+    publish_again: bool,
+    /// The rows of the project that the tree does not show yet.
+    listed: Option<Vec<TreeRowModel>>,
     displays: Displays,
     namespace: Option<Uuid>,
     dock: DockHost,
@@ -187,7 +218,8 @@ impl Session {
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
         let (displays, namespace) = (host.displays(), host.project_namespace());
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
-        let bus = ShellBus::new(Box::new(host.into_port())).with_manifest_bytes(&manifest.bytes)?;
+        let (port, worker) = WorkerPort::start(host.into_port()).map_err(|e| fault("thread", &e))?;
+        let bus = ShellBus::new(Box::new(port)).with_manifest_bytes(&manifest.bytes)?;
 
         let mut catalogs = CatalogSet::bundled_english();
         let own = Catalog::parse_json(include_bytes!("../l10n/catalog-en.json"), "fid-desktop")
@@ -230,6 +262,11 @@ impl Session {
         let camera = default_view_state(1280, 720).camera;
         let mut session = Self {
             bus,
+            worker,
+            background: false,
+            waiting: VecDeque::new(),
+            publish_again: false,
+            listed: None,
             displays,
             namespace,
             dock,
@@ -287,18 +324,24 @@ impl Session {
         lock(&self.chrome).stale = false;
         match ElementTree::read(&mut self.bus) {
             Ok(rows) => {
-                self.publish();
                 self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
-                let rows = self.with_view(rows);
-                lock(&self.rail).update(&rows);
-                let set = lock(&self.tree).set_rows(rows);
-                if let Err(e) = set {
-                    self.out_of_date(e.code(), &e.to_string());
-                }
-                self.name_key();
+                self.listed = Some(rows);
+                self.publish();
             }
             Err(e) => self.out_of_date(e.code(), &e.to_string()),
         }
+    }
+
+    /// Gives the tree and the workflow bar the rows of the project as the view shows them.
+    fn place_rows(&mut self) {
+        let Some(rows) = &self.listed else { return };
+        let rows = self.with_view(rows.clone());
+        lock(&self.rail).update(&rows);
+        let set = lock(&self.tree).set_rows(rows);
+        if let Err(e) = set {
+            self.out_of_date(e.code(), &e.to_string());
+        }
+        self.name_key();
     }
 
     /// A read failed: what is shown may not be the project any more.
@@ -350,7 +393,14 @@ impl Session {
     /// Asks the bus to publish the viewport with the selection highlighted, and takes the frame.
     /// A selected element that shows a colour map keeps its colours.
     fn publish(&mut self) {
-        let Some(namespace) = self.namespace else { return };
+        if self.namespace.is_none() {
+            return;
+        }
+        // One view at a time: what changes meanwhile is in the next one.
+        if !self.waiting.is_empty() {
+            self.publish_again = true;
+            return;
+        }
         let mapped: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string()).collect();
         let selected: Vec<CValue> = {
@@ -366,10 +416,23 @@ impl Session {
             ("entities".to_string(), CValue::Arr(selected)),
         ]));
         let Ok(command) = CommandId::parse(HIGHLIGHT_CMD) else { return };
-        let reply = self.bus.submit(command, args);
+        self.worker.later(self.background);
+        let reply = self.bus.submit(command.clone(), args);
+        self.worker.later(false);
+        match Worker::ticket(&reply) {
+            Some(ticket) => self.wait_for(ticket, command.as_str(), true, false),
+            None => self.published(&reply),
+        }
+    }
+
+    /// Takes the frame that the bus has published.
+    fn published(&mut self, reply: &Envelope) {
+        let Some(namespace) = self.namespace else { return };
         if reply.outcome != Outcome::Computed {
             lock(&self.chrome).stale = true;
-            self.note(&reply);
+            self.note(reply);
+            // The rows are still those of the project.
+            self.place_rows();
             return;
         }
         match self.displays.frame(namespace, VIEWPORT) {
@@ -380,6 +443,7 @@ impl Session {
             Ok(None) => {}
             Err(e) => self.out_of_date(&e.code().to_string(), &e.to_string()),
         }
+        self.place_rows();
     }
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
@@ -413,7 +477,7 @@ impl Session {
             }
         }
         self.take_scene();
-        self.refresh();
+        self.place_rows();
     }
 
     /// Applies the display mode to the scene, which makes it a new one.
@@ -445,9 +509,12 @@ impl Session {
         }
     }
     pub(crate) fn report(&self, code: &str, detail: &str) {
+        self.tell(ProblemSeverity::Error, code, detail);
+    }
+    fn tell(&self, severity: ProblemSeverity, code: &str, detail: &str) {
         let diagnostic = fid_shell::ProblemDiagnostic::new(code, "fid-desktop", detail);
         // The panel holds a bounded number of rows; a full one already asks for attention.
-        let _ = lock(&self.problems).push_diagnostic(ProblemSeverity::Error, None, diagnostic);
+        let _ = lock(&self.problems).push_diagnostic(severity, None, diagnostic);
     }
 
     /// Submits a command and shows the project as it is afterwards.
@@ -458,10 +525,133 @@ impl Session {
         Ok(reply)
     }
     fn after(&mut self, reply: &Envelope) {
+        if let Some(ticket) = Worker::ticket(reply) {
+            return self.wait_for(ticket, &reply.command_id, false, false);
+        }
         match reply.outcome {
             Outcome::Committed => self.refresh(),
             Outcome::Failed => self.note(reply),
             _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ commands that take time
+
+    /// From now on commands run while the window goes on. `wake` is called, on another thread,
+    /// when [`Session::poll`] has something to take.
+    pub fn run_in_background(&mut self, wake: impl Fn() + Send + 'static) {
+        self.background = true;
+        self.worker.on_done(Box::new(wake));
+    }
+
+    fn wait_for(&mut self, ticket: u64, command: &str, view: bool, form: bool) {
+        // A command that was submitted has a valid name.
+        let Ok(command) = CommandId::parse(command) else { return };
+        self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), view, form, cancelled: false });
+        self.show_running();
+    }
+
+    /// Whether calls have not answered yet.
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Whether a command runs, so that nothing else can be started. The window then says so.
+    fn is_busy(&mut self) -> bool {
+        let busy = self.waiting.iter().any(|w| !w.view);
+        lock(&self.chrome).wait |= busy;
+        busy
+    }
+
+    /// Runs a part of the session whose first command may take time.
+    fn later<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.worker.later(self.background);
+        let done = run(self);
+        self.worker.later(false);
+        done
+    }
+
+    /// Shows what runs. A view is named only when it takes long. Returns whether that is news.
+    pub(crate) fn show_running(&mut self) -> bool {
+        // A cancel that came before the call began is asked again.
+        for w in self.waiting.iter().filter(|w| w.cancelled) {
+            self.worker.cancel(w.ticket);
+        }
+        let shown = self.waiting.iter().find(|w| !w.view || w.since.elapsed().as_millis() > 400);
+        let shown = shown.map(|w| {
+            let name = if w.view {
+                names::say(self.text.as_ref(), "desktop.view.updating", &Args::new())
+            } else {
+                self.dialogs.title(&w.command, self.text.as_ref())
+            };
+            (name, w.since.elapsed().as_secs())
+        });
+        let mut chrome = lock(&self.chrome);
+        let news = chrome.running != shown;
+        chrome.running = shown;
+        news
+    }
+
+    /// Asks the command that runs to stop.
+    pub fn cancel(&mut self) {
+        if let Some(w) = self.waiting.iter_mut().find(|w| !w.view) {
+            w.cancelled = true;
+            self.worker.cancel(w.ticket);
+        }
+    }
+
+    /// Takes the replies that have come. Returns whether there were any.
+    pub fn poll(&mut self) -> bool {
+        let mut any = false;
+        while let Some((ticket, reply)) = self.worker.done() {
+            let Some(at) = self.waiting.iter().position(|w| w.ticket == ticket) else { continue };
+            let Some(waited) = self.waiting.remove(at) else { continue };
+            any = true;
+            let reply = self.bus.answered(&waited.command, &reply);
+            if waited.view {
+                self.published(&reply);
+            } else {
+                lock(&self.chrome).wait = false;
+                self.answered(&waited, &reply);
+            }
+            if self.waiting.is_empty() && std::mem::take(&mut self.publish_again) {
+                self.publish();
+            }
+        }
+        if any {
+            self.show_running();
+        }
+        any
+    }
+
+    /// Takes every reply, for tests and still images.
+    pub fn finish(&mut self) {
+        while self.is_waiting() {
+            if !self.poll() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn answered(&mut self, waited: &Waiting, reply: &Envelope) {
+        let stopped = reply.outcome == Outcome::Cancelled;
+        let failed = stopped || reply.outcome == Outcome::Failed;
+        if stopped {
+            let name = self.dialogs.title(&waited.command, self.text.as_ref());
+            let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
+            self.tell(ProblemSeverity::Info, "cancelled", &said);
+        }
+        // What was typed is not lost: the form comes back, with what the bus says about it.
+        if waited.form && failed && self.dialog.is_none() {
+            if !stopped {
+                self.dialogs.refused(reply, self.text.as_ref());
+            }
+            self.show_dialog(dialog::FORM);
+        } else if waited.form && self.dialog.is_none() {
+            self.dialogs.close();
+        }
+        if !stopped {
+            self.after(reply);
         }
     }
 
@@ -831,11 +1021,17 @@ impl Session {
             _ => None,
         };
         if let Some(part) = id.strip_prefix(&format!("{}/", dialog::FORM)) {
-            let done = self.dialogs.press_form(part, &mut self.bus, self.text.as_ref());
+            if part == "action/submit" && self.is_busy() {
+                return Ok(());
+            }
+            let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
             self.dialog_step(done);
         } else if id.starts_with(dialog::PALETTE) {
             if let Some(command) = command {
-                let done = self.dialogs.run(&command, &mut self.bus);
+                if self.is_busy() {
+                    return Ok(());
+                }
+                let done = self.later(|s| s.dialogs.run(&command, &mut s.bus));
                 self.dialog_step(done);
             }
         } else if let Some(step) = id.strip_prefix("viz.rail/").and_then(|p| p.split('/').next()) {
@@ -859,6 +1055,7 @@ impl Session {
     fn press_view(&mut self, name: &str) {
         let mode = match name {
             "commands" => return self.open_palette(),
+            "cancel" => return self.cancel(),
             "fit" => return self.fit(),
             "iso" => return self.look_along(StdView::Isometric),
             "top" => return self.look_along(StdView::Top),
@@ -893,14 +1090,19 @@ impl Session {
         if self.saved_off.contains(entity) {
             let ids = CValue::Arr(vec![CValue::Str(entity.into())]);
             let args = BTreeMap::from([("ids".into(), ids), ("visible".into(), CValue::Bool(true))]);
-            self.submit("project.set_visibility@1", CValue::Obj(args))?;
+            if !self.is_busy() {
+                self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
+            }
             return Ok(());
         }
-        let reply = {
-            let tree = lock(&self.tree);
+        if self.is_busy() {
+            return Ok(());
+        }
+        let reply = self.later(|s| {
+            let tree = lock(&s.tree);
             let visible = tree.row(entity).is_some_and(|r| r.visible);
-            tree.set_visible(&mut self.bus, VIEWPORT, &[entity], !visible)
-        };
+            tree.set_visible(&mut s.bus, VIEWPORT, &[entity], !visible)
+        });
         match reply {
             Ok(reply) => self.after(&reply),
             Err(e) => self.report(e.code(), &e.to_string()),
@@ -931,10 +1133,17 @@ impl Session {
                 self.show_why(row)?;
             }
             Some(_) if name.contains("/fix_") => {
+                drop(results);
+                if self.is_busy() {
+                    return Ok(());
+                }
+                self.worker.later(self.background);
+                let results = lock(&self.results);
                 let index = fix_number(name);
                 let palette = self.dialogs.palette_index();
                 let done = results.activate_fix(at, index, Some(&palette), None, self.text.as_ref(), &mut self.bus);
                 drop(results);
+                self.worker.later(false);
                 match done {
                     Ok(done) => self.follow(done),
                     Err(e) => self.report("results", &e.to_string()),
@@ -960,9 +1169,10 @@ impl Session {
 
     /// Runs a fix or replay action of the problems panel or the Why? panel.
     fn press_action(&mut self, id: &str, command: Option<CommandId>) {
-        if command.is_none() {
+        if command.is_none() || self.is_busy() {
             return;
         }
+        self.worker.later(self.background);
         let palette = self.dialogs.palette_index();
         let text = Arc::clone(&self.text);
         let done = if id == "viz.why/actions/replay" {
@@ -983,9 +1193,13 @@ impl Session {
             );
             match done {
                 Ok(done) => Some(done),
-                Err(e) => return self.report("problems", &e.to_string()),
+                Err(e) => {
+                    self.report("problems", &e.to_string());
+                    None
+                }
             }
         };
+        self.worker.later(false);
         if let Some(done) = done {
             self.follow(done);
         }
@@ -1031,6 +1245,9 @@ impl Session {
         }
     }
     pub fn open_palette(&mut self) {
+        if self.is_busy() {
+            return;
+        }
         self.close_dialog();
         let picked = self.picked();
         self.dialogs.set_context(picked, self.read_only);
@@ -1039,6 +1256,9 @@ impl Session {
     }
     /// Opens the form of a command with some of its arguments filled in.
     pub fn open_form(&mut self, command: &CommandId, args: &BTreeMap<String, CValue>) {
+        if self.is_busy() {
+            return;
+        }
         self.close_dialog();
         let picked = self.picked();
         self.dialogs.set_context(picked, self.read_only);
@@ -1052,6 +1272,9 @@ impl Session {
     }
     pub fn close_dialog(&mut self) {
         self.dialogs.close();
+        self.hide_dialog();
+    }
+    fn hide_dialog(&mut self) {
         if let Some(id) = self.dialog.take() {
             if let Err(e) = self.dock.close(&id) {
                 self.report("dock", &e.to_string());
@@ -1072,12 +1295,17 @@ impl Session {
         if key == Key::Tab {
             return self.focus_next(mods.shift);
         }
-        let done = if self.dialog() == Some(dialog::PALETTE) {
-            self.dialogs.palette_key(key, &mut self.bus)
-        } else {
-            let focus = self.focus.as_ref().map(WidgetId::as_str);
-            self.dialogs.form_key(key, mods, focus, &mut self.bus, self.text.as_ref())
-        };
+        if key == Key::Enter && self.is_busy() {
+            return;
+        }
+        let in_palette = self.dialog() == Some(dialog::PALETTE);
+        let done = self.later(|s| {
+            if in_palette {
+                return s.dialogs.palette_key(key, &mut s.bus);
+            }
+            let focus = s.focus.as_ref().map(WidgetId::as_str);
+            s.dialogs.form_key(key, mods, focus, &mut s.bus, s.text.as_ref())
+        });
         self.dialog_step(done);
     }
 
@@ -1096,6 +1324,12 @@ impl Session {
                 self.show_dialog(dialog::FORM);
             }
             Ok(Step::Done(reply)) => {
+                if let Some(ticket) = Worker::ticket(&reply) {
+                    // The dialog makes room for the view, and the form waits for the reply.
+                    let form = self.dialog() == Some(dialog::FORM);
+                    self.hide_dialog();
+                    return self.wait_for(ticket, &reply.command_id, false, form);
+                }
                 self.close_dialog();
                 self.after(&reply);
             }
@@ -1194,7 +1428,10 @@ impl Session {
         }
     }
     pub(crate) fn finish_rename(&mut self) {
-        let done = lock(&self.tree).commit_rename(&mut self.bus);
+        if self.is_busy() {
+            return;
+        }
+        let done = self.later(|s| lock(&s.tree).commit_rename(&mut s.bus));
         match done {
             Ok(Some(reply)) => self.after(&reply),
             Ok(None) => {}
@@ -1338,6 +1575,9 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         stale: msg("desktop.view.stale")?,
         buttons,
         reference: msg("desktop.view.reference")?,
+        running: msg("desktop.view.running")?,
+        wait: msg("desktop.view.wait")?,
+        cancel: msg("desktop.view.cancel")?,
         key: [
             msg("desktop.key.title")?,
             msg("desktop.key.above")?,
@@ -1379,6 +1619,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             };
             let state = if on { "pressed" } else { "enabled" };
             ui.ax_button_described(name, label.clone(), None, None, None, ink, under, state);
+        }
+        if let Some((name, seconds)) = &chrome.running {
+            let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
+            let args = Args::new().with_text("name", name).with_ui_number("seconds", seconds);
+            let line = ui.message(if chrome.wait { &text.wait } else { &text.running }, &args);
+            ui.button("cancel", text.cancel.clone(), None, "enabled");
+            ui.text("running", line, UiStyleToken::TextPrimary, raised);
         }
         if chrome.cpu {
             ui.text("cpu", text.cpu.clone(), UiStyleToken::StatusIndeterminate, raised);

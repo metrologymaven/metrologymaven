@@ -310,10 +310,9 @@ impl Painter<'_> {
             let bounds = if is_chip(node) { chip(rect, d) } else { rect.inset(d.unit) };
             let radius = if is_chip(node) { bounds.h / 2. } else { 4. * d.unit };
             let edge = self.colour(node.border.unwrap_or(UiStyleToken::BorderSubtle));
-            let under = match (hover, field) {
-                (true, _) | (_, true) => UiStyleToken::SurfaceSunken,
-                _ => node.bg,
-            };
+            // A filled button keeps its fill: its text is made for it.
+            let plain = matches!(node.bg, UiStyleToken::SurfaceRaised | UiStyleToken::SurfaceBase);
+            let under = if field || (hover && plain) { UiStyleToken::SurfaceSunken } else { node.bg };
             self.canvas.round(bounds, radius, edge, clip);
             let fill = self.colour(under);
             self.canvas.round(bounds.inset(d.unit.max(1.)), radius - d.unit, fill, clip);

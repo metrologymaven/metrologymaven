@@ -131,6 +131,20 @@ impl Dialogs {
         Ok(())
     }
 
+    /// The name of a command in words, or its ID.
+    pub fn title(&self, command: &CommandId, text: &dyn UiText) -> String {
+        let _ = text;
+        let palette = lock(&self.palette);
+        palette.index().get(command).map_or_else(|| command.to_string(), |def| def.fallback_title.clone())
+    }
+
+    /// Shows in the form why the bus refused it.
+    pub fn refused(&self, reply: &Envelope, text: &dyn UiText) {
+        if let Some(form) = lock(&self.form).as_mut() {
+            form.apply_bus_envelope(reply, text);
+        }
+    }
+
     pub fn palette_index(&self) -> PaletteIndex {
         lock(&self.palette).index().clone()
     }

@@ -29,6 +29,21 @@ pub struct Options {
     pub cpu: bool,
 }
 
+/// What other parts tell the event loop.
+#[derive(Debug)]
+enum Wake {
+    Ax(AxEvent),
+    /// A command or a view has answered.
+    Answered,
+}
+impl From<AxEvent> for Wake {
+    fn from(e: AxEvent) -> Self {
+        Self::Ax(e)
+    }
+}
+
+/// The time between two looks at a command that runs.
+const LOOK: Duration = Duration::from_millis(200);
 /// The time between two frames of a moving camera.
 const TICK: Duration = Duration::from_millis(16);
 
@@ -61,17 +76,21 @@ struct App {
     pointer: Pointer,
     ticked: Instant,
     started: Instant,
-    proxy: EventLoopProxy<AxEvent>,
+    proxy: EventLoopProxy<Wake>,
     failed: Option<DesktopError>,
 }
 
 /// Opens the window and runs until it is closed.
 pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     let fault = |e: &dyn std::fmt::Display| DesktopError::Window(e.to_string());
-    let events = EventLoop::<AxEvent>::with_user_event().build().map_err(|e| fault(&e))?;
+    let events = EventLoop::<Wake>::with_user_event().build().map_err(|e| fault(&e))?;
     let source = WgpuSource::new();
     let view = if options.cpu { View3d::cpu() } else { View3d::new(&source) };
     let now = Instant::now();
+    let mut session = session;
+    let proxy = events.create_proxy();
+    // The window may be gone when the last reply comes.
+    session.run_in_background(move || drop(proxy.send_event(Wake::Answered)));
     let mut app = App {
         session,
         options,
@@ -257,7 +276,13 @@ impl App {
 
     fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<(), DesktopError> {
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => {
+                // A command that still runs is asked to stop, which can take a moment.
+                if let Some(shown) = &self.shown {
+                    shown.window.set_visible(false);
+                }
+                events.exit();
+            }
             WindowEvent::RedrawRequested => return self.redraw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),
             WindowEvent::CursorMoved { position, .. } => self.moved([position.x, position.y]),
@@ -329,7 +354,7 @@ fn keys(key: &WinitKey) -> Vec<Key> {
     vec![key]
 }
 
-impl ApplicationHandler<AxEvent> for App {
+impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         events.set_control_flow(ControlFlow::Wait);
         if self.shown.is_some() {
@@ -348,7 +373,16 @@ impl ApplicationHandler<AxEvent> for App {
         self.check(events, done);
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: AxEvent) {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Wake) {
+        let event = match event {
+            Wake::Ax(event) => event,
+            Wake::Answered => {
+                if self.session.poll() {
+                    self.touch();
+                }
+                return;
+            }
+        };
         match event.window_event {
             AxWindowEvent::InitialTreeRequested => {}
             AxWindowEvent::ActionRequested(request) => {
@@ -372,6 +406,11 @@ impl ApplicationHandler<AxEvent> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let moving = self.session.camera().anim.is_some();
-        events.set_control_flow(if moving { ControlFlow::WaitUntil(Instant::now() + TICK) } else { ControlFlow::Wait });
+        let waiting = self.session.is_waiting();
+        if waiting && self.session.show_running() {
+            self.touch();
+        }
+        let next = if moving { Some(TICK) } else { waiting.then_some(LOOK) };
+        events.set_control_flow(next.map_or(ControlFlow::Wait, |t| ControlFlow::WaitUntil(Instant::now() + t)));
     }
 }
