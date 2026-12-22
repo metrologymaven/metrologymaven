@@ -1,7 +1,7 @@
 //! The list of the steps a run sent, in the event of `project.finalise_run@1` (decision D-109).
 //!
 //! An entry of a run does not say which step wrote it. The runner knows, and says it once, with the
-//! outcome: one row for each step it sent, in the order it sent them:
+//! outcome: one row for each step it handed to its bus, in that order:
 //!
 //! ```text
 //! {"entry": "sha256:.." | null, "iteration_path": [2], "result": "sha256:.." | null, "step": "<step_id>"}
@@ -11,16 +11,19 @@
 //! instead. The last step of a run that did not succeed may have neither.
 //!
 //! The handler does not take the list on trust: [`check`] compares it with the entries of the branch and
-//! the steps of the program. Only the digest of a result has no witness there.
+//! the steps of the program. So every entry of the run is in the list, once, and beside a step that can have
+//! written it. The rest is the runner's word: which of two steps with one command wrote an entry, the turn,
+//! and the rows of steps that wrote none.
 
 use fid_canon::CValue;
 use fid_program::interp::engine::StepKey;
 use fid_program::{Program, StepKind};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The most rows of a list: about 4 MB, half of what the payload of an entry may have. A longer run says
-/// that it has none.
+/// The most rows of a list. An entry holds the list twice, as the parameter and in the event: 20,000 rows with
+/// a turn of one number take 6.5 of the 8 MiB that a payload may have. Long turns take more, so the journal
+/// may refuse a shorter list. Such a run has none, and says so.
 pub const MAX_STEPS: usize = 20_000;
 
 /// A step that the runner sent.
@@ -66,6 +69,7 @@ pub(crate) fn check(
 ) -> Result<(), String> {
     let place: BTreeMap<&str, usize> = entries.iter().enumerate().map(|(i, (hash, _))| (hash.as_str(), i)).collect();
     let mut next = 0usize;
+    let mut turns = BTreeSet::new();
     for (i, row) in rows.iter().enumerate() {
         let (at, last) = (i.saturating_add(1), i.saturating_add(1) == rows.len());
         let CValue::Obj(o) = row else { return Err(format!("row {at} is no object")) };
@@ -76,6 +80,10 @@ pub(crate) fn check(
         let step = text("step").unwrap_or_default();
         let command =
             steps.get(step).ok_or_else(|| format!("row {at}: step {step} of the program sends no command"))?;
+        let turn = o.get("iteration_path").and_then(|p| fid_canon::to_canonical_bytes(p).ok());
+        if !turns.insert((step, turn)) {
+            return Err(format!("row {at}: step {step} is there twice with one turn"));
+        }
         match (text("entry"), text("result")) {
             (Some(_), Some(_)) => return Err(format!("row {at} has an entry and a result")),
             (None, None) if !last || succeeded => {
@@ -102,7 +110,7 @@ pub(crate) fn check(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use fid_program::Uuid7;
 
@@ -110,9 +118,10 @@ mod tests {
         Digest::from_bytes([n; 32])
     }
 
+    /// The turn is that of the entry, so that no two rows here are the same turn.
     fn row(step: u8, entry: Option<u8>, result: Option<u8>) -> CValue {
         let id = Uuid7::parse(&format!("0190d000-0000-7000-8000-0000000000{step:02}")).unwrap();
-        let key = StepKey { step_id: id, iteration_path: vec![1] };
+        let key = StepKey { step_id: id, iteration_path: vec![entry.unwrap_or_default().into()] };
         SentStep { key, entry: entry.map(hash), result: result.map(hash) }.to_value()
     }
 
@@ -134,7 +143,11 @@ mod tests {
         assert!(says(std::slice::from_ref(&two), true).contains("is in no row before row 1"));
         assert!(says(&[], true).ends_with("is in no row"));
         // One is there twice, or the order is another one.
-        assert!(says(&[one.clone(), one.clone(), two.clone()], true).contains("in an earlier row"));
+        assert!(says(&[one.clone(), one.clone(), two.clone()], true).contains("twice with one turn"));
+        assert!(says(&[one.clone(), read.clone(), read.clone(), two.clone()], true).contains("twice with one turn"));
+        let CValue::Obj(mut again) = one.clone() else { panic!() };
+        again.insert("iteration_path".into(), CValue::Arr(vec![CValue::Num(5.0)]));
+        assert!(says(&[one.clone(), CValue::Obj(again), two.clone()], true).contains("in an earlier row"));
         // An entry of another run, which is also what a wrong digest is.
         assert!(says(&[one.clone(), row(1, Some(7), None)], true).contains("is no entry of this run"));
         // Another step than the one that wrote it, and one that the program does not have.

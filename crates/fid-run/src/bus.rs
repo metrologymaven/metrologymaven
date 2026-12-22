@@ -79,6 +79,7 @@ const RUN_DEF: &str = r#"{
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
+  "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
@@ -599,6 +600,10 @@ fn run_of(branch: &str) -> Option<Uuid7> {
     branch.strip_prefix("run/").and_then(Uuid7::parse)
 }
 
+/// The commands of a run's branch that are no step of its program: its start, an operator's answer, and a
+/// request that the bus files in place of a step.
+const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
+
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
@@ -681,6 +686,9 @@ impl Finalise {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
+        if o.contains_key("steps") && o.contains_key("steps_missing") {
+            return Err(schema(&"steps and steps_missing exclude each other"));
+        }
         if let Some(CValue::Arr(rows)) = o.get("steps") {
             self.steps(view, &record, rows, text(o.get("outcome")) == Some("succeeded"))?;
         }
@@ -698,10 +706,7 @@ impl Finalise {
         let stored = || bytes_of(&state, id, &digest).and_then(|b| Program::parse(b).ok());
         let program = draft.or_else(stored).ok_or_else(|| invariant("the program of the run is gone"))?;
         let metas = self.0.metas()?;
-        let own = |m: &&EntryMeta| {
-            m.branch == self.0.branch()
-                && ![PROGRAM_RUN, crate::play::answer::ANSWER_STEP].contains(&m.command.as_str())
-        };
+        let own = |m: &&EntryMeta| m.branch == self.0.branch() && !NO_STEP.contains(&m.command.as_str());
         let mut entries: Vec<&EntryMeta> = metas.values().filter(own).collect();
         entries.sort_unstable_by_key(|m| m.seq);
         let entries: Vec<(Digest, &str)> = entries.iter().map(|m| (m.hash, m.command.as_str())).collect();

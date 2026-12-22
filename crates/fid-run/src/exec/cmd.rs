@@ -43,7 +43,7 @@ use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
 use crate::record::RunRecord;
 use crate::steps::{SentStep, MAX_STEPS};
-use fid_bus::error::BusError;
+use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
 use fid_bus::{CommandResult, Invocation};
@@ -137,6 +137,8 @@ pub struct RunOutcome {
     pub steps_run: usize,
     /// What its steps read and its record does not name.
     pub unrecorded_files: Vec<UnrecordedFile>,
+    /// Why the outcome has no list of the steps, if it has none (decision D-109).
+    pub steps_missing: Option<String>,
 }
 
 type Gates = Rc<RefCell<Vec<Box<dyn StepGate>>>>;
@@ -514,6 +516,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             error: Some(error),
             steps_run: 0,
             unrecorded_files: Vec::new(),
+            steps_missing: None,
         })
     };
     let elements = match elements {
@@ -603,16 +606,19 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match port.sent.as_slice() {
         steps if steps.len() <= MAX_STEPS => finalise_with(bus, target, outcome, Some(Ok(steps))),
-        steps => {
-            let why = format!("the run sent {} steps, and a list has at most {MAX_STEPS}", steps.len());
-            finalise_with(bus, target, outcome, Some(Err(&why)))
-        }
+        steps => Err(ExecError::Bus(BusError::Precondition(
+            PreconditionReason::False,
+            Detail::new(&format!("the run sent {} steps, and a list has at most {MAX_STEPS}", steps.len())),
+        ))),
     };
-    if let Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) = &listed {
-        finalise_with(bus, target, outcome, Some(Err(e.detail().as_untrusted_str())))?;
-    } else {
-        listed?;
-    }
+    let steps_missing = match listed {
+        Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
+            let why = e.detail().as_untrusted_str();
+            finalise_with(bus, target, outcome, Some(Err(why)))?;
+            Some(why.to_owned())
+        }
+        listed => listed.map(|_| None)?,
+    };
     Ok(RunOutcome {
         run_id: target.run_id(),
         outcome,
@@ -620,6 +626,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         error,
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
+        steps_missing,
     })
 }
 

@@ -6,7 +6,7 @@
 mod common;
 
 use common::{prepare, read, World};
-use fid_bus::error::{BusError, Detail, PolicyReason};
+use fid_bus::error::{BusError, Detail, PolicyReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{CancelSource, CancelToken, Event, EventType};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
@@ -33,6 +33,10 @@ struct Bus {
     steps: RefCell<Vec<Invocation>>,
     record: RefCell<Option<RunRecord>>,
     refuse: Option<usize>,
+    /// Refuses an outcome that lists the steps, with this.
+    refuse_list: Option<BusError>,
+    /// The parameters of every try to write the outcome.
+    outcomes: RefCell<Vec<CValue>>,
     during: Option<(usize, Rc<CancelSource>)>,
     known: BTreeSet<String>,
     /// What every step's result calls `made`.
@@ -72,6 +76,10 @@ impl RunBus for Bus {
                 *self.record.borrow_mut() = Some(RunRecord::from_value(&member("record").unwrap()).unwrap());
             }
             "project.finalise_run" => {
+                self.outcomes.borrow_mut().push(inv.params.clone());
+                if let Some(e) = self.refuse_list.clone().filter(|_| member("steps").is_some()) {
+                    return Err(e);
+                }
                 let mut r = self.record.borrow_mut();
                 let CValue::Obj(mut o) = r.as_ref().unwrap().to_value() else { panic!() };
                 o.insert("outcome".into(), member("outcome").unwrap());
@@ -409,4 +417,44 @@ fn a_run_names_its_files_and_keeps_to_its_stage() {
 
 fn steps_of(bus: &Bus) -> usize {
     sent(bus)
+}
+
+/// D-109: whatever is wrong with the list of steps, the run gets its outcome, and says why there is none.
+#[test]
+fn an_outcome_is_written_without_its_list_if_need_be() {
+    let member = |v: &CValue, k: &str| match v {
+        CValue::Obj(o) => o.get(k).cloned(),
+        _ => None,
+    };
+    for e in [
+        BusError::Precondition(PreconditionReason::False, Detail::new("steps_mismatch: x")),
+        BusError::Validation(ValidationReason::InputLimit, Detail::new("too large")),
+    ] {
+        let why = e.detail().as_untrusted_str().to_owned();
+        let bus = Bus { refuse_list: Some(e), ..Bus::default() };
+        let out = go(&ten(), &bus, &mut Host::default(), vec![], CancelToken::never());
+        assert_eq!((out.outcome, out.steps_missing.as_deref()), (FinalOutcome::Succeeded, Some(why.as_str())));
+        let tries = bus.outcomes.borrow();
+        assert_eq!(tries.len(), 2);
+        assert_eq!(member(&tries[1], "steps_missing"), Some(CValue::Str(why)));
+        assert_eq!((member(&tries[1], "steps"), member(&tries[1], "outcome")), (None, member(&tries[0], "outcome")));
+    }
+    // With a good list there is one try, and nothing is missing.
+    let bus = Bus::default();
+    let out = go(&ten(), &bus, &mut Host::default(), vec![], CancelToken::never());
+    assert_eq!((out.steps_missing, bus.outcomes.borrow().len()), (None, 1));
+}
+
+/// A step whose command wrote an entry and that failed after it has the entry in its row.
+#[test]
+fn a_step_that_failed_after_its_entry_names_it() {
+    let bus = Bus { wrote: Some("0190eeee-0000-5000-8000-000000000002".into()), ..Bus::default() };
+    let out = go(&ten(), &bus, &mut Host::default(), vec![], CancelToken::never());
+    assert_eq!(failure(&out).0, "stage_read_only");
+    let outcomes = bus.outcomes.borrow();
+    let CValue::Obj(o) = &outcomes[0] else { panic!() };
+    let CValue::Arr(rows) = &o["steps"] else { panic!() };
+    let [CValue::Obj(row)] = rows.as_slice() else { panic!("{rows:?}") };
+    assert!(matches!(&row["entry"], CValue::Str(s) if s.starts_with("sha256:")), "{row:?}");
+    assert_eq!(row["result"], CValue::Null);
 }

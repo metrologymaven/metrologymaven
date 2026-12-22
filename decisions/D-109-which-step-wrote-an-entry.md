@@ -30,16 +30,17 @@ B. A stays described for the case that other readers of the journal need the ste
 
 ### B. `project.finalise_run@1` carries the steps
 
-1. The event of `project.finalise_run@1` gets a member `steps`: one row for each step that the run sent, in the order they were sent.
+1. The event of `project.finalise_run@1` gets a member `steps`: one row for each step that the runner handed to its bus, in that order. A step that a gate or its arguments stopped before has none.
 
    ```text
    {"iteration_path": [2], "step": "<step_id>", "entry": "sha256:.." | null, "result": "sha256:.." | null}
    ```
 
    `entry` is the hash of the entry the step wrote. A step that writes none has the digest of its canonical `result` instead. A step that failed is the last row and has no `result`. It has an `entry` if it was refused after its command had written one, as a step that wrote into a stage of another run.
-2. The handler checks the rows against the branch before it accepts them: every command entry of the branch between `RunStarted` and the outcome is in exactly one row, apart from the operator's answers; the rows are in the order of the entries; and the command of the entry is that of the step in the program version the run names. So the list cannot claim anything about an entry that the journal does not bear out. The digest of a result has no such witness: it is what the runner saw.
+2. The handler checks the rows against the branch before it accepts them: every command entry of the branch between `RunStarted` and the outcome is in exactly one row, apart from the operator's answers; the rows are in the order of the entries; and the command of the entry is that of the step in the program version the run names. No step may be there twice with the same turn. So every entry of the run is in the list once, beside a step that can have written it. The rest is what the runner saw and has no witness: which of two steps with the same command wrote an entry, the turn, the rows of steps that wrote none, and the digest of a result.
 3. An outcome without `steps`, as older builds wrote it, still reads. Comparing such a run answers `NOT_REPLAYABLE` and names the missing list (REQ-004). So does a run that has no outcome because its process died; the answer says that this run was cut off before it said what its steps did, and suggests running the part again.
-4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 8 MiB of a payload. A list has at most 20,000 rows. A longer run, or one whose list the handler refuses, still gets its outcome, with the reason in `steps_missing` instead of a list; it cannot be compared.
+4. No header changes, so no hash of any entry does. A long run makes one long event: the entry holds the list twice, as the parameter and in the event, which is about 3.2 MiB for 10,000 steps and 6.5 MiB for 20,000, of the 8 MiB of a payload. A list has at most 20,000 rows, and fewer if the turns are long. A longer run, or one whose list the handler refuses, still gets its outcome, with the reason in `steps_missing` instead of a list; it cannot be compared. The answer of `program.run@1` says so too.
+5. The handler refuses, each with its own message: a list without a step that wrote an entry, one with an entry twice, one with an entry of another run or branch, and a row whose entry was written by another command than the step holds. Each case has a test.
 
 ### A. If an entry has to say it itself
 
@@ -49,8 +50,6 @@ Follow the rule that REQ-CORE.JRN.ENTRY-015 set for version 2: a header is writt
 2. A header without it is written exactly as today, version 1 or 2, byte for byte. Its hash is therefore the same, which the golden entries of `CORE.JRN.ENTRY` show without a change.
 3. Only the runner in the process may set it, for a call on the run's own branch. No port, client or channel has a field for it, and the bus refuses it on any other branch, or an agent could pass its own commands off as steps of a released program.
 4. A reader that knows only versions 1 and 2 refuses version 3, as it refuses any unknown version. The independent verifier learns it in the same change.
-
-5. The handler refuses, each with its own message: a list without a step that wrote an entry, one with an entry twice, one with an entry of another run or branch, and a row whose entry was written by another command than the step holds. Each case has a test.
 
 ## What the comparison needs besides
 

@@ -2952,13 +2952,8 @@ fn the_outcome_of_a_run_lists_its_steps() {
     let turn = |n: &[f64]| CValue::Arr(n.iter().map(|n| CValue::Num(*n)).collect());
     let rows: Vec<_> = rows.iter().map(|r| (row(r), text_at(r, &["result"]).is_some())).collect();
     assert_eq!(groups.len(), 3);
-    let first = match &rows[0].0 .1 {
-        CValue::Arr(path) if path.len() == 1 => path[0].clone(),
-        other => panic!("{other:?}"),
-    };
-    let CValue::Num(first) = first else { panic!() };
     let mut expected: Vec<_> = (0..3)
-        .map(|i| ((written_step(3), turn(&[first + f64::from(i)]), Some(groups[i as usize].clone())), false))
+        .map(|i| ((written_step(3), turn(&[f64::from(i) + 1.0]), Some(groups[i as usize].clone())), false))
         .collect();
     expected.push(((written_step(4), turn(&[]), None), true));
     expected.push(((written_step(5), turn(&[]), None), false));

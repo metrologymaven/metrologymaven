@@ -438,6 +438,7 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("program_version", version),
         ("run_id", text(&o.run_id.to_string())),
         ("stage", text(&stage)),
+        ("steps_missing", o.steps_missing.as_deref().map_or(CValue::Null, text)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
     ])
