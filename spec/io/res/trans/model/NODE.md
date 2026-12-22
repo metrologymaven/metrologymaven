@@ -55,9 +55,9 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 - **REQ-IO.RES.TRANS.MODEL-009** Where the caller of an import gives a unit, each row that states none shall get it, its result shall say so (`unit_given`) while `as_reported.unit` stays null, and the answer of the import shall say how many rows got it.
 - **REQ-IO.RES.TRANS.MODEL-010** If rows state no unit and the caller gives none, then the import shall keep them without a unit and warn with `unit_not_stated` and their number.
 - **REQ-IO.RES.TRANS.MODEL-011** If the caller gives a unit, every row states one and none of them is the given one, then the import shall fail with `unit_unused` and commit nothing.
-- **REQ-IO.RES.TRANS.MODEL-012** If a table has a column whose header names units and its map does not read it, then an import with a given unit shall fail with `unit_column_unread`, and one without shall name the column in the warning.
+- **REQ-IO.RES.TRANS.MODEL-012** If a table has a column that states units in rows for which its map finds none, and the map does not read that column (its header says "unit" and nothing else, or names a unit among other things while all its cells are units), then an import with a given unit shall fail with `unit_column_unread`, and one without shall name the column in the warning.
 - **REQ-IO.RES.TRANS.MODEL-013** The import of a table shall name every column with a header that the map does not read (`columns_not_read`).
-- **REQ-IO.RES.TRANS.MODEL-014** Every answer of the statistics over such results and the report of an export shall count the values whose unit was given.
+- **REQ-IO.RES.TRANS.MODEL-014** The answers `compute-dataset`, `compute-summary`, `compute-capability` and `build-control-chart`, the tables of indices and the charts of a dashboard, and the report of an export shall count the values whose unit was given.
 
 ## Acceptance criteria
 
@@ -100,6 +100,7 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 
 ## Open questions
 
+- `compute-limits`, `freeze-limits` and `build-chart` do not count the values whose unit was given (REQ-014). The digest of the limits is a guard that users pass on, and the chart series is a fixed contract, so both would need a new version. They name the data set, whose own answer has the number.
 - **Revise for D-035 (accepted 2026-11-17):** use the L0 ResultRecord schema crate instead of defining a local transcribed variant.
 - **Cross-domain:** the ResultRecord type is owned by `GDT.CHAR.RECORD`, a later L2 domain than IO, so IO may not depend on it. This leaf defines the transcribed variant in IO and only reads GDT's published canonical JSON as an artifact. A shared ResultRecord schema in CORE (L1) would remove the duplication; GDT should publish `result-record` as a versioned schema file.
 - **Reconcile with UNC.DEC.TYPE (#255 review).** `fid-kdec` treats the label-only rule `dr:as-reported-by-source` as `NOT_DECIDABLE(label_only)` and refuses `CONFORMS`/`NONCONFORMS` on a UEC-0 basis. REQ-IO.RES.TRANS-004 and REQ-IO.RES.TRANS.MODEL-004 map the source's worded pass and fail to `CONFORMS`/`NONCONFORMS`, and that requirement wins here, so a transcribed decision is not a `fid_kdec::Decision`; it is marked as the source's claim by the `claim` block and the rule ID. One of the two nodes should change so that both describe the transcribed decision the same way (for example, a kdec decision kind for as-reported outcomes, or IO.RES.TRANS keeping the source outcome only in `as_reported`).

@@ -36,14 +36,16 @@ updated: 2026-12-22
 
 - **REQ-RPT.CATALOG.IMPORT.BATCH-001** `stats.import_history@1` shall be side-effect class W2 and accept the folder only as a handle of an approved import root, except from a person.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-002** The command shall take the files in the order of their names, with numbers in names compared as numbers, and list them in that order.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-003** If any file cannot be read, is malformed or has more results than one journal entry holds, then the command shall journal nothing and name every such file with its first offending line or its reason.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-004** Where the caller asks to leave faulty files out (`skip_faulty`), the command shall import the others and list the faulty ones in the answer.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-005** If the content of a file is already in the project, or in an earlier file of the same call, then the command shall skip the file and list it as a duplicate with the file that it repeats.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-003** If any file cannot be read, is malformed, has no results, has more results than one journal entry holds, or has a name that a handle cannot hold, then the command shall journal nothing and name every such file with its first offending line or its reason; characters that a handle cannot hold stand as escapes.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-004** Where the caller asks to leave faulty files out (`skip_faulty`), the command shall import the others as if the faulty ones were not in the folder, and list the faulty ones in the answer.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-005** If the content of a file is already in a stage of the project that has not been removed, or in an earlier file of the same call, then the command shall skip the file and list it as a duplicate with the file that it repeats and the stage that has it.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-006** If a file was imported from the same place with other content, then the command shall skip it and list it as changed.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-007** The command shall commit the import events of as many whole files as one journal entry holds, in one entry.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-008** If files are left, then the answer shall say how many and give the exact command that continues.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-008** If files are left, then the answer shall say how many and give the exact command that continues, with the project.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-009** The command shall read subfolders only when asked to (`recursive`), never follow a symbolic link but treat it as a faulty file, and list files of other types as ignored.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-010** If the folder holds more than 10 000 files, then the command shall refuse it and journal nothing.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-011** The results of a folder shall be linked to the same characteristics as if its files had been imported one by one in the same order.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-012** Where the caller gives a unit, the answer shall say for each file and in total how many results got it, and a file in which every result states its unit shall be imported as it is.
 
 ## Acceptance criteria
 
@@ -56,7 +58,7 @@ updated: 2026-12-22
 
 ## Design
 
-- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
+- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, results, units_filled, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
 - **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
 - **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
 - **Errors:** `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
@@ -74,6 +76,9 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 ## Open questions
 
 - A call that finds nothing new still leaves an entry without events in the journal, because the bus lets only a W1 command say that nothing changed. One undo then takes back nothing.
+- A dry run writes nothing, and the caller learns only that the call would succeed: the bus gives the events of a dry run and not the answer of the handler. Without that answer the preview cannot name the files.
+- A file whose content is in another stage is a duplicate, also with `stage`. It goes into a second stage by an import of its own.
+- The import folder itself cannot be the folder, because a folder handle names something below its root. The refusal says so.
 - QIF Statistics files are ignored until their reader is built.
 - **Speed, measured 2026-12-22** (release build of 1e237890, 4 cores of a shared cloud machine, each command a process of its own, one run each, so good to about 20 %):
 
