@@ -8,6 +8,7 @@ use fid_canon::{to_canonical_bytes, CValue};
 
 use crate::dispatch::{flag_of, has_flag};
 use crate::tree::{CliCommand, CliMajor, CliParam};
+use fid_types::text::is_forbidden_char;
 
 type Obj = BTreeMap<String, CValue>;
 
@@ -41,7 +42,8 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
     if !optional.is_empty() {
         usage.push_str(" [options]");
     }
-    out.push_str(&format!("    {usage}\n\nParameters:\n"));
+    wrap_after(&mut out, 4, 8, &usage);
+    out.push_str("\nParameters:\n");
     if major.params.is_empty() {
         out.push_str("    (none)\n");
     }
@@ -62,15 +64,16 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
             .collect();
         if !sets.is_empty() {
             out.push_str("\nGive one of these:\n");
-            sets.iter().for_each(|s| out.push_str(&format!("    {s}\n")));
+            sets.iter().for_each(|s| wrap_after(&mut out, 4, 8, s));
         }
     }
     if let Some(CValue::Arr(examples)) = root.get("examples") {
-        if let Some(line) = examples.first().and_then(object).and_then(|e| example(cmd, e)) {
-            out.push_str(&format!("\nExample:\n    {line}\n"));
+        if let Some(e) = examples.first().and_then(object) {
+            out.push_str(&example(cmd, e));
         }
     }
-    out
+    // What the registry says is shown to a person; it cannot steer the terminal.
+    out.chars().map(|c| if c != '\n' && is_forbidden_char(c) { '\u{fffd}' } else { c }).collect()
 }
 
 /// The line of a parameter: its flag, type, unit, whether it is needed, and its default.
@@ -199,13 +202,50 @@ fn placeholder(schema: &Obj) -> String {
     }
 }
 
-/// A call as it is typed. `None` when a parameter has no flag or a value cannot be written.
-fn example(cmd: &CliCommand, values: &Obj) -> Option<String> {
-    let mut line = cmd.path.join(" ");
+/// The example as it is typed. The line of the command is not wrapped, so that it can be copied.
+///
+/// A value that is an object, or a list of anything but texts, goes into a file: Windows PowerShell 5.1 takes
+/// the quotes out of a JSON text on the command line. The file is named without the `@` that `--params` also
+/// takes, which PowerShell would read as its own.
+fn example(cmd: &CliCommand, values: &Obj) -> String {
+    let mut out = String::from("\nExample:\n");
+    let command = cmd.path.join(" ");
+    match typed(values) {
+        Some(flags) => out.push_str(&format!("    {command}{flags}\n")),
+        None => {
+            out.push_str(&format!("    {command} --params root:in/params.json\n"));
+            wrap(&mut out, 4, "with this in the file params.json of the approved import folder `in`:");
+            out.push_str(&format!("    {}\n", json(&CValue::Obj(values.clone())).unwrap_or_default()));
+        }
+    }
+    let mut all = Vec::new();
+    values.values().for_each(|v| words(v, &mut all));
+    // Such as DATASET_ID.
+    let stands = |w: &str| w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c == '_') && w.contains('_');
+    if all.iter().any(|w| stands(w)) {
+        wrap(&mut out, 4, "Words in capitals stand for your own values.");
+    }
+    out
+}
+
+/// The texts in a value.
+fn words<'a>(v: &'a CValue, out: &mut Vec<&'a str>) {
+    match v {
+        CValue::Str(s) => out.push(s),
+        CValue::Arr(items) => items.iter().for_each(|i| words(i, out)),
+        CValue::Obj(o) => o.values().for_each(|i| words(i, out)),
+        _ => {}
+    }
+}
+
+/// The values as flags. `None` when one has no flag or cannot be typed in every shell.
+fn typed(values: &Obj) -> Option<String> {
+    let mut line = String::new();
     for (name, value) in values {
         let list = match value {
             // One flag for each ID or name.
             CValue::Arr(items) if !items.is_empty() && items.iter().all(|i| string(i).is_some()) => items.as_slice(),
+            CValue::Arr(_) | CValue::Obj(_) | CValue::Null => return None,
             other => std::slice::from_ref(other),
         };
         for value in list {
@@ -222,17 +262,15 @@ fn example(cmd: &CliCommand, values: &Obj) -> Option<String> {
     Some(line)
 }
 
-/// A word for `sh` and PowerShell alike.
+/// A word for `sh`, PowerShell and `cmd` alike, or `None`.
 fn quoted(word: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
-        Some(word.to_string())
-    } else if !word.contains(['"', '$', '`', '\\', '!']) {
-        Some(format!("\"{word}\""))
-    } else {
-        // Both leave everything alone between single quotes.
-        (!word.contains('\'')).then(|| format!("'{word}'"))
+        return Some(word.to_string());
     }
+    // Each of these means something between double quotes in one of them.
+    let special = |c: char| "\"$`\\!%".contains(c) || c.is_control();
+    (!word.contains(special)).then(|| format!("\"{word}\""))
 }
 
 fn alternatives(schema: &Obj) -> Vec<&[CValue]> {
@@ -286,12 +324,18 @@ fn texts(v: &CValue) -> Vec<String> {
 
 /// Adds `text` in lines of at most [`WIDTH`], where words allow it.
 fn wrap(out: &mut String, indent: usize, text: &str) {
-    let mut used = 0;
+    wrap_after(out, indent, indent, text);
+}
+
+/// The same with another indentation from the second line on.
+fn wrap_after(out: &mut String, first: usize, next: usize, text: &str) {
+    let (mut used, mut indent) = (0, first);
     for word in text.split_whitespace() {
         let len = word.chars().count();
         if used == 0 || used + 1 + len > WIDTH {
             if used > 0 {
                 out.push('\n');
+                indent = next;
             }
             out.push_str(&" ".repeat(indent));
             used = indent;
@@ -397,8 +441,38 @@ Example:
         assert_eq!(quoted("root:work/a.csv").unwrap(), "root:work/a.csv");
         assert_eq!(quoted("0 0 1; 2 3 4").unwrap(), "\"0 0 1; 2 3 4\"");
         assert_eq!(quoted("").unwrap(), "\"\"");
-        assert_eq!(quoted("a$b").unwrap(), "'a$b'");
-        assert_eq!(quoted("it's $5"), None);
+        for c in ["a$b", "a\"b", "a`b", "a%b%", "a\\b", "a\nb"] {
+            assert_eq!(quoted(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_no_shell_takes_goes_into_a_file() {
+        let schema = |example: &str| {
+            help(&format!(
+                r#"{{"type":"object","required":[],"properties":{{"a":{{"type":"string"}},"p":{{"type":"array"}}}},"examples":[{example}]}}"#
+            ))
+        };
+        let got = schema(r#"{"a":"DATASET_ID","p":[[0.01,2]]}"#);
+        let want = "
+Example:
+    fid x y --params root:in/params.json
+    with this in the file params.json of the approved import folder `in`:
+    {\"a\":\"DATASET_ID\",\"p\":[[0.01,2]]}
+    Words in capitals stand for your own values.
+";
+        assert!(got.ends_with(want), "{got}");
+        assert!(schema(r#"{"a":"5 $"}"#).contains("--params root:in/params.json"));
+        assert!(schema(r#"{"a":"Top","p":["x","y"]}"#).ends_with("\nExample:\n    fid x y --a Top --p x --p y\n"));
+    }
+
+    #[test]
+    fn a_text_cannot_steer_the_terminal() {
+        let got = help(
+            r#"{"type":"object","required":[],"properties":{"a":{"type":"string","description":"red \u001b[31m and \u202e back","enum":["x\u0007"]}},"examples":[{"a":"\u001b]0;t"}]}"#,
+        );
+        assert!(!got.chars().any(|c| c != '\n' && is_forbidden_char(c)), "{got:?}");
+        assert!(got.contains("red \u{fffd}[31m and"));
     }
 
     #[test]
