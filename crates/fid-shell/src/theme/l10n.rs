@@ -1782,6 +1782,15 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("shell.toolbar.save", "Save"),
     ("shell.toolbar.title", "Shell Toolbar"),
     ("shell.window.title", "Metrology Maven Shell"),
+    ("tree.action.hide", "Hide"),
+    ("tree.action.show", "Show"),
+    ("tree.badge.read_only", "Read-only: made by {command} ({principal}), journal entry {entry}"),
+    ("tree.badge.read_only_short", "Read-only"),
+    ("tree.children", "({count})"),
+    ("tree.empty", "The project has no elements"),
+    ("tree.filter", "Filter by name or type"),
+    ("tree.no_match", "No element matches the filter"),
+    ("tree.rename", "New name"),
 ];
 
 impl Catalog {
