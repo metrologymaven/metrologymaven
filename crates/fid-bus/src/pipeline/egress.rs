@@ -2,10 +2,10 @@
 //! (`CORE.BUS.PIPE.STAGE`, `CORE.BUS.POL.EGRESS`, `D-059`).
 
 use super::{BusEnv, Call, Invocation};
-use crate::error::{BusError, CancelledReason, Detail, PolicyReason};
+use crate::error::{BusError, CancelledReason, Detail, InternalReason, PolicyReason};
 use crate::handler::{
-    run_stage_extended, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, Ran, StateView,
-    ValidParams,
+    own_entry, run_stage_extended, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, Ran,
+    StateView, ValidParams,
 };
 use crate::policy::egress::{
     authorise as authorise_egress_policy, issue_handshake_permit, issue_permit, permits_network, ApprovalDialog,
@@ -211,6 +211,12 @@ pub(crate) fn run_cloned_handler_with_permits(
 ) -> Result<HandlerOutcome, BusError> {
     if ctx.cancel().is_cancelled() {
         return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("cancel requested before handler")));
+    }
+    if own_entry(&def.id, def.major).is_some() {
+        return Err(BusError::Internal(
+            InternalReason::InvariantViolated,
+            Detail::new("a command that appends its own entry cannot run as a background job"),
+        ));
     }
     let outcome = if permits_network(def.side_effect) {
         let mut scope = PermitScope::new();

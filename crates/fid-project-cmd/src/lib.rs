@@ -240,6 +240,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
+    defs.extend(lifecycle::command_defs()?);
     Ok(defs)
 }
 

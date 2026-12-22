@@ -1,0 +1,48 @@
+---
+id: D-068
+title: Project lifecycle commands on the command bus
+status: accepted
+raised_by: CORE.PRJ.CONT.LIFE wiring into the fid program
+blocks: []
+decide_by: 2026-12-22
+updated: 2026-12-22
+---
+
+# D-068: Project lifecycle commands on the command bus
+
+## Question
+
+How do `project.create_project`, `open_project`, `close_project`, `save_project_as` and `list_projects` run through the bus and the `fid` program, when creating and copying append journal entries of their own?
+
+## Context
+
+[CORE.PRJ.CONT.LIFE](../spec/core/prj/cont/life/NODE.md) defines the five as registry commands, so they are `fid project create-project` and so on, not host subcommands. Three rules meet:
+
+- The bus appends the entry of a committed command itself. A new project has no journal yet, and a save-as writes a pair of entries in two projects, so neither fits.
+- `close_project` has class R0, and [AUTO.CLI.TARGET.HEADLESS](../spec/auto/cli/target/headless/NODE.md) opens a project for reading for R0 and R1. LIFE REQ-003 has close write a checkpoint, which needs the write lock.
+- A `fid` process runs one command. There is no open project between two processes.
+
+## Options
+
+| Option | For | Against |
+|---|---|---|
+| Host subcommands outside the registry | No change to the bus | Contradicts the leaf; agents and Python would lack the commands |
+| Let any handler append | Small change | Removes the guarantee that the bus writes every entry |
+| A fixed list of commands that append their own entry | Keeps the guarantee for all others and is checked | The bus names two commands |
+
+## Decision
+
+Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), adopt the third option on 2026-12-22.
+
+1. `fid_bus::handler::OWN_ENTRY_COMMANDS` lists the two commands. The handler reports the entry hash, and the bus answers `committed` with it. A listed command that reports none and an unlisted one that reports one are both `internal/invariant_violated`. Neither runs as a background job or by approval of a request. The commit lock is held for the whole call. `save_project_as` runs on `main` only.
+2. The effects class is unchanged, so policy, dry runs and roots apply as to every other command.
+3. The command line opens a project for writing for `close_project`. A project under an import root cannot be opened so, and the refusal says that it opens read-only.
+4. `create_project` and `open_project` release the project before they answer. In the `fid` program the open project is the one that `--project` or `FID_PROJECT` names. A lasting session belongs to the host that keeps one, such as the app.
+5. The list of recent projects is `recent-projects.json` beside the user's `settings.json`. A damaged list counts as empty, and a list that cannot be written does not fail a command that has done its work.
+6. The creation of the project cannot be undone. Undo stops there with `precondition/not_undoable`.
+
+Approved folders stay a machine setting that only an administrator changes. This decision adds no way around that. The refusal without any approved folder names the setting, its file and [the guide](../docs/cli/first-project.md).
+
+## Consequences
+
+A new user needs an administrator, or administrator rights, once before the first project.

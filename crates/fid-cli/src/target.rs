@@ -34,6 +34,8 @@ pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
 
 /// The flag that asks for the confirmation by a person.
 const CONFIRM: &str = "--confirm-human";
+/// The read that writes a checkpoint (`CORE.PRJ.CONT.LIFE` REQ-003).
+const CLOSE_PROJECT: &str = "project.close_project@1";
 /// Longest text of the storage layer or of a lock record that a message repeats, in characters.
 const DETAIL_CHARS: usize = 300;
 
@@ -260,8 +262,10 @@ fn connect(
             .confirm_human()
             .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
     }
-    // The journal takes the confirmation, so also a read opens the project for writing then.
-    let mode = if flags.confirm_human { OpenMode::Write } else { OpenMode::of(class) };
+    // The journal takes the confirmation, so also a read opens the project for writing then. Closing
+    // is a read by class and writes the last checkpoint, which needs the lock (D-068).
+    let writes = flags.confirm_human || id == CLOSE_PROJECT;
+    let mode = if writes { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
         Some(project) => connector.open(project, mode).map_err(|e| Box::new(e.envelope(command)))?,
         None if flags.confirm_human => connector.open_settings().map_err(|e| Box::new(e.envelope(command)))?,

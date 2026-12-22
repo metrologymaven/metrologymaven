@@ -801,3 +801,44 @@ fn ac8_import_root_read_only_open_and_write_refusal() {
     let after = dir_snapshot(&import_proj);
     assert_eq!(before, after, "import-root project folder must be byte-for-byte unchanged");
 }
+
+/// REQ-006: the stored list reads back as it was, in its order, also for touches of one second;
+/// anything else is refused. A project keeps its own label whatever the labels of its parts.
+#[test]
+fn recent_projects_round_trip_with_the_labels_of_projects() {
+    let env = TestEnv::new("recent");
+    let alice = human_principal("alice");
+    let mut recent = RecentProjects::new();
+    let mut src = SeededSource::new(606);
+    let same_second = "2026-11-23T00:00:00Z".to_owned();
+    let at = |c: u8| Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000a{c}")).unwrap();
+    for n in 0..3 {
+        recent.record("root:work/x", at(n), "x", same_second.clone());
+    }
+    let stored = recent.to_value();
+    assert_eq!(RecentProjects::from_value(&stored).unwrap().to_value(), stored);
+    assert!(RecentProjects::from_value(&obj([("projects", CValue::Arr(vec![]))])).is_err());
+    assert!(RecentProjects::from_value(&text("x")).is_err());
+
+    let clock = StepClock::shared(1_760_000_600);
+    let mut recent = RecentProjects::new();
+    let target = obj([("label", text("Housing")), ("target", text("root:work/p"))]);
+    let made = create_project(&alice, &env.roots, &mut recent, &target, &mut src, Arc::clone(&clock), test_manifests());
+    let (session, _) = made.unwrap();
+    session.commit_container(ContainerKind::Part, &alice, &obj([("label", text("Part 7"))]), &mut src).unwrap();
+    let copies = [("root:exports/a", None), ("root:exports/b", Some("Copy b"))];
+    for (target, label) in copies {
+        let mut p = BTreeMap::from([("target".to_owned(), text(target))]);
+        p.extend(label.map(|l| ("label".to_owned(), text(l))));
+        save_project_as(&session, &alice, &env.roots, &mut recent, &CValue::Obj(p), &mut src).unwrap();
+    }
+    close_project(session).unwrap();
+    let mut reopened = RecentProjects::new();
+    for (source, label) in [("root:work/p", "Housing"), ("root:exports/a", "Housing"), ("root:exports/b", "Copy b")] {
+        let p = obj([("source", text(source))]);
+        let open = open_project(&alice, &env.roots, &mut reopened, &p, &mut src, Arc::clone(&clock), test_manifests());
+        close_project(open.unwrap().0).unwrap();
+        assert_eq!(reopened.list()[0].label, label, "{source}");
+        assert_eq!(recent.list().iter().find(|r| r.handle == source).unwrap().label, label, "{source}");
+    }
+}
