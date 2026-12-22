@@ -1,0 +1,365 @@
+//! GD&T on a real project (D-071): point sets go in, features are fitted, datums A, B and C are
+//! defined on them, characteristics are made, and checks and decisions come out.
+//!
+//! The part is a block. Its faces lie where a rigid motion with exact numbers puts them (a 3-4-5
+//! turn about z and a shift), so every expected value is known by hand.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus_api::PortKind;
+use fid_canon::CValue;
+use fid_compose::ProjectRef;
+use fid_store::OpenMode;
+use fid_surface::{Envelope, Outcome};
+use fid_types::CommandId;
+use std::path::Path;
+use std::time::Duration;
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+fn json(text: &str) -> CValue {
+    fid_canon::parse(text.as_bytes()).unwrap()
+}
+
+/// A session of a person (`person`) or of a program, which is what the command line is by itself.
+fn open(base: &Path, person: bool) -> Track {
+    let mut h =
+        host(if person { confirming_host() } else { plain_host() }, PortKind::Cli, roots("work", "export", base));
+    if person {
+        h.confirm_human().unwrap();
+    }
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+fn done(e: Envelope) -> CValue {
+    assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+    e.result.unwrap()
+}
+
+fn ok(t: &mut Track, command: &str, params: &[(&str, CValue)]) -> CValue {
+    done(send(t, command, obj(params)))
+}
+
+fn refused(t: &mut Track, command: &str, params: &[(&str, CValue)], code: &str) {
+    let e = send(t, command, obj(params));
+    assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+    assert!(format!("{e:?}").contains(code), "{e:?}");
+}
+
+fn id(v: &CValue, k: &str) -> String {
+    text_at(v, &[k]).unwrap_or_else(|| panic!("no {k} in {v:?}"))
+}
+
+fn member(v: &CValue, path: &[&str]) -> CValue {
+    path.iter().fold(v.clone(), |v, k| match v {
+        CValue::Obj(o) => o.get(*k).cloned().unwrap_or_else(|| panic!("no {k} in {o:?}")),
+        _ => panic!("no {k}"),
+    })
+}
+
+fn number(v: &CValue, path: &[&str]) -> f64 {
+    if let CValue::Num(x) = member(v, path) {
+        x
+    } else {
+        panic!("{path:?}")
+    }
+}
+
+/// A number that is written as the digits of its bits.
+fn bits(v: &CValue) -> f64 {
+    let CValue::Str(s) = v else { panic!("{v:?}") };
+    f64::from_bits(u64::from_str_radix(s.strip_prefix("0x").unwrap(), 16).unwrap())
+}
+
+/// The readable value of the result under its unit, to a picometre or 1e-9 degrees.
+#[track_caller]
+fn measured(result: &CValue, value: f64, unit: &str) {
+    let got = number(result, &["measured", unit]);
+    assert!((got - value).abs() < 1e-9, "{got} is not {value}");
+    // Nobody has reviewed the rules, and every result says so.
+    assert_eq!(text_at(result, &["interpretation"]).as_deref(), Some("provisional"), "{result:?}");
+}
+
+/// A point of the part, in millimetres, where the part stands in the world, in metres.
+fn world(p: [f64; 3]) -> [f64; 3] {
+    let [x, y, z] = p.map(|v| v * 1e-3);
+    [0.6 * x - 0.8 * y + 0.5, 0.8 * x + 0.6 * y - 0.25, z + 0.125]
+}
+
+fn given(t: &mut Track, name: &str, points: &[[f64; 3]]) -> String {
+    let rows = points.iter().map(|p| CValue::Arr(world(*p).map(CValue::Num).to_vec())).collect();
+    id(&ok(t, "geo.create_point_set@1", &[("name", s(name)), ("points", CValue::Arr(rows))]), "element")
+}
+
+fn fit(t: &mut Track, kind: &str, element: &str) -> String {
+    id(&ok(t, &format!("fit.ls_{kind}@1"), &[("element", s(element)), ("name", s("f"))]), "element")
+}
+
+/// Nine points of a face: `at(u, v)` for `u` and `v` in 0, 1, 2.
+fn grid(at: impl Fn(f64, f64) -> [f64; 3]) -> Vec<[f64; 3]> {
+    (0..9).map(|i| at(f64::from(i % 3), f64::from(i / 3))).collect()
+}
+
+struct Part {
+    plan: String,
+    revision: String,
+    run: String,
+}
+
+fn part(t: &mut Track) -> Part {
+    let part = id(&ok(t, "project.create_part@1", &[("label", s("block"))]), "part");
+    let revision = id(&ok(t, "project.create_revision@1", &[("part", s(&part)), ("label", s("A"))]), "revision");
+    let plan = id(&ok(t, "project.create_plan@1", &[("revision", s(&revision))]), "plan");
+    let run = id(&ok(t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
+    Part { plan, revision, run }
+}
+
+/// Reads the rules, adopts them and gives the plan its governing spec.
+fn adopt(t: &mut Track, plan: &str) {
+    let shown = ok(t, "gdt.show_rules@1", &[]);
+    assert_eq!(member(&shown, &["adopted"]), CValue::Bool(false));
+    assert_eq!(id(&shown, "interpretation"), "provisional");
+    ok(t, "gdt.adopt_rules@1", &[("table_digest", s(&id(&shown, "table_digest")))]);
+    assert_eq!(member(&ok(t, "gdt.show_rules@1", &[]), &["adopted"]), CValue::Bool(true));
+    let profile = id(&shown, "defaults_profile");
+    let standards = CValue::Arr(vec![s("std:asme:y14.5:2018")]);
+    let spec = [("plan", s(plan)), ("dialect", s("ASME")), ("standards", standards), ("defaults_profile", s(&profile))];
+    ok(t, "gdt.set_plan_spec@1", &spec);
+}
+
+fn characteristic(t: &mut Track, plan: &str, name: &str, body: &str) -> String {
+    let made = ok(t, "gdt.create_characteristic@1", &[("plan", s(plan)), ("characteristic", json(body))]);
+    text_at(&made, &["char"])
+        .or_else(|| text_at(&made, &["characteristic", "id"]))
+        .unwrap_or_else(|| panic!("{name}: {made:?}"))
+}
+
+const FLATNESS: &str = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.012","unit":"mm"}}],
+    "symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
+const DIAMETER: &str = r#"{"definition":{},"dimension":{"limits":{"linear":{"as_limits":false,
+    "max":{"text":"0.030","unit":"mm"},"min":{"text":"0","unit":"mm"}}}},"kind":{"qif":"Diameter"},
+    "nominal":{"target":{"length":{"text":"10","unit":"mm"}}}}"#;
+
+const ANGLE: &str = r#"{"definition":{},"dimension":{"limits":{"angular":{"as_limits":false,
+    "max":{"text":"0.5","unit":"deg"},"min":{"text":"-0.5","unit":"deg"}}}},"kind":{"qif":"AngleBetween"},
+    "nominal":{"analysis_mode":{"angle":"THREEDIMENSIONAL"},"target":{"angle":{"text":"90","unit":"deg"}}}}"#;
+
+/// The path of a person from points to a decision.
+#[test]
+fn points_to_datums_to_results_to_decisions() {
+    let base = temp_dir("gdt");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let Part { plan, revision, run } = part(&mut t);
+    let (run_p, plan_p) = (("run", s(&run)), ("plan", s(&plan)));
+
+    // The bottom, front and left faces, 100 x 60 x 20 mm.
+    let bottom = given(&mut t, "bottom", &grid(|u, v| [50.0 * u, 30.0 * v, 0.0]));
+    let front = given(&mut t, "front", &grid(|u, v| [50.0 * u, 0.0, 10.0 * v]));
+    let left = given(&mut t, "left", &grid(|u, v| [0.0, 30.0 * u, 10.0 * v]));
+    // The top: a chequerboard of +5 and -5 um. No tilt makes a slab of less than 10 um hold it.
+    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (1.0 - 2.0 * ((u + v) % 2.0))]));
+    // A hole of diameter 10.020 mm at (30, 20), as exact points of a 3-4-5 circle at two heights.
+    let (mut wall, mut ring) = (Vec::new(), Vec::new());
+    for (x, y) in [
+        (5.01, 0.0),
+        (-5.01, 0.0),
+        (0.0, 5.01),
+        (0.0, -5.01),
+        (3.006, 4.008),
+        (-3.006, -4.008),
+        (-4.008, 3.006),
+        (4.008, -3.006),
+    ] {
+        ring.push([30.0 + x, 20.0 + y, 2.0]);
+        wall.extend([2.0, 18.0].map(|z| [30.0 + x, 20.0 + y, z]));
+    }
+    let wall = given(&mut t, "hole", &wall);
+    // The section at the bottom, fitted by itself.
+    let ring = given(&mut t, "ring", &ring);
+    let circle = fit(&mut t, "circle3", &ring);
+
+    // Without rules there is nothing to evaluate with, and no program makes that choice.
+    let early = [("char", s("c1")), run_p.clone(), ("points", s(&top))];
+    refused(&mut t, "check.eval_flatness@1", &early, "rules_not_adopted");
+    adopt(&mut t, &plan);
+
+    let flat = characteristic(&mut t, &plan, "flatness", FLATNESS);
+    let diameter = characteristic(&mut t, &plan, "diameter", DIAMETER);
+    refused(
+        &mut t,
+        "check.eval_diameter@1",
+        &[("char", s(&flat)), run_p.clone(), ("feature", s(&circle))],
+        "characteristic_kind_mismatch",
+    );
+
+    let flat_params = [("char", s(&flat)), run_p.clone(), ("points", s(&top))];
+    measured(&ok(&mut t, "check.eval_flatness@1", &flat_params), 0.010, "mm");
+    // The diameter of the hole from its points, with the cylinder that the call names.
+    let cylinder = [("char", s(&diameter)), run_p.clone(), ("feature", s(&wall)), ("variant", s("ls_cylinder"))];
+    let result = ok(&mut t, "check.eval_diameter@1", &cylinder);
+    measured(&result, 10.020, "mm");
+    // The same characteristic in another run, on the fitted circle and with the fit it was made by.
+    let again = id(&ok(&mut t, "project.create_run@1", &[plan_p.clone(), ("revision", s(&revision))]), "run");
+    let section = [("char", s(&diameter)), ("run", s(&again)), ("feature", s(&circle))];
+    measured(&ok(&mut t, "check.eval_diameter@1", &section), 10.020, "mm");
+    refused(&mut t, "check.eval_diameter@1", &section, "duplicate_result");
+
+    // Datums on the measured faces, with outward normals as somebody reads them off the machine.
+    for (label, face, n) in
+        [("A", &bottom, [0.0, 0.0, -1.0]), ("B", &front, [0.8, -0.59, 0.01]), ("C", &left, [-0.6, -0.8, 0.0])]
+    {
+        let datum = [
+            ("label", s(label)),
+            ("feature", s(face)),
+            ("feature_type", s("plane")),
+            ("direction", CValue::Arr(n.map(CValue::Num).to_vec())),
+        ];
+        ok(&mut t, "gdt.define_datum@1", &datum);
+    }
+    let drf = ok(&mut t, "gdt.build_drf@1", &[("char", s(&diameter)), ("datums", json(r#"["A","B","C"]"#))]);
+    let frame = id(&drf, "id");
+    let shown = ok(&mut t, "gdt.get_drf@1", &[("id", s(&frame))]);
+    assert_eq!(id(&shown, "interpretation"), "provisional");
+    // The corner of the part, and axes along the stated outward normals.
+    let near = |v: CValue, want: [f64; 3]| {
+        let CValue::Arr(a) = v else { panic!() };
+        for (got, want) in a.iter().zip(want) {
+            assert!((bits(got) - want).abs() < 1e-12, "{} is not {want}", bits(got));
+        }
+    };
+    near(member(&shown, &["origin"]), world([0.0; 3]));
+    near(member(&shown, &["axes", "z"]), [0.0, 0.0, -1.0]);
+    near(member(&shown, &["axes", "y"]), [0.8, -0.6, 0.0]);
+
+    // Decisions: 10 um within 12 um, but not with 3 um held back for the uncertainty.
+    let decide = |t: &mut Track, char: &str, rule: &str| {
+        let params = [
+            ("char", s(char)),
+            run_p.clone(),
+            ("rule", s(rule)),
+            ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.003))])),
+            ("coverage_factor", CValue::Num(2.0)),
+            ("basis", s("certificate of the machine")),
+        ];
+        let d = ok(t, "check.decide_result@1", &params);
+        assert_eq!(id(&d, "interpretation"), "provisional");
+        assert_eq!(member(&d, &["claimed"]), CValue::Bool(true));
+        id(&d, "outcome")
+    };
+    assert_eq!(decide(&mut t, &flat, "dr:simple-acceptance@1"), "CONFORMS");
+    assert_eq!(decide(&mut t, &flat, "dr:guard-band(r=1)@1"), "NONCONFORMS");
+    assert_eq!(decide(&mut t, &diameter, "dr:guard-band(r=1)@1"), "CONFORMS");
+
+    // The record itself decides nothing, and it is the same after the project was closed.
+    let record = ok(&mut t, "gdt.get_result@1", &[("char", s(&flat)), run_p.clone()]);
+    assert!(format!("{record:?}").contains("NOT_DECIDABLE"), "{record:?}");
+    drop(t);
+    let mut t = open(&base, true);
+    assert_eq!(ok(&mut t, "gdt.get_result@1", &[("char", s(&flat)), run_p.clone()]), record);
+    assert_eq!(ok(&mut t, "gdt.get_drf@1", &[("id", s(&frame))]), shown);
+}
+
+/// Each other check once, on numbers that can be worked out by hand.
+#[test]
+fn every_check_gives_the_value_worked_out_by_hand() {
+    let base = temp_dir("gdt-checks");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let Part { plan, run, .. } = part(&mut t);
+    adopt(&mut t, &plan);
+    let run_p = ("run", s(&run));
+    let linear = |kind: &str| {
+        let mode = if kind.starts_with("Distance") {
+            r#""nominal":{"analysis_mode":{"distance":"THREEDIMENSIONAL"},"#
+        } else {
+            r#""nominal":{"#
+        };
+        DIAMETER.replace("Diameter", kind).replace(r#""nominal":{"#, mode)
+    };
+    let check = |t: &mut Track, kind: &str, command: &str, params: &[(&str, CValue)], value: f64, unit: &str| {
+        let body = match kind {
+            "Circularity" | "Cylindricity" => FLATNESS.replace("Flatness", kind),
+            "AngleBetween" => ANGLE.to_string(),
+            _ => linear(kind),
+        };
+        let char = characteristic(t, &plan, kind, &body);
+        let params = [&[("char", s(&char)), run_p.clone()], params].concat();
+        measured(&ok(t, command, &params), value, unit);
+        // The journal gives the same record again.
+        ok(t, "gdt.get_result@1", &[("char", s(&char)), run_p.clone()]);
+    };
+    let a = given(&mut t, "a", &[[0.0, 0.0, 0.0]]);
+    let b = given(&mut t, "b", &[[30.0, 40.0, 120.0]]);
+    let space = [("a", s(&a)), ("b", s(&b)), ("measurand", json(r#"{"kind":"3d"}"#))];
+    check(&mut t, "DistanceBetween", "check.eval_distance@1", &space, 130.0, "mm");
+    let box_ = given(&mut t, "box", &grid(|u, v| [3.0 * u, 4.0 * v, 0.0]));
+    let up = CValue::Arr([0.6, 0.8, 0.0].map(CValue::Num).to_vec());
+    // The direction is x of the part, along which the points reach over 6 mm.
+    check(&mut t, "Width", "check.eval_caliper@1", &[("points", s(&box_)), ("direction", up)], 6.0, "mm");
+    // Two planes at 90 degrees, and an ellipse with a zone of 0.02 mm between its circles.
+    let floor = given(&mut t, "floor", &grid(|u, v| [u, v, 0.0]));
+    let wall = given(&mut t, "wall", &grid(|u, v| [0.0, u, v]));
+    let (floor, wall) = (fit(&mut t, "plane", &floor), fit(&mut t, "plane", &wall));
+    check(&mut t, "AngleBetween", "check.eval_angle@1", &[("a", s(&floor)), ("b", s(&wall))], 90.0, "deg");
+    let oval = |z: f64| {
+        [
+            [5.01, 0.0, z],
+            [-5.01, 0.0, z],
+            [0.0, 4.99, z],
+            [0.0, -4.99, z],
+            [3.0, 4.0, z],
+            [-3.0, 4.0, z],
+            [3.0, -4.0, z],
+            [-3.0, -4.0, z],
+        ]
+    };
+    // One section flat on the table and one that leans, as measured ones do.
+    let ring = given(&mut t, "oval", &oval(0.0));
+    let lean = given(&mut t, "lean", &oval(0.0).map(|[x, y, _]| [0.6 * x, y, 0.8 * x]));
+    let both = CValue::Arr(vec![s(&ring), s(&lean)]);
+    check(&mut t, "Circularity", "check.eval_roundness@1", &[("sections", both)], 0.020, "mm");
+    let tube = given(&mut t, "tube", &[oval(0.0), oval(10.0), oval(20.0)].concat());
+    check(&mut t, "Cylindricity", "check.eval_cylindricity@1", &[("points", s(&tube))], 0.020, "mm");
+    // The point is 0.05 mm above the nominal plane.
+    let high = given(&mut t, "high", &[[1.0, 1.0, 0.05]]);
+    let off = [("points", s(&high)), ("nominals", s(&floor)), ("frame", s("world"))];
+    check(&mut t, "DistanceFrom", "check.eval_deviation@1", &off, 0.05, "mm");
+}
+
+/// What the command line can do by itself: read the rules, and nothing that needs a person.
+#[test]
+fn a_program_does_not_adopt_rules_and_a_dry_run_writes_nothing() {
+    let base = temp_dir("gdt-program");
+    let dir = new_project(&base);
+    let mut t = open(&base, false);
+    let shown = ok(&mut t, "gdt.show_rules@1", &[]);
+    let e = send(&mut t, "gdt.adopt_rules@1", obj(&[("table_digest", s(&id(&shown, "table_digest")))]));
+    assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+    drop(t);
+    let mut t = open(&base, true);
+    let Part { plan, run, .. } = part(&mut t);
+    adopt(&mut t, &plan);
+    drop(t);
+    // With the rules in place a program makes characteristics and checks them.
+    let mut t = open(&base, false);
+    let flat = characteristic(&mut t, &plan, "flatness", FLATNESS);
+    let points = given(&mut t, "p", &grid(|u, v| [u, v, 0.0]));
+    let before = journal_headers(&dir).len();
+    let params = [("char", s(&flat)), ("run", s(&run)), ("points", s(&points))];
+    let flatness = CommandId::parse("check.eval_flatness@1").unwrap();
+    let call = t.submit_dry_run(flatness, obj(&params), Duration::from_secs(60)).unwrap();
+    t.pump(&mut ());
+    let dry = t.take(call).unwrap().envelope;
+    assert_eq!(dry.outcome, Outcome::DryRun, "{dry:?}");
+    // It shows the event that it would write.
+    assert!(format!("{:?}", dry.result.unwrap()).contains("check.eval_flatness@1"));
+    refused(&mut t, "gdt.get_result@1", &[("char", s(&flat)), ("run", s(&run))], "result_not_found");
+    drop(t);
+    assert_eq!(journal_headers(&dir).len(), before);
+}

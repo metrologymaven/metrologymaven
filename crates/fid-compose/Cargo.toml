@@ -30,6 +30,10 @@ fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
+# The commands of GD&T (`crate::gdt`): services, and the model layer they evaluate with.
+fid-gdt = { path = "../fid-gdt" }
+fid-gps = { path = "../fid-gps" }
+fid-replay = { path = "../fid-replay" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }

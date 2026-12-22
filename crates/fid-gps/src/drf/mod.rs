@@ -7,5 +7,6 @@
 
 pub mod build;
 pub mod cyl_sim;
+pub mod nominal;
 pub mod plane_sim;
 pub mod targets;

@@ -2,7 +2,7 @@
 //! on each cross-section, and the largest section value as the value of the characteristic.
 //!
 //! **Given sections.** Each is a point set with `x`, `y` in the section plane and one common `z`,
-//! which is the section's position.
+//! which is the section's position. [`level_section`] makes one of a section measured askew.
 //!
 //! **Sections cut from a 3D set.** The chain's extraction step names the cut, with every value it
 //! needs ([`SectionSpec`]). The reference axis is the least-squares cylinder's. A section is the
@@ -191,6 +191,57 @@ impl SectionSpec {
     fn position(&self, section: usize) -> f64 {
         self.first + section as f64 * self.spacing
     }
+}
+
+/// Largest distance of a point of a section from the section's plane, as a part of the extent of
+/// the section.
+pub const MAX_OFF_PLANE: f64 = 0.05;
+
+/// A measured section as [`evaluate_roundness`] takes it. A section whose points have one common
+/// `z` is taken as it is. Any other lies askew in the coordinates of the machine, or scatters a
+/// little around its plane as every measured section does: its points are projected onto their
+/// least-squares plane, `z` becomes 0 and `x` and `y` are coordinates in the plane from the centre
+/// of the points. A set that is not nearly plane is `section_not_planar`.
+pub fn level_section(points: &[[f64; 3]], section: usize, krn: &dyn FitProvider) -> Result<Vec<[f64; 3]>, RoundError> {
+    let first = points.first().map_or(0.0, |p| p[2]);
+    if points.iter().all(|p| p[2] == first) {
+        return Ok(points.to_vec());
+    }
+    let fit = |source| RoundError::Section { section, source };
+    let plane = krn.fit_least_squares(FormElement::Plane, points).map_err(fit)?;
+    let FittedFeature::Plane { p: c, n } = plane.reference else {
+        return Err(fit(FormError::FitRefused { code: "not_a_plane" }));
+    };
+    // An axis of the plane, from the coordinate axis that leans least on the normal.
+    let mut k = 0;
+    for i in 1..3 {
+        if n[i].abs() < n[k].abs() {
+            k = i;
+        }
+    }
+    let mut u = n.map(|x| -n[k] * x);
+    u[k] += 1.0;
+    let norm = sqrt(dot(u, u)).map_err(|_| fit(FormError::NanInput))?;
+    let u = u.map(|x| x / norm);
+    let v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+    let (mut off, mut reach) = (0.0_f64, 0.0_f64);
+    let mut out = Vec::with_capacity(points.len());
+    for p in points {
+        let w = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        let q = [dot(u, w), dot(v, w), dot(n, w).abs()];
+        let r = sqrt(q[0] * q[0] + q[1] * q[1]).map_err(|_| fit(FormError::NanInput))?;
+        if q[2] > off {
+            off = q[2];
+        }
+        if r > reach {
+            reach = r;
+        }
+        out.push([q[0], q[1], 0.0]);
+    }
+    if off > MAX_OFF_PLANE * reach {
+        return Err(RoundError::SectionNotPlanar { section });
+    }
+    Ok(out)
 }
 
 /// The reference axis sections were cut across.
@@ -468,4 +519,47 @@ pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::form::KrnFitProvider;
+
+    /// A section turned out of the coordinate planes keeps the distances between its points, and
+    /// scatter across the plane changes them by its square only.
+    #[test]
+    fn a_section_askew_is_laid_flat() {
+        let flat: Vec<[f64; 2]> = (0..12)
+            .map(|i| {
+                let a = f64::from(i) * std::f64::consts::TAU / 12.0;
+                let r = 5e-3 + 1e-5 * f64::from(i % 3);
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect();
+        // u = (0.6, 0, 0.8), v = (0, 1, 0), n = (-0.8, 0, 0.6).
+        let turned = |off: f64| -> Vec<[f64; 3]> {
+            let sign = |i: usize| if i % 2 == 0 { off } else { -off };
+            let at = |(i, p): (usize, &[f64; 2])| {
+                [0.6 * p[0] - 0.8 * sign(i) + 0.1, p[1] + 0.2, 0.8 * p[0] + 0.6 * sign(i) + 0.3]
+            };
+            flat.iter().enumerate().map(at).collect()
+        };
+        for (off, tol) in [(0.0, 1e-15), (1e-6, 1e-9)] {
+            let level = level_section(&turned(off), 0, &KrnFitProvider).unwrap();
+            for i in 0..12 {
+                for j in 0..i {
+                    let d = |a: f64, b: f64| (a * a + b * b).sqrt();
+                    let want = d(flat[i][0] - flat[j][0], flat[i][1] - flat[j][1]);
+                    let got = d(level[i][0] - level[j][0], level[i][1] - level[j][1]);
+                    assert!((got - want).abs() < tol, "{got} {want}");
+                }
+            }
+        }
+        let ball = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.1], [0.0, 1.0, 0.9], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(level_section(&ball, 2, &KrnFitProvider), Err(RoundError::SectionNotPlanar { section: 2 }));
+        let same = [[1.0, 2.0, 3.0], [2.0, 2.0, 3.0]];
+        assert_eq!(level_section(&same, 0, &KrnFitProvider).unwrap(), same);
+    }
 }

@@ -308,6 +308,8 @@ fn params_schema() -> CValue {
                             "from_apex",
                             obj([
                                 ("type", text("number")),
+                                ("x-quantity", text("length")),
+                                ("x-unit", text("m")),
                                 ("exclusiveMinimum", CValue::Num(0.0)),
                                 ("description", text("Distance from the cone's apex along its axis, in metres.")),
                             ]),

@@ -188,7 +188,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 37] = [
+pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -202,6 +202,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-dep", none),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),
+    src("fid-gdt", crate::gdt::register),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
     src("fid-inbox", inbox),
@@ -242,7 +243,9 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("align.get_residuals@1", "no handler in fid-align"),
     ("align.list_alignments@1", "no handler in fid-align"),
     ("align.set_parent@1", "no handler in fid-align"),
+    ("check.eval_minmax@1", "a project has no value sets"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
+    ("gdt.export_rule_status@1", "a project has no review journal of its rules"),
     ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
     ("geo.combine_selection@1", "no handler in fid-geo-cmd"),

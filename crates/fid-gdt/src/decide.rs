@@ -177,12 +177,10 @@ pub fn limits(char: &Characteristic) -> Result<Tolerance, DecideError> {
 pub struct DecideRequest<'a> {
     /// A rule of the catalog, for example `dr:simple-acceptance@1`.
     pub rule: &'a str,
-    /// The expanded uncertainty in `unit`.
-    pub expanded_uncertainty: f64,
+    /// The expanded uncertainty: a number and `mm` or `deg`.
+    pub expanded_uncertainty: (f64, &'a str),
     /// Its coverage factor.
     pub coverage_factor: f64,
-    /// `m`, `mm`, `um`, `in`, `deg` or `rad`.
-    pub unit: &'a str,
     /// Where the uncertainty comes from, in the caller's words.
     pub basis: &'a str,
 }
@@ -193,15 +191,16 @@ pub fn decide(char: &Characteristic, value: f64, person: bool, req: &DecideReque
     let bad = |reason| DecideError::Bad { reason };
     let refused = |code, e: &dyn fmt::Display| DecideError::Refused { code, detail: e.to_string() };
     let tolerance = limits(char)?;
-    let of_angle = matches!(Unit::from_symbol(req.unit), Some(Unit::Angle(_)));
+    let (stated, unit) = req.expanded_uncertainty;
+    let of_angle = matches!(Unit::from_symbol(unit), Some(Unit::Angle(_)));
     if of_angle != (tolerance.unit == "si:rad") {
         return Err(bad("unit is not one of this characteristic"));
     }
     if req.basis.is_empty() || req.basis.len() > MAX_BASIS_BYTES || req.basis.chars().any(char::is_control) {
         return Err(bad("basis"));
     }
-    let scale = Decimal::parse(factor(req.unit).ok_or(bad("unit"))?).and_then(|d| d.to_f64()).map_err(numeric)?;
-    let expanded = req.expanded_uncertainty * scale;
+    let scale = Decimal::parse(factor(unit).ok_or(bad("unit"))?).and_then(|d| d.to_f64()).map_err(numeric)?;
+    let expanded = stated * scale;
     if !(expanded.is_finite() && expanded > 0.0 && req.coverage_factor.is_finite() && req.coverage_factor >= 1.0) {
         return Err(bad("the uncertainty and its coverage factor must be greater than 0 and at least 1"));
     }
@@ -238,67 +237,98 @@ pub fn decide(char: &Characteristic, value: f64, person: bool, req: &DecideReque
     let record = evaluate(&input).map_err(|e| refused(e.code(), &e))?;
     let limit = |d: &Option<Decimal>| match d {
         None => Ok(CValue::Null),
-        Some(d) => d.to_f64().map(CValue::Num).map_err(numeric),
+        Some(d) => d.to_f64().map(|v| readable(v, &tolerance.unit)).map_err(numeric),
     };
     let outcome = record.outcome();
     Ok(obj([
         ("basis", text(req.basis)),
         ("claimed", CValue::Bool(record.decision().is_claimed())),
-        ("expanded_uncertainty", CValue::Num(expanded)),
+        ("expanded_uncertainty", readable(expanded, &tolerance.unit)),
         ("flags", CValue::Arr(record.flags().iter().map(|f| text(f.wire())).collect())),
         ("lower_limit", limit(&tolerance.lsl)?),
         ("outcome", text(outcome.wire())),
         ("probability_conforming", record.p_conformance().map_or(CValue::Null, CValue::Num)),
         ("reason", outcome.reason().map_or(CValue::Null, |r| text(r.wire()))),
         ("rule", text(&rule.rule_ref().to_string())),
-        ("unit", text(&tolerance.unit)),
         ("upper_limit", limit(&tolerance.usl)?),
-        ("value", CValue::Num(value)),
+        ("value", readable(value, &tolerance.unit)),
     ]))
 }
 
+/// `{"mm": number}`, `{"deg": number}` or `{"number": number}` for a value in `si:m`, `si:rad` or
+/// `si:1`. The key names the unit, so that no value can be read in the wrong one.
+pub fn readable(si: f64, unit: &str) -> CValue {
+    let (key, value) = match unit {
+        "si:m" => ("mm", si * 1e3),
+        "si:rad" => ("deg", si * (180.0 / std::f64::consts::PI)),
+        _ => ("number", si),
+    };
+    // -0 is written as 0.
+    obj([(key, CValue::Num(value + 0.0))])
+}
+
+fn described(types: &[&str], kind: &str, unit: &str, d: &str) -> CValue {
+    let types = match types {
+        [one] => text(one),
+        _ => CValue::Arr(types.iter().map(|t| text(t)).collect()),
+    };
+    obj([("description", text(d)), ("type", types), ("x-quantity", text(kind)), ("x-unit", text(unit))])
+}
+
+/// The schema of [`readable`] for these keys.
+pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
+    let of = |k: &str| match k {
+        "mm" => described(&["number"], "length", "mm", "In millimetres."),
+        "deg" => described(&["number"], "angle", "deg", "In degrees."),
+        _ => described(&["number"], "dimensionless", "1", "A plain number."),
+    };
+    let types = match types {
+        [one] => text(one),
+        _ => CValue::Arr(types.iter().map(|t| text(t)).collect()),
+    };
+    obj([
+        ("additionalProperties", CValue::Bool(false)),
+        ("description", text("One value; the key is its unit.")),
+        ("properties", CValue::Obj(keys.iter().map(|k| ((*k).to_owned(), of(k))).collect())),
+        ("type", types),
+    ])
+}
+
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 16] = [
+const RESULT: [(&str, &[&str]); 15] = [
     ("basis", &["string"]),
     ("char", &["string"]),
     ("claimed", &["boolean"]),
-    ("expanded_uncertainty", &["number"]),
+    ("expanded_uncertainty", &["object"]),
     ("flags", &["array"]),
     ("interpretation", &["string"]),
     ("label", &["string"]),
-    ("lower_limit", &["number", "null"]),
+    ("lower_limit", &["object", "null"]),
     ("outcome", &["string"]),
     ("probability_conforming", &["number", "null"]),
     ("reason", &["string", "null"]),
     ("rule", &["string"]),
     ("run", &["string"]),
-    ("unit", &["string"]),
-    ("upper_limit", &["number", "null"]),
-    ("value", &["number"]),
+    ("upper_limit", &["object", "null"]),
+    ("value", &["object"]),
 ];
 
 /// The registry definition: R1, a pure function of the committed result and the parameters.
 pub fn command_def() -> Result<CommandDef, DefError> {
     let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
-    let said = |kind: &str, d: &str| obj([("description", text(d)), ("type", text(kind))]);
     let words = |max: usize, d: &str| {
         obj([("description", text(d)), ("maxLength", CValue::Num(max as f64)), ("type", text("string"))])
     };
     let params = obj([
         ("basis", words(MAX_BASIS_BYTES, "Where the uncertainty comes from, for example a calibration certificate.")),
         ("char", words(128, "The characteristic.")),
-        ("coverage_factor", said("number", "The coverage factor of the uncertainty, often 2.")),
-        ("expanded_uncertainty", said("number", "The expanded measurement uncertainty, in the unit given.")),
+        (
+            "coverage_factor",
+            described(&["number"], "dimensionless", "1", "The coverage factor of the uncertainty, often 2."),
+        ),
+        ("expanded_uncertainty", measured_schema(&["object"], &["deg", "mm"])),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
-        (
-            "unit",
-            obj([
-                ("description", text("The unit of the uncertainty.")),
-                ("enum", strs(&["deg", "in", "m", "mm", "rad", "um"])),
-                ("type", text("string")),
-            ]),
-        ),
     ]);
     let object = |required: CValue, properties: CValue| {
         obj([
@@ -308,12 +338,17 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("type", text("object")),
         ])
     };
-    let result = CValue::Obj(RESULT.iter().map(|(k, t)| ((*k).to_owned(), obj([("type", strs(t))]))).collect());
+    let of = |k: &str, types: &[&str]| match types {
+        ["object", ..] => measured_schema(types, &["deg", "mm"]),
+        ["number", ..] => described(types, "dimensionless", "1", k),
+        _ => obj([("type", strs(types))]),
+    };
+    let result = CValue::Obj(RESULT.iter().map(|(k, t)| ((*k).to_owned(), of(k, t))).collect());
     definition(Shape {
         id: DECIDE_COMMAND,
         title: "Decide on a result",
         description: "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded, and the answer is marked as claimed.",
-        params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run", "unit"]), params),
+        params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
         result: object(CValue::Arr(RESULT.iter().map(|(k, _)| text(k)).collect()), result),
         class: "R1",
         human_only: false,
@@ -336,7 +371,7 @@ mod tests {
         "kind":{"qif":"Diameter"},"nominal":{"target":{"length":{"text":"25.400","unit":"mm"}}}}"#;
 
     fn outcome(c: &str, mm: f64, rule: &str, u: f64) -> (String, CValue) {
-        let req = DecideRequest { rule, expanded_uncertainty: u, coverage_factor: 2.0, unit: "um", basis: "test" };
+        let req = DecideRequest { rule, expanded_uncertainty: (u * 1e-3, "mm"), coverage_factor: 2.0, basis: "test" };
         let CValue::Obj(o) = decide(&char(c), mm * 1e-3, true, &req).unwrap() else { panic!() };
         assert_eq!(o["claimed"], CValue::Bool(true));
         let CValue::Str(s) = &o["outcome"] else { panic!() };
@@ -374,11 +409,11 @@ mod tests {
     #[test]
     fn what_cannot_be_decided_is_refused() {
         let req =
-            |rule, unit, u| DecideRequest { rule, expanded_uncertainty: u, coverage_factor: 2.0, unit, basis: "t" };
+            |rule, unit, u| DecideRequest { rule, expanded_uncertainty: (u, unit), coverage_factor: 2.0, basis: "t" };
         let code = |r: DecideRequest<'_>| decide(&char(FLAT), 1e-5, true, &r).unwrap_err().code();
         assert_eq!(code(req("dr:simple-acceptance@1", "deg", 1.0)), "bad_params");
-        assert_eq!(code(req("dr:simple-acceptance@1", "um", 0.0)), "bad_params");
-        assert_eq!(code(req("dr:none@1", "um", 1.0)), "bad_rule");
+        assert_eq!(code(req("dr:simple-acceptance@1", "mm", 0.0)), "bad_params");
+        assert_eq!(code(req("dr:none@1", "mm", 1.0)), "bad_rule");
         assert_eq!(command_def().unwrap().id, "check.decide_result");
     }
 }

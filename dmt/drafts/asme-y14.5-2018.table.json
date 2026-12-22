@@ -131,7 +131,8 @@
       "limitations": [
         "agent_draft_unreviewed",
         "clause_at_section_level_unverified",
-        "sections_given_by_caller"
+        "sections_given_by_caller",
+        "sections_projected_onto_their_plane"
       ],
       "review": {
         "state": "draft"

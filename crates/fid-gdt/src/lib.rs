@@ -65,14 +65,14 @@ pub mod rules;
 
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
-use std::collections::BTreeMap;
 
 /// Every command of this crate that is in the product, as a host offers them.
 ///
 /// The host resolves a few things that the commands themselves take from their caller, so two
-/// definitions gain a member here: `gdt.define_datum@1` takes the `plan` that the datum belongs to,
-/// and each check gives `measured`, its value as a decimal number in `mm`, `deg` or `1` beside the
-/// exact one ([`with_measured`]).
+/// definitions gain a member here. `gdt.define_datum@1` takes the `plan` that the datum belongs to
+/// and the nominal `direction` of its feature, and can go without `faces` where there is no CAD
+/// model. None takes `dry_run`, which a call on the bus has for every command. Each check gives `measured`, its value as a decimal number under the key `mm`, `deg` or
+/// `number`, beside the exact one ([`with_measured`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = rules::command_defs()?;
     defs.extend(chars::spec::plan::command_defs()?);
@@ -100,25 +100,36 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     ]);
     let text = |s: &str| CValue::Str(s.to_owned());
     for def in &mut defs {
+        // A dry run is a property of a call on the bus, not a parameter of a command.
+        if let CValue::Obj(schema) = &mut def.params_schema {
+            if let Some(CValue::Obj(properties)) = schema.get_mut("properties") {
+                properties.remove("dry_run");
+            }
+        }
         if def.id == "gdt.define_datum" {
             let plan = [("description", text("The plan; it can be left out when the project has one."))];
             let plan = plan.into_iter().chain([("maxLength", CValue::Num(128.0)), ("type", text("string"))]);
             let plan = CValue::Obj(plan.map(|(k, v)| (k.to_owned(), v)).collect());
             add_member(&mut def.params_schema, "plan", plan, false);
+            let number = [("type", "number"), ("x-quantity", "dimensionless"), ("x-unit", "1")];
+            let number = CValue::Obj(number.map(|(k, v)| (k.to_owned(), text(v))).into());
+            let direction = [
+                ("description", text("The nominal direction in the coordinates of the project: the outward normal of a plane, or the axis of a cylinder. It need not have length 1, and directions within 10 degrees of square to each other count as square.")),
+                ("items", number),
+                ("maxItems", CValue::Num(3.0)),
+                ("minItems", CValue::Num(3.0)),
+                ("type", text("array")),
+            ];
+            let direction = CValue::Obj(direction.map(|(k, v)| (k.to_owned(), v)).into());
+            add_member(&mut def.params_schema, "direction", direction, true);
+            if let CValue::Obj(schema) = &mut def.params_schema {
+                if let Some(CValue::Arr(names)) = schema.get_mut("required") {
+                    names.retain(|n| *n != text("faces"));
+                }
+            }
         }
         if def.id.starts_with("check.eval_") {
-            let member = |kind: &str| CValue::Obj([("type".to_owned(), text(kind))].into());
-            let mut measured = CValue::Obj(
-                [
-                    ("additionalProperties".to_owned(), CValue::Bool(false)),
-                    ("properties".to_owned(), CValue::Obj(BTreeMap::new())),
-                    ("required".to_owned(), CValue::Arr(Vec::new())),
-                    ("type".to_owned(), text("object")),
-                ]
-                .into(),
-            );
-            add_member(&mut measured, "unit", member("string"), true);
-            add_member(&mut measured, "value", member("number"), true);
+            let measured = decide::measured_schema(&["object"], &["deg", "mm", "number"]);
             add_member(&mut def.result_schema, "measured", measured, true);
         }
     }
@@ -141,6 +152,7 @@ fn add_member(schema: &mut CValue, name: &str, property: CValue, required: bool)
 pub fn value_of(result: &CValue) -> Option<(f64, &'static str)> {
     let CValue::Obj(o) = result else { return None };
     let bits = |k: &str| match o.get(k) {
+        Some(CValue::F64Bits(v)) => Some(*v),
         Some(CValue::Str(s)) => Some(f64::from_bits(u64::from_str_radix(s.strip_prefix("0x")?, 16).ok()?)),
         _ => None,
     };
@@ -155,18 +167,11 @@ pub fn value_of(result: &CValue) -> Option<(f64, &'static str)> {
     bits("value_si").or_else(|| bits("value")).map(|v| (v, unit))
 }
 
-/// `result` with the member `measured`: the value in millimetres, degrees or as a plain number.
+/// `result` with the member `measured`: the value under the name of its unit ([`decide::readable`]).
 pub fn with_measured(mut result: CValue) -> CValue {
-    let Some((si, unit)) = value_of(&result) else { return result };
-    let (value, unit) = match unit {
-        "si:m" => (si * 1e3, "mm"),
-        "si:rad" => (si * (180.0 / std::f64::consts::PI), "deg"),
-        _ => (si, "1"),
-    };
-    if let CValue::Obj(o) = &mut result {
-        let measured =
-            [("unit".to_owned(), CValue::Str(unit.to_owned())), ("value".to_owned(), CValue::Num(value + 0.0))];
-        o.insert("measured".to_owned(), CValue::Obj(measured.into()));
+    let value = value_of(&result).map(|(si, unit)| decide::readable(si, unit));
+    if let (CValue::Obj(o), Some(value)) = (&mut result, value) {
+        o.insert("measured".to_owned(), value);
     }
     result
 }
