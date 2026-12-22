@@ -46,8 +46,8 @@ Runs RDL cases against the kernel and decides pass or fail per case: the absolut
 - **REQ-UNC.RDL.AST-003** The internal MPE table shall default to one tenth of the TraCIM default MPEs per output kind [unverified], be versioned, and be recorded in every run record.
 - **REQ-UNC.RDL.AST-004** When a self-test run completes without `--dry-run`, the system shall journal one `rdl.run_selftest@1` event whose record holds the kernel manifest digest, artifact digest, release or subset digest, MPE table version and per-case outcome.
 - **REQ-UNC.RDL.AST-005** If a case's aim is not provided by the running kernel, then the runner shall record the case as `not_applicable`, not as passed, and the run summary shall count it.
-- **REQ-UNC.RDL.AST-007** If the kernel refuses a case for the reason that `rdl-refusals@1` states for it, then the runner shall record the case as `refused_as_stated`, neither passed nor failed, and count it. Any other refusal, and an answer to such a case, shall fail the case.
 - **REQ-UNC.RDL.AST-006** Axis directions shall be compared without sign (the angle between lines), and axis locations by the distance from the computed axis point to the reference axis line.
+- **REQ-UNC.RDL.AST-007** If the kernel refuses a case for the reason that `rdl-refusals@1` states for it, then the runner shall record the case as `refused_as_stated`, neither passed nor failed, and count it. Any other refusal, and an answer to such a case, shall fail the case.
 
 ## Acceptance criteria
 

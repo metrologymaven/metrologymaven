@@ -72,7 +72,7 @@ Generates the ORS-ALN cases whose alignment has an exact solution: classic 3-2-1
 ## Open questions
 
 - **AC-H1 holds** (2026-12-22, generator 1.0.0, seed `0x414C4E31`): the largest difference from the independent solver over the 19 cases is 5e-55 m or rad. It is a script in this repository without mpmath, because `fiducial-oracles` does not exist.
-- **AC-H2 is not measured as it is worded,** so the leaf is not marked as built: `UNC.ORS.RUN` does not exist. Compared directly, the cases find 24 of 24 mutants (`tools/rdl/tests/test_align_oracle.py`). A mutant that stops with an error counts as found. "Ignored lock" is a solver that takes every point as held in all directions; only the `unlocked_offset` cases find it.
+- **AC-H2 holds** (2026-12-22): run through `UNC.ORS.RUN`, the cases find 24 of 24 mutants (`crates/fid-ors-gen/tests/run_exact.rs`, answers from `fixtures/ors/aln/make_mutants.py`). A mutant that stops with an error counts as found. "Ignored lock" is a solver that takes every point as held in all directions; only the `unlocked_offset` cases find it.
 - **The solvers of the product** (`fid-align-solve`) were tried once by hand on 18 of the 19 cases, all but `run_321.unlocked_offset`, and agree to 2e-15. That is no test, and says nothing about the commands around them.
 - **For `UNC.ORS.RUN`:** the command is in the input, because the aim of a data set (`align.run_321.exact`) has no version. The review status of every case is `draft`.
 - The suite is `ors-aln@0.1.0` until `BEST` and `CONSTR` add their cases. No case cites a decision-table row, so its digest is that of a table without rows.
