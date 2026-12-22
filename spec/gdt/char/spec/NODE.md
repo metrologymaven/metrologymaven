@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 241
 satisfies: [REQ-GDT.CHAR-001, REQ-GDT.CHAR-002, REQ-GDT.CHAR-003]
 covers: [GOM.GDT.17, PCD.DIM.05, PW.GDT.08]
 depends_on: [GDT.CHAR.DPROF]
@@ -87,6 +85,7 @@ Two synthetic project fixtures (`plan_asme.fidproj`, `no_spec.fidproj`) and two 
 
 ## Open questions
 
+- **Built flag taken back.** `gdt.set_plan_spec@1` needs a person and `gdt.set_governing_spec@1` needs rules that a person adopted; `fid` as shipped cannot confirm a person (D-072), so AC-1, AC-2, AC-6 and AC-7 cannot be shown with it.
 - Whether tenant defaults are allowed at all is still open on `GDT.CHAR`; this leaf supports them, and removing tenant inheritance is a one-branch deletion if the steering group says no.
 
 ## Children

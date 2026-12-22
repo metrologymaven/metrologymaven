@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 220
 satisfies: [REQ-GDT.CHAR-004]
 covers: []
 depends_on: [CORE.JRN, CORE.STO]
@@ -85,6 +83,7 @@ Synthetic placeholder profiles whose keys are drawn from the DMT schema test voc
 
 ## Open questions
 
+- **Built flag taken back.** `gdt.publish_defaults_profile@1` and `gdt.repoint_defaults_profile@1` are not registered, so AC-1 to AC-7 cannot be shown with `fid`; a project gets its profile with `gdt.adopt_rules@1` only.
 - Who may adopt a published profile on the working branch (any human, or only a DMT reviewer per D-009)? This leaf requires a human; a stricter role check can be added by `TRUST.PROFILE` without changing the command.
 
 ## Children

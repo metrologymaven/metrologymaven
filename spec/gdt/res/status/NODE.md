@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 326
 satisfies: [REQ-GDT.RES-010, REQ-GDT.RES-011]
 covers: []
 depends_on: [GDT.RES.ROWFLOW.STATE, GDT.RES.ROWFLOW.ROSTER, GDT.RES.SCHEMA, CORE.JRN]
@@ -95,6 +93,7 @@ Synthetic revisions, review events, rosters, reviewer and profile registries and
 
 ## Open questions
 
+- **Built flag taken back.** `gdt.export_rule_status@1` has no handler in the product, so nothing that AC-1 to AC-12 export can be made with `fid`; a project has no journal extract, roster or published list to build a register from.
 - The profile sign-off key depends on how `GDT.RES.ROWASME.DPROF` settles profile review; REQ-006 fails closed (`no_signoff_path`) until then.
 - The conflict inputs are public files owned by `OUTR.GDTC`; reading them as artifacts keeps GDT below OUTR in the layer order. Until they exist, the build uses empty conflict inputs, which count every approval that passes the other checks; the project-published register is only produced with real conflict inputs.
 - **Built ahead (PR #320):** `row_content_digest` (REQ-001) and `DmtRow::content_cvalue` were built in `fid-gps` (module `dmt`) by `GDT.RES.ROWFLOW.STATE`, which needs the same digest; this leaf re-exports that function from `dmt_flow::status` and adds no second one.

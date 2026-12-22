@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 256
 satisfies: [REQ-GDT.CHAR-006, REQ-GDT.CHAR-007, REQ-GDT.CHAR-008]
 covers: []
 depends_on: [GDT.CHAR.SPEC, UNC.DEC, UNC.UEC]
@@ -85,6 +83,7 @@ Synthetic JSON inputs and a UNC decision-rule stub defined in the test module; C
 
 ## Open questions
 
+- **Built flag taken back.** `fid` keeps one result of a whole run: it has no direct readings, no voiding and no result of a stage, which AC-8 to AC-10 ask for, and AC-6 needs a result, for which a person has to adopt the rules (D-072).
 - **Revise for D-035 (accepted 2026-11-17):** the ResultRecord **types** move to an L0 schema crate that every layer may use; this node keeps assembly and validation logic.
 - The exact sealed-type mechanism depends on how `UNC.DEC` exposes decisions; if it exposes a plain struct, this leaf needs a constructor token from UNC instead.
 - **UNC-issued constructor token.** `UNC.DEC.TYPE` exposes `Decision` with private fields and a public checked constructor, not a sealed type. Any crate, GDT included, can therefore call that constructor. Until UNC issues a constructor token that only its evaluating rules hold, a test in `fid-gdt` scans the crate's sources and fails on a call of the decision constructor or a written `CONFORMS`, `NONCONFORMS` or `INDETERMINATE` outcome. Adding the token is a change to `UNC.DEC.TYPE`.
