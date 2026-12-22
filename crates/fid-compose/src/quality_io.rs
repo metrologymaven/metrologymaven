@@ -16,7 +16,6 @@ use fid_io_cad_export::stepw;
 use fid_io_mesh::{score_command, tmf};
 use fid_io_reg::{
     env::export::{ExportEnv, ExportRun},
-    env::import::REPEATED_IMPORT_HELP,
     Budget, Registry,
 };
 use fid_io_score::formats::Formats;
@@ -64,9 +63,10 @@ impl Handler for Read {
 }
 
 pub(crate) fn diagnostic(e: tmf::Error) -> BusError {
-    if e.code == "id_collision" {
-        let text = format!("id_collision: this is already imported into this stage. {REPEATED_IMPORT_HELP}");
-        return BusError::from_wire("conflict", e.code, &text).unwrap_or_else(|| bad(&text));
+    if let Some(text) = e.text {
+        let text = format!("{}: {text}", e.code);
+        let conflict = (e.code == "id_collision").then(|| BusError::from_wire("conflict", e.code, &text)).flatten();
+        return conflict.unwrap_or_else(|| bad(&text));
     }
     match e.limit {
         Some(kind) => bad(format!("{} {kind}", e.code)),

@@ -5,7 +5,7 @@
 //! [`Output::finish`], which consumes the sink.
 
 use crate::exit::ExitCode;
-use fid_canon::to_canonical_bytes;
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::{valid_command_id, Envelope, ErrorCode};
 use std::io::Write;
 
@@ -63,8 +63,8 @@ impl<'a> Output<'a> {
         let failure;
         let env = if env.command_id == "accept.check_fixes@1"
             && env.outcome == fid_surface::Outcome::Computed
-            && matches!(&env.result, Some(fid_canon::CValue::Obj(fields))
-                if matches!(fields.get("outcome"),Some(fid_canon::CValue::Str(status)) if status=="failed"))
+            && matches!(&env.result, Some(CValue::Obj(fields))
+                if matches!(fields.get("outcome"),Some(CValue::Str(status)) if status=="failed"))
         {
             let mut failed = Envelope::failed(
                 &env.command_id,
@@ -121,8 +121,8 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 /// Human-readable rendering of an envelope (REQ-AUTO.CLI.OUT-004). Deterministic (D0).
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
-/// `error[<code>]: <message>` when failed, `job:` / `request:` when present and the
-/// result as canonical JSON. Control characters in text from the bus are replaced.
+/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, what the report of
+/// an import or export says, one thing on a line, and the result as canonical JSON. Control characters in text from the bus are replaced.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
@@ -138,11 +138,62 @@ pub fn render_human(env: &Envelope) -> String {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
     if let Some(r) = &env.result {
+        report_lines(r, &mut s);
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
         }
     }
     s
+}
+
+/// The lines of an import or export report (`IO.REG.REPORT`): the totals, what was left out and the
+/// warnings. Another result has none of these fields.
+fn report_lines(result: &CValue, out: &mut String) {
+    let CValue::Obj(report) = result else { return };
+    let text = |v: Option<&CValue>| match v {
+        Some(CValue::Str(s)) => sanitize(s),
+        Some(CValue::U64(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    if let Some(CValue::Obj(counts)) = report.get("entity_counts") {
+        for (kind, n) in counts {
+            out.push_str(&format!("{}: {}\n", sanitize(kind), text(Some(n))));
+        }
+    }
+    if let Some(CValue::Arr(names)) = report.get("lossy") {
+        for name in names {
+            out.push_str(&format!("not written: {}\n", text(Some(name))));
+        }
+    }
+    for (list, total, line, code) in
+        [("dropped", "dropped_total", "left out", "reason"), ("warnings", "warnings_total", "warning", "code")]
+    {
+        let Some(CValue::Arr(items)) = report.get(list) else { continue };
+        for item in items {
+            let CValue::Obj(item) = item else { continue };
+            let detail = match item.get("detail") {
+                Some(CValue::Obj(d)) => text(d.get("text")),
+                _ => String::new(),
+            };
+            let at = match item.get("pos") {
+                Some(CValue::Obj(p)) if matches!(p.get("line"), Some(CValue::Num(_) | CValue::U64(_))) => {
+                    match p.get("line") {
+                        Some(CValue::Num(n)) => format!("line {n}"),
+                        n => format!("line {}", text(n)),
+                    }
+                }
+                _ => String::new(),
+            };
+            let words = [text(item.get("kind")), detail, at];
+            let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !w.is_empty()).collect();
+            out.push_str(&format!("{line}[{}]: {}\n", text(item.get(code)), words.join(", ")));
+        }
+        let all = text(report.get(total)).parse().unwrap_or(0u64);
+        let more = all.saturating_sub(items.len() as u64);
+        if more > 0 {
+            out.push_str(&format!("{line}: {more} more\n"));
+        }
+    }
 }
 
 /// Replaces control characters (including newlines and escape sequences) so untrusted

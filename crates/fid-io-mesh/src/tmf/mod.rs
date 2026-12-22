@@ -73,15 +73,17 @@ use fid_geo_frame::LengthUnit;
 pub struct Error {
     pub code: &'static str,
     pub limit: Option<&'static str>,
+    /// What the user reads instead of the code.
+    pub text: Option<String>,
 }
 impl Error {
     fn limit(kind: &'static str) -> Self {
-        Self { code: "limit_exceeded", limit: Some(kind) }
+        Self { code: "limit_exceeded", limit: Some(kind), text: None }
     }
 }
 impl From<&'static str> for Error {
     fn from(code: &'static str) -> Self {
-        Self { code, limit: None }
+        Self { code, limit: None, text: None }
     }
 }
 impl From<IoError> for Error {
@@ -282,9 +284,10 @@ pub fn prepare(
                     "namespaces",
                 ])
                 .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
-            Error { code, limit }
+            Error { code, limit, text: None }
         }
         import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
+        import::ImportError::Tree(_) => Error { code: e.code(), limit: None, text: Some(e.to_string()) },
         _ => e.code().into(),
     })
 }

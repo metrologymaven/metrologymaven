@@ -319,6 +319,51 @@ fn human_rendering() {
     assert!(!text.contains('\u{1b}'));
 }
 
+/// What an import left out or doubts is not hidden in one long line, and cannot forge a line.
+#[test]
+fn a_report_has_a_line_for_each_thing() {
+    let s = |t: &str| CValue::Str(t.into());
+    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let detail = |t: &str| obj(vec![("text", s(t)), ("truncated", CValue::Bool(false))]);
+    let pos = obj(vec![("byte", s("90")), ("col", CValue::Null), ("line", CValue::Num(7.0))]);
+    let mut env = Envelope::bare("import.cloud_las@1", Outcome::Computed);
+    env.result = Some(obj(vec![
+        ("entity_counts", obj(vec![("cloud.point", s("997"))])),
+        (
+            "dropped",
+            CValue::Arr(vec![obj(vec![
+                ("detail", detail("")),
+                ("kind", s("mesh.face")),
+                ("pos", pos),
+                ("reason", s("degenerate")),
+            ])]),
+        ),
+        ("dropped_total", s("5")),
+        (
+            "warnings",
+            CValue::Arr(vec![obj(vec![
+                ("code", s("withheld_points_skipped")),
+                ("detail", detail("3\nerror[x]: no")),
+                ("pos", CValue::Null),
+            ])]),
+        ),
+        ("warnings_total", s("1")),
+    ]));
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[..5],
+        [
+            "import.cloud_las@1: computed",
+            "cloud.point: 997",
+            "left out[degenerate]: mesh.face, line 7",
+            "left out: 4 more",
+            "warning[withheld_points_skipped]: 3\u{fffd}error[x]: no",
+        ]
+    );
+    assert!(lines.len() == 6 && lines[5].starts_with("result: {"), "{text}");
+}
+
 #[test]
 fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     struct CheckBus(&'static str, &'static str);
