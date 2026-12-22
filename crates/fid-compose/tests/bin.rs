@@ -141,9 +141,10 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
     }
 }
 
-/// MIG.SRC.REG AC-5 and AC-6 as typed: the program answers with what the command gives for its
+/// MIG.SRC.REG as typed with `--json`: the program answers with what the command gives for its
 /// register, for the filter and the format that were typed. What the command gives for a register
-/// with entries is tested in `fid-mig` (`tests/src_reg.rs`).
+/// with entries is tested in `fid-mig` (`tests/src_reg.rs`). This is not AC-6, which asks for the
+/// page itself on stdout.
 #[test]
 fn the_migration_sources_as_typed() {
     use fid_mig::src::reg::{run_list_sources, EMBEDDED};
