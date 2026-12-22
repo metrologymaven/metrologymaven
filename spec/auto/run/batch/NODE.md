@@ -96,6 +96,11 @@ updated: 2026-11-21
 ## Change log
 
 - 2026-11-21 (maintainer decision, recorded in #390): `RunStarted` has a single owner, `program.run@1` (REQ-CORE.RPL.RECON.FOLD-008 (b), reserved effects). New REQ-010: the batch starts every run, including resumed re-runs, through `program.run@1` and never calls `execute_run` directly. REQ-007 text now cancels the current run through that run's cancellation instead of `execute_run`'s token. Scope, Algorithm step 4 and the Build prompt follow; a start-time refusal by `program.run@1` ends that entry `failed`. No REQ ID was renumbered.
+- Partial build (2026-12-22, [D-082](../../../../decisions/D-082-a-batch-is-three-events-and-the-runs-outcomes.md)): `fid-run` module `batch`; the runs are issued by `fid-compose` module `runs`. AC-2, AC-4 and AC-5 have passing tests on project-authored programs; AC-5 is tested with a person, because an agent has no program state on its own branch. Not marked built. Open acceptance criteria:
+  - AC-1: the bracket program and scans do not exist, so the test uses another program and three rows. `result_columns` is not built: no rule says which value of a run a column names.
+  - AC-3: the interruption is tested between the note of a run and its start, not by killing a job in the middle of a run.
+  - AC-6 and AC-7: there is no CORE job. The batch runs in the caller's process and publishes no progress.
+- The table is read as comma-separated text with a header and a point as the decimal mark; a field cannot hold a line break.
 
 ## Children
 

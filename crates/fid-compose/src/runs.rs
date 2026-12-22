@@ -14,6 +14,9 @@
 //!    the steps, `project.finalise_run@1` commits the outcome.
 //! 4. The port moves back to the working branch, whatever happened.
 //!
+//! A batch (`AUTO.RUN.BATCH`, decision D-082) goes the same way: the batch command itself runs on the
+//! working branch, then every entry is prepared, noted in the batch record and run as above.
+//!
 //! The call returns when the run has ended: a `fid` process has no job that outlives it. The run's
 //! results stay on its branch. No motion gate is registered here, so a program that moves a machine
 //! stops before that step (`motion_unavailable`), and there is no operator to answer a step.
@@ -32,9 +35,11 @@ use fid_program::interp::RunEvent;
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::Manifest;
+use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, PROGRAM_RUN};
 use fid_run::{
-    execute_run, open_run_target, run_params, Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan, RunRecord,
+    execute_run, open_run_target, run_params, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan,
+    RunRecord,
 };
 use fid_types::CommandId;
 use std::cell::RefCell;
@@ -153,7 +158,13 @@ fn planned(result: &CValue) -> Option<RunRecord> {
     RunRecord::from_value(body.get("record")?).ok()
 }
 
-/// Answers a call of `program.run@1` on `port`, which is on `working` (module docs).
+/// Whether `call` is one that runs programs, so that [`run`] answers it.
+pub(crate) fn is_run(call: &BusCall) -> bool {
+    !call.dry_run && [PROGRAM_RUN, RUN_BATCH, RESUME_BATCH].contains(&call.command.as_str())
+}
+
+/// Answers a call of `program.run@1` or of a batch command on `port`, which is on `working`
+/// (module docs).
 pub(crate) fn run(
     composition: &Composition,
     open: &Arc<OpenProject>,
@@ -161,19 +172,97 @@ pub(crate) fn run(
     port: &mut LocalPort,
     call: &BusCall,
 ) -> Result<ApiReply, BusError> {
-    let tried = port.call(&BusCall { dry_run: true, ..call.clone() });
-    let record = match tried {
-        ApiReply::DryRun { result } => planned(&result).ok_or_else(|| invariant("the dry run gave no run"))?,
-        other => return Ok(other),
+    let place = Place { composition, open, working };
+    if call.command.as_str() != PROGRAM_RUN {
+        return batch(&place, port, call);
+    }
+    let record = match prepare(port, call)? {
+        Ok(record) => record,
+        Err(refusal) => return Ok(refusal),
     };
+    let (entry, branch, outcome) = one(&place, port, record)?;
+    let result = Some(answer(&branch, &outcome));
+    Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
+}
+
+/// Where programs run.
+struct Place<'a> {
+    composition: &'a Composition,
+    open: &'a Arc<OpenProject>,
+    working: &'a Arc<LocalBus>,
+}
+
+/// A dry run of `call`: the run it would start, or the answer that refuses it.
+fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, ApiReply>, BusError> {
+    match port.call(&BusCall { dry_run: true, ..call.clone() }) {
+        ApiReply::DryRun { result } => planned(&result).map(Ok).ok_or_else(|| invariant("the dry run gave no run")),
+        other => Ok(Err(other)),
+    }
+}
+
+/// Runs a prepared run to its end, with the port back on the working branch after it.
+fn one(place: &Place<'_>, port: &mut LocalPort, record: RunRecord) -> Result<Ran, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
+    let Place { composition, open, working } = *place;
     let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None) };
     let done = steps(&session, record, &principal);
     let back = session.attach(WORKING_BRANCH);
-    let (entry, branch, outcome) = done?;
+    let ran = done?;
     back?;
-    let result = Some(answer(&branch, &outcome));
-    Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
+    Ok(ran)
+}
+
+/// Starts or resumes a batch and runs its entries in order. A run that fails is an entry that
+/// failed; an error of the journal or the bus around the runs ends the call, and the batch can be
+/// resumed.
+fn batch(place: &Place<'_>, port: &mut LocalPort, call: &BusCall) -> Result<ApiReply, BusError> {
+    let (entry, started) = match port.call(call) {
+        ApiReply::Committed { entry, result: Some(CValue::Obj(o)) } => (entry, o),
+        other => return Ok(other),
+    };
+    let id = match started.get("batch_id") {
+        Some(CValue::Str(s)) => Uuid7::parse(s),
+        _ => None,
+    };
+    let id = id.ok_or_else(|| invariant("the batch has no ID"))?;
+    let host = place.open.programs(place.composition.free_parts(), WORKING_BRANCH);
+    let read = || {
+        let found = batch_with_runs(&host, place.open.view()?.as_ref(), |b, _| b.id == id)?;
+        found.ok_or_else(|| invariant("the batch is gone"))
+    };
+    let (batch, runs) = read()?;
+    let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
+    for e in batch.entries(&runs).into_iter().filter(|e| !e.state.is_final()) {
+        let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
+        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
+        let mut note = BTreeMap::from([
+            ("batch".to_owned(), CValue::Str(id.to_string())),
+            ("index".to_owned(), CValue::Num(e.index as f64)),
+        ]);
+        match &prepared {
+            Ok(record) => note.insert("run".to_owned(), CValue::Str(record.run_id().to_string())),
+            Err(ApiReply::Failed(e)) => {
+                let why: String = e.detail().chars().take(120).collect();
+                note.insert("error".to_owned(), CValue::Str(format!("{}/{}: {why}", e.code(), e.reason())))
+            }
+            Err(_) => return Err(invariant("a dry run of a run was neither tried nor refused")),
+        };
+        let noted = BusCall { command: command(RECORD_BATCH_RUN)?, params: CValue::Obj(note), dry_run: false };
+        match port.call(&noted) {
+            ApiReply::Committed { .. } => {}
+            ApiReply::Failed(e) => return Err(wire(&e)),
+            _ => return Err(invariant("the batch record took no note")),
+        }
+        let outcome = match prepared {
+            Ok(record) => one(place, port, record)?.2.outcome,
+            Err(_) => FinalOutcome::Failed,
+        };
+        if outcome == FinalOutcome::Cancelled || (outcome == FinalOutcome::Failed && batch.stop_on_failure) {
+            break;
+        }
+    }
+    let (batch, runs) = read()?;
+    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs)) })
 }
 
 type Ran = (EntryHash, String, RunOutcome);

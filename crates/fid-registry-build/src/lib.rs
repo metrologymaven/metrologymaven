@@ -156,7 +156,8 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-/// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC.
+/// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
+/// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
 pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-accept", defs: accept_defs },

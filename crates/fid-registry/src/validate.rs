@@ -347,11 +347,16 @@ pub fn mcp_projection(def: &CommandDef) -> Projection {
 /// - `RunStarted` of AUTO.RUN.BIND belongs to `program.run@1` (AUTO.RUN.EXEC): run records,
 ///   with their trial and override flags, are folded from it, so no other command may emit it.
 ///   `RunFinished`, a run's outcome, belongs to `project.finalise_run@1` (AUTO.RUN.EXEC).
+/// - `BatchStarted`, `BatchRunRecorded` and `BatchResumed` of AUTO.RUN.BATCH each belong to the
+///   command of that name: a batch record is folded from them.
 /// - The project identity events of CORE.PRJ.CONT.LIFE (REQ-010): `ProjectIdentified` belongs
 ///   to `project.create_project@1`, `ProjectCopiedFrom` and `ProjectSavedAs` to
 ///   `project.save_project_as@1`. A project's identity is read from them (with the records
 ///   their entries commit to), so no other command may emit them.
-pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 17] = [
+pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 20] = [
+    ("BatchResumed", Some(("program.resume_batch", 1))),
+    ("BatchRunRecorded", Some(("project.record_batch_run", 1))),
+    ("BatchStarted", Some(("program.run_batch", 1))),
     ("BranchCreated", Some(("journal.create_branch", 1))),
     ("BranchPromoted", Some(("journal.promote_branch", 1))),
     ("BranchProtected", Some(("journal.protect_branch", 1))),

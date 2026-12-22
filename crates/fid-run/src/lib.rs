@@ -22,9 +22,12 @@
 //! - [`bus`]: `program.run@1` and `project.finalise_run@1`, the first and last entry of a run's
 //!   branch; the process that runs a program (`fid-compose`) issues them around [`execute_run`].
 //!
+//! - [`batch`]: one program over many bindings (`AUTO.RUN.BATCH`), issued in the same way.
+//!
 //! Nothing here panics, uses floating point in a
 //! decision, or converts a unit.
 
+pub mod batch;
 pub mod bus;
 pub mod exec;
 pub mod ledger;

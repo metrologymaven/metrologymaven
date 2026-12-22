@@ -45,7 +45,6 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_run::bus::PROGRAM_RUN;
 use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -629,7 +628,7 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        if let Some(open) = self.open.as_ref().filter(|_| call.command.as_str() == PROGRAM_RUN && !call.dry_run) {
+        if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
             let ran = crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, call);
             return ran.unwrap_or_else(|e| {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))

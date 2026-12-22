@@ -76,6 +76,10 @@ updated: 2026-11-16
 ## Open questions
 
 - Pairing relies on the interpreter writing step ID and iteration path into each entry's metadata; this is a requirement on `AUTO.PROG.INTERP` to be added when it is split.
+- Not buildable yet (2026-12-22), from two recorded runs of one program on the same file:
+  - Entries carry no step ID or iteration path (REQ-001). The interpreter's idempotency key is a digest of both, which cannot be read back.
+  - Output digests cover element IDs that every run makes anew, and import entries hold the time of the import, so the same part never gives equal outputs (AC-1). CORE.RPL needs a rule that sets such fields aside.
+  - Results of R0 and R1 steps are not in the Record Journal.
 
 ## Children
 

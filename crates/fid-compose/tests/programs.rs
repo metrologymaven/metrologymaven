@@ -472,3 +472,130 @@ fn a_recording_is_restructured_and_still_runs() {
     let want = [&["program.run"][..], &two, &two, &["project.finalise_run"]].concat();
     assert_eq!(on(&entries(&dir), &text(&ran, "branch")), want);
 }
+
+// ------------------------------------------------------------------ AUTO.RUN.BATCH
+
+/// `(state, run ID, earlier runs)` of every entry in a batch's result.
+fn batch_rows(v: &CValue) -> Vec<(String, Option<String>, usize)> {
+    let CValue::Obj(o) = v else { panic!() };
+    let CValue::Arr(runs) = &o["runs"] else { panic!() };
+    let one = |r: &CValue| {
+        let CValue::Obj(e) = r else { panic!() };
+        let CValue::Arr(attempts) = &e["attempts"] else { panic!() };
+        (text(r, "state"), text_at(r, &["run_id"]), attempts.len())
+    };
+    runs.iter().map(one).collect()
+}
+
+fn states(v: &CValue) -> Vec<String> {
+    batch_rows(v).into_iter().map(|r| r.0).collect()
+}
+
+/// A released program and a table of three parts, of which `second` is the second.
+fn three_parts(base: &Path, second: &str) -> String {
+    let id = released(base);
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    std::fs::copy(base.join("in/part2.csv"), base.join("in/part3.csv")).unwrap();
+    let table = format!("input_2\r\nroot:in/part2.csv\r\nroot:in/{second}\r\nroot:in/part3.csv\r\n");
+    std::fs::write(base.join("in/batch.csv"), table).unwrap();
+    id
+}
+
+fn run_batch(t: &mut Track, id: &str, stop: bool) -> Envelope {
+    let stop = ("stop_on_failure", CValue::Bool(stop));
+    send(t, "program.run_batch@1", obj(&[("program", s(id)), stop, ("table", s("root:in/batch.csv"))]))
+}
+
+/// AC-1 and AC-2: one run per row, in row order, each on its own branch; a failure stays its own.
+#[test]
+fn a_batch_runs_one_program_over_the_rows_of_a_table() {
+    let base = temp_dir("programs-batch");
+    let dir = new_project(&base);
+    let id = three_parts(&base, "bad.csv");
+    let mut t = open(&base, false);
+    let result = done(run_batch(&mut t, &id, false));
+    let rows = batch_rows(&result);
+    assert_eq!(states(&result), ["succeeded", "failed", "succeeded"], "{result:?}");
+    let all = entries(&dir);
+    for ((state, run, _), part) in rows.iter().zip(["part2.csv", "bad.csv", "part3.csv"]) {
+        let branch = format!("run/{}", run.as_ref().unwrap());
+        assert_eq!(on(&all, &branch).len(), if state == "failed" { 2 } else { 5 });
+        let start = all.iter().find(|e| e.0 == branch).unwrap();
+        assert_eq!(text_at(&start.2, &["binding", "input_2"]).unwrap(), format!("root:in/{part}"));
+    }
+    let CValue::Obj(o) = &result else { panic!() };
+    let CValue::Obj(table) = &o["results_table"] else { panic!() };
+    let CValue::Arr(lines) = &table["rows"] else { panic!() };
+    let line = |i: usize| CValue::Arr(vec![s(rows[i].1.as_ref().unwrap()), s(&(i + 1).to_string()), s(&rows[i].0)]);
+    assert_eq!(*lines, [line(0), line(1), line(2)]);
+    assert_eq!(table["header"], CValue::Arr(["run_id", "row", "outcome"].map(s).to_vec()));
+    // REQ-010: only program.run@1 starts runs; the batch is told by its own entries.
+    let main = on(&all, "main");
+    let count = |c: &str| main.iter().filter(|x| *x == c).count();
+    let own = ["program.run_batch", "project.record_batch_run", "journal.create_branch", "program.run"];
+    assert_eq!(own.map(count), [1, 3, 3, 0]);
+    let nothing = send(&mut t, "program.resume_batch@1", obj(&[("batch", s(&text(&result, "batch_id")))]));
+    assert!(refused(nothing).1.starts_with("batch_complete"));
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
+}
+
+/// AC-2 (stop), AC-3 and AC-5: what a stopped or cut-off batch left out runs when it is resumed.
+#[test]
+fn a_stopped_batch_is_resumed_and_a_deprecated_program_is_not() {
+    let base = temp_dir("programs-resume");
+    new_project(&base);
+    let id = three_parts(&base, "bad.csv");
+    let mut t = open(&base, false);
+    let first = done(run_batch(&mut t, &id, true));
+    assert_eq!(states(&first), ["succeeded", "failed", "not_run"]);
+    let batch = text(&first, "batch_id");
+    // The process noted a run for the third entry and ended before it started the run.
+    let lost = "0190d000-0000-7000-8000-0000000000aa";
+    let note = |index: f64, run: &str| obj(&[("batch", s(&batch)), ("index", CValue::Num(index)), ("run", s(run))]);
+    done(send(&mut t, "project.record_batch_run@1", note(2.0, lost)));
+    // An ended entry takes no run, and no entry takes a run that is there already.
+    refused(send(&mut t, "project.record_batch_run@1", note(0.0, lost)));
+    refused(send(&mut t, "project.record_batch_run@1", note(2.0, &batch_rows(&first)[0].1.clone().unwrap())));
+    drop(t);
+
+    let mut t = open(&base, false);
+    let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(text(&resumed, "batch_id"), batch);
+    let (was, now) = (batch_rows(&first), batch_rows(&resumed));
+    assert_eq!(now[..2], was[..2]);
+    assert_eq!((now[2].0.as_str(), now[2].2), ("succeeded", 1));
+    assert_ne!(now[2].1.as_deref(), Some(lost));
+
+    let again = done(run_batch(&mut t, &id, true));
+    assert_eq!(states(&again), ["succeeded", "failed", "not_run"]);
+    drop(t);
+    let mut t = open(&base, true);
+    let digest = text(&show(&mut t, &id, "command"), "program_digest");
+    done(life(&mut t, "deprecate", &id, &digest));
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("program_changed"));
+}
+
+/// AC-4: one bad row refuses the batch before anything runs.
+#[test]
+fn a_batch_with_a_bad_row_starts_nothing() {
+    let base = temp_dir("programs-badrow");
+    let dir = new_project(&base);
+    let id = three_parts(&base, "none.csv");
+    let before = entries(&dir).len();
+    let mut t = open(&base, false);
+    let (_, message) = refused(run_batch(&mut t, &id, false));
+    assert!(message.starts_with("binding_invalid: row 2: input_unreadable"), "{message}");
+    std::fs::write(base.join("in/batch.csv"), "input_2,colour\nroot:in/part2.csv,red\n").unwrap();
+    let (_, message) = refused(run_batch(&mut t, &id, false));
+    assert!(message.starts_with("binding_invalid: row 0, colour: unknown_column"), "{message}");
+    // Listed bindings: the unit of the list is one run's parameters.
+    let part = |file: &str| obj(&[("inputs", obj(&[("input_2", s(&format!("root:in/{file}")))]))]);
+    let listed = |parts: Vec<CValue>| obj(&[("bindings", CValue::Arr(parts)), ("program", s(&id))]);
+    let (_, message) = refused(send(&mut t, "program.run_batch@1", listed(vec![part("part2.csv"), part("gone.csv")])));
+    assert!(message.starts_with("binding_invalid: row 2"), "{message}");
+    let other = obj(&[("program", s("0190d000-0000-7000-8000-000000000009")), ("table", s("root:in/batch.csv"))]);
+    assert!(refused(send(&mut t, "program.run_batch@1", other)).1.starts_with("program_not_found"));
+    assert_eq!(entries(&dir).len(), before);
+    let ran = done(send(&mut t, "program.run_batch@1", listed(vec![part("part2.csv"), part("part3.csv")])));
+    assert_eq!(states(&ran), ["succeeded", "succeeded"]);
+}

@@ -81,8 +81,14 @@ const FINALISE_DEF: &str = r#"{
  "preconditions":[],"effects":["RunFinished"],"algorithms":[],"exposure":["cli"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
-/// `program.run@1` and `project.finalise_run@1`.
+/// `program.run@1` and `project.finalise_run@1`, and the commands of [`crate::batch`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut defs = own_defs()?;
+    defs.extend(crate::batch::command_defs()?);
+    Ok(defs)
+}
+
+fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
@@ -94,17 +100,20 @@ pub trait RunProject: ProgramHost {
     /// Opens the file `handle` bound to parameter `param`, through the bus file policy for
     /// `principal`; `Err` is display-safe.
     fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String>;
+    /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
+    /// verified journal.
+    fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError>;
 }
 
-fn schema(e: &dyn std::fmt::Display) -> BusError {
+pub(crate) fn schema(e: &dyn std::fmt::Display) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(&e.to_string()))
 }
 
-fn invariant(what: &str) -> BusError {
+pub(crate) fn invariant(what: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
 }
 
-fn text(v: Option<&CValue>) -> Option<&str> {
+pub(crate) fn text(v: Option<&CValue>) -> Option<&str> {
     match v {
         Some(CValue::Str(s)) => Some(s),
         _ => None,
@@ -179,6 +188,16 @@ impl RunIds for Given {
     }
 }
 
+impl Request {
+    /// The version asked for, else the newest released one, else for a trial run the open draft.
+    pub fn version(&self, state: &ProgramState) -> Option<Digest> {
+        let versions = || state.life().versions(&ArtifactId::Program(self.program));
+        let released = || versions().iter().rfind(|v| v.state == LifeState::Released).map(|v| v.digest);
+        let open = || state.draft(&self.program).filter(|_| self.flags.trial).and_then(|p| p.digest().ok());
+        self.digest.or_else(released).or_else(open)
+    }
+}
+
 /// Prepares `request` as run `run_id` against the program state `state` ([`prepare_run`]).
 pub fn plan(
     project: &dyn RunProject,
@@ -187,21 +206,11 @@ pub fn plan(
     request: &Request,
     run_id: Uuid7,
 ) -> Result<RunPlan, BusError> {
-    let artifact = ArtifactId::Program(request.program);
-    let draft = state.draft(&request.program);
-    let digest = match request.digest {
-        Some(d) => d,
-        None => {
-            let versions = state.life().versions(&artifact);
-            let released = versions.iter().rfind(|v| v.state == LifeState::Released).map(|v| v.digest);
-            let open = draft.filter(|_| request.flags.trial).and_then(|p| p.digest().ok());
-            released.or(open).ok_or_else(|| {
-                let what = format!("program_not_found: {} has no released version", request.program);
-                BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
-            })?
-        }
-    };
-    let draft = draft.filter(|p| p.digest().ok() == Some(digest));
+    let digest = request.version(state).ok_or_else(|| {
+        let what = format!("program_not_found: {} has no released version", request.program);
+        BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
+    })?;
+    let draft = state.draft(&request.program).filter(|p| p.digest().ok() == Some(digest));
     let program = match draft {
         Some(p) => ProgramRef::Draft(p),
         None => ProgramRef::Identified { program_id: request.program, digest },
@@ -270,28 +279,28 @@ pub fn runs_at(project: &dyn ProgramHost, view: &dyn StateView, run: Uuid7) -> R
         return Ok(None);
     }
     let metas = project.metas()?;
-    let mut found: Option<RunRecord> = None;
+    let mut runs = BTreeMap::new();
     for (hash, event) in view.project_events().iter().filter(|(_, e)| mine(e)) {
         let meta = metas.get(&Digest::from_bytes(hash.0)).ok_or_else(|| invariant("a run event has no entry"))?;
-        fold_run(&mut found, meta, event, run)?;
+        fold_run(&mut runs, meta, event.body())?;
     }
-    Ok(found)
+    Ok(runs.remove(&run))
 }
 
-fn fold_run(found: &mut Option<RunRecord>, meta: &EntryMeta, event: &Event, run: Uuid7) -> Result<(), BusError> {
+/// Folds the event of one entry of `program.run@1` or `project.finalise_run@1` into `runs`. The
+/// entry says which of the two it is, and it is on the run's own branch.
+pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &CValue) -> Result<(), BusError> {
     let refuse = |what: &str| invariant(&format!("entry {}: {what}", meta.hash.as_str()));
-    let CValue::Obj(body) = event.body() else { return Err(refuse("a run event is no object")) };
+    let CValue::Obj(body) = body else { return Err(refuse("a run event is no object")) };
     let own = |id: Uuid7| meta.branch == run_branch(id);
-    if event.type_id().as_str() == RUN_STARTED {
+    if meta.command == PROGRAM_RUN {
         let record = body.get("record").ok_or_else(|| refuse("no record"))?;
         let record = RunRecord::from_value(record).map_err(|e| refuse(&e.to_string()))?;
         let id = record.run_id();
-        if meta.command != PROGRAM_RUN || !own(id) || record.principal().kind != meta.kind || found.is_some() {
+        if !own(id) || record.principal().kind != meta.kind || runs.contains_key(&id) {
             return Err(refuse("the run does not follow from its entry"));
         }
-        if id == run {
-            *found = Some(record);
-        }
+        runs.insert(id, record);
         return Ok(());
     }
     let id = text(body.get("run")).and_then(Uuid7::parse).ok_or_else(|| refuse("no run ID"))?;
@@ -299,10 +308,8 @@ fn fold_run(found: &mut Option<RunRecord>, meta: &EntryMeta, event: &Event, run:
     if meta.command != crate::FINALISE_RUN_COMMAND || !own(id) || outcome == Outcome::Pending {
         return Err(refuse("the outcome does not follow from its entry"));
     }
-    if id == run {
-        let record = found.take().filter(|r| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind);
-        *found = Some(record.ok_or_else(|| refuse("no pending run of that principal"))?.with_outcome(outcome));
-    }
+    let record = runs.remove(&id).filter(|r| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind);
+    runs.insert(id, record.ok_or_else(|| refuse("no pending run of that principal"))?.with_outcome(outcome));
     Ok(())
 }
 
@@ -409,9 +416,10 @@ impl Handler for Finalise {
     }
 }
 
-/// Registers both handlers for the branch of `project`.
+/// Registers the handlers of this crate for the branch of `project`.
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
-    for def in command_defs().map_err(|e| invariant(&e.to_string()))? {
+    crate::batch::register(set, project)?;
+    for def in own_defs().map_err(|e| invariant(&e.to_string()))? {
         let handler: Box<dyn Handler> = match def.id.as_str() {
             "program.run" => Box::new(Start(Arc::clone(project))),
             _ => Box::new(Finalise(Arc::clone(project))),

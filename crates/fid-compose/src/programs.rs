@@ -13,7 +13,7 @@ use fid_bus::policy::fs::{self, Roots};
 use fid_bus::principal::{Principal, PrincipalId, PrincipalRef};
 use fid_canon::CValue;
 use fid_inbox::EntrySource;
-use fid_journal::{Field, HeaderBody, VerifiedEntry};
+use fid_journal::{CommandHeader, EntryHeader, Field, HeaderBody, VerifiedEntry};
 use fid_journal_cmd::{BranchSource, UndoSource};
 use fid_program::Uuid7;
 use fid_program_rec::bus::ProgramHost;
@@ -22,7 +22,8 @@ use fid_program_rec::state::EntryMeta;
 use fid_project::uuid_v7;
 use fid_project_cmd::SharedSource;
 use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
-use fid_run::bus::RunProject;
+use fid_run::bus::{fold_run, RunProject, PROGRAM_RUN};
+use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -81,6 +82,16 @@ impl Host {
     }
 }
 
+fn meta_of(header: &EntryHeader, c: &CommandHeader) -> EntryMeta {
+    EntryMeta {
+        seq: header.seq,
+        hash: Digest::from_bytes(header.hash.0),
+        kind: header.principal.kind,
+        command: format!("{}@{}", c.id, c.major),
+        branch: header.branch.clone(),
+    }
+}
+
 fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
     let HeaderBody::Command(c) = &e.header.body else { return Ok(None) };
     let mut values = e.payload.values;
@@ -111,15 +122,8 @@ impl ProgramHost for Host {
         let mut out = BTreeMap::new();
         self.entries.visit(&mut |e| {
             if let HeaderBody::Command(c) = &e.header.body {
-                let hash = Digest::from_bytes(e.header.hash.0);
-                let meta = EntryMeta {
-                    seq: e.header.seq,
-                    hash,
-                    kind: e.header.principal.kind,
-                    command: format!("{}@{}", c.id, c.major),
-                    branch: e.header.branch.clone(),
-                };
-                out.insert(hash, meta);
+                let meta = meta_of(&e.header, c);
+                out.insert(meta.hash, meta);
             }
             Ok(())
         })?;
@@ -197,6 +201,26 @@ impl RunProject for Host {
             .map(|f| Box::new(f) as Box<dyn Read>)
             .map_err(|e| format!("{e} ({param})"))
     }
+
+    fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError> {
+        let mut out = BTreeMap::new();
+        self.entries.visit(&mut |e| {
+            let HeaderBody::Command(c) = &e.header.body else { return Ok(()) };
+            let meta = meta_of(&e.header, c);
+            if ![PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
+                return Ok(());
+            }
+            let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else {
+                return Err(invariant("a run entry has no readable events"));
+            };
+            for event in events {
+                let CValue::Obj(o) = event else { return Err(invariant("a run event is no object")) };
+                fold_run(&mut out, &meta, o.get("body").unwrap_or(&CValue::Null))?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 /// Whether file parameter `param` of `def` takes files with extension `ext`.
@@ -209,7 +233,8 @@ fn reads(def: &CommandDef, param: &str, ext: &str) -> bool {
     matches!(list, Some(CValue::Arr(xs)) if xs.contains(&CValue::Str(ext.to_owned())))
 }
 
-/// `fid-run`: the two commands of a run's own branch (`AUTO.RUN.EXEC`).
+/// `fid-run`: the two commands of a run's own branch (`AUTO.RUN.EXEC`) and the batch commands
+/// (`AUTO.RUN.BATCH`).
 pub(crate) fn runs(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     let project: Arc<dyn RunProject> = Arc::new(Host::new(parts));
     fid_run::bus::register(set, &project)

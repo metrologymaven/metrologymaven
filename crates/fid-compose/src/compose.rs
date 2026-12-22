@@ -85,6 +85,9 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
+    "BatchResumed",
+    "BatchRunRecorded",
+    "BatchStarted",
     "ProjectOperation",
     "report.add_block@1",
     "report.add_page@1",
