@@ -12,11 +12,28 @@ pub const UNIT_NORMAL_TOL: f64 = 1e-6;
 
 /// A borrowed, validated view over contiguous `f64` xyz triples in SI metres, with optional
 /// unit normals in the same layout. The fields are private so every value went through
-/// [`PointsView::new`].
+/// [`PointsView::new`]. It also carries the question whether the caller still wants the fit
+/// ([`PointsView::asking`]), which is no part of the points: two views of the same points are equal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointsView<'a> {
     xyz: &'a [f64],
     normals: Option<&'a [f64]>,
+    stop: Stop<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct Stop<'a>(Option<&'a (dyn Fn() -> bool + Sync)>);
+
+impl PartialEq for Stop<'_> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl core::fmt::Debug for Stop<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() { "asked" } else { "never" })
+    }
 }
 
 impl<'a> PointsView<'a> {
@@ -67,7 +84,22 @@ impl<'a> PointsView<'a> {
                 }
             }
         }
-        Ok(PointsView { xyz, normals })
+        Ok(PointsView { xyz, normals, stop: Stop(None) })
+    }
+
+    /// The same points, for a fit that ends with [`FitError::Cancelled`] soon after `cancelled` says yes. It
+    /// has to go on saying so. The fits that search ask between the parts of their work; the others are quick
+    /// and do not ask.
+    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + Sync)) -> PointsView<'a> {
+        PointsView { stop: Stop(Some(cancelled)), ..self }
+    }
+
+    /// [`FitError::Cancelled`] once the caller of the fit no longer wants it.
+    pub fn go_on(&self) -> Result<(), FitError> {
+        match self.stop.0 {
+            Some(cancelled) if cancelled() => Err(FitError::Cancelled),
+            _ => Ok(()),
+        }
     }
 
     /// Number of points.

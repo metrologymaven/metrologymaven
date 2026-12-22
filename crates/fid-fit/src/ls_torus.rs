@@ -444,6 +444,7 @@ pub fn fit_torus(
     let fr = Frame { p0: map.forward(st.frame.point)?, a: st.frame.axis, e1: st.frame.e1, e2: st.frame.e2 };
     let spec = spec_for(&st, layout)?;
     let solve = |s: &[f64]| -> mstart::SolveResult<Outcome, FitError> {
+        pts.go_on()?;
         // The spec leaves out what is given, so `full` puts it back in scaled units.
         let mut p = layout.full(s)?;
         for (k, x) in p.iter_mut().enumerate().skip(2) {
@@ -456,7 +457,9 @@ pub fn fit_torus(
         let cost = o.last.cost;
         Ok((o, cost, at))
     };
-    let out = match mstart::run(&spec, solve) {
+    let out = mstart::run(&spec, solve);
+    pts.go_on()?;
+    let out = match out {
         Ok(o) => o,
         Err(e) => {
             // Points that say little of the tube are the usual reason, and the start shows it.

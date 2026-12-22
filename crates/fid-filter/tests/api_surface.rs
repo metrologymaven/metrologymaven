@@ -93,6 +93,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     ("fid-fit/src/contract/normalise.rs::Centred::xyz", "accessor: every normalised point, in input order"),
     ("fid-fit/src/contract/params.rs::FitParams::validate", "checks parameters against the view, returns unit"),
+    ("fid-fit/src/contract/points.rs::PointsView::asking", "the same view with the caller's question whether to go on"),
+    ("fid-fit/src/contract/points.rs::PointsView::go_on", "asks whether to go on, returns unit"),
     ("fid-fit/src/contract/points.rs::PointsView::is_empty", "accessor: no points"),
     ("fid-fit/src/contract/points.rs::PointsView::len", "accessor: point count"),
     ("fid-fit/src/contract/points.rs::PointsView::normal", "accessor: one normal by index"),

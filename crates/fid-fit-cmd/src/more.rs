@@ -693,8 +693,9 @@ pub(crate) fn check_dish(feature: &fid_fit::contract::FittedFeature, params: &Me
         return Err(wrong("it is no paraboloid"));
     };
     let given = exactly(params.get("dish"), "params.dish", &["axis", "focal", "focal_cond_limit"])?;
-    if number(given, "focal_cond_limit")? <= 0.0 {
-        return Err(wrong("focal_cond_limit is not greater than 0"));
+    let limit = number(given, "focal_cond_limit")?;
+    if limit <= 0.0 || limit > 1.0 || given.get("focal") != Some(&CValue::Null) && limit != DEFAULT_FOCAL_COND_LIMIT {
+        return Err(wrong("focal_cond_limit is out of its range, or not for a given focal length"));
     }
     if given.get("focal") != Some(&CValue::Null) && number(given, "focal")? != *focal {
         return Err(wrong("the focal length is not the given one"));

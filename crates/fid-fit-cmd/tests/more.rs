@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use fid_bus::error::BusError;
@@ -13,7 +14,7 @@ use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView, Primitive};
 use fid_fit::mcc_cyl::fit_mcc_cylinder;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinderFit, MicParams};
 use fid_fit_cmd::more::{DEFAULT_BOUNDARY_TOL, MORE};
-use fid_fit_cmd::{command_defs, commands, run_fit, value_of, FitCommand, FEATURE_FITTED};
+use fid_fit_cmd::{command_defs, commands, run_fit, run_until, value_of, FitCommand, FEATURE_FITTED};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_VALUE_KIND};
 use fid_project::{
     value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid, V7_RANDOM_BITS,
@@ -782,6 +783,25 @@ fn placed_curves() {
             assert!(fid_fit_cmd::shape::check(&v).is_err(), "{path:?}");
         }
     }
+    // A straight edge as its own nominal: the width holds, and the value says that the place does not.
+    let edge: Vec<[f64; 3]> = (0..40).map(|i| [1e-3 * f64::from(i), 5e-4 * f64::from(i), 0.0]).collect();
+    let all = [
+        ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)])),
+        ("nominal", s(POINTS)),
+        ("closed", CValue::Bool(false)),
+        ("gate", n(2e-3)),
+    ];
+    for (points, loose) in [(oval, false), (edge, true)] {
+        let body = fit(c, &state(&points), &all).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        assert_eq!(at(value, &["place", "loose"]), CValue::Bool(loose));
+        // From before there was the member, and one that is no answer.
+        let CValue::Obj(place) = at(value, &["place"]) else { panic!() };
+        let mut old = place.clone();
+        old.remove("loose");
+        fid_fit_cmd::shape::check(&changed(value, &["place"], CValue::Obj(old))).unwrap();
+        assert!(fid_fit_cmd::shape::check(&changed(value, &["place", "loose"], n(1.0))).is_err());
+    }
     for (more, says) in [
         (("closed", CValue::Null), "closed must be true or false"),
         (("gate", CValue::Null), "gate must be given"),
@@ -875,7 +895,7 @@ fn dishes() {
         (vec!["params", "dish", "focal_cond_limit"], n(0.0)),
     ] {
         let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
-        assert!(e.contains("given one") || e.contains("greater than 0"), "{path:?}: {e}");
+        assert!(e.contains("given one") || e.contains("out of its range"), "{path:?}: {e}");
     }
     for (more, says) in [
         (vec![("focal", n(-1.0))], "focal"),
@@ -887,6 +907,19 @@ fn dishes() {
     ] {
         let e = fit(c, &st, &more).unwrap_err();
         assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
+    // Given values that are far off are answered by the points: no fault of the program.
+    for more in [
+        vec![("focal", n(1e-4))],
+        vec![("focal", n(1e4))],
+        vec![("axis", v3([1.0, 0.0, 0.0]))],
+        vec![("focal", n(1e-3)), ("axis", v3([1.0, 0.0, 0.0]))],
+        vec![("focal", n(1e3)), ("axis", v3([1.0, 0.1, 0.0]))],
+    ] {
+        if let Err(e) = fit(c, &st, &more) {
+            println!("{more:?}: {e:?}");
+            assert_eq!(e.reason(), "false", "{more:?}: {e:?}");
+        }
     }
 }
 
@@ -934,10 +967,89 @@ fn a_search_is_on_record() {
             (vec!["uncertainty", pair], CValue::Arr(vec![n(1.0), n(-1.0)])),
             (vec!["uncertainty", extra], CValue::Null),
             (vec!["uncertainty", extra], n(-1.0)),
+            // What no fit gives: worse than a plane, an axis that is not held, starts that are missing, better than the
+            // best one, without their parameters or with an unknown error, and a frame that is none.
+            (vec!["plane_rms"], n(0.9 * rms)),
+            (vec!["uncertainty", "axis"], n(5.1e-3)),
+            (vec!["uncertainty", "sigma"], n(1.01 * sigma)),
+            (vec!["starts"], CValue::Arr(starts[..best + 1].to_vec())),
+            (vec!["starts"], with_start(&|o| drop(o.insert("rms_ratio".into(), n(1.5))))),
+            (vec!["starts"], with_start(&|o| drop(o.insert("start".into(), obj(&[]))))),
+            (vec!["starts"], {
+                let mut starts = starts.clone();
+                starts[(best + 1) % 8] = changed(&starts[(best + 1) % 8], &["rms_ratio"], n(0.5));
+                CValue::Arr(starts)
+            }),
+            (vec!["starts"], {
+                let mut starts = starts.clone();
+                let one = changed(&starts[(best + 1) % 8], &["rms_ratio"], CValue::Null);
+                starts[(best + 1) % 8] = changed(&one, &["error"], s("bad luck"));
+                CValue::Arr(starts)
+            }),
+            (vec!["frame", "e1"], CValue::Arr(vec![n(0.0); 3])),
+            (vec!["frame", "e1"], at(value, &["search", "frame", "e2"])),
         ] {
             let path = [vec!["search"], path].concat();
             let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
             assert!(!e.contains("digest"), "{path:?}: {e}");
+        }
+        let refused = |path: &[&str], x: CValue| {
+            let e = fid_fit_cmd::shape::check(&changed(value, path, x)).unwrap_err().to_string();
+            assert!(!e.contains("digest"), "{path:?}: {e}");
+        };
+        let CValue::Obj(all) = value else { panic!() };
+        let mut old = all.clone();
+        old.remove("search");
+        if p == Primitive::Torus {
+            // From before the search was on record.
+            fid_fit_cmd::shape::check(&CValue::Obj(old)).unwrap();
+            refused(&["search", "coverage", "tube"], n(0.1));
+            refused(&["search", "coverage", "sweep"], n(7.0));
+            refused(&["feature", "n"], CValue::Arr(vec![n(1.0); 3]));
+        } else {
+            assert!(fid_fit_cmd::shape::check(&CValue::Obj(old)).is_err());
+            refused(&["search", "uncertainty", "focal_ratio"], n(0.06));
+            refused(&["params", "dish", "focal_cond_limit"], n(1.5));
+            refused(&["feature", "d"], CValue::Arr(vec![n(1.0); 3]));
+        }
+    }
+}
+
+/// The fits that search end soon after they are no longer wanted, and leave nothing.
+#[test]
+fn a_fit_can_be_cancelled() {
+    let more = |p| match p {
+        Primitive::Polyline => vec![("vertices", n(4.0))],
+        Primitive::Spline => vec![
+            ("degree", n(3.0)),
+            ("lambda", n(0.0)),
+            ("passes", n(6.0)),
+            ("knot_rule", s("uniform")),
+            ("knot_count", n(4.0)),
+        ],
+        _ => vec![],
+    };
+    for (method, p) in [
+        (Method::LeastSquares, Primitive::Torus),
+        (Method::LeastSquares, Primitive::Paraboloid),
+        (Method::LeastSquares, Primitive::Polyline),
+        (Method::LeastSquares, Primitive::Spline),
+        (Method::MinimumZone, Primitive::Cone),
+    ] {
+        let (c, st) = (command(method, p), state(&near(p)));
+        let params = [vec![("element", s(POINTS)), ("id", s(FEATURE)), ("name", s("f"))], more(p)].concat();
+        let ns = Uuid::parse(NS).unwrap();
+        let run = |after: usize| {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let stop = || asked.fetch_add(1, Relaxed) >= after;
+            (run_until(c, &st, &obj(&params), ns, &mut source(), &stop).unwrap(), asked.load(Relaxed))
+        };
+        let (made, all) = run(usize::MAX);
+        assert!(made.is_some() && all > 3, "{p:?} asks {all} times");
+        for after in [0, 1, all / 2, all - 1] {
+            let (made, asked) = run(after);
+            // Each of the eight starts of a search asks once more.
+            assert!(made.is_none() && asked <= after + 9, "{p:?} {after} of {all}: {asked}");
         }
     }
 }
@@ -988,8 +1100,25 @@ fn polylines() {
             (vec!["segment_of"], CValue::Arr(vec![n(0.0); points.len()])),
             (vec!["segment_of"], CValue::Arr(vec![n(3.0); points.len()])),
         ];
-        if given && !flat {
+        if given {
             wrong.push((vec!["params", "chain", "first"], v3([0.0; 3])));
+        }
+        let sigma = number(value, &["chain", "sigma"]);
+        let CValue::Arr(v) = at(value, &["feature", "vertices"]) else { panic!() };
+        let twice = CValue::Arr(vec![v[0].clone(), v[1].clone(), v[1].clone(), v[3].clone()]);
+        let mut loose = u.clone();
+        loose[1] = n(1.0);
+        wrong.extend([
+            (vec!["chain", "sigma"], n(1.01 * sigma)),
+            (vec!["chain", "uncertainty"], CValue::Arr(loose)),
+            (vec!["feature", "vertices"], twice),
+            (vec!["params", "chain", "order_tol"], n(1.1e3)),
+            (vec!["diagnostics", "rank"], n(3.0)),
+        ]);
+        if flat {
+            let CValue::Arr(p) = &v[1] else { panic!() };
+            let up = CValue::Arr(vec![p[0].clone(), p[1].clone(), n(1e-6)]);
+            wrong.push((vec!["feature", "vertices"], CValue::Arr(vec![v[0].clone(), up, v[2].clone(), v[3].clone()])));
         }
         for (path, x) in wrong {
             let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();

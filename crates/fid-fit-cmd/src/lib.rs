@@ -214,6 +214,11 @@ fn internal(m: &str) -> BusError {
 pub fn fit_error(e: &FitError) -> BusError {
     let m = format!("{}: {e}", e.code());
     match e {
+        FitError::IllConditionedMeasure { measure: "u_axis_rad", .. } => unmet(&format!(
+            "{m}: this is the standard uncertainty of the direction of the axis, above {:e} rad for a paraboloid and {:e} rad for a torus the points do not hold it; measure more of the feature, or give what is known of it",
+            fid_fit::ls_parab::DEFAULT_MAX_AXIS_U_RAD,
+            fid_fit::ls_torus::DEFAULT_MAX_AXIS_U_RAD,
+        )),
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
         FitError::NonFinite { .. }
         | FitError::Subnormal { .. }
@@ -233,6 +238,7 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::FlaggedFit { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }
+        | FitError::MultiStartFailed { .. }
         | FitError::NotConverged { .. } => unmet(&m),
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }
@@ -420,8 +426,20 @@ pub fn run_fit(
     namespace: Uuid,
     source: &mut dyn ObservationSource,
 ) -> Result<TreeEvent, BusError> {
-    let made = run_with(c, None, view, members_of(call)?, namespace, source)?;
+    let made = run_until(c, view, call, namespace, source, &|| false)?;
     made.ok_or_else(|| internal("a fit was cancelled that nobody can cancel"))
+}
+
+/// [`run_fit`] that ends early with `None` soon after `cancelled` says so.
+pub fn run_until(
+    c: &FitCommand,
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<TreeEvent>, BusError> {
+    run_with(c, None, view, members_of(call)?, (namespace, source), cancelled)
 }
 
 /// Runs the fit that `call` names under its outlier policy ([`reject`]); `None` when `cancelled` said so.
@@ -430,11 +448,11 @@ pub fn run_rejecting(
     call: &CValue,
     namespace: Uuid,
     source: &mut dyn ObservationSource,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<TreeEvent>, BusError> {
     let o = members_of(call)?;
     let (c, rejection) = reject::read(o)?;
-    run_with(c, Some((&rejection, cancelled)), view, o, namespace, source)
+    run_with(c, Some(&rejection), view, o, (namespace, source), cancelled)
 }
 
 fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
@@ -446,11 +464,11 @@ fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
 
 fn run_with(
     c: &FitCommand,
-    rejection: Option<(&reject::Rejection, &dyn Fn() -> bool)>,
+    rejection: Option<&reject::Rejection>,
     view: &dyn StateView,
     o: &BTreeMap<String, CValue>,
-    namespace: Uuid,
-    source: &mut dyn ObservationSource,
+    (namespace, source): (Uuid, &mut dyn ObservationSource),
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<TreeEvent>, BusError> {
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
@@ -465,14 +483,17 @@ fn run_with(
     let (input, value) = valued::current_value(view, &element, POINT_SET_TYPE, &stage)?;
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
-    let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
+    let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?.asking(cancelled);
     let (found, rejected) = match rejection {
-        None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        None => match c.run(&pts, &params, &extra) {
+            Err(FitError::Cancelled) => return Ok(None),
+            made => (made.map_err(|e| fit_error(&e))?, None),
+        },
         // Under a policy the points of the last round decide, and the bound is not wired to them.
         Some(_) if extra.axis.is_some() => {
             return Err(schema("axis_bound and projected_zone are not for a fit with an outlier policy"))
         }
-        Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
+        Some(r) => match r.run(c, &pts, &params, &extra, cancelled)? {
             Some((found, v)) => (found, Some(v)),
             None => return Ok(None),
         },
@@ -594,14 +615,12 @@ impl Handler for FitHandler {
         }
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let cancelled = || ctx.cancel().is_cancelled();
         let made = match &self.command {
-            Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
-            None => {
-                let cancelled = || ctx.cancel().is_cancelled();
-                run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?
-                    .ok_or(HandlerError::Cancelled)?
-            }
-        };
+            Some(c) => run_until(c, view, params.value(), self.namespace, &mut *source, &cancelled)?,
+            None => run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?,
+        }
+        .ok_or(HandlerError::Cancelled)?;
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
     }

@@ -699,6 +699,7 @@ pub fn fit_spline(pts: &PointsView<'_>, params: &FitParams, options: &SplineOpti
             let mean = (0..a.n).map(|i| a.a[a.at(i, i)]).sum::<f64>() / a.n as f64;
             let (mut taken, mut up) = (false, 2.0);
             for _ in 0..TRIALS {
+                pts.go_on()?;
                 let mut m = Band { n: a.n, w: a.w, a: a.a.clone() };
                 for i in 0..m.n {
                     let at = m.at(i, i);

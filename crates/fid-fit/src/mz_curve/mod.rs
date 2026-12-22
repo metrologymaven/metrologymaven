@@ -16,11 +16,12 @@
 //!    is searched, at most [`MAX_PLACES`]: the place as it is given and the best of the others. Among equal zones the first place counts, so a symmetric curve
 //!    is turned as little as possible. [`MzCurve::places`] says how many there were, and
 //!    [`MzCurve::left_out`] how many were not searched to the end; with one of these the fit is marked.
-//! 4. **Play.** A curve that can move along itself has no place. Let the normals of the points resist the
-//!    three motions (shifts, and a turn on the scale of the part) by the root mean square of their share:
-//!    below 1 / [`MAX_PLAY`] for some motion the curve is refused (`ill_conditioned`, measure `play`), as a
-//!    straight line and a circle. The normals are those of the rounded curve: the corners that
-//!    stand for a circle do not hold it.
+//! 4. **Play.** A curve that can move along itself, as a straight line and a circle, has a zone of a definite width
+//!    and no definite place. Let the normals of the points resist the three motions (shifts, and a turn on the scale of
+//!    the part) by the root mean square of their share: below 1 / [`MAX_PLAY`] for some motion the result says
+//!    [`MzCurve::loose`], and the [`Fit`] trait, whose result cannot say so, refuses it (`ill_conditioned`, measure
+//!    `play`). The normals are those of the rounded curve: the corners that stand for a circle do not hold it. Loose
+//!    places whose least squares agree within [`SAME`] count as one.
 //! 5. **Coverage.** At the start at least `min_coverage` of the nominal's length must be within `gate` of a
 //!    point (`insufficient_coverage`).
 //! 6. **Search** ([`crate::cheb`]) from each and from [`CurveOptions::starts`] starts about it.
@@ -64,6 +65,8 @@ pub const NEARLY: f64 = 4.0;
 pub const MAX_PLACES: usize = 12;
 /// Largest play of a place \[unverified\].
 pub const MAX_PLAY: f64 = 1000.0;
+/// Up to this part the root mean squares of two loose places count as equal.
+pub const SAME: f64 = 1e-3;
 /// Starts besides the least-squares place, and the most of them.
 pub const DEFAULT_STARTS: u32 = 7;
 pub const MAX_STARTS: u32 = 255;
@@ -139,11 +142,13 @@ pub struct MzCurve {
     /// Least-squares places that were searched.
     pub places: u32,
     /// Places that were good enough to be searched and gave nothing: beyond [`MAX_PLACES`], or refused
-    /// (coverage, play, solver) while another one was not.
+    /// (coverage, solver) while another one was not.
     pub left_out: u32,
     /// Starts about the best place that ended, and those with the width of the best one.
     pub starts: u32,
     pub agreed: u32,
+    /// The curve can move along itself: the width holds, and the place is one of many.
+    pub loose: bool,
     /// Some start ended with another width, or a place was left out.
     pub local_optimum_only: bool,
     /// Part of the nominal's length within the gate of a point, at the start of the search.
@@ -297,7 +302,12 @@ impl Placed<'_> {
 struct Squares<'a> {
     q: &'a [V2],
     curve: &'a Curve,
+    /// Three more residuals pull weakly to this place.
+    hold: Option<[f64; 3]>,
 }
+
+/// The weight of that pull for each point, on the scale of the part.
+const PULL: f64 = 1e-6;
 
 impl NllsProblem for Squares<'_> {
     fn n_params(&self) -> usize {
@@ -305,11 +315,24 @@ impl NllsProblem for Squares<'_> {
     }
 
     fn n_resid(&self) -> usize {
-        self.q.len()
+        self.q.len() + if self.hold.is_some() { 3 } else { 0 }
     }
 
     fn eval(&self, x: &[f64], r: &mut [f64], j: &mut [f64]) -> Result<(), NumError> {
         let dom = |detail| NumError::Domain { op: "fit.mz_curve", detail };
+        if let Some(to) = self.hold {
+            let n = self.q.len();
+            let pull = PULL * f::sqrt(n as f64)?;
+            for (k, ((x, to), (r, row))) in
+                x.iter().zip(&to).zip(r.iter_mut().skip(n).zip(j.chunks_exact_mut(3).skip(n))).enumerate()
+            {
+                *r = pull * (x - to);
+                row.fill(0.0);
+                if let Some(d) = row.get_mut(k) {
+                    *d = pull;
+                }
+            }
+        }
         let &[u, v, a] = x else { return Err(dom("param_count")) };
         let m = At { t: [u, v], sn: f::sin(a)?, cs: f::cos(a)?, w: 1.0 };
         for ((q, r), row) in self.q.iter().zip(r).zip(j.chunks_exact_mut(3)) {
@@ -325,16 +348,23 @@ impl NllsProblem for Squares<'_> {
 
 /// Step 3 for points `q`: shifts and angles, from the shift `given` of the nominal as it is, the first
 /// place first, and how many of the places that are good enough are left out.
-fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<(Vec<[f64; 3]>, u32), FitError> {
+fn starts(
+    q: &[V2],
+    curve: &Curve,
+    given: V2,
+    params: &FitParams,
+    pts: PointsView<'_>,
+) -> Result<(Vec<[f64; 3]>, u32), FitError> {
     let some: Vec<V2> = crate::init::some_of(q.len(), START_POINTS)?.iter().map(|i| q[*i]).collect();
     let coarse = nlls::NllsConfig { max_iter: 30, ..params.nlls };
-    let problem = Squares { q: &some, curve };
+    let problem = Squares { q: &some, curve, hold: None };
     let mut all: Vec<(f64, [f64; 3])> = Vec::new();
     // The centre of the points is the origin; that of the curve is its own.
     let turned = (0..TURNS).map(|k| [0.0, 0.0, core::f64::consts::TAU * f64::from(k) / f64::from(TURNS)]);
     for x in core::iter::once([given[0], given[1], 0.0]).chain(turned) {
+        pts.go_on()?;
         // Where the solver has not ended the start itself is judged.
-        let x = nlls::solve(&problem, &x, &coarse).ok().and_then(|r| <[f64; 3]>::try_from(r.p).ok()).unwrap_or(x);
+        let x = least_squares(&some, curve, &x, &coarse).unwrap_or(x);
         let (mut r, mut j) = (vec![0.0; some.len()], vec![0.0; 3 * some.len()]);
         problem.eval(&x, &mut r, &mut j)?;
         all.push((red::sum_sq(&r)?, x));
@@ -351,8 +381,15 @@ fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<(Vec
     good.sort_by(|a, b| (a.0 != 0).cmp(&(b.0 != 0)).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
     let mut out: Vec<(usize, [f64; 3])> = Vec::new();
     let mut left = 0u32;
-    for (k, _, x) in good {
+    // Root mean squares of loose places.
+    let mut loose: Vec<f64> = Vec::new();
+    for (k, cost, x) in good {
         let mut new = true;
+        if play(&some, curve, &x)? > MAX_PLAY {
+            let rms = f::sqrt(cost / some.len() as f64)?;
+            new = !loose.iter().any(|r| (r - rms).abs() <= SAME * rms + FORM_FLOOR);
+            loose.push(rms);
+        }
         for (_, y) in &out {
             let turn = f::sin(0.5 * (x[2] - y[2]))?.abs();
             new = new && !(turn < 1e-3 && (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-3);
@@ -368,45 +405,40 @@ fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<(Vec
     Ok((out.into_iter().map(|(_, x)| x).collect(), left))
 }
 
-/// The place of the least squares near `x`, with its play (step 4) checked.
-fn refined(q: &[V2], curve: &Curve, x: &[f64; 3], params: &FitParams) -> Result<[f64; 3], FitError> {
-    let problem = Squares { q, curve };
-    let play = |x: &[f64]| -> Result<(), FitError> {
-        let &[u, v, a] = x else { return Err(failed("params")) };
-        let m = At { t: [u, v], sn: f::sin(a)?, cs: f::cos(a)?, w: 1.0 };
-        let mut cols: [Vec<f64>; 3] = core::array::from_fn(|_| Vec::with_capacity(q.len()));
-        for q in q {
-            let p = local(*q, &m);
-            let n = curve.rounded_normal(p)?;
-            for (col, x) in cols.iter_mut().zip([n[0], n[1], n[0] * p[1] - n[1] * p[0]]) {
-                col.push(x);
-            }
-        }
-        let mut rows = Vec::with_capacity(3);
-        for a in &cols {
-            rows.push(cols.iter().map(|b| Ok(red::dot(a, b)? / q.len() as f64)).collect::<Result<Vec<_>, NumError>>()?);
-        }
-        let gram = Mat::from_rows(&rows)?;
-        // The least eigenvalue is the mean square share for the motion that the normals resist least.
-        let least =
-            sym_eig(&gram, DEFAULT_RANK_TOL)?.values().iter().fold(f64::INFINITY, |a, b| if *b < a { *b } else { a });
-        let play = if least > 0.0 { 1.0 / f::sqrt(least)? } else { f64::INFINITY };
-        if play.is_nan() || play > MAX_PLAY {
-            return Err(FitError::IllConditionedMeasure { measure: "play", value: play });
-        }
-        Ok(())
-    };
-    match nlls::solve(&problem, x, &params.nlls) {
-        Ok(r) => {
-            play(&r.p)?;
-            <[f64; 3]>::try_from(r.p).map_err(|_| failed("params"))
-        }
-        Err(e) => {
-            // The usual reason for a solver that does not end.
-            play(x)?;
-            Err(FitError::from_solver(e, &params.nlls))
+/// How far the curve can be from its place while the points move across it by one (step 4).
+fn play(q: &[V2], curve: &Curve, x: &[f64; 3]) -> Result<f64, FitError> {
+    let &[u, v, a] = x;
+    let m = At { t: [u, v], sn: f::sin(a)?, cs: f::cos(a)?, w: 1.0 };
+    let mut cols: [Vec<f64>; 3] = core::array::from_fn(|_| Vec::with_capacity(q.len()));
+    for q in q {
+        let p = local(*q, &m);
+        let n = curve.rounded_normal(p)?;
+        for (col, x) in cols.iter_mut().zip([n[0], n[1], n[0] * p[1] - n[1] * p[0]]) {
+            col.push(x);
         }
     }
+    let mut rows = Vec::with_capacity(3);
+    for a in &cols {
+        rows.push(cols.iter().map(|b| Ok(red::dot(a, b)? / q.len() as f64)).collect::<Result<Vec<_>, NumError>>()?);
+    }
+    let gram = Mat::from_rows(&rows)?;
+    // The least eigenvalue is the mean square share for the motion that the normals resist least.
+    let least =
+        sym_eig(&gram, DEFAULT_RANK_TOL)?.values().iter().fold(f64::INFINITY, |a, b| if *b < a { *b } else { a });
+    let play = if least > 0.0 { 1.0 / f::sqrt(least)? } else { f64::INFINITY };
+    if play.is_nan() {
+        return Err(failed("play"));
+    }
+    Ok(play)
+}
+
+/// The place of the least squares near `x`. Where the points leave a motion free the solver has no end, and a weak
+/// pull towards `x` gives it one.
+fn least_squares(q: &[V2], curve: &Curve, x: &[f64; 3], cfg: &nlls::NllsConfig) -> Result<[f64; 3], FitError> {
+    let made = nlls::solve(&Squares { q, curve, hold: None }, x, cfg)
+        .or_else(|e| nlls::solve(&Squares { q, curve, hold: Some(*x) }, x, cfg).map_err(|_| e));
+    let made = made.map_err(|e| FitError::from_solver(e, cfg))?;
+    <[f64; 3]>::try_from(made.p).map_err(|_| failed("params"))
 }
 
 fn check(nominal: &Nominal, options: &CurveOptions) -> Result<(), FitError> {
@@ -448,6 +480,7 @@ fn search(
     options: &CurveOptions,
     (gate, size): (f64, f64),
     seed: Option<u64>,
+    pts: PointsView<'_>,
 ) -> Result<Tried, FitError> {
     let zero = [0.0; 3];
     let at = s.place(&zero).map_err(cheb::cert_err)?;
@@ -467,7 +500,7 @@ fn search(
     let Some(seed) = seed.filter(|_| most > FORM_FLOOR) else {
         return Ok(Tried { found: None, at, half: most, start: most, covered });
     };
-    let found = Search { s, cell: &cell, n_cells: CELLS, size, starts: options.starts, seed }.run(&zero)?;
+    let found = Search { s, cell: &cell, n_cells: CELLS, size, starts: options.starts, seed, pts }.run(&zero)?;
     let at = s.place(&found.band.x).map_err(cheb::cert_err)?;
     Ok(Tried { half: found.band.half, start: most, at, covered, found: Some(found) })
 }
@@ -478,8 +511,7 @@ fn search(
 /// # Errors
 ///
 /// The contract's checks, `InvalidParams` (`curve.nominal`, `curve.gate`, `curve.min_coverage`,
-/// `curve.starts`), [`FitError::InsufficientCoverage`], [`FitError::IllConditionedMeasure`] (`play`) for a
-/// nominal that can move along itself (a straight line, a circle), `NotConverged`, `Solver` and `Num`.
+/// `curve.starts`), [`FitError::InsufficientCoverage`], `NotConverged`, `Solver` and `Num`.
 pub fn fit_mz_curve(
     pts: &PointsView<'_>,
     params: &FitParams,
@@ -514,16 +546,28 @@ pub fn fit_mz_curve(
     let [u, v, _] = map.forward([g[0], g[1], 0.0])?;
     let points: Vec<V2> = q.chunks_exact(3).filter_map(|p| Some([*p.first()?, *p.get(1)?])).collect();
 
-    let (places, mut left_out) = if free { starts(&points, &curve, [u, v], &lp)? } else { (vec![[u, v, 0.0]], 0) };
+    let (places, mut left_out) =
+        if free { starts(&points, &curve, [u, v], &lp, *pts)? } else { (vec![[u, v, 0.0]], 0) };
     let gate = map.forward_length(options.gate)?;
     let size = cheb::size(q)?;
     let mut best: Option<Tried> = None;
     let (mut refused, mut iterations, mut searched) = (None, 0u32, 0u32);
     for x in &places {
-        let tried = if free { refined(&points, &curve, x, &lp) } else { Ok(*x) };
+        let tried = if free {
+            least_squares(&points, &curve, x, &lp.nlls).or_else(|e| {
+                // On the corners of a round curve the solver does not end; the place is good enough to start from.
+                if play(&points, &curve, x)? > MAX_PLAY {
+                    Ok(*x)
+                } else {
+                    Err(e)
+                }
+            })
+        } else {
+            Ok(*x)
+        };
         let tried = tried.and_then(|[u, v, angle]| {
             let s = Placed { q, curve: &curve, t: [u, v], sn: f::sin(angle)?, cs: f::cos(angle)? };
-            search(&s, &points, options, (gate, size), if free { Some(seed.unwrap_or(0)) } else { None })
+            search(&s, &points, options, (gate, size), if free { Some(seed.unwrap_or(0)) } else { None }, *pts)
         });
         match tried {
             Ok(t) => {
@@ -533,6 +577,7 @@ pub fn fit_mz_curve(
                     best = Some(t);
                 }
             }
+            Err(FitError::Cancelled) => return Err(FitError::Cancelled),
             // The first place is the one that a user expects an answer about.
             Err(e) => {
                 refused = refused.or(Some(e));
@@ -544,6 +589,7 @@ pub fn fit_mz_curve(
         return Err(refused.unwrap_or(failed("starts")));
     };
     let start_width = map.inverse_length(2.0 * start)?;
+    let loose = free && play(&points, &curve, &[m.t[0], m.t[1], f::atan2(m.sn, m.cs)?])? > MAX_PLAY;
     let (mut residuals, mut most) = (Vec::with_capacity(n), 0.0);
     for p in &points {
         let e = map.inverse_length(curve.near(local(*p, &m))?.d)?;
@@ -580,6 +626,7 @@ pub fn fit_mz_curve(
         left_out,
         starts,
         agreed,
+        loose,
         local_optimum_only,
         coverage: covered,
         start_width,
@@ -605,11 +652,15 @@ impl Fit for Curve2dMz {
         params: &FitParams,
         seed: Option<u64>,
     ) -> Result<(FitResult, bool), FitError> {
-        with_flag(fit_mz_curve(pts, params, &self.nominal, &self.options, seed)?)
+        let m = fit_mz_curve(pts, params, &self.nominal, &self.options, seed)?;
+        if m.loose {
+            return Err(FitError::IllConditionedMeasure { measure: "play", value: MAX_PLAY });
+        }
+        with_flag(m)
     }
 }
 
-/// The contract's result, and whether the fit is marked `local_optimum_only`. The gap of its certificate is
+/// The contract's result, which leaves out [`MzCurve::loose`], and whether the fit is marked `local_optimum_only`. The gap of its certificate is
 /// the whole width: no narrower zone is ruled out. A fixed place and a perfect profile have no certificate.
 ///
 /// # Errors

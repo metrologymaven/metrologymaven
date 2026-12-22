@@ -713,6 +713,7 @@ pub fn fit_paraboloid(
     let mut hollows = Vec::new();
     let found = bowls(&some, axis, k)?;
     for b in &found {
+        pts.go_on()?;
         let (e1, e2) = init::basis(b.d)?;
         let x = layout.free([0.0, 0.0, 0.0, 0.0, 0.0, b.k]);
         hollows.extend(rounds(&some, Frame { p0: b.p0, a: b.d, e1, e2 }, layout, x, &params.nlls).ok());
@@ -742,6 +743,7 @@ pub fn fit_paraboloid(
         tolerances: layout.free([tol, tol, tol * reach, tol * reach, tol * reach, tol * reach]),
     };
     let solve = |s: &[f64]| -> mstart::SolveResult<Outcome, FitError> {
+        pts.go_on()?;
         let mut p = layout.full(s, 0.0)?;
         for x in p.iter_mut().skip(2) {
             *x = map.forward_length(*x)?;
@@ -752,7 +754,9 @@ pub fn fit_paraboloid(
         let cost = o.last.cost;
         Ok((o, cost, at))
     };
-    let out = match mstart::run(&spec, solve) {
+    let out = mstart::run(&spec, solve);
+    pts.go_on()?;
+    let out = match out {
         Ok(o) => o,
         Err(e) => {
             // Points that say little of the focal length are the usual reason, and a bowl over their plane shows it.

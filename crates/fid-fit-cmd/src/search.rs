@@ -11,10 +11,10 @@
 //! | `uncertainty` | standard uncertainties that follow from the residuals |
 
 use fid_canon::CValue;
-use fid_fit::contract::FitError;
-use fid_fit::init::AxisFrame;
-use fid_fit::ls_parab::ParabFit;
-use fid_fit::ls_torus::TorusFit;
+use fid_fit::contract::{FitError, FittedFeature, ResidualStats};
+use fid_fit::init::{AxisFrame, DEFAULT_COUNT};
+use fid_fit::ls_parab::{self, ParabFit};
+use fid_fit::ls_torus::{self, TorusFit};
 use fid_project::TreeError;
 use fid_solv::mstart::{StartError, StartSummary};
 
@@ -25,6 +25,9 @@ use crate::{num, nums, obj, text, FitCommand};
 /// The member name.
 pub(crate) const KEY: &str = "search";
 const KEYS: [&str; 5] = ["best", "frame", "plane_rms", "starts", "uncertainty"];
+
+/// The members of `params.thresholds`.
+const THRESHOLDS: [&str; 5] = ["cond_max", "eig_ratio_max", "min_coverage", "planarity_ratio_min", "rank_tol"];
 
 /// The record of a search as it stands in the value.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,9 +145,20 @@ fn names(c: &FitCommand) -> Vec<(&'static str, CValue, &'static str)> {
     out
 }
 
-/// Checks the member in a stored value.
-pub(crate) fn check(c: &FitCommand, o: &Members, params: &Members) -> Result<(), TreeError> {
-    if !has(c) {
+fn near(a: f64, b: f64, by: f64) -> bool {
+    (a - b).abs() <= by
+}
+
+/// Checks the member in a stored value whose feature is `f`, with the statistics `stats` of its residuals. A torus from
+/// before there was the member is without it.
+pub(crate) fn check(
+    c: &FitCommand,
+    o: &Members,
+    params: &Members,
+    f: &FittedFeature,
+    stats: &ResidualStats,
+) -> Result<(), TreeError> {
+    if !has(c) || c.torus() && !o.contains_key(KEY) {
         return Ok(());
     }
     let mut keys = KEYS.to_vec();
@@ -152,55 +166,99 @@ pub(crate) fn check(c: &FitCommand, o: &Members, params: &Members) -> Result<(),
         keys.push("coverage");
     }
     let s = exactly(o.get(KEY), KEY, &keys)?;
-    at_least_0(s, "plane_rms")?;
-    let frame = exactly(s.get("frame"), "frame of search", &["axis", "e1", "e2", "point"])?;
-    for key in ["axis", "e1", "e2", "point"] {
-        vector::<3>(frame, key)?;
+    let plane_rms = number(s, "plane_rms")?;
+    if stats.rms >= plane_rms || plane_rms.is_nan() {
+        return Err(wrong("the fit is no better than a plane, and such a fit is refused"));
     }
+    let frame = exactly(s.get("frame"), "frame of search", &["axis", "e1", "e2", "point"])?;
+    vector::<3>(frame, "point")?;
+    let axes = [vector::<3>(frame, "axis")?, vector::<3>(frame, "e1")?, vector::<3>(frame, "e2")?];
+    let dot = |a: &[f64; 3], b: &[f64; 3]| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    for (i, a) in axes.iter().enumerate() {
+        for (j, b) in axes.iter().enumerate() {
+            if !near(dot(a, b), if i == j { 1.0 } else { 0.0 }, 1e-12) {
+                return Err(wrong("the frame of search is not of unit vectors square to each other"));
+            }
+        }
+    }
+    let (FittedFeature::Torus { n: d, .. } | FittedFeature::Paraboloid { d, .. }) = f else {
+        return Err(wrong("the feature has no search"));
+    };
+    if !near(dot(d, d), 1.0, 1e-12) {
+        return Err(wrong("the axis of the feature is not a unit vector"));
+    }
+    let is_given = |group: &str, key: &str| match params.get(group) {
+        Some(CValue::Obj(o)) => !matches!(o.get(key), None | Some(CValue::Null)),
+        _ => false,
+    };
+    // The parameters that every start has: all but what is given.
+    let mut wanted: Vec<&str> = names(c).iter().map(|(n, _, _)| *n).collect();
+    wanted.retain(|n| match *n {
+        "a" | "b" => !is_given("dish", "axis"),
+        "focal" => !is_given("dish", "focal"),
+        n => !is_given("radii", n),
+    });
     let Some(CValue::Arr(starts)) = s.get("starts") else { return Err(wrong("starts of search is not a list")) };
+    if starts.len() != DEFAULT_COUNT as usize {
+        return Err(wrong("the search has not the number of starts that every search has"));
+    }
     let best = number(s, "best")?;
+    // A perfect best start leaves nothing to compare the others with.
+    let perfect = match starts.iter().zip(0u32..).find(|(_, k)| f64::from(*k) == best) {
+        Some((CValue::Obj(o), _)) => o.get("rms_ratio") == Some(&CValue::Null),
+        _ => return Err(wrong("best is not the number of a start")),
+    };
     for (k, start) in starts.iter().enumerate() {
         let one = exactly(Some(start), "a start", &["error", "rms_ratio", "start"])?;
         let failed = match one.get("error") {
             Some(CValue::Null) => false,
-            Some(CValue::Str(_)) => true,
+            Some(CValue::Str(s)) if s == "invalid" || FitError::CODES.contains(&s.as_str()) => true,
             _ => return Err(wrong("the error of a start is not a code")),
         };
         if one.get("rms_ratio") != Some(&CValue::Null) {
-            at_least_0(one, "rms_ratio")?;
-            if failed {
-                return Err(wrong("a start that failed has a rms_ratio"));
+            let ratio = number(one, "rms_ratio")?;
+            if failed || perfect || ratio < 1.0 || k as f64 == best && ratio != 1.0 {
+                return Err(wrong("the rms_ratio of a start does not suit it"));
             }
         }
         if k as f64 == best && failed {
             return Err(wrong("the best start failed"));
         }
         let Some(CValue::Obj(start)) = one.get("start") else { return Err(wrong("a start has no parameters")) };
-        for key in start.keys() {
-            if !number(start, key)?.is_finite() || !names(c).iter().any(|(n, _, _)| n == key) {
-                return Err(wrong("a start has a parameter that the fit has not"));
-            }
+        for key in exactly(Some(&CValue::Obj(start.clone())), "the parameters of a start", &wanted)?.keys() {
+            number(start, key)?;
         }
     }
-    if best < 0.0 || best.fract() != 0.0 || best >= starts.len() as f64 {
-        return Err(wrong("best is not the number of a start"));
-    }
-    let is_given = |group: &str, key: &str| match params.get(group) {
-        Some(CValue::Obj(o)) => !matches!(o.get(key), None | Some(CValue::Null)),
-        _ => false,
-    };
     let (keys, pair, free): (&[&str], _, &[(&str, &str, &str)]) = if c.torus() {
         let coverage = exactly(s.get("coverage"), "coverage", &["sweep", "tube"])?;
-        at_least_0(coverage, "sweep")?;
-        at_least_0(coverage, "tube")?;
+        let need = exactly(params.get("thresholds"), "thresholds", &THRESHOLDS)?;
+        for (key, least) in [("sweep", 0.0), ("tube", number(need, "min_coverage")?)] {
+            if !(least..=core::f64::consts::TAU).contains(&number(coverage, key)?) {
+                return Err(wrong(&format!("the {key} that is covered is out of its range")));
+            }
+        }
         let keys = &["axis", "centre", "major_r", "minor_r", "sigma"];
         (keys, "centre", &[("major_r", "radii", "major_r"), ("minor_r", "radii", "minor_r")])
     } else {
         (&["axis", "focal_ratio", "sigma", "vertex"], "vertex", &[("focal_ratio", "dish", "focal")])
     };
     let u = exactly(s.get("uncertainty"), "uncertainty", keys)?;
-    at_least_0(u, "axis")?;
-    at_least_0(u, "sigma")?;
+    // A given direction has no uncertainty; with more than the limit the fit is refused.
+    let (axis, given) = (number(u, "axis")?, is_given("dish", "axis"));
+    let most = if c.torus() { ls_torus::DEFAULT_MAX_AXIS_U_RAD } else { ls_parab::DEFAULT_MAX_AXIS_U_RAD };
+    if axis < 0.0 || axis > most || given && axis != 0.0 {
+        return Err(wrong("the uncertainty of the axis is out of its range"));
+    }
+    // The sum of squares over the points less the parameters that were fitted. The fit computes it in units of its own.
+    let fitted = wanted.len() as f64;
+    let n = stats.n as f64;
+    if n <= fitted {
+        return Err(wrong("there are too few points"));
+    }
+    let sigma = stats.rms * (n / (n - fitted)).sqrt();
+    if !near(number(u, "sigma")?, sigma, 1e-6 * sigma + 1e-9 * plane_rms) {
+        return Err(wrong("sigma is not that of the residuals"));
+    }
     if !vector::<2>(u, pair)?.iter().all(|x| *x >= 0.0) {
         return Err(wrong("an uncertainty is less than 0"));
     }
@@ -211,6 +269,11 @@ pub(crate) fn check(c: &FitCommand, o: &Members, params: &Members) -> Result<(),
         }
         if !is_given(group, name) {
             at_least_0(u, key)?;
+        }
+    }
+    if let (true, Some(CValue::Obj(dish))) = (c.dish() && !is_given("dish", "focal"), params.get("dish")) {
+        if number(u, "focal_ratio")? > number(dish, "focal_cond_limit")? {
+            return Err(wrong("focal_ratio is above focal_cond_limit, and such a fit is refused"));
         }
     }
     Ok(())

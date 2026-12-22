@@ -120,6 +120,8 @@ pub enum FitError {
     /// Every start of a multi-start run (`fid_solv::mstart`) failed. `starts` is the number
     /// of starts and `first` the code of the primary start's error. Code `multi_start`.
     MultiStartFailed { starts: u32, first: &'static str },
+    /// The caller no longer wants the fit (`PointsView::asking`). Code `cancelled`.
+    Cancelled,
     /// The nonlinear least-squares driver failed (rank deficiency and the other driver
     /// errors that have no dedicated variant here).
     Solver(SolverError),
@@ -128,6 +130,39 @@ pub enum FitError {
 }
 
 impl FitError {
+    /// Every [`FitError::code`].
+    pub const CODES: [&'static str; 29] = [
+        "non_finite",
+        "subnormal",
+        "non_finite_normal",
+        "non_unit_normal",
+        "bad_length",
+        "length_mismatch",
+        "too_large",
+        "too_few_points",
+        "collinear",
+        "coplanar",
+        "insufficient_coverage",
+        "ill_conditioned",
+        "under_sampled",
+        "not_ordered",
+        "not_converged",
+        "method_undefined",
+        "ambiguous_candidate",
+        "solver",
+        "not_certifiable",
+        "side_violation",
+        "invalid_params",
+        "unbounded_envelope",
+        "undefined",
+        "invalid_direction",
+        "implausible_fit",
+        "flagged_fit",
+        "multi_start",
+        "cancelled",
+        "numeric",
+    ];
+
     /// A stable machine-readable code.
     pub const fn code(&self) -> &'static str {
         match self {
@@ -160,6 +195,7 @@ impl FitError {
             FitError::ImplausibleFit { .. } => "implausible_fit",
             FitError::FlaggedFit { .. } => "flagged_fit",
             FitError::MultiStartFailed { .. } => "multi_start",
+            FitError::Cancelled => "cancelled",
             FitError::Solver(_) => "solver",
             FitError::Num(_) => "numeric",
         }
@@ -251,6 +287,7 @@ impl fmt::Display for FitError {
             FitError::MultiStartFailed { starts, first } => {
                 write!(f, "fit: all {starts} starts failed (primary start: {first})")
             }
+            FitError::Cancelled => write!(f, "fit: cancelled"),
             FitError::Solver(e) => write!(f, "fit: {e}"),
             FitError::Num(e) => write!(f, "fit: {e}"),
         }

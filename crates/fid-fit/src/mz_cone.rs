@@ -376,6 +376,7 @@ pub fn fit_mz_cone(
             size: cheb::size(q)?,
             starts: options.starts,
             seed,
+            pts: *pts,
         };
         Some(s.run(&zero)?)
     };

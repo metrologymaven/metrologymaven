@@ -318,6 +318,10 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
+    // So is the search of a torus.
+    if command.torus() && !all.contains_key(crate::search::KEY) {
+        keys.retain(|k| *k != crate::search::KEY);
+    }
     // These came later than the first values, or are there only when asked for.
     for key in ["axis_bound", "optimum", "rejection"] {
         if all.contains_key(key) {
@@ -375,7 +379,8 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let params = exactly(o.get("params"), "params", &keys)?;
     crate::axis::check(command, o, params)?;
-    crate::search::check(command, o, params)?;
+    let stats = fit_stats(command.primitive, o)?;
+    crate::search::check(command, o, params, &feature, &stats)?;
     if command.trust() {
         more::check_trust(params)?;
     }
@@ -419,7 +424,6 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if digest(o, "params_digest")? != params {
         return Err(wrong("params_digest is not the digest of params"));
     }
-    let stats = fit_stats(command.primitive, o)?;
     more::check(command, o, stats.n, &stats)?;
     if o.get("optimum").is_some_and(|w| *w != crate::proof::words(o)) {
         return Err(wrong("optimum is not what the other members say"));

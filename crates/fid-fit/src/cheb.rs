@@ -44,7 +44,7 @@ use fid_solv::cert::{certify_set, CertConfig, CertError, CertKind, Certified, Ro
 use fid_solv::conic::{solve_lp, solve_qp, Cone, ConicProblemBuilder, Csc};
 use fid_solv::mstart::{generate_starts, StartSpec};
 
-use crate::contract::FitError;
+use crate::contract::{FitError, PointsView};
 
 /// Most parameters of a surface.
 pub(crate) const MAXQ: usize = 6;
@@ -359,6 +359,8 @@ pub(crate) struct Search<'a, S: Surface + ?Sized> {
     /// Starts besides the first.
     pub starts: u32,
     pub seed: u64,
+    /// Asked at every step whether to go on.
+    pub pts: PointsView<'a>,
 }
 
 impl<S: Surface + ?Sized> Search<'_, S> {
@@ -452,6 +454,7 @@ impl<S: Surface + ?Sized> Search<'_, S> {
         let (mut rows, mut most) = look(&x)?;
         let (mut radius, mut contacts) = (4.0, Vec::new());
         for _ in 0..MAX_STEPS {
+            self.pts.go_on()?;
             *programs += 1;
             let t = most / k;
             // The conic solver fails now and then where rows are nearly alike; another box is another problem.
@@ -582,6 +585,7 @@ impl<S: Surface + ?Sized> Search<'_, S> {
         let mut used: Vec<u32> = b.contacts.iter().map(|l| l.point).collect();
         let mut x = b.x.clone();
         for _ in 0..MAX_SETTLE {
+            self.pts.go_on()?;
             let mut all = Vec::with_capacity(self.s.points());
             for i in 0..u32::try_from(self.s.points()).map_err(|_| failed("index"))? {
                 let (e, g) = self.s.at(i, &x).map_err(cert_err)?;
@@ -643,8 +647,12 @@ impl<S: Surface + ?Sized> Search<'_, S> {
         let (mut best, mut origin) = (first, from);
         let full = n + 1;
         for start in starts.iter().skip(1) {
-            // A start that leads nowhere says nothing against the others.
-            let Ok(b) = self.local(start, &mut subset, &mut programs) else { continue };
+            let b = match self.local(start, &mut subset, &mut programs) {
+                Ok(b) => b,
+                Err(FitError::Cancelled) => return Err(FitError::Cancelled),
+                // A start that leads nowhere says nothing against the others.
+                Err(_) => continue,
+            };
             all.push(b.half);
             let less = b.half < best.half * (1.0 - AGREE);
             // Among equals one whose contacts can hold it alone is the better.

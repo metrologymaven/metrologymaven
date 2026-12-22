@@ -322,7 +322,10 @@ pub fn fit_mz_ellipse(
     } else {
         let size = cheb::size(q)?;
         let seed = seed.unwrap_or(0);
-        Some(Search { s: &s, cell: &cell, n_cells: SECTORS, size, starts: options.starts, seed }.run(&zero)?)
+        Some(
+            Search { s: &s, cell: &cell, n_cells: SECTORS, size, starts: options.starts, seed, pts: *pts }
+                .run(&zero)?,
+        )
     };
     let x = found.as_ref().map_or(&zero[..], |f| &f.band.x);
     let mut m = s.oval(x).map_err(cert_err)?;

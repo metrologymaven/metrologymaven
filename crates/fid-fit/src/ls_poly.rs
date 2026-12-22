@@ -10,20 +10,23 @@
 //!
 //! 1. **Checks.** At least two points for each vertex: with fewer some segment has less than two
 //!    (`under_sampled`).
-//! 2. **Starts.** The points are cut into `k - 1` runs in two ways: runs of equal length along the points,
-//!    and by joining, from short runs on, the two neighbours whose common line costs least. Where there are
-//!    fewer than [`FEW`] points for each segment there is a third one, the cuts with the least sum about the
-//!    lines of the runs, none longer than [`LONG_RUN`] points. Then each cut is moved to where the two lines beside it serve the points best, up to [`CUT_ROUNDS`] times.
-//!    The vertices are where the lines of neighbouring runs meet, or between their ends where they are nearly
-//!    parallel.
+//! 2. **Starts.** The points are cut into `k - 1` runs in three ways: the cuts with the least sum about the lines of the
+//!    runs, of all cuts of up to [`EVERY_PLACE`] points and beyond that of those between some short runs; by joining,
+//!    from short runs on, the two neighbours whose common line costs least; and runs of equal length along the points.
+//!    Then each cut is moved to where the two lines beside it serve the points best, up to [`CUT_ROUNDS`] times. The
+//!    vertices are where the lines of neighbouring runs meet, or between their ends where they are nearly parallel.
+//!    Where more than a part [`DISORDER`] of the points falls behind the one before along the first of them, the
+//!    points are in disorder and nothing is solved (`not_ordered`).
 //! 3. **Solver.** Levenberg-Marquardt over the vertices. The normal equations are block tridiagonal with
 //!    3 x 3 blocks, so a step takes a time in proportion to points and vertices. The points are
 //!    assigned anew at every trial, and only a step that lowers the sum over the new assignment is taken.
 //! 4. **Ends.** An end that is not given lies on the line of its segment at the foot of the outermost point:
 //!    a longer one would fit as well, so the points do not tell where it ends.
-//! 5. **Order.** The place of each point along the result must not fall behind that of the point before by
-//!    more than `order_tol_m` (`not_ordered`, REQ-003). Where a solver fails the same is asked of its start, for
-//!    points in disorder are the usual reason.
+//! 5. **Order.** The place of each point along the result must not fall behind that of any point before it by
+//!    more than `order_tol_m` (`not_ordered`, REQ-003), so many small steps back count as one long one. Where a solver
+//!    fails the same is asked of its start, for points in disorder are the usual reason. A point is taken to its
+//!    nearest segment, so a curve that crosses itself at a point or folds back beside itself at a distance of the noise
+//!    is refused too.
 //! 6. **Judgement.** Fewer than two points on a segment are refused (REQ-004), and so is a vertex that the
 //!    points do not hold: at a bend that is too slight for the noise it can slide along
 //!    (`ill_conditioned`, measure `vertex`: its standard uncertainty over the shorter segment beside it).
@@ -64,12 +67,22 @@ pub const CUT_ROUNDS: usize = 20;
 pub const FIRST_RUNS: usize = 4096;
 /// With fewer points than this for each segment the best cuts are searched.
 pub const FEW: usize = 8;
-/// The most points of a run in that search.
-pub const LONG_RUN: usize = 32;
+/// Up to so many points the best cuts are searched over all of them.
+pub const EVERY_PLACE: usize = 512;
+/// Lines that the search fits, at most.
+const MOST_LINES: usize = 1 << 20;
+/// Sums of two that it takes, at most.
+const MOST_SUMS: usize = 1 << 28;
 /// Another end is a rival when its root mean square distance is within this factor of the best one.
 pub const RIVAL: f64 = 2.0;
 /// Trial steps after which an iteration gives up.
 const MAX_TRIALS: usize = 60;
+/// Trial steps of a start, at most, for each step that it may take.
+const TRIALS_EACH: usize = 3;
+/// The part of the points that has to fall behind for a refusal before anything is solved.
+pub const DISORDER: f64 = 0.1;
+/// How far a given end may be from the points, in units of their size.
+pub const FAR_END: f64 = 1e3;
 /// The error of a distance from the rounding of the scaled coordinates.
 const BLUR: f64 = 8.0 * f64::EPSILON;
 /// Points that are assigned together.
@@ -89,7 +102,7 @@ pub struct PolyOptions {
     /// The first and the last vertex where they are given, metres. In a projection plane their feet count.
     pub first: Option<V3>,
     pub last: Option<V3>,
-    /// How far a point may fall behind the one before it, metres.
+    /// How far a point may fall behind any one before it, metres.
     pub order_tol_m: f64,
 }
 
@@ -133,7 +146,7 @@ pub struct PolyFit {
     /// Standard uncertainty of each vertex from the scatter of the points (the root of the sum over the
     /// directions), metres; 0 for a given one.
     pub uncertainty_m: Vec<f64>,
-    /// The most that a point falls behind the one before, metres.
+    /// The most that a point falls behind one of those before it, metres.
     pub backward_m: f64,
     /// Another start ended elsewhere and nearly as well.
     pub local_optimum_only: bool,
@@ -330,9 +343,7 @@ fn equal_runs(q: &[V3], m: usize) -> Result<Vec<usize>, FitError> {
 
 /// `m` runs, made by joining neighbours.
 fn joined_runs(q: &[V3], m: usize) -> Result<Vec<usize>, FitError> {
-    let first = if 8 * m > FIRST_RUNS { 8 * m } else { FIRST_RUNS };
-    let each = q.len().div_ceil(first);
-    let each = if each < 2 { 2 } else { each };
+    let each = shortest_run(q.len(), m);
     let count = q.len() / each;
     struct Run {
         start: usize,
@@ -395,50 +406,85 @@ fn joined_runs(q: &[V3], m: usize) -> Result<Vec<usize>, FitError> {
     Ok(cuts)
 }
 
-/// The `m` runs of 2 to [`LONG_RUN`] points with the least sum of squares about their lines, or `None` if there
-/// are too many points for such runs.
-fn best_runs(q: &[V3], m: usize) -> Result<Option<Vec<usize>>, FitError> {
+/// The places where runs may begin, for [`best_runs`]: every point, or for more than [`EVERY_PLACE`] points the ends of
+/// runs of neighbours that have been joined, several for each run that is wanted, and the places beside them, since
+/// the shortest run in the joining may have a corner within it.
+fn places(q: &[V3], m: usize) -> Result<Vec<usize>, FitError> {
     let n = q.len();
-    if n > m * LONG_RUN {
+    if n <= EVERY_PLACE || n < FEW * m {
+        return Ok((0..=n).collect());
+    }
+    let wanted = 3 * m + 100;
+    let ends = joined_runs(q, if wanted < n / 2 { wanted } else { n / 2 })?;
+    let step = shortest_run(n, m).div_ceil(4);
+    let mut out = BTreeSet::new();
+    for e in ends {
+        out.extend([e.saturating_sub(step), e, if e + step < n { e + step } else { n }]);
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The points of the first runs in the joining for `m` of them.
+fn shortest_run(n: usize, m: usize) -> usize {
+    let first = if 8 * m > FIRST_RUNS { 8 * m } else { FIRST_RUNS };
+    let each = n.div_ceil(first);
+    if each < 2 {
+        2
+    } else {
+        each
+    }
+}
+
+/// The `m` runs between the given places with the least sum of squares about their lines, each of two points or more;
+/// `None` if they cannot be made of runs over so few places as there is time for.
+fn best_runs(q: &[V3], places: &[usize], m: usize, pts: &PointsView<'_>) -> Result<Option<Vec<usize>>, FitError> {
+    let n = places.len() - 1;
+    let (lines, sums) = (MOST_LINES / n, MOST_SUMS / (n * m));
+    let long = if lines < sums { lines } else { sums };
+    let long = if long < n { long } else { n };
+    if long * m < n {
         return Ok(None);
     }
-    // What the run of the `l` points before `end` costs, at `end * LONG_RUN + l - 1`.
-    let mut cost = vec![f64::INFINITY; (n + 1) * LONG_RUN];
+    let pieces: Vec<Moments> = places.windows(2).map(|w| Moments::of(q.get(w[0]..w[1]).unwrap_or_default())).collect();
+    // What the run of the `l` pieces before `end` costs, at `end * long + l - 1`.
+    let mut cost = vec![f64::INFINITY; (n + 1) * long];
     for start in 0..n {
+        pts.go_on()?;
         let mut run = Moments { n: 0.0, mean: [0.0; 3], s: ZERO };
-        for (l, p) in q.iter().skip(start).take(LONG_RUN).enumerate() {
-            run = run.with(&Moments { n: 1.0, mean: *p, s: ZERO });
-            if l > 0 {
-                cost[(start + l + 1) * LONG_RUN + l] = run.line()?.1;
+        for (l, p) in pieces.iter().skip(start).take(long).enumerate() {
+            run = run.with(p);
+            if run.n > 1.0 {
+                cost[(start + l + 1) * long + l] = run.line()?.1;
             }
         }
     }
-    // The least sum of `j` runs that end at each point, and how long the last one is.
+    // The least sum of `j` runs that end at each place, and how long the last one is.
     let mut least = vec![f64::INFINITY; n + 1];
     least[0] = 0.0;
-    let mut long = vec![0u8; m * (n + 1)];
+    let mut last = vec![0u32; m * (n + 1)];
     for j in 0..m {
+        pts.go_on()?;
         let mut next = vec![f64::INFINITY; n + 1];
-        for end in 2 * (j + 1)..=n {
-            for l in 2..=if end < LONG_RUN { end } else { LONG_RUN } {
-                let sum = least[end - l] + cost[end * LONG_RUN + l - 1];
+        for end in 1..=n {
+            for l in 1..=if end < long { end } else { long } {
+                let sum = least[end - l] + cost[end * long + l - 1];
                 if sum < next[end] {
                     next[end] = sum;
-                    long[j * (n + 1) + end] = l as u8;
+                    last[j * (n + 1) + end] = l as u32;
                 }
             }
         }
         least = next;
     }
-    let mut cuts = vec![n];
     let mut end = n;
+    let mut cuts = vec![q.len()];
     for j in (0..m).rev() {
-        let l = usize::from(long[j * (n + 1) + end]);
+        let l = last[j * (n + 1) + end] as usize;
         if l == 0 {
             return Ok(None);
         }
         end -= l;
-        cuts.push(end);
+        cuts.push(places[end]);
     }
     cuts.reverse();
     Ok(Some(cuts))
@@ -732,13 +778,14 @@ struct Solved {
 }
 
 /// Step 3 from the vertices `v`.
-fn solve(q: &[V3], mut v: Vec<V3>, given: Given, max_iter: usize) -> Result<Solved, FitError> {
+fn solve(q: &[V3], mut v: Vec<V3>, given: Given, max_iter: usize, pts: &PointsView<'_>) -> Result<Solved, FitError> {
     let mut of = Vec::with_capacity(q.len());
     assign(q, &v, &mut of)?;
     trim(q, &of, &mut v, given);
     let mut sum = assign(q, &v, &mut of)?;
     let mut damping = 1e-6;
     let mut next = Vec::with_capacity(q.len());
+    let mut trials = MAX_TRIALS + TRIALS_EACH * max_iter;
     for steps in 0..max_iter {
         if sum == 0.0 {
             return Ok(Solved { v, of, sum, steps, stop: StopReason::ZeroResidual });
@@ -746,6 +793,11 @@ fn solve(q: &[V3], mut v: Vec<V3>, given: Given, max_iter: usize) -> Result<Solv
         let e = normal(q, &of, &v, given, false)?;
         let mut taken = false;
         for _ in 0..MAX_TRIALS {
+            pts.go_on()?;
+            if trials == 0 {
+                break;
+            }
+            trials -= 1;
             let Some(d) = e.step(damping) else {
                 damping = if damping > 0.0 { damping * 10.0 } else { 1e-12 };
                 continue;
@@ -782,9 +834,18 @@ fn solve(q: &[V3], mut v: Vec<V3>, given: Given, max_iter: usize) -> Result<Solv
 
 // ------------------------------------------------------------------ the fit
 
-/// Step 5 for the polyline `v`: the most that a point falls behind the one before, and the first point that
-/// falls behind by more than `tol`.
-fn order(q: &[V3], v: &[V3], of: &[usize], tol: f64) -> Result<(f64, Option<usize>), FitError> {
+/// What [`order`] finds.
+struct Order {
+    /// The most that a point falls behind one of those before it.
+    most: f64,
+    /// The first point that does so by more than the tolerance.
+    first: Option<usize>,
+    /// How many fall behind the one just before them by more than that.
+    steps_back: usize,
+}
+
+/// Step 5 for the polyline `v`.
+fn order(q: &[V3], v: &[V3], of: &[usize], tol: f64) -> Result<Order, FitError> {
     let mut from = Vec::with_capacity(v.len());
     let mut s = 0.0;
     for w in v.windows(2) {
@@ -792,22 +853,25 @@ fn order(q: &[V3], v: &[V3], of: &[usize], tol: f64) -> Result<(f64, Option<usiz
         from.push((s, l));
         s += l;
     }
-    let (mut most, mut first, mut before) = (0.0, None, f64::NEG_INFINITY);
+    let mut out = Order { most: 0.0, first: None, steps_back: 0 };
+    let (mut before, mut farthest) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (i, (p, j)) in q.iter().zip(of).enumerate() {
         let (start, l) = from[*j];
         let at = start + near(*p, v[*j], v[*j + 1]).1 * l;
-        let back = before - at;
-        most = if back > most { back } else { most };
-        if first.is_none() && back > tol {
-            first = Some(i);
+        let back = farthest - at;
+        out.most = if back > out.most { back } else { out.most };
+        if out.first.is_none() && back > tol {
+            out.first = Some(i);
         }
+        out.steps_back += usize::from(before - at > tol);
         before = at;
+        farthest = if at > farthest { at } else { farthest };
     }
-    Ok((most, first))
+    Ok(out)
 }
 
-/// One start to its end, with the checks of steps 5 and 6 that a result has to pass.
-fn from_start(q: &[V3], cuts: &[usize], ends: [Option<V3>; 2], tol: f64, max_iter: usize) -> Result<Solved, FitError> {
+/// The vertices of a start, with the ends that are given.
+fn start_of(q: &[V3], cuts: &[usize], ends: [Option<V3>; 2]) -> Result<Vec<V3>, FitError> {
     let mut start = corners(q, cuts)?;
     let last = start.len() - 1;
     for (at, end) in [(0, ends[0]), (last, ends[1])] {
@@ -815,12 +879,24 @@ fn from_start(q: &[V3], cuts: &[usize], ends: [Option<V3>; 2], tol: f64, max_ite
             start[at] = p;
         }
     }
+    Ok(start)
+}
+
+/// One start to its end, with the checks of steps 5 and 6 that a result has to pass.
+fn from_start(
+    q: &[V3],
+    cuts: &[usize],
+    ends: [Option<V3>; 2],
+    (tol, max_iter): (f64, usize),
+    pts: &PointsView<'_>,
+) -> Result<Solved, FitError> {
+    let start = start_of(q, cuts, ends)?;
     let given = ends.map(|e| e.is_some());
-    let in_order = |v: &[V3], of: &[usize]| match order(q, v, of, tol)? {
-        (_, Some(index)) => Err(FitError::NotOrdered { index }),
-        _ => Ok(()),
+    let in_order = |v: &[V3], of: &[usize]| match order(q, v, of, tol)?.first {
+        Some(index) => Err(FitError::NotOrdered { index }),
+        None => Ok(()),
     };
-    let solved = solve(q, start.clone(), given, max_iter).and_then(|s| {
+    let solved = solve(q, start.clone(), given, max_iter, pts).and_then(|s| {
         in_order(&s.v, &s.of)?;
         let mut count = vec![0usize; s.v.len() - 1];
         for j in &s.of {
@@ -831,6 +907,7 @@ fn from_start(q: &[V3], cuts: &[usize], ends: [Option<V3>; 2], tol: f64, max_ite
             None => Ok(s),
         }
     });
+    pts.go_on()?;
     if solved.is_err() {
         let mut of = Vec::with_capacity(q.len());
         assign(q, &start, &mut of)?;
@@ -873,9 +950,13 @@ pub fn fit_polyline(pts: &PointsView<'_>, params: &FitParams, options: &PolyOpti
         (check_points(Primitive::Polyline, pts, &params.thresholds)?.0, None)
     };
     if n < 2 * k {
-        // Two points on each of the first ones leave this one with less, or nothing to measure an error by.
-        let segment = if n / 2 < k - 1 { n / 2 } else { k - 2 };
-        return Err(FitError::UnderSampled { segment, required: 2, actual: if n / 2 < k - 1 { n % 2 } else { 2 } });
+        // Two points on each of the first ones leave this one with less than two, or the last one with less than the
+        // four that its two vertices need.
+        return Err(if n / 2 < k - 1 {
+            FitError::UnderSampled { segment: n / 2, required: 2, actual: n % 2 }
+        } else {
+            FitError::UnderSampled { segment: k - 2, required: 4, actual: n - 2 * (k - 2) }
+        });
     }
     let map = c.map();
     let q: Vec<V3> = c.xyz().chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
@@ -888,25 +969,44 @@ pub fn fit_polyline(pts: &PointsView<'_>, params: &FitParams, options: &PolyOpti
             }
             None => p,
         };
-        Ok(Some(map.forward(p)?))
+        Ok(map.forward(p).ok())
     };
-    let ends = [scaled(options.first)?, scaled(options.last)?];
+    let mut ends = [None; 2];
+    for (end, (p, field)) in ends.iter_mut().zip([(options.first, "polyline.first"), (options.last, "polyline.last")]) {
+        *end = scaled(p)?;
+        // The rounding of a segment that comes from so far away is still far below any noise.
+        if p.is_some() && !end.is_some_and(|p| p.iter().all(|x| x.abs() <= FAR_END)) {
+            return Err(FitError::InvalidParams { field });
+        }
+    }
+    if k == 2 && ends[0].is_some() && ends[0] == ends[1] {
+        return Err(FitError::InvalidParams { field: "polyline.last" });
+    }
     let given = ends.map(|e| e.is_some());
     let tol = map.forward_length(options.order_tol_m)?;
     let max_iter = params.nlls.max_iter;
 
-    let mut starts = vec![joined_runs(&q, k - 1)?, equal_runs(&q, k - 1)?];
-    if n < FEW * (k - 1) {
-        starts.extend(best_runs(&q, k - 1)?);
-    }
+    let mut starts = Vec::from_iter(best_runs(&q, &places(&q, k - 1)?, k - 1, pts)?);
+    starts.extend([joined_runs(&q, k - 1)?, equal_runs(&q, k - 1)?]);
     for cuts in &mut starts {
         move_cuts(&q, cuts)?;
     }
     starts.dedup();
+    // Points in gross disorder keep a solver busy for long and are refused at the end anyhow.
+    if let Some(cuts) = starts.first() {
+        let v = start_of(&q, cuts, ends)?;
+        let mut of = Vec::with_capacity(n);
+        assign(&q, &v, &mut of)?;
+        let o = order(&q, &v, &of, tol)?;
+        if let Some(index) = o.first.filter(|_| o.steps_back as f64 > DISORDER * n as f64) {
+            return Err(FitError::NotOrdered { index });
+        }
+    }
     let (mut ends_at, mut refused): (Vec<Solved>, Option<FitError>) = (Vec::new(), None);
     for cuts in &starts {
-        match from_start(&q, cuts, ends, tol, max_iter) {
+        match from_start(&q, cuts, ends, (tol, max_iter), pts) {
             Ok(s) => ends_at.push(s),
+            Err(FitError::Cancelled) => return Err(FitError::Cancelled),
             // Disorder explains the other refusals; without it that of the first start stands.
             Err(e) => match (&refused, &e) {
                 (Some(FitError::NotOrdered { .. }), _) => {}
@@ -981,7 +1081,7 @@ pub fn fit_polyline(pts: &PointsView<'_>, params: &FitParams, options: &PolyOpti
     let segments = parts.iter().map(|r| ResidualStats::of(r)).collect::<Result<Vec<_>, _>>()?;
     let grad_norm = f::sqrt(red::sum(&e.g.iter().map(|g| dot(*g, *g)).collect::<Vec<_>>())?)?;
     let diagnostics = FitDiagnostics { grad_norm, rank: unknown, cond, iterations: best.steps, stop: best.stop };
-    let backward_m = map.inverse_length(order(&q, &best.v, &best.of, tol)?.0)?;
+    let backward_m = map.inverse_length(order(&q, &best.v, &best.of, tol)?.most)?;
     let feature = FittedFeature::Polyline { vertices: vertices.clone() };
     Ok(PolyFit {
         result: FitResult::assemble(&feature, residuals, diagnostics, None, id())?,

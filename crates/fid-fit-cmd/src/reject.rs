@@ -197,6 +197,7 @@ impl Rejection {
         let settings = (&self.spec, self.max_iterations);
         let o = match reject_outliers(fit, pts, (params, extra.seed), settings, None, cancelled) {
             Err(RunError::Cancelled) => return Ok(None),
+            Err(RunError::Fit(e) | RunError::NoFirstFit(e)) if e.code() == "cancelled" => return Ok(None),
             r => r.map_err(|e| run_error(&e))?,
         };
         let run = (self.max_iterations, o.iterations, o.stop);

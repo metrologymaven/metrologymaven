@@ -608,7 +608,7 @@ fn more_places_than_are_searched() {
     }
 }
 
-/// Curves that move along themselves, and a gate that is wide by mistake.
+/// Curves that move along themselves have a zone and no place; and a gate that is wide by mistake.
 #[test]
 fn curves_with_play() {
     let mut u = random(28);
@@ -629,9 +629,19 @@ fn curves_with_play() {
                     [r * a.cos(), r * a.sin(), 0.0]
                 })
                 .collect();
-            let e = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &round, &CurveOptions::new(0.2), None);
-            let e = e.map(|m| m.turn).unwrap_err();
-            assert!(matches!(e, FitError::IllConditionedMeasure { measure: "play", .. }), "{corners} {n} {form}: {e}");
+            let (pts, options) = (PointsView::new(&p, None).unwrap(), CurveOptions::new(0.2));
+            let m = fit_mz_curve(&pts, &mz(), &round, &options, None).unwrap();
+            assert!(m.loose, "{corners} {n} {form}");
+            // The band about a circle of radius 1, from walks of its centre; the corners cut this much off.
+            let cut = 2.0 * (1.0 - (0.5 * TAU / f64::from(corners)).cos());
+            let far = |x: &[f64]| {
+                p.chunks_exact(3).map(|p| ((p[0] - x[0]).hypot(p[1] - x[1]) - 1.0).abs()).fold(0.0, f64::max)
+            };
+            let least = 2.0 * walk(&[0.0, 0.0], form, &mut u, far);
+            assert!((m.width - least).abs() <= cut + 1e-3 * least, "{corners} {n} {form}: {:e} {least:e}", m.width);
+            // A result that cannot say that the place is loose is not given.
+            let e = Curve2dMz { nominal: round.clone(), options }.fit(&pts, &mz(), None).unwrap_err();
+            assert!(matches!(e, FitError::IllConditionedMeasure { measure: "play", .. }), "{e}");
         }
     }
     // A cam whose lift is a hundredth of its radius is held, by its form alone.
@@ -647,11 +657,21 @@ fn curves_with_play() {
         .collect();
     let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &nominal, &CurveOptions::new(0.1), None).unwrap();
     // The corners cut 1e-5 off the round.
-    assert!((m.turn - 0.3).abs() < 1e-3 && m.width < 4e-5, "{} {}", m.turn, m.width);
+    assert!(!m.loose && (m.turn - 0.3).abs() < 1e-3 && m.width < 4e-5, "{} {}", m.turn, m.width);
     let line = Nominal { corners: vec![[0.0, 0.0], [1.0, 0.0]], closed: false };
     let p: Vec<f64> = (0..50).flat_map(|i| [0.1 + 0.016 * f64::from(i), 1e-4 * u(), 0.0]).collect();
-    let e = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &line, &CurveOptions::new(0.1), None);
-    assert_eq!(e.unwrap_err().code(), "ill_conditioned");
+    let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &line, &CurveOptions::new(0.1), None).unwrap();
+    // The narrowest strip has two of the points on one side.
+    let mut least = f64::INFINITY;
+    for a in p.chunks_exact(3) {
+        for b in p.chunks_exact(3).filter(|b| b[0] > a[0]) {
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let d = p.chunks_exact(3).map(|p| ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / l);
+            let (low, high) = d.fold((0.0f64, 0.0f64), |(l, h), d| (l.min(d), h.max(d)));
+            least = least.min(high - low);
+        }
+    }
+    assert!(m.loose && (m.width - least).abs() < 1e-12, "{} {least}", m.width);
 
     let (sides, n) = (5000, 2000);
     let oval = |a: f64| [a.cos(), 0.5 * a.sin()];

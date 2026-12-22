@@ -392,6 +392,7 @@ fn flat(map: &Normalisation, p: V2) -> Result<V2, FitError> {
 /// Steps 2 to 6 from the least-squares outline `s`. `about` refuses what is no outline of the kind.
 fn solve(
     primitive: Primitive,
+    pts: PointsView<'_>,
     plane: &Planar,
     s: Shape,
     fixed_r: bool,
@@ -424,7 +425,7 @@ fn solve(
     let (mut found, mut lower) = (None, 0.0);
     if start_width > FORM_FLOOR {
         let search = |s: &Outline<'_>, starts: u32| {
-            Search { s, cell: &cell, n_cells: SECTORS, size, starts, seed: 0 }.run(&zero)
+            Search { s, cell: &cell, n_cells: SECTORS, size, starts, seed: 0, pts }.run(&zero)
         };
         if !slot && fixed_r && s.r == 0.0 {
             let points: Vec<V2> = q.chunks_exact(3).filter_map(|p| Some([*p.first()?, *p.get(1)?])).collect();
@@ -518,7 +519,7 @@ pub fn fit_mz_slot(pts: &PointsView<'_>, params: &FitParams, options: &SlotOptio
     let ls = ls_slot::fit_slot(pts, &lp, options)?;
     let half = |x: f64| map.forward_length(0.5 * x);
     let s = Shape { c: flat(map, ls.centre)?, angle: ls.angle, p: half(ls.length)?, q: 0.0, r: half(ls.width)? };
-    let mut m = solve(Primitive::Slot, &plane, s, options.width.is_some(), |s| {
+    let mut m = solve(Primitive::Slot, *pts, &plane, s, options.width.is_some(), |s| {
         let ratio = s.p / s.r;
         if ratio >= options.min_length_ratio && s.r > 0.0 {
             Ok(())
@@ -545,7 +546,7 @@ pub fn fit_mz_rectangle(pts: &PointsView<'_>, params: &FitParams, corner: Corner
     let r = map.forward_length(ls.corner_radius)?;
     let (p, q) = (half(ls.length)? - r, half(ls.width)? - r);
     let s = Shape { c: flat(map, ls.centre)?, angle: ls.angle, p, q, r };
-    let mut m = solve(Primitive::Rectangle, &plane, s, corner != Corner::Free, |s| {
+    let mut m = solve(Primitive::Rectangle, *pts, &plane, s, corner != Corner::Free, |s| {
         if s.p > 0.0 && s.q > 0.0 && (corner != Corner::Free || s.r > 0.0) {
             return Ok(());
         }

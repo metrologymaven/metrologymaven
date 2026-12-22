@@ -3,7 +3,7 @@
 //!
 //! | member | what |
 //! |---|---|
-//! | `chain` | for each segment the number, the extremes and the root mean square of the distances of its points; the `uncertainty` of each vertex and the `sigma` that it follows from; `backward`, the most that a point falls behind the one before |
+//! | `chain` | for each segment the number, the extremes and the root mean square of the distances of its points; the `uncertainty` of each vertex and the `sigma` that it follows from; `backward`, the most that a point falls behind one of those before it |
 //! | `segment_of` | for each point the number of its segment |
 //! | `params.chain` | `vertices`, their number; `first` and `last`, the given ends or null; `order_tol` |
 //! | `frame`, `off_plane` | with a projection plane only, as of the fits that need one |
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_fit::contract::{FitError, FitParams, FitResult, FittedFeature, PointsView, ResidualStats};
-use fid_fit::ls_poly::{fit_polyline, PolyOptions, DEFAULT_ORDER_TOL_M, MAX_VERTICES};
+use fid_fit::ls_poly::{fit_polyline, PolyOptions, DEFAULT_ORDER_TOL_M, MAX_VERTEX_U, MAX_VERTICES};
 use fid_project::TreeError;
 
 use crate::defs::{described, length, object, ratio, saying, three};
@@ -133,10 +133,51 @@ pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<
             return Err(wrong(&format!("the {key} vertex is not the given one")));
         }
     }
+    // Neighbours that are one point make no segment, and a vertex that can slide along one is refused.
+    let far = |a: &[f64; 3], b: &[f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        ((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]).sqrt()
+    };
+    let lengths: Vec<f64> = vertices.windows(2).map(|w| far(&w[0], &w[1])).collect();
+    if !lengths.iter().all(|l| *l > 0.0) {
+        return Err(wrong("a segment has no length"));
+    }
+    for (i, u) in u.iter().enumerate() {
+        let beside = lengths.iter().skip(i.saturating_sub(1)).take(if i == 0 { 1 } else { 2 });
+        if beside.into_iter().any(|l| *u > MAX_VERTEX_U * l * (1.0 + 1e-9)) {
+            return Err(wrong("the uncertainty of a vertex is beyond the limit"));
+        }
+    }
+    if flat {
+        let frame = exactly(o.get("frame"), "frame", &["origin", "u", "v"])?;
+        let (p, a, b) = (vector::<3>(frame, "origin")?, vector::<3>(frame, "u")?, vector::<3>(frame, "v")?);
+        let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let off = |x: &[f64; 3]| ((x[0] - p[0]) * n[0] + (x[1] - p[1]) * n[1]) + (x[2] - p[2]) * n[2];
+        // The rounding of coordinates of that size.
+        let slack = |x: &[f64; 3]| 1e-12 * x.iter().chain(&p).map(|x| x.abs()).sum::<f64>();
+        if vertices.iter().any(|v| off(v).abs() > slack(v)) {
+            return Err(wrong("a vertex is not in the projection plane"));
+        }
+        for (key, at) in [("first", vertices.first()), ("last", vertices.last())] {
+            if given.get(key) == Some(&CValue::Null) {
+                continue;
+            }
+            let end = vector::<3>(given, key)?;
+            let d = off(&end);
+            let foot = [end[0] - d * n[0], end[1] - d * n[1], end[2] - d * n[2]];
+            if !at.is_some_and(|at| far(at, &foot) <= slack(at) + slack(&end)) {
+                return Err(wrong(&format!("the {key} vertex is not the foot of the given one")));
+            }
+        }
+    }
     let backward = number(chain, "backward")?;
+    let tol = number(given, "order_tol")?;
+    if !(0.0..=MAX_ORDER_TOL).contains(&tol) {
+        return Err(wrong("order_tol is out of its range"));
+    }
     // The fit compares them in units of its own.
-    if backward < 0.0 || backward > number(given, "order_tol")? * (1.0 + 1e-9) {
-        return Err(wrong("a point is farther behind the one before it than order_tol"));
+    if backward < 0.0 || backward > tol * (1.0 + 1e-9) {
+        return Err(wrong("a point is farther behind one before it than order_tol"));
     }
     let residuals = numbers(o, "residuals")?;
     let of = numbers(o, "segment_of")?;
@@ -149,6 +190,19 @@ pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<
     let of: Vec<usize> = of.into_iter().map(|x| x as usize).collect();
     if (0..n).any(|k| of.iter().filter(|s| **s == k).take(2).count() < 2) {
         return Err(wrong("a segment has fewer than two points"));
+    }
+    // What was fitted, and the sum of squares over what is left of the coordinates that were seen.
+    let free = [given.get("first"), given.get("last")].iter().filter(|x| **x == Some(&CValue::Null)).count();
+    let k = vertices.len() - 2;
+    let (seen, unknown) = if flat { (residuals.len(), 2 * k + free) } else { (2 * residuals.len(), 3 * k + 2 * free) };
+    let diagnostics =
+        exactly(o.get("diagnostics"), "diagnostics", &["cond", "grad_norm", "iterations", "rank", "stop"])?;
+    if number(diagnostics, "rank")? != unknown as f64 || seen <= unknown {
+        return Err(wrong("the rank is not that of the vertices that were fitted"));
+    }
+    let sigma = (residuals.iter().map(|r| r * r).sum::<f64>() / (seen - unknown) as f64).sqrt();
+    if (number(chain, "sigma")? - sigma).abs() > 1e-9 * sigma {
+        return Err(wrong("sigma is not that of the distances"));
     }
     if segments(n, &residuals, &of).as_ref() != chain.get("segments") {
         return Err(wrong("segments is not that of the distances"));
@@ -164,11 +218,11 @@ pub(crate) fn params() -> Vec<(&'static str, CValue, bool)> {
     let CValue::Obj(mut vertices) = described("integer", &count) else { return Vec::new() };
     vertices.insert("minimum".to_string(), CValue::Num(2.0));
     vertices.insert("maximum".to_string(), CValue::Num(MAX_VERTICES as f64));
-    let order = "How far a point may lie behind the one before it along the polyline, 0.0001 m if omitted. Points farther behind are in disorder, and the fit is refused (not_ordered). Points that are closer together than their noise need more.";
+    let order = "How far a point may lie behind any one before it along the polyline, 0.0001 m if omitted. Points farther behind are in disorder, and the fit is refused (not_ordered). Points that are closer together than their noise need more. A curve that crosses itself at a point, or folds back beside itself at the distance of the noise, is refused too: each point is taken to its nearest segment.";
     let mut out = vec![
         ("vertices", CValue::Obj(vertices), true),
-        ("first", three(length(), "Given first vertex; fitted too if omitted."), false),
-        ("last", three(length(), "Given last vertex; fitted too if omitted."), false),
+        ("first", three(length(), "Given first vertex, no farther from the points than some 1000 times their extent; fitted too if omitted."), false),
+        ("last", three(length(), "Given last vertex, no farther than that; fitted too if omitted."), false),
         ("order_tol", saying(within(length(), 0.0, MAX_ORDER_TOL), order), false),
     ];
     out.extend(plane_params("the polyline"));
@@ -199,11 +253,14 @@ pub(crate) fn result() -> (&'static str, CValue) {
     let list = |items: CValue, d: &str| {
         obj([("type", crate::text("array")), ("items", items), ("description", crate::text(d))])
     };
-    let u = "Standard uncertainty of each vertex from the scatter of the points alone, 0 for a given one: how far noise like this moves it. At a slight bend it is large along the segments.";
+    let u = "Standard uncertainty of each vertex from the scatter of the points alone, 0 for a given one: how far noise like this moves it. At a slight bend it is large along the segments. In space the noise is taken to be as large in every direction: with points that all lie in one plane it comes out too small, by up to a factor of 1.4; name that plane as `plane_normal`.";
     let all = object(
         &["backward", "segments", "sigma", "uncertainty"],
         vec![
-            ("backward", saying(length(), "The most that a point lies behind the one before it along the polyline.")),
+            (
+                "backward",
+                saying(length(), "The most that a point lies behind one of those before it along the polyline."),
+            ),
             (
                 "segments",
                 list(segment, "The segments from the first vertex to the last; each point belongs to the nearest one."),

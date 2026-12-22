@@ -205,7 +205,7 @@ validation = "Planted zones of fixtures/fit/mz-cone-v1 (make_mz_ext_fixtures.py)
 id = "fit.curve2d.mz@1.0.0"
 title = "Minimum zone of a planar profile about its nominal"
 method = "The place of a given curve (straight from corner to corner, open or closed) in its plane at which the largest distance of the points from it is least; the zone is the even band about the placed curve that holds every point, twice that distance wide. It is form alone, without datums. Each point belongs to the nearest piece, ties by the lower number. Start: least-squares places, from the curve as it is given and from 24 directions with the centres on each other; every place whose root mean square is within 4 times the least one is searched, at most 12 (the one as given and the best of the others; the fit is marked when one is left out), because the narrowest zone need not be at the least squares. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: shift and turn. Seven more seeded starts about each. Four contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum. With a fixed place nothing is searched and the zone about the curve as given is measured."
-applicability = "At least 4 points near a curve that does not cross itself and cannot move along itself, covering min_coverage of its length within the given gate. A smooth nominal has to be cut into pieces short enough for the tolerance."
+applicability = "At least 4 points near a curve that does not cross itself, covering min_coverage of its length within the given gate. A smooth nominal has to be cut into pieces short enough for the tolerance."
 references = [
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
 ]
@@ -214,11 +214,11 @@ input_arity = "1"
 failure_modes = [
   "Another place can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
   "A symmetric curve has several places that are as good: the one with the least turn from the given place is preferred, and the points do not tell which is the right one.",
-  "A curve that can move along itself, such as a line or a circle, also when a circle is given by many corners: ill_conditioned (measure play).",
+  "A curve that can move along itself, such as a line or a circle, also when a circle is given by many corners, has no definite place: the width holds, and the result says that the place is loose. A caller that cannot be told so gets ill_conditioned (measure play).",
   "Points on a part of the curve only: insufficient_coverage.",
   "A curve that crosses itself has no sides: it is not looked for, and the signs are wrong there.",
 ]
-validation = "Planted zones of fixtures/fit/mz-curve-v1 (make_mz_ext_fixtures.py): a wing section, a cam and an open arc, shifted by up to 1 m and turned by up to 3 rad, with four contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal; width within 2e-15 m, shift within 1e-12 m, turn within 2e-11 rad. The distance against every piece looked at alone. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
+validation = "Planted zones of fixtures/fit/mz-curve-v1 (make_mz_ext_fixtures.py): a wing section, a cam and an open arc, shifted by up to 1 m and turned by up to 3 rad, with four contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal; width within 2e-15 m, shift within 1e-12 m, turn within 2e-11 rad. The distance against every piece looked at alone. Circles against random walks of the centre, and a straight line against every pair of points. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
 "#,
     r#"# Spec card (KRN.LSQ.AXIS.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.ls@1.0.0"
@@ -690,8 +690,8 @@ validation = "Bit-exact model and 80-digit exact reference: fixtures/fit/lin-syn
     r#"# Spec card (KRN.LSQ.CURVE.POLY). Cite designators and clause numbers only; never paste standards text.
 id = "fit.polyline.ls@1.0.0"
 title = "Least-squares polyline with a given number of vertices"
-method = "Minimises the sum of squared distances of points in their order along a curve from the nearest segment (ties by the lower number) by Levenberg-Marquardt over the vertices, with block tridiagonal normal equations and a new assignment at every trial step. Starts: cuts of the points into runs of equal length, runs made by joining neighbours whose common line costs least, and with fewer than 8 points for each segment the cuts with the least sum about the lines of the runs; the vertices are where neighbouring lines meet. An end that is not given is at the foot of the outermost point. The best start is the result."
-applicability = "Two to 1024 vertices, at least two points for each, in space or projected onto a plane. The points have to be in order: none may fall behind the one before it by more than order_tol (0.1 mm by default [unverified]). One or both ends can be given."
+method = "Minimises the sum of squared distances of points in their order along a curve from the nearest segment (ties by the lower number) by Levenberg-Marquardt over the vertices, with block tridiagonal normal equations and a new assignment at every trial step. Starts: the cuts of the points into runs with the least sum about the lines of the runs, exactly for up to 512 points or fewer than 8 for each segment and else between some short runs; runs made by joining neighbours whose common line costs least; and runs of equal length; the vertices are where neighbouring lines meet. An end that is not given is at the foot of the outermost point. The best start is the result."
+applicability = "Two to 1024 vertices, at least two points for each, in space or projected onto a plane. The points have to be in order: none may fall behind any one before it by more than order_tol (0.1 mm by default [unverified]). One or both ends can be given."
 references = [
   "Metrology Maven spec node KRN.LSQ.CURVE.POLY.",
 ]
@@ -699,12 +699,12 @@ determinism = "D0"
 input_arity = "1"
 failure_modes = [
   "Nothing proves that no other polyline is better. Starts that end elsewhere and nearly as well set local_optimum_only; on a smooth curve that is the rule.",
-  "Points in disorder, a closed outline whose last point comes back to the first segment, and points closer together than their noise with a small order_tol: not_ordered.",
+  "Points in disorder, a closed outline whose last point comes back to the first segment, a curve that crosses itself at a point or folds back beside itself at the distance of the noise, and points closer together than their noise with a small order_tol: not_ordered.",
   "Fewer than two points on a segment: under_sampled with the number of the segment.",
   "A bend that is too slight for the noise does not hold its vertex, which can slide along: ill_conditioned (measure vertex, above a standard uncertainty of a quarter of the shorter segment beside it [unverified]).",
-  "The uncertainties are those of independent noise of the points. On a curve that is no polyline they mean little.",
+  "The uncertainties are those of independent noise of the points, in space of the same size in every direction: points that lie in one plane give up to 1.4 times too little without a projection plane. On a curve that is no polyline they mean little.",
 ]
-validation = "Zig-zags with 2 to 50 vertices of fixtures/fit/poly-v1 (make_poly_fixtures.py), in space, in a plane and with given ends, with 2 um noise, against least-squares polylines in 60-digit Decimal from differences: vertices within a millionth of their standard uncertainty. No reference data of a national institute is known [unverified]: reference basis none."
+validation = "Zig-zags with 2 to 50 vertices of fixtures/fit/poly-v1 (make_poly_fixtures.py), in space, in a plane and with given ends, with 2 um noise, against least-squares polylines in 60-digit Decimal from differences: vertices within a millionth of their standard uncertainty. Random profiles with segments of 1 to 200 mm and 3 to 1000 points: never worse than the planted polyline (tests/ls_poly.rs). No reference data of a national institute is known [unverified]: reference basis none."
 "#,
     r#"# Spec card (KRN.LSQ.PLAN2D.RECT). Cite designators and clause numbers only; never paste standards text.
 id = "fit.rectangle.ls@1.0.0"

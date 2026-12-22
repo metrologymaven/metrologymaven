@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering::Relaxed;
 
 use fid_fit::contract::{encode, Constraint, Fit, FitError, FitParams, Method, PointsView, Weights};
 use fid_fit::ls_poly::{fit_polyline, polyline_command_row, PolyFit, PolyOptions, PolylineLs};
@@ -198,7 +199,9 @@ fn refusals() {
     let code = |p: &[V3], o: PolyOptions| run(p, &o).unwrap_err();
     for k in [21, 25, 40, 41, 1000] {
         let e = code(&p, PolyOptions::new(k));
-        assert!(matches!(e, FitError::UnderSampled { segment, required: 2, .. } if segment < k - 1), "{k}: {e}");
+        // Of 40 points 21 vertices leave two for the last segment, which needs four for its two vertices.
+        let (at, least, left) = if k == 21 { (19, 4, 2) } else { (20, 2, 0) };
+        assert_eq!(e, FitError::UnderSampled { segment: at, required: least, actual: left }, "{k}");
     }
     let one = PolyOptions::new(5);
     for (o, field) in [
@@ -206,6 +209,9 @@ fn refusals() {
         (PolyOptions::new(1025), "polyline.vertices"),
         (PolyOptions { first: Some([0.0, f64::NAN, 0.0]), ..one }, "polyline.first"),
         (PolyOptions { last: Some([f64::INFINITY, 0.0, 0.0]), ..one }, "polyline.last"),
+        (PolyOptions { first: Some([1e6, 0.0, 0.0]), ..one }, "polyline.first"),
+        (PolyOptions { last: Some([0.0, -1e308, 0.0]), ..one }, "polyline.last"),
+        (PolyOptions { first: Some([0.1; 3]), last: Some([0.1; 3]), ..PolyOptions::new(2) }, "polyline.last"),
         (PolyOptions { order_tol_m: -1.0, ..one }, "polyline.order_tol_m"),
         (PolyOptions { order_tol_m: f64::NAN, ..one }, "polyline.order_tol_m"),
     ] {
@@ -293,6 +299,96 @@ fn random_profiles() {
             assert_eq!(run(&p, &options).unwrap_err().code(), "not_ordered", "{low} {trial}");
         }
     }
+}
+
+/// Segments with very different lengths and numbers of points, among them short ones with few points between long ones:
+/// the planted polyline is found, or a better one.
+#[test]
+fn uneven_segments() {
+    let mut rng = Rng(5);
+    let misfit = |p: &[V3], v: &[V3]| {
+        let far = |p: V3, a: V3, b: V3| {
+            let (e, w): (V3, V3) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| p[i] - a[i]));
+            let t = (w.iter().zip(&e).map(|(a, b)| a * b).sum::<f64>() / dist(a, b).powi(2)).clamp(0.0, 1.0);
+            dist(w, e.map(|x| t * x)).powi(2)
+        };
+        let least = |p: &V3| v.windows(2).map(|w| far(*p, w[0], w[1])).fold(f64::INFINITY, f64::min);
+        (p.iter().map(least).sum::<f64>() / p.len() as f64).sqrt()
+    };
+    // The step of half a millimetre with three points.
+    let step = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 5e-4, 0.0], [2.0, 5e-4, 0.0], [2.0, 1.0, 0.0]];
+    let mut all = Vec::new();
+    for n in [100, 500, 1000] {
+        all.push((step.to_vec(), vec![n, 3, n, n]));
+    }
+    // Lengths from 1 to 200 mm.
+    for (k, low, more, count) in [(20, 20, 20, 30), (50, 20, 20, 30), (20, 8, 8, 30), (20, 5, 295, 10)] {
+        for _ in 0..count {
+            let (mut v, mut turn, mut per) = (vec![[0.0f64; 3]], 0.0f64, Vec::new());
+            for j in 0..k - 1 {
+                let before = turn;
+                while (turn - before).abs() < 0.3 {
+                    turn = 1.2 * rng.next();
+                }
+                let l = 1e-3 * 200f64.powf(0.5 * (rng.next() + 1.0));
+                v.push([v[j][0] + l * turn.cos(), v[j][1] + l * turn.sin(), 0.0]);
+                per.push(low + (0.5 * f64::from(more) * (rng.next() + 1.0)) as usize);
+            }
+            all.push((v, per));
+        }
+    }
+    for (at, (v, per)) in all.iter().enumerate() {
+        let mut p = Vec::new();
+        for (w, n) in v.windows(2).zip(per) {
+            p.extend(along(w, *n, 0.0).iter().map(|q| [q[0] + 2e-6 * rng.next(), q[1] + 2e-6 * rng.next(), 0.0]));
+        }
+        let m = run(&p, &PolyOptions::new(v.len())).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let planted = misfit(&p, v);
+        assert!(m.result.stats.rms <= 1.001 * planted, "{at}: {:e} {planted:e}", m.result.stats.rms);
+    }
+}
+
+/// Small steps back add up, a scan in the other direction does not match given ends, and points in no order at all are
+/// refused before anything is solved.
+#[test]
+fn disorder() {
+    let v = [[0.0; 3], [0.1, 0.0, 0.0]];
+    let there = along(&v, 2000, 1e-6);
+    let options = PolyOptions::new(2);
+    assert!(run(&there, &options).unwrap().backward_m < 1e-4);
+    // Out and back again, each step within the tolerance.
+    let mut both = there.clone();
+    both.extend(there.iter().rev());
+    assert_eq!(run(&both, &options).unwrap_err().code(), "not_ordered");
+    let turned = PolyOptions { first: Some(v[1]), last: Some(v[0]), ..options };
+    assert_eq!(run(&there, &turned).unwrap_err().code(), "not_ordered");
+    // Shuffled.
+    let mut rng = Rng(3);
+    let mut p = along(&stairs(300, 0.01), 60, 2e-6);
+    for i in (1..p.len()).rev() {
+        p.swap(i, (0.5 * (rng.next() + 1.0) * (i + 1) as f64) as usize);
+    }
+    let t = std::time::Instant::now();
+    assert_eq!(run(&p, &PolyOptions::new(300)).unwrap_err().code(), "not_ordered");
+    println!("{:?}", t.elapsed());
+}
+
+/// A fit that nobody wants any more ends.
+#[test]
+fn cancelled() {
+    let xyz = view(&along(&stairs(9, 0.02), 40, 2e-6));
+    let pts = PointsView::new(&xyz, None).unwrap();
+    for after in [0, 1, 5] {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let stop = || asked.fetch_add(1, Relaxed) >= after;
+        let e = fit_polyline(&pts.asking(&stop), &ls(), &PolyOptions::new(9)).unwrap_err();
+        assert_eq!((e, asked.load(Relaxed)), (FitError::Cancelled, after + 1));
+    }
+    let never = || false;
+    assert_eq!(
+        fit_polyline(&pts.asking(&never), &ls(), &PolyOptions::new(9)),
+        fit_polyline(&pts, &ls(), &PolyOptions::new(9))
+    );
 }
 
 #[test]

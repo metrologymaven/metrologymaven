@@ -3,7 +3,7 @@
 //!
 //! | member | what |
 //! |---|---|
-//! | `place` | `shift` (two coordinates in `frame`) and `turn` (radians) that take the given curve to its place, and `covered`, the part of its length that is near a point |
+//! | `place` | `shift` (two coordinates in `frame`) and `turn` (radians) that take the given curve to its place; `covered`, the part of its length that is near a point; and `loose`, whether the curve can move along itself, so that the place is one of many (values from before that have no `loose`) |
 //! | `params.curve` | `nominal`, the point set whose points in their order are the corners of the curve, with its digest; `closed`; `placement`, `free` or `fixed`; `gate` and `min_covered` |
 //!
 //! The corners are projected onto the plane of the fit. The feature is the placed curve, corner by corner.
@@ -52,6 +52,7 @@ pub(crate) struct Place {
     shift: [f64; 2],
     turn: f64,
     covered: f64,
+    loose: bool,
 }
 
 impl Profile {
@@ -87,7 +88,7 @@ impl Profile {
         };
         let nominal = Nominal { corners: self.corners.iter().map(flat).collect(), closed: self.closed };
         let m = fit_mz_curve(pts, params, &nominal, &self.options, seed)?;
-        let place = Place { shift: m.shift, turn: m.turn, covered: m.coverage };
+        let place = Place { shift: m.shift, turn: m.turn, covered: m.coverage, loose: m.loose };
         let (result, flag) = with_flag(m)?;
         Ok((result, flag, place))
     }
@@ -109,13 +110,29 @@ impl Profile {
 
 /// The member `place`.
 pub(crate) fn member(p: &Place) -> CValue {
-    obj([("covered", num(p.covered)), ("shift", nums(&p.shift)), ("turn", num(p.turn))])
+    obj([
+        ("covered", num(p.covered)),
+        ("loose", CValue::Bool(p.loose)),
+        ("shift", nums(&p.shift)),
+        ("turn", num(p.turn)),
+    ])
 }
 
 /// Checks `place` of a stored value whose feature is `f`, and `params.curve`.
 pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<(), TreeError> {
     let FittedFeature::Polyline { vertices } = f else { return Err(wrong("the feature is no curve")) };
-    let place = exactly(o.get("place"), "place", &["covered", "shift", "turn"])?;
+    let mut keys = vec!["covered", "shift", "turn"];
+    let loose = match o.get("place") {
+        // Such curves were refused before there was this member.
+        Some(CValue::Obj(p)) if !p.contains_key("loose") => false,
+        Some(CValue::Obj(p)) => {
+            keys.push("loose");
+            let Some(CValue::Bool(loose)) = p.get("loose") else { return Err(wrong("loose is not true or false")) };
+            *loose
+        }
+        _ => return Err(wrong("place is not an object")),
+    };
+    let place = exactly(o.get("place"), "place", &keys)?;
     let (shift, turn) = (vector::<2>(place, "shift")?, number(place, "turn")?);
     let keys = ["closed", "gate", "min_covered", "nominal", "placement"];
     let given = exactly(params.get("curve"), "params.curve", &keys)?;
@@ -136,7 +153,7 @@ pub(crate) fn check(f: &FittedFeature, o: &Members, params: &Members) -> Result<
     }
     match text(given, "placement")? {
         "free" if (-PI..=PI).contains(&turn) => Ok(()),
-        "fixed" if (shift, turn) == ([0.0; 2], 0.0) => Ok(()),
+        "fixed" if (shift, turn, loose) == ([0.0; 2], 0.0, false) => Ok(()),
         _ => Err(wrong("the curve is not where it was given")),
     }
 }
@@ -176,6 +193,7 @@ pub(crate) fn result() -> (&'static str, CValue) {
     let shift = "Shift of the curve in `frame`, after the turn about its origin.";
     let all = vec![
         ("covered", saying(ratio(), "Part of the length of the curve that is within `gate` of a point.")),
+        ("loose", described("boolean", "The curve can move along itself, such as a line or a circle: `zone_width` holds, and the place is one of many that are as good, so do not use it.")),
         ("shift", coordinates(2.0, length(), shift)),
         ("turn", saying(angle(), "Turn of the curve from u to v.")),
     ];
@@ -185,6 +203,6 @@ pub(crate) fn result() -> (&'static str, CValue) {
 pub(crate) fn words() -> (&'static str, &'static str) {
     (
         "Minimum zone of a profile in a plane",
-        "Projects a point set onto a plane and finds the place of a nominal curve in it at which the narrowest even band about the curve holds the points: `zone_width`. Form alone, without datums; with `placement` fixed the curve stays and the band about it is measured.",
+        "Projects a point set onto a plane and finds the place of a nominal curve in it at which the narrowest even band about the curve holds the points: `zone_width`. Form alone, without datums; with `placement` fixed the curve stays and the band about it is measured. A curve and points in the ten thousands, or a curve of many alike parts, can take minutes; the call can be cancelled.",
     )
 }
