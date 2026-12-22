@@ -7,7 +7,7 @@ use fid_geo_frame::{Transform, XformError};
 use fid_geo_index::PointTree;
 use fid_geo_nurbs::Surface as _;
 use fid_geo_types::FrameRef;
-use fid_scan_cmp::dev::{deviation, deviation_vector, DevParams, DevResult};
+use fid_scan_cmp::dev::{deviation, deviation_vector, DevParams, DevResult, NoMatchReason};
 use fid_scan_cmp::Method;
 
 type V3 = [f64; 3];
@@ -32,6 +32,8 @@ pub struct Probe {
 const NOMINAL_ANGLE: f64 = std::f64::consts::PI / 36.;
 /// How far a projected place may still be from the nominal, in metres.
 const ON_NOMINAL: f64 = 1e-9;
+/// Most steps to get there.
+const STEPS: u32 = 20;
 
 fn invalid() -> Error {
     Error::new("scan.cmp.invalid_parameter")
@@ -84,14 +86,25 @@ impl Project {
             };
             let place = |&(at, direction): &(V3, V3)| {
                 let offset = distance(at)?;
-                let step = deviation_vector(at, direction, surface, &near(Method::Normal, NOMINAL_ANGLE))
-                    .map_err(failed)?
-                    .map_err(|_| off("the direction is not the normal of the nominal there"))?;
-                let moved = std::array::from_fn(|k| at[k] + step[k]);
-                if distance(moved)? > ON_NOMINAL {
-                    return Err(off("the position has no foot on the nominal"));
+                let mut moved = at;
+                // On a curved nominal every step only reaches the plane that touches it.
+                for _ in 0..STEPS {
+                    let step = deviation_vector(moved, direction, surface, &near(Method::Normal, NOMINAL_ANGLE))
+                        .map_err(failed)?
+                        .map_err(|why| {
+                            off(match why {
+                                NoMatchReason::Angle => "the direction is not the normal of the nominal there",
+                                NoMatchReason::OffEdge => "the position is beside the rim of the nominal",
+                                NoMatchReason::NoSide => "the nominal has no normal there",
+                                NoMatchReason::BeyondDistance => "the position moves away from the nominal",
+                            })
+                        })?;
+                    moved = std::array::from_fn(|k| moved[k] + step[k]);
+                    if distance(moved)? <= ON_NOMINAL {
+                        return Ok((moved, offset));
+                    }
                 }
-                Ok((moved, offset))
+                Err(off("the line along the direction does not meet the nominal close to the position"))
             };
             places.iter().map(place).collect()
         })

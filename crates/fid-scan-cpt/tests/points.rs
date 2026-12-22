@@ -1264,3 +1264,28 @@ fn a_high_point_is_found_through_a_registration() {
     assert_eq!(string(field(worst, "point")), format!("{}:{}", id(3), 60 * 121 + 60));
     assert!((num(field(worst, "deviation")) - 0.0003).abs() < 1e-5, "{worst:?}");
 }
+
+/// On a curved face a typed place reaches the nominal along its direction, and a refusal says why.
+#[test]
+fn a_place_beside_a_cylinder_is_put_on_it() {
+    for put in [same, turned] {
+        let mut p = Project::default();
+        let body = cylinder_body(0.005, 0.02, put);
+        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
+        let mut w = World::new(p);
+        let mut at = |out: f64, tilt: f64| {
+            let (s, c) = 1.1f64.sin_cos();
+            let (ts, tc) = (1.1 + tilt.to_radians()).sin_cos();
+            let place = place(put([(0.005 + out) * c, (0.005 + out) * s, 0.007]), put([tc, ts, 0.]));
+            w.run(&format!("{place} {TOLERANCE}"))
+        };
+        for tilt in [0., 4.] {
+            let out = at(0.00005, tilt).unwrap();
+            assert!((num(field(&out, "offset")) - 0.00005).abs() < 1e-9);
+        }
+        let e = at(0.00005, 7.).unwrap_err();
+        assert!(e.code() == "scan.cmp.off_nominal" && e.to_string().contains("not the normal"), "{e}");
+        let e = at(0.0002, 0.).unwrap_err();
+        assert!(e.code() == "scan.cmp.off_nominal" && e.to_string().contains("more than"), "{e}");
+    }
+}
