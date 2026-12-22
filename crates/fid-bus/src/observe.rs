@@ -23,6 +23,8 @@ pub const OBSERVATIONS_LIMIT: &str = "observations.limit";
 pub const RESULTS_LIMIT: &str = "results.limit";
 /// The gap of a call whose record does not fit in its entry. The record holds nothing else.
 pub const RECORD_LIMIT: &str = "record.limit";
+/// Gap: the entry holds the arguments in another form ([`crate::handler::Handler::kept_params`]).
+pub const KEPT_ARGUMENTS: &str = "arguments.kept";
 /// The gap of `egress.send@1`: what the other machine answered.
 pub const EGRESS_RESPONSE: &str = "egress.response";
 /// The observation kind of the ID that the bus gives a pending request.

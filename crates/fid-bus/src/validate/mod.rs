@@ -624,6 +624,11 @@ impl Validated {
         &self.entry_params
     }
 
+    /// Puts `kept` in place of the entry's arguments.
+    pub(crate) fn keep(&mut self, def: &CommandDef, kept: CValue) {
+        self.entry_params = crate::policy::fs::kept_params(def, kept);
+    }
+
     /// Each normalised literal, in document order.
     pub fn literals(&self) -> &[NormalisedParam] {
         &self.literals

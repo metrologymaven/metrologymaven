@@ -138,7 +138,7 @@ use crate::handler::{
     effects_check, own_entry, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType,
     ExecCaps, HandlerCtx, HandlerError, HandlerSet, StateView,
 };
-use crate::observe::{CallRecord, EGRESS_RESPONSE, REQUEST_ID_KIND};
+use crate::observe::{CallRecord, EGRESS_RESPONSE, KEPT_ARGUMENTS, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::{check_paths, has_raw_path, no_full_paths};
 use crate::policy::projection::{
@@ -1941,20 +1941,26 @@ impl Bus {
         let def = resolved.def();
         // 2. validate
         self.enter(at, Stage::Validate)?;
-        let validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
+        let mut validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
         let read = is_read(def.side_effect);
+        // The handler may keep less of its arguments in the journal (D-110).
+        let kept = self.handle.handlers.kept_params(inv.command.as_str(), validated.params());
+        let shortened = kept.is_some();
+        if let Some(kept) = kept {
+            validated.keep(def, kept);
+        }
         if read {
             read_envelope(inv)?;
         }
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
         check_paths(&derived, def, &inv.params, self.recorded)?;
-        if inv.idempotency_key.is_some() && has_raw_path(def, &inv.params) {
+        if inv.idempotency_key.is_some() && (shortened || has_raw_path(def, &inv.params)) {
             // The project keeps the name of the file only, so another file of that name would pass for a
             // retry (D-110).
             return Err(BusError::Validation(
                 ValidationReason::Schema,
-                Detail::new("an idempotency key needs a handle below an approved root, not a path"),
+                Detail::new("an idempotency key needs arguments that the journal keeps whole, not a path"),
             ));
         }
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
@@ -2000,6 +2006,11 @@ impl Bus {
                 authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
+                Decision::File(_) if shortened => {
+                    // Whoever approves it could not see what it does, nor could it be run.
+                    let why = "a request cannot hold arguments that the journal does not keep whole";
+                    return Err(BusError::Validation(ValidationReason::Schema, Detail::new(why)));
+                }
                 Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
                 Decision::RunApproved(a) => {
                     let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
@@ -2022,6 +2033,9 @@ impl Bus {
         resolved.check_preconditions(validated.params(), call.roots)?;
         let seed = self.handle.env.seed();
         let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?;
+        if shortened {
+            ctx.record().gap(KEPT_ARGUMENTS)?;
+        }
         running.set(Some(ctx.clone()));
         // 5. route
         let target = if read {
@@ -2237,7 +2251,7 @@ impl Bus {
                 if let Some(entry) = committed {
                     return Ok(CommandResult::Done { result, events, entry: Some(entry), activity: None });
                 }
-                no_full_paths(def, &inv.params, &events, ctx.record())?;
+                no_full_paths(def, &inv.params, validated.entry_params(), &events, ctx.record())?;
                 if unchanged {
                     return Ok(if inv.dry_run {
                         CommandResult::DryRun { events }

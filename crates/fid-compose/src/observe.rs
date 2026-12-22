@@ -238,6 +238,10 @@ impl Handler for Observed {
         self.handler.unchanged(result)
     }
 
+    fn kept_params(&self, params: &ValidParams) -> Option<CValue> {
+        self.handler.kept_params(params)
+    }
+
     fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
         self.handler.ahead(params, ctx)
     }

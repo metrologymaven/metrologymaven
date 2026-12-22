@@ -314,7 +314,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, true)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, events) = checked.into_parts();
-                no_full_paths(&def, &inv.params, &events, commit_ctx.record())?;
+                no_full_paths(&def, &inv.params, validated.entry_params(), &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }
@@ -401,7 +401,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, read)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, mut events) = checked.into_parts();
-                no_full_paths(&def, &inv.params, &events, commit_ctx.record())?;
+                no_full_paths(&def, &inv.params, validated.entry_params(), &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }

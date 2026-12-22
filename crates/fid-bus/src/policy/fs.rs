@@ -881,11 +881,18 @@ pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
 pub(crate) fn no_full_paths(
     def: &CommandDef,
     params: &CValue,
+    kept: &CValue,
     events: &[Event],
     record: &CallRecord,
 ) -> Result<(), BusError> {
     let mut wanted = BTreeSet::new();
-    for (_, path) in raw_paths(def, params) {
+    let mut left_out = Vec::new();
+    folders_in(params, &mut |path| {
+        if !holds(kept, path) {
+            left_out.push((String::new(), path.to_string()));
+        }
+    });
+    for (_, path) in raw_paths(def, params).into_iter().chain(left_out) {
         // What a replay passes names no file.
         if path.starts_with(FILE_LABEL) {
             continue;
@@ -907,7 +914,7 @@ pub(crate) fn no_full_paths(
         return Ok(());
     }
     let paths = path_like_params(def);
-    let typed = |text: &str| match params {
+    let typed = |text: &str| match kept {
         CValue::Obj(all) => all.iter().any(|(name, value)| !paths.contains(name) && holds(value, text)),
         _ => false,
     };
@@ -920,6 +927,16 @@ pub(crate) fn no_full_paths(
         }
     }
     Ok(())
+}
+
+/// Gives every string in `value` that is a whole path to `found`.
+fn folders_in(value: &CValue, found: &mut dyn FnMut(&str)) {
+    match value {
+        CValue::Str(s) if s.contains(['/', '\\']) && !is_handle(s) && Path::new(s).is_absolute() => found(s),
+        CValue::Arr(items) => items.iter().for_each(|v| folders_in(v, found)),
+        CValue::Obj(o) => o.values().for_each(|v| folders_in(v, found)),
+        _ => {}
+    }
 }
 
 /// Whether a string in `value`, or a name of a member, contains `text`.

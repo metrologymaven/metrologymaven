@@ -999,6 +999,15 @@ pub trait Handler: Send + Sync {
         false
     }
 
+    /// What a journal entry keeps of `params` in place of them, for a command whose arguments hold what no
+    /// journal may, where only their values tell it: a setting whose value is a path of the computer
+    /// (D-110). `None` keeps them as they are, but for the paths that the registry marks. The bus then takes
+    /// no idempotency key and files no request, looks for the paths that are left out in the events, and
+    /// notes in the entry that its arguments are not whole, so no replay runs it.
+    fn kept_params(&self, _params: &ValidParams) -> Option<CValue> {
+        None
+    }
+
     /// Does what must not wait until the command has its turn to write on the branch, such as asking a
     /// job to stop whose own command holds the branch (D-093, 8). The bus calls it once per call of a
     /// commit class, after the preconditions, and never for a dry run, a filed
@@ -1381,6 +1390,11 @@ impl HandlerSet {
         for ((name, major), entry) in &mut self.map {
             entry.handler = wrap(&format!("{name}@{major}"), Arc::clone(&entry.handler));
         }
+    }
+
+    /// [`Handler::kept_params`] of the command `id`.
+    pub(crate) fn kept_params(&self, id: &str, params: &ValidParams) -> Option<CValue> {
+        self.entry(id).ok()?.handler.kept_params(params)
     }
 
     fn entry(&self, id: &str) -> Result<&Entry, BusError> {

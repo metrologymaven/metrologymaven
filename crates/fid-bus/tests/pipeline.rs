@@ -3498,6 +3498,14 @@ fn only_the_listed_commands_append_their_own_entry() {
 /// Puts what its parameter `says` in its event. It has read a file with the bytes in `file`.
 struct Tells(Mutex<(String, Vec<u8>)>);
 
+impl Tells {
+    /// A parameter `note` stays out of the journal.
+    fn without_note(params: &ValidParams) -> Option<CValue> {
+        let mut kept = obj(params.value()).clone();
+        kept.remove("note").map(|_| CValue::Obj(kept))
+    }
+}
+
 impl Handler for Tells {
     fn run(&self, _: &dyn StateView, _: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         let (says, file) = self.0.lock().unwrap().clone();
@@ -3522,8 +3530,9 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     let given = dir.p("link").join("jane").join("a.csv");
     let path = given.to_str().unwrap();
 
-    let schema =
-        json(r#"{"type":"object","properties":{"source":{"type":"string","path_like":true}},"required":["source"]}"#);
+    let schema = json(
+        r#"{"type":"object","properties":{"note":{"type":"string"},"source":{"type":"string","path_like":true}},"required":["source"]}"#,
+    );
     let def =
         synthetic_def("test.import", "W2", "read_root", "none", &["Imported"], schema, json(r#"{"type":"object"}"#));
     let table = CommandTable::build(MANIFEST, vec![def.clone()], Catalogue::geo_frame().unwrap(), &ContextTypes::new())
@@ -3534,12 +3543,15 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         fn run(&self, v: &dyn StateView, p: &ValidParams, c: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
             self.0.run(v, p, c)
         }
+        fn kept_params(&self, params: &ValidParams) -> Option<CValue> {
+            Tells::without_note(params)
+        }
     }
     let mut handlers = HandlerSet::new();
     handlers.register(def, Box::new(Shared(Arc::clone(&handler)))).unwrap();
     let (location, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
     let journal = Arc::new(Journal::open(location, lock, STREAM).unwrap());
-    let bus = Bus::new(BusParts {
+    let mut bus = Bus::new(BusParts {
         table: Arc::new(table),
         handlers,
         router: Arc::new(router(MAIN)),
@@ -3549,10 +3561,15 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         stream: STREAM.to_string(),
         manifests: manifests(),
     });
+    bus.set_replay_context(Default::default());
     let mut sessions = SessionTable::new();
     let gui = channel(&mut sessions, "gui", "alice");
+    let note = Mutex::new(None::<String>);
     let run = |source: &str, key: Option<&str>| {
-        let params = CValue::Obj([("source".to_string(), CValue::Str(source.to_string()))].into());
+        let mut params: std::collections::BTreeMap<_, _> =
+            [("source".to_string(), CValue::Str(source.to_string()))].into();
+        params.extend(note.lock().unwrap().clone().map(|n| ("note".to_string(), CValue::Str(n))));
+        let params = CValue::Obj(params);
         let mut inv = Invocation::new(cid("test.import@1"), params);
         inv.idempotency_key = key.map(str::to_string);
         let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap_or(fid_journal::GENESIS_PREV);
@@ -3575,6 +3592,26 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     done(run("root:src/a.csv", Some("k")).unwrap());
     assert_err(run("file:a.csv", None), "policy", "bad_handle");
 
+    // What a handler leaves out of its arguments: no key, no path of it in an event, and a gap.
+    *note.lock().unwrap() = Some(path.to_string());
+    assert_err(run("root:src/a.csv", Some("other")), "validation", "schema");
+    *handler.0.lock().unwrap() = (format!("in {}", given.parent().unwrap().to_str().unwrap()), Vec::new());
+    assert_err(run("root:src/a.csv", None), "internal", "invariant_violated");
+    *handler.0.lock().unwrap() = ("a.csv".to_string(), Vec::new());
+    done(run("root:src/b.csv", None).unwrap());
+    let mut last = None;
+    journal
+        .for_each_verified_entry::<()>(|e| {
+            last = Some(e);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    let last = last.unwrap();
+    assert!(!format!("{:?}", last.payload().values).contains("jane"));
+    let record = fid_journal::ReplayRecord::from_value(&last.payload().values[&fid_journal::Field::Replay]).unwrap();
+    assert!(record.gaps.contains("arguments.kept"), "{record:?}");
+
     let mut kept = Vec::new();
     journal
         .for_each_verified_entry::<()>(|e| {
@@ -3583,5 +3620,5 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(kept, ["file:a.csv", "file:a.csv", "root:src/a.csv"]);
+    assert_eq!(kept, ["file:a.csv", "file:a.csv", "root:src/a.csv", "root:src/b.csv"]);
 }
