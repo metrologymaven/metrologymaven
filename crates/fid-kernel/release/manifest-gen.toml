@@ -74,6 +74,11 @@ crate = "fid-fit"
 card = "../../fid-fit/cards/fit.cone.ls@1.0.0.toml"
 
 [[algorithm]]
+id = "fit.cone.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cone.mz@1.0.0.toml"
+
+[[algorithm]]
 id = "fit.cylinder.ls@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.cylinder.ls@1.0.0.toml"
@@ -92,6 +97,11 @@ card = "../../fid-fit/cards/fit.cylinder.mz@1.0.0.toml"
 id = "fit.ellipse.ls@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.ellipse.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.ellipse.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.ellipse.mz@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.line2.ls@1.0.0"
@@ -134,9 +144,19 @@ crate = "fid-fit"
 card = "../../fid-fit/cards/fit.rectangle.ls@1.0.0.toml"
 
 [[algorithm]]
+id = "fit.rectangle.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.rectangle.mz@1.0.0.toml"
+
+[[algorithm]]
 id = "fit.slot.ls@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.slot.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.slot.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.slot.mz@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.sphere.ls@1.0.0"

@@ -7,7 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::{
-    init, ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph,
+    init, ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_cyl, mz_ell, mz_flat,
+    mz_line3, mz_plan, mz_sph,
 };
 use fid_solv::cert::CertKind;
 use fid_solv::nlls::NllsConfig;
@@ -30,6 +31,8 @@ fn settings_outside_the_call() {
         format!("{:?}", ls_rect::RectangleLs::default()),
         format!("{:?}", mz_circ::MzCircle2Params::default()),
         format!("{:?}", mz_line3::MzLine3Params::default()),
+        format!("{:?}", mz_cone::MzConeOptions::default()),
+        format!("{:?}", mz_ell::MzEllipseOptions::default()),
         // The zone fits and the circumscribed cylinder.
         format!("{:?}", SeqConfig::new(CertKind::Zone)),
         // Inside the zone fits of circles and cylinders, whatever the call has for `nlls`.
@@ -46,6 +49,9 @@ fn settings_outside_the_call() {
         mcc_cvx: CONE_MAX OUTSIDE_REL MAX_EXCHANGES GAP_TOL INSIDE_TOL;
         mz_circ: STREAM AGREE_TOL SIDE_TOL VORONOI_AGREE_TOL;
         mz_cyl: MIN_ASPECT FORM_FLOOR GLOBAL_REL_TOL GLOBAL_ABS_TOL MAX_GAP SIDE_TOL;
+        mz_cone: FORM_FLOOR;
+        mz_ell: FORM_FLOOR;
+        mz_plan: FORM_FLOOR STARTS MAX_GAP;
         mz_flat: SIDE_TOL GLOBAL_TOL PLANE_DIRECT_MAX LINE_DIRECT_MAX;
         mz_line3: GAP ROUNDING FINE_GAP FINE_WORK MAX_RESTARTS;
         mz_sph: DEFAULT_STARTS STREAM AGREE_TOL SIDE_TOL EXACT_REL WORKING_ALL WORKING_ADD WORKING_CAP GAP GAP_FLOOR MAX_RESCUES;
@@ -57,6 +63,8 @@ fn settings_outside_the_call() {
         "RectangleLs { corner: Sharp }",
         "MzCircle2Params { starts: 4, seq: None }",
         "MzLine3Params { aspect_min: 2.0 }",
+        "MzConeOptions { fixed_half_angle: None, starts: 7 }",
+        "MzEllipseOptions { ratio_tol: 0.001, starts: 7 }",
         "SeqConfig { max_iter: 100, stable_iters: 3, step_tol_rel: 1e-12, decrease_tol_rel: 1e-9, boundary_tol_rel: 1e-6, radius_0: 1.0, radius_min: 9.094947017729282e-13, radius_max: 1024.0, thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, kind: Zone, cert: CertConfig { thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, recomp: RecompConfig { rel_tol: 8.881784197001252e-16, cond_max: 1000000000000.0, gn_steps: 8 }, kkt: KktTolerances { tol_p: 1e-9, tol_d: 1e-9, tol_s: 1e-9, tol_c: 1e-9, rank_tol: 8.881784197001252e-16 } } }",
         "NllsConfig { method: LevenbergMarquardt, max_iter: 200, tol_grad: 1e-10, tol_step: 1e-12, tol_cost: 1e-14, cond_limit: 1000000000000.0, rank_tol: 1e-12, lm_tau: 0.001 }",
         "init: DEFAULT_COUNT=8",
@@ -67,6 +75,9 @@ fn settings_outside_the_call() {
         "mcc_cvx: CONE_MAX=256 OUTSIDE_REL=3.552713678800501e-15 MAX_EXCHANGES=10000 GAP_TOL=1e-12 INSIDE_TOL=1e-12",
         "mz_circ: STREAM=5 AGREE_TOL=1e-9 SIDE_TOL=1e-11 VORONOI_AGREE_TOL=1e-9",
         "mz_cyl: MIN_ASPECT=0.01 FORM_FLOOR=1e-12 GLOBAL_REL_TOL=0.0001 GLOBAL_ABS_TOL=1e-12 MAX_GAP=0.01 SIDE_TOL=1e-11",
+        "mz_cone: FORM_FLOOR=1e-12",
+        "mz_ell: FORM_FLOOR=1e-12",
+        "mz_plan: FORM_FLOOR=1e-12 STARTS=7 MAX_GAP=0.01",
         "mz_flat: SIDE_TOL=1e-11 GLOBAL_TOL=1e-11 PLANE_DIRECT_MAX=2048 LINE_DIRECT_MAX=2048",
         "mz_line3: GAP=0.01 ROUNDING=1e-15 FINE_GAP=1e-6 FINE_WORK=(4096, 64) MAX_RESTARTS=20",
         "mz_sph: DEFAULT_STARTS=4 STREAM=6 AGREE_TOL=1e-9 SIDE_TOL=1e-11 EXACT_REL=5.684341886080802e-14 WORKING_ALL=1024 WORKING_ADD=64 WORKING_CAP=8192 GAP=1e-6 GAP_FLOOR=5.684341886080802e-14 MAX_RESCUES=8",

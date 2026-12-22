@@ -303,6 +303,80 @@ fn slots_and_rectangles_are_those_of_the_reference() {
     assert_eq!((good, bad), (20, 7));
 }
 
+/// KRN.MZ.EXT.CONE AC-1 and AC-2, .PLAN and .ELL on a project: the planted zones
+/// (`make_mz_ext_fixtures.py`, written without the Rust code), one event each, the same bits again, and
+/// nothing for a sector that is too narrow or a side without points.
+#[test]
+fn planted_zones_of_cones_and_outlines() {
+    let base = temp_dir("fit-mz-ext");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let up = ("plane_normal", nums(&[0.0, 0.0, 1.0]));
+    let mut made = Vec::new();
+    for set in ["mz-cone-v1", "mz-plan-v1", "mz-ell-v1"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit").join(set).join("cases.txt");
+        for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+            let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+            let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+            let name = format!("{set} {}", case.lines().next().unwrap());
+            let points: Vec<[f64; 3]> =
+                hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+            let id = given(&mut t, &name, &points);
+            let fixed = of("fixed").map(|x| CValue::Num(hex(x)[0]));
+            let (command, key) = match of("kind").unwrap() {
+                "cone" => ("mz_cone", "half_angle"),
+                "slot" => ("mz_slot", "width"),
+                "rect" => ("mz_rectangle", "corner_radius"),
+                _ => ("mz_ellipse", ""),
+            };
+            let mut more: Vec<_> = fixed.map(|x| (key, x)).into_iter().collect();
+            if command != "mz_cone" {
+                more.push(up.clone());
+            }
+            more.extend(of("corner").map(|c| ("corner", s(c))));
+            let before = journal_headers(&dir).len();
+            let result = fitted(fit(&mut t, command, &id, &more));
+            assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
+            let (got, want) = (numbers(&member(&result, &["zone_width"]))[0], hex(of("width").unwrap())[0]);
+            assert!((got - want).abs() < 1e-13, "{name}: {got} {want}");
+            assert_eq!(member(&result, &["local_optimum_only"]), CValue::Bool(false), "{name}");
+            let sharp = of("corner") == Some("sharp");
+            let words = if sharp { "proven to be the best one" } else { "not proven to be the best one" };
+            assert_eq!(member(&result, &["optimum"]), s(words), "{name}");
+            let again = fitted(fit(&mut t, command, &id, &more));
+            assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
+            made.push((command, id, more));
+        }
+    }
+    assert_eq!(made.len(), 24);
+    let before = journal_headers(&dir).len();
+    // A sixth of the cone, and no more than two thirds asked for.
+    let sector: Vec<[f64; 3]> = (0..200)
+        .map(|k| {
+            let (a, z) = (0.785 * f64::from(k % 20) / 19.0, 0.02 + 0.001 * f64::from(k / 20));
+            [0.5 * z * a.cos(), 0.5 * z * a.sin(), z + 1e-7 * f64::from(k % 7)]
+        })
+        .collect();
+    let id = given(&mut t, "sector", &sector);
+    let need = [("min_coverage", CValue::Num(std::f64::consts::FRAC_PI_2))];
+    let before = before + 1;
+    let (code, shown) = refused(fit(&mut t, "mz_cone", &id, &need));
+    assert!(code == ErrorCode::PreconditionFailed && shown.contains("insufficient_coverage"), "{shown}");
+    let mut open_side = Vec::new();
+    for k in 0..40 {
+        let x = f64::from(k) / 39.0;
+        open_side.extend([[0.04 * x, 0.0, 0.0], [0.04 * x, 0.02, 0.0], [0.0, 0.02 * x, 0.0]]);
+    }
+    let id = given(&mut t, "open side", &open_side);
+    let before = before + 1;
+    let (code, shown) = refused(fit(&mut t, "mz_rectangle", &id, &[up, ("corner", s("sharp"))]));
+    assert!(code == ErrorCode::PreconditionFailed && shown.contains("under_sampled"), "{shown}");
+    assert_eq!(journal_headers(&dir).len(), before);
+}
+
 /// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
 /// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
 /// nothing without a variant.

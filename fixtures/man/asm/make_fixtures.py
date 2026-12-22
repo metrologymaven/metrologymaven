@@ -140,6 +140,10 @@ CASES = [
     ("sphere-mz", "fit.sphere.mz@1.0.0", sphere, {}, 5),
     ("slot", "fit.slot.ls@1.0.0", slot, IN_PLANE, None),
     ("rectangle", "fit.rectangle.ls@1.0.0", rectangle, IN_PLANE, None),
+    ("cone-mz", "fit.cone.mz@1.0.0", cone, {}, 1),
+    ("ellipse-mz", "fit.ellipse.mz@1.0.0", ellipse, IN_PLANE, 1),
+    ("slot-mz", "fit.slot.mz@1.0.0", slot, IN_PLANE, None),
+    ("rectangle-mz", "fit.rectangle.mz@1.0.0", rectangle, IN_PLANE, None),
     # Refused, see REFUSED.
     ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
     ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),

@@ -1,0 +1,16 @@
+# Spec card (KRN.MZ.EXT.PLAN). Cite designators and clause numbers only; never paste standards text.
+id = "fit.rectangle.mz@1.0.0"
+title = "Minimum-zone rectangle in a plane"
+method = "The rectangle in the projection plane, with sharp or rounded corners, with the least maximum distance from the points, each from the nearest side or corner arc. For sharp corners a branch and bound over the direction finds the least width and proves it: at each direction no point is farther from the sides of the bounding box than the width. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: centre, direction, sides and a free corner radius. Starts: for sharp corners the rectangle of the best direction, otherwise the least-squares rectangle (fit.rectangle.ls) and seven places about it. Where the contacts leave the rectangle free, the one of that width with the least sum of squares is given."
+applicability = "A rectangle with enough points on every side and, with rounded corners, on every arc, as for fit.rectangle.ls. In the kernel table the corners are sharp."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Rounded corners: another rectangle can have a narrower zone, nothing rules it out, and starts that end at different widths set local_optimum_only. Sharp corners with points beyond a corner: the proven bound can be lower than the width; above 1 per cent local_optimum_only is set.",
+  "Often one side alone decides the width, and the others have play in the zone: one_segment says when; seldom is there a certificate.",
+  "A segment without enough points: under_sampled with its number.",
+]
+validation = "Planted zones of fixtures/fit/mz-plan-v1 (make_mz_ext_fixtures.py) in 60-digit Decimal: sharp corners, width within 3e-9 of itself; given and free corner radius with six and seven contacts, width within 2e-15 m, the shape within 1e-12 m. The bound over the direction against scans of 4000 directions. Random rectangles against a random walk with a distance formula of its own. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."

@@ -1,0 +1,504 @@
+//! Acceptance criteria of the spec nodes KRN.MZ.EXT.CONE, .PLAN and .ELL that need no command: planted
+//! zones from `fixtures/fit/make_mz_ext_fixtures.py`, refusals, and random parts against a random walk with
+//! distances of its own.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
+
+use std::collections::BTreeMap;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use fid_fit::contract::{encode, Fit, FitError, FitParams, FittedFeature, Method, PointsView, Weights};
+use fid_fit::ls_rect::Corner;
+use fid_fit::ls_slot::SlotOptions;
+use fid_fit::mz_cone::{fit_mz_cone, ConeMz, MzCone, MzConeOptions};
+use fid_fit::mz_ell::{fit_mz_ellipse, EllipseMz, MzEllipse, MzEllipseOptions};
+use fid_fit::mz_plan::{fit_mz_rectangle, fit_mz_slot, MzOutline, RectangleMz, SlotMz};
+use fid_testkit::Sha256Hasher;
+
+const CONES: &str = include_str!("../../../fixtures/fit/mz-cone-v1/cases.txt");
+const OUTLINES: &str = include_str!("../../../fixtures/fit/mz-plan-v1/cases.txt");
+const ELLIPSES: &str = include_str!("../../../fixtures/fit/mz-ell-v1/cases.txt");
+/// Largest difference of a width from the planted one, metres. The leaves ask for 1e-8 and 1e-9.
+const TOL: f64 = 2e-15;
+/// The same of a place, a length or an angle that the contacts fix.
+const PLACE: f64 = 1e-12;
+
+type Case = BTreeMap<String, String>;
+type V3 = [f64; 3];
+
+fn cases(text: &str) -> Vec<Case> {
+    let mut out = vec![Case::new()];
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        if line == "end" {
+            out.push(Case::new());
+            continue;
+        }
+        let (key, rest) = line.split_once(' ').unwrap();
+        out.last_mut().unwrap().insert(key.to_string(), rest.to_string());
+    }
+    out.pop();
+    out
+}
+
+fn hex(words: &str) -> Vec<f64> {
+    words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+}
+
+fn mz() -> FitParams {
+    FitParams::new(Method::MinimumZone)
+}
+
+fn fixed(c: &Case) -> Option<f64> {
+    c.get("fixed").map(|x| hex(x)[0])
+}
+
+fn cone(c: &Case) -> MzCone {
+    let xyz = hex(&c["points"]);
+    let options = MzConeOptions { fixed_half_angle: fixed(c), ..Default::default() };
+    fit_mz_cone(&PointsView::new(&xyz, None).unwrap(), &mz(), &options, Some(6)).unwrap()
+}
+
+fn outline(c: &Case) -> MzOutline {
+    let xyz = hex(&c["points"]);
+    let pts = PointsView::new(&xyz, None).unwrap();
+    if c["kind"] == "slot" {
+        return fit_mz_slot(&pts, &mz(), &SlotOptions { width: fixed(c), ..Default::default() }).unwrap();
+    }
+    let corner = match c["corner"].as_str() {
+        "sharp" => Corner::Sharp,
+        "free" => Corner::Free,
+        _ => Corner::Fixed(fixed(c).unwrap()),
+    };
+    fit_mz_rectangle(&pts, &mz(), corner).unwrap()
+}
+
+fn ellipse(c: &Case) -> MzEllipse {
+    let xyz = hex(&c["points"]);
+    fit_mz_ellipse(&PointsView::new(&xyz, None).unwrap(), &mz(), &MzEllipseOptions::default(), Some(8)).unwrap()
+}
+
+fn close(name: &str, got: &[f64], want: &[f64], tol: f64) {
+    assert_eq!(got.len(), want.len(), "{name}");
+    for (k, (a, b)) in got.iter().zip(want).enumerate() {
+        assert!((a - b).abs() <= tol, "{name} {k}: {a} {b} {:e}", a - b);
+    }
+}
+
+fn labels(l: &[fid_solv::cert::RowLabel]) -> String {
+    l.iter().map(|l| format!("{}:{}", l.point, l.side)).collect::<Vec<_>>().join(" ")
+}
+
+/// The width, the start and the contacts of a case.
+fn common(c: &Case, width: f64, start: f64, contacts: &[fid_solv::cert::RowLabel], certified: bool, residuals: &[f64]) {
+    let name = &c["case"];
+    // An answer that the contacts do not fix alone may be wider by some 1e-9 of the width (`cheb` step 6).
+    let room = if certified { TOL } else { TOL + 3e-9 * width };
+    close(name, &[width], &hex(&c["width"]), room);
+    assert!(width <= start + TOL, "{name}: the least-squares feature has {start}");
+    let most = residuals.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+    assert_eq!(width, 2.0 * most, "{name}");
+    if c["full"] == "1" {
+        assert_eq!(labels(contacts), c["contacts"], "{name}");
+        assert!(certified, "{name}");
+    }
+}
+
+fn sign(got: &[f64], want: &[f64]) -> f64 {
+    got.iter().zip(want).map(|(a, b)| a * b).sum::<f64>().signum()
+}
+
+#[test]
+fn planted_cones() {
+    let mut full = 0;
+    for c in cases(CONES) {
+        let (m, name) = (cone(&c), &c["case"]);
+        common(&c, m.width, m.start_width, &m.critical_points, m.certificate.is_some(), &m.residuals);
+        assert!(!m.local_optimum_only && m.agreed == m.starts && m.starts == 8, "{name}");
+        assert!(fixed(&c).is_none_or(|a| a == m.half_angle));
+        if c["full"] == "0" {
+            // Lobes: the least-squares cone of evenly spaced points is the planted one.
+            assert!(m.critical_points.len() >= 6, "{name}");
+        }
+        let r = hex(&c["ref"]);
+        close(name, &m.axis, &r[..3], PLACE);
+        close(name, &[m.half_angle], &r[6..], PLACE);
+        // The planted place on the axis.
+        let w: V3 = std::array::from_fn(|k| r[3 + k] - m.point[k]);
+        let along: f64 = (0..3).map(|k| w[k] * m.axis[k]).sum();
+        for k in 0..3 {
+            assert!((w[k] - along * m.axis[k]).abs() < PLACE, "{name}");
+        }
+        full += 1;
+    }
+    assert_eq!(full, 10);
+}
+
+#[test]
+fn planted_outlines() {
+    for c in cases(OUTLINES) {
+        let (m, name) = (outline(&c), &c["case"]);
+        common(&c, m.zone_width, m.start_width, &m.critical_points, m.certificate.is_some(), &m.residuals);
+        assert!(!m.local_optimum_only && m.agreed == m.starts, "{name}");
+        // Only the width of sharp corners has a proof.
+        let sharp = c.get("corner").is_some_and(|x| x == "sharp");
+        let open = m.zone_width - m.lower_bound;
+        assert!(
+            if sharp { (0.0..1e-8 * m.zone_width + 1e-14).contains(&open) } else { m.lower_bound == 0.0 },
+            "{name}"
+        );
+        if c["full"] == "0" {
+            continue;
+        }
+        let r = hex(&c["ref"]);
+        close(name, &m.centre, &r[..2], PLACE);
+        let d = [m.angle.cos(), m.angle.sin()];
+        let s = sign(&d, &r[2..4]);
+        close(name, &d.map(|x| s * x), &r[2..4], PLACE);
+        let mut lengths = vec![m.length, m.width];
+        lengths.extend(m.corner_radius);
+        close(name, &lengths, &r[4..], PLACE);
+    }
+}
+
+#[test]
+fn planted_ellipses() {
+    for c in cases(ELLIPSES) {
+        let (m, name) = (ellipse(&c), &c["case"]);
+        common(&c, m.width, m.start_width, &m.critical_points, m.certificate.is_some(), &m.residuals);
+        assert!(!m.local_optimum_only && m.agreed == m.starts && m.starts == 8, "{name}");
+        let r = hex(&c["ref"]);
+        close(name, &m.centre, &r[..2], PLACE);
+        let d = [m.angle.cos(), m.angle.sin()];
+        let s = sign(&d, &r[2..4]);
+        close(name, &d.map(|x| s * x), &r[2..4], 20.0 * PLACE);
+        close(name, &[m.a, m.b], &r[4..], PLACE);
+    }
+}
+
+fn random(seed: u64) -> impl FnMut() -> f64 {
+    let mut x = seed | 1;
+    move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Whether steps of random size about `x` make `f` less by more than a part `1e-7`: the least that a walk of
+/// 20 000 steps finds.
+fn walk(x: &[f64], scale: f64, u: &mut impl FnMut() -> f64, f: impl Fn(&[f64]) -> f64) -> f64 {
+    let (mut at, mut best) = (x.to_vec(), f(x));
+    for _ in 0..20_000 {
+        let h = scale * 10f64.powf(-6.0 * u());
+        let y: Vec<f64> = at.iter().map(|x| x + h * (2.0 * u() - 1.0)).collect();
+        let v = f(&y);
+        if v < best {
+            (at, best) = (y, v);
+        }
+    }
+    best
+}
+
+/// The largest distance from a cone, by the angle of a point seen from the apex.
+fn cone_form(q: &[f64], x: &[f64]) -> f64 {
+    let d = [x[3], x[4], 1.0];
+    let n = (d[0] * d[0] + d[1] * d[1] + 1.0).sqrt();
+    q.chunks_exact(3).fold(0.0, |m: f64, p| {
+        let w = [p[0] - x[0], p[1] - x[1], p[2] - x[2]];
+        let len = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        let c = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / n / len;
+        m.max((len * (c.acos() - x[5]).sin()).abs())
+    })
+}
+
+#[test]
+fn a_walk_finds_no_better_cone() {
+    let mut u = random(21);
+    for k in 0..12 {
+        let (al, form) = ((10.0 + 45.0 * u()).to_radians(), if k % 2 == 0 { 1e-5 } else { 3e-5 });
+        let mut p = Vec::new();
+        for _ in 0..60 + 10 * k {
+            let (t, z) = (TAU * u(), 0.01 + 0.02 * u());
+            let e = form * (u() - 0.5);
+            let rho = z * al.tan() + e * al.cos();
+            p.extend([rho * t.cos(), rho * t.sin(), z - e * al.sin()]);
+        }
+        let m = fit_mz_cone(&PointsView::new(&p, None).unwrap(), &mz(), &MzConeOptions::default(), None).unwrap();
+        assert!(!m.local_optimum_only && m.certificate.is_some(), "{k}");
+        let FittedFeature::Cone { apex, d, half_angle } = m.feature else { panic!() };
+        let x = [apex[0], apex[1], apex[2], d[0] / d[2], d[1] / d[2], half_angle];
+        let here = 2.0 * cone_form(&p, &x);
+        assert!((here - m.width).abs() < 1e-14, "{k}: {here} {}", m.width);
+        let best = 2.0 * walk(&x, form, &mut u, |x| cone_form(&p, x));
+        assert!(best > m.width - 1e-14, "{k}: {best} {}", m.width);
+    }
+}
+
+/// The distance from a rounded box in its own frame.
+fn box_distance(x: f64, y: f64, p: f64, q: f64, r: f64) -> f64 {
+    let (ex, ey) = (x.abs() - p, y.abs() - q);
+    ex.max(0.0).hypot(ey.max(0.0)) + ex.max(ey).min(0.0) - r
+}
+
+/// `x` is the centre, the angle, the lengths `p`, `q` and `r`; the last `held` of them stay as they are.
+fn outline_form(pts: &[f64], x: &[f64]) -> f64 {
+    let (sn, cs) = x[2].sin_cos();
+    if x[3] < 0.0 || x[4] < 0.0 || x[5] < 0.0 {
+        return f64::INFINITY;
+    }
+    pts.chunks_exact(3).fold(0.0, |m: f64, p| {
+        let (u, v) = (p[0] - x[0], p[1] - x[1]);
+        m.max(box_distance(cs * u + sn * v, cs * v - sn * u, x[3], x[4], x[5]).abs())
+    })
+}
+
+/// Points about a rounded box of half lengths `p`, `q` and radius `r`, by angle.
+fn around((p, q, r): (f64, f64, f64), n: usize, form: f64, turn: f64, u: &mut impl FnMut() -> f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let a = TAU * (i as f64 + u()) / n as f64;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if box_distance(m * a.cos(), m * a.sin(), p, q, r) < 0.0 {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        let m = lo + form * (u() - 0.5);
+        out.extend([m * (a + turn).cos(), m * (a + turn).sin(), 0.0]);
+    }
+    out
+}
+
+#[test]
+fn a_walk_finds_no_better_outline() {
+    let mut u = random(22);
+    let (mut one, mut flagged) = (0, 0);
+    for k in 0..40 {
+        let form = if k % 8 < 4 { 1e-5 } else { 3e-4 };
+        let kind = ["slot", "sharp", "fixed", "free"][k % 4];
+        let (q0, r0) = match kind {
+            "slot" => (0.0, 0.006),
+            "sharp" => (0.008, 0.0),
+            _ => (0.006, 0.005),
+        };
+        let p = around((0.02, q0, r0), 150, form, 3.0 * u(), &mut u);
+        let pts = PointsView::new(&p, None).unwrap();
+        let m = match kind {
+            "slot" => fit_mz_slot(&pts, &mz(), &SlotOptions::default()),
+            "sharp" => fit_mz_rectangle(&pts, &mz(), Corner::Sharp),
+            "fixed" => fit_mz_rectangle(&pts, &mz(), Corner::Fixed(r0)),
+            _ => fit_mz_rectangle(&pts, &mz(), Corner::Free),
+        }
+        .unwrap();
+        one += u32::from(m.one_segment);
+        flagged += u32::from(m.local_optimum_only);
+        let r = m.corner_radius.unwrap_or(0.5 * m.width);
+        let q = if kind == "slot" { 0.0 } else { 0.5 * m.width - r };
+        let p0 = if kind == "slot" { 0.5 * m.length } else { 0.5 * m.length - r };
+        let x = [m.centre[0], m.centre[1], m.angle, p0, q, r];
+        let here = 2.0 * outline_form(&p, &x);
+        assert!((here - m.zone_width).abs() < 1e-14, "{k}: {here} {}", m.zone_width);
+        let best = 2.0
+            * walk(&x, form, &mut u, |y| {
+                let mut y = y.to_vec();
+                match kind {
+                    "slot" => y[4] = 0.0,
+                    "sharp" | "fixed" => y[5] = r,
+                    _ => {}
+                }
+                outline_form(&p, &y)
+            });
+        // Settling costs up to 2e-9 of the width.
+        assert!(best > m.zone_width * (1.0 - 5e-9) - 1e-15, "{k} {kind}: {best} {}", m.zone_width);
+        assert!(best >= m.lower_bound, "{k}");
+        if kind == "sharp" {
+            assert!(m.zone_width - m.lower_bound < 0.01 * m.zone_width, "{k}: {m:?}");
+        }
+    }
+    assert!(one > 5 && flagged < 4, "{one} {flagged}");
+}
+
+#[test]
+fn a_walk_finds_no_better_ellipse() {
+    let mut u = random(23);
+    for k in 0..12 {
+        let (ratio, form) = (0.3 + 0.6 * u(), if k % 2 == 0 { 1e-5 } else { 1e-4 });
+        let mut p = Vec::new();
+        for _ in 0..40 + 10 * k {
+            let t = TAU * u();
+            let (nx, ny) = (ratio * t.cos(), t.sin());
+            let e = form * (u() - 0.5) / nx.hypot(ny);
+            p.extend([0.02 * t.cos() + e * nx, 0.02 * ratio * t.sin() + e * ny, 0.0]);
+        }
+        let m = fit_mz_ellipse(&PointsView::new(&p, None).unwrap(), &mz(), &MzEllipseOptions::default(), None).unwrap();
+        assert!(!m.local_optimum_only && m.certificate.is_some(), "{k}");
+        // The foot by bisection of the slope of the squared distance.
+        let form_of = |x: &[f64]| {
+            let (sn, cs) = x[2].sin_cos();
+            p.chunks_exact(3).fold(0.0, |m: f64, q| {
+                let (du, dv) = (q[0] - x[0], q[1] - x[1]);
+                let (a, b) = ((cs * du + sn * dv).abs(), (cs * dv - sn * du).abs());
+                let (mut lo, mut hi) = (0.0, FRAC_PI_2);
+                for _ in 0..45 {
+                    let t = 0.5 * (lo + hi);
+                    let (s, c) = t.sin_cos();
+                    if (x[3] * c - a) * -x[3] * s + (x[4] * s - b) * x[4] * c < 0.0 {
+                        lo = t;
+                    } else {
+                        hi = t;
+                    }
+                }
+                let (s, c) = (0.5 * (lo + hi)).sin_cos();
+                m.max((x[3] * c - a).hypot(x[4] * s - b))
+            })
+        };
+        let x = [m.centre[0], m.centre[1], m.angle, m.a, m.b];
+        let here = 2.0 * form_of(&x);
+        assert!((here - m.width).abs() < 1e-14, "{k}: {here} {}", m.width);
+        let best = 2.0 * walk(&x, form, &mut u, form_of);
+        assert!(best > m.width - 1e-14, "{k}: {best} {}", m.width);
+    }
+}
+
+#[test]
+fn refusals() {
+    let mut u = random(24);
+    let mut need = mz();
+    // AC-2 of the cone: 45 degrees seen, 90 asked for.
+    let mut p = Vec::new();
+    for _ in 0..400 {
+        let (t, z) = (PI / 4.0 * u(), 0.01 + 0.03 * u());
+        let rho = 0.5 * z + 1e-7 * (u() - 0.5);
+        p.extend([rho * t.cos(), rho * t.sin(), z]);
+    }
+    let pts = PointsView::new(&p, None).unwrap();
+    need.thresholds.min_coverage = FRAC_PI_2;
+    let e = fit_mz_cone(&pts, &need, &MzConeOptions::default(), None).unwrap_err();
+    assert!(matches!(e, FitError::InsufficientCoverage { .. }), "{e}");
+    need.thresholds.min_coverage = PI / 6.0;
+    let m = fit_mz_cone(&pts, &need, &MzConeOptions::default(), None).unwrap();
+    assert!((m.coverage - PI / 4.0).abs() < 0.03 && m.width <= 1.0001e-7, "{m:?}");
+
+    // AC-2 of the ellipse: 60 degrees seen, 180 asked for.
+    let arc: Vec<f64> = (0..200)
+        .flat_map(|i| {
+            let t = PI / 3.0 * f64::from(i) / 199.0;
+            [0.02 * t.cos(), 0.01 * t.sin() + 1e-8 * u(), 0.0]
+        })
+        .collect();
+    let arc = PointsView::new(&arc, None).unwrap();
+    need.thresholds.min_coverage = PI;
+    let e = fit_mz_ellipse(&arc, &need, &MzEllipseOptions::default(), None).unwrap_err();
+    assert!(matches!(e, FitError::InsufficientCoverage { .. }), "{e}");
+    // A circle has no axes.
+    let ring: Vec<f64> =
+        (0..90).flat_map(|i| [0.02 * (f64::from(i) * 0.07).cos(), 0.02 * (f64::from(i) * 0.07).sin(), 0.0]).collect();
+    let ring = PointsView::new(&ring, None).unwrap();
+    let e = fit_mz_ellipse(&ring, &mz(), &MzEllipseOptions::default(), None).unwrap_err();
+    assert!(matches!(e, FitError::IllConditionedMeasure { measure: "axis_ratio", .. }), "{e}");
+
+    // AC-2 of the outlines: nothing on the right side (segment 1 of a rectangle with sharp corners).
+    let sides = around((0.02, 0.008, 0.0), 200, 1e-6, 0.0, &mut u);
+    let open: Vec<f64> = sides.chunks_exact(3).filter(|p| p[0] < 0.0199).flatten().copied().collect();
+    let open = PointsView::new(&open, None).unwrap();
+    let e = fit_mz_rectangle(&open, &mz(), Corner::Sharp).unwrap_err();
+    assert!(matches!(e, FitError::UnderSampled { .. }), "{e}");
+
+    // The parameters.
+    let ls = FitParams::new(Method::LeastSquares);
+    let mut weights = mz();
+    weights.weights = Weights::PerPoint(vec![1.0; 400]);
+    for params in [&ls, &weights] {
+        assert!(fit_mz_cone(&pts, params, &MzConeOptions::default(), None).is_err());
+        assert!(fit_mz_ellipse(&pts, params, &MzEllipseOptions::default(), None).is_err());
+        assert!(fit_mz_slot(&pts, params, &SlotOptions::default()).is_err());
+        assert!(fit_mz_rectangle(&pts, params, Corner::Sharp).is_err());
+    }
+    let many = MzConeOptions { starts: 1000, ..Default::default() };
+    assert_eq!(fit_mz_cone(&pts, &mz(), &many, None).unwrap_err(), FitError::InvalidParams { field: "cone.starts" });
+}
+
+/// Exact shapes, for which the zone is a matter of rounding.
+#[test]
+fn perfect_shapes() {
+    let mut p = Vec::new();
+    for i in 0..60 {
+        let (t, z) = (0.61 * f64::from(i), 0.01 + 5e-4 * f64::from(i));
+        p.extend([0.5 * z * t.cos(), 0.5 * z * t.sin(), z]);
+    }
+    let r = ConeMz.fit(&PointsView::new(&p, None).unwrap(), &mz(), None).unwrap();
+    assert!(r.certificate.is_none() && r.stats.max - r.stats.min < 1e-15);
+    let side = |t: f64| if t < 0.5 { [t * 0.04 - 0.01, -0.005, 0.0] } else { [0.03 - (t - 0.5) * 0.04, 0.005, 0.0] };
+    let mut p: Vec<f64> = (0..40).flat_map(|i| side(f64::from(i) / 40.0 + 0.01)).collect();
+    p.extend((1..9).flat_map(|i| [-0.01, 0.00111 * f64::from(i) - 0.005, 0.0]));
+    p.extend((1..9).flat_map(|i| [0.0092 + 0.0008, 0.00111 * f64::from(i) - 0.005, 0.0]));
+    let r = RectangleMz { corner: Corner::Sharp }.fit(&PointsView::new(&p, None).unwrap(), &mz(), None);
+    assert!(r.is_err() || r.unwrap().stats.max < 1e-15);
+}
+
+/// The same bits on every target: x86-64, ARM64 and wasm32 run this.
+#[test]
+fn output_bits() {
+    let digest = |text: &str| {
+        let mut h = Sha256Hasher::new();
+        for c in cases(text) {
+            let xyz = hex(&c["points"]);
+            let pts = PointsView::new(&xyz, None).unwrap();
+            let r = match c["kind"].as_str() {
+                "cone" => fid_fit::mz_cone::to_fit_result(cone(&c)),
+                "ellipse" => EllipseMz.fit(&pts, &mz(), Some(8)),
+                "slot" => {
+                    let options = SlotOptions { width: fixed(&c), ..Default::default() };
+                    SlotMz { options }.fit(&pts, &mz(), None)
+                }
+                _ => fid_fit::mz_plan::to_fit_result(outline(&c)),
+            };
+            h.update(&encode(&r.unwrap()).unwrap());
+        }
+        h.finish().to_string()
+    };
+    let got = [CONES, OUTLINES, ELLIPSES].map(digest);
+    assert_eq!(got, PINS);
+}
+
+const PINS: [&str; 3] = [
+    "sha256:895c0e8c78b7610f479c022a1d8d1b2f8f743067f8fc70ad6026a3c3e7ac4b10",
+    "sha256:3c1c499636b44f176e788bc1bf6c08ac1d7cf651dac7977e0651c748cdbca309",
+    "sha256:fa5f6a6b26def8c9d4169599cc804f7dced6dd32039efb2736ef30794787f84d",
+];
+
+/// `cargo test --release -p fid-fit --test mz_ext -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn time() {
+    let mut u = random(25);
+    for n in [1_000, 10_000, 50_000] {
+        let mut cone = Vec::new();
+        let mut oval = Vec::new();
+        for _ in 0..n {
+            let (t, z, e) = (TAU * u(), 0.01 + 0.02 * u(), 1e-5 * (u() - 0.5));
+            cone.extend([(0.5 * z + e) * t.cos(), (0.5 * z + e) * t.sin(), z]);
+            oval.extend([(0.02 + e) * t.cos(), 0.01 * t.sin(), 0.0]);
+        }
+        let slot = around((0.02, 0.0, 0.006), n, 1e-5, 0.3, &mut u);
+        let sharp = around((0.02, 0.008, 0.0), n, 1e-5, 0.3, &mut u);
+        let round = around((0.02, 0.006, 0.004), n, 1e-5, 0.3, &mut u);
+        let clock = |name: &str, p: &[f64], f: &dyn Fn(&PointsView<'_>) -> u32| {
+            let t = std::time::Instant::now();
+            let programs = f(&PointsView::new(p, None).unwrap());
+            eprintln!("{n} {name}: {:?}, {programs} programs", t.elapsed());
+        };
+        let ls = FitParams::new(Method::LeastSquares);
+        let start =
+            |p: &PointsView<'_>| fid_fit::ls_cone::fit_cone(p, &ls, &Default::default(), None).unwrap().best_index;
+        clock("cone, the start alone", &cone, &start);
+        clock("cone", &cone, &|p| fit_mz_cone(p, &mz(), &MzConeOptions::default(), None).unwrap().iterations);
+        clock("ellipse", &oval, &|p| fit_mz_ellipse(p, &mz(), &MzEllipseOptions::default(), None).unwrap().iterations);
+        clock("slot", &slot, &|p| fit_mz_slot(p, &mz(), &SlotOptions::default()).unwrap().iterations);
+        clock("sharp", &sharp, &|p| fit_mz_rectangle(p, &mz(), Corner::Sharp).unwrap().iterations);
+        clock("free", &round, &|p| fit_mz_rectangle(p, &mz(), Corner::Free).unwrap().iterations);
+    }
+}

@@ -370,7 +370,7 @@ fn result_value(
         projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
     }
     let mut params = params_value(params);
-    extra.add_params(&mut params);
+    extra.add_params(c, &mut params);
     let mut value = obj([
         ("algorithm", text(&r.algorithm.to_string())),
         ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),

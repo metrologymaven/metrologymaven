@@ -193,8 +193,14 @@ fn every_fit_makes_its_feature() {
         match c.method {
             Method::MinimumZone => {
                 let zone = number(value, &["zone_width"]);
-                let want = if c.primitive == Primitive::Line3 { 2.0 * max } else { max - min };
-                assert!(zone == want && zone > 5e-6 && zone < 2e-5, "{}: {zone}", name(c));
+                let (want, least) = match c.primitive {
+                    Primitive::Line3 => (2.0 * max, 5e-6),
+                    // Along the normal of the surface the form is less than along the radius.
+                    Primitive::Cone => (2.0 * max.max(-min), 4.5e-6),
+                    Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle => (2.0 * max.max(-min), 5e-6),
+                    _ => (max - min, 5e-6),
+                };
+                assert!(zone == want && zone > least && zone < 2e-5, "{}: {zone}", name(c));
             }
             // Every point is inside, or outside, and one of them touches.
             Method::MinimumCircumscribed => assert!(max.abs() < 1e-12 && min < -5e-6, "{}", name(c)),
@@ -470,6 +476,10 @@ fn the_definitions_follow_the_rows() {
             "fit.mz_circle2",
             "fit.mz_sphere",
             "fit.mz_cylinder",
+            "fit.mz_cone",
+            "fit.mz_ellipse",
+            "fit.mz_slot",
+            "fit.mz_rectangle",
             "fit.mc_circle2",
             "fit.mc_sphere",
             "fit.mc_cylinder",
@@ -631,4 +641,44 @@ fn how_far_the_axis_can_be() {
         let short = [("projected_zone", CValue::Arr(vec![n(1.0)]))];
         assert!(ask(&short).unwrap_err().detail().as_untrusted_str().contains("two points"));
     }
+}
+
+/// KRN.MZ.EXT: the options of the minimum-zone cone and outlines, and values that lie about them.
+#[test]
+fn zones_of_cones_and_outlines() {
+    let cone = command(Method::MinimumZone, Primitive::Cone);
+    let st = state(&near(Primitive::Cone));
+    let free = fit(cone, &st, &[]).unwrap();
+    let (_, value) = value_of(&free).unwrap();
+    assert_eq!(at(value, &["params", "half_angle"]), CValue::Null);
+    assert_eq!(at(value, &["optimum"]), s("not proven to be the best one"));
+    let given = 0.4f64.atan();
+    let body = fit(cone, &st, &[("half_angle", n(given))]).unwrap();
+    let (_, value) = value_of(&body).unwrap();
+    assert_eq!((number(value, &["params", "half_angle"]), number(value, &["feature", "half_angle"])), (given, given));
+    assert!(number(value, &["zone_width"]) >= number(value_of(&free).unwrap().1, &["zone_width"]));
+    for (x, says) in [(n(0.0), "fixed_half_angle"), (n(2.0), "fixed_half_angle"), (s("steep"), "must be a number")] {
+        let e = fit(cone, &st, &[("half_angle", x)]).unwrap_err();
+        assert!(e.detail().as_untrusted_str().contains(says), "{e:?}");
+    }
+    let need = [("min_coverage", n(6.25))];
+    assert!(fit(cone, &st, &need).unwrap_err().detail().as_untrusted_str().contains("insufficient_coverage"));
+
+    // A value that says of a zone what does not follow from it.
+    let rectangle = command(Method::MinimumZone, Primitive::Rectangle);
+    let body = fit(rectangle, &state(&near(Primitive::Rectangle)), &required(rectangle)).unwrap();
+    let (_, value) = value_of(&body).unwrap();
+    let CValue::Bool(one) = at(value, &["outline", "one_segment"]) else { panic!() };
+    let forged = |path: [&str; 2], x: CValue| {
+        let mut v = value.clone();
+        if let CValue::Obj(o) = &mut v {
+            if let Some(CValue::Obj(o)) = o.get_mut(path[0]) {
+                o.insert(path[1].to_string(), x);
+            }
+        }
+        fid_fit_cmd::shape::check(&v).unwrap_err().to_string()
+    };
+    assert!(fid_fit_cmd::shape::check(value).is_ok());
+    assert!(forged(["outline", "one_segment"], CValue::Bool(!one)).contains("one_segment"));
+    assert!(forged(["certificate", "gap"], n(1e-3)).contains("optimum"));
 }

@@ -6,15 +6,16 @@
 //! |---|---|
 //! | `seed` | the seed of the random starts, for a fit that draws them; null for the others |
 //! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
-//! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane and circle are not and say it here |
+//! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
+//! | `params.half_angle` | of a minimum-zone cone: the given half-angle, or null |
 //! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
 //!
 //! The slot and the rectangle say what stands in [`crate::outline`] besides, the tangential plane and
 //! line what stands in [`crate::tangent`], and an envelope cylinder, when asked, what stands in [`crate::axis`].
 //!
 //! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
-//! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
+//! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.MZ.EXT.CONE`, `.ELL`, `.PLAN`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
 
 // `FitError` is returned at most once per call, as in `fid-fit`.
 #![allow(clippy::result_large_err)]
@@ -29,9 +30,10 @@ use fid_fit::contract::{
 };
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
+use fid_fit::mz_cone::MzConeOptions;
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph, tan_cyl,
-    tan_line, tan_plane,
+    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_cyl, mz_ell, mz_flat, mz_line3,
+    mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
 };
 use fid_project::TreeError;
 
@@ -110,7 +112,7 @@ const fn tan(primitive: Primitive) -> FitCommand {
 }
 
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 20] = [
+pub const MORE: [FitCommand; 24] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
@@ -122,6 +124,10 @@ pub const MORE: [FitCommand; 20] = [
     FitCommand { plane: true, seeded: true, coverage: true, ..mz(Primitive::Circle2, &mz_circ::Circle2Mz) },
     FitCommand { seeded: true, coverage: true, ..mz(Primitive::Sphere, &mz_sph::SphereMz) },
     FitCommand { seeded: true, coverage: true, ..mz(Primitive::Cylinder, &mz_cyl::CylinderMz) },
+    FitCommand { seeded: true, coverage: true, ..mz(Primitive::Cone, &mz_cone::ConeMz) },
+    FitCommand { plane: true, seeded: true, coverage: true, ..mz(Primitive::Ellipse, &mz_ell::EllipseMz) },
+    FitCommand { fit: Runner::Outline, plane: true, ..mz(Primitive::Slot, &mz_cone::ConeMz) },
+    FitCommand { fit: Runner::Outline, plane: true, ..mz(Primitive::Rectangle, &mz_cone::ConeMz) },
     FitCommand { plane: true, ..mc(Primitive::Circle2, &mcc_cvx::MccCircle2Fit) },
     mc(Primitive::Sphere, &mcc_cvx::MccSphereFit),
     FitCommand { direction: true, seeded: true, ..mc(Primitive::Cylinder, &mcc_cyl::MccCylinderFit) },
@@ -145,6 +151,10 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
         mz_circ::command_row()?,
         mz_sph::command_row()?,
         mz_cyl::mz_cylinder_command_row()?,
+        mz_cone::mz_cone_command_row()?,
+        mz_ell::mz_ellipse_command_row()?,
+        mz_plan::mz_slot_command_row()?,
+        mz_plan::mz_rectangle_command_row()?,
         mcc_cyl::mcc_command_row()?,
         mic_cyl::mic_command_row()?,
         tan_plane::command_row()?,
@@ -165,6 +175,8 @@ pub(crate) struct Extra {
     pub outline: Option<Outline>,
     pub tangent: Option<Tangent>,
     pub axis: Option<AxisBound>,
+    /// The given half-angle of a minimum-zone cone.
+    pub half_angle: Option<f64>,
 }
 
 pub(crate) fn given(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<f64>, BusError> {
@@ -193,12 +205,13 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
     };
     let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
     let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
-    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent, axis: AxisBound::read(c, o)? })
+    let half_angle = if c.half_angle() { given(o, "half_angle")? } else { None };
+    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent, axis: AxisBound::read(c, o)?, half_angle })
 }
 
 impl Extra {
     /// The members of `params` in the value.
-    pub(crate) fn add_params(&self, params: &mut CValue) {
+    pub(crate) fn add_params(&self, c: &FitCommand, params: &mut CValue) {
         let CValue::Obj(o) = params else { return };
         if let Some(t) = self.trust {
             let v = obj([("boundary_tol", num(t.boundary_tol)), ("tr_fraction", num(t.tr_fraction))]);
@@ -206,6 +219,9 @@ impl Extra {
         }
         if let Some(l) = self.outline {
             o.insert("outline".to_string(), l.value());
+        }
+        if c.half_angle() {
+            o.insert("half_angle".to_string(), self.half_angle.map_or(CValue::Null, num));
         }
         if let Some(t) = self.tangent {
             o.insert("tangent".to_string(), t.value());
@@ -248,6 +264,11 @@ impl FitCommand {
         matches!(self.fit, Runner::Tangent)
     }
 
+    /// `half_angle` is a parameter.
+    pub fn half_angle(&self) -> bool {
+        (self.method, self.primitive) == (Method::MinimumZone, Primitive::Cone)
+    }
+
     /// `tr_fraction` and `boundary_tol` are parameters.
     pub fn trust(&self) -> bool {
         matches!(self.fit, Runner::Trust(_))
@@ -258,13 +279,18 @@ impl FitCommand {
             let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
             return Ok(Found { result, flag: false, outline: None, tangent: None, axis: Some(span) });
         }
+        if self.half_angle() {
+            let options = MzConeOptions { fixed_half_angle: extra.half_angle, ..MzConeOptions::default() };
+            let (result, flag) = mz_cone::with_flag(mz_cone::fit_mz_cone(pts, params, &options, extra.seed)?)?;
+            return Ok(Found { result, flag, outline: None, tangent: None, axis: None });
+        }
         let (result, flag) = match (self.fit, extra.trust, extra.outline) {
             (Runner::Plain(f), _, _) => f.fit_flagged(pts, params, extra.seed)?,
             (Runner::Trust(f), Some(t), _) => f(t).fit_flagged(pts, params, extra.seed)?,
             (Runner::Trust(_), None, _) => return Err(FitError::InvalidParams { field: "tr_fraction" }),
             (Runner::Outline, _, Some(o)) => {
-                let (result, report) = o.run(pts, params)?;
-                return Ok(Found { result, flag: false, outline: Some(report), tangent: None, axis: None });
+                let (result, flag, report) = o.run(pts, params)?;
+                return Ok(Found { result, flag, outline: Some(report), tangent: None, axis: None });
             }
             (Runner::Tangent, _, _) => {
                 let t = extra.tangent.ok_or(FitError::InvalidParams { field: "variant" })?;
@@ -282,6 +308,9 @@ pub(crate) fn keys(c: &FitCommand) -> Vec<&'static str> {
     match (c.says_more(), c.method) {
         (false, _) => vec![],
         (true, Method::Tangential) => vec!["certificate", "local_optimum_only", "tangent"],
+        (true, Method::MinimumZone) if c.outline() => {
+            vec!["certificate", "local_optimum_only", "outline", "segment_of", "zone_width"]
+        }
         (true, Method::MinimumZone) => vec!["certificate", "local_optimum_only", "zone_width"],
         (true, _) if c.outline() => vec!["certificate", "local_optimum_only", "outline", "segment_of"],
         (true, _) => vec!["certificate", "local_optimum_only"],
@@ -373,7 +402,7 @@ pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
             "Fit ellipse in a plane",
             "Projects a point set onto a plane and fits an ellipse in it by least squares of the distances.",
         ),
-        (Method::LeastSquares, P::Slot | P::Rectangle) => outline::words(c.primitive),
+        (Method::LeastSquares, P::Slot | P::Rectangle) => outline::words(c.primitive, c.method),
         (Method::LeastSquares, _) => {
             ("Fit cylinder", "Fits a cylinder to a point set by least squares of the distances from its surface.")
         }
@@ -397,6 +426,15 @@ pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
             "Minimum-zone sphere",
             "Finds the two concentric spheres closest together that hold a point set between them: `zone_width`, about the mean sphere.",
         ),
+        (Method::MinimumZone, P::Cone) => (
+            "Minimum-zone cone",
+            "Finds the two coaxial cones of one half-angle closest together that hold a point set between them: `zone_width`, along the normal of the surface, about the cone halfway.",
+        ),
+        (Method::MinimumZone, P::Ellipse) => (
+            "Minimum-zone ellipse in a plane",
+            "Projects a point set onto a plane and finds the ellipse whose narrowest even band holds it: `zone_width`.",
+        ),
+        (Method::MinimumZone, P::Slot | P::Rectangle) => outline::words(c.primitive, c.method),
         (Method::MinimumZone, _) => (
             "Minimum-zone cylinder",
             "Finds the two coaxial cylinders closest together that hold a point set between them: `zone_width`, about the mean cylinder.",
@@ -458,6 +496,10 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
         let d = "Distance from that limit at which an optimum counts as on it; 1 nm if omitted.";
         out.push(("boundary_tol", saying(within(length(), 0.0, 1.0), d), false));
     }
+    if c.half_angle() {
+        let d = "Given half-angle; fitted too if omitted.";
+        out.push(("half_angle", saying(within(angle(), 0.0, 0.5 * core::f64::consts::PI), d), false));
+    }
     if c.outline() {
         out.extend(outline::params(c.primitive));
     }
@@ -487,7 +529,7 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
         ("zone_width", saying(length(), "Width of the zone; for a line in space its diameter.")),
     ];
     let keys = keys(c);
-    let outline = c.outline().then(|| outline::result(c.primitive));
+    let outline = c.outline().then(|| outline::result(c.primitive, c.method));
     let tangent = c.tangent().then(|| tangent::result(c.primitive));
     let axis = axis::has(c).then(axis::result);
     all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).chain(axis).collect()

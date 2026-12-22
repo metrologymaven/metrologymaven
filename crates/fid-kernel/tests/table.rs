@@ -74,6 +74,8 @@ fn the_fits_that_take_a_seed() {
             "fit.cylinder.mz@1.0.0",
             "fit.cylinder.mc@1.0.0",
             "fit.sphere.mz@1.0.0",
+            "fit.cone.mz@1.0.0",
+            "fit.ellipse.mz@1.0.0",
         ]
     );
 }

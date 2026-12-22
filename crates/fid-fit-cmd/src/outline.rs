@@ -1,9 +1,11 @@
-//! The outline fits, a slot and a rectangle in a plane (`KRN.LSQ.PLAN2D.SLOT`, `.RECT`): commands as
+//! The outline fits, a slot and a rectangle in a plane (`KRN.LSQ.PLAN2D.SLOT`, `.RECT`, and with the least
+//! zone `KRN.MZ.EXT.PLAN`): commands as
 //! those of [`crate::more`], whose values say more about the outline:
 //!
 //! | member | what |
 //! |---|---|
 //! | `outline` | `overall_length` of a slot (its `length` is the distance of the end centres) or `corner_radius` of a rectangle, and `segments`: for each side and arc, in the order of the kernel, its name and the number, the extremes and the root mean square of the residuals of its points |
+//! | `outline.one_segment` | of a minimum-zone fit: all points that decide the width are on one segment, and the others say nothing about it |
 //! | `segment_of` | for each point the number of its segment |
 //! | `params.outline` | a slot's `min_length_ratio` and `width` (null when it is fitted), a rectangle's `corner` and `corner_radius` (null unless given) |
 
@@ -14,15 +16,16 @@ use std::collections::BTreeMap;
 
 use fid_bus::error::BusError;
 use fid_canon::CValue;
-use fid_fit::contract::{FitError, FitParams, FitResult, FittedFeature, PointsView, Primitive, ResidualStats};
+use fid_fit::contract::{FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats};
 use fid_fit::ls_rect::{self, fit_rectangle, Corner};
 use fid_fit::ls_slot::{self, fit_slot, SlotOptions, DEFAULT_MIN_LENGTH_RATIO};
+use fid_fit::mz_plan::{fit_mz_rectangle, fit_mz_slot, with_flag};
 use fid_project::TreeError;
 
 use crate::defs::{described, length, object, ratio, saying, strs};
 use crate::more::{given, within};
 use crate::shape::{exactly, number, numbers, text, wrong, Members};
-use crate::{num, nums, obj, schema};
+use crate::{num, nums, obj, schema, FitCommand};
 
 /// Largest length of a call, metres.
 const MAX_LENGTH: f64 = 1e6;
@@ -40,6 +43,8 @@ pub(crate) struct Report {
     /// The overall length or the corner radius.
     size: f64,
     segment_of: Vec<usize>,
+    /// Of a minimum-zone fit.
+    one_segment: Option<bool>,
 }
 
 impl Outline {
@@ -70,15 +75,29 @@ impl Outline {
         })
     }
 
-    pub(crate) fn run(&self, pts: &PointsView<'_>, params: &FitParams) -> Result<(FitResult, Report), FitError> {
+    /// The result, whether it may be a local optimum only, and the report.
+    pub(crate) fn run(&self, pts: &PointsView<'_>, params: &FitParams) -> Result<(FitResult, bool, Report), FitError> {
+        if params.method == Method::MinimumZone {
+            let mut m = match self {
+                Outline::Slot(options) => fit_mz_slot(pts, params, options)?,
+                Outline::Rectangle(corner) => fit_mz_rectangle(pts, params, *corner)?,
+            };
+            let segment_of = core::mem::take(&mut m.assignment.segment_of);
+            let size = m.corner_radius.unwrap_or(m.length + m.width);
+            let report = Report { size, segment_of, one_segment: Some(m.one_segment) };
+            let (result, flag) = with_flag(m)?;
+            return Ok((result, flag, report));
+        }
         Ok(match self {
             Outline::Slot(options) => {
                 let m = fit_slot(pts, params, options)?;
-                (m.result, Report { size: m.overall_length, segment_of: m.assignment.segment_of })
+                let segment_of = m.assignment.segment_of;
+                (m.result, false, Report { size: m.overall_length, segment_of, one_segment: None })
             }
             Outline::Rectangle(corner) => {
                 let m = fit_rectangle(pts, params, *corner)?;
-                (m.result, Report { size: m.corner_radius, segment_of: m.assignment.segment_of })
+                let segment_of = m.assignment.segment_of;
+                (m.result, false, Report { size: m.corner_radius, segment_of, one_segment: None })
             }
         })
     }
@@ -143,16 +162,22 @@ pub(crate) fn members(p: Primitive, r: &FitResult, report: &Report) -> Option<[(
     let n = if p == Primitive::Slot || sharp { 4 } else { 8 };
     let segments = segments(p, n, &r.residuals, &report.segment_of)?;
     let of: Vec<f64> = report.segment_of.iter().map(|k| *k as f64).collect();
-    let outline = obj([(size_key(p), num(report.size)), ("segments", segments)]);
+    let mut outline = obj([(size_key(p), num(report.size)), ("segments", segments)]);
+    if let (CValue::Obj(o), Some(one)) = (&mut outline, report.one_segment) {
+        o.insert("one_segment".to_string(), CValue::Bool(one));
+    }
     Some([("outline", outline), ("segment_of", nums(&of))])
 }
 
 /// Checks those members of a stored value whose feature is `f`, and `params.outline`.
-pub(crate) fn check(p: Primitive, f: &FittedFeature, o: &Members, params: &Members) -> Result<(), TreeError> {
+pub(crate) fn check(c: &FitCommand, f: &FittedFeature, o: &Members, params: &Members) -> Result<(), TreeError> {
+    let p = c.primitive;
     let (FittedFeature::Slot { length, width, .. } | FittedFeature::Rectangle { length, width, .. }) = f else {
         return Err(wrong("the feature is no outline"));
     };
-    let outline = exactly(o.get("outline"), "outline", &[size_key(p), "segments"])?;
+    let zone = c.method == Method::MinimumZone;
+    let keys: &[&str] = if zone { &["one_segment", size_key(p), "segments"] } else { &[size_key(p), "segments"] };
+    let outline = exactly(o.get("outline"), "outline", keys)?;
     let size = number(outline, size_key(p))?;
     let n = match outline.get("segments") {
         Some(CValue::Arr(a)) => a.len(),
@@ -176,6 +201,20 @@ pub(crate) fn check(p: Primitive, f: &FittedFeature, o: &Members, params: &Membe
     if segments(p, n, &residuals, &of).as_ref() != outline.get("segments") {
         return Err(wrong("segments is not that of the residuals"));
     }
+    if zone {
+        // A perfect outline has no points that decide it.
+        let one = match o.get("certificate") {
+            Some(CValue::Obj(k)) => {
+                let mut on = numbers(k, "support")?.into_iter().map(|i| of.get(i as usize).copied());
+                let first = on.next();
+                first.is_some() && on.all(|s| Some(s) == first)
+            }
+            _ => false,
+        };
+        if outline.get("one_segment") != Some(&CValue::Bool(one)) {
+            return Err(wrong("one_segment is not that of the points that decide the zone"));
+        }
+    }
     let bad = || wrong("the options of the outline are not positive");
     if p == Primitive::Slot {
         let given = exactly(params.get("outline"), "params.outline", &["min_length_ratio", "width"])?;
@@ -193,7 +232,20 @@ pub(crate) fn check(p: Primitive, f: &FittedFeature, o: &Members, params: &Membe
 }
 
 /// Title and description of a command.
-pub(crate) fn words(p: Primitive) -> (&'static str, &'static str) {
+pub(crate) fn words(p: Primitive, method: Method) -> (&'static str, &'static str) {
+    if method == Method::MinimumZone {
+        return if p == Primitive::Slot {
+            (
+                "Minimum-zone slot in a plane",
+                "Projects a point set onto a plane and finds the slot with round ends whose narrowest even band holds it: `zone_width`. Often one side alone decides that width; `outline.one_segment` says so, and the slot is then the one of that width nearest to the points by least squares.",
+            )
+        } else {
+            (
+                "Minimum-zone rectangle in a plane",
+                "Projects a point set onto a plane and finds the rectangle, with sharp or rounded corners, whose narrowest even band holds it: `zone_width`. Often one side alone decides that width; `outline.one_segment` says so, and the rectangle is then the one of that width nearest to the points by least squares.",
+            )
+        };
+    }
     if p == Primitive::Slot {
         (
             "Fit slot in a plane",
@@ -229,7 +281,7 @@ pub(crate) fn params(p: Primitive) -> Vec<(&'static str, CValue, bool)> {
 
 /// The schema of the member `outline` of the result. `segment_of` is as long as the points and stands in
 /// the project only.
-pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
+pub(crate) fn result(p: Primitive, method: Method) -> (&'static str, CValue) {
     let segment = object(
         &["max", "min", "n", "name", "rms"],
         vec![
@@ -247,6 +299,13 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
         "Radius of the corners, 0 when they are sharp."
     };
     let list = saying(obj([("type", crate::text("array")), ("items", segment)]), all);
-    let of = object(&[size_key(p), "segments"], vec![(size_key(p), saying(length(), d)), ("segments", list)]);
+    let mut keys = vec![size_key(p), "segments"];
+    let mut all = vec![(size_key(p), saying(length(), d)), ("segments", list)];
+    if method == Method::MinimumZone {
+        let d = "All points that decide the width of the zone are on one side or arc; the others say nothing about it.";
+        keys.push("one_segment");
+        all.push(("one_segment", described("boolean", d)));
+    }
+    let of = object(&keys, all);
     ("outline", saying(of, "What the feature does not say of the outline."))
 }

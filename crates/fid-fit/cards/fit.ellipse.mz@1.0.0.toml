@@ -1,0 +1,16 @@
+# Spec card (KRN.MZ.EXT.ELL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.ellipse.mz@1.0.0"
+title = "Minimum-zone ellipse in a plane"
+method = "The ellipse in the projection plane with the least maximum orthogonal distance from the points. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: centre, direction and semi-axes; the foot of each point as in fit.ellipse.ls. Starts: the least-squares ellipse and seven seeded places about it. Six contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum, with bounds of the distance from the radius of curvature."
+applicability = "At least 5 points around an ellipse whose axis ratio differs from 1 by more than ratio_tol, covering min_coverage about its centre."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Another ellipse can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
+  "Fewer contacts: no certificate, and the ellipse of that width with the least sum of squares is given.",
+  "A short arc: insufficient_coverage. A circle has no axes: ill_conditioned (measure axis_ratio).",
+]
+validation = "Planted zones of fixtures/fit/mz-ell-v1 (make_mz_ext_fixtures.py): six contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal, axis ratios 0.3 to 0.95; width within 2e-15 m, centre and semi-axes within 1e-12 m. Random ellipses against a random walk with feet by bisection. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."

@@ -63,6 +63,11 @@ Chebyshev fits for the compound planar profiles: the slot or rectangle (with opt
 
 ## Open questions
 
+- **Built, not flagged (2026-12-22).** `fid-fit` module `mz_plan` with the commands `fit.mz_slot@1` and `fit.mz_rectangle@1`. AC-1 and AC-2 have tests (`tests/mz_ext.rs`, `fid-compose/tests/fit_more.rs`). Of AC-3 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **One segment decides.** REQ-003 asked for an error when all critical points are on one segment. For real sides that is common and no lack of points: the sides of a rectangle move freely, so the most uneven one alone sets the width. In 90 random rectangles with evenly rough sides it was so in 32. Such a zone is well defined, only the other sides have play in it. The fit now takes the outline of that width with the least sum of squares and says `one_segment`.
+- **Proof.** For sharp corners the width is proven over every direction to 1e-9 of itself, unless points lie beyond a corner. For slots and rounded corners nothing narrower is ruled out, and the value says "not proven to be the best one".
+- **Certificate.** Six or seven contacts that hold the outline alone are rare (about 1 in 20), so most fits have none.
+- **Speed.** 50 000 points: slot 0.28 s, sharp 0.18 s, free corner radius 0.32 s (budget 0.3 s).
 - Whether a minimum-zone slot or rectangle has a published definition [unverified]; results carry `reference_basis: none` until `UNC` says otherwise.
 
 ## Children

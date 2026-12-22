@@ -80,8 +80,8 @@ const MAX_SUBSET_ROUNDS: u32 = 64;
 /// Points the global check starts with where there are no contacts, about.
 const FIRST_POINTS: usize = 12;
 /// Sectors about the axis and parts along it, each of which puts its extremes in the subset.
-const SECTORS: usize = 16;
-const PARTS: usize = 4;
+pub(crate) const SECTORS: usize = 16;
+pub(crate) const PARTS: usize = 4;
 
 const OP: &str = "fit.mz_cyl";
 
@@ -241,7 +241,7 @@ impl Axis {
 
 /// The full turn less the largest gap between neighbouring angles, which must reach the least
 /// coverage asked for.
-fn coverage(mut angle: Vec<f64>, need: f64) -> Result<f64, FitError> {
+pub(crate) fn coverage(mut angle: Vec<f64>, need: f64) -> Result<f64, FitError> {
     let n = angle.len();
     angle.sort_unstable_by(f64::total_cmp);
     let turn = core::f64::consts::TAU;
@@ -260,7 +260,7 @@ fn coverage(mut angle: Vec<f64>, need: f64) -> Result<f64, FitError> {
 }
 
 /// The part of the surface each point lies on: a sector about the axis and a part along it.
-fn cells(angle: &[f64], along: &[f64]) -> Result<Vec<usize>, FitError> {
+pub(crate) fn cells(angle: &[f64], along: &[f64]) -> Result<Vec<usize>, FitError> {
     let (lo, hi) = range(along)?;
     let mut out = alloc(angle.len())?;
     for (a, t) in angle.iter().zip(along) {

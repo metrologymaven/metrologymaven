@@ -7,8 +7,8 @@ use core::fmt;
 
 use fid_fit::contract::{encode, Fit, FitError, FitParams, Method, PointsView};
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_lin, ls_rect, ls_rnd, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3,
-    mz_sph,
+    ls_cone, ls_cyl, ls_ell, ls_lin, ls_rect, ls_rnd, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_cyl, mz_ell,
+    mz_flat, mz_line3, mz_plan, mz_sph,
 };
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{AlgorithmId, InputArity, KernelAlgorithm, KernelCall, KernelError};
@@ -49,8 +49,10 @@ const SLOT: ls_slot::SlotLs = ls_slot::SlotLs {
     options: ls_slot::SlotOptions { width: None, min_length_ratio: ls_slot::DEFAULT_MIN_LENGTH_RATIO },
 };
 
+const MZ_SLOT: mz_plan::SlotMz = mz_plan::SlotMz { options: SLOT.options };
+
 /// The registered fits. [`seeded`](FitAlgorithm::seeded) are those that draw random starts.
-pub const FITS: [FitAlgorithm; 21] = [
+pub const FITS: [FitAlgorithm; 25] = [
     plain(&ls_lin::PointLs, Method::LeastSquares),
     plain(&ls_lin::Line2Ls, Method::LeastSquares),
     plain(&ls_lin::Line3Ls, Method::LeastSquares),
@@ -72,6 +74,10 @@ pub const FITS: [FitAlgorithm; 21] = [
     seeded(&mz_sph::SphereMz, Method::MinimumZone),
     plain(&SLOT, Method::LeastSquares),
     plain(&ls_rect::RectangleLs { corner: ls_rect::Corner::Sharp }, Method::LeastSquares),
+    seeded(&mz_cone::ConeMz, Method::MinimumZone),
+    seeded(&mz_ell::EllipseMz, Method::MinimumZone),
+    plain(&MZ_SLOT, Method::MinimumZone),
+    plain(&mz_plan::RectangleMz { corner: ls_rect::Corner::Sharp }, Method::MinimumZone),
 ];
 
 impl FitAlgorithm {

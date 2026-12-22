@@ -256,6 +256,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.outline() {
         keys.push("outline");
     }
+    if command.half_angle() {
+        keys.push("half_angle");
+    }
     if command.tangent() {
         keys.push("tangent");
     }
@@ -267,8 +270,14 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.trust() {
         more::check_trust(params)?;
     }
+    if command.half_angle() && params.get("half_angle") != Some(&CValue::Null) {
+        let given = number(params, "half_angle")?;
+        if !matches!(feature, FittedFeature::Cone { half_angle, .. } if half_angle == given) {
+            return Err(wrong("the half-angle is not the given one"));
+        }
+    }
     if command.outline() {
-        crate::outline::check(command.primitive, &feature, o, params)?;
+        crate::outline::check(command, &feature, o, params)?;
     }
     if command.tangent() {
         let n = numbers(o, "residuals")?.len();

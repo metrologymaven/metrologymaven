@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 39] = [
+pub const CARDS: [&str; 43] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -182,6 +182,24 @@ failure_modes = [
   "Coplanar points (a circle) are Coplanar with the condition number; fewer than 6 points are TooFewPoints.",
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/axis-cone-v1 (make_axis_cone_fixtures.py), half-angles 5 to 70 degrees, partial coverage, a fixed half-angle and axes 1 km from the origin, checked on x86-64, ARM64 and wasm32; hand-labelled ill-posed cases at 0.01 and 89.99 degrees and a short band. Pending: PTB TraCIM Gaussian and NIST ATS cone sets through UNC.RDL (D-038)."
+"#,
+    r#"# Spec card (KRN.MZ.EXT.CONE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cone.mz@1.0.0"
+title = "Minimum-zone cone"
+method = "The cone with the least maximum distance from the points along its normal: two coaxial cones of its half-angle, half the zone width inside and outside, have every point between them. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: tilt and offset of the axis, the distance of the generator from a point of the axis, and the half-angle unless it is given; there is no apex among them. Starts: the least-squares cone (fit.cone.ls) and seven seeded places about it. Seven contacts, or six for a given half-angle, are certified against every point (KRN.SOLV.CERT) as a strict local minimum."
+applicability = "At least 6 points whose least-squares cone is well posed (half-angle clear of 0 and 90 degrees, axis held to 1 mrad), covering min_coverage about the axis, none beyond the apex."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Another cone can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
+  "Few or symmetric contacts leave the axis free: no certificate, and the cone of that width with the least sum of squares is given.",
+  "A narrow sector or a band that is too short: insufficient_coverage, ill_conditioned.",
+  "Points at or beyond the apex: ill_conditioned (measure apex).",
+]
+validation = "Planted zones of fixtures/fit/mz-cone-v1 (make_mz_ext_fixtures.py): seven contacts, six for a given half-angle, whose multipliers are at least 0.02 of their sum in 60-digit Decimal, half-angles 5 to 60 degrees, and lobed cones; width within 2e-15 m, axis and half-angle within 1e-12. Random cones against a random walk with a distance formula of its own. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
 "#,
     r#"# Spec card (KRN.LSQ.AXIS.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.ls@1.0.0"
@@ -384,6 +402,23 @@ failure_modes = [
   "Collinear projections (a plane seen edge on): Collinear; fewer than 5 points: TooFewPoints.",
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem with Eberly foot points, the propagated noise and the Decimal ellipse-specific start: fixtures/fit/ell-v1 (make_ell_fixtures.py), b/a 0.2 to 0.98, full and half arcs, a tilted plane, a centre 1 km out and a noise-free ellipse, checked on x86-64, ARM64 and wasm32; a hand-labelled near-circle. No NMI reference data exist for ellipses [unverified]."
+"#,
+    r#"# Spec card (KRN.MZ.EXT.ELL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.ellipse.mz@1.0.0"
+title = "Minimum-zone ellipse in a plane"
+method = "The ellipse in the projection plane with the least maximum orthogonal distance from the points. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: centre, direction and semi-axes; the foot of each point as in fit.ellipse.ls. Starts: the least-squares ellipse and seven seeded places about it. Six contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum, with bounds of the distance from the radius of curvature."
+applicability = "At least 5 points around an ellipse whose axis ratio differs from 1 by more than ratio_tol, covering min_coverage about its centre."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Another ellipse can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
+  "Fewer contacts: no certificate, and the ellipse of that width with the least sum of squares is given.",
+  "A short arc: insufficient_coverage. A circle has no axes: ill_conditioned (measure axis_ratio).",
+]
+validation = "Planted zones of fixtures/fit/mz-ell-v1 (make_mz_ext_fixtures.py): six contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal, axis ratios 0.3 to 0.95; width within 2e-15 m, centre and semi-axes within 1e-12 m. Random ellipses against a random walk with feet by bisection. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
 "#,
     r#"# Spec card (KRN.LSQ.LIN). Cite designators and clause numbers only; never paste standards text.
 id = "fit.line2.ls@1.0.0"
@@ -633,6 +668,23 @@ failure_modes = [
 ]
 validation = "fixtures/fit/rect-v1 (make_plan2d_fixtures.py): Gauss-Newton in 60-digit Decimal over the nearest foot on every segment with a differenced Jacobian; ten cases of 50 to 300 points with 1 um noise, among them a tilted plane, a centre 100 m out and a noise-free one: every parameter within 2e-13 m of the reference (a free corner radius 5e-12 m) and within 3 standard deviations of the planted shape, the points of every segment counted alike; hand-labelled refusals. Planted shapes of up to 50 000 points. Output bits pinned on x86-64, ARM64 and wasm32. No reference data of a national institute exists [unverified]."
 "#,
+    r#"# Spec card (KRN.MZ.EXT.PLAN). Cite designators and clause numbers only; never paste standards text.
+id = "fit.rectangle.mz@1.0.0"
+title = "Minimum-zone rectangle in a plane"
+method = "The rectangle in the projection plane, with sharp or rounded corners, with the least maximum distance from the points, each from the nearest side or corner arc. For sharp corners a branch and bound over the direction finds the least width and proves it: at each direction no point is farther from the sides of the bounding box than the width. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: centre, direction, sides and a free corner radius. Starts: for sharp corners the rectangle of the best direction, otherwise the least-squares rectangle (fit.rectangle.ls) and seven places about it. Where the contacts leave the rectangle free, the one of that width with the least sum of squares is given."
+applicability = "A rectangle with enough points on every side and, with rounded corners, on every arc, as for fit.rectangle.ls. In the kernel table the corners are sharp."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Rounded corners: another rectangle can have a narrower zone, nothing rules it out, and starts that end at different widths set local_optimum_only. Sharp corners with points beyond a corner: the proven bound can be lower than the width; above 1 per cent local_optimum_only is set.",
+  "Often one side alone decides the width, and the others have play in the zone: one_segment says when; seldom is there a certificate.",
+  "A segment without enough points: under_sampled with its number.",
+]
+validation = "Planted zones of fixtures/fit/mz-plan-v1 (make_mz_ext_fixtures.py) in 60-digit Decimal: sharp corners, width within 3e-9 of itself; given and free corner radius with six and seven contacts, width within 2e-15 m, the shape within 1e-12 m. The bound over the direction against scans of 4000 directions. Random rectangles against a random walk with a distance formula of its own. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
+"#,
     r#"# Spec card (KRN.LSQ.PLAN2D.SLOT). Cite designators and clause numbers only; never paste standards text.
 id = "fit.slot.ls@1.0.0"
 title = "Least-squares slot with round ends in a plane"
@@ -651,6 +703,24 @@ failure_modes = [
   "A given width far from that of the points: the fit has large residuals, or none of the start's boxes is long enough (ill_conditioned).",
 ]
 validation = "fixtures/fit/slot-v1 (make_plan2d_fixtures.py): Gauss-Newton in 60-digit Decimal over the nearest foot on every segment with a differenced Jacobian; ten cases of 50 to 300 points with 1 um noise, among them a tilted plane, a centre 100 m out and a noise-free one: every parameter within 2e-13 m of the reference and within 3 standard deviations of the planted shape, the points of every segment counted alike; hand-labelled refusals. Planted shapes of up to 50 000 points. Output bits pinned on x86-64, ARM64 and wasm32. No reference data of a national institute exists [unverified]."
+"#,
+    r#"# Spec card (KRN.MZ.EXT.PLAN). Cite designators and clause numbers only; never paste standards text.
+id = "fit.slot.mz@1.0.0"
+title = "Minimum-zone slot in a plane"
+method = "The slot with round ends in the projection plane with the least maximum distance from the points, each from the nearest side or end. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: centre, direction, distance of the end centres and the width unless it is given. Starts: the least-squares slot (fit.slot.ls) and seven places about it. Where the contacts leave the slot free, the one of that width with the least sum of squares is given."
+applicability = "A slot with enough points on both sides and both ends, not nearly a circle, as for fit.slot.ls."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Another slot can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
+  "Often one side alone decides the width, and the others have play in the zone: one_segment says when; seldom is there a certificate.",
+  "A segment without enough points: under_sampled with its number.",
+  "A slot that is nearly a circle: ill_conditioned (measure length_over_width).",
+]
+validation = "Planted zones of fixtures/fit/mz-plan-v1 (make_mz_ext_fixtures.py): six contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal; width within 2e-15 m, the shape within 1e-12 m. Random slots against a random walk with a distance formula of its own. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."
 "#,
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.sphere.ls@1.0.0"
