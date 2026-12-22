@@ -41,6 +41,7 @@ Runs a verifier replay in a separate worker process that can read the project bu
 - **REQ-CORE.RPL.EXEC.VERIFY-005** The `KernelSource` shall look a kernel up by manifest digest in this order: artifacts bundled with the application, artifacts carried in the project, then the user's local kernel cache, and shall load an artifact only if its SHA-256 equals the digest in the kernel manifest.
 - **REQ-CORE.RPL.EXEC.VERIFY-006** The worker shall report, per kernel used, the kernel manifest digest and the source it came from (`bundled`, `project`, `local_cache`).
 - **REQ-CORE.RPL.EXEC.VERIFY-007** If the worker exits abnormally or exceeds its memory or time budget, then the engine shall report the affected steps `NOT_REPLAYABLE(resource)` and leave the project unchanged.
+- **REQ-CORE.RPL.EXEC.VERIFY-008** If the process that started the worker is gone, or the time budget is over, then the worker shall end by itself without a report and delete its scratch folder.
 
 ## Acceptance criteria
 
