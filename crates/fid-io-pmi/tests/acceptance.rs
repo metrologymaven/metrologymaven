@@ -5,8 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_io_pmi::{
-    read_pmi, read_pmi_with, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiValue,
-    UnsupportedReason, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    read_pmi, read_pmi_with, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiPlacement,
+    PmiValue, UnsupportedReason, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{parse, resolve_header, HeaderOptions, Ident, Param, StepLengthUnit};
 use std::collections::BTreeMap;
@@ -60,7 +60,7 @@ fn line(i: &PmiItem) -> String {
     let values =
         if i.values.is_empty() { "-".to_string() } else { i.values.iter().map(value).collect::<Vec<_>>().join(";") };
     format!(
-        "item {} class={} kind={} reason={} types={} links={} unresolved={} refs={} presented_by={} values={}",
+        "item {} class={} kind={} reason={} types={} links={} unresolved={} refs={} presented_by={} values={}{}",
         i.entity,
         i.class.as_str(),
         i.kind.as_str(),
@@ -70,8 +70,26 @@ fn line(i: &PmiItem) -> String {
         list(&i.link_unresolved),
         list(&i.refs),
         list(&i.presented_by),
-        values
+        values,
+        datum(i)
     )
+}
+
+/// What only datums and their targets have: what establishes them, positions and other entries.
+fn datum(i: &PmiItem) -> String {
+    if !matches!(i.kind, PmiKind::Datum | PmiKind::DatumTarget) || i.class != PmiClass::Semantic {
+        return String::new();
+    }
+    let triple = |t: &[Box<str>; 3]| t.join("/");
+    let side = |t: &Option<[Box<str>; 3]>| t.as_ref().map_or("-".into(), triple);
+    let placement = |p: &PmiPlacement| {
+        let sides = format!("{}:{}", side(&p.axis), side(&p.ref_direction));
+        format!("{}:{}:{sides}:{}:{}", p.entity, triple(&p.location), opt(&p.unit_ctx), p.unit.as_str())
+    };
+    let placements: Vec<_> = i.placements.iter().map(placement).collect();
+    let placements = if placements.is_empty() { "-".into() } else { placements.join(";") };
+    let other: Vec<_> = i.notes.iter().filter(|n| n.measure.is_none()).map(|n| n.entity).collect();
+    format!(" defined_by={} placements={placements} other={}", list(&i.defined_by), list(&other))
 }
 
 /// `expected.txt` blocks: fixture name to its lines.
@@ -100,7 +118,7 @@ fn scan_count(lines: &[String]) -> usize {
 #[test]
 fn every_fixture_matches_the_oracle() {
     let exp = expected();
-    assert_eq!(exp.len(), 6);
+    assert_eq!(exp.len(), 7);
     for (name, lines) in &exp {
         let g = read_fixture(name);
         let mut got: Vec<String> = g.items.values().map(line).collect();
@@ -399,4 +417,17 @@ fn ten_thousand_items_smoke() {
     eprintln!("10^4 items read in {:?}", start.elapsed());
     assert_eq!(g.items.len(), 10_000);
     assert!(g.items.values().all(|i| i.links == [30]));
+}
+
+#[test]
+fn ac10_a_position_with_an_undefined_part_and_bounds_of_target_shapes() {
+    let text = std::fs::read_to_string(dir().join("datum_targets.stp")).unwrap();
+    let g = read_text(&text.replace("#82,#83,$", "#82,#999,$")).unwrap();
+    assert_eq!((g.items[&70].link_unresolved.as_slice(), g.items[&70].placements.len()), (&[999][..], 0));
+    // A shape that many relationships name again and again is charged each time.
+    let many: String = (1000..3000).map(|n| format!("#{n}=SHAPE_DEFINITION_REPRESENTATION(#87,#86);\n")).collect();
+    let text = text.replacen("#1=", &(many + "#1="), 1);
+    let opts = PmiOptions { max_alloc_bytes: 400_000, ..PmiOptions::default() };
+    let e = read_bytes(text.as_bytes(), &opts).unwrap_err();
+    assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Alloc, value: 400_000 });
 }

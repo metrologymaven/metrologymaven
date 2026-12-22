@@ -2,8 +2,8 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiValue, ValueUnit, IDENT_COST,
-    INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiValue, ValueUnit,
+    IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,17 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
                 if kind == PmiKind::DimensionRepresentation {
                     ctx.representation_values(inst, &mut item)?;
                 }
+                if kind == PmiKind::DatumTarget {
+                    for &rep in idx.shapes.get(&n).into_iter().flatten() {
+                        ctx.representation(rep, &mut item)?;
+                    }
+                }
+                if matches!(kind, PmiKind::Datum | PmiKind::DatumTarget) {
+                    for &by in idx.rev.get(&n).into_iter().flatten() {
+                        ctx.meter.step(1)?;
+                        ctx.push(&mut item.defined_by, by)?;
+                    }
+                }
                 if kind.has_geometry() {
                     ctx.closure(n, &mut item)?;
                 }
@@ -43,9 +54,14 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     }
     ctx.associations(&mut items)?;
     for item in items.values_mut() {
-        for list in
-            [&mut item.links, &mut item.link_unresolved, &mut item.link_gaps, &mut item.refs, &mut item.presented_by]
-        {
+        for list in [
+            &mut item.links,
+            &mut item.link_unresolved,
+            &mut item.link_gaps,
+            &mut item.refs,
+            &mut item.presented_by,
+            &mut item.defined_by,
+        ] {
             list.sort_unstable();
             list.dedup();
         }
@@ -215,6 +231,8 @@ struct Index {
     /// Shape-aspect relationships, relating to related and back.
     fwd: BTreeMap<u64, Vec<u64>>,
     rev: BTreeMap<u64, Vec<u64>>,
+    /// Datum target to its shape representations.
+    shapes: BTreeMap<u64, Vec<u64>>,
     /// Unit entity to the lowest context assigning it, and every (context, unit) pair.
     unit_ctx: BTreeMap<u64, u64>,
     /// Value to the qualifiers that a `MEASURE_QUALIFICATION` ties to it.
@@ -230,6 +248,7 @@ impl Index {
             assocs: Vec::new(),
             fwd: BTreeMap::new(),
             rev: BTreeMap::new(),
+            shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
             qualified: BTreeMap::new(),
             pairs: BTreeSet::new(),
@@ -253,10 +272,27 @@ impl Index {
                 idx.classes.insert(n, class);
             }
         }
+        // The properties of datum targets, and the shape representations of all properties.
+        let mut properties: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut shapes: Vec<(u64, u64)> = Vec::new();
         for (&n, inst) in &file.data {
             meter.step(1)?;
             if idx.classes.contains_key(&n) {
                 continue;
+            }
+            if has(inst, "PROPERTY_DEFINITION") {
+                if let Some(Param::Ref(of)) = attr(inst, "PROPERTY_DEFINITION", 2) {
+                    if idx.classes.get(of) == Some(&Class::Supported(PmiKind::DatumTarget)) {
+                        meter.charge(INDEX_COST)?;
+                        properties.insert(n, *of);
+                    }
+                }
+            } else if has(inst, "SHAPE_DEFINITION_REPRESENTATION") {
+                let of = |i| attr(inst, "PROPERTY_DEFINITION_REPRESENTATION", i);
+                if let (Some(Param::Ref(property)), Some(Param::Ref(rep))) = (of(0), of(1)) {
+                    meter.charge(LINK_COST)?;
+                    shapes.push((*property, *rep));
+                }
             }
             if has_any(inst, names::USAGE_NAMES) {
                 let def = req_ref(inst, names::USAGE_ROOT, 2, "usage_definition")?;
@@ -289,7 +325,7 @@ impl Index {
                 } else {
                     idx.usages.entry(def).or_default().extend(items);
                 }
-            } else if has(inst, "SHAPE_ASPECT_RELATIONSHIP") {
+            } else if has_any(inst, names::RELATIONSHIPS) {
                 let a = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 2, "relationship_relating")?;
                 let b = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 3, "relationship_related")?;
                 meter.charge(INDEX_COST.saturating_mul(2))?;
@@ -315,6 +351,13 @@ impl Index {
                         }
                     }
                 }
+            }
+        }
+        for (property, rep) in shapes {
+            meter.step(1)?;
+            if let Some(&target) = properties.get(&property) {
+                meter.charge(INDEX_COST)?;
+                idx.shapes.entry(target).or_default().push(rep);
             }
         }
         Ok(idx)
@@ -391,6 +434,8 @@ impl Ctx<'_> {
             link_gaps: Vec::new(),
             refs: Vec::new(),
             presented_by: Vec::new(),
+            defined_by: Vec::new(),
+            placements: Vec::new(),
             values: Vec::new(),
             notes: Vec::new(),
             raw: inst.parts.clone(),
@@ -510,7 +555,14 @@ impl Ctx<'_> {
 
     /// The values of a dimensional characteristic representation's representation items.
     fn representation_values(&mut self, inst: &Instance, item: &mut PmiItem) -> Result<(), PmiError> {
-        let rep = req_ref(inst, "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 1, "dimension_representation")?;
+        self.representation(
+            req_ref(inst, "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 1, "dimension_representation")?,
+            item,
+        )
+    }
+
+    /// The entries of representation `rep`: values, positions of a datum target, and notes.
+    fn representation(&mut self, rep: u64, item: &mut PmiItem) -> Result<(), PmiError> {
         let file = self.file;
         let Some(ri) = file.data.get(&rep) else { return Ok(()) };
         let ctx = match attr(ri, "REPRESENTATION", 2) {
@@ -548,6 +600,8 @@ impl Ctx<'_> {
                 if members.is_empty() || name_of(xi).is_some() {
                     self.note(xi, None, None, item)?;
                 }
+            } else if let Some(p) = self.placement(xi, ctx, item)? {
+                item.placements.push(p);
             } else {
                 let own = usize::from(xi.parts.len() == 1);
                 self.note(xi, attr(xi, "DESCRIPTIVE_REPRESENTATION_ITEM", own), None, item)?;
@@ -558,6 +612,56 @@ impl Ctx<'_> {
         }
         self.meter.release(charged);
         Ok(())
+    }
+
+    /// The position of a datum target, or `None` if it is not one with three numbers for its point
+    /// and each of its directions.
+    fn placement(
+        &mut self,
+        inst: &Instance,
+        ctx: Option<u64>,
+        item: &mut PmiItem,
+    ) -> Result<Option<PmiPlacement>, PmiError> {
+        let [(name, params)] = inst.parts.as_slice() else { return Ok(None) };
+        if item.kind != PmiKind::DatumTarget || name.as_str() != "AXIS2_PLACEMENT_3D" {
+            return Ok(None);
+        }
+        let mut read = |i: usize, of: &str| -> Result<Option<Option<[Box<str>; 3]>>, PmiError> {
+            let Some(Param::Ref(r)) = params.get(i) else {
+                return Ok(matches!(params.get(i), Some(Param::Unset)).then_some(None));
+            };
+            let Some(target) = self.file.data.get(r) else {
+                self.push(&mut item.link_unresolved, *r)?;
+                return Ok(None);
+            };
+            match target.parts.as_slice() {
+                [(n, p)] if n.as_str() == of => self.triple(p.get(1)).map(|t| t.map(Some)),
+                _ => Ok(None),
+            }
+        };
+        let (point, axis, side) = (read(1, "CARTESIAN_POINT")?, read(2, "DIRECTION")?, read(3, "DIRECTION")?);
+        let (Some(Some(location)), Some(axis), Some(ref_direction)) = (point, axis, side) else { return Ok(None) };
+        let unit = ctx.and_then(|c| self.header.contexts.get(&c));
+        let unit = unit.map_or(ValueUnit::Unresolved, |u| ValueUnit::Length(u.length_unit));
+        self.meter.charge(ITEM_COST)?;
+        Ok(Some(PmiPlacement { entity: inst.number, location, axis, ref_direction, unit_ctx: ctx, unit }))
+    }
+
+    /// Three numbers as the file spells them.
+    fn triple(&mut self, p: Option<&Param>) -> Result<Option<[Box<str>; 3]>, PmiError> {
+        let Some(Param::List(list)) = p else { return Ok(None) };
+        let [a, b, c] = list.as_slice() else { return Ok(None) };
+        let mut one = |p: &Param| -> Result<Option<Box<str>>, PmiError> {
+            let bytes = if let Param::Real(_, Some(l)) = p { len64(l.as_str().len()) } else { MAX_INT_TEXT };
+            self.meter.charge(bytes)?;
+            Ok(match p {
+                Param::Real(_, Some(l)) => Some(Box::from(l.as_str())),
+                Param::Int(i) => Some(i.to_string().into_boxed_str()),
+                _ => None,
+            })
+        };
+        let (Some(a), Some(b), Some(c)) = (one(a)?, one(b)?, one(c)?) else { return Ok(None) };
+        Ok(Some([a, b, c]))
     }
 
     /// The qualifiers of a value, each with its name (REQ-IO.CAD.PMI.READ-006).
@@ -682,17 +786,23 @@ impl Ctx<'_> {
                 continue;
             };
             let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { None };
-            let features = if *kind == PmiKind::Datum { idx.rev.get(&a) } else { None };
+            self.meter.step(members.map_or(0, |m| len64(m.len())))?;
+            // A group that is a datum feature is tied to its datum in the same way as to its members.
+            let is_member =
+                |m: &&u64| !matches!(idx.classes.get(m), Some(Class::Supported(PmiKind::Datum | PmiKind::DatumTarget)));
+            let member_count = members.map_or(0, |m| m.iter().filter(is_member).count());
+            let datum = matches!(kind, PmiKind::Datum | PmiKind::DatumTarget);
+            let features = if datum { idx.rev.get(&a) } else { None };
             let own = match kind {
                 PmiKind::Tolerance => 1,
                 PmiKind::Dimension if has_any(ai, names::SIZES) => 1,
                 PmiKind::Dimension => 2,
                 _ => 0,
             };
-            if own == 0 && members.is_none() && features.is_none() && idx.usages.get(&a).is_none_or(Vec::is_empty) {
+            if own == 0 && member_count == 0 && features.is_none() && idx.usages.get(&a).is_none_or(Vec::is_empty) {
                 self.push(&mut item.link_gaps, a)?;
             }
-            let count = own + members.map_or(0, Vec::len) + features.map_or(0, Vec::len);
+            let count = own + member_count + features.map_or(0, Vec::len);
             let cost = LINK_COST.saturating_mul(len64(count));
             self.meter.step(len64(count))?;
             self.meter.charge(cost)?;
@@ -710,7 +820,7 @@ impl Ctx<'_> {
                 }
                 _ => {}
             }
-            todo.extend(members.into_iter().flatten().copied());
+            todo.extend(members.into_iter().flatten().filter(is_member).copied());
             todo.extend(features.into_iter().flatten().copied());
         }
         Ok(())

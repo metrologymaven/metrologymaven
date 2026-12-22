@@ -325,6 +325,46 @@ d[165] = length(Real("5.E-01"), unit=164)
 d[166] = simple("ROUNDNESS_TOLERANCE", "r", "", Ref(165), Ref(110))
 FIXTURES["datums_dims.stp"] = ("Coverage: datums, dimensions, callouts, unsupported and unresolved cases.", d)
 
+# A datum whose feature is a group of two faces, with a rectangular target on a third face (through
+# an aspect of its own) and a point target that has no face; one entry of the first
+# representation is neither a size nor a position, and one position has only two numbers.
+d = prelude()
+for k in (31, 32):
+    d[k] = simple("ADVANCED_FACE", "", [], Ref(5), Enum("T"))
+d[50] = cplx(("COMPOSITE_SHAPE_ASPECT",), ("DATUM_FEATURE",), ("SHAPE_ASPECT", "", "", Ref(40), Enum("T")))
+for k, face in ((51, 30), (52, 31), (53, 32)):
+    d[k] = simple("SHAPE_ASPECT", "", "", Ref(40), Enum("T"))
+    d[k + 10] = gisu(k, Ref(face))
+d[54] = sar(50, 51)
+d[55] = sar(50, 52)
+d[56] = simple("DATUM", "", "", Ref(40), Enum("F"), "A")
+d[57] = sar(50, 56)
+d[70] = simple("PLACED_DATUM_TARGET_FEATURE", "", "rectangle", Ref(40), Enum("T"), "1")
+d[71] = simple("PLACED_DATUM_TARGET_FEATURE", "", "point", Ref(40), Enum("T"), "2")
+d[72] = sar(70, 56)
+d[73] = sar(71, 56)
+d[74] = simple("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", "", UNSET, Ref(53), Ref(70))
+for k, name, size in ((80, "target length", "10."), (81, "target width", "5.0")):
+    d[k] = cplx(("LENGTH_MEASURE_WITH_UNIT",), ("MEASURE_REPRESENTATION_ITEM",),
+                ("MEASURE_WITH_UNIT", Typed("LENGTH_MEASURE", Real(size)), Ref(10)), ("REPRESENTATION_ITEM", name))
+d[82] = simple("CARTESIAN_POINT", "", [Real("1.5"), Real("2.E1"), Int(3)])
+d[83] = simple("DIRECTION", "", [Real("0."), Real("0."), Real("1.")])
+d[84] = simple("AXIS2_PLACEMENT_3D", "orientation", Ref(82), Ref(83), UNSET)
+d[85] = simple("DIRECTION", "movable direction", [Real("1."), Real("0."), Real("0.")])
+d[86] = simple("SHAPE_REPRESENTATION_WITH_PARAMETERS", "", [Ref(84), Ref(80), Ref(81), Ref(85)], Ref(14))
+d[87] = simple("PROPERTY_DEFINITION", "", "", Ref(70))
+d[88] = simple("SHAPE_DEFINITION_REPRESENTATION", Ref(87), Ref(86))
+d[89] = simple("CARTESIAN_POINT", "", [Real("1."), Real("2.")])
+d[90] = simple("AXIS2_PLACEMENT_3D", "orientation", Ref(89), UNSET, UNSET)
+d[91] = simple("SHAPE_REPRESENTATION_WITH_PARAMETERS", "", [Ref(90)], Ref(14))
+d[92] = simple("PROPERTY_DEFINITION", "", "", Ref(71))
+d[93] = simple("SHAPE_DEFINITION_REPRESENTATION", Ref(92), Ref(91))
+# A validation property of the first target: not its shape.
+d[94] = simple("PROPERTY_DEFINITION", "pmi validation property", "", Ref(70))
+d[95] = simple("REPRESENTATION", "", [Ref(81)], Ref(14))
+d[96] = simple("PROPERTY_DEFINITION_REPRESENTATION", Ref(94), Ref(95))
+FIXTURES["datum_targets.stp"] = ("A datum with a group as its feature and two targets.", d)
+
 # ---------------------------------------------------------------- oracle rules
 
 TOLERANCE_TYPES = {
@@ -360,6 +400,8 @@ KIND.update({
     "DATUM_FEATURE": "datum_feature",
     "DATUM": "datum",
     "DATUM_TARGET": "datum_target",
+    "PLACED_DATUM_TARGET_FEATURE": "datum_target",
+    "DATUM_REFERENCE_MODIFIER_WITH_VALUE": "datum_reference",
     "DATUM_SYSTEM": "datum_system",
     "DATUM_REFERENCE_COMPARTMENT": "datum_reference",
     "DATUM_REFERENCE_ELEMENT": "datum_reference",
@@ -391,7 +433,7 @@ def is_semantic_name(n):
         return False
     if n in KIND or n in EXTRA_RELATED:
         return True
-    if n == "DIMENSIONAL_EXPONENTS":
+    if n in ("DIMENSIONAL_EXPONENTS", "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP"):
         return False
     if n.endswith("SHAPE_ASPECT"):
         return True
@@ -520,6 +562,23 @@ def unit_list(inst):
     return []
 
 
+def placement(data, n):
+    """Point, axis and reference direction of a placement as spelled, or None."""
+    name, params = data[n].parts[0]
+    if name != "AXIS2_PLACEMENT_3D":
+        return None
+    out = []
+    for p in params[1:]:
+        if p is UNSET:
+            out.append("-")
+            continue
+        numbers = data[p.n].parts[0][1][1]
+        if len(numbers) != 3:
+            return None
+        out.append("/".join(x.lexeme if isinstance(x, Real) else str(x.v) for x in numbers))
+    return ":".join(out)
+
+
 def oracle(data):
     classes = {}
     for n in sorted(data):
@@ -545,7 +604,7 @@ def oracle(data):
                 assocs.append((dfn, items))
             else:
                 usages.setdefault(dfn, []).extend(items)
-        elif "SHAPE_ASPECT_RELATIONSHIP" in names:
+        elif "SHAPE_ASPECT_RELATIONSHIP" in names or "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP" in names:
             a = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 2).n
             b = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 3).n
             fwd.setdefault(a, []).append(b)
@@ -560,7 +619,8 @@ def oracle(data):
     for n, c in classes.items():
         items[n] = {"class": c[0], "kind": c[1] if len(c) > 1 else "presentation",
                     "reason": c[2] if len(c) > 2 else "-", "types": data[n].names(),
-                    "links": set(), "unresolved": set(), "refs": set(), "presented_by": set(), "values": []}
+                    "links": set(), "unresolved": set(), "refs": set(), "presented_by": set(), "values": [],
+                    "defined_by": set(), "placements": [], "notes": set()}
 
     def value(item, m, ctx_given, ctx):
         if any(v[0] == m for v in item["values"]):
@@ -621,6 +681,25 @@ def oracle(data):
                         item["unresolved"].add(x.n)
                     elif is_measure(data[x.n]):
                         value(item, x.n, True, ctx)
+        if c[1] in ("datum", "datum_target"):
+            item["defined_by"] |= set(rev.get(n, []))
+        if c[1] == "datum_target":
+            for q in sorted(data):
+                if data[q].names() != ["SHAPE_DEFINITION_REPRESENTATION"]:
+                    continue
+                prop, rep = (p.n for p in data[q].parts[0][1])
+                if data[prop].parts[0][1][2].n != n:
+                    continue
+                _, entries, rctx = data[rep].parts[0][1]
+                for x in entries:
+                    if is_measure(data[x.n]):
+                        value(item, x.n, True, rctx.n)
+                        continue
+                    where = placement(data, x.n)
+                    if where is None:
+                        item["notes"].add(x.n)
+                    else:
+                        item["placements"].append("{}:{}:{}:{}".format(x.n, where, rctx.n, ctx_units[rctx.n][0]))
         if c[1] in GEOMETRY_KINDS:
             seen = set()
             todo = [n]
@@ -647,8 +726,9 @@ def oracle(data):
                         todo.append(attr(ai, "SHAPE_ASPECT_RELATIONSHIP", 2).n)
                         todo.append(attr(ai, "SHAPE_ASPECT_RELATIONSHIP", 3).n)
                 if any(x in COMPOSITE for x in ai.names()):
-                    todo.extend(fwd.get(a, []))
-                if ca[1] == "datum":
+                    todo.extend(x for x in fwd.get(a, []) if classes.get(x, ("",))[1:] not in (
+                        ("datum",), ("datum_target",)))
+                if ca[1] in ("datum", "datum_target"):
                     todo.extend(rev.get(a, []))
 
     def link(p, dfn):
@@ -750,11 +830,14 @@ def expected(name, text, data):
     out = ["== " + name]
     for n in sorted(items):
         it = items[n]
+        more = " defined_by={} placements={} other={}".format(
+            fmt_set(it["defined_by"]), ";".join(it["placements"]) or "-", fmt_set(it["notes"])
+        ) if it["kind"] in ("datum", "datum_target") else ""
         vals = ";".join(fmt_value(v) for v in it["values"]) if it["values"] else "-"
         out.append("item {} class={} kind={} reason={} types={} links={} unresolved={} refs={} presented_by={} "
-                   "values={}".format(n, it["class"], it["kind"], it["reason"], "+".join(it["types"]),
+                   "values={}{}".format(n, it["class"], it["kind"], it["reason"], "+".join(it["types"]),
                                       fmt_set(it["links"]), fmt_set(it["unresolved"]), fmt_set(it["refs"]),
-                                      fmt_set(it["presented_by"]), vals))
+                                      fmt_set(it["presented_by"]), vals, more))
     out.append("count {}".format(len(items)))
     out.append("scan {}".format(scan_count(text)))
     return out

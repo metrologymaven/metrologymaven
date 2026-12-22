@@ -232,6 +232,23 @@ pub struct PmiNote {
     pub measure: Option<u64>,
 }
 
+/// The position of a datum target (REQ-IO.CAD.PMI.READ-011): numbers as the file spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiPlacement {
+    /// The entity number.
+    pub entity: u64,
+    /// The coordinates of its point.
+    pub location: [Box<str>; 3],
+    /// The direction of its axis, if the file has one.
+    pub axis: Option<[Box<str>; 3]>,
+    /// Its reference direction, if the file has one.
+    pub ref_direction: Option<[Box<str>; 3]>,
+    /// The representation context.
+    pub unit_ctx: Option<u64>,
+    /// The length unit of that context.
+    pub unit: ValueUnit,
+}
+
 /// One graph item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PmiItem {
@@ -258,6 +275,11 @@ pub struct PmiItem {
     pub refs: Vec<u64>,
     /// The presentation items linked to this item, sorted.
     pub presented_by: Vec<u64>,
+    /// For a datum, the features and targets that establish it; for a datum target, the shape
+    /// aspects it lies on; sorted.
+    pub defined_by: Vec<u64>,
+    /// The positions in the shape representation of a datum target.
+    pub placements: Vec<PmiPlacement>,
     /// Numeric values in parameter order.
     pub values: Vec<PmiValue>,
     /// What the representation of a dimension has besides values, and the qualifiers of values.

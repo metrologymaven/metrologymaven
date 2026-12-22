@@ -44,6 +44,7 @@ pub const SUPPORTED: &[(&str, PmiKind)] = &[
     ("DATUM_FEATURE", PmiKind::DatumFeature),
     ("DATUM_REFERENCE_COMPARTMENT", PmiKind::DatumReference),
     ("DATUM_REFERENCE_ELEMENT", PmiKind::DatumReference),
+    (MODIFIER_WITH_VALUE, PmiKind::DatumReference),
     ("DATUM_SYSTEM", PmiKind::DatumSystem),
     ("DATUM_TARGET", PmiKind::DatumTarget),
     ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", PmiKind::DimensionRepresentation),
@@ -62,6 +63,7 @@ pub const SUPPORTED: &[(&str, PmiKind)] = &[
     ("LINE_PROFILE_TOLERANCE", PmiKind::Tolerance),
     ("PARALLELISM_TOLERANCE", PmiKind::Tolerance),
     ("PERPENDICULARITY_TOLERANCE", PmiKind::Tolerance),
+    ("PLACED_DATUM_TARGET_FEATURE", PmiKind::DatumTarget),
     ("PLUS_MINUS_TOLERANCE", PmiKind::PlusMinus),
     ("POSITION_TOLERANCE", PmiKind::Tolerance),
     ("ROUNDNESS_TOLERANCE", PmiKind::Tolerance),
@@ -93,6 +95,12 @@ pub const SIZES: &[&str] = &["ANGULAR_SIZE", "DIMENSIONAL_SIZE", SIZE_AND_DATUM]
 /// A size that is a datum feature too. Written as one part it has the four attributes of a shape
 /// aspect before those of the size.
 pub const SIZE_AND_DATUM: &str = "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE";
+
+/// A modifier of a datum reference that has a value. It stands as an entity of its own.
+pub const MODIFIER_WITH_VALUE: &str = "DATUM_REFERENCE_MODIFIER_WITH_VALUE";
+
+/// Entities that tie one shape aspect to another. The attributes sit in the first part named here.
+pub const RELATIONSHIPS: &[&str] = &["SHAPE_ASPECT_RELATIONSHIP", "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP"];
 
 /// Shape-aspect names whose members (related aspects of a `SHAPE_ASPECT_RELATIONSHIP`)
 /// contribute their geometry.
@@ -140,7 +148,7 @@ pub fn is_semantic_name(name: &str) -> bool {
     if supported_kind(name).is_some() || EXTRA_RELATED.contains(&name) {
         return true;
     }
-    if name == "DIMENSIONAL_EXPONENTS" {
+    if name == "DIMENSIONAL_EXPONENTS" || RELATIONSHIPS.contains(&name) {
         return false;
     }
     name.ends_with("SHAPE_ASPECT") || name.split('_').any(|w| w == "TOLERANCE" || w == "DATUM" || w == "DIMENSIONAL")
