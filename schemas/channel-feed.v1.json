@@ -10,7 +10,8 @@
     "expires_at",
     "published_at",
     "schema_version",
-    "sequence"
+    "sequence",
+    "signing_key"
   ],
   "properties": {
     "channel": {
@@ -60,6 +61,12 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 4294967295
+    },
+    "signing_key": {
+      "enum": [
+        "release",
+        "nightly"
+      ]
     }
   },
   "if": {
@@ -177,5 +184,30 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "channel": {
+            "const": "nightly"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "signing_key": {
+            "const": "nightly"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "signing_key": {
+            "const": "release"
+          }
+        }
+      }
+    }
+  ]
 }

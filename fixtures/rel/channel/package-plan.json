@@ -3,12 +3,14 @@
   "artefacts": [
     {
       "file_name": "metrologymaven-fid-1.4.0-ubuntu-x86_64.tar.gz",
+      "kind": "cli",
       "os": "ubuntu",
       "arch": "x86_64",
       "tier": "tier1"
     },
     {
       "file_name": "metrologymaven-fid-1.4.0-windows-x86_64.msi",
+      "kind": "cli",
       "os": "windows",
       "arch": "x86_64",
       "tier": "tier1"

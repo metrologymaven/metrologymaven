@@ -53,6 +53,7 @@ fn a_beta_becomes_stable_after_its_soak() {
         ("promote-early", "PROMOTE-SOAK 6<7\n".to_string()),
         ("promote-blocker", "PROMOTE-BLOCKER #41\n".to_string()),
         ("promote-unassigned", "PROMOTE-BLOCKER #42\n".to_string()),
+        ("promote-loose", "PROMOTE-BLOCKER #43\nPROMOTE-BLOCKER #44\nPROMOTE-BLOCKER #45\n".to_string()),
         ("promote-commit", format!("PROMOTE-COMMIT {}\n", "c".repeat(40))),
         ("promote-no-beta", "PROMOTE-NO-BETA 1.4.0\n".to_string()),
     ] {
@@ -94,13 +95,28 @@ fn the_manifest_refuses_a_wrong_key_and_an_unknown_file() {
     std::fs::create_dir(&files).unwrap();
     std::fs::write(files.join("notes.txt"), "x").unwrap();
     let r = manifest(files.to_str().unwrap(), "release.json", &t, &[]);
-    assert_eq!(r, (1, "MANIFEST-UNPLANNED notes.txt\n".into()));
+    assert_eq!(r.0, 1);
+    assert!(r.1.contains("MANIFEST-UNPLANNED notes.txt\n"));
+    // Every planned file is asked for, the variants the builders write among them.
+    assert_eq!(r.1.matches("MANIFEST-MISSING ").count(), 5, "{}", r.1);
     assert!(!t.0.join("release-manifest.json").exists());
 }
 
 fn feed(channel: &str, manifest: &str, previous: Option<&str>, out: &Temp, extra: &[&str]) -> (i32, String) {
+    feed_at("2026-12-01T09:00:00Z", channel, manifest, previous, out, extra)
+}
+
+fn feed_at(
+    at: &str,
+    channel: &str,
+    manifest: &str,
+    previous: Option<&str>,
+    out: &Temp,
+    extra: &[&str],
+) -> (i32, String) {
     let (manifest, previous) = (fixture(manifest), previous.map(fixture));
-    let mut args = vec!["feed", "--channel", channel, "--manifest", &manifest, "--out", out.path()];
+    let mut args =
+        vec!["feed", "--channel", channel, "--manifest", &manifest, "--out", out.path(), "--published-at", at];
     if let Some(p) = &previous {
         args.extend(["--previous", p]);
     }
@@ -136,7 +152,46 @@ fn a_feed_never_goes_back() {
     assert_eq!(feed("beta", m, None, &t, &["--first"]).0, 2);
     assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 0);
     assert_eq!(feed("stable", m, None, &t, &["--first"]).0, 0);
-    assert!(String::from_utf8(written(&t, "stable")).unwrap().contains("\"sequence\":1}"));
+    assert!(String::from_utf8(written(&t, "stable")).unwrap().contains("\"sequence\":1,\"signing_key\":\"release\"}"));
+}
+
+/// A feed is renewed without a new release: it lives from the day it is published, and never from
+/// an earlier day than the one before. The same version cannot come back with other files.
+#[test]
+fn a_feed_can_be_renewed_but_not_changed() {
+    let t = Temp::new("renew");
+    let (m, previous) = ("expected-manifest.json", Some("expected-stable.json"));
+    assert_eq!(feed_at("2027-11-20T09:00:00Z", "stable", m, previous, &t, &[]), (0, String::new()));
+    assert!(written(&t, "stable") == read("expected-renewed.json"));
+    let early = feed_at("2026-12-01T08:59:59Z", "stable", m, previous, &t, &[]);
+    assert!(early.0 == 1 && early.1.starts_with("FEED-TIME"), "{early:?}");
+    let before = feed_at("2027-01-01T00:00:00Z", "stable", m, Some("expected-renewed.json"), &t, &[]);
+    assert!(before.0 == 1 && before.1.starts_with("FEED-TIME"), "{before:?}");
+
+    let change = |from: &str, to: &str| {
+        let text = String::from_utf8(read("expected-stable.json")).unwrap();
+        assert!(text.contains(from));
+        let path = t.0.join("changed.json");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let run = |previous: &str| {
+        let m = fixture(m);
+        let at = "2027-01-01T00:00:00Z";
+        let args = ["feed", "--channel", "stable", "--manifest", &m, "--previous", previous];
+        rel(&[&args[..], &["--published-at", at, "--out", t.path()]].concat())
+    };
+    assert_eq!(run(&change("\"sha256\":\"", "\"sha256\":\"0")), (1, "FEED-CHANGED 1.4.0\n".into()));
+    let gone = run(&change("\"latest\"", "\"newest\""));
+    assert!(gone.0 == 2 && gone.1.contains("no `latest`"), "{gone:?}");
+}
+
+/// REQ-007: a nightly feed is marked for the nightly key and lives for 14 days.
+#[test]
+fn a_nightly_feed_is_for_the_nightly_key() {
+    let t = Temp::new("nightly");
+    assert_eq!(feed("nightly", "manifest-nightly.json", None, &t, &["--first"]), (0, String::new()));
+    assert!(written(&t, "nightly") == read("expected-nightly.json"));
 }
 
 /// AC-6: the lts feed holds the supported lines only; a line past its last day or marked as ended

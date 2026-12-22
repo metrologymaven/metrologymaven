@@ -55,6 +55,7 @@ def promote():
         "promote-early": ([beta("2026-11-25T08:59:59Z"), stable], []),
         "promote-blocker": ([beta(week), stable], [issue(41)]),
         "promote-unassigned": ([beta(week), stable], [issue(42, milestone=None)]),
+        "promote-loose": ([beta(week), stable], [issue(43, milestone="1.4"), issue(44, milestone="1.4.0 GA"), issue(45, milestone="v1.4.0")]),
         "promote-commit": ([first, beta(week, D), stable], []),
         "promote-no-beta": ([tag("v1.3.0-beta.1", C, "beta", week), stable], []),
     }
@@ -62,11 +63,11 @@ def promote():
 
 ARTEFACTS = {
     "metrologymaven-fid-1.4.0-ubuntu-x86_64.deb": ("package", "ubuntu", "x86_64", "tier1"),
+    "metrologymaven-fid-1.4.0-ubuntu-x86_64.rpm": ("package", "ubuntu", "x86_64", "tier1"),
     "metrologymaven-fid-1.4.0-ubuntu-x86_64.tar.gz": ("package", "ubuntu", "x86_64", "tier1"),
     "metrologymaven-fid-1.4.0-ubuntu-x86_64.tar.gz.spdx.json": ("sbom", None, None, None),
     "metrologymaven-fid-1.4.0-windows-x86_64.msi": ("package", "windows", "x86_64", "tier1"),
     "metrologymaven-fid-1.4.0-windows-x86_64.zip": ("package", "windows", "x86_64", "tier1"),
-    "metrologymaven-1.4.0+src.tar.gz": ("source", None, None, None),
 }
 FACTS = {
     "version": "1.4.0",
@@ -161,10 +162,12 @@ def latest(m):
     return out
 
 
-def feed(m, sequence, days=365, lines=None):
-    at = datetime.datetime.strptime(m["date"], "%Y-%m-%dT%H:%M:%SZ")
+def feed(m, sequence, days=365, lines=None, published=None):
+    published = published or m["date"]
+    at = datetime.datetime.strptime(published, "%Y-%m-%dT%H:%M:%SZ")
     out = {
-        "schema_version": 1, "channel": m["channel"], "sequence": sequence, "published_at": m["date"],
+        "schema_version": 1, "channel": m["channel"], "sequence": sequence, "published_at": published,
+        "signing_key": "nightly" if m["channel"] == "nightly" else "release",
         "expires_at": (at + datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if lines is None:
@@ -183,7 +186,7 @@ def outputs():
         out[f"artefacts/{name}"] = dummy(name)
     primary = [n for n in ARTEFACTS if n.endswith((".msi", "64.tar.gz"))]
     plan = {"version": "1.4.0", "artefacts": [
-        {"file_name": n, "os": ARTEFACTS[n][1], "arch": ARTEFACTS[n][2], "tier": ARTEFACTS[n][3]} for n in primary]}
+        {"file_name": n, "kind": "cli", "os": ARTEFACTS[n][1], "arch": ARTEFACTS[n][2], "tier": ARTEFACTS[n][3]} for n in primary]}
     out["package-plan.json"] = pretty(plan)
     out["release.json"] = pretty(FACTS)
     out["release-beta.json"] = pretty(dict(FACTS, channel="beta", version="1.4.0-beta.2"))
@@ -194,6 +197,12 @@ def outputs():
     old = manifest(dict(FACTS, version="1.3.0", date="2026-10-01T09:00:00Z"), {})
     out["previous-stable.json"] = canon(feed(old, 12))
     out["expected-stable.json"] = canon(feed(m, 13))
+    # The same release a year on: a renewed feed has a new life of its own.
+    out["expected-renewed.json"] = canon(feed(m, 14, published="2027-11-20T09:00:00Z"))
+    night = manifest(dict(FACTS, channel="nightly", version="1.5.0-nightly.20261201"), {}, ["releases"])
+    night["artefacts"] = []
+    out["manifest-nightly.json"] = canon(night)
+    out["expected-nightly.json"] = canon(feed(night, 1, days=14))
     newer = manifest(dict(FACTS, version="1.5.0"), {})
     out["previous-newer.json"] = canon(feed(newer, 12))
     lts = lambda v, date=DATE: manifest(dict(FACTS, channel="lts", version=v, date=date), {}, ["releases"])  # noqa: E731

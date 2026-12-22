@@ -9,9 +9,9 @@
 //! - tag history (`--history`): `[{tag, commit, channel, published_at}]`; `published_at` of a tag
 //!   that is not published yet is the time of the tag;
 //! - issue export (`--issues`): `[{number, state, labels: [text], milestone: "1.4.0" | null}]`. An
-//!   open `release-blocker` without a milestone blocks every release;
-//! - package plan (`--plan`): `version` and `artefacts[] {file_name, os, arch, tier}`. A `.deb`,
-//!   `.rpm` or `.zip` beside a planned `.tar.gz` or `.msi` is a variant of it;
+//!   open `release-blocker` blocks every release unless its milestone is exactly another version;
+//! - package plan (`--plan`): `version` and `artefacts[] {file_name, kind, os, arch, tier}`. A `.deb`,
+//!   `.rpm` or `.zip` beside a planned `.tar.gz` or `.msi` is a variant of it, and just as required;
 //! - release facts (`--release`): `{version, channel, commit, date, apps: [{id, status}], notes_url,
 //!   download_url, advisories: [id]}`, `date` in UTC as `YYYY-MM-DDThh:mm:ssZ`;
 //! - `release/venues.toml` and, for the lts feed, `release/lts.toml` (`ECO.REL.LTS`).
@@ -41,7 +41,7 @@ pub const USAGE: &str = "usage: cargo xtask rel promote-check --tag vX.Y.Z --his
        cargo xtask rel manifest --artefacts <dir> --plan <package-plan.json> --release <json> \
                          --venues <release/venues.toml> --out <dir> [--key-class release|nightly]
        cargo xtask rel feed --channel nightly|beta|stable|lts --manifest <release-manifest.json> \
-                         (--previous <feed.json> | --first) [--lts-lines <release/lts.toml>] [--sequence <n>] --out <dir>";
+                         (--previous <feed.json> | --first) --published-at <YYYY-MM-DDThh:mm:ssZ> [--lts-lines <release/lts.toml>] [--sequence <n>] --out <dir>";
 
 type Obj = BTreeMap<String, CValue>;
 
@@ -184,7 +184,12 @@ pub fn promote_check(tag: &str, history: &CValue, issues: &CValue) -> Result<(),
         };
         let concerns = match o.get("milestone") {
             None | Some(CValue::Null) => true,
-            Some(_) => string(o, "milestone", &at)?.trim_start_matches('v') == version.to_string(),
+            // A milestone that is no version ("1.4", "1.4.0 GA") may mean this one: only an exact
+            // other version lets the release pass.
+            Some(_) => {
+                let milestone = string(o, "milestone", &at)?;
+                parse_version(milestone.strip_prefix('v').unwrap_or(&milestone)).map_or(true, |m| m == version)
+            }
         };
         if open && concerns && strings(o, "labels", &at)?.iter().any(|l| l == BLOCKER_LABEL) {
             findings.push(format!("PROMOTE-BLOCKER #{number}"));
@@ -248,7 +253,13 @@ fn planned(plan: &CValue, version: &str) -> Result<BTreeMap<String, Planned>, Fa
         let o = as_obj(row, &at)?;
         let name = string(o, "file_name", &at)?;
         let mut names = vec![name.clone()];
-        for (from, to) in [(".tar.gz", ".deb"), (".tar.gz", ".rpm"), (".msi", ".zip")] {
+        let (os, kind) = (string(o, "os", &at)?, string(o, "kind", &at)?);
+        let variants: &[(&str, &str)] = match (os.as_str(), kind.as_str()) {
+            ("macos", _) | ("windows", "app") => &[],
+            ("windows", _) => &[(".msi", ".zip")],
+            _ => &[(".tar.gz", ".deb"), (".tar.gz", ".rpm")],
+        };
+        for (from, to) in variants {
             names.extend(name.strip_suffix(from).map(|stem| format!("{stem}{to}")));
         }
         for n in names {
@@ -343,7 +354,8 @@ pub fn manifest(i: &ManifestInputs<'_>) -> Result<Vec<u8>, Fail> {
         }
     }
     let mut files = Vec::new();
-    let mut findings = Vec::new();
+    let mut findings: Vec<String> =
+        planned.keys().filter(|n| !names.contains(*n)).map(|n| format!("MANIFEST-MISSING {n}")).collect();
     for name in &names {
         let (kind, facts) = match (planned.get(name), kind_by_name(name)) {
             (Some(p), _) => ("package", Some(p)),
@@ -405,18 +417,24 @@ pub struct FeedInputs<'a> {
     pub previous: Option<&'a Path>,
     /// `release/lts.toml`, for the lts channel.
     pub lts_lines: Option<&'a Path>,
+    /// When this feed is published. Not the date of the release: a feed is renewed before it
+    /// expires, also without a new release.
+    pub published_at: &'a str,
     /// `--sequence`; by default one more than the previous.
     pub sequence: Option<u32>,
 }
 
 /// The release a feed announces: the manifest's facts and its installable files.
-fn latest(manifest: &Obj) -> Result<CValue, Fail> {
+fn latest(manifest: &Obj, own_key: &str) -> Result<CValue, Fail> {
     let at = "manifest";
     let mut files = Vec::new();
     for (i, row) in list(manifest.get("artefacts"), "manifest: `artefacts`")?.iter().enumerate() {
         let at = format!("manifest: artefacts[{i}]");
         let o = as_obj(row, &at)?;
         if ["package", "web"].contains(&string(o, "kind", &at)?.as_str()) {
+            if string(o, "signing_key", &at)? != own_key {
+                return refused(format!("FEED-KEY {}", string(o, "name", &at)?));
+            }
             let keep = ["arch", "name", "os", "sha256", "size", "url"];
             let field = |k: &&str| {
                 o.get(*k).map(|v| ((*k).to_string(), v.clone())).ok_or_else(|| bad(format!("{at}: no `{k}`")))
@@ -486,9 +504,17 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
     if string(m, "channel", "manifest")? != channel {
         return Err(bad(format!("the manifest is not one of channel {channel}")));
     }
-    let release = latest(m)?;
+    let own_key = if i.channel == Channel::Nightly { "nightly" } else { "release" };
+    let release = latest(m, own_key)?;
     let version = version_of(&release, "manifest")?;
-    let published = time(m, "date", "manifest")?;
+    let published = i.published_at.to_string();
+    if !is_valid_time(&published) {
+        return Err(bad("--published-at must be YYYY-MM-DDThh:mm:ssZ"));
+    }
+    let released = time(m, "date", "manifest")?;
+    if seconds(&published)? < seconds(&released)? {
+        return refused(format!("FEED-TIME {published} is before the release of {released}"));
+    }
 
     let previous = i.previous.map(json).transpose()?;
     let previous = previous.as_ref().map(|p| as_obj(p, "previous feed")).transpose()?;
@@ -501,13 +527,27 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
             Some(CValue::Num(n)) if n.fract() == 0.0 && *n >= 1.0 && *n < f64::from(u32::MAX) => *n as u32,
             _ => return Err(bad("previous feed: `sequence` must be a positive number")),
         };
+        let last = time(p, "published_at", "previous feed")?;
+        if seconds(&published)? < seconds(&last)? {
+            return refused(format!("FEED-TIME {published} is before the previous feed of {last}"));
+        }
     }
     let sequence = i.sequence.unwrap_or(before.saturating_add(1));
     if sequence <= before {
         return refused(format!("FEED-SEQUENCE {sequence}<={before}"));
     }
-    let older = |old: &CValue| -> Result<bool, Fail> {
-        Ok(version_of(old, "previous feed")?.precedence(&version) == Ordering::Greater)
+    // An older release than the announced one, or the same version with other files.
+    let step_back = |old: &CValue| -> Result<(), Fail> {
+        let v = version_of(old, "previous feed")?;
+        let files = |r: &CValue| match r {
+            CValue::Obj(o) => o.get("artefacts").cloned(),
+            _ => None,
+        };
+        match v.precedence(&version) {
+            Ordering::Greater => refused(format!("FEED-OLDER {version}<{v}")),
+            Ordering::Equal if files(old) != files(&release) => refused(format!("FEED-CHANGED {version}")),
+            _ => Ok(()),
+        }
     };
     let days = if i.channel == Channel::Nightly { 14 } else { 365 };
     let mut out = vec![
@@ -516,6 +556,7 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
         ("published_at", text(&published)),
         ("schema_version", CValue::Num(1.0)),
         ("sequence", CValue::Num(f64::from(sequence))),
+        ("signing_key", text(own_key)),
     ];
     if i.channel == Channel::Lts {
         let path = i.lts_lines.ok_or_else(|| bad("the lts feed needs --lts-lines"))?;
@@ -530,8 +571,8 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
                 let row = as_obj(row, "previous feed: a line")?;
                 let old = row.get("latest").ok_or_else(|| bad("previous feed: a line has no `latest`"))?;
                 let v = version_of(old, "previous feed")?;
-                if (v.major, v.minor) == own && older(old)? {
-                    return refused(format!("FEED-OLDER {version}<{v}"));
+                if (v.major, v.minor) == own {
+                    step_back(old)?;
                 }
                 if supported.contains(&(v.major, v.minor)) {
                     lines.insert((v.major, v.minor), old.clone());
@@ -544,10 +585,8 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
         };
         out.push(("lines", CValue::Arr(lines.into_iter().map(row).collect())));
     } else {
-        if let Some(old) = previous.and_then(|p| p.get("latest")) {
-            if older(old)? {
-                return refused(format!("FEED-OLDER {version}<{}", version_of(old, "previous feed")?));
-            }
+        if let Some(p) = previous {
+            step_back(p.get("latest").ok_or_else(|| bad("previous feed: no `latest`"))?)?;
         }
         out.push(("latest", release));
     }
@@ -617,7 +656,8 @@ fn run(args: &[String]) -> Result<(), Fail> {
             write(need("--out")?, MANIFEST_FILE, manifest(&inputs)?)
         }
         "feed" => {
-            let keys = ["--channel", "--manifest", "--previous", "--lts-lines", "--sequence", "--out"];
+            let keys =
+                ["--channel", "--manifest", "--previous", "--published-at", "--lts-lines", "--sequence", "--out"];
             let o = options(rest, &keys, &["--first"])?;
             let need = |k: &str| o.get(k).copied().ok_or_else(|| bad(format!("missing {k}\n{USAGE}")));
             // A forgotten previous feed would start again at sequence 1, which every installed
@@ -633,6 +673,7 @@ fn run(args: &[String]) -> Result<(), Fail> {
                 manifest: Path::new(need("--manifest")?),
                 previous: o.get("--previous").map(|p| Path::new(*p)),
                 lts_lines: o.get("--lts-lines").map(|p| Path::new(*p)),
+                published_at: need("--published-at")?,
                 sequence: sequence.transpose()?,
             };
             write(need("--out")?, &format!("{channel}.json"), feed(&inputs)?)
