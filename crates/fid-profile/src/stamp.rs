@@ -184,6 +184,8 @@ fn read_set(payload: Option<&Value>) -> Option<Option<Says>> {
 /// The digest in force at `seq`: that of the latest header or `sign.set_profile@1` at or before it
 /// (REQ-TRUST.PROFILE.GATE.STAMP-003). `None` if no entry says it: a journal without the field in its headers, or one
 /// whose latest change has lost its content.
+///
+/// A header is believed here. [`check_consistency`] says whether the headers can be.
 pub fn digest_at(entries: &[StampEntry], seq: u64) -> Option<Digest> {
     entries.iter().take_while(|e| e.seq <= seq).fold(None, |known, e| match e.says {
         Says::Session(digest) => digest.or(known),

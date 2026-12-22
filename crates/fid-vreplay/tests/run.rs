@@ -124,9 +124,12 @@ fn ac2_a_changed_value_is_divergent() {
 #[test]
 fn every_computed_part_of_a_record_is_compared() {
     let r = as_labelled("claims");
-    let last = r.package.results.iter().position(|r| r.record_id == "journal").unwrap();
-    assert!(r.details[last].as_ref().unwrap().contains("another output"), "{:?}", r.details[last]);
-    assert_eq!(r.calls - r.calls_same, 1);
+    let detail =
+        |id: &str| r.details[r.package.results.iter().position(|r| r.record_id == id).unwrap()].clone().unwrap();
+    assert!(detail("journal").contains("another output") && detail("after").contains("another output"));
+    // What went wrong as well is still said.
+    assert!(detail("late").contains("sandbox.trap"), "{}", detail("late"));
+    assert_eq!(r.calls - r.calls_same, 2);
 }
 
 #[test]
@@ -177,6 +180,45 @@ fn a_kernel_without_memory_is_a_sandbox_error() {
     let r = replay("points", Options { memory_limit: Some(65536), ..Options::default() });
     for row in rows(&r) {
         assert_eq!(row.2.as_deref(), Some("NOT_REPLAYABLE:SANDBOX_memory_limit"));
+    }
+}
+
+/// The outputs that later calls need, and the inputs of one call, are limited.
+#[test]
+fn large_data_is_a_reason_and_no_crash() {
+    let reasons = |options| rows(&replay("trap", options)).into_iter().map(|r| r.2).collect::<Vec<_>>();
+    let small = reasons(Options { max_kept_bytes: Some(100), ..Options::default() });
+    let too_large = Some("NOT_REPLAYABLE:OUTPUTS_TOO_LARGE".to_string());
+    // Only the output of the first call is needed again.
+    assert_eq!((&small[0], &small[3], &small[4]), (&too_large, &None, &too_large));
+    let small = reasons(Options { max_input_bytes: Some(100), ..Options::default() });
+    assert!(small.iter().all(|r| r.as_deref() == Some("NOT_REPLAYABLE:INPUT_TOO_LARGE")), "{small:?}");
+}
+
+/// Without time not even the inputs are read.
+#[test]
+fn no_time_means_no_work() {
+    struct Counted(Reader, usize);
+    impl PackageView for Counted {
+        fn evidence_tier(&self) -> String {
+            self.0.evidence_tier()
+        }
+        fn kernel_manifest_digest(&self) -> Digest {
+            self.0.kernel_manifest_digest()
+        }
+        fn members(&self) -> Vec<MemberInfo> {
+            self.0.members()
+        }
+        fn read_member(&mut self, path: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, PackageError> {
+            self.1 += usize::from(path.starts_with("points/"));
+            self.0.read_member(path, max_bytes)
+        }
+    }
+    let rep1 = Rep1::embedded().unwrap();
+    for (budget, reads) in [(Some(Duration::ZERO), 0), (None, 3)] {
+        let mut pkg = Counted(open("replay/run/points.zip"), 0);
+        run(&mut pkg, &nowhere(), &rep1, &Options { time_budget: budget, ..Options::default() }).unwrap();
+        assert_eq!(pkg.1, reads);
     }
 }
 

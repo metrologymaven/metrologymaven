@@ -344,7 +344,7 @@ fn every_answer_says_what_was_not_checked() {
         assert!(!list.contains("no trust root"), "{list}");
     }
 
-    // Nobody is trusted, and says so; with everything given and replayed nothing is left.
+    // Nobody is trusted, and says so; with everything given and replayed only the kernel is left.
     let r = Client::new(&[&golden]).call("verify_package", std::slice::from_ref(&package));
     assert!(not_checked(&r).contains("no trust root") && said(&r).contains("outcome=computed verdict=FAIL\n"));
     let run = fixture("replay/run");
@@ -354,7 +354,9 @@ fn every_answer_says_what_was_not_checked() {
         ("replay", CValue::Bool(true)),
         ("as_of", handle("2027-06-01T00:00:00Z")),
     ];
-    assert_eq!(not_checked(&c.call("verify_package", &all)), "");
+    let left = not_checked(&c.call("verify_package", &all));
+    // Its kernel came with the package.
+    assert_eq!(left, "who made the kernel that computed the results again: it did not come with this verifier");
     // What fail_fast left out.
     let r = c.call("verify_package", &[all[0].clone(), ("fail_fast", CValue::Bool(true))]);
     assert!(not_checked(&r).contains("the journal chain"), "{}", not_checked(&r));

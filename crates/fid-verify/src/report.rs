@@ -35,6 +35,7 @@
 //! every character outside printable ASCII escaped, so that they cannot add a line that looks
 //! like a verdict, or control the terminal. The JSON report holds them unchanged.
 
+use crate::replay::{limits, ReplayLimitEntry};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_chain::links::{ChainReport, ChainReportView};
 use fid_chain::reslink::LinkStatus;
@@ -49,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Version of the report format (`schema/verify-report-1.json`).
-pub const REPORT_VERSION: &str = "1.0.0";
+pub const REPORT_VERSION: &str = "1.1.0";
 /// `$id` of the published schema.
 pub const SCHEMA_ID: &str = "https://metrologymaven.io/schema/verify-report-1.json";
 /// Name of the tool in the report.
@@ -95,9 +96,20 @@ pub trait Checks {
     fn signatures(&mut self) -> Result<SignatureReport, Self::Error>;
     /// Journal chain, checkpoints and links of the records (`TRUST.CHAIN.LINKS`).
     fn chain(&mut self) -> Result<ChainReport, Self::Error>;
-    /// Computes the results again (`TRUST.REPLAY.RUN`); `None` when this verifier cannot. Only
-    /// called when replay is requested and the package has points.
-    fn replay(&mut self) -> Result<Option<ReplayRun>, Self::Error>;
+    /// Computes the results again (`TRUST.REPLAY.RUN`). Only called when replay is requested and
+    /// the package has points.
+    fn replay(&mut self) -> Result<Replay, Self::Error>;
+}
+
+/// What came of a replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replay {
+    /// This verifier cannot replay.
+    NotAvailable,
+    /// The package cannot be replayed at all: the code of the error, without text of the package.
+    /// The other sections still say what they found.
+    Failed(String),
+    Done(ReplayRun),
 }
 
 /// What a replay gave.
@@ -371,6 +383,10 @@ pub struct ReplaySection {
     pub rep1_production: Option<bool>,
     #[fid(description = "One entry per result; absent when the replay did not run.")]
     pub results: Option<Vec<ReplayResult>>,
+    #[fid(description = "Why the package could not be replayed at all.")]
+    pub error: Option<String>,
+    #[fid(description = "What this replay does not show; absent when the replay did not run.")]
+    pub limitations: Option<Vec<ReplayLimitEntry>>,
 }
 
 /// The report of one verifier run, made by [`compose`]. It holds no time, so the same
@@ -452,6 +468,8 @@ impl ReplaySection {
             rep1_digest: None,
             rep1_production: None,
             results: None,
+            error: None,
+            limitations: None,
         }
     }
 
@@ -472,6 +490,8 @@ impl ReplaySection {
             rep1_digest: Some(run.package.rep1_digest.to_string()),
             rep1_production: Some(run.package.rep1_production),
             results: Some(run.package.results.iter().map(replay_result).collect()),
+            error: None,
+            limitations: Some(limits(run.kernel.map(|k| k.1)).map(ReplayLimitEntry::new).collect()),
         }
     }
 }
@@ -539,18 +559,27 @@ pub fn compose<C: Checks>(
     } else if package.evidence_tier.as_str() != "points" {
         limits.insert(Limitation::NoPoints);
         ReplaySection::not_run(ReplayStatus::NotApplicable)
-    } else if let Some(run) = checks.replay()? {
-        if !run.package.rep1_production {
-            limits.insert(Limitation::Rep1TableNotReleased);
-        }
-        let complete = run.package.results.iter().map(|r| r.record_id.clone()).collect::<BTreeSet<_>>() == records;
-        if !complete {
-            limits.insert(Limitation::SectionsDisagree);
-        }
-        ReplaySection::ran(&run, complete)
     } else {
-        limits.insert(Limitation::ReplayNotAvailable);
-        ReplaySection::not_run(ReplayStatus::NotAvailable)
+        match checks.replay()? {
+            Replay::Done(run) => {
+                if !run.package.rep1_production {
+                    limits.insert(Limitation::Rep1TableNotReleased);
+                }
+                let complete =
+                    run.package.results.iter().map(|r| r.record_id.clone()).collect::<BTreeSet<_>>() == records;
+                if !complete {
+                    limits.insert(Limitation::SectionsDisagree);
+                }
+                ReplaySection::ran(&run, complete)
+            }
+            Replay::Failed(error) => {
+                ReplaySection { error: Some(error), ..ReplaySection::not_run(ReplayStatus::NotReplayable) }
+            }
+            Replay::NotAvailable => {
+                limits.insert(Limitation::ReplayNotAvailable);
+                ReplaySection::not_run(ReplayStatus::NotAvailable)
+            }
+        }
     };
     exit |= replay.status.exit_bit();
 
@@ -619,6 +648,11 @@ impl ReplaySection {
             ("rep1_digest", self.rep1_digest.as_deref().map(text)),
             ("rep1_production", self.rep1_production.map(CValue::Bool)),
             ("results", self.results.as_ref().map(|r| CValue::Arr(r.iter().map(result).collect()))),
+            ("error", self.error.as_deref().map(text)),
+            (
+                "limitations",
+                self.limitations.as_ref().map(|l| CValue::Arr(l.iter().map(ReplayLimitEntry::to_value).collect())),
+            ),
         ])
     }
 }
@@ -816,7 +850,8 @@ impl VerificationReport {
 
     fn replay_lines(&self, o: &mut String) {
         let Some(results) = &self.replay.results else {
-            let _ = writeln!(o, "replay      {}", self.replay.status.as_str().replace('_', " "));
+            let why = self.replay.error.as_deref().map(|e| format!(", {}", safe(e))).unwrap_or_default();
+            let _ = writeln!(o, "replay      {}{why}", self.replay.status.as_str().replace('_', " "));
             return;
         };
         let _ = writeln!(
@@ -826,14 +861,11 @@ impl VerificationReport {
             count(results.len(), "result", "results"),
             safe(self.replay.rep1_version.as_deref().unwrap_or("-")),
         );
-        match self.replay.kernel.as_ref().map(|k| k.origin.as_str()) {
-            None => {
-                let _ = writeln!(o, "  no kernel was found");
-            }
-            Some("bundled") => {}
-            Some(origin) => {
-                let _ = writeln!(o, "  the kernel is from the {origin}: nothing here says who made it");
-            }
+        if self.replay.kernel.is_none() {
+            let _ = writeln!(o, "  no kernel was found");
+        }
+        for l in self.replay.limitations.iter().flatten() {
+            let _ = writeln!(o, "  - {}", l.text);
         }
         let bad: Vec<_> = results.iter().filter(|r| r.outcome.exit_bit() != 0).collect();
         list(

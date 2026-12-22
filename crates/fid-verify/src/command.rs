@@ -5,7 +5,7 @@
 //! different contents to different checks.
 
 use crate::report::{
-    compose, Checks, Mode, Options, ReplayRun, VerificationReport, EXIT_INTERNAL, EXIT_MALFORMED, EXIT_USAGE,
+    compose, Checks, Mode, Options, Replay, ReplayRun, VerificationReport, EXIT_INTERNAL, EXIT_MALFORMED, EXIT_USAGE,
 };
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_chain::links::{self, ChainReport, CheckChainError};
@@ -197,11 +197,17 @@ impl Checks for PackageChecks<'_> {
     }
 
     /// With the released REP-1 table and the limits of `verify.replay@1`.
-    fn replay(&mut self) -> Result<Option<ReplayRun>, VerifyError> {
+    fn replay(&mut self) -> Result<Replay, VerifyError> {
         let rep1 = Rep1::embedded().map_err(|e| VerifyError::Table(e.to_string()))?;
-        let r = crate::replay::replay_reader(&mut self.reader, &rep1, &fid_vreplay::run::Options::default())
-            .map_err(VerifyError::Replay)?;
-        Ok(Some(ReplayRun { package: r.package, kernel: r.kernel }))
+        match crate::replay::replay_reader(&mut self.reader, &rep1, &fid_vreplay::run::Options::default()) {
+            Ok(r) => Ok(Replay::Done(ReplayRun { package: r.package, kernel: r.kernel })),
+            Err(e) if e.code() == "pkg.io" => Err(VerifyError::Replay(e)),
+            // One malformed record must not hide what the signatures and the chain are like.
+            Err(e) => Ok(Replay::Failed(match e.reason() {
+                Some(reason) => format!("{} ({reason})", e.code()),
+                None => e.code().to_string(),
+            })),
+        }
     }
 }
 

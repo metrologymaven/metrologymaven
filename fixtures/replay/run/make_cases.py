@@ -25,7 +25,8 @@ import wat  # noqa: E402
 del sys.modules["make_cases"]
 
 WASM = wat.assemble((HERE / "kernel-run.wat").read_text(encoding="utf-8"))
-ECHO, ONCE, TRAP, SPIN, FAKE = (f"test.run.{k}@1.0.0" for k in ("echo", "once", "trap", "spin", "fake"))
+ECHO, ONCE, TRAP, SPIN, FAKE, NAME, RUDE = (
+    f"test.run.{k}@1.0.0" for k in ("echo", "once", "trap", "spin", "fake", "name", "rude"))
 # In the manifest, but this kernel does not have it.
 LOST = "test.run.lost@1.0.0"
 
@@ -41,7 +42,7 @@ class Binary:
 
 
 def manifest():
-    doc = json.loads(sel.kernel_manifest([ECHO, ONCE, TRAP, SPIN, FAKE, LOST], name="test-run-kernel"))
+    doc = json.loads(sel.kernel_manifest([ECHO, ONCE, TRAP, SPIN, FAKE, NAME, RUDE, LOST], name="test-run-kernel"))
     doc["artifacts"] = [{"role": "wasm", "sha256": sel.sha(WASM), "target": "wasm32-wasip1"}]
     return sel.canon(doc)
 
@@ -88,18 +89,20 @@ class Case:
         self.points[d] = body
         return d
 
-    def call(self, algorithm, inputs, out):
-        return self.journal.command("gdt.fit_circle", [algorithm], inputs, [out], sel.FIT_ARGS, kernel=KERNEL_DIGEST)
+    def call(self, algorithm, inputs, out, seed=0):
+        return self.journal.command("gdt.fit_circle", [algorithm], inputs, [out], sel.FIT_ARGS, seed=seed,
+                                    kernel=KERNEL_DIGEST)
 
     def record(self, rid, algorithm, entry, inp, f, outcome, reason=None, first=None):
         r = {**sel.record(rid, "POINTS", algorithm, entry, [inp]), **f}
         self.records.append({k: v for k, v in r.items() if k in f or k not in ("value", "uncertainty", "decision")})
         self.expect.append([rid, outcome, reason, first])
 
-    def simple(self, rid, f, outcome="IDENTICAL", reason=None, first=None, algorithm=ECHO, claimed=None, body=None):
+    def simple(self, rid, f, outcome="IDENTICAL", reason=None, first=None, algorithm=ECHO, claimed=None, body=None,
+               seed=0):
         body = output(f) if body is None else body
         d = self.put(rid, body)
-        h = self.call(algorithm, [d], d)
+        h = self.call(algorithm, [d], d, seed)
         self.record(rid, algorithm, h, d, f if claimed is None else claimed, outcome, reason, first)
         return d
 
@@ -166,6 +169,8 @@ def claims():
     changed("other-k-no-u", "uncertainty.value",
             dict(f, uncertainty=dict(f["uncertainty"], expanded={"k": bits(3.0)})))
     changed("no-number", "value", dict(f, value={"unit": "mm"}))
+    changed("scale", "value", dict(f, value=dict(f["value"], scale="25.4")))
+    changed("limit", "decision.outcome", dict(f, decision=dict(f["decision"], guard_band=bits(0.1))))
     changed("no-value", "value", {k: v for k, v in f.items() if k != "value"})
     # What the recomputation does not have, a record cannot have either.
     bare = facts(6.0, decision=None, uncertainty={"class": "UEC-0"})
@@ -174,6 +179,12 @@ def claims():
     # The step gives another output than the journal has, though every compared field is the same.
     d = c.put("journal", output(dict(f, note="journal")))
     c.record("journal", ECHO, c.call(ECHO, [d], sel.label_digest("another output")), d, f, "DIVERGENT", "OUTPUT_CHANGED")
+    # What was computed from that output is not what the package says either, although this step repeats.
+    after = c.call(ONCE, [sel.label_digest("another output")], d)
+    c.record("after", ONCE, after, d, f, "DIVERGENT", "OUTPUT_CHANGED")
+    # Nor does a later failure hide it.
+    late = c.call(TRAP, [sel.label_digest("another output")], sel.label_digest("nothing"))
+    c.record("late", TRAP, late, d, f, "DIVERGENT", "OUTPUT_CHANGED")
     return c
 
 
@@ -191,6 +202,11 @@ def limits():
     lost("no-value", "OUTPUT_NOT_A_RESULT", body=output({"decision": f["decision"], "note": "no value"}))
     lost("refused", "KERNEL_unknown_algorithm", algorithm=LOST, body=output(dict(f, note="refused")))
     lost("fake", "KERNEL_ANSWER", algorithm=FAKE, body=output(dict(f, note="fake")))
+    lost("name", "KERNEL_ANSWER", algorithm=NAME, body=output(dict(f, note="name")))
+    lost("rude", "KERNEL_ANSWER", algorithm=RUDE, body=output(dict(f, note="rude")))
+    # Only the seed 0 can stand for none.
+    lost("seed", "KERNEL_invalid_params", algorithm=ONCE, body=output(dict(f, note="seed")), seed=7)
+    lost("long", "OUTPUT_NOT_A_RESULT", body=output(dict(f, note="x" * 20000)))
     c.simple("good", facts(8.0))
     return c
 

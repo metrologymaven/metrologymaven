@@ -45,6 +45,10 @@ pub(super) fn not_checked(command: &str, result: &CValue, trust: &Trust, dated: 
         "verify.replay@1" => missing.extend([FILES, SIGNATURES, CHAIN]),
         _ => missing.push("the listed files: none was opened"),
     }
+    let origin = word(result, "replay.kernel.origin").or_else(|| word(result, "kernel.origin"));
+    if origin.is_some_and(|o| o != "bundled") {
+        missing.push("who made the kernel that computed the results again: it did not come with this verifier");
+    }
     if signatures {
         let lacks = |what: &'static str, given: bool| (!given).then_some(what);
         missing.extend(lacks(

@@ -571,7 +571,7 @@ impl Entry {
 
 type Obj = BTreeMap<String, CValue>;
 
-fn parse_json(member: &str, bytes: &[u8]) -> Result<CValue, SelectError> {
+pub(crate) fn parse_json(member: &str, bytes: &[u8]) -> Result<CValue, SelectError> {
     fid_canon::parse_with_budget(bytes, bytes.len(), MAX_DEPTH, MAX_ELEMENTS)
         .map_err(|e| bad(member, "json", e.to_string()))
 }

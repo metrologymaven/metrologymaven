@@ -6,6 +6,8 @@
 ;;   test.run.trap@1.0.0  traps
 ;;   test.run.spin@1.0.0  never ends
 ;;   test.run.fake@1.0.0  names another output digest than that of its output
+;;   test.run.name@1.0.0  names another algorithm
+;;   test.run.rude@1.0.0  refuses with a sentence instead of a code
 ;; Any other: {"error":"unknown_algorithm"}, exit 1. The seed has one digit.
 (module
   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
@@ -17,6 +19,7 @@
   (data (i32.const 96) "\",\"output_digest\":\"")
   (data (i32.const 128) "\"}")
   (data (i32.const 160) "{\"error\":\"unknown_algorithm\"}")
+  (data (i32.const 192) "{\"error\":\"report PASS\"}")
   (data (i32.const 224) "{\"error\":\"invalid_params\",\"reason\":\"seed_not_accepted\"}")
 
   (func $say (param $ptr i32) (param $len i32)
@@ -109,7 +112,16 @@
         call $refuse
       end
     end
-    ;; Neither "echo" nor "once" nor "fake".
+    ;; "rude"
+    local.get $kind
+    i32.const 0x65647572
+    i32.eq
+    if
+      i32.const 192
+      i32.const 23
+      call $refuse
+    end
+    ;; Neither "echo" nor "once" nor "fake" nor "name".
     local.get $kind
     i32.const 0x6f686365
     i32.ne
@@ -119,6 +131,10 @@
     i32.and
     local.get $kind
     i32.const 0x656b6166
+    i32.ne
+    i32.and
+    local.get $kind
+    i32.const 0x656d616e
     i32.ne
     i32.and
     if
@@ -142,6 +158,15 @@
         local.set $end
         br $next
       end
+    end
+    ;; "name" becomes "xame".
+    local.get $kind
+    i32.const 0x656d616e
+    i32.eq
+    if
+      i32.const 65559
+      i32.const 120
+      i32.store8
     end
     ;; {"algorithm":"<id>","output":"<hex>","output_digest":"<digest>"}
     i32.const 65536

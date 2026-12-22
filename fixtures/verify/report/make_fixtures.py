@@ -38,6 +38,10 @@ LIMITS = {
     "rep1_table_not_released": "replay used a REP-1 table that is not the released one",
     "sections_disagree": "the sections do not agree on what the package holds",
 }
+# What no replay shows; all kernels here are the verifier's own.
+OF_REPLAY = [{"code": "other_fields_not_compared", "text":
+              "of each result only value, uncertainty, decision and status were compared: not what was measured, from which "
+              "inputs or by which standard; the points were taken as they are"}]
 REVOKED, ENDED = "revoked_after_claimed_signing", "key_validity_ended_as_of"
 OF_NOTE = {REVOKED: "key_revoked_after_signing", ENDED: "key_validity_ended"}
 
@@ -212,7 +216,7 @@ def compose(fail_fast, pkg, sig, cha, rep):
     states = [m["status"] for m in PACKAGES[pkg]["members"]]
     damaged = 64 if set(states) - {"ok", "io"} else 70 if "io" in states else 0
     bits, limits, ran = 0, [], []
-    out = {"report_version": "1.0.0", "tool": {"name": "fid-verify", "version": VERSION}, "package": PACKAGES[pkg],
+    out = {"report_version": "1.1.0", "tool": {"name": "fid-verify", "version": VERSION}, "package": PACKAGES[pkg],
            "signatures": {"status": "skipped"}, "chain": {"status": "skipped"}, "replay": {"status": "skipped"}}
 
     if not (fail_fast and damaged):
@@ -259,7 +263,7 @@ def compose(fail_fast, pkg, sig, cha, rep):
                 limits.append("sections_disagree")
                 outcomes.append("NOT_REPLAYABLE")
             worst = max(outcomes, key=WORST.index)
-            out["replay"] = dict(r, status=worst)
+            out["replay"] = dict(r, status=worst, limitations=OF_REPLAY)
             bits |= {"DIVERGENT": 4, "NOT_REPLAYABLE": 8}.get(worst, 0)
             if not r["rep1_production"]:
                 limits.append("rep1_table_not_released")
@@ -301,7 +305,7 @@ def listed(lines):
 def summary(r):
     p = r["package"]
     bad = [m for m in p["members"] if m["status"] != "ok"]
-    o = ["fid-verify %s, report 1.0.0" % VERSION, "%s (exit code %d)" % (r["verdict"], r["exit_code"]),
+    o = ["fid-verify %s, report 1.1.0" % VERSION, "%s (exit code %d)" % (r["verdict"], r["exit_code"]),
          "package     format %s, tier %s, %s, %s" % (p["format_version"], p["evidence_tier"],
                                                      count(len(p["members"]), "file", "files"),
                                                      "%d not intact" % len(bad) if bad else "intact")]
@@ -337,12 +341,9 @@ def summary(r):
         o.append("replay      " + y["status"].replace("_", " "))
     else:
         o.append("replay      %s, %s, REP-1 %s" % (y["status"], count(len(y["results"]), "result", "results"), y["rep1_version"]))
-        # A kernel that is not the verifier's own says nothing about its maker.
-        origin = y.get("kernel", {}).get("origin")
-        if origin is None:
+        if "kernel" not in y:
             o.append("  no kernel was found")
-        elif origin != "bundled":
-            o.append("  the kernel is from the %s: nothing here says who made it" % origin)
+        o += ["  - " + x["text"] for x in y["limitations"]]
         o += listed(["%s: %s%s" % (x["outcome"], safe(x["record_id"]), " (%s)" % safe(x["reason"]) if "reason" in x else "")
                      for x in y["results"] if x["outcome"] in ("DIVERGENT", "NOT_REPLAYABLE")])
     if r["limitations"]:

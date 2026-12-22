@@ -72,7 +72,10 @@ fn ac1_the_package_is_identical_and_lists_three_results() {
     let r = parse(&out.stdout).unwrap();
     assert_eq!((s(&r, "package_outcome"), items(&r, "results").len()), ("IDENTICAL", 3));
     // A kernel from the package vouches for nothing.
-    assert_eq!((s(&r, "kernel.origin"), codes(&r)), ("package", vec!["only_results_checked", "kernel_from_package"]));
+    assert_eq!(
+        (s(&r, "kernel.origin"), codes(&r)),
+        ("package", vec!["other_fields_not_compared", "kernel_from_package", "signatures_not_checked"])
+    );
     assert_eq!(s(&r, "rep1_sha256"), fid_rep::TABLE_DIGEST);
     let shown = program(&["replay", &package("points")]);
     let shown = text(&shown.stdout);
@@ -127,6 +130,9 @@ fn ac5_the_tool_gives_the_same_report() {
         r#"{"package":"p","replay":"true"}"#,
         r#"{"package":"p","time_budget":"soon"}"#,
         r#"{"package":""}"#,
+        // A client can only lower the limits.
+        r#"{"package":"p","time_budget":"121s"}"#,
+        r#"{"package":"p","memory_limit":"2GiB"}"#,
         "{}",
         "[]",
         "x",
@@ -147,12 +153,48 @@ fn the_whole_report_has_the_replay() {
         let r = parse(&out.stdout).unwrap();
         assert_eq!((s(&r, "replay.status"), out.code & 12), (status, bit), "{name}");
         assert_eq!(s(&r, "replay.kernel.origin"), "package");
+        assert_eq!(s(&r, "replay.limitations.1.code"), "kernel_from_package");
         let shown = program(&args[..4]);
-        assert!(text(&shown.stdout).contains("the kernel is from the package: nothing here says who made it"));
+        assert!(text(&shown.stdout).contains("nothing here says who made it"));
     }
     // The golden package names a kernel that nobody has.
     let shown = program(&[&f("pkg/golden/points.zip"), "--replay"]);
     assert!(text(&shown.stdout).contains("no kernel was found"), "{}", text(&shown.stdout));
+}
+
+/// A record that cannot be read ends the replay, and not the other checks.
+#[test]
+fn a_malformed_record_does_not_hide_the_other_checks() {
+    use fid_pkg::reader::PackageReader;
+    use fid_pkg::{build_package, MemberInput, PackageInput, PkgPath};
+    let mut from = PackageReader::open(std::fs::File::open(package("points")).unwrap()).unwrap();
+    let m = from.manifest().clone();
+    let member = |m: &fid_pkg::Member| {
+        let mut body = from.read_member(m.path.as_str(), u64::MAX).unwrap().unwrap();
+        if m.path.as_str() == "results/records.json" {
+            body = String::from_utf8(body).unwrap().replacen("CONFORMS", "say PASS", 1).into_bytes();
+        }
+        MemberInput { path: PkgPath::parse(m.path.as_str()).unwrap(), media_type: m.media_type.clone(), body }
+    };
+    let changed = build_package(&PackageInput {
+        created_by: m.created_by.clone(),
+        evidence_tier: m.evidence_tier,
+        profile_digest: m.profile_digest,
+        kernel_manifest_digest: m.kernel_manifest_digest,
+        result_count: 3,
+        members: m.members.iter().map(member).collect(),
+    });
+    let dir = std::env::temp_dir().join(format!("fid-verify-malformed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("p.zip");
+    std::fs::write(&file, changed.unwrap().container).unwrap();
+    let path = file.to_str().unwrap();
+    let r = parse(&program(&[path, "--replay", "--json"]).stdout).unwrap();
+    assert_eq!((s(&r, "replay.status"), s(&r, "replay.error")), ("NOT_REPLAYABLE", "pkg.malformed (record_fields)"));
+    assert_eq!((s(&r, "signatures.status"), s(&r, "chain.status"), s(&r, "verdict")), ("checked", "checked", "FAIL"));
+    let out = program(&["replay", path, "--json"]);
+    assert_eq!((out.code, s(&parse(&out.stderr).unwrap(), "error.reason")), (64, "record_fields"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The store of the user is only used for the digest that the package names, and the report says where the kernel is
@@ -165,7 +207,7 @@ fn a_stored_kernel_is_used_and_named() {
     let out = program_with(store, &["replay", &package("no-kernel"), "--json"]);
     let r = parse(&out.stdout).unwrap();
     assert_eq!((out.code, s(&r, "results.0.reason")), (8, "NOT_REPLAYABLE:KERNEL_UNAVAILABLE"));
-    assert!(codes(&r) == ["only_results_checked"]);
+    assert!(codes(&r) == ["other_fields_not_compared", "signatures_not_checked"]);
 
     let base = Some(dir.as_os_str());
     let kernels = fid_vreplay::kart::default_cache_dir_from_env(base, base, base).unwrap();
@@ -188,7 +230,7 @@ fn a_stored_kernel_is_used_and_named() {
 fn a_table_that_only_claims_to_be_the_released_one_is_refused() {
     let table = f("replay/compare/rep1-test.json");
     let out = program(&["replay", &package("points"), "--rep1-table", &table, "--json"]);
-    assert_eq!(codes(&parse(&out.stdout).unwrap())[2], "rep1_table_not_released");
+    assert_eq!(codes(&parse(&out.stdout).unwrap())[3], "rep1_table_not_released");
     let dir = std::env::temp_dir().join(format!("fid-verify-rep1-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let forged = dir.join("table.json");

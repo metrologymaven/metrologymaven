@@ -13,7 +13,7 @@
 //!
 //! The members other than `form` and `value` are those of the ResultRecord and may be absent, which says that there
 //! is none: a record that has one is then `DIVERGENT`. Numbers are compared in the recorded unit, by their bits; another
-//! unit, `k` or method counts as another number. The other parts of a record (its characteristic, measurand and
+//! unit, `k` or method counts as another number, and another member of the decision as another decision. The other parts of a record (its characteristic, measurand and
 //! standards) are not computed and not compared.
 //!
 //! An output in another form, such as that of the fits, cannot be a result here: `OUTPUT_NOT_A_RESULT`. The value in
@@ -33,18 +33,18 @@
 //! nothing, before it computes. The call is then repeated without it.
 
 use crate::compare::{
-    aggregate, compare_package, Decision, DecisionOutcome, Determinism, PackageOutcome, Reason, Rep1, ReplayContext,
-    ResultFields, ResultInput, ResultPair,
+    aggregate, compare_package, compare_result, Decision, DecisionOutcome, Determinism, PackageOutcome, Reason, Rep1,
+    ReplayContext, ResultFields, ResultInput, ResultOutcome, ResultPair,
 };
 use crate::kart::{KernelManifest, OfflineArtifactSource, Origin};
 use crate::sandbox::{
     default_clock, CallInput, CallRequest, CallResult, Clock, Limits, Sandbox, SandboxError, MAX_CALL_BYTES,
 };
 use crate::select::{
-    self, plan, ArtifactSource, InputSource, KernelCall, PackageView, SelectError, Selected, KERNEL_MANIFEST_PATH,
-    MAX_KERNEL_MANIFEST_BYTES, MAX_RECORDS_BYTES, POINTS_DIR, RECORDS_PATH,
+    self, parse_json, plan, ArtifactSource, InputSource, KernelCall, PackageView, SelectError, Selected,
+    KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES, MAX_RECORDS_BYTES, POINTS_DIR, RECORDS_PATH,
 };
-use fid_canon::{digest_bytes, parse_with_limits, CValue};
+use fid_canon::{digest_bytes, parse_with_budget, parse_with_limits, CValue};
 use fid_rep::Outcome;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,7 +67,17 @@ pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
 /// Most bytes of outputs that are kept for later calls.
 pub const MAX_KEPT_BYTES: usize = 256 * 1024 * 1024;
 
+/// Most bytes of the inputs of one call. In a call every byte is two digits.
+pub const MAX_INPUT_BYTES: usize = MAX_CALL_BYTES / 2;
+/// Longest output that is read as a result. A real one has some hundred bytes.
+pub const MAX_RESULT_BYTES: usize = 16 * 1024;
+
 const MAX_DEPTH: usize = 32;
+/// Longest refusal of a kernel.
+const MAX_REFUSAL_BYTES: usize = 4096;
+/// Most values and names in the answer of a kernel. It has six members, and one lists the inputs.
+const MAX_ANSWER_ELEMENTS: usize = 10_000;
+const LATE: &str = "the time for the replay was over";
 /// The reason of a kernel for a seed that the algorithm does not take.
 const SEED_NOT_ACCEPTED: &str = "seed_not_accepted";
 
@@ -78,10 +88,15 @@ type Object = BTreeMap<String, CValue>;
 pub struct Options {
     /// Memory of the kernel, in bytes.
     pub memory_limit: Option<u64>,
-    /// Time for all calls together.
+    /// Time from the start, for reading the inputs, all calls and the comparison. Opening the package and planning
+    /// count too, but are not cut short; they have limits of their own.
     pub time_budget: Option<Duration>,
     /// Another clock than the monotonic one of the system.
     pub clock: Option<Clock>,
+    /// Instead of [`MAX_KEPT_BYTES`].
+    pub max_kept_bytes: Option<usize>,
+    /// Instead of [`MAX_INPUT_BYTES`].
+    pub max_input_bytes: Option<usize>,
 }
 
 /// What a run gave.
@@ -135,6 +150,7 @@ pub fn run(
     rep1: &Rep1,
     options: &Options,
 ) -> Result<Replayed, SelectError> {
+    let time = Time::new(options);
     let manifest = pkg.read_member(KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES).map_err(SelectError::Package)?;
     let kernel = manifest.map(|bytes| {
         let m = KernelManifest::parse(&bytes).map_err(|e| e.to_string())?;
@@ -150,7 +166,25 @@ pub fn run(
     let selection = plan(pkg, &Available(kernel.is_some()))?;
     let packaged = packaged_facts(pkg, &selection.results)?;
 
+    // The module has the digest that the packaged manifest names.
+    let judge = Judge { rep1, context: ReplayContext { same_manifest: true, same_platform_class: true }, time };
     let calls = &selection.plan.calls;
+    let mut results: Vec<Option<(ResultOutcome, String)>> = Vec::with_capacity(selection.results.len());
+    let mut of_call: BTreeMap<usize, Vec<(usize, &str)>> = BTreeMap::new();
+    for (i, selected) in selection.results.iter().enumerate() {
+        results.push(match selected {
+            Selected::Replayable { record_id, calls, .. } => {
+                of_call.entry(calls.last().copied().unwrap_or(usize::MAX)).or_default().push((i, record_id));
+                None
+            }
+            Selected::NotReplayable(n) => {
+                let more = n.reason == select::Reason::KernelUnavailable && !why.is_empty();
+                let detail = if more { format!("{}; {why}", n.detail) } else { n.detail.clone() };
+                judge.lost(&n.record_id, n.reason.as_str()).map(|r| (r, detail))
+            }
+        });
+    }
+
     let mut done = Vec::with_capacity(calls.len());
     if let (Some(((module, _), digest)), false) = (&kernel, calls.is_empty()) {
         let points = pkg.members().into_iter().filter(|m| m.path.starts_with(POINTS_DIR));
@@ -159,53 +193,34 @@ pub fn run(
             uses: uses(calls),
             kept: BTreeMap::new(),
             kept_bytes: 0,
-            engine: Engine::new(module, *digest, options),
+            most_kept: options.max_kept_bytes.unwrap_or(MAX_KEPT_BYTES),
+            most_input: options.max_input_bytes.unwrap_or(MAX_INPUT_BYTES),
+            engine: Engine::new(module, *digest, options, time),
         };
         for (i, call) in calls.iter().enumerate() {
-            let one = runner.step(pkg, i, call, &done)?;
+            let records = of_call.remove(&i).unwrap_or_default();
+            let (one, facts) = runner.step(pkg, i, call, &done, !records.is_empty())?;
+            // At once: what was compared stays when the time is over. And one after the other: many records can name
+            // one call, and copies of its output would add up.
+            for (at, id) in records {
+                let recorded = packaged.get(id).ok_or_else(|| malformed(id))?;
+                if let Some(slot) = results.get_mut(at) {
+                    *slot = judge.result(id, recorded, &facts, one.changed);
+                }
+            }
             done.push(one);
         }
     }
 
-    let mut inputs = Vec::with_capacity(selection.results.len());
-    let mut notes = Vec::with_capacity(selection.results.len());
-    for selected in &selection.results {
-        let (input, note, changed) = match selected {
-            Selected::NotReplayable(n) if n.reason == select::Reason::KernelUnavailable && !why.is_empty() => {
-                (ResultInput::from(n), format!("{}; {why}", n.detail), None)
-            }
-            Selected::NotReplayable(n) => (ResultInput::from(n), n.detail.clone(), None),
-            Selected::Replayable { record_id, calls, .. } => {
-                let last = calls.last().and_then(|c| done.get(*c));
-                let facts = last.map_or_else(|| Err(Lost::new(KERNEL_ANSWER, "no call")), |d| d.facts.clone());
-                let (input, note) = match (facts, packaged.get(record_id)) {
-                    (Ok(r), Some(p)) => (ResultInput::Replayed(Box::new(pair(record_id, p, &r))), String::new()),
-                    (Err(l), _) => {
-                        (ResultInput::NotReplayable { record_id: record_id.clone(), reason: l.code }, l.detail)
-                    }
-                    (Ok(_), None) => return Err(malformed(record_id)),
-                };
-                (input, note, last.and_then(|d| d.changed))
-            }
-        };
-        inputs.push(input);
-        notes.push((note, changed));
-    }
-    // The module has the digest that the packaged manifest names.
-    let context = ReplayContext { same_manifest: true, same_platform_class: true };
-    let mut package = compare_package(rep1, &context, &inputs);
-    let mut details = Vec::with_capacity(notes.len());
-    for (result, (note, changed)) in package.results.iter_mut().zip(notes) {
-        let mut detail = Some(note).filter(|n| !n.is_empty());
-        if let Some(entry) = changed {
-            detail = Some(format!("entry {entry} has another output than its call gives"));
-            if result.outcome != Outcome::Divergent {
-                result.outcome = Outcome::Divergent;
-                result.first_diff = None;
-                result.reason = Some(Reason::OutputChanged);
-            }
+    let mut package = compare_package(rep1, &judge.context, &[]);
+    let mut details = Vec::with_capacity(results.len());
+    for (selected, result) in selection.results.iter().zip(results) {
+        // A result without a call cannot be: SELECT gives none. It would count as not replayed.
+        let none = || judge.lost(selected.record_id(), KERNEL_ANSWER).map(|r| (r, "no call".to_string()));
+        if let Some((result, detail)) = result.or_else(none) {
+            package.results.push(result);
+            details.push(Some(detail).filter(|d| !d.is_empty()));
         }
-        details.push(detail);
     }
     package.outcome = aggregate(&package.results.iter().map(|r| r.outcome).collect::<Vec<_>>());
     Ok(Replayed {
@@ -215,6 +230,45 @@ pub fn run(
         calls: calls.len(),
         calls_same: done.iter().filter(|d| d.same).count(),
     })
+}
+
+struct Judge<'a> {
+    rep1: &'a Rep1,
+    context: ReplayContext,
+    time: Time,
+}
+
+impl Judge<'_> {
+    /// The outcome of a result that nothing can be said about.
+    fn lost(&self, id: &str, code: &str) -> Option<ResultOutcome> {
+        let input = ResultInput::NotReplayable { record_id: id.to_string(), reason: code.to_string() };
+        compare_package(self.rep1, &self.context, &[input]).results.pop()
+    }
+
+    /// `changed` is the entry whose output is another one than that of its call.
+    fn result(
+        &self,
+        id: &str,
+        recorded: &Facts,
+        again: &Result<Facts, Lost>,
+        changed: Option<Digest>,
+    ) -> Option<(ResultOutcome, String)> {
+        let (mut result, mut detail) = match again {
+            Ok(_) if self.time.over() => (self.lost(id, BUDGET)?, LATE.to_string()),
+            Ok(again) => (compare_result(self.rep1, &self.context, &pair(id, recorded, again)), String::new()),
+            Err(l) => (self.lost(id, &l.code)?, l.detail.clone()),
+        };
+        if let Some(entry) = changed {
+            let but = if detail.is_empty() { String::new() } else { format!("; {detail}") };
+            detail = format!("entry {entry} has another output than its call gives{but}");
+            if result.outcome != Outcome::Divergent {
+                result.outcome = Outcome::Divergent;
+                result.first_diff = None;
+                result.reason = Some(Reason::OutputChanged);
+            }
+        }
+        Some((result, detail))
+    }
 }
 
 // ------------------------------------------------------------------ calls
@@ -234,8 +288,6 @@ fn uses(calls: &[KernelCall]) -> Vec<usize> {
 
 /// A call that was tried.
 struct Done {
-    /// What its output says, if it is a result.
-    facts: Result<Facts, Lost>,
     /// Why there is no output.
     lost: Option<Lost>,
     /// Whether the output is the one in the journal.
@@ -253,17 +305,21 @@ struct Runner<'a> {
     kept: BTreeMap<usize, Vec<u8>>,
     /// Their bytes together.
     kept_bytes: usize,
+    most_kept: usize,
+    most_input: usize,
     engine: Engine<'a>,
 }
 
 impl Runner<'_> {
+    /// Tries `call`. What the output says is only read if `is_result`.
     fn step(
         &mut self,
         pkg: &mut dyn PackageView,
         index: usize,
         call: &KernelCall,
         done: &[Done],
-    ) -> Result<Done, SelectError> {
+        is_result: bool,
+    ) -> Result<(Done, Result<Facts, Lost>), SelectError> {
         let before = call.sources.iter().filter_map(|s| match s {
             InputSource::Call { call, .. } => done.get(*call),
             InputSource::Packaged(_) => None,
@@ -272,6 +328,8 @@ impl Runner<'_> {
         let lost = before.clone().find_map(|d| d.lost.clone());
         let output = match lost {
             Some(l) => Err(l),
+            // Before the inputs are read: that takes time too.
+            None if self.engine.time.over() => Err(Lost::new(BUDGET, LATE)),
             None => match self.inputs(pkg, call)? {
                 Ok(inputs) => self.engine.output(call, inputs),
                 Err(l) => Err(l),
@@ -280,21 +338,22 @@ impl Runner<'_> {
         self.release(call);
         let output = output.and_then(|bytes| {
             let needed = self.uses.get(index).is_some_and(|n| *n > 0);
-            if needed && self.kept_bytes.saturating_add(bytes.len()) > MAX_KEPT_BYTES {
+            if needed && self.kept_bytes.saturating_add(bytes.len()) > self.most_kept {
                 return Err(Lost::new(OUTPUTS_TOO_LARGE, "the outputs that later calls need are too large"));
             }
             Ok((bytes, needed))
         });
         Ok(match output {
-            Err(l) => Done { facts: Err(l.clone()), lost: Some(l), same: false, changed },
+            Err(l) => (Done { lost: Some(l.clone()), same: false, changed }, Err(l)),
             Ok((bytes, needed)) => {
                 let same = call.outputs.first() == Some(&sha256(&bytes));
-                let facts = output_facts(&bytes);
+                let unread = || Err(Lost::new(OUTPUT_NOT_A_RESULT, "no result names this call"));
+                let facts = if is_result { output_facts(&bytes) } else { unread() };
                 if needed {
                     self.kept_bytes += bytes.len();
                     self.kept.insert(index, bytes);
                 }
-                Done { facts, lost: None, same, changed: changed.or((!same).then_some(call.entry_hash)) }
+                (Done { lost: None, same, changed: changed.or((!same).then_some(call.entry_hash)) }, facts)
             }
         })
     }
@@ -318,8 +377,6 @@ impl Runner<'_> {
         pkg: &mut dyn PackageView,
         call: &KernelCall,
     ) -> Result<Result<Vec<CallInput>, Lost>, SelectError> {
-        // In a call every byte is two digits.
-        const MOST: usize = MAX_CALL_BYTES / 2;
         let mut inputs = Vec::with_capacity(call.sources.len());
         let mut size = 0_usize;
         for source in &call.sources {
@@ -327,7 +384,7 @@ impl Runner<'_> {
                 InputSource::Call { call, .. } => self.kept.get(call).cloned(),
                 InputSource::Packaged(digest) => match self.points.get(digest) {
                     None => None,
-                    Some(path) => match pkg.read_member(path, MOST as u64) {
+                    Some(path) => match pkg.read_member(path, self.most_input as u64) {
                         Ok(bytes) => bytes,
                         Err(e) if e.code == "pkg.limit" => return Ok(Err(Lost::new(INPUT_TOO_LARGE, e.detail))),
                         Err(e) => return Err(SelectError::Package(e)),
@@ -336,7 +393,7 @@ impl Runner<'_> {
             };
             let Some(bytes) = bytes else { return Ok(Err(Lost::new(KERNEL_ANSWER, "an input is not there"))) };
             size = size.saturating_add(bytes.len());
-            if size > MOST {
+            if size > self.most_input {
                 return Ok(Err(Lost::new(INPUT_TOO_LARGE, "the inputs of a call are too large together")));
             }
             inputs.push(CallInput::new(bytes));
@@ -345,29 +402,45 @@ impl Runner<'_> {
     }
 }
 
-/// The kernel, loaded at the first call, and the time that is left.
+/// When the time is over. It begins with the run.
+#[derive(Debug, Clone, Copy)]
+struct Time {
+    clock: Option<Clock>,
+    /// None without a clock; the sandbox then refuses the budget.
+    end: Option<Duration>,
+}
+
+impl Time {
+    fn new(options: &Options) -> Time {
+        let clock = options.clock.or_else(default_clock);
+        let budget = options.time_budget.or(Limits::default().wall_clock);
+        Time { clock, end: clock.zip(budget).and_then(|(now, budget)| now().checked_add(budget)) }
+    }
+
+    fn over(&self) -> bool {
+        self.left().is_some_and(|left| left.is_zero())
+    }
+
+    fn left(&self) -> Option<Duration> {
+        self.clock.zip(self.end).map(|(now, end)| end.saturating_sub(now()))
+    }
+}
+
+/// The kernel, loaded at the first call.
 struct Engine<'a> {
     module: &'a [u8],
     digest: Digest,
     limits: Limits,
-    clock: Option<Clock>,
-    /// When the time is over. None without a clock or a budget; the sandbox refuses a budget without a clock.
-    end: Option<Duration>,
+    time: Time,
     sandbox: Option<Result<Sandbox, Lost>>,
 }
 
 impl<'a> Engine<'a> {
-    fn new(module: &'a [u8], digest: Digest, options: &Options) -> Engine<'a> {
+    fn new(module: &'a [u8], digest: Digest, options: &Options, time: Time) -> Engine<'a> {
         let mut limits = Limits::default();
         limits.memory_bytes = options.memory_limit.unwrap_or(limits.memory_bytes);
         limits.wall_clock = options.time_budget.or(limits.wall_clock);
-        let clock = options.clock.or_else(default_clock);
-        let end = clock.zip(limits.wall_clock).and_then(|(now, budget)| now().checked_add(budget));
-        Engine { module, digest, limits, clock, end, sandbox: None }
-    }
-
-    fn out_of_time(&self) -> bool {
-        self.clock.zip(self.end).is_some_and(|(now, end)| now() >= end)
+        Engine { module, digest, limits, time, sandbox: None }
     }
 
     /// The output that the kernel gives for `call`.
@@ -394,13 +467,15 @@ impl<'a> Engine<'a> {
     }
 
     fn ask(&mut self, request: &CallRequest) -> Result<CallResult, Lost> {
-        let late = || Lost::new(BUDGET, "the time for the replay was over");
-        if self.out_of_time() {
+        let late = || Lost::new(BUDGET, LATE);
+        if self.time.over() {
             return Err(late());
         }
         if self.sandbox.is_none() {
+            // What is left of it; the sandbox counts from its first call.
+            self.limits.wall_clock = self.time.left().or(self.limits.wall_clock);
             let loaded = Sandbox::load_with_digest(self.module, &self.digest, self.limits);
-            self.sandbox = Some(match (loaded, self.clock) {
+            self.sandbox = Some(match (loaded, self.time.clock) {
                 (Ok(sandbox), Some(clock)) => Ok(sandbox.with_clock(clock)),
                 (Ok(sandbox), None) => Ok(sandbox),
                 (Err(e), _) => Err(Lost::sandbox(&e)),
@@ -411,7 +486,7 @@ impl<'a> Engine<'a> {
             Some(Err(l)) => return Err(l.clone()),
             None => return Err(Lost::new(KERNEL_ANSWER, "no kernel")),
         };
-        answer.map_err(|e| if self.out_of_time() { late() } else { Lost::sandbox(&e) })
+        answer.map_err(|e| if self.time.over() { late() } else { Lost::sandbox(&e) })
     }
 }
 
@@ -425,7 +500,7 @@ fn refusal(answer: &CallResult) -> Option<(String, Option<String>)> {
         _ => None,
     };
     let unnamed = || ("ANSWER".to_string(), None);
-    match parse_with_limits(bytes, bytes.len(), MAX_DEPTH) {
+    match parse_with_limits(bytes, MAX_REFUSAL_BYTES, MAX_DEPTH) {
         Ok(CValue::Obj(o)) => Some(member(&o, "error").map_or_else(unnamed, |code| (code, member(&o, "reason")))),
         _ => Some(unnamed()),
     }
@@ -434,7 +509,8 @@ fn refusal(answer: &CallResult) -> Option<(String, Option<String>)> {
 /// The output bytes of a result envelope.
 fn read_answer(answer: &CallResult, algorithm: &str) -> Option<Vec<u8>> {
     let bytes = answer.bytes();
-    let CValue::Obj(o) = parse_with_limits(bytes, bytes.len(), MAX_DEPTH).ok()? else { return None };
+    let parsed = parse_with_budget(bytes, bytes.len(), MAX_DEPTH, MAX_ANSWER_ELEMENTS);
+    let CValue::Obj(o) = parsed.ok()? else { return None };
     let output = unhex(text(&o, "output")?)?;
     let fits = text(&o, "algorithm") == Some(algorithm) && text(&o, "output_digest") == Some(sha256(&output).as_str());
     fits.then_some(output)
@@ -467,6 +543,8 @@ struct Facts {
     /// The other members of `uncertainty`: unit, method and `k`.
     uncertainty_in: Object,
     decision: Option<Decision>,
+    /// The other members of `decision`.
+    decision_in: Object,
     status: String,
 }
 
@@ -507,6 +585,8 @@ fn facts(o: &Object) -> Option<Facts> {
         Some(CValue::Obj(e)) => take_number(e, "U")?,
         Some(_) => return None,
     };
+    let mut decision_in = part("decision")?;
+    decision_in.retain(|k, _| k != "rule" && k != "outcome");
     let decision = match o.get("decision") {
         None => None,
         Some(CValue::Obj(d)) => Some(Decision {
@@ -520,13 +600,13 @@ fn facts(o: &Object) -> Option<Facts> {
         Some(CValue::Str(s)) => s.clone(),
         Some(_) => return None,
     };
-    Some(Facts { value, value_in, class, expanded, uncertainty_in, decision, status })
+    Some(Facts { value, value_in, class, expanded, uncertainty_in, decision, decision_in, status })
 }
 
 fn output_facts(bytes: &[u8]) -> Result<Facts, Lost> {
     let not = |why: &str| Lost::new(OUTPUT_NOT_A_RESULT, why);
-    let Ok(CValue::Obj(o)) = parse_with_limits(bytes, bytes.len(), MAX_DEPTH) else {
-        return Err(not("the output is no JSON object"));
+    let Ok(CValue::Obj(o)) = parse_with_limits(bytes, MAX_RESULT_BYTES, MAX_DEPTH) else {
+        return Err(not("the output is no JSON object, or longer than a result can be"));
     };
     if text(&o, "form") != Some(FORM) {
         return Err(not("the output has another form than the one this program reads"));
@@ -549,7 +629,7 @@ fn packaged_facts(pkg: &mut dyn PackageView, results: &[Selected]) -> Result<BTr
     let mut all = BTreeMap::new();
     let bytes = pkg.read_member(RECORDS_PATH, MAX_RECORDS_BYTES).map_err(SelectError::Package)?.unwrap_or_default();
     // SELECT has read them, so this is an array of objects with an ID.
-    let Ok(CValue::Arr(records)) = parse_with_limits(&bytes, bytes.len(), 64) else { return Ok(all) };
+    let CValue::Arr(records) = parse_json(RECORDS_PATH, &bytes)? else { return Ok(all) };
     for record in &records {
         let CValue::Obj(o) = record else { continue };
         if let Some(id) = text(o, "id").filter(|id| wanted.contains(id)) {
@@ -576,6 +656,10 @@ fn pair(record_id: &str, packaged: &Facts, recomputed: &Facts) -> ResultPair {
     }
     if packaged.uncertainty_in != recomputed.uncertainty_in {
         again.expanded_uncertainty = other(packaged.expanded);
+    }
+    // Without a decision there are no other members of it, so this gives a difference whichever side has more.
+    if packaged.decision.is_some() && packaged.decision_in != recomputed.decision_in {
+        again.decision = None;
     }
     ResultPair {
         record_id: record_id.to_string(),

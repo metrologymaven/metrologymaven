@@ -11,6 +11,7 @@ use fid_types::Digest;
 use fid_vreplay::compare::{Rep1, MAX_TABLE_BYTES};
 use fid_vreplay::kart::{default_cache_dir, OfflineArtifactSource, Origin};
 use fid_vreplay::run::{run as run_package, Options, Replayed};
+use fid_vreplay::sandbox::Limits;
 use fid_vreplay::select::{MemberInfo, PackageError, PackageView, SelectError};
 use std::fmt::Write as _;
 use std::io::Read;
@@ -35,19 +36,19 @@ pub struct ReplayParams {
     )]
     pub package: String,
     #[fid(
-        description = "Handle of a REP-1 table (the bounds for EQUIVALENT) to use instead of the released one, which is in the program.",
+        description = "Handle of a REP-1 table (the bounds for EQUIVALENT) to use instead of the released one, which is in the program. No effect yet: every algorithm counts as exact, so nothing is EQUIVALENT.",
         min_length = 1,
         max_length = 4096
     )]
     pub rep1_table: Option<String>,
     #[fid(
         pattern = "^[1-9][0-9]{0,6}(KiB|MiB|GiB)$",
-        description = "Most memory for the kernel, up to 4GiB. Default 1GiB."
+        description = "Most memory for the kernel. Default 1GiB; on the CLI up to 4GiB, on MCP only less."
     )]
     pub memory_limit: Option<String>,
     #[fid(
         pattern = "^(0|[1-9][0-9]{0,6})(ms|s)$",
-        description = "Most time for all calculations together. What is not compared by then is NOT_REPLAYABLE with BUDGET. Default 120s."
+        description = "Most time for all calculations together. What is not compared by then is NOT_REPLAYABLE with BUDGET. Default 120s; on MCP only less."
     )]
     pub time_budget: Option<String>,
 }
@@ -55,8 +56,10 @@ pub struct ReplayParams {
 /// Something that a replay does not show.
 #[derive(FidSchema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayLimit {
-    #[fid(rename = "only_results_checked")]
-    OnlyResultsChecked,
+    #[fid(rename = "other_fields_not_compared")]
+    OtherFieldsNotCompared,
+    #[fid(rename = "signatures_not_checked")]
+    SignaturesNotChecked,
     #[fid(rename = "kernel_from_package")]
     KernelFromPackage,
     #[fid(rename = "kernel_from_cache")]
@@ -69,7 +72,8 @@ impl ReplayLimit {
     /// Wire string; stable.
     pub fn as_str(self) -> &'static str {
         match self {
-            ReplayLimit::OnlyResultsChecked => "only_results_checked",
+            ReplayLimit::OtherFieldsNotCompared => "other_fields_not_compared",
+            ReplayLimit::SignaturesNotChecked => "signatures_not_checked",
             ReplayLimit::KernelFromPackage => "kernel_from_package",
             ReplayLimit::KernelFromCache => "kernel_from_cache",
             ReplayLimit::Rep1TableNotReleased => "rep1_table_not_released",
@@ -79,11 +83,12 @@ impl ReplayLimit {
     /// Text for people; may be reworded.
     pub fn text(self) -> &'static str {
         match self {
-            ReplayLimit::OnlyResultsChecked => {
-                "only value, uncertainty, decision and status of the results were compared: not what was measured or by which standard, and neither signatures nor the journal chain"
+            ReplayLimit::OtherFieldsNotCompared => {
+                "of each result only value, uncertainty, decision and status were compared: not what was measured, from which inputs or by which standard; the points were taken as they are"
             }
+            ReplayLimit::SignaturesNotChecked => "neither signatures nor the journal chain were checked",
             ReplayLimit::KernelFromPackage => {
-                "the kernel came with the package: the results agree with that program, and nothing here says who made it"
+                "the kernel came with the package: a result that agrees, agrees with that program only, and nothing here says who made it"
             }
             ReplayLimit::KernelFromCache => {
                 "the kernel came from the store of this computer, by the digest that the package names, and not with this verifier"
@@ -206,7 +211,7 @@ fn options(p: &ReplayParams) -> Result<Options, VerifyError> {
     Ok(Options {
         memory_limit: p.memory_limit.as_ref().map(memory).transpose()?,
         time_budget: p.time_budget.as_ref().map(time).transpose()?,
-        clock: None,
+        ..Options::default()
     })
 }
 
@@ -250,6 +255,26 @@ pub fn replay_package(ctx: &dyn PackageOpener, params: ReplayParams) -> Result<R
 
 fid_commands![replay_package];
 
+/// What no replay shows, and what this one does not because of its kernel.
+pub(crate) fn limits(kernel: Option<Origin>) -> impl Iterator<Item = ReplayLimit> {
+    let origin = match kernel {
+        Some(Origin::Package) => Some(ReplayLimit::KernelFromPackage),
+        Some(Origin::Cache) => Some(ReplayLimit::KernelFromCache),
+        Some(Origin::Bundled) | None => None,
+    };
+    std::iter::once(ReplayLimit::OtherFieldsNotCompared).chain(origin)
+}
+
+impl ReplayLimitEntry {
+    pub(crate) fn new(code: ReplayLimit) -> ReplayLimitEntry {
+        ReplayLimitEntry { code, text: code.text().to_string() }
+    }
+
+    pub(crate) fn to_value(&self) -> CValue {
+        object([("code", Some(text(self.code.as_str()))), ("text", Some(text(&self.text)))])
+    }
+}
+
 fn report(r: &Replayed) -> ReplayReport {
     let whole = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let result = |(r, detail): (&fid_vreplay::compare::ResultOutcome, &Option<String>)| ReplayedResult {
@@ -260,13 +285,7 @@ fn report(r: &Replayed) -> ReplayReport {
         detail: detail.clone(),
         marginal: r.marginal,
     };
-    let origin = match r.kernel {
-        Some((_, Origin::Package)) => Some(ReplayLimit::KernelFromPackage),
-        Some((_, Origin::Cache)) => Some(ReplayLimit::KernelFromCache),
-        Some((_, Origin::Bundled)) | None => None,
-    };
     let table = (!r.package.rep1_production).then_some(ReplayLimit::Rep1TableNotReleased);
-    let limits = [Some(ReplayLimit::OnlyResultsChecked), origin, table];
     let package_outcome = ReplayStatus::of(r.package.outcome);
     ReplayReport {
         package_outcome,
@@ -277,10 +296,10 @@ fn report(r: &Replayed) -> ReplayReport {
         rep1_version: r.package.rep1_version.clone(),
         rep1_sha256: r.package.rep1_digest.to_string(),
         exit_code: package_outcome.exit_bit(),
-        limitations: limits
-            .into_iter()
-            .flatten()
-            .map(|l| ReplayLimitEntry { code: l, text: l.text().to_string() })
+        limitations: limits(r.kernel.map(|k| k.1))
+            .chain([ReplayLimit::SignaturesNotChecked])
+            .chain(table)
+            .map(ReplayLimitEntry::new)
             .collect(),
     }
 }
@@ -300,8 +319,6 @@ impl ReplayReport {
                 ("marginal", Some(CValue::Bool(r.marginal))),
             ])
         };
-        let limit =
-            |l: &ReplayLimitEntry| object([("code", Some(text(l.code.as_str()))), ("text", Some(text(&l.text)))]);
         object([
             ("package_outcome", Some(text(self.package_outcome.as_str()))),
             ("results", Some(CValue::Arr(self.results.iter().map(result).collect()))),
@@ -311,7 +328,7 @@ impl ReplayReport {
             ("rep1_version", Some(text(&self.rep1_version))),
             ("rep1_sha256", Some(text(&self.rep1_sha256))),
             ("exit_code", Some(CValue::Num(f64::from(self.exit_code)))),
-            ("limitations", Some(CValue::Arr(self.limitations.iter().map(limit).collect()))),
+            ("limitations", Some(CValue::Arr(self.limitations.iter().map(ReplayLimitEntry::to_value).collect()))),
         ])
     }
 
@@ -378,6 +395,15 @@ pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Resu
             _ => return Err(VerifyError::Params("unknown parameter".to_string()).to_canonical_bytes()),
         }
     }
+    // A server answers one call after the other, and what a package says can lead a client.
+    let asked = options(&p).map_err(|e| e.to_canonical_bytes())?;
+    let usual = Limits::default();
+    if asked.memory_limit.is_some_and(|m| m > usual.memory_bytes)
+        || asked.time_budget.zip(usual.wall_clock).is_some_and(|(asked, usual)| asked > usual)
+    {
+        let why = "a client can only lower the limits (1GiB and 120s); the person can raise them on the command line";
+        return Err(VerifyError::Params(why.to_string()).to_canonical_bytes());
+    }
     let report = replay_package(opener, p).map_err(|e| e.to_canonical_bytes())?;
     report.to_canonical_bytes().map_err(|e| VerifyError::Write(e.to_string()).to_canonical_bytes())
 }
@@ -388,16 +414,19 @@ const HELP: &str = "\
 Computes the results of a Result Package again from its points and compares them. Works offline. Does not check
 signatures or the journal chain: `fid-verify <package> --replay` does all of it.
 
-  --rep1-table <file>    other bounds for EQUIVALENT than the released ones
+  --rep1-table <file>    other bounds for EQUIVALENT than the released ones. No effect yet: every algorithm counts
+                         as exact, so a result is the same to the last bit or DIVERGENT
   --memory-limit <size>  most memory for the kernel, like 512MiB; default 1GiB, at most 4GiB
-  --time-budget <time>   most time for all calculations, like 90s or 500ms; default 120s
+  --time-budget <time>   most time, like 90s or 500ms; default 120s. One large fit can take more than 10s. Opening
+                         the package and planning count, but are not cut short
   --json                 print the whole report as JSON, or the error
   --                     what follows is the package, even if it begins with a hyphen
 
 The kernel is a WebAssembly module that has the digest the package names. It is looked for in the package, in the
 folder `kernels` beside this program and in the store of the user. On every system it runs in an interpreter inside
 this program, which gives it no file, network, clock, random number or environment variable; the operating system
-adds no protection. A kernel from the package shows that the package agrees with itself, not who made the kernel.
+adds no protection. With a kernel from the package, agreement shows that the package agrees with itself,
+not who made the kernel.
 
 A package that is itself named `replay` is checked with: fid-verify ./replay
 

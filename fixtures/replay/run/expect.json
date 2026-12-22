@@ -159,6 +159,18 @@
    "first_diff": "value"
   },
   {
+   "record": "scale",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "value"
+  },
+  {
+   "record": "limit",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "decision.outcome"
+  },
+  {
    "record": "no-value",
    "outcome": "DIVERGENT",
    "reason": "FIELD_CHANGED",
@@ -178,6 +190,18 @@
   },
   {
    "record": "journal",
+   "outcome": "DIVERGENT",
+   "reason": "OUTPUT_CHANGED",
+   "first_diff": null
+  },
+  {
+   "record": "after",
+   "outcome": "DIVERGENT",
+   "reason": "OUTPUT_CHANGED",
+   "first_diff": null
+  },
+  {
+   "record": "late",
    "outcome": "DIVERGENT",
    "reason": "OUTPUT_CHANGED",
    "first_diff": null
@@ -218,6 +242,30 @@
    "record": "fake",
    "outcome": "NOT_REPLAYABLE",
    "reason": "NOT_REPLAYABLE:KERNEL_ANSWER",
+   "first_diff": null
+  },
+  {
+   "record": "name",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_ANSWER",
+   "first_diff": null
+  },
+  {
+   "record": "rude",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_ANSWER",
+   "first_diff": null
+  },
+  {
+   "record": "seed",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_invalid_params",
+   "first_diff": null
+  },
+  {
+   "record": "long",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:OUTPUT_NOT_A_RESULT",
    "first_diff": null
   },
   {
