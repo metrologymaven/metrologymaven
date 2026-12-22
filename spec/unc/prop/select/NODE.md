@@ -17,7 +17,7 @@ determinism: D2
 cli: [fid unc propagate-auto, fid unc propagate-commit, fid unc compare-methods]
 mcp: [unc_propagate_auto, unc_propagate_commit, unc_compare_methods]
 journal: [unc.propagate_auto@1, unc.propagate_commit@1, unc.compare_methods@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # UNC.PROP.SELECT: Method selection, estimator policy and statement commit
@@ -85,7 +85,8 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
 ## Open questions
 
 - **What a mapped measured value does** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional).
-- **Prepared:** `fid_unc::inputs::inputs_for` gathers, for one result, the measured value of each input with its result, and refuses or marks by rules 3, 4 and 7 of D-089. It moves no distribution (rule 1) and does not look at values below zero, sizes in operators or corrections (rules 5, 6 and part of 1).
+- **Prepared:** `fid_unc::inputs::inputs_for` gathers the measured value of each input for one result and refuses or marks by rules 1 and 3 to 7 of D-089, as `unc.propagate_lpu@1` uses it. The statement has members for the binding and the marks (`UNC.UEC.STMT`).
+- **Before a number is attached** this node has to say what happens if `y` of the model is not the measured value. REQ-003 reports the kernel value at the measured inputs, while a result from a file has a value of its own that a decision uses.
 - The disclosure threshold (value < 3u) is a placeholder for review by an uncertainty expert [unverified].
 - Bias correction methods (rather than disclosure) are future `est-policy` versions; GUM-11 Bayesian estimation is the tracked option.
 

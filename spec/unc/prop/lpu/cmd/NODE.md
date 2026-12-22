@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid unc propagate-lpu]
 mcp: [unc_propagate_lpu]
 journal: [unc.propagate_lpu@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # UNC.PROP.LPU.CMD: The unc.propagate_lpu@1 command
@@ -52,7 +52,7 @@ The registry command that runs LPU on the model bound to a result and returns th
 
 ## Design
 
-- **Registry command(s):** `unc.propagate_lpu@1` (R1; params `result_id`, `profile: String = "lpu-profile@1"`; returns `LpuResult` plus digests).
+- **Registry command(s):** `unc.propagate_lpu@1` (R1; params `result`, `profile: String = "lpu-profile@1"`; returns the numbers as decimals, `LpuResult` with its bits, and the digests). `result` is named as in the other commands on results.
 - **Data structures:** none new.
 - **Algorithm:** resolve binding (`UNC.MODEL.BIND`), gather inputs, call the engine, return.
 - **Errors:** `result_not_found`, `model_missing`, engine errors typed.
@@ -71,7 +71,14 @@ Reuses `fixtures/unc/select/ring.fidproj` (CC-BY-4.0).
 ## Open questions
 
 - **What a mapped measured value does** is [D-089](../../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional).
-- **Prepared:** `fid_unc::inputs::inputs_for` gathers, for one result, the measured value of each input with its result, and refuses or marks by rules 3, 4 and 7 of D-089. It moves no distribution (rule 1) and does not look at values below zero, sizes in operators or corrections (rules 5, 6 and part of 1).
+- **Built (2026-12-22)** in `fid_unc::propagate`, over `fid_unc::inputs`. The result shows each input with its estimate, what the model declares, and the digest of the result the value comes from (D-089 rule 8), the marks of D-089, and the verdict of `UNC.PROP.NLIN`: `reportable` is false if linear propagation is not good enough here, and `held_back_by` lists all that keeps a release from resting on the number. Tested through the bus on a project with results from a file (`crates/fid-compose/tests/propagation.rs`), with the kernel of the program and a manifest that the test writes.
+- **Not flagged as built**, because these are open:
+  - The shipped program refuses with `kernel_manifest_unset`. There is no released manifest yet (D-108).
+  - `fixtures/unc/select/ring.fidproj` (AC-1) does not exist, and no result that this program evaluates is stored in a project yet. The tests use a results file instead.
+  - AC-4 replays a Command Program, and `fid-program` has no handler in the program yet. The tests show that the same call gives the same bytes in another session.
+  - AC-H1 needs operators for products and ratios in the kernel, and for H.1 a coverage factor from effective degrees of freedom. Neither the operators nor a place for the degrees of freedom of an input in `uncertainty-model/v1` exist. The hypothesis is untested, neither supported nor refuted.
+- **What the model gives is not checked against the measured value.** `y` and `value` are both shown. They differ if the model corrects the value, and also if somebody bound a model that has nothing to do with it. `UNC.PROP.SELECT` has to decide what that means before a number is attached to a result.
+- **Quantities that cannot be negative** are recognised by the `quantity_kind` that the model gives an input (`form`, `runout`, `position_deviation`). A flatness that a model calls a `length` gets no mark.
 
 ## Children
 
