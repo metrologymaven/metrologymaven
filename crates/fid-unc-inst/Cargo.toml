@@ -19,6 +19,7 @@ fid-hal-idl = { path = "../fid-hal-idl" }
 # SHA-256 (`kci::sha256_digest`). Layer kernel.
 fid-kci = { path = "../fid-kci" }
 # `Distribution` (UNC.MODEL.DIST) and the model name and semver rules. Layer kernel.
+fid-num = { path = "../fid-num" }
 fid-kunc = { path = "../fid-kunc" }
 # Command declarations through the registry macros (CORE.REG.DEF.MACRO). Layer model.
 fid-registry = { path = "../fid-registry" }

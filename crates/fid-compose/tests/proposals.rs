@@ -52,6 +52,19 @@ fn show(t: &mut Track, branch: &str) -> CValue {
     shown.result.unwrap()
 }
 
+/// A shown brief without its marks: every text of the agent is `{"text": …, "untrusted": true}`.
+fn unmarked(v: &CValue) -> CValue {
+    match v {
+        CValue::Obj(o) if o.contains_key("untrusted") => {
+            assert!(o.len() == 2 && o["untrusted"] == CValue::Bool(true), "{o:?}");
+            o["text"].clone()
+        }
+        CValue::Obj(o) => CValue::Obj(o.iter().map(|(k, v)| (k.clone(), unmarked(v))).collect()),
+        CValue::Arr(a) => CValue::Arr(a.iter().map(unmarked).collect()),
+        other => other.clone(),
+    }
+}
+
 fn verdict(t: &mut Track, branch: &str) -> String {
     text_at(&show(t, branch), &["verdict"]).unwrap()
 }
@@ -90,7 +103,8 @@ fn an_agent_attaches_a_brief_to_its_own_branch() {
     let shown = show(&mut t, own);
     assert_eq!(text_at(&shown, &["verdict"]).unwrap(), "complete");
     let CValue::Obj(o) = &shown else { panic!() };
-    assert_eq!(o["brief"], brief("brief-valid.json"));
+    assert_ne!(o["brief"], brief("brief-valid.json"), "its texts are marked");
+    assert_eq!(unmarked(&o["brief"]), brief("brief-valid.json"));
     assert_eq!(text_at(&shown, &["impact", "target"]).unwrap(), "main");
     let impact = send(&mut t, "agent.compute_impact@1", obj(&[("branch", s(own))]));
     assert_eq!(impact.result.as_ref(), Some(&o["impact"]), "{impact:?}");
@@ -101,7 +115,7 @@ fn an_agent_attaches_a_brief_to_its_own_branch() {
     assert_eq!(verdict(&mut t, own), "stale");
     assert_eq!(attach(&mut t, own, brief("brief-valid-2.json")).outcome, Outcome::Committed);
     let CValue::Obj(o) = show(&mut t, own) else { panic!() };
-    assert_eq!((&o["brief"], &o["verdict"]), (&brief("brief-valid-2.json"), &s("complete")));
+    assert_eq!((unmarked(&o["brief"]), &o["verdict"]), (brief("brief-valid-2.json"), &s("complete")));
     // Nor does it describe a branch whose last command was taken back.
     assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     assert_eq!(verdict(&mut t, own), "stale");
@@ -149,8 +163,8 @@ fn a_brief_goes_nowhere_else() {
     assert_eq!(journal_headers(&dir).len(), entries, "nothing was written");
 
     // The impact and the brief of a branch that is no proposal.
-    for command in ["agent.compute_impact@1", "agent.show_brief@1"] {
-        assert!(said(&send(&mut t, command, obj(&[("branch", s("main"))]))).contains("no_target"), "{command}");
+    for (command, main) in [("agent.compute_impact@1", "no_target"), ("agent.show_brief@1", "unknown_branch")] {
+        assert!(said(&send(&mut t, command, obj(&[("branch", s("main"))]))).contains(main), "{command}");
         let unknown = send(&mut t, command, obj(&[("branch", s("agent/nobody/1"))]));
         assert!(said(&unknown).contains("unknown_branch"), "{unknown:?}");
     }
@@ -247,5 +261,6 @@ fn an_empty_impact_does_not_hide_other_changes() {
     );
     let made = send(&mut t, "geo.create_point_set@1", obj(&[("name", s("measured")), ("points", points)]));
     assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
-    assert_eq!(impact(&mut t), (none, CValue::Num(2.0)));
+    // The group, the element of the point set, and its value, which is an entity of its own.
+    assert_eq!(impact(&mut t), (none, CValue::Num(3.0)));
 }

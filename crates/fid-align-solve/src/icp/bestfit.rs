@@ -1048,33 +1048,48 @@ fn parameter_rows(lin: &Linearisation, twist: &Jacobian, iteration: u64) -> Resu
     if twist.cols() != 6 {
         return Err(BestfitError::Internal("twist columns"));
     }
-    let p = lin.params();
-    let [_, sb, sc] = lin.sin();
-    let [_, cb, cc] = lin.cos();
-    let t = [p[0], p[1], p[2]];
-    let w = [[cc * cb, sc * cb, -sb], [-sc, cc, 0.0], [0.0, 0.0, 1.0]];
-    let u = [cross(&t, &w[0]), cross(&t, &w[1]), cross(&t, &w[2])];
+    let map = TwistMap::new(lin);
     let mut out = reserve(twist.rows())?;
     for row in twist.data().chunks_exact(6) {
-        let Ok(&[g0, g1, g2, g3, g4, g5]) = <&[f64; 6]>::try_from(row) else {
+        let Ok(&row) = <&[f64; 6]>::try_from(row) else {
             return Err(BestfitError::Internal("twist row"));
         };
-        let gv = [g0, g1, g2];
-        let gw = [g3, g4, g5];
-        let e = |j: usize| dot3(&gv, &u[j]) + dot3(&gw, &w[j]);
-        let r = [gv[0], gv[1], gv[2], e(0), e(1), e(2)];
-        if r.iter().any(|x| !x.is_finite()) {
-            return Err(BestfitError::NonFinite { iteration, op: "parameter_jacobian" });
-        }
-        out.push(r);
+        out.push(map.row(row).ok_or(BestfitError::NonFinite { iteration, op: "parameter_jacobian" })?);
     }
     Ok(out)
+}
+
+/// The chain rule from a twist in lock-frame coordinates to the parameters at one linearisation
+/// (module docs). The feature best-fit uses it too.
+pub(crate) struct TwistMap {
+    w: [V3; 3],
+    u: [V3; 3],
+}
+
+impl TwistMap {
+    pub(crate) fn new(lin: &Linearisation) -> TwistMap {
+        let p = lin.params();
+        let [_, sb, sc] = lin.sin();
+        let [_, cb, cc] = lin.cos();
+        let t = [p[0], p[1], p[2]];
+        let w = [[cc * cb, sc * cb, -sb], [-sc, cc, 0.0], [0.0, 0.0, 1.0]];
+        TwistMap { w, u: [cross(&t, &w[0]), cross(&t, &w[1]), cross(&t, &w[2])] }
+    }
+
+    /// `[g_v | g_w]` as a row over `(tx, ty, tz, a, b, c)`; `None` when it is not finite.
+    pub(crate) fn row(&self, [g0, g1, g2, g3, g4, g5]: [f64; 6]) -> Option<[f64; 6]> {
+        let gv = [g0, g1, g2];
+        let gw = [g3, g4, g5];
+        let e = |j: usize| dot3(&gv, &self.u[j]) + dot3(&gw, &self.w[j]);
+        let r = [gv[0], gv[1], gv[2], e(0), e(1), e(2)];
+        r.iter().all(|x| x.is_finite()).then_some(r)
+    }
 }
 
 // ------------------------------------------------------------------ the step
 
 /// `δ = argmin |J δ + r|` by fixed-block Householder QR of `[J | r]` (module docs).
-fn solve_step(jp: &Jacobian, r: &[f64], iteration: u64) -> Result<Vec<f64>, BestfitError> {
+pub(crate) fn solve_step(jp: &Jacobian, r: &[f64], iteration: u64) -> Result<Vec<f64>, BestfitError> {
     let num = |error| BestfitError::Numeric { iteration, error };
     let n = jp.cols();
     let m = jp.rows();
@@ -1153,7 +1168,7 @@ fn check_observable(
 }
 
 /// `(dt, dr)` of the step from `a` to `b` (module docs).
-fn increments(a: &Linearisation, b: &Linearisation, iteration: u64) -> Result<(f64, f64), BestfitError> {
+pub(crate) fn increments(a: &Linearisation, b: &Linearisation, iteration: u64) -> Result<(f64, f64), BestfitError> {
     let num = |error| BestfitError::Numeric { iteration, error };
     let (pa, pb) = (a.params(), b.params());
     let dt = red::norm2(&[pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]]).map_err(num)?;

@@ -54,7 +54,7 @@ use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ errors
@@ -354,10 +354,12 @@ impl InProcessHost {
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
-        // `user_config_dir` names the settings file itself; this goes beside it. Below it, the file could never
-        // be written.
-        session.catalog_settings = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key))
-            .map(|file| file.with_file_name("catalog-settings"));
+        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
+        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
+        if let Some(folder) = user.as_deref().and_then(Path::parent) {
+            session.catalog_settings = Some(folder.join("catalog-settings"));
+            session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
+        }
         Ok(session)
     }
 
@@ -481,6 +483,25 @@ impl InProcessHost {
         Ok(ids)
     }
 
+    /// Keeps the user's recent projects in the file `path` (`CORE.PRJ.CONT.LIFE` REQ-006), which
+    /// the embedding host supplies; no parameter can name it. Only before the session is used.
+    pub fn with_recent_projects(mut self, path: PathBuf) -> Result<Self, HostError> {
+        self.set_recent_projects(path)?;
+        Ok(self)
+    }
+
+    fn set_recent_projects(&mut self, path: PathBuf) -> Result<(), HostError> {
+        self.composition.set_recent_projects(path);
+        // The bus without a project was composed before the file was known.
+        let bus = self.composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
+        if self.project.is_none() {
+            let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
+            port.attach(Arc::clone(&bus)).map_err(HostError::Bus)?;
+        }
+        self.no_project = bus;
+        Ok(())
+    }
+
     /// The embedding host supplies its trusted per-user settings directory.
     /// There is no command parameter that can override this location.
     pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
@@ -557,7 +578,7 @@ impl InProcessHost {
         let principal = resolve_principal(&self.os_user).map_err(|e| HostError::bus(&e))?;
         let folder = resolve_folder(&principal, &def, "source", handle, &self.roots)
             .and_then(|t| t.open_project())
-            .map_err(|e| HostError::bus(&e))?;
+            .map_err(|e| HostError::bus(&crate::lifecycle::with_first_root_hint(e, &self.roots)))?;
         match mode {
             OpenMode::Read => {
                 let store = Store::open_at(&folder, OpenMode::Read).map_err(|e| HostError::from_txn(&e))?;

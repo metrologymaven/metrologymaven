@@ -29,6 +29,8 @@ pub enum PolicyError {
     /// An input that must have one value per point does not: `what` is `residuals`,
     /// `nominal_distances` or `mask`.
     LengthMismatch { what: &'static str, expected: usize, got: usize },
+    /// No sample of a consensus method agrees with enough points (`KRN.OUT.RANSAC` REQ-004).
+    NoConsensus,
     /// A residual or nominal distance is NaN or infinite (KNP-1: NaN is an error).
     Num(NumError),
     /// A buffer could not be reserved.
@@ -46,6 +48,7 @@ impl PolicyError {
             PolicyError::DuplicateIndex { .. } => "duplicate_index",
             PolicyError::NominalDistances { .. } => "nominal_distances",
             PolicyError::LengthMismatch { .. } => "length_mismatch",
+            PolicyError::NoConsensus => "no_consensus",
             PolicyError::Num(_) => "num",
             PolicyError::Alloc { .. } => "alloc_failed",
         }
@@ -73,6 +76,7 @@ impl fmt::Display for PolicyError {
             PolicyError::LengthMismatch { what, expected, got } => {
                 write!(f, "length_mismatch: {what} has {got} values, expected {expected}")
             }
+            PolicyError::NoConsensus => write!(f, "no_consensus: no sample agrees with enough points"),
             PolicyError::Num(e) => write!(f, "num: {e}"),
             PolicyError::Alloc { op } => write!(f, "alloc_failed: {op}"),
         }

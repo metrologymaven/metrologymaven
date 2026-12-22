@@ -7,7 +7,7 @@ use crate::impact::{
     class_table, compute_impact, CommandClasses, ImpactError, ImpactProject, ObjectRead, ObjectSource,
 };
 use crate::propose::{BriefError, ProposalBrief, ATTACH_BRIEF};
-use crate::show::{show_brief, Attached, SHOW_BRIEF};
+use crate::show::{show_brief, SHOW_BRIEF};
 use crate::{command_defs, COMPUTE_IMPACT};
 use fid_bus::error::{
     BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
@@ -19,8 +19,8 @@ use fid_bus::handler::{
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_journal::branch::{BranchName, Branches, Owner, MAIN};
 use fid_journal::diff::{CancelFlag, DiffOptions};
-use fid_journal::verify::StoredEntry;
-use fid_journal::{Field, HeaderBody, VerifiedEntry};
+use fid_journal::verify::{StoredEntry, ROLE_PAYLOAD};
+use fid_journal::{HeaderBody, VerifiedEntry};
 use fid_journal_cmd::{diff_bus_error, BranchSource};
 use fid_registry::CommandDef;
 use fid_types::{Digest, SideEffect};
@@ -46,6 +46,7 @@ pub type NewId = Arc<dyn Fn() -> Result<Uuid, BusError> + Send + Sync>;
 struct Objects<'a> {
     source: &'a dyn ProposalSource,
     heads: Vec<Digest>,
+    payload: Option<(Digest, Vec<u8>)>,
     /// Which entity an entry has named with a digest.
     named: BTreeMap<Digest, EntityId>,
     states: OnceCell<Result<Vec<Box<dyn StateView>>, BusError>>,
@@ -69,6 +70,9 @@ impl Objects<'_> {
 
 impl ObjectSource for Objects<'_> {
     fn read_object(&self, digest: &Digest, max_len: usize) -> ObjectRead {
+        if let Some((_, bytes)) = self.payload.as_ref().filter(|(d, _)| d == digest) {
+            return if bytes.len() > max_len { ObjectRead::TooLarge } else { ObjectRead::Bytes(bytes.clone()) };
+        }
         match self.source.read_object(digest, max_len) {
             ObjectRead::Missing => match self.entity(digest) {
                 Ok(Some(bytes)) if bytes.len() > max_len => ObjectRead::TooLarge,
@@ -134,13 +138,13 @@ pub fn impact_bus_error(e: &ImpactError) -> BusError {
 struct Read {
     /// As the diff wants them.
     rows: Vec<StoredEntry>,
-    /// The attach entries of the branch.
-    attached: Vec<Attached>,
+    /// The content of the newest attach entry of the branch, by its digest.
+    payload: Option<(Digest, Vec<u8>)>,
     named: BTreeMap<Digest, EntityId>,
 }
 
 fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u64) -> Result<Read, BusError> {
-    let Read { mut rows, mut attached, mut named } = Read::default();
+    let Read { mut rows, mut payload, mut named } = Read::default();
     source.visit(&mut |entry| {
         if ctx.cancel().is_cancelled() {
             return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("the caller has cancelled")));
@@ -153,27 +157,20 @@ fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u
         let h = &entry.header;
         let header = to_canonical_bytes(&h.to_value()).map_err(|_| invariant("a verified header has no bytes"))?;
         let seq = i64::try_from(h.seq).map_err(|_| invariant("a sequence number is out of range"))?;
+        let mut refs = Vec::new();
         if let HeaderBody::Command(c) = &h.body {
             for out in &c.outputs {
                 if let Some(id) = out.entity.as_deref().and_then(|e| EntityId::new(e).ok()) {
                     named.insert(Digest::from_bytes(out.digest.0), id);
                 }
             }
+            // The store has this content under the same digest; the entry has been checked against its header.
             if h.branch == branch && format!("{}@{}", c.id, c.major) == ATTACH_BRIEF {
-                let values = &entry.payload.values;
-                let event = match values.get(&Field::Events) {
-                    Some(CValue::Arr(events)) => events.first().and_then(|e| field(e, "body")),
-                    _ => None,
-                };
-                // Only the newest brief is looked at; of the others it matters where they are.
-                if let Some(older) = attached.last_mut() {
-                    older.brief = None;
-                }
-                attached.push(Attached {
-                    seq,
-                    bound_head: event.and_then(|b| text(b, "bound_head")).and_then(|d| Digest::parse(d).ok()),
-                    brief: values.get(&Field::Args).and_then(|a| field(a, "brief")).cloned(),
-                });
+                let bytes = to_canonical_bytes(&entry.payload.to_value());
+                let bytes = bytes.map_err(|_| invariant("the content of an entry has no bytes"))?;
+                let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+                refs.push((ROLE_PAYLOAD.to_string(), digest.to_string()));
+                payload = Some((digest, bytes));
             }
         }
         rows.push(StoredEntry {
@@ -185,11 +182,11 @@ fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u
             prev_hash: Some(h.prev.to_string()),
             header_len: header.len() as u64,
             header,
-            refs: Vec::new(),
+            refs,
         });
         Ok(())
     })?;
-    Ok(Read { rows, attached, named })
+    Ok(Read { rows, payload, named })
 }
 
 struct AgentHandler {
@@ -238,18 +235,18 @@ impl AgentHandler {
         let token = ctx.cancel().clone();
         let cancel: CancelFlag = Arc::new(move || token.is_cancelled());
         let opts = DiffOptions { cancel: Some(cancel), ..DiffOptions::for_caller(ctx.principal().kind()) };
-        let Read { rows, attached, named } = read(self.source.as_ref(), name, ctx, opts.max_entries)?;
+        let Read { rows, payload, named } = read(self.source.as_ref(), name, ctx, opts.max_entries)?;
         // The branch it was made from is the one it can be promoted to.
         let from = branches.get(name).and_then(|b| b.created_from);
         let target = from.and_then(|f| rows.iter().find(|r| r.hash == f.as_str())).map_or(MAIN, |r| r.branch.as_str());
         let heads = [name, target].iter().filter_map(|b| branches.head(b)).collect();
-        let objects = Objects { source: self.source.as_ref(), heads, named, states: OnceCell::new() };
+        let objects = Objects { source: self.source.as_ref(), heads, named, payload, states: OnceCell::new() };
         let stream = rows.first().map(|r| r.stream.clone()).ok_or_else(|| invariant("the journal is empty"))?;
         let classes: &dyn CommandClasses = self.classes.as_ref();
         let project =
             ImpactProject { stream: &stream, rows: &rows, branches: &branches, objects: &objects, commands: classes };
         let made = if self.command == SHOW_BRIEF {
-            show_brief(&project, name, &attached, &opts).map(|s| s.to_value())
+            show_brief(&project, name, &opts).map(|s| s.to_value())
         } else {
             compute_impact(&project, name, &opts).map(|i| i.to_value())
         };

@@ -96,6 +96,40 @@ fn ac1_a_command_runs_in_the_app_as_an_agent() {
     assert_eq!(here.encode().unwrap(), there.encode().unwrap());
 }
 
+/// The control channel is an agent, so it neither makes, copies, closes nor lists projects.
+#[test]
+fn the_lifecycle_of_projects_is_closed_to_the_control_channel() {
+    let base = temp_dir("app-lifecycle");
+    let dir = new_project(&base);
+    let project = OpenedProject::open(&dir, OpenMode::Write).unwrap();
+    let (bus, _guard) = Composition::workspace().unwrap().compose_project(project).unwrap().into_parts();
+    let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
+    let there = || {
+        let read = std::fs::read_dir(dir.parent().unwrap()).unwrap();
+        read.map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let (folders, entries) = (there(), journal_headers(&dir).len());
+    for command in [
+        &["create-project", "--target", "root:projects/new", "--label", "New"][..],
+        &["save-project-as", "--target", "root:projects/copy"],
+        &["close-project"],
+        &["list-projects"],
+    ] {
+        let (code, refused) = run(Some(&base), &[&["project"][..], command, &["--app"]].concat());
+        // The bus of the app hides the command, and the program says of a hidden one that it knows none.
+        let unknown = format!("unknown command `project {}`", command[0]);
+        assert_eq!((code, refused.error.unwrap().message), (2, unknown.clone()));
+        // It does know the command where the caller is no agent.
+        let (_, here) = run(None, &[&["project"][..], command].concat());
+        assert!(here.error.is_none_or(|e| e.message != unknown), "{command:?}");
+    }
+    assert_eq!((there(), journal_headers(&dir).len()), (folders, entries), "nothing was written");
+    // The project is still open.
+    let (code, made) = run(Some(&base), &["project", "create-group", "--name", "g", "--app"]);
+    assert_eq!((code, made.outcome.clone()), (0, Outcome::Committed), "{made:?}");
+    server.stop().unwrap();
+}
+
 #[test]
 fn ac2_without_an_app_nothing_runs() {
     let base = temp_dir("app-target-none");

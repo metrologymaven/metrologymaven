@@ -175,7 +175,8 @@ impl Handler for CreateHandler {
     }
 }
 
-/// Registers every handler of this crate: the four container commands
+/// Registers the handlers of this crate, but for the project lifecycle and the template list, which need
+/// the approved folders of the program: the four container commands
 /// ([`register_containers`]), the five stage commands ([`stage::register`]), the four tree
 /// group commands ([`tree_cmds::register`]), the two tree query commands
 /// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
@@ -239,13 +240,16 @@ const IMPORTED: &str = "Imported ID, kept unchanged; omit it to get a new UUIDv7
 /// Every command definition of this crate: the four container commands in
 /// [`ContainerKind::ALL`] order, the five stage commands ([`stage::command_defs`]), the four
 /// tree group commands ([`tree_cmds::command_defs`]), the two tree query commands
-/// ([`query::command_defs`]) and the value query ([`value::command_defs`]).
+/// ([`query::command_defs`]), the value query ([`value::command_defs`]), the project lifecycle
+/// ([`lifecycle::command_defs`]) and the template list ([`template_pkg::command_defs`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
+    defs.extend(lifecycle::command_defs()?);
+    defs.extend(template_pkg::command_defs()?);
     Ok(defs)
 }
 

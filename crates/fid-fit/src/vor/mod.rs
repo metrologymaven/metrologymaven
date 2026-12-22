@@ -8,8 +8,7 @@
 //! 3. Exact candidate evaluation across every nearest-diagram vertex, every farthest-diagram
 //!    vertex, and every nearest-edge x farthest-edge intersection (Roy & Zhang 1992).
 //!
-//! Geometric predicates (`orient2d`, `incircle`) use adaptive-precision expansion arithmetic
-//! built from plain IEEE-754 binary64 `+`, `-`, `*` without FMA (Shewchuk 1997).
+//! Geometric predicates (`orient2d`, `incircle`) are the exact ones of `fid_num::pred` (`KRN.NUM.PRED`).
 //!
 //! Algorithm ID: `fit.circle2d.mz_vor@1.0.0` (spec card in `cards/fit.circle2d.mz_vor@1.0.0.toml`).
 //! Constraints: KNP-1, D0, zero `unsafe`, zero panics, no `HashMap`/`HashSet`, no `f64::min`/`max`.
@@ -162,8 +161,8 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
     }
 
     // Nearest-edge x farthest-edge intersections (2-2 contacts).
-    let near_errors = vertex_errors(&near_vor, &prep.scaled);
-    let far_errors = vertex_errors(&far_vor, &prep.scaled);
+    let near_errors = vertex_errors(&near_vor, &prep.scaled)?;
+    let far_errors = vertex_errors(&far_vor, &prep.scaled)?;
     let near_boxes = build_edge_boxes(&near_vor, &near_errors);
     let far_boxes = build_edge_boxes(&far_vor, &far_errors);
 
@@ -589,13 +588,13 @@ fn centre_error(c: [f64; 2], lengths: f64, cross: f64) -> f64 {
 }
 
 /// The [`centre_error`] of every vertex. `points` are the sites.
-fn vertex_errors(vor: &VoronoiDiagram, points: &[[f64; 2]]) -> Vec<f64> {
+fn vertex_errors(vor: &VoronoiDiagram, points: &[[f64; 2]]) -> Result<Vec<f64>, FitError> {
     vor.vertices
         .iter()
         .map(|v| {
             let [a, b, c] = v.sites.map(|i| points[i]);
             let length = |p: [f64; 2]| (p[0] - a[0]).abs() + (p[1] - a[1]).abs();
-            centre_error([v.x, v.y], length(b) * length(c), pred::orient2d_value(a, b, c))
+            Ok(centre_error([v.x, v.y], length(b) * length(c), pred::orient2d_value(a, b, c)?))
         })
         .collect()
 }

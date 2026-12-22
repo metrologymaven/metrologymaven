@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-eval-harness]
+built_pr: 851
 satisfies: [REQ-AGENT.HARNESS-007]
 covers: []
 depends_on: [AGENT.HARNESS.RECORD]
@@ -18,8 +20,7 @@ determinism: D0
 cli: [fid-eval panel record, fid-eval panel report]
 mcp: []
 journal: []
-updated: 2026-12-22
-built_in: [fid-eval-harness]
+updated: 2026-11-17
 ---
 
 # AGENT.HARNESS.PANEL: Human reviewer panel verdicts
@@ -48,7 +49,7 @@ Records what practising metrologists decide when they review an agent's proposal
 
 ## Acceptance criteria
 
-- **AC-1** Given three runs and two reviewers (4 adopts of 6 verdicts), when `fid-eval panel report` runs, then the human-adoption rate is `2/3` and it appears in its own section.
+- **AC-1** Given three runs and two reviewers in `fixtures/agent/harness/panel/` (4 adopts of 6 verdicts), when `fid-eval panel report` runs, then the human-adoption rate is `2/3` and it appears in its own section.
 - **AC-2** (error path) Given a second verdict by reviewer `r1` on run `a`, then `panel record` fails with `duplicate_verdict`.
 - **AC-3** Given the generated review package, then no file in it contains the declared model name.
 
@@ -64,7 +65,7 @@ Records what practising metrologists decide when they review an agent's proposal
 
 ## Test fixtures
 
-Verdicts and archived runs that the test puts together from `fixtures/agent/harness/runs/triple`.
+Project-authored verdict files and archived runs under `fixtures/agent/harness/panel/`.
 
 ## Build prompt
 
@@ -72,8 +73,6 @@ Verdicts and archived runs that the test puts together from `fixtures/agent/harn
 
 ## Open questions
 
-- The commands take `--runs <dir>`, the panel file, and the date from the organiser; the program reads no clock. `panel package --runs <dir> --out <dir> --key <file>` makes the review package.
-- Blinding looks for the declared model and the adapter name anywhere in every file, in small or capital letters, and refuses the package if it finds one; a very short name can therefore refuse a harmless package. A family name alone, or a name inside a compressed blob, is not found.
 - Recruiting reviewers (practising metrologists) is a community task outside this leaf.
 
 ## Children

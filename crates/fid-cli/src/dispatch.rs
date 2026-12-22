@@ -520,7 +520,14 @@ fn map_flags(
         if !array && values.contains_key(&spec.property) {
             return Err(usage_box(id, format!("flag `{flag}` given more than once")));
         }
-        let raw = take_value(&mut i)?;
+        // A boolean parameter alone means `true`. A word after it that is no flag is its value, so a mistyped
+        // one is refused and never taken for something else.
+        let alone = inline.is_none() && rest.get(i).is_none_or(|next| next.starts_with('-'));
+        let raw = if alone && spec.accepts.without_null().names() == ["boolean"] {
+            "true".to_string()
+        } else {
+            take_value(&mut i)?
+        };
         let Some(param) = major.params.iter().find(|p| p.name == spec.property) else {
             return Err(Box::new(Envelope::failed(
                 id.as_str(),

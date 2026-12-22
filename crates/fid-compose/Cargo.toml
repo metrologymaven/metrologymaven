@@ -30,7 +30,9 @@ fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
+fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
@@ -81,7 +83,15 @@ fid-store = { path = "../fid-store" }
 # AUTO.SURF.INPROC: the InProcTransport handed to the surface.
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
+fid-dec = { path = "../fid-dec" }
+fid-kci = { path = "../fid-kci" }
+fid-kdec = { path = "../fid-kdec" }
+fid-kernel = { path = "../fid-kernel" }
+fid-kunc = { path = "../fid-kunc" }
+fid-ors = { path = "../fid-ors" }
+fid-rdl = { path = "../fid-rdl" }
 fid-unc = { path = "../fid-unc" }
+fid-unc-inst = { path = "../fid-unc-inst" }
 
 # AUTO.MCP.MODES: the sessions of AI clients that `fid mcp` serves. Layer services.
 fid-mcp = { path = "../fid-mcp" }
@@ -100,6 +110,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 

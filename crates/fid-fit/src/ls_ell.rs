@@ -453,7 +453,7 @@ fn la(e: NumError) -> FitError {
 }
 
 /// Rule 6: `theta` into `[0, pi)`.
-fn norm_angle(theta: f64) -> Result<f64, FitError> {
+pub(crate) fn norm_angle(theta: f64) -> Result<f64, FitError> {
     let mut t = theta;
     let mut k = 0;
     while t < 0.0 {

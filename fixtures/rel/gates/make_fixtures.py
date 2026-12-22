@@ -140,7 +140,7 @@ def base(tag):
         "redteam/verdict.json": redteam(rc=version),
         "sbom/vuln-gate.json": {"note": NOTE, "rc": tag, "reasons": [], "unscanned": [], "verdict": "pass"},
         "platform/gate.json": {"blocking": [], "note": NOTE, "tier2_notes": [], "verdict": "PASS"},
-        "packages/gate.json": {"blocked": [], "internal": False, "note": NOTE, "notes": [], "verdict": "pass"},
+        "packages/gate.json": {"blocked": [], "internal": False, "note": NOTE, "notes": [], "release": tag, "verdict": "pass"},
         "i18n/gate.json": {"note": NOTE, "reasons": [], "verdict": "pass"},
     }
 
@@ -356,36 +356,41 @@ def cases():
     )
     yield case(
         "tier-2-failed",
-        {"packages/gate.json": {"blocked": [], "internal": False, "notes": ["Tier 2 build failed: fid linux-aarch64"], "verdict": "pass"}},
+        {"packages/gate.json": {"blocked": [], "internal": False, "notes": ["Tier 2 build failed: fid linux-aarch64"], "release": RELEASE, "verdict": "pass"}},
         {"pkg-plan": ([], ["Tier 2 build failed: fid linux-aarch64"])},
     )
     # 152 lines: 99 are kept, and the 100th counts the other 53. A cut line is 1000 bytes with its dots.
     yield case(
         "long-lists-are-cut",
-        {"packages/gate.json": {"blocked": ["x" * 1500] + ["y"] * 150, "internal": False, "notes": [], "verdict": "block"}},
+        {"packages/gate.json": {"blocked": ["x" * 1500] + ["y"] * 150, "internal": False, "notes": [], "release": RELEASE, "verdict": "block"}},
         {"pkg-plan": (['verdict is "block"', "x" * 997 + "...", *["y"] * 97, "and 53 more"], [])},
     )
     yield case(
         "exactly-100-lines-are-kept",
-        {"packages/gate.json": {"blocked": ["y"] * 99, "internal": False, "notes": [], "verdict": "block"}},
+        {"packages/gate.json": {"blocked": ["y"] * 99, "internal": False, "notes": [], "release": RELEASE, "verdict": "block"}},
         {"pkg-plan": (['verdict is "block"', *["y"] * 99], [])},
     )
     yield case(
+        "packages-of-another-release",
+        {"packages/gate.json": {"blocked": [], "internal": False, "notes": [], "release": "1.3.9", "verdict": "pass"}},
+        {"pkg-plan": ([absent.format('"1.3.9"')], [])},
+    )
+    yield case(
         "internal-packages-are-published-nowhere",
-        {"packages/gate.json": {"blocked": [], "internal": True, "notes": [], "verdict": "pass"}},
+        {"packages/gate.json": {"blocked": [], "internal": True, "notes": [], "release": RELEASE, "verdict": "pass"}},
         {"pkg-plan": ([], ["internal is true: every venue is closed"])},
         closed=["eu-mirror", "gh-releases", "internal-mirror"],
     )
     yield case(
         "internal-packages-at-publication",
-        {**signed(), "packages/gate.json": {"blocked": [], "internal": True, "notes": [], "verdict": "pass"}},
+        {**signed(), "packages/gate.json": {"blocked": [], "internal": True, "notes": [], "release": RELEASE, "verdict": "pass"}},
         {"pkg-plan": ([], ["internal is true: every venue is closed"])},
         stage="publication",
         closed=["eu-mirror", "gh-releases", "internal-mirror"],
     )
     yield case(
         "package-gate-without-internal",
-        {"packages/gate.json": {"blocked": [], "notes": [], "verdict": "pass"}},
+        {"packages/gate.json": {"blocked": [], "notes": [], "release": RELEASE, "verdict": "pass"}},
         {"pkg-plan": (["GATE-INPUT-PARSE: internal is not there or not true or false"], [])},
     )
     yield case(

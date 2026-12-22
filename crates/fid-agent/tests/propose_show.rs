@@ -1,185 +1,194 @@
-//! Acceptance criteria of spec node AGENT.PROPOSE.SHOW against the results of
-//! `fixtures/agent/propose/make_show_fixtures.py`, which is written without this crate. AC-6 (nothing is written)
-//! needs the bus: `crates/fid-compose/tests/proposals.rs`.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! AGENT.PROPOSE.SHOW. The fixtures use the independent IMPACT journal builder
+//! and store the attach command's actual committed args and result in the CAS.
+//! Reproduce with fixtures/agent/propose/show-complete/make_fixtures.py --check.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
-use fid_agent::{show_brief, show_brief_command_def, Attached, ImpactError, ImpactProject, MemoryObjects, SHOW_BRIEF};
+#[path = "propose_show/project.rs"]
+mod project;
+
+use fid_agent::show::{invoke_show_brief_cli, invoke_show_brief_mcp, show_brief};
+use fid_agent::{command_defs, compute_impact};
+use fid_bus::error::{BusError, Detail, ValidationReason};
+use fid_bus::unit::Normalised;
+use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_journal::branch::{BranchEvent, BranchName, Branches, EntryOrigin, EventSource, MAIN};
 use fid_journal::diff::DiffOptions;
-use fid_journal::verify::StoredEntry;
 use fid_journal::PrincipalKind;
-use fid_mcp::taint::taint_value;
+use fid_mcp::taint::Untrusted;
 use fid_types::{Digest, SideEffect};
-use std::collections::BTreeMap;
-use std::path::Path;
+use project::{arr, fixture, obj, Project, BRANCH, C1, C3};
 
-const BRANCH: &str = "agent/s1";
+const PARAMS: &[u8] = br#"{"branch":"agent/s1"}"#;
 
-fn get<'a>(v: &'a CValue, k: &str) -> &'a CValue {
-    match v {
-        CValue::Obj(o) => &o[k],
-        other => panic!("{other:?}"),
+struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn literal(&self, _: &str, _: &CValue) -> Result<Normalised, BusError> {
+        Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no quantities")))
     }
-}
 
-fn text(v: &CValue, k: &str) -> String {
-    match get(v, k) {
-        CValue::Str(s) => s.clone(),
-        other => panic!("{k}: {other:?}"),
+    fn entity(&self, _: &str) -> RefLookup {
+        RefLookup::Missing
     }
-}
-
-fn list<'a>(v: &'a CValue, k: &str) -> &'a [CValue] {
-    match get(v, k) {
-        CValue::Arr(a) => a,
-        other => panic!("{k}: {other:?}"),
-    }
-}
-
-fn seq(v: &CValue) -> i64 {
-    match get(v, "seq") {
-        CValue::Num(n) => *n as i64,
-        other => panic!("{other:?}"),
-    }
-}
-
-fn file(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose").join(name)).unwrap()
-}
-
-/// What `agent.show_brief@1` gives for `branch` of a fixture project, after `change` to its attach entries.
-fn shown(name: &str, branch: &str, change: impl FnOnce(&mut Vec<Attached>)) -> Result<CValue, ImpactError> {
-    let f = parse(&file(&format!("{name}/project.json"))).unwrap();
-    let digest = |v: &CValue, k: &str| Digest::parse(&text(v, k)).unwrap();
-    let rows: Vec<StoredEntry> = list(&f, "entries")
-        .iter()
-        .map(|e| {
-            let header = text(e, "header").into_bytes();
-            StoredEntry {
-                seq: seq(e),
-                hash: text(e, "hash"),
-                stream: text(e, "stream"),
-                branch: text(e, "branch"),
-                kind: text(e, "kind"),
-                prev_hash: Some(text(e, "prev_hash")),
-                header_len: header.len() as u64,
-                header,
-                refs: Vec::new(),
-            }
-        })
-        .collect();
-    let mut branches = Branches::genesis(Digest::parse(&rows[0].hash).unwrap());
-    for b in list(&f, "branches").iter().filter(|b| text(b, "name") != MAIN) {
-        let name = BranchName::parse(&text(b, "name")).unwrap();
-        let origin = EntryOrigin {
-            kind: PrincipalKind::Agent,
-            command: "gdt.eval_flatness".into(),
-            major: 1,
-            class: SideEffect::W2,
-            branch: name.as_str().into(),
-            source: EventSource::BusRoute,
-            human_assertion: None,
-        };
-        branches.apply(&origin, &BranchEvent::Created { name, from: digest(b, "created_from") }).unwrap();
-    }
-    let mut objects = MemoryObjects::new();
-    let (CValue::Obj(all), CValue::Obj(classes)) = (get(&f, "objects"), get(&f, "commands")) else { panic!() };
-    for (d, bytes) in all {
-        let CValue::Str(bytes) = bytes else { panic!() };
-        objects.insert(Digest::parse(d).unwrap(), bytes.clone().into_bytes());
-    }
-    let commands: BTreeMap<String, SideEffect> =
-        classes.keys().map(|k| (k.clone(), SideEffect::parse(&text(get(&f, "commands"), k)).unwrap())).collect();
-    let mut attached: Vec<Attached> = list(&f, "attached")
-        .iter()
-        .map(|a| Attached {
-            seq: seq(a),
-            bound_head: Some(digest(a, "bound_head")),
-            brief: Some(get(a, "brief").clone()),
-        })
-        .collect();
-    change(&mut attached);
-    let project =
-        ImpactProject { stream: "record", rows: &rows, branches: &branches, objects: &objects, commands: &commands };
-    show_brief(&project, branch, &attached, &DiffOptions::default()).map(|s| s.to_value())
-}
-
-fn golden(name: &str) -> CValue {
-    let made = shown(name, BRANCH, |_| ()).unwrap();
-    let want = String::from_utf8(file(&format!("{name}/show.json"))).unwrap();
-    assert_eq!(String::from_utf8(to_canonical_bytes(&made).unwrap()).unwrap(), want.trim_end(), "{name}");
-    made
 }
 
 #[test]
-fn ac1_a_brief_at_the_head_that_claims_the_changes_is_complete() {
-    let v = golden("show-complete");
-    assert_eq!((text(&v, "verdict").as_str(), list(&v, "mismatches").len()), ("complete", 0));
-}
-
-#[test]
-fn ac2_a_command_after_the_brief_makes_it_stale() {
-    assert_eq!(text(&golden("show-stale"), "verdict"), "stale");
-    // A new brief is current, and the command before it is what it describes.
-    assert_eq!(text(&golden("show-replaced"), "verdict"), "complete");
-}
-
-#[test]
-fn ac3_without_a_brief_it_is_missing() {
-    let v = golden("show-missing");
-    assert_eq!((text(&v, "verdict").as_str(), get(&v, "brief")), ("brief_missing", &CValue::Null));
-}
-
-#[test]
-fn ac4_claims_and_impact_that_differ_are_listed_both_ways() {
-    let v = golden("show-mismatch");
-    let kinds: Vec<String> = list(&v, "mismatches").iter().map(|m| text(m, "kind")).collect();
-    assert_eq!(kinds, ["claimed_not_changed", "changed_not_claimed"]);
-    assert_eq!(text(&v, "verdict"), "complete");
-}
-
-#[test]
-fn ac5_only_the_texts_of_the_agent_are_untrusted() {
-    let v = golden("show-complete");
-    let marked = taint_value(&v, &show_brief_command_def().unwrap().result_schema);
-    let wrapped = |v: &CValue| matches!(v, CValue::Obj(o) if o.get("untrusted") == Some(&CValue::Bool(true)));
-    let brief = get(&marked, "brief");
-    for key in ["goal", "client", "model"] {
-        assert!(wrapped(get(brief, key)), "{key}");
+fn registry_validates_every_verdict_and_wrapped_fields() {
+    let def = fid_agent::show_brief_command_def().unwrap();
+    let params = Compiled::compile(&def.params_schema).unwrap();
+    params.evaluate(&parse(PARAMS).unwrap(), &NoHooks).unwrap();
+    let schema = Compiled::compile(&def.result_schema).unwrap();
+    for name in ["complete/project", "stale/project", "missing/project", "missing/fields-missing", "mismatch/project"] {
+        let result = parse(&cli(&fixture(name))).unwrap();
+        schema.evaluate(&result, &NoHooks).unwrap();
+        let rendered = fid_mcp::taint::taint_value(&result, &def.result_schema);
+        assert_eq!(obj(&rendered)["verdict"], obj(&result)["verdict"]);
+        assert_eq!(obj(&rendered)["brief"], obj(&result)["brief"]);
     }
-    for key in ["rationale", "assumptions", "confidence_reasons"] {
-        assert!(!list(brief, key).is_empty() && list(brief, key).iter().all(wrapped), "{key}");
-    }
-    assert_eq!(text(&marked, "verdict"), "complete");
-    // Of the impact, only names that somebody gave are marked, such as that of a characteristic.
-    let (was, is) = (get(&v, "impact"), get(&marked, "impact"));
-    for key in ["added", "classes", "entry_count", "interpretation", "moves", "source_head", "target_head"] {
-        assert_eq!(get(is, key), get(was, key), "{key}");
-    }
-    let row = &list(is, "characteristics")[0];
-    assert!(wrapped(get(row, "characteristic")));
-    assert_eq!((text(row, "change").as_str(), text(row, "new_outcome").as_str()), ("changed", "NONCONFORMS"));
+}
+
+fn s(value: &str) -> CValue {
+    CValue::Str(value.to_string())
+}
+
+fn cli(p: &Project) -> Vec<u8> {
+    invoke_show_brief_cli(&p.view(), PrincipalKind::Human, &["--branch", BRANCH, "--json"]).unwrap()
+}
+
+/// Compare each surface to the direct call and compare the entire impact against the
+/// actual current project, independently of which attach or verdict the reader picked.
+fn check(p: &Project, verdict: &str) -> CValue {
+    let opts = DiffOptions::default();
+    let bytes = cli(p);
+    let result = parse(&bytes).unwrap();
+    assert_eq!(to_canonical_bytes(&result).unwrap(), bytes);
+    assert_eq!(invoke_show_brief_mcp(&p.view(), PARAMS).unwrap(), bytes);
+    assert_eq!(show_brief(&p.view(), BRANCH, &opts).unwrap().to_value(), result);
+    let fields = obj(&result);
+    assert_eq!(fields["verdict"], s(verdict));
+    let impact = compute_impact(&p.view(), BRANCH, &opts).unwrap();
+    assert_eq!(fields["impact"], impact.to_value());
+    let changed = arr(&obj(&fields["impact"])["characteristics"]);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(obj(&changed[0])["characteristic"], s(C1));
+    result
 }
 
 #[test]
-fn a_stored_brief_that_does_not_pass_the_schema_names_its_fields() {
-    let v = golden("show-fields");
-    assert_eq!((text(&v, "verdict").as_str(), get(&v, "brief")), ("fields_missing", &CValue::Null));
-    // The content of the entry was removed from the journal.
-    let v = shown("show-complete", BRANCH, |a| a[0].brief = None).unwrap();
+fn ac1_complete_despite_an_interleaved_main_edit() {
+    let p = fixture("complete/project");
+    let result = check(&p, "complete");
+    let fields = obj(&result);
+    assert!(arr(&fields["mismatches"]).is_empty());
+    assert_eq!(arr(&obj(&fields["brief"])["claimed_characteristics"]), [s(C1)]);
+    // Sequence 4 on main is the stream predecessor. The actual binding is sequence 3.
+    let header = parse(&p.rows[4].header).unwrap();
+    assert_eq!(obj(&header)["logical_parent"], s(&p.rows[2].hash));
+    assert_eq!(p.rows[3].branch, "main");
+    assert_eq!(obj(&fields["impact"])["source_head"], s(&p.rows[4].hash));
+}
+
+#[test]
+fn ac2_a_w1_note_stales_the_brief_even_without_a_characteristic_change() {
+    let p = fixture("stale/project");
+    let result = check(&p, "stale");
+    let fields = obj(&result);
+    assert!(arr(&fields["mismatches"]).is_empty());
+    assert_eq!(obj(&fields["impact"])["source_head"], s(&p.rows[5].hash));
+    assert_eq!(obj(&fields["impact"])["entry_count"], CValue::Num(3.0));
+    assert_eq!(Untrusted::from_value(&obj(&fields["brief"])["goal"]), Some("Recheck the flatness of face A."));
+}
+
+#[test]
+fn ac3_missing_brief_still_shows_the_current_impact() {
+    let result = check(&fixture("missing/project"), "brief_missing");
+    assert_eq!(obj(&result)["brief"], CValue::Null);
+}
+
+#[test]
+fn ac4_disagreement_does_not_change_completeness() {
+    let result = check(&fixture("mismatch/project"), "complete");
+    let mismatch = |id: &str, kind: &str| CValue::Obj([("id".into(), s(id)), ("kind".into(), s(kind))].into());
     assert_eq!(
-        (text(&v, "verdict").as_str(), list(&v, "fields")),
-        ("fields_missing", &[CValue::Str("brief".into())][..])
+        arr(&obj(&result)["mismatches"]),
+        [mismatch(C3, "claimed_not_changed"), mismatch(C1, "changed_not_claimed")]
     );
 }
 
 #[test]
-fn a_brief_bound_to_nothing_is_an_error_and_no_verdict() {
-    let odd = Digest::parse(&format!("sha256:{}", "0".repeat(64))).unwrap();
-    let e = shown("show-complete", BRANCH, |a| a[0].bound_head = Some(odd)).unwrap_err();
-    assert_eq!(e.bus_code(), ("internal", "invariant_violated"));
-    assert_eq!(shown("show-complete", "agent/none", |_| ()).unwrap_err().code(), "unknown_branch");
-    assert_eq!(shown("show-complete", MAIN, |_| ()).unwrap_err().code(), "no_target");
-    assert_eq!(SHOW_BRIEF, "agent.show_brief@1");
+fn ac5_mcp_marks_each_free_text_item_once_and_preserves_plain_enums_and_ids() {
+    let p = fixture("complete/project");
+    let bytes = invoke_show_brief_mcp(&p.view(), PARAMS).unwrap();
+    let result = parse(&bytes).unwrap();
+    let fields = obj(&result);
+    let brief = obj(&fields["brief"]);
+    assert_eq!(Untrusted::from_value(&brief["goal"]), Some("Recheck the flatness of face A."));
+    assert_eq!(Untrusted::from_value(&brief["client"]), Some("synthetic-client"));
+    assert_eq!(Untrusted::from_value(&brief["model"]), Some("synthetic-model"));
+    for (key, expected) in [
+        ("rationale", vec!["Use the updated scan.", "Compare the decision with the baseline."]),
+        ("assumptions", vec!["The fixture stayed in place."]),
+        ("confidence_reasons", vec!["Only one scan is available."]),
+    ] {
+        let actual: Vec<_> = arr(&brief[key]).iter().map(|v| Untrusted::from_value(v).unwrap()).collect();
+        assert_eq!(actual, expected, "{key}");
+    }
+    assert_eq!(brief["confidence"], s("medium"));
+    assert_eq!(arr(&brief["claimed_characteristics"]), [s(C1)]);
+    assert_eq!(Untrusted::from_value(&arr(&brief["skills_used"])[0]), Some("skill.inspect.flatness@1"));
+    assert_eq!(fields["verdict"], s("complete"));
+    assert_eq!(obj(&fields["impact"])["branch"], s(BRANCH));
+}
+
+#[test]
+fn ac6_r0_d0_reads_are_repeatable_and_leave_the_record_journal_unchanged() {
+    let defs = command_defs().unwrap();
+    let def = defs.iter().find(|d| format!("{}@{}", d.id, d.major) == "agent.show_brief@1").unwrap();
+    assert_eq!(def.side_effect, SideEffect::R0);
+    assert_eq!(def.determinism.as_str(), "D0");
+    let p = fixture("complete/project");
+    let before = (p.rows.clone(), p.branches.clone(), p.objects.clone());
+    let first = cli(&p);
+    assert_eq!(first, cli(&p));
+    assert_eq!(first, invoke_show_brief_mcp(&p.view(), PARAMS).unwrap());
+    assert_eq!((p.rows, p.branches, p.objects), before);
+}
+
+#[test]
+fn latest_attached_brief_is_revalidated_without_falling_back_to_an_older_valid_one() {
+    let mut project = fixture("missing/fields-missing");
+    let result = check(&project, "fields_missing");
+    let fields = obj(&result);
+    assert_eq!(fields["brief"], CValue::Null);
+    assert!(arr(&fields["mismatches"]).is_empty());
+    assert_eq!(arr(&fields["fields_missing"]), [s("goal"), s("rationale")]);
+    project.rows.pop().unwrap();
+    check(&project, "complete");
+}
+
+#[test]
+fn unknown_branch_is_a_refusal_on_all_surfaces() {
+    let p = fixture("complete/project");
+    let main = show_brief(&p.view(), "main", &DiffOptions::default()).unwrap_err();
+    assert_eq!(main.code(), "unknown_branch");
+    let args = ["--branch", "agent/unknown", "--json"];
+    let params = br#"{"branch":"agent/unknown"}"#;
+    for error in [
+        show_brief(&p.view(), "agent/unknown", &DiffOptions::default()).unwrap_err(),
+        invoke_show_brief_cli(&p.view(), PrincipalKind::Human, &args).unwrap_err(),
+        invoke_show_brief_mcp(&p.view(), params).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "unknown_branch");
+    }
+}
+
+#[test]
+fn a_genuine_payload_from_another_attach_does_not_open_this_headers_commitment() {
+    let mut target = fixture("complete/project");
+    let mut other = fixture("mismatch/project");
+    let digest = Digest::parse(&other.rows[4].refs[0].1).unwrap();
+    let payload = other.objects.remove(&digest).unwrap();
+    assert_eq!(target.objects.put(payload), digest);
+    target.rows[4].refs = other.rows[4].refs.clone();
+    assert!(show_brief(&target.view(), BRANCH, &DiffOptions::default()).is_err());
 }

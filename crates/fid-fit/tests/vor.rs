@@ -245,7 +245,7 @@ fn exact_predicates_match_python_fraction_reference() {
                 let b = [parse_hex_f64(toks[3]), parse_hex_f64(toks[4])];
                 let c = [parse_hex_f64(toks[5]), parse_hex_f64(toks[6])];
                 let want: i8 = toks[7].parse().expect("sign");
-                let got = orient2d(a, b, c);
+                let got = orient2d(a, b, c).unwrap();
                 assert_eq!(got, want, "orient2d mismatch on line: {line}");
                 count += 1;
             }
@@ -255,7 +255,7 @@ fn exact_predicates_match_python_fraction_reference() {
                 let c = [parse_hex_f64(toks[5]), parse_hex_f64(toks[6])];
                 let d = [parse_hex_f64(toks[7]), parse_hex_f64(toks[8])];
                 let want: i8 = toks[9].parse().expect("sign");
-                let got = incircle(a, b, c, d);
+                let got = incircle(a, b, c, d).unwrap();
                 assert_eq!(got, want, "incircle mismatch on line: {line}");
                 count += 1;
             }

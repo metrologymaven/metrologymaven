@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+built_in: [fid-align-solve, fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.XFM.SCALE: Similarity point-pair transform with uniform scale

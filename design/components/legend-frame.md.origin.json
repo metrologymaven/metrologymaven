@@ -1,0 +1,12 @@
+{
+  "artefact": "components/legend-frame.md",
+  "author": "OpenAI Codex, agent author of UX.COMP.DATA",
+  "date": "2026-12-14",
+  "references": [
+    "UX.COMP.DATA, UX.COMP.SCHEMA and UX.ICONS.CLASS in this repository",
+    "The component template, design tokens and writing guide under design/",
+    "VIZ.OVERLAY.LEGEND and UX.REPORT in this repository",
+    "WAI-ARIA 1.2 names used as role and state identifiers"
+  ],
+  "statement_version": "originality-statement@1"
+}

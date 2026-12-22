@@ -183,9 +183,11 @@ fn a_word_that_needs_quoting_is_refused() {
 fn bash_complete(script: &str, words: &[&str]) -> Vec<String> {
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    // One file per call: the tests run in parallel threads of one process.
+    // One file per call: the tests run in parallel, as threads of one process (`cargo test`) or as
+    // processes (`cargo nextest`).
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fid-comp-{}", N.fetch_add(1, Ordering::SeqCst)));
+    let name = format!("fid-comp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join(BASH_FILE);
     fs::write(&file, script).unwrap();
@@ -198,6 +200,7 @@ fn bash_complete(script: &str, words: &[&str]) -> Vec<String> {
     );
     let out = Command::new("bash").args(["--norc", "--noprofile", "-c", &line]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::remove_dir_all(&dir).unwrap();
     String::from_utf8(out.stdout).unwrap().lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 

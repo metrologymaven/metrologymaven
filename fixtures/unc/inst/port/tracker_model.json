@@ -1,0 +1,37 @@
+{
+  "schema": "instrument-model/v1",
+  "id": "im:port-tracker@1.0.0",
+  "kind": "observation",
+  "device_class": "tracker",
+  "params": [
+    {
+      "name": "sigma_r0",
+      "unit": "um",
+      "value": "15"
+    },
+    {
+      "name": "sigma_r1",
+      "unit": "um/m",
+      "value": "2.5"
+    },
+    {
+      "name": "sigma_az",
+      "unit": "urad",
+      "value": "25"
+    },
+    {
+      "name": "sigma_el",
+      "unit": "urad",
+      "value": "20"
+    }
+  ],
+  "range": [
+    {
+      "axis": "range",
+      "min": "0.5",
+      "max": "40",
+      "unit": "m"
+    }
+  ],
+  "source": "Invented example model for tests: the parameter values are made up and describe no real instrument (project fixture, D-038, CC-BY-4.0)"
+}

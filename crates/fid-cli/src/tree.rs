@@ -413,6 +413,9 @@ impl CliTree {
             let mark = if self.missing(latest) { "(not available yet) " } else { "" };
             out.push_str(&format!("    {verb:<24} [{}] {mark}{}\n", latest.side_effect.as_str(), latest.summary));
         }
+        if let Some(note) = domain_note(domain) {
+            out.push_str(&format!("\nNOTE:\n{note}"));
+        }
         Some(out)
     }
 
@@ -472,6 +475,21 @@ impl CliTree {
     /// Formats `fid --version` output (REQ-AUTO.CLI.TREE-005).
     pub fn render_version(&self, version: &str) -> String {
         format!("fid {version} (manifest {})", self.manifest_digest.as_str())
+    }
+}
+
+/// What a person has to know before the commands of a domain are of use to them.
+fn domain_note(domain: &str) -> Option<&'static str> {
+    match domain {
+        "unc" => Some(
+            "    Uncertainty models can be checked and stored only in a version of fid whose calculations\n    \
+             have been released together with reviewed reference data. In any other version create-model\n    \
+             and validate-model refuse every model with kernel_manifest_unset: the model is not the\n    \
+             cause, and nothing is stored. bind-model and adopt-model cannot be used either, because\n    \
+             they need a stored model. Until then, give a known expanded uncertainty with\n    \
+             declare-uncertainty.\n",
+        ),
+        _ => None,
     }
 }
 

@@ -272,3 +272,30 @@ fn a_leftover_that_cannot_be_removed_is_named() {
     assert!(said.contains("check that you may write"), "{said}");
     assert_eq!(h.mine("settings.json/catalog-settings").as_deref(), Some("old"));
 }
+
+/// MIG.SRC.REG as typed with `--json`: the program answers with what the command gives for its
+/// register, for the filter and the format that were typed. What the command gives for a register
+/// with entries is tested in `fid-mig` (`tests/src_reg.rs`). This is not AC-6, which asks for the
+/// page itself on stdout.
+#[test]
+fn the_migration_sources_as_typed() {
+    use fid_mig::src::reg::{run_list_sources, EMBEDDED};
+    let answer = |typed: &[&str], params: &str| {
+        let r = fid(&[&["migrate", "list-sources"], typed, &["--json"]].concat(), b"");
+        assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+        let env = one_envelope(&r.stdout);
+        assert_eq!((env.command_id.as_str(), env.outcome), ("migrate.list_sources@1", Outcome::Computed));
+        let want = run_list_sources(EMBEDDED, &fid_canon::parse(params.as_bytes()).unwrap()).unwrap();
+        assert_eq!(env.result.unwrap(), want, "{typed:?}");
+        r.stdout
+    };
+    answer(&["--status", "NOT_ADMITTED"], r#"{"status":"NOT_ADMITTED"}"#);
+    let page = answer(&["--format", "md"], r#"{"format":"md"}"#);
+    assert_eq!(answer(&["--format", "md"], r#"{"format":"md"}"#), page);
+    // The filter is not dropped on the way: a wrong one is refused.
+    failed_with(
+        &fid(&["migrate", "list-sources", "--status", "nonsense", "--json"], b""),
+        ErrorCode::ValidationError,
+        4,
+    );
+}

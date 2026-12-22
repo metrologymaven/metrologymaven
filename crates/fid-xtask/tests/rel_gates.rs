@@ -197,7 +197,7 @@ fn the_list_of_this_repository_is_whole() {
         },
         other => other,
     };
-    let pkg = match with(verdict("verdict", "pass", None), Some("blocked"), Some("notes")) {
+    let pkg = match with(verdict("verdict", "pass", Some("release")), Some("blocked"), Some("notes")) {
         Adapter::Verdict { field, pass, release, reasons, notes, expect, .. } => {
             Adapter::Verdict { field, pass, release, reasons, notes, expect, closes_venues: Some("internal".into()) }
         }
@@ -270,7 +270,7 @@ fn the_release_notes_can_read_the_verdict() {
     const { assert!(MAX_LINE_BYTES + 3 <= MAX_NOTE_BYTES) };
     let dir = folder("notes");
     let text = "Tier 2 build failed: ".to_string() + &"\u{e9}".repeat(600);
-    let doc = format!("{{\"blocked\":[],\"internal\":false,\"notes\":[\"{text}\"],\"verdict\":\"pass\"}}");
+    let doc = format!("{{\"blocked\":[],\"internal\":false,\"notes\":[\"{text}\"],\"release\":\"v1.4.0-beta.1\",\"verdict\":\"pass\"}}");
     put(&dir.join("inputs/packages/gate.json"), doc.as_bytes());
     let written = gate(&dir, &BETA).2.unwrap();
     let read = notes::parse_gates(&written, "v1.4.0-beta.1", Channel::Beta).unwrap();

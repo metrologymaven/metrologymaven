@@ -12,6 +12,7 @@ domains = [
   "compare",
   "construct",
   "correlate",
+  "decide",
   "device",
   "export",
   "expr",

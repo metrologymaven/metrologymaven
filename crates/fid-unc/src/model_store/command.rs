@@ -13,8 +13,8 @@
 //!
 //! **Create** (REQ-001 .. 003). In order, each step fail-closed and committing nothing on
 //! failure: the bus class check of the declared definition, the author-kind rule (people,
-//! agents and scripts author models), the branch rule (a person writes off agent branches,
-//! an agent or script only on its agent branch `agent/<client>/<n>`); the release manifest
+//! agents and scripts author models), the branch rule (a person or a script writes off
+//! agent branches, an agent only on its agent branch `agent/<client>/<n>`); the release manifest
 //! bound to the running kernel ([`super::manifest`]); exactly one of `file` and `inline`;
 //! the document parsed into its canonical form ([`fid_kunc::model::UncertaintyModel`]);
 //! validation against the release manifest (`model_invalid` with every finding); then the
@@ -270,12 +270,13 @@ fn authorise_write(principal: &Principal, branch: &str, def: &CommandDef) -> Res
     Ok(kind)
 }
 
-/// A person writes off agent branches; an agent or script only on an agent branch.
+/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
+/// W2). It is the rule of the bus router, checked again here.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), StoreError> {
-    match (kind == AuthorKind::Human, is_agent_branch(branch)) {
-        (true, true) => Err(StoreError::PolicyRefused { reason: "agent_branch" }),
-        (false, false) => Err(StoreError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, false) | (false, true) => Ok(()),
+    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
+        (false, true) => Err(StoreError::PolicyRefused { reason: "agent_branch" }),
+        (true, false) => Err(StoreError::PolicyRefused { reason: "not_agent_branch" }),
+        (true, true) | (false, false) => Ok(()),
     }
 }
 

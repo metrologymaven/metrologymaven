@@ -18,7 +18,7 @@
 //! cloud is viewed through the same trait over a GEO.OOC `ChunkedIndex`, whose queries are
 //! identical to the in-memory index's (REQ-GEO.OOC.QUERY-001); that adapter lives above the
 //! kernel layer (this crate cannot depend on `fid-geo-ooc`), and the identity of the results
-//! is tested in `crates/fid-geo-ooc/tests/scan_overlap.rs` (AC-3).
+//! is tested in `crates/fid-scan-cmd/tests/scan_overlap.rs` (AC-3).
 //!
 //! # Input checks (first failure wins)
 //!

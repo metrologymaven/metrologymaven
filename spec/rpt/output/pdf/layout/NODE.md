@@ -41,7 +41,7 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-004** When a table has a column-repetition slot with more columns than `max_columns_per_group`, the engine shall lay out successive column groups, each repeating the `repeat_columns`.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-005** If a text or a table row is higher than the body area, then the engine shall continue it on the next page, so that nothing is lost.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-006** After pagination, the engine shall fill every page-number and page-count field so that page n of m is correct on every page.
-- **REQ-RPT.OUTPUT.PDF.LAYOUT-007** If the content of a designer frame is higher than the frame, then the engine shall clip it and report warning `report.block_overflow` naming the block.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-007** If the content of a designer frame does not fit into the frame, then the engine shall refuse the block with `report.unsupported_block` when it is a table, or a text with a value, a decision or a note about one, and otherwise clip it and report warning `report.block_overflow` naming the block.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-008** The engine shall show every value with its unit, its markers and a sign for its labels, and explain the signs in notes: on each page of the table if they take at most a quarter of it, else once after the block.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-009** If a block cannot be laid out, then the engine shall fail with `report.unsupported_block` naming that block.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-010** If the report needs more than 5 000 pages, then the engine shall fail with `report.too_many_pages`.
@@ -55,7 +55,7 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **AC-2** Given a table of 500 rows and a footer with page number and page count, when laid out, then every page starts with the titles of the table, and the footers read "Page n of m" correctly.
 - **AC-3** Given a table of 12 columns that do not fit next to each other, when laid out, then groups of columns come below each other and each repeats the first column.
 - **AC-4** Given a text and a table row that are higher than a page, when laid out, then they go on on the next pages and all their words are there in order.
-- **AC-5** Given a report with designer frames, when laid out, then each framed block's box equals its frame converted exactly from 0.01 mm to µm, and a block that is higher than its frame gives `report.block_overflow`.
+- **AC-5** Given a report with designer frames, when laid out, then each framed block's box equals its frame converted exactly from 0.01 mm to µm, a text without values that is higher than its frame gives `report.block_overflow`, and a table or a text with a value whose rows, words or notes the frame would cut fails with `report.unsupported_block`.
 
 ## Design
 
@@ -82,7 +82,7 @@ Texts, headers, footers and tables are laid out. Open before this node counts as
 - `repeat_header_rows`, `continuation_block`, `max_columns_per_group` and `repeat_columns` are settings of the template, and a resolved report does not carry them. Titles are always repeated, a template's identifying block is not, and columns are grouped by their width instead of their number (REQ-004). The generator has to write them first (`RPT.MODEL.BIND.GEN`).
 - Images, views, drawings, charts and form fields are refused. They need a `Measure` per kind from `RPT.OUTPUT.PDF.DRAW` and `.CHART`.
 - Tables by run or element, and template tables without a repeated row, are refused, as in `RPT.OUTPUT.SHEET.CELL`.
-- Blocks with a designer frame are refused (REQ-002, REQ-007, AC-5). The generator never writes one yet. What happens if a frame hides a part of its block, lies outside of the page or covers another block has to be decided with it.
+- Blocks with a designer frame are placed at it (REQ-002). A text without values that is higher than its frame is clipped with a warning. A table, or a text with a value, is refused.
 - The type and other columns of characteristics are missing in the resolved report. Reports made before 2026-12-13 have no limits either, which a note says if the template asks for them. The first table of `deviation-summary`, which counts outcomes, is refused.
 - The warnings of the report itself are not on its pages. The caller has them.
 - The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1. The IDs tell.
@@ -97,6 +97,8 @@ Texts, headers, footers and tables are laid out. Open before this node counts as
 - **Nothing is clipped in the flow (maintainer decision, 2026-12-13).** The node asked to clip a text or a row that is higher than a page. An inspection report must not hide a part of its content, so it continues instead. A frame, whose size a person chose, is another matter (REQ-007).
 - The IDs of result records are not shown, only those of stages. They are in the resolved report. Whether a printed report needs them is open.
 - Designer data (`RPT.DESIGN.PAGE`, `PLACE`, `STYLE`, P1b) is read from the report document as data; in P1a, without the designer, defaults apply.
+- **Not marked built (2026-12-22):** the points under "Partial build", and AC-1 has been run on x86-64 only.
+- **What a frame may cut (2026-12-22):** REQ-007 and AC-5 used to let the engine clip every block. A cut table loses whole results, and a cut text can lose the note that says that a value is claimed or provisional, while the value stays. A reader of the page cannot see either, so the engine refuses both, and a person makes the frame larger.
 
 ## Children
 

@@ -66,6 +66,7 @@ fn fits_without_a_reference_are_named() {
         without,
         [
             "fit.circle2.ls",
+            "fit.circle2.mc",
             "fit.circle2.mz",
             "fit.cylinder.mc",
             "fit.cylinder.mz",
@@ -75,6 +76,10 @@ fn fits_without_a_reference_are_named() {
             "fit.line3.mz",
             "fit.plane.mz",
             "fit.point.ls",
+            "fit.rectangle.ls",
+            "fit.slot.ls",
+            "fit.sphere.mc",
+            "fit.sphere.mz",
         ]
     );
 }

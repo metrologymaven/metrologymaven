@@ -1,0 +1,14 @@
+{
+ "device_class": "cmm",
+ "model": "im:example-device@1.0.0",
+ "schema": "mpe-values/v1",
+ "source": "Invented datasheet of an invented device, for tests",
+ "terms": {
+  "EX_L": {
+   "a": "1.5",
+   "divisor": "333",
+   "length_unit": "mm",
+   "unit": "um"
+  }
+ }
+}

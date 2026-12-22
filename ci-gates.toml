@@ -43,10 +43,11 @@ tool_globs = [
 
 [[gate]]
 id = "apps"
-# The app-list check (`cargo xtask apps-check`, spec node ECO.APPS.LIST) is not built yet and
-# apps.toml does not exist, so this command exits with a usage error: the gate fails closed
-# until that leaf lands.
-run = "cargo xtask apps-check --list apps.toml"
+# The app-list check (ECO.APPS.LIST). The list of the base revision is what shows that an app was
+# added or removed without an accepted record (REQ-ECO.APPS.LIST-003), so the job that runs this
+# gate writes it first: `git show <base>:apps.toml > target/gate/base-apps.toml`. Without that file
+# the check exits 1 with `APPS-IO base`: the gate fails closed.
+run = "cargo xtask apps-check --list apps.toml --base target/gate/base-apps.toml --records decisions"
 globs = ["apps.toml"]
 
 [[gate]]

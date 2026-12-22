@@ -1,0 +1,14 @@
+{
+  "fixture": "overflow_report",
+  "license": "CC-BY-4.0",
+  "title": "Part inspection near the page edge",
+  "header": "500",
+  "footer": "500",
+  "frame": {"x": "1000", "y": "23950", "w": "15000", "h": "1000"},
+  "rule": {"mode": "continue_on_next_page", "repeat_header_rows": "0"},
+  "rows": "2",
+  "row_height": "500",
+  "expected_body_height": "24700",
+  "expected_warning": "report.block_overflow",
+  "expected_bottom": "250"
+}
