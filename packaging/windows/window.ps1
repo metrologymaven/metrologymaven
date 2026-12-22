@@ -1,0 +1,60 @@
+# Installs an app for the current user, starts its window from the Start menu entry, waits for it, closes it
+# and removes the app (spec node ECO.REL.PKG.WIN). For a throw-away machine with a desktop.
+#
+#   packaging/windows/window.ps1 -Dist <package dir> -Package <id> -Program <name>
+param(
+    [Parameter(Mandatory)][string]$Dist,
+    [Parameter(Mandatory)][string]$Package,
+    [Parameter(Mandatory)][string]$Program
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$msi = @(Get-ChildItem $Dist -Filter "metrologymaven-$Package-*.msi" | Where-Object { $_.Name -match "^metrologymaven-$Package-\d" })
+if ($msi.Count -ne 1) { throw "window.ps1: expected one MSI of $Package in $Dist" }
+function Msi($Verb) {
+    $p = Start-Process msiexec.exe -ArgumentList @("/$Verb", "`"$($msi[0].FullName)`"", '/qn', '/norestart') -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "window.ps1: msiexec /$Verb exit code $($p.ExitCode)" }
+}
+Msi 'i'
+$menu = @(Get-ChildItem -Recurse ([Environment]::GetFolderPath('Programs')) -Filter 'Metrology Maven*.lnk')
+if ($menu.Count -ne 1) { throw "window.ps1: expected one entry in the Start menu: $($menu.FullName)" }
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu[0].FullName)
+"Start menu: $($menu[0].BaseName) -> $($link.TargetPath), icon $($link.IconLocation)"
+if (-not (Test-Path $link.TargetPath)) { throw 'window.ps1: the entry leads nowhere' }
+if (-not (Test-Path ($link.IconLocation -replace ',-?\d+$'))) { throw "window.ps1: there is no icon: $($link.IconLocation)" }
+"installed: {0:n1} MB" -f ((Get-ChildItem -Recurse (Split-Path (Split-Path $link.TargetPath)) | Measure-Object Length -Sum).Sum / 1MB)
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+Invoke-Item $menu[0].FullName
+$shown = $null
+while (-not $shown -and $clock.Elapsed.TotalSeconds -lt 60) {
+    Start-Sleep -Milliseconds 50
+    $shown = Get-Process $Program -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0
+}
+if (-not $shown) { throw "window.ps1: no window of $Program within a minute" }
+"window '$($shown.MainWindowTitle)' after $($clock.ElapsedMilliseconds) ms"
+Start-Sleep 5
+$shown.Refresh()
+if ($shown.HasExited) { throw 'window.ps1: the program ended by itself' }
+[void]$shown.CloseMainWindow()
+if (-not $shown.WaitForExit(15000)) { $shown.Kill(); throw 'window.ps1: the program did not end when its window was closed' }
+
+$out = Join-Path ([IO.Path]::GetTempPath()) "mm-window-$PID.txt"
+function Say([string]$Option) {
+    $p = Start-Process $link.TargetPath -ArgumentList $Option -RedirectStandardOutput $out -RedirectStandardError "$out.err" -PassThru
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "window.ps1: $Option did not end within a minute" }
+    @{ Code = $p.ExitCode; Text = "$(Get-Content -Raw $out)$(Get-Content -Raw "$out.err")".Trim() }
+}
+if ((Say '--help').Text -like '*--exit-after-first-frame*') {
+    foreach ($i in 1..5) {
+        $said = Say '--exit-after-first-frame'
+        if ($said.Code -ne 0 -or $said.Text -notmatch '^first frame after \d+ ms') { throw "window.ps1: $($said.Code): $($said.Text)" }
+        $said.Text
+    }
+} else { 'the program cannot say when the first picture is there' }
+Msi 'x'
+if (Test-Path $menu[0].FullName) { throw 'window.ps1: the entry is still in the Start menu' }
+if (Test-Path $link.TargetPath) { throw 'window.ps1: the program is still there' }
+"window.ps1: $Package passed"
+exit 0

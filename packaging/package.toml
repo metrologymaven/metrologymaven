@@ -4,6 +4,12 @@
 # depends_deb, depends_rpm: only packages the base images of the Tier 1 distributions already
 #   hold, so an offline install needs nothing else. The C library floor is the oldest Tier 1
 #   distribution's (Ubuntu 24.04), which is also where release binaries are built.
+# depends_app_deb, depends_app_rpm: what an app needs as well. It loads the libraries of the window system
+#   when it starts, so no tool finds them in the program: tried in containers that had nothing else (Ubuntu
+#   22.04, 24.04 and 26.04, Debian 12, Fedora 43). Vulkan is not needed, only faster.
+# recommends_app_deb, recommends_app_rpm: what makes it faster.
+# opens_files: the apps whose program takes the path of a project. Only these are offered for project files.
+#   `inspect` does not yet. (`report` is the stub app of the package tests.)
 # project_extension: the files the apps open. A project is still a folder (CORE.STO.LAYOUT) and
 #   CORE.PRJ has not fixed a container extension [unverified].
 vendor = "Metrology Maven contributors"
@@ -13,11 +19,21 @@ licence = "MIT OR Apache-2.0"
 project_extension = "fid"
 depends_deb = ["libc6 (>= 2.39)", "libgcc-s1"]
 depends_rpm = ["glibc >= 2.39", "libgcc"]
+depends_app_deb = ["libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0"]
+depends_app_rpm = ["libX11", "libX11-xcb", "libXcursor", "libXi", "libxkbcommon", "libxkbcommon-x11", "libwayland-client"]
+recommends_app_deb = ["libvulkan1", "mesa-vulkan-drivers"]
+recommends_app_rpm = ["vulkan-loader", "mesa-vulkan-drivers"]
+opens_files = ["report"]
 
 [summary]
 cli = "Metrology Maven command line"
 verify = "Metrology Maven result verifier"
 app = "Metrology Maven app"
+
+# What an app is for, where people see its name. Only what the program can do: `inspect` cannot read a STEP or
+# IGES file yet, so it does not say "CAD models" as apps.toml does.
+[summary_of]
+inspect = "Compare scanned parts with their nominal shape (3MF, STL)"
 
 [description]
 cli = "The fid command line of Metrology Maven, open measurement and inspection software."
