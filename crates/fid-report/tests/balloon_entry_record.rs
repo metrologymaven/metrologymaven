@@ -141,6 +141,7 @@ impl Gauges {
             let view = GaugeRecordView {
                 status: if st(&s["status"]) == "active" { GaugeStatus::Active } else { GaugeStatus::Retired },
                 resolution: Resolution::new(st(&resolution[0]), st(&resolution[1])).unwrap(),
+                calibrated_on: None,
                 calibration_due: opt(&s["calibration_due"]).map(|d| Date::parse(d).unwrap()),
                 model: opt(&s["model"]).map(|m| ModelLink {
                     model_ref: Digest::parse(m).unwrap(),

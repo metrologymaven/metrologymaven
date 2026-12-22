@@ -247,6 +247,11 @@
      "type": "string",
      "description": "First date on which the change is in force; the date of the new calibration if it is left out.",
      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "corrects": {
+     "type": "string",
+     "description": "Digest of the latest state, if that was a mistake. It stays in the history, marked as corrected, and this one takes its place.",
+     "pattern": "^sha256:[0-9a-f]{64}$"
     }
    }
   },
@@ -466,6 +471,7 @@
         "enum": [
          "ok",
          "overdue",
+         "not_yet",
          "unknown"
         ]
        },
@@ -473,6 +479,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+         "corrected",
          "digest",
          "effective",
          "entered_by",
@@ -623,6 +630,15 @@
           "type": "string",
           "description": "Date of that source.",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+         },
+         "corrects": {
+          "type": "string",
+          "description": "Digest of the mistake that this state takes the place of.",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+         },
+         "corrected": {
+          "type": "boolean",
+          "description": "This state was a mistake and was never in force."
          }
         }
        }
@@ -693,6 +709,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+       "corrected",
        "digest",
        "effective",
        "entered_by",
@@ -843,6 +860,15 @@
         "type": "string",
         "description": "Date of that source.",
         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+       },
+       "corrects": {
+        "type": "string",
+        "description": "Digest of the mistake that this state takes the place of.",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+       },
+       "corrected": {
+        "type": "boolean",
+        "description": "This state was a mistake and was never in force."
        }
       }
      }

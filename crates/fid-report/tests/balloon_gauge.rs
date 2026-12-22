@@ -76,6 +76,7 @@ impl Gauges {
                     other => panic!("status {other}"),
                 },
                 resolution: Resolution::new(st(&resolution[0]), st(&resolution[1])).unwrap(),
+                calibrated_on: None,
                 calibration_due: opt(&s["calibration_due"]).map(|d| Date::parse(d).unwrap()),
                 model: opt(&s["model"]).map(|m| ModelLink {
                     model_ref: Digest::parse(m).unwrap(),
@@ -122,6 +123,7 @@ fn ac1_to_ac5_oracle_calls() {
                 let CValue::Obj(all) = &mut got else { panic!("{got:?}") };
                 // The oracle has the statuses; the date and the person come straight from the register.
                 assert_eq!(all.remove("entered_by"), Some(CValue::Str("human".into())));
+                assert_eq!(all.remove("calibrated_on"), Some(CValue::Null));
                 let until = all.remove("calibrated_until").unwrap();
                 assert_eq!(until == CValue::Null, st(&all["calibration"]) == "no_due_date");
                 assert_eq!(&got, want, "{call:?}");
@@ -144,6 +146,7 @@ fn optional_unit_long_id_and_every_class() {
         let view = GaugeRecordView {
             status: GaugeStatus::Active,
             resolution: Resolution::new("0.01", "mm").unwrap(),
+            calibrated_on: None,
             calibration_due: None,
             model: Some(ModelLink { model_ref: Digest::from_bytes([7; 32]), accepted: Some(class) }),
             entered_by: "human".into(),

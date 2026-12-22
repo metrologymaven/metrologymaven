@@ -85,17 +85,21 @@ pub enum Calibration {
     Current,
     /// The date is after the due date.
     Overdue,
+    /// The date is before that of the calibration.
+    NotYet,
     /// The register holds no due date.
     NoDueDate,
 }
 
 impl Calibration {
-    const ALL: [Calibration; 3] = [Calibration::Current, Calibration::Overdue, Calibration::NoDueDate];
+    const ALL: [Calibration; 4] =
+        [Calibration::Current, Calibration::Overdue, Calibration::NotYet, Calibration::NoDueDate];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Calibration::Current => "current",
             Calibration::Overdue => "overdue",
+            Calibration::NotYet => "not_yet",
             Calibration::NoDueDate => "no_due_date",
         }
     }
@@ -114,6 +118,8 @@ pub struct ModelLink {
 pub struct GaugeRecordView {
     pub status: GaugeStatus,
     pub resolution: Resolution,
+    /// The date of the calibration, if the register has it.
+    pub calibrated_on: Option<Date>,
     pub calibration_due: Option<Date>,
     pub model: Option<ModelLink>,
     /// Who entered this state: `human`, `agent` or `script`.
@@ -142,6 +148,8 @@ pub struct GaugeCheckResult {
     pub gauge: GaugeId,
     pub status: GaugeStatus,
     pub calibration: Calibration,
+    /// The date of the calibration. Without one, nothing says from when on the gauge is calibrated.
+    pub calibrated_on: Option<Date>,
     /// The last date that the calibration covers.
     pub calibrated_until: Option<Date>,
     /// Who entered what this answer rests on.
@@ -159,6 +167,7 @@ impl GaugeCheckResult {
             GaugeUncertainty::Model { model_ref, class } => (class, CValue::Str(model_ref.to_string())),
         };
         obj([
+            ("calibrated_on", self.calibrated_on.map_or(CValue::Null, |d| text(&d.to_string()))),
             ("calibrated_until", self.calibrated_until.map_or(CValue::Null, |d| text(&d.to_string()))),
             ("calibration", text(self.calibration.as_str())),
             ("entered_by", text(&self.entered_by)),
@@ -223,10 +232,12 @@ pub fn check(
         gauge: id.clone(),
         status: gauge.status,
         calibration: match gauge.calibration_due {
+            _ if gauge.calibrated_on.is_some_and(|on| date < on) => Calibration::NotYet,
             None => Calibration::NoDueDate,
             Some(due) if date > due => Calibration::Overdue,
             Some(_) => Calibration::Current,
         },
+        calibrated_on: gauge.calibrated_on,
         calibrated_until: gauge.calibration_due,
         entered_by: gauge.entered_by,
         max_decimals: unit.map(|u| max_decimals(&gauge.resolution, u, units)).transpose()?,
@@ -379,8 +390,19 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         (
             "result_schema",
             object(
-                &["calibrated_until", "calibration", "entered_by", "gauge", "max_decimals", "status", "uncertainty"],
+                &["calibrated_on", "calibrated_until", "calibration", "entered_by", "gauge", "max_decimals", "status", "uncertainty"],
                 obj([
+                    (
+                        "calibrated_on",
+                        obj([
+                            ("type", strs(&["string", "null"])),
+                            ("pattern", text("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")),
+                            (
+                                "description",
+                                text("Date of the calibration, or null if the register does not say from when on it covers."),
+                            ),
+                        ]),
+                    ),
                     (
                         "calibrated_until",
                         obj([

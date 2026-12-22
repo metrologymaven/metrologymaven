@@ -91,8 +91,11 @@ fn an_entry_is_judged_by_the_state_of_the_day() {
     // A changed event is not taken over.
     let (command, event) = &b.journal[0];
     let bytes = String::from_utf8(fid_canon::to_canonical_bytes(event).unwrap()).unwrap();
-    let forged = json(&bytes.replace("2027-03-01", "2029-03-01"));
-    assert_eq!(InstrumentRegister::default().restore(command, &forged).unwrap_err().code(), "store_invalid");
+    for (from, to) in [("2027-03-01", "2029-03-01"), ("0001-01-01", "2026-01-01"), ("human", "agent"), ("CAL-001", "C")]
+    {
+        let forged = json(&bytes.replace(from, to));
+        assert_eq!(InstrumentRegister::default().restore(command, &forged).unwrap_err().code(), "store_invalid");
+    }
 }
 
 /// A new calibration never keeps the due date or the certificate of the old one.
@@ -115,6 +118,54 @@ fn a_new_calibration_replaces_the_old_one() {
     let all = b.run(LIST_INSTRUMENT, r#"{"on_date":"2026-04-30","kind":"indicator"}"#).unwrap();
     assert_eq!(field(&rows(&all, "instruments")[0], "known"), &CValue::Bool(false));
     assert_eq!(field(&rows(&all, "instruments")[0], "calibration"), &CValue::Str("unknown".into()));
+}
+
+/// A mistyped date is corrected with a state that takes the place of the wrong one, which stays to be seen.
+#[test]
+fn a_mistake_can_be_corrected() {
+    let mut b = Bench::new();
+    let typed = r#"{"id":"G3","kind":"other","resolution":"1mm","calibrated_on":"2062-06-01","cal_due":"2063-06-01"}"#;
+    b.run(ADD_INSTRUMENT, typed).unwrap();
+    let right = r#"{"id":"G3","calibrated_on":"2026-06-01","cal_due":"2027-06-01""#;
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &format!("{right}}}")).unwrap_err().code(), "effective_too_early");
+    let digest = |b: &mut Bench| {
+        let shown = b.run(SHOW_INSTRUMENT, r#"{"id":"G3"}"#).unwrap();
+        let CValue::Str(d) = field(rows(&shown, "history").last().unwrap(), "digest").clone() else { panic!() };
+        d
+    };
+    let wrong = digest(&mut b);
+    b.run(UPDATE_INSTRUMENT, &format!(r#"{right},"corrects":"{wrong}"}}"#)).unwrap();
+    assert_eq!(b.calibration("G3", "2026-07-01"), CalibrationStatus::Ok);
+    // The mistake is not in force, not even on its own date.
+    assert_eq!(b.calibration("G3", "2062-06-01"), CalibrationStatus::Overdue);
+    let shown = b.run(SHOW_INSTRUMENT, r#"{"id":"G3"}"#).unwrap();
+    let marks: Vec<_> = rows(&shown, "history").iter().map(|r| field(r, "corrected").clone()).collect();
+    assert_eq!(marks, [CValue::Bool(true), CValue::Bool(false)]);
+    // Only the latest state can be corrected, and not to a date before the one that was right.
+    let again = format!(r#"{{"id":"G3","corrects":"{wrong}","name":"x"}}"#);
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &again).unwrap_err().code(), "bad_params");
+    b.run(RETIRE_INSTRUMENT, r#"{"id":"G3","effective":"2026-08-01","reason":"wrong gauge"}"#).unwrap();
+    let retired = digest(&mut b);
+    let early = format!(r#"{{"id":"G3","corrects":"{retired}","effective":"2026-01-01"}}"#);
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &early).unwrap_err().code(), "effective_too_early");
+    b.run(UPDATE_INSTRUMENT, &format!(r#"{{"id":"G3","corrects":"{retired}"}}"#)).unwrap();
+    assert!(!b.register.at("G3", "2026-09-01").unwrap().is_retired());
+    let mut again = InstrumentRegister::default();
+    for (command, event) in &b.journal {
+        again.restore(command, event).unwrap();
+    }
+    assert_eq!(again, b.register);
+}
+
+/// No gauge is calibrated before its calibration.
+#[test]
+fn a_calibration_covers_nothing_before_its_date() {
+    let mut b = Bench::new();
+    let early = r#"{"id":"G1","kind":"other","resolution":"1mm","calibrated_on":"2026-06-01","cal_due":"2027-06-01",
+"effective":"2026-01-01"}"#;
+    b.run(ADD_INSTRUMENT, early).unwrap();
+    assert_eq!(b.calibration("G1", "2026-05-31"), CalibrationStatus::NotYet);
+    assert_eq!(b.calibration("G1", "2026-06-01"), CalibrationStatus::Ok);
 }
 
 #[test]
@@ -145,6 +196,7 @@ fn bad_entries_change_nothing() {
         (add(r#""resolution":"-1mm""#), "invalid_resolution"),
         (add(r#""resolution":"1""#), "invalid_resolution"),
         (add(r#""resolution":"1furlong""#), "invalid_resolution"),
+        (add(r#""resolution":"100000mm""#), "invalid_resolution"),
         (add(r#""resolution":"9999999999mm""#), "invalid_resolution"),
         (add(r#""resolution":"1mm","range":"10mm:5mm""#), "invalid_range"),
         (add(r#""resolution":"1mm","range":"1in:25.4mm""#), "invalid_range"),

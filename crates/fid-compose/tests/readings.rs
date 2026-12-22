@@ -98,6 +98,11 @@ fn a_gauge_is_checked_on_the_date_of_the_measurement() {
         let why = lab.refused("report.check_gauge@1", &[("gauge", s(gauge)), ("date", s(date))]);
         assert!(why.contains("report.gauge_unknown"), "{why}");
     }
+    let old = [("id", s("OLD")), ("kind", s("other")), ("resolution", s("1mm")), ("effective", s("2026-01-01"))];
+    let old = [&old[..], &[("calibrated_on", s("2026-06-01")), ("cal_due", s("2027-06-01"))]].concat();
+    lab.ok("unc.add_instrument@1", &old);
+    let early = lab.ok("report.check_gauge@1", &[("gauge", s("OLD")), ("date", s("2026-02-01"))]);
+    assert_eq!((at(&early, &["calibration"]), at(&early, &["calibrated_on"])), (&s("not_yet"), &s("2026-06-01")));
     let all = lab.ok("report.check_gauge@1", &on("2027-05-01"));
     assert_eq!((at(&all, &["max_decimals"]), at(&all, &["entered_by"])), (&s("2"), &s("script")));
     assert_eq!(at(&all, &["uncertainty", "class"]), &s("UEC-0"));

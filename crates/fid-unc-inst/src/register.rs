@@ -11,6 +11,9 @@
 //! judged by the state of the day it was taken on ([`InstrumentRegister::at`]). A change cannot take effect
 //! before the one that is in the register already.
 //!
+//! **A mistake** is corrected by an update that names the digest of the latest state (`corrects`). The wrong state
+//! stays in the history, is marked as corrected, and is never in force.
+//!
 //! **Dates are given.** No command reads a clock. An entry without a date of its own begins with its
 //! calibration, and without one it says nothing about when it began.
 //!
@@ -105,7 +108,7 @@ impl fmt::Display for RegisterError {
             Self::InvalidResolution => {
                 write!(
                     f,
-                    "{code}: a positive number of at most nine digits with a unit is expected, for example 0.01mm"
+                    "{code}: a positive number below 10000 of at most nine digits with a unit is expected, for example 0.01mm"
                 )
             }
             Self::InvalidRange => {
@@ -127,6 +130,8 @@ type Result<T> = std::result::Result<T, RegisterError>;
 pub enum CalibrationStatus {
     Ok,
     Overdue,
+    /// The date is before that of the calibration.
+    NotYet,
     /// No due date is recorded.
     Unknown,
 }
@@ -136,6 +141,7 @@ impl CalibrationStatus {
         match self {
             Self::Ok => "ok",
             Self::Overdue => "overdue",
+            Self::NotYet => "not_yet",
             Self::Unknown => "unknown",
         }
     }
@@ -147,6 +153,10 @@ pub struct EntryState {
     effective: String,
     by: (String, String),
     fields: Fields,
+    /// The digest of the state that this one takes the place of.
+    corrects: Option<Digest>,
+    /// A later state took its place. It was never in force.
+    corrected: bool,
     digest: Digest,
 }
 
@@ -158,9 +168,17 @@ fn get<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
 }
 
 impl EntryState {
-    fn new(effective: String, by: (String, String), fields: Fields) -> Result<Self> {
-        let digest = digest(&CValue::Obj(fields.clone())).map_err(|_| RegisterError::StoreInvalid("state"))?;
-        Ok(Self { effective, by, fields, digest: Digest::from_bytes(digest.0) })
+    fn new(id: &str, effective: &str, by: (String, String), fields: Fields, corrects: Option<Digest>) -> Result<Self> {
+        let whole = obj([
+            ("id", text(id)),
+            ("effective", text(effective)),
+            ("by", principal(&by)),
+            ("state", CValue::Obj(fields.clone())),
+            ("corrects", corrects.map_or(CValue::Null, |d| text(d.as_str()))),
+        ]);
+        let digest = digest(&whole).map_err(|_| RegisterError::StoreInvalid("state"))?;
+        let digest = Digest::from_bytes(digest.0);
+        Ok(Self { effective: effective.to_owned(), by, fields, corrects, corrected: false, digest })
     }
     /// The first date on which it is in force.
     pub fn effective(&self) -> &str {
@@ -177,6 +195,10 @@ impl EntryState {
     pub fn resolution(&self) -> Option<(&str, &str)> {
         split(get(&self.fields, "resolution")?)
     }
+    /// The date of the calibration. An entry with a due date alone does not say from when on it is calibrated.
+    pub fn calibrated_on(&self) -> Option<&str> {
+        get(&self.fields, "calibrated_on")
+    }
     /// The last date that the calibration covers.
     pub fn calibration_due(&self) -> Option<&str> {
         get(&self.fields, "cal_due")
@@ -188,6 +210,7 @@ impl EntryState {
     /// Whether the calibration covers `date` (`YYYY-MM-DD`).
     pub fn calibration(&self, date: &str) -> CalibrationStatus {
         match self.calibration_due() {
+            _ if self.calibrated_on().is_some_and(|on| date < on) => CalibrationStatus::NotYet,
             None => CalibrationStatus::Unknown,
             Some(due) if date > due => CalibrationStatus::Overdue,
             Some(_) => CalibrationStatus::Ok,
@@ -199,6 +222,10 @@ impl EntryState {
         out.insert("effective".into(), text(&self.effective));
         out.insert("entered_by".into(), principal(&self.by));
         out.insert("digest".into(), text(self.digest.as_str()));
+        out.insert("corrected".into(), CValue::Bool(self.corrected));
+        if let Some(corrects) = &self.corrects {
+            out.insert("corrects".into(), text(corrects.as_str()));
+        }
         CValue::Obj(out)
     }
 }
@@ -382,12 +409,12 @@ impl InstrumentRegister {
             for (key, v) in ORIGIN.into_iter().zip([from.name, from.digest.as_str(), from.taken_on]) {
                 state.insert(key.into(), text(v));
             }
-            let event = Self::event(id, on, state, env)?;
+            let event = Self::event(id, on, state, None, env)?;
             register.restore(command, &event)?;
             Ok(event)
         };
         let id = required(given, "id")?;
-        let Some(last) = self.entries.get(id).and_then(|h| h.last()) else {
+        let Ok(last) = self.latest(id) else {
             return Ok(Taken::Added({
                 let event = self.add(value, env)?;
                 origin(self, event, ADD_INSTRUMENT)?
@@ -408,7 +435,7 @@ impl InstrumentRegister {
     /// The state of `id` that is in force on `date`, retired entries included. `None` if the register does not
     /// know the entry on that date.
     pub fn at(&self, id: &str, date: &str) -> Option<&EntryState> {
-        self.entries.get(id)?.iter().rev().find(|s| s.effective.as_str() <= date)
+        self.entries.get(id)?.iter().rev().find(|s| !s.corrected && s.effective.as_str() <= date)
     }
 
     /// Runs one of the five commands. A write returns the event that has to be journaled; the register then
@@ -433,10 +460,17 @@ impl InstrumentRegister {
         Ok((CValue::Obj(["id", "effective", "digest"].map(of).into()), Some(event)))
     }
 
-    fn event(id: &str, effective: &str, fields: Fields, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
+    fn event(
+        id: &str,
+        effective: &str,
+        fields: Fields,
+        corrects: Option<Digest>,
+        env: &RegisterEnv<'_>,
+    ) -> Result<RegisterEvent> {
         let by = (env.by.0.to_owned(), env.by.1.to_owned());
-        let state = EntryState::new(effective.to_owned(), by, fields)?;
+        let state = EntryState::new(id, effective, by, fields, corrects)?;
         Ok(obj([
+            ("corrects", corrects.map_or(CValue::Null, |d| text(d.as_str()))),
             ("id", text(id)),
             ("effective", text(effective)),
             ("by", principal(&state.by)),
@@ -495,7 +529,9 @@ impl InstrumentRegister {
         }
         let resolution = get(state, "resolution").ok_or(RegisterError::BadParams("resolution"))?;
         let (kind, negative, num, _) = env.exact(resolution).ok_or(RegisterError::InvalidResolution)?;
-        if negative || num == 0 {
+        // A check of a gauge can use no coarser one.
+        let coarse = split(resolution).and_then(|(n, _)| Decimal::parse(n).ok()).is_none_or(|d| d.exp10() > 3);
+        if negative || num == 0 || coarse {
             return Err(RegisterError::InvalidResolution);
         }
         match get(state, "range") {
@@ -516,12 +552,17 @@ impl InstrumentRegister {
         let mut state = Fields::from([("status".into(), text("active"))]);
         Self::fill(&mut state, given, env)?;
         let effective = date(given, "effective")?.or(get(&state, "calibrated_on")).unwrap_or(ALWAYS).to_owned();
-        Self::event(id, &effective, state, env)
+        Self::event(id, &effective, state, None, env)
+    }
+
+    /// The latest state of an entry that is no mistake.
+    fn latest(&self, id: &str) -> Result<&EntryState> {
+        self.history(id)?.iter().rev().find(|s| !s.corrected).ok_or(RegisterError::StoreInvalid("history"))
     }
 
     /// The latest state of an entry that can still be changed.
     fn open(&self, id: &str) -> Result<&EntryState> {
-        let last = self.history(id)?.last().ok_or(RegisterError::StoreInvalid("history"))?;
+        let last = self.latest(id)?;
         if last.is_retired() {
             return Err(RegisterError::Retired(id.to_owned()));
         }
@@ -529,20 +570,34 @@ impl InstrumentRegister {
     }
 
     fn update(&self, value: &CValue, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
-        let given = params(value, &[&FIELDS[..], &["effective"]].concat())?;
+        let given = params(value, &[&FIELDS[..], &["effective", "corrects"]].concat())?;
         let id = required(given, "id")?;
-        let last = self.open(id)?;
-        if given.keys().all(|k| matches!(k.as_str(), "id" | "effective")) {
+        let corrects = match get(given, "corrects") {
+            None => None,
+            Some(d) => Some(Digest::parse(d).map_err(|_| RegisterError::BadParams("corrects"))?),
+        };
+        // Also a retirement can be a mistake.
+        let last = if corrects.is_some() { self.latest(id)? } else { self.open(id)? };
+        if corrects.is_some_and(|d| d != last.digest) {
+            return Err(RegisterError::BadParams("corrects is not the digest of the latest state"));
+        }
+        if corrects.is_none() && given.keys().all(|k| matches!(k.as_str(), "id" | "effective")) {
             return Err(RegisterError::BadParams("nothing to change"));
         }
         let mut state = last.fields.clone();
+        if last.is_retired() {
+            state.insert("status".into(), text("active"));
+            state.remove("reason");
+        }
         // What is changed here does not come from there.
         for key in ORIGIN {
             state.remove(key);
         }
         Self::fill(&mut state, given, env)?;
         let effective = date(given, "effective")?.or(date(given, "calibrated_on")?);
-        Self::event(id, effective.ok_or(RegisterError::BadParams("effective"))?, state, env)
+        // Without a date, a correction is in force from the date of the mistake.
+        let effective = effective.or(corrects.map(|_| last.effective.as_str()));
+        Self::event(id, effective.ok_or(RegisterError::BadParams("effective"))?, state, corrects, env)
     }
 
     fn retire(&self, value: &CValue, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
@@ -558,7 +613,7 @@ impl InstrumentRegister {
         }
         state.insert("status".into(), text("retired"));
         state.insert("reason".into(), text(reason));
-        Self::event(id, date(given, "effective")?.ok_or(RegisterError::BadParams("effective"))?, state, env)
+        Self::event(id, date(given, "effective")?.ok_or(RegisterError::BadParams("effective"))?, state, None, env)
     }
 
     fn list(&self, value: &CValue) -> Result<CValue> {
@@ -571,7 +626,7 @@ impl InstrumentRegister {
         for (id, history) in &self.entries {
             // An entry that is not known yet on that day is listed with what it will be, and says so.
             let state = self.at(id, on);
-            let Some(shown) = state.or(history.first()) else { continue };
+            let Some(shown) = state.or(history.iter().find(|s| !s.corrected)) else { continue };
             if !wanted(shown, "kind") || !wanted(shown, "status") {
                 continue;
             }
@@ -602,7 +657,12 @@ impl InstrumentRegister {
             return Err(bad("event"));
         };
         let (Some(kind), Some(name)) = (get(by, "kind"), get(by, "id")) else { return Err(bad("by")) };
-        let state = EntryState::new(effective.to_owned(), (kind.to_owned(), name.to_owned()), fields.clone())?;
+        let corrects = match e.get("corrects") {
+            None | Some(CValue::Null) => None,
+            Some(CValue::Str(d)) => Some(Digest::parse(d).map_err(|_| bad("corrects"))?),
+            Some(_) => return Err(bad("corrects")),
+        };
+        let state = EntryState::new(id, effective, (kind.to_owned(), name.to_owned()), fields.clone(), corrects)?;
         if get(e, "digest") != Some(state.digest.as_str()) || !is_date(effective) {
             return Err(bad("the state has another digest"));
         }
@@ -616,11 +676,22 @@ impl InstrumentRegister {
             self.entries.insert(id.to_owned(), vec![state]);
             return Ok(());
         }
-        let last = self.open(id)?;
-        if state.effective < last.effective {
-            return Err(RegisterError::EffectiveTooEarly(last.effective.clone()));
+        let last = if corrects.is_some() { self.latest(id)? } else { self.open(id)? };
+        if corrects.is_some_and(|d| d != last.digest || command != UPDATE_INSTRUMENT) {
+            return Err(bad("corrects"));
         }
-        self.entries.entry(id.to_owned()).or_default().push(state);
+        // What was there before the mistake still comes first.
+        let before = self.history(id)?.iter().rev().filter(|s| !s.corrected).nth(usize::from(corrects.is_some()));
+        if let Some(before) = before.filter(|b| state.effective < b.effective) {
+            return Err(RegisterError::EffectiveTooEarly(before.effective.clone()));
+        }
+        let history = self.entries.entry(id.to_owned()).or_default();
+        if corrects.is_some() {
+            if let Some(mistake) = history.iter_mut().rev().find(|s| !s.corrected) {
+                mistake.corrected = true;
+            }
+        }
+        history.push(state);
         Ok(())
     }
 }
