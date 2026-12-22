@@ -223,7 +223,11 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([cell(&i.limits), bold(cell(i.place.words())), bold(cell(said(&i.status)))]);
+        row.extend([
+            cell(if i.limits.is_empty() { "none" } else { &i.limits }),
+            bold(cell(i.place.words())),
+            bold(cell(said(&i.status))),
+        ]);
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
         row.extend(files.then(|| number(&(i.file + 1).to_string())));
@@ -311,8 +315,8 @@ fn summary(all: &[Imported], files: &[SourceFile]) -> String {
     if contradiction > 0 {
         let (it, is) = if contradiction == 1 { ("it", "is") } else { ("they", "are") };
         said_first.push(format!(
-            "The limits of {} contradict each other, so {it} {is} only in the tables of the source file, and no \
-             other count includes {}.",
+            "The limits of {} contradict each other, so {it} {is} only in the tables of the source file, and the \
+             counts of outcomes leave {} out.",
             count(contradiction, "value"),
             if contradiction == 1 { "it" } else { "them" }
         ));
@@ -513,7 +517,8 @@ pub(super) fn add(
             "left_out",
             &format!(
                 "{} {have} no unit that this report can show, or a number that it cannot read or that is too long, \
-                 and {stand} only in the table \"As the source files state it\". No other count includes {it}.",
+                 and {stand} only in the table \"As the source files state it\". The counts of outcomes \
+                 leave {it} out.",
                 count(left_out, "value")
             ),
         )?;
@@ -663,7 +668,7 @@ mod tests {
                 &[(Above, Some("NOK")), (Contradiction, Some("i.O.")), (Inside, ok)],
                 "2 of 3 values could be compared with limits; 1 of them is outside its limits (the source file says \
                  NOK). The limits of 1 value contradict each other, so it is only in the tables of the source file, \
-                 and no other count includes it.",
+                 and the counts of outcomes leave it out.",
             ),
             (
                 &[(Above, ok), (Below, Some("NOK")), (Inside, Some("warn")), (Inside, Some("warn"))],

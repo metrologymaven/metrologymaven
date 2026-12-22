@@ -498,7 +498,7 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
         assert!(shown.contains("limits contradict each other"), "{format}: {shown}");
         assert!(shown.contains("8.001") && shown.contains("25.012"), "{format}: {shown}");
         if matches!(format, "PDF" | "HTML") {
-            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file, and no other count includes it.";
+            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file, and the counts of outcomes leave it out.";
             assert!(shown.contains(why), "{format}: {shown}");
         }
     }
@@ -521,7 +521,7 @@ fn a_bad_part_without_limits_does_not_read_as_fine() {
             for fact in [
                 "1 of 3 values could be compared with limits; it is inside its limits. 2 values have no limits.",
                 "2 values another status than OK: \"Fehler\" for 1 value, \"n.i.O\" for 1 value.",
-                "Bore 8.4 mm 8.0 mm 0.4 mm no limits in the file n.i.O",
+                "Bore 8.4 mm 8.0 mm 0.4 mm none no limits in the file n.i.O",
             ] {
                 assert!(shown.contains(fact), "{format}: {fact}: {shown}");
             }
