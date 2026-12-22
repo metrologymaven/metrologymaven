@@ -47,7 +47,6 @@ use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
-use crate::units::Units;
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
 /// given through `--params`.
@@ -121,6 +120,7 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
         manifest_digest: tree.manifest_digest,
         domains,
         results: tree.results.clone(),
+        units: tree.units,
     }
 }
 
@@ -807,7 +807,7 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
     let out = Output::new(json, stdout, stderr);
-    if si { out } else { out.in_units(Units::default(), view.results.get(id.as_str())) }.finish(&envelope)
+    if si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)
 }
 
 /// REQ-001: exactly one invocation through the tracker; waits for its final envelope.

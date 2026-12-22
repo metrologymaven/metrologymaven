@@ -154,6 +154,12 @@ impl Computer {
         (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
     }
 
+    /// [`Computer::said`] of a command on the project.
+    pub fn said_on_project(&self, args: &[&str]) -> (String, String) {
+        let out = self.process(Some("root:work/p"), args);
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    }
+
     /// What a command without a project says beside its result.
     pub fn warned(&self, args: &[&str]) -> String {
         let out = self.process(None, args);

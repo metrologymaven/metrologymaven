@@ -91,6 +91,15 @@ fid project list-elements
 
 `--dry-run` shows what a command would do and writes nothing.
 
+**Inches and radians.** Results are shown in millimetres and degrees. Each user can change that for themselves; the project and its values stay the same:
+
+```sh
+fid settings set-value --key units.length --scope user --value '"in"'
+fid settings set-value --key units.angle --scope user --value '"rad"'
+```
+
+`--si` shows every number in SI, and `--json` always is SI. A length that you type has its own unit, for example `--unit in`.
+
 ## 4. Undo and check
 
 ```sh

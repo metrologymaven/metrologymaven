@@ -18,6 +18,7 @@ use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
 use crate::dispatch::{flag_of, has_flag, params_only};
+use crate::units::Units;
 
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
@@ -311,9 +312,16 @@ pub struct CliTree {
     /// The result schemas of the manifest by command ID, for the units of the readable output
     /// ([`crate::units`]). They are not part of the file; a tree without them shows fewer units.
     pub results: Arc<BTreeMap<String, CValue>>,
+    /// The units of the readable text, those of the user (`I18N.UNITS.PREF`).
+    pub units: Units,
 }
 
 impl CliTree {
+    /// The tree of a call whose readable text has these units.
+    pub fn with_units(self, units: Units) -> CliTree {
+        CliTree { units, ..self }
+    }
+
     /// The tree with the result schemas of the manifest it was made from.
     pub fn with_result_schemas(self, manifest: &[u8]) -> Result<CliTree, CliTreeError> {
         let bad = |m: &str| CliTreeError::Parse(format!("result schemas: {m}"));
@@ -396,7 +404,7 @@ impl CliTree {
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
         out.push_str(
-            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2 and\ndeg; a number without a unit is SI. --si shows all of them in SI, with every digit of the stored number; in mm and deg there are 15 digits.\n\n",
+            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number.\n\n",
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
@@ -599,6 +607,7 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         manifest_digest: p.manifest_digest,
         domains,
         results: Arc::default(),
+        units: Units::default(),
     };
     Ok((tree, covered))
 }
@@ -631,7 +640,7 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default() })
+    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default(), units: Units::default() })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

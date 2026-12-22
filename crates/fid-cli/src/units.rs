@@ -39,7 +39,7 @@ pub struct Units {
 }
 
 impl Default for Units {
-    /// Millimetres and degrees. No project says anything else yet (`I18N.UNITS` is open).
+    /// Millimetres and degrees, for a user who chose nothing (`I18N.UNITS.PREF`).
     fn default() -> Units {
         Units { length: Unit::Mm, angle: Unit::Deg }
     }

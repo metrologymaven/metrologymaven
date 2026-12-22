@@ -46,6 +46,7 @@ use fid_bus::principal::{
     UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_cli::units::Units;
 use fid_journal::JournalError;
 use fid_store::settings::user_config_dir;
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
@@ -322,6 +323,7 @@ pub struct InProcessHost {
     stop: Option<Stop>,
     machine_not_read: bool,
     machine_ignored: Vec<String>,
+    display_units: (Units, Vec<String>),
 }
 
 impl fmt::Debug for InProcessHost {
@@ -362,6 +364,7 @@ impl InProcessHost {
         // Without a folder of the user nothing of theirs is stored, but what the administrator says counts.
         let files = SettingsFiles::of_computer(user, &computer).map_err(|e| HostError::bus(&e))?;
         session.composition.set_catalog_path(files.catalog_path());
+        session.display_units = files.display_units().unwrap_or_else(|why| (Units::default(), vec![why]));
         session = session.with_settings_files(files)?;
         session.stop = computer.stop;
         session.machine_not_read = computer.not_read;
@@ -403,6 +406,7 @@ impl InProcessHost {
             stop: None,
             machine_not_read: false,
             machine_ignored: Vec::new(),
+            display_units: Default::default(),
         })
     }
 
@@ -420,6 +424,12 @@ impl InProcessHost {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The units in which the user of this process reads results, and what to tell them if a setting of
+    /// these is not used.
+    pub fn display_units(&self) -> (Units, &[String]) {
+        (self.display_units.0, &self.display_units.1)
     }
 
     /// What in the machine settings is ignored, for a person to read.

@@ -169,8 +169,7 @@ fn doctor(args: &[String]) -> ExitCode {
     match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
         Ok(install) => {
             // Beside the report, which is about the computer and is passed on, and only with a check.
-            let other = |a: &String| ["--help", "-h", "show-report"].contains(&a.as_str());
-            if !args.iter().any(other) {
+            if fid_doctor::cmd::is_check(args) {
                 for finding in fid_compose::machine_settings_findings() {
                     let _ = writeln!(stderr, "warning: {finding}");
                 }
@@ -216,10 +215,17 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
                 "warning: there is a machine settings file, but this version reads none on Windows; it locks NOTHING"
             );
         }
-        HostConnector::new(host)
+        let (units, unused) = host.display_units();
+        // SI has no choice of units.
+        if !args.iter().any(|a| a == "--json" || a == "--si") {
+            for why in unused {
+                eprintln!("warning: {why}");
+            }
+        }
+        Ok((units, HostConnector::new(host)?))
     });
-    let connector = match host {
-        Ok(connector) => Box::new(connector),
+    let (units, connector) = match host {
+        Ok((units, connector)) => (units, Box::new(connector)),
         Err(e) => {
             let msg = format!("the session could not be opened ({e}); nothing was run");
             let json = args.iter().any(|a| a == "--json");
@@ -229,7 +235,8 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let project = std::env::var(PROJECT_VARIABLE).ok();
     let mut stdin = std::io::stdin().lock();
     let mut parser = Args { stdin: &mut stdin, handles: &mut CliInputs };
-    let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
+    let tree = tree.clone().with_units(units);
+    let dispatch = Dispatch { tree: &tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();

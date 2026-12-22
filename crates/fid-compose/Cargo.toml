@@ -19,6 +19,8 @@ path = "src/bin/ors-ci.rs"
 
 [dependencies]
 fid-view = { path = "../fid-view" }
+# The settings of the display units (I18N.UNITS.PREF).
+fid-view-defs = { path = "../fid-view-defs" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
 fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }

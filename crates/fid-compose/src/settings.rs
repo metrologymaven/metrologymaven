@@ -28,7 +28,9 @@ use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind;
 use fid_bus_api::{BusCall, PortKind};
 use fid_canon::CValue;
+use fid_cli::units::Units;
 use fid_journal::{Field, Journal};
+use fid_num::fmt::Unit;
 use fid_registry::Surface;
 use fid_store::privacy::{
     self, NoopTelemetry, PrivacyCtx, SetTelemetryConsentParams, ShowPrivacyParams, TelemetryController,
@@ -142,6 +144,34 @@ impl SettingsFiles {
             )),
             _ => Ok(path),
         }
+    }
+
+    /// The units in which this user reads results (`I18N.UNITS.PREF`), and why one of their settings is
+    /// not used.
+    pub(crate) fn display_units(&self) -> Result<(Units, Vec<String>), String> {
+        let registry = SettingsRegistry::build(&fid_view_defs::unit_settings())
+            .map_err(|_| "the settings of the units do not build".to_string())?;
+        let (values, warnings) = settings::resolve(&registry, &self.sources(), |_| true);
+        let mut units = Units::default();
+        for v in values {
+            match (v.key.as_str(), &v.value) {
+                ("units.length", CValue::Str(u)) if u == "in" => units.length = Unit::In,
+                ("units.angle", CValue::Str(u)) if u == "rad" => units.angle = Unit::Rad,
+                _ => {}
+            }
+        }
+        let shown = format!("results are shown in {} and {}", units.length.symbol(), units.angle.symbol());
+        let said = warnings.iter().filter_map(|w| match (&w.key, w.scope, w.reason) {
+            // The registry here knows these two only, so the key of another setting is no news.
+            (Some(key), scope, why) if why != WarningReason::UnknownKey => {
+                Some(format!("the setting {key} of the {scope} is not used ({}); {shown}", why.code()))
+            }
+            (None, Scope::User, WarningReason::Unreadable) => {
+                Some(format!("the settings file of the user cannot be read; {shown}"))
+            }
+            _ => None,
+        });
+        Ok((units, said.collect()))
     }
 
     fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {
