@@ -1635,6 +1635,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     assert_eq!(desk.lock().unwrap().answers.len(), 1);
     // Two runs: a branch entry, a start and an outcome each.
     assert_eq!(entries(&dir).len(), count + 6);
+    every_run_lists_its_steps(&base.join("p"));
 }
 
 /// AUTO.RUN.PLAY.STATE AC-2 and AC-5 for the pause, and REQ-AUTO.RUN.BATCH-007 for the cancellation.
@@ -2901,6 +2902,69 @@ fn a_large_file_is_recorded_and_a_wrong_extension_is_no_change() {
     assert_eq!(failure(&ran), "policy/extension_refused", "{ran:?}");
 }
 
+/// Every run of the project that ended has a list of steps, which the handler has compared.
+fn every_run_lists_its_steps(dir: &Path) {
+    let ended = entries(dir).into_iter().filter(|e| e.1 == "project.finalise_run");
+    let without: Vec<_> = ended.filter(|e| field(&e.2, "steps").is_none()).map(|e| e.2).collect();
+    assert!(without.is_empty(), "{without:?}");
+}
+
+/// D-109: the outcome of a run lists the steps it sent, with their turn in a loop and the entry each wrote.
+/// An operator's answer is an entry of the branch and of no row.
+#[test]
+fn the_outcome_of_a_run_lists_its_steps() {
+    let base = two_parts("programs-step-list");
+    let mut t = open(&base, true);
+    let invoke = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    let made = invoke(3, "project.create_group", r#""name":{"literal":"G"}"#);
+    let turns = format!(
+        r#"{{"body":[{made}],"from":"1","kind":"loop","max_iterations":3,"mode":"counted","step":"1","step_id":"{}","to":"3","var":"i"}}"#,
+        written_step(2)
+    );
+    let read = invoke(4, "project.list_elements", r#""state":{"literal":"current"}"#);
+    // The last step fails: the run has no results to export.
+    let main = [turns, read, exporting_to(5, OUT)].join(",");
+    let doc = format!(r#""meta":{{"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "failed", "{ran:?}");
+
+    let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+    let mut groups = Vec::new();
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
+            if e.header.branch == text(&ran, "branch") && c.id == "project.create_group" {
+                groups.push(e.header.hash.to_string());
+            }
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    let all = entries(&base.join("p"));
+    let outcome = &all.iter().rfind(|e| e.1 == "project.finalise_run").unwrap().2;
+    assert_eq!(field(outcome, "steps_missing"), None);
+    let Some(CValue::Arr(rows)) = field(outcome, "steps") else { panic!("{outcome:?}") };
+    let row = |r: &CValue| (text(r, "step"), field(r, "iteration_path").unwrap(), text_at(r, &["entry"]));
+    let turn = |n: &[f64]| CValue::Arr(n.iter().map(|n| CValue::Num(*n)).collect());
+    let rows: Vec<_> = rows.iter().map(|r| (row(r), text_at(r, &["result"]).is_some())).collect();
+    assert_eq!(groups.len(), 3);
+    let first = match &rows[0].0 .1 {
+        CValue::Arr(path) if path.len() == 1 => path[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    let CValue::Num(first) = first else { panic!() };
+    let mut expected: Vec<_> = (0..3)
+        .map(|i| ((written_step(3), turn(&[first + f64::from(i)]), Some(groups[i as usize].clone())), false))
+        .collect();
+    expected.push(((written_step(4), turn(&[]), None), true));
+    expected.push(((written_step(5), turn(&[]), None), false));
+    assert_eq!(rows, expected);
+}
+
 /// The rows of a batch that all read one file, because the program names it in a step, are pointed out.
 #[test]
 fn a_batch_says_that_its_rows_read_one_file() {
@@ -3610,6 +3674,7 @@ fn every_command_inside_a_run(explicit: bool) {
         }
     }
     assert!(broken.is_empty(), "explicit {explicit}: {broken:#?}");
+    every_run_lists_its_steps(&base.join("p"));
     let pairs = |all: &[(&'static str, &str)]| all.iter().map(|(c, w)| (*c, (*w).to_owned())).collect::<Vec<_>>();
     let mut expected = pairs(&NOT_SENT);
     if !explicit {

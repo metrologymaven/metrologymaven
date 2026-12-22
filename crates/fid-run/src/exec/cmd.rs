@@ -37,11 +37,12 @@
 //! (REQ-009), and each step start with the step's place in the program (REQ-006): the fraction is
 //! `(index - 1) / count`, by document position, so it moves back when a loop starts again.
 
-use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
+use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
 use crate::record::RunRecord;
+use crate::steps::{SentStep, MAX_STEPS};
 use fid_bus::error::BusError;
 use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
@@ -195,6 +196,8 @@ struct TargetBus<'a> {
     program: String,
     elements: Own,
     stage: OwnStage,
+    /// The steps sent so far (decision D-109).
+    sent: Vec<SentStep>,
 }
 
 /// An input of the run has changed since it started.
@@ -359,6 +362,20 @@ fn hex(bytes: &[u8]) -> String {
 
 impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
+        let mut entry = None;
+        let reply = self.send(step, &mut entry);
+        let result = match (&reply, entry) {
+            (StepReply::Computed { result }, None) => fid_canon::digest(result).ok().map(|d| Digest::from_bytes(d.0)),
+            _ => None,
+        };
+        self.sent.push(SentStep { key: step.step.clone(), entry, result });
+        reply
+    }
+}
+
+impl TargetBus<'_> {
+    /// Sends a step; `wrote` is the entry it wrote, also when the reply is a failure.
+    fn send(&mut self, step: &StepInvocation, wrote: &mut Option<Digest>) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
         let def = self.manifest.commands.get(&key);
         let sent = match self.stage.args(step.step.step_id, step.command.name(), def, &step.args, &self.elements.asked)
@@ -378,6 +395,9 @@ impl StepBus for TargetBus<'_> {
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
         inv.program_step = Some(ProgramStepRef { program: self.program.clone(), step: step.step.step_id.to_string() });
         let done = self.target.commit(self.bus, &step.branch, &inv);
+        if let Ok(CommandResult::Done { entry: Some(hash), .. }) = &done {
+            *wrote = Some(Digest::from_bytes(hash.0));
+        }
         // Whatever the command made of it, it did not get a file the run recorded.
         if let Some((code, what)) = self.bus.refused_file() {
             return StepReply::Failed { code: code.to_owned(), detail: message(&what) };
@@ -483,7 +503,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         Err(e) => Err((bus_code(&e), e.to_value())),
     };
     let not_started = |error| {
-        finalise(bus, target, FinalOutcome::Failed)?;
+        finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])))?;
         let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
         Ok(RunOutcome {
             run_id,
@@ -522,7 +542,15 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let place: BTreeMap<Uuid7, usize> =
         plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
-    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements, stage };
+    let mut port = TargetBus {
+        bus,
+        target,
+        manifest,
+        program: plan.record.program_id().to_string(),
+        elements,
+        stage,
+        sent: Vec::new(),
+    };
     let mut last = None;
     let end = loop {
         match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {
@@ -569,7 +597,19 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             (FinalOutcome::Failed, Some(key), Some(error))
         }
     };
-    finalise(bus, target, outcome)?;
+    // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
+    let listed = match port.sent.as_slice() {
+        steps if steps.len() <= MAX_STEPS => finalise_with(bus, target, outcome, Some(Ok(steps))),
+        steps => {
+            let why = format!("the run sent {} steps, and a list has at most {MAX_STEPS}", steps.len());
+            finalise_with(bus, target, outcome, Some(Err(&why)))
+        }
+    };
+    if let Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) = &listed {
+        finalise_with(bus, target, outcome, Some(Err(e.detail().as_untrusted_str())))?;
+    } else {
+        listed?;
+    }
     Ok(RunOutcome {
         run_id: target.run_id(),
         outcome,

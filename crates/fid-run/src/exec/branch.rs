@@ -40,7 +40,8 @@
 //! **Finalising** (REQ-005, [`finalise`]). The run branch's head is read first (no head: the
 //! Run entity was never written, `not_found`), then the Run entity; if its outcome is no
 //! longer `pending` the call is `already_final` and nothing is written. Otherwise
-//! `project.finalise_run@1` `{"outcome": <outcome>, "run": "<run_id>"}` is committed on the run
+//! `project.finalise_run@1` `{"outcome": <outcome>, "run": "<run_id>"}`, with the steps the run sent
+//! ([`crate::steps`]) and the files it read without naming them, is committed on the run
 //! branch with `expected_head` set to the head read before the entity, so any commit to the run
 //! branch after that read (another finalisation included) makes the bus refuse this one. That
 //! guard holds only as far as the bus enforces `expected_head` and the (not yet defined)
@@ -62,6 +63,7 @@
 
 use crate::prepare::RunPlan;
 use crate::record::{run_branch, Outcome, RunRecord};
+use crate::steps::SentStep;
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason};
 use fid_bus::handler::EntityId;
 use fid_bus::principal::{Principal, PrincipalRef};
@@ -447,6 +449,16 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
+    finalise_with(bus, target, outcome, None)
+}
+
+/// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109).
+pub(crate) fn finalise_with(
+    bus: &dyn RunBus,
+    target: &RunTarget,
+    outcome: FinalOutcome,
+    steps: Option<Result<&[SentStep], &str>>,
+) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
     let missing = || {
         ExecError::Bus(BusError::NotFound(
@@ -472,6 +484,13 @@ pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> 
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
     }
+    match steps {
+        Some(Ok(steps)) => {
+            params.insert("steps".to_owned(), CValue::Arr(steps.iter().map(SentStep::to_value).collect()))
+        }
+        Some(Err(why)) => params.insert("steps_missing".to_owned(), CValue::Str(why.chars().take(500).collect())),
+        None => None,
+    };
     let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);

@@ -587,7 +587,7 @@ fn oper_diag(step: Uuid7, e: &FieldError) -> CheckDiag {
 }
 
 /// Every step in document order (`main`, then subroutines; depth first).
-pub(crate) fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
+pub fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
     fn walk(steps: &[Step], f: &mut dyn FnMut(&Step)) {
         for s in steps {
             f(s);

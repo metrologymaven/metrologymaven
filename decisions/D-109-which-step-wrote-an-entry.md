@@ -39,7 +39,7 @@ B. A stays described for the case that other readers of the journal need the ste
    `entry` is the hash of the entry the step wrote. A step that writes none has the digest of its canonical `result` instead. A step that failed is the last row and has no `result`. It has an `entry` if it was refused after its command had written one, as a step that wrote into a stage of another run.
 2. The handler checks the rows against the branch before it accepts them: every command entry of the branch between `RunStarted` and the outcome is in exactly one row, apart from the operator's answers; the rows are in the order of the entries; and the command of the entry is that of the step in the program version the run names. So the list cannot claim anything about an entry that the journal does not bear out. The digest of a result has no such witness: it is what the runner saw.
 3. An outcome without `steps`, as older builds wrote it, still reads. Comparing such a run answers `NOT_REPLAYABLE` and names the missing list (REQ-004). So does a run that has no outcome because its process died; the answer says that this run was cut off before it said what its steps did, and suggests running the part again.
-4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 8 MiB of a payload.
+4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 8 MiB of a payload. A list has at most 20,000 rows. A longer run, or one whose list the handler refuses, still gets its outcome, with the reason in `steps_missing` instead of a list; it cannot be compared.
 
 ### A. If an entry has to say it itself
 

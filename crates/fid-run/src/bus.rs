@@ -49,7 +49,8 @@ use std::sync::Arc;
 
 /// `program.run@1`.
 pub const PROGRAM_RUN: &str = "program.run@1";
-/// The event of `project.finalise_run@1`: `{"outcome", "run"}`, and `unrecorded_files` if there are any.
+/// The event of `project.finalise_run@1`: `{"outcome", "run"}`, `steps` or
+/// `steps_missing` ([`crate::steps`]), and `unrecorded_files` if there are any.
 pub const RUN_FINISHED: &str = "RunFinished";
 /// The two event types the runs of a branch are folded from.
 pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
@@ -89,6 +90,8 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "outcome":{"enum":["succeeded","failed","cancelled"]},
+  "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
+  "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
@@ -678,7 +681,33 @@ impl Finalise {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
-        Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), params.clone()))
+        if let Some(CValue::Arr(rows)) = o.get("steps") {
+            self.steps(view, &record, rows, text(o.get("outcome")) == Some("succeeded"))?;
+        }
+        let mut result = o.clone();
+        result.remove("steps");
+        result.remove("steps_missing");
+        Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
+    }
+
+    /// Refuses a list of steps that the entries of the run do not bear out (decision D-109).
+    fn steps(&self, view: &dyn StateView, run: &RunRecord, rows: &[CValue], succeeded: bool) -> Result<(), BusError> {
+        let state = state_at(self.0.as_ref(), view)?;
+        let (id, digest) = (run.program_id(), run.program_digest());
+        let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).cloned();
+        let stored = || bytes_of(&state, id, &digest).and_then(|b| Program::parse(b).ok());
+        let program = draft.or_else(stored).ok_or_else(|| invariant("the program of the run is gone"))?;
+        let metas = self.0.metas()?;
+        let own = |m: &&EntryMeta| {
+            m.branch == self.0.branch()
+                && ![PROGRAM_RUN, crate::play::answer::ANSWER_STEP].contains(&m.command.as_str())
+        };
+        let mut entries: Vec<&EntryMeta> = metas.values().filter(own).collect();
+        entries.sort_unstable_by_key(|m| m.seq);
+        let entries: Vec<(Digest, &str)> = entries.iter().map(|m| (m.hash, m.command.as_str())).collect();
+        crate::steps::check(rows, &entries, &crate::steps::commands(&program), succeeded).map_err(|why| {
+            BusError::Precondition(PreconditionReason::False, Detail::new(&format!("steps_mismatch: {why}")))
+        })
     }
 }
 

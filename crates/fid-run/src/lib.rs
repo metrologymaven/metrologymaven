@@ -36,6 +36,7 @@ pub mod ledger;
 pub mod play;
 pub mod prepare;
 pub mod record;
+pub mod steps;
 pub mod table;
 pub use table::{bindings_from_table, results_table, take_serials, CellError, ResultRow, Table};
 
