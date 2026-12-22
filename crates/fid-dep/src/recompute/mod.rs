@@ -43,6 +43,8 @@ pub enum RecompError {
     UnknownElement(EntityId),
     /// A named element has a current value (`validation`).
     NotOutdated(EntityId),
+    /// A named element whose value was given or imported (`validation`).
+    NotComputed(EntityId),
     /// Outdated inputs of the named elements that are not named (`validation`), ascending.
     MissingInputs(Vec<EntityId>),
     /// The run is not the one of the preview it names (`conflict`); the text says why.
@@ -68,6 +70,7 @@ impl RecompError {
             RecompError::Validation(_)
             | RecompError::UnknownElement(_)
             | RecompError::NotOutdated(_)
+            | RecompError::NotComputed(_)
             | RecompError::MissingInputs(_)
             | RecompError::InputLimit(_) => "validation",
             RecompError::Cancelled => "cancelled",
@@ -83,6 +86,9 @@ impl fmt::Display for RecompError {
             RecompError::Validation(msg) => write!(f, "validation: {msg}"),
             RecompError::UnknownElement(id) => write!(f, "unknown element {id}"),
             RecompError::NotOutdated(id) => write!(f, "{id} is not outdated, so there is nothing to compute again"),
+            RecompError::NotComputed(id) => {
+                write!(f, "the value of {id} was given or imported, so no command computes it again")
+            }
             RecompError::MissingInputs(ids) => {
                 let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 write!(

@@ -17,10 +17,13 @@ use super::{
     obj, order_induced_subgraph, strs, text, RecompError, DIGEST_PATTERN, RECOMPUTE_COMMAND_NAME, UUID_PATTERN,
 };
 use crate::edge::EntityId;
-use crate::prop::{DepGraph, ElementState, ElementStates, MAX_PASS_ELEMENTS, RECOMPUTE_DEPENDENTS};
+use crate::prop::{DepGraph, ElementState, ElementStates, RECOMPUTE_DEPENDENTS};
 
+/// Most elements of one pass. The list of a pass is one answer, which has at most 1 MiB, and a row has up
+/// to about 450 bytes.
+pub const MAX_ELEMENTS: usize = 2000;
 /// Longest reason of a failure that a list repeats, in characters.
-const MAX_WHY_CHARS: usize = 300;
+const MAX_WHY_CHARS: usize = 100;
 
 // ------------------------------------------------------------------ what is asked
 
@@ -52,7 +55,7 @@ impl Asked {
             Some(CValue::Arr(ids)) if ids.is_empty() => {
                 return Err(RecompError::Validation("elements must name an element; leave it out for all"));
             }
-            Some(CValue::Arr(ids)) if ids.len() > MAX_PASS_ELEMENTS => {
+            Some(CValue::Arr(ids)) if ids.len() > MAX_ELEMENTS => {
                 return Err(RecompError::InputLimit("elements"));
             }
             Some(CValue::Arr(ids)) => {
@@ -114,8 +117,8 @@ pub fn plan<G: DepGraph + ?Sized>(
             named.clone()
         }
     };
-    if scope.len() > MAX_PASS_ELEMENTS {
-        return Err(RecompError::InputLimit("elements"));
+    if scope.len() > MAX_ELEMENTS {
+        return Err(RecompError::InputLimit("a pass has at most 2000 elements; name some of them, inputs first"));
     }
     Ok(order_induced_subgraph(graph, &scope)?.order)
 }
@@ -144,6 +147,9 @@ pub enum Stopped {
 }
 
 /// Computes the elements, one after the other, in the order that it is asked.
+///
+/// What it gives has to follow from the project alone, because the list of a run has to equal that of its
+/// preview: no digest, code or text may hold an ID or a time that the inner command drew.
 pub trait Worker {
     fn known(&mut self, element: &EntityId) -> Result<Known, RecompError>;
     /// Runs the recorded command of `element` and keeps its value for the elements after it. Gives the
@@ -160,7 +166,9 @@ pub enum Outcome {
         code: String,
         why: String,
     },
-    /// Not run, because this input failed or was not run.
+    /// Its value was given or imported, so no command makes it again. It stays as it is.
+    Given,
+    /// Not run, because this input failed, was given and is outdated, or was not run.
     Blocked(EntityId),
 }
 
@@ -175,10 +183,12 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct List(pub Vec<Row>);
 
-/// Runs a pass over `order` ([`plan`]).
+/// Runs a pass over `order` ([`plan`]) for what was `asked`. A named element that no command made is a
+/// refusal; in a pass over everything it is left as it is.
 pub fn run<G: DepGraph + ?Sized>(
     graph: &G,
     order: &[EntityId],
+    asked: &Asked,
     worker: &mut dyn Worker,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<List, RecompError> {
@@ -192,10 +202,8 @@ pub fn run<G: DepGraph + ?Sized>(
         let blocked = graph.inputs_of(element).into_iter().flatten().find(|i| without.contains(i));
         let outcome = match (blocked, &known.command) {
             (Some(input), _) => Outcome::Blocked(*input),
-            (None, None) => Outcome::Failed {
-                code: "not_computed".to_string(),
-                why: "its value was given or imported, so no command can compute it again".to_string(),
-            },
+            (None, None) if asked.elements.is_some() => return Err(RecompError::NotComputed(*element)),
+            (None, None) => Outcome::Given,
             (None, Some(_)) => match worker.compute(element) {
                 Ok(digest) => Outcome::Done(digest),
                 Err(Stopped::Cancelled) => return Err(RecompError::Cancelled),
@@ -210,7 +218,22 @@ pub fn run<G: DepGraph + ?Sized>(
         }
         rows.push(Row { element: *element, known, outcome });
     }
+    // Also a cancel during the last one ends in nothing.
+    if cancelled() {
+        return Err(RecompError::Cancelled);
+    }
     Ok(List(rows))
+}
+
+impl Preview {
+    /// Whether the project is still where the preview was made. Asked before anything is computed.
+    pub fn check_head(&self, head: &Digest) -> Result<(), RecompError> {
+        if *head == self.head {
+            Ok(())
+        } else {
+            Err(RecompError::OtherPreview("the project has changed since the preview"))
+        }
+    }
 }
 
 impl Row {
@@ -235,6 +258,9 @@ impl Row {
                 say("code", text(code));
                 say("why", text(why));
             }
+            Outcome::Given => {
+                say("outcome", text("given"));
+            }
             Outcome::Blocked(input) => {
                 say("outcome", text("not_run"));
                 say("because", text(&input.to_string()));
@@ -258,9 +284,7 @@ impl List {
 
     /// Whether this is the list of the preview, made at `head`.
     pub fn check(&self, head: &Digest, preview: &Preview) -> Result<(), RecompError> {
-        if *head != preview.head {
-            return Err(RecompError::OtherPreview("the project has changed since the preview"));
-        }
+        preview.check_head(head)?;
         if self.digest()? != preview.list {
             return Err(RecompError::OtherPreview("this run would give another list than the preview"));
         }
@@ -274,7 +298,7 @@ impl List {
         // Failures first; within each part the order of the run.
         rows.sort_by_key(|r| match r.outcome {
             Outcome::Failed { .. } => 0,
-            Outcome::Blocked(_) => 1,
+            Outcome::Blocked(_) | Outcome::Given => 1,
             Outcome::Done(_) => 2,
         });
         Ok(obj([
@@ -283,7 +307,7 @@ impl List {
             ("failed", count(|o| matches!(o, Outcome::Failed { .. }))),
             ("head", text(head.as_str())),
             ("list", text(self.digest()?.as_str())),
-            ("not_run", count(|o| matches!(o, Outcome::Blocked(_)))),
+            ("not_run", count(|o| matches!(o, Outcome::Blocked(_) | Outcome::Given))),
         ]))
     }
 }
@@ -295,6 +319,9 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     let said = |ty: &str, d: &str| obj([("type", text(ty)), ("description", text(d))]);
     let id = |d: &str| obj([("type", text("string")), ("pattern", text(UUID_PATTERN)), ("description", text(d))]);
     let digest = |d: &str| obj([("type", text("string")), ("pattern", text(DIGEST_PATTERN)), ("description", text(d))]);
+    // A text that somebody wrote.
+    let foreign =
+        |d: &str| obj([("type", text("string")), ("x-untrusted", CValue::Bool(true)), ("description", text(d))]);
     let or_null = |mut v: CValue| {
         if let CValue::Obj(o) = &mut v {
             if let Some(t) = o.get("type").cloned() {
@@ -315,7 +342,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("type", text("array")),
         ("items", id("An element.")),
         ("minItems", CValue::Num(1.0)),
-        ("maxItems", CValue::Num(MAX_PASS_ELEMENTS as f64)),
+        ("maxItems", CValue::Num(MAX_ELEMENTS as f64)),
         ("description", text("The elements to compute again; everything that is outdated if omitted. An outdated input of a named element has to be named too.")),
     ]);
     let params = object(
@@ -328,8 +355,8 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     );
     let outcome = obj([
         ("type", text("string")),
-        ("enum", strs(&["recomputed", "unchanged", "failed", "not_run"])),
-        ("description", text("`not_run`: an input failed or was not run, and the element stays outdated.")),
+        ("enum", strs(&["recomputed", "unchanged", "failed", "given", "not_run"])),
+        ("description", text("`given`: its value was given or imported, so nothing computes it again. `not_run`: an input has no value to compute with. Both stay outdated.")),
     ]);
     let row = object(
         &["command", "element", "name", "old", "other_program", "outcome"],
@@ -344,7 +371,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
                 )),
             ),
             ("element", id("The element. It keeps this ID.")),
-            ("name", said("string", "Its name.")),
+            ("name", foreign("Its name.")),
             ("new", digest("The digest of the new value.")),
             ("old", or_null(digest("The digest of the value before."))),
             (
@@ -355,7 +382,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
                 ),
             ),
             ("outcome", outcome),
-            ("why", said("string", "Why it failed.")),
+            ("why", foreign("Why it failed; it can repeat names.")),
         ]),
     );
     let result = object(
@@ -366,7 +393,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("failed", said("integer", "How many failed.")),
             ("head", digest("The head this was computed at. The run names it.")),
             ("list", digest("The digest of the list. The run names it.")),
-            ("not_run", said("integer", "How many were not run and stay outdated.")),
+            ("not_run", said("integer", "How many were given or not run and stay outdated.")),
         ]),
     );
     CommandDef::from_value(obj([

@@ -4,7 +4,9 @@
 use fid_canon::CValue;
 use fid_dep::edge::{EdgeIndex, EdgesSet, EntityId};
 use fid_dep::prop::{ElementState, ElementStates};
-use fid_dep::recompute::pass::{command_def, plan, run, Asked, Known, List, Outcome, Preview, Stopped, Worker};
+use fid_dep::recompute::pass::{
+    command_def, plan, run, Asked, Known, List, Outcome, Preview, Stopped, Worker, MAX_ELEMENTS,
+};
 use fid_dep::recompute::RecompError;
 use fid_registry::schema::check_schema;
 use fid_registry::{validate, Catalogue, CommandDecl};
@@ -70,7 +72,7 @@ fn named(ids: &[u128]) -> Asked {
 fn pass(hand: &mut Hand) -> List {
     let (graph, states) = graph();
     let order = plan(&graph, &states, &all()).unwrap();
-    run(&graph, &order, hand, &|| false).unwrap()
+    run(&graph, &order, &all(), hand, &|| false).unwrap()
 }
 
 fn outcomes(list: &List) -> Vec<(EntityId, &Outcome)> {
@@ -108,7 +110,7 @@ fn a_failure_stops_only_what_depends_on_it() {
     let list = pass(&mut hand);
     assert_eq!(hand.asked, [2, 3, 4].map(id));
     let Outcome::Failed { code, why } = &list.0[0].outcome else { panic!() };
-    assert_eq!((code.as_str(), why.len()), ("fit_failed", 300));
+    assert_eq!((code.as_str(), why.len()), ("fit_failed", 100));
     assert_eq!(
         outcomes(&list)[1..],
         [(id(3), &Outcome::Done(digest(7))), (id(4), &Outcome::Done(digest(7))), (id(5), &Outcome::Blocked(id(2))),]
@@ -135,8 +137,34 @@ fn a_failure_stops_only_what_depends_on_it() {
 fn what_was_given_is_not_computed() {
     let mut hand = Hand { given: [id(3)].into(), ..Hand::default() };
     let list = pass(&mut hand);
-    assert!(matches!(&list.0[1].outcome, Outcome::Failed { code, .. } if code == "not_computed"));
-    assert!(!hand.asked.contains(&id(3)));
+    // It is no failure, and what is made from it waits.
+    assert_eq!(list.0[1].outcome, Outcome::Given);
+    assert_eq!((&list.0[2].outcome, &list.0[3].outcome), (&Outcome::Blocked(id(3)), &Outcome::Blocked(id(3))));
+    assert_eq!(hand.asked, [id(2)]);
+    // Named, it is a refusal.
+    let (graph, states) = graph();
+    let asked = named(&[3]);
+    let order = plan(&graph, &states, &asked).unwrap();
+    let e = run(&graph, &order, &asked, &mut hand, &|| false).unwrap_err();
+    assert!(e == RecompError::NotComputed(id(3)) && e.code() == "validation");
+}
+
+/// The longest list there can be fits into one answer.
+#[test]
+fn a_pass_has_an_answer_that_can_be_read() {
+    let mut graph = EdgeIndex::new();
+    let mut states = ElementStates::new();
+    for n in 0..=MAX_ELEMENTS as u128 {
+        graph.apply(&[EdgesSet::new(id(n), Vec::new()).unwrap()]).unwrap();
+        states.insert(id(n), ElementState::Outdated);
+    }
+    assert!(plan(&graph, &states, &all()).unwrap_err().to_string().contains("name some of them"));
+    states.insert(id(0), ElementState::Current);
+    let order = plan(&graph, &states, &all()).unwrap();
+    let mut hand = Hand { fails: order.iter().copied().collect(), ..Hand::default() };
+    let list = run(&graph, &order, &all(), &mut hand, &|| false).unwrap();
+    let bytes = fid_canon::to_canonical_bytes(&list.result(&digest(1)).unwrap()).unwrap().len();
+    assert!(list.0.len() == MAX_ELEMENTS && bytes < 1_000_000, "{bytes}");
 }
 
 #[test]
@@ -146,11 +174,15 @@ fn cancelling_gives_nothing() {
     let calls = Cell::new(0);
     let after_two = || calls.replace(calls.get() + 1) == 2;
     let mut hand = Hand::default();
-    assert_eq!(run(&graph, &order, &mut hand, &after_two).unwrap_err(), RecompError::Cancelled);
+    assert_eq!(run(&graph, &order, &all(), &mut hand, &after_two).unwrap_err(), RecompError::Cancelled);
     assert_eq!(hand.asked.len(), 2);
+    // During the last one too.
+    let calls = Cell::new(0);
+    let at_the_end = || calls.replace(calls.get() + 1) == 4;
+    assert_eq!(run(&graph, &order, &all(), &mut Hand::default(), &at_the_end).unwrap_err(), RecompError::Cancelled);
     // Also inside the command of an element: it is no failure of that element.
     let mut hand = Hand { cancels: Some(id(3)), ..Hand::default() };
-    assert_eq!(run(&graph, &order, &mut hand, &|| false).unwrap_err(), RecompError::Cancelled);
+    assert_eq!(run(&graph, &order, &all(), &mut hand, &|| false).unwrap_err(), RecompError::Cancelled);
 }
 
 #[test]
@@ -158,6 +190,8 @@ fn a_run_is_the_preview_it_names() {
     let list = pass(&mut Hand::default());
     let preview = Preview { head: digest(1), list: list.digest().unwrap() };
     assert_eq!(pass(&mut Hand::default()).check(&digest(1), &preview), Ok(()));
+    assert_eq!(preview.check_head(&digest(1)), Ok(()));
+    assert_eq!(preview.check_head(&digest(2)).unwrap_err().code(), "conflict");
     let moved = list.check(&digest(2), &preview).unwrap_err();
     assert!(moved.code() == "conflict" && moved.to_string().contains("has changed"), "{moved}");
     // Another outcome, and another program, are another list.
