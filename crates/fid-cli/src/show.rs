@@ -18,6 +18,7 @@ use fid_surface::{Envelope, Outcome};
 use fid_types::SideEffect;
 
 use crate::dispatch::{flag_of, has_flag};
+use crate::help::quoted;
 use crate::output::sanitize;
 use crate::tree::{CliMajor, CliTree};
 
@@ -30,17 +31,25 @@ pub struct People {
     pub ids: bool,
     /// What one usually does next, as it is typed.
     pub next: Option<String>,
-    /// The flag that takes the member `next` of a result, if the command gives its list in pages.
-    pub more: Option<String>,
+    /// The parameters of the command that have a flag, for its next page.
+    pub takes: BTreeSet<String>,
+    /// Whether the parameters of the call made it a dry run.
+    pub tried: bool,
 }
 
 /// The members that name a thing, the best first.
 const NAMES: [&str; 5] = ["name", "label", "title", "key", "characteristic"];
 /// Longest text in a cell of a table.
 const CELL: usize = 40;
+/// Longest text in a heading.
+const HEADING: usize = 30;
 /// A result is at most as deep as the JSON reader takes.
-const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = fid_canon::MAX_DEPTH;
+/// A value that is there and is nothing.
+const NOTHING: &str = "-";
 const STEP: usize = 2;
+/// These say where a thing is or what it was made from, and not what it is.
+const PLACES: [&str; 7] = ["parent", "from", "to", "source", "target", "namespace", "previous"];
 /// Most names in the heading of what is shown below a table.
 const MOST_NAMES: usize = 5;
 
@@ -51,11 +60,18 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     let mut out = String::new();
     let member = |key: &str| if let Some(CValue::Obj(o)) = result { o.get(key) } else { None };
     // Some commands take the dry run as a parameter and answer as if it were done.
-    let tried = env.outcome == Outcome::DryRun || member("dry_run") == Some(&CValue::Bool(true));
+    let tried = env.outcome == Outcome::DryRun
+        || people.tried
+        || member("dry_run") == Some(&CValue::Bool(true))
+        || matches!(member("outcome"), Some(CValue::Str(s)) if s == "dry_run");
     match &env.outcome {
         _ if env.error.is_some() => {}
         Outcome::Committed | Outcome::Computed | Outcome::DryRun if tried => {
-            out.push_str("Dry run: nothing was written.\n");
+            out.push_str(if env.journal_entry_hash.is_none() {
+                "Dry run: nothing was written.\n"
+            } else {
+                "Dry run: only the call itself was written to the journal.\n"
+            });
             if matches!(member("events"), Some(CValue::Arr(events)) if events.is_empty()) {
                 out.push_str("This command does not say what it would write.\n");
             }
@@ -72,23 +88,21 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     let mut more = None;
     match result {
         None | Some(CValue::Null) if env.outcome == Outcome::Computed => out.push_str("Nothing found.\n"),
-        None => {}
-        Some(CValue::Obj(o)) => {
+        None | Some(CValue::Null) => {}
+        Some(CValue::Obj(o)) if written(o).is_none() => {
             let mut o = o.clone();
-            if people.more.is_some() {
-                more = o.remove("next").and_then(|token| Some(str_of(&token)?.to_string()));
-            }
+            more = next_page(&mut o, &people.takes);
             if tried && matches!(o.get("events"), Some(CValue::Arr(events)) if events.is_empty()) {
                 o.remove("events");
             }
-            show.object(&mut out, &o, 0, 0);
-            if out.is_empty() {
+            if o.is_empty() && out.is_empty() {
                 out.push_str("There is nothing to show.\n");
             }
+            show.object(&mut out, &o, 0, 0);
         }
         Some(CValue::Arr(all)) if all.is_empty() => out.push_str("Nothing found.\n"),
         Some(CValue::Arr(all)) => show.list(&mut out, all, 0, 0),
-        Some(one) => out.push_str(&format!("{}\n", show.text(one).unwrap_or_default())),
+        Some(one) => show.member(&mut out, "Answer", one, 0, 0),
     }
     for (what, text) in [("Job", &env.job_id), ("Request", &env.request_id), ("Journal entry", &env.journal_entry_hash)]
     {
@@ -97,13 +111,16 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         }
     }
     if bare.get() {
-        out.push_str("A number without a unit is as it is stored: a length in metres, an angle in radians.\n");
+        out.push_str(
+            "A number without a unit is as it is stored: a length in metres and an angle in radians, unless the help of \
+             the command says otherwise.\n",
+        );
     }
     if hidden.get() {
         out.push_str("Other commands take the ID or the digest of an entry: add --show-ids to see them.\n");
     }
-    if let (Some(flag), Some(token)) = (&people.more, more) {
-        out.push_str(&format!("There is more. The next page: the same command with {flag} {}\n", sanitize(&token)));
+    if let Some(more) = more {
+        out.push_str(&format!("There is more. The next page: the same command with {more}\n"));
     }
     if let Some(next) = &people.next {
         out.push_str(&format!("Next: {}\n", sanitize(next)));
@@ -111,10 +128,48 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     out
 }
 
-/// The flag with which the command takes the token of its next page.
-pub(crate) fn page_flag(tree: &CliTree, id: &str) -> Option<String> {
-    let major = tree.domains.values().flatten().flat_map(|c| &c.majors).find(|m| m.command_id.as_str() == id)?;
-    major.params.iter().find(|p| p.name == "page_token" && has_flag(&p.name)).map(|p| flag_of(&p.name))
+/// The parameters with a flag of the command `id`.
+pub(crate) fn takes(tree: &CliTree, id: &str) -> BTreeSet<String> {
+    let majors = tree.domains.values().flatten().flat_map(|c| &c.majors);
+    let of = majors.filter(|m| m.command_id.as_str() == id).flat_map(|m| &m.params);
+    of.filter(|p| has_flag(&p.name)).map(|p| p.name.clone()).collect()
+}
+
+/// Whether the parameters say that nothing is to be written.
+pub(crate) fn is_trial(params: &CValue) -> bool {
+    let CValue::Obj(o) = params else { return false };
+    ["dry_run", "preview"].iter().any(|k| o.get(*k) == Some(&CValue::Bool(true)))
+}
+
+/// Takes the members out of a result that say how its list goes on, and gives the flags that get the rest.
+/// Which are which follows from the names: the member `next` for the place, or `next_offset` for `offset`, and
+/// with it the state that the place belongs to.
+fn next_page(o: &mut Obj, takes: &BTreeSet<String>) -> Option<String> {
+    let place = |key: &str| match key.strip_prefix("next")? {
+        "" => ["page_token", "cursor", "start", "offset"].into_iter().find(|p| takes.contains(*p)).map(str::to_string),
+        rest => rest.strip_prefix('_').filter(|p| takes.contains(*p)).map(str::to_string),
+    };
+    let (key, param) = o.keys().find_map(|key| Some((key.clone(), place(key)?)))?;
+    let typed = |v: &CValue| match v {
+        CValue::Str(s) => quoted(s).filter(|t| sanitize(t) == *t),
+        CValue::Num(x) => format_number(*x).ok(),
+        CValue::I64(x) => Some(x.to_string()),
+        CValue::U64(x) => Some(x.to_string()),
+        _ => None,
+    };
+    if o.get(&key) == Some(&CValue::Null) {
+        o.remove(&key);
+        return None;
+    }
+    // What cannot be typed stays among the facts.
+    let mut flags = format!("{} {}", flag_of(&param), typed(o.get(&key)?)?);
+    for of in ["state", "digest"].into_iter().filter(|of| takes.contains(*of)) {
+        if let Some(value) = o.get(of).and_then(typed) {
+            flags.push_str(&format!(" {} {value}", flag_of(of)));
+        }
+    }
+    o.remove(&key);
+    Some(flags)
 }
 
 /// The IDs in the parameters of a call: what is given is not what is made.
@@ -138,7 +193,8 @@ pub(crate) fn given(params: &CValue) -> BTreeSet<String> {
 /// commands themselves: the ID in the result has a name, and another command needs a parameter of that name.
 /// One that shows the thing comes first, then the one that needs the least; `project` is what was typed.
 /// Nothing is proposed after a command that takes something away, for an ID that was `given`, or if a person
-/// would have to confirm the next command.
+/// would have to confirm the next command. One that does not show the thing has to make something with it:
+/// what else can be done with a thing is no step that usually comes next.
 pub(crate) fn next_step(
     tree: &CliTree,
     env: &Envelope,
@@ -147,8 +203,6 @@ pub(crate) fn next_step(
 ) -> Option<String> {
     const TAKES_AWAY: [&str; 10] =
         ["remove", "delete", "void", "unregister", "withdraw", "reject", "deprecate", "reset", "supersede", "cancel"];
-    // These say where the thing is, and not what it is.
-    const PLACES: [&str; 6] = ["parent", "from", "to", "source", "target", "namespace"];
     let (Outcome::Committed, Some(CValue::Obj(made))) = (&env.outcome, &env.result) else { return None };
     let done = env.command_id.split('@').next()?;
     let (domain, verb) = done.split_once('.')?;
@@ -156,10 +210,17 @@ pub(crate) fn next_step(
     if starts(verb, &TAKES_AWAY) || made.get("dry_run") == Some(&CValue::Bool(true)) {
         return None;
     }
+    // `id` is that of the thing that the command has in its name.
+    let noun = verb.split_once('_').map_or("", |(_, what)| what);
+    let project = match project.map(quoted) {
+        Some(Some(typed)) if sanitize(&typed) == typed => format!(" --project {typed}"),
+        Some(_) => return None,
+        None => String::new(),
+    };
     let ids = made.iter().filter_map(|(k, v)| Some((k.as_str(), str_of(v).filter(|s| is_id(s))?)));
     let mut best: Option<(bool, bool, bool, usize, &str, String)> = None;
     for (name, id) in ids.filter(|(name, id)| !PLACES.contains(name) && !given.contains(*id)) {
-        let thing = name.strip_suffix("_id").unwrap_or(name);
+        let thing = if name == "id" { noun } else { name.strip_suffix("_id").unwrap_or(name) };
         for command in tree.domains.values().flatten().filter(|c| c.command_id != done) {
             let (Some(major), Some(verb)) = (command.default_major(), command.verb()) else { continue };
             let same = command.command_id.split('.').next() == Some(domain);
@@ -171,7 +232,8 @@ pub(crate) fn next_step(
             let wanted = if value || named && needs(major, "id") { "id" } else { thing };
             let unasked =
                 matches!(major.side_effect, SideEffect::R0 | SideEffect::R1 | SideEffect::W1 | SideEffect::W2);
-            let fits = value || same && !(thing == "element" && !shows);
+            let makes = starts(verb, &["create", "add"]) && thing != "element";
+            let fits = value || same && (shows || makes);
             if !fits || !unasked || major.human_only || starts(verb, &TAKES_AWAY) || !needs(major, wanted) {
                 continue;
             }
@@ -181,7 +243,6 @@ pub(crate) fn next_step(
             let other = major.params.iter().filter(|p| p.required && p.name != wanted);
             let rest: String =
                 other.clone().map(|p| format!(" {} <{}>", flag_of(&p.name), p.name.replace('_', " "))).collect();
-            let project = project.map(|p| format!(" --project {p}")).unwrap_or_default();
             let typed = format!("{}{project} {} {id}{rest}", command.path.join(" "), flag_of(wanted));
             let rank = (!value, !named, !shows, other.count(), command.command_id.as_str(), typed);
             if best.as_ref().is_none_or(|b| rank < *b) {
@@ -215,15 +276,20 @@ struct Show<'p> {
 }
 
 impl Show<'_> {
+    /// What is deep inside does not go over the middle, or the terminal would break the lines.
+    fn pad(&self, indent: usize) -> String {
+        " ".repeat(indent.min(self.people.width / 2))
+    }
+
     fn number(&self, x: f64) -> Option<String> {
         self.bare.set(self.bare.get() || x.fract() != 0.0);
         format_number(x).ok()
     }
 
-    /// A value that fits in a line, or `None` for one with a shape of its own. Nothing is an empty text.
+    /// A value that fits in a line, or `None` for one with a shape of its own.
     fn text(&self, v: &CValue) -> Option<String> {
         Some(match v {
-            CValue::Null => String::new(),
+            CValue::Null => NOTHING.to_string(),
             CValue::Bool(true) => "yes".to_string(),
             CValue::Bool(false) => "no".to_string(),
             CValue::Num(x) | CValue::F64Bits(x) => self.number(*x)?,
@@ -231,64 +297,101 @@ impl Show<'_> {
             CValue::U64(x) => x.to_string(),
             CValue::Str(s) if lines(s) => return None,
             CValue::Str(s) => match bits(s) {
-                Some(x) => self.number(x)?,
+                // It can also be a text that only looks like that.
+                Some(x) => format!("{} ({})", word(s), self.number(x)?),
                 None => word(s),
             },
-            CValue::Obj(o) => return self.text(written(o)?),
+            CValue::Obj(o) => match written(o)? {
+                CValue::Str(s) => (!lines(s)).then(|| word(s))?,
+                other => self.text(other)?,
+            },
             CValue::Arr(all) if all.is_empty() => "none".to_string(),
             CValue::Arr(all) => {
                 let each: Option<Vec<String>> =
-                    all.iter().map(|v| (!matches!(v, CValue::Arr(_))).then(|| self.text(v))?).collect();
+                    all.iter().map(|v| (!matches!(v, CValue::Arr(_))).then(|| self.part(v))?).collect();
                 each?.join(", ")
             }
         })
     }
 
+    /// A value between others in a line: a text with a sign that parts them stands in quotation marks.
+    fn part(&self, v: &CValue) -> Option<String> {
+        let text = self.text(v)?;
+        // The units put a point into such brackets, which hold it together.
+        let point = matches!(v, CValue::Str(s) if s.starts_with('['));
+        let parts = !point && str_of(v).is_some() && !text.starts_with('"') && text.contains([',', ':', ';', '"']);
+        let whole = str_of(v).is_some_and(is_digest);
+        Some(if parts && !whole { in_marks(&text) } else { text })
+    }
+
     fn object(&self, out: &mut String, o: &Obj, indent: usize, depth: usize) {
-        let pad = " ".repeat(indent);
-        if depth > MAX_DEPTH {
-            return;
-        }
         // What has a shape of its own comes after the short facts.
         let (short, long): (Vec<_>, Vec<_>) = in_order(o.keys())
             .into_iter()
             .filter_map(|k| Some((k, o.get(k)?)))
-            .map(|(k, v)| (k, v, self.text(v)))
-            .partition(|(.., text)| text.is_some());
-        for (key, _, text) in short {
-            let text = text.unwrap_or_default();
-            if !text.is_empty() {
-                out.push_str(&format!("{pad}{}: {text}\n", label(key)));
+            .partition(|(_, v)| self.text(v).is_some());
+        for (key, v) in short.into_iter().chain(long) {
+            self.member(out, &label(key), v, indent, depth);
+        }
+    }
+
+    /// One fact, in a line or under its heading.
+    fn member(&self, out: &mut String, heading: &str, v: &CValue, indent: usize, depth: usize) {
+        let pad = self.pad(indent);
+        let Some(text) = self.text(v) else { return self.below(out, heading, v, indent, depth) };
+        // The terminal would go on with a long text at the beginning of a line, where the program writes. An ID
+        // is taken over whole.
+        let whole = str_of(v).is_some_and(|s| is_id(s) || is_digest(s));
+        if whole || pad.len() + wide(heading) + 2 + wide(&text) <= self.people.width {
+            out.push_str(&format!("{pad}{heading}: {text}\n"));
+        } else {
+            out.push_str(&format!("{pad}{heading}:\n"));
+            self.marked(out, &text, indent + STEP);
+        }
+    }
+
+    /// A long text in lines of the width of the terminal, each with a mark that says that it is one.
+    fn marked(&self, out: &mut String, text: &str, indent: usize) {
+        let pad = self.pad(indent);
+        let room = self.people.width.saturating_sub(pad.len() + 2).max(8);
+        let mut row = String::new();
+        let mut used = 0;
+        for c in text.chars() {
+            let w = wide(c.encode_utf8(&mut [0; 4]));
+            if used + w > room {
+                out.push_str(&format!("{pad}| {row}\n"));
+                row.clear();
+                used = 0;
             }
+            row.push(c);
+            used += w;
         }
-        for (key, v, _) in long {
-            self.below(out, &label(key), v, indent, depth);
-        }
+        out.push_str(format!("{pad}| {row}").trim_end());
+        out.push('\n');
     }
 
     /// A value with a shape of its own under its heading.
     fn below(&self, out: &mut String, heading: &str, v: &CValue, indent: usize, depth: usize) {
-        let pad = " ".repeat(indent);
+        let pad = self.pad(indent);
+        if depth > MAX_DEPTH {
+            out.push_str(&format!("{pad}{heading}: too deep to show here; --json has it\n"));
+            return;
+        }
         match v {
             CValue::Arr(all) => {
                 out.push_str(&format!("{pad}{heading} ({}):\n", all.len()));
                 self.list(out, all, indent + STEP, depth + 1);
             }
+            CValue::Obj(o) if o.is_empty() => out.push_str(&format!("{pad}{heading}: none\n")),
             CValue::Obj(o) if written(o).is_none() => {
-                let mut inner = String::new();
-                self.object(&mut inner, o, indent + STEP, depth + 1);
-                if inner.is_empty() {
-                    out.push_str(&format!("{pad}{heading}: none\n"));
-                } else {
-                    out.push_str(&format!("{pad}{heading}:\n{inner}"));
-                }
+                out.push_str(&format!("{pad}{heading}:\n"));
+                self.object(out, o, indent + STEP, depth + 1);
             }
-            // A text of several lines. The mark before each says that it is one.
+            // A text of several lines.
             v => {
                 out.push_str(&format!("{pad}{heading}:\n"));
                 for line in str_of(v).unwrap_or_default().trim_end().split('\n') {
-                    out.push_str(format!("{pad}  | {}", sanitize(line.trim_end_matches('\r'))).trim_end());
-                    out.push('\n');
+                    self.marked(out, &sanitize(line.trim_end_matches('\r')), indent + STEP);
                 }
             }
         }
@@ -296,10 +399,7 @@ impl Show<'_> {
 
     /// A list whose entries do not fit in a line together.
     fn list(&self, out: &mut String, all: &[CValue], indent: usize, depth: usize) {
-        let pad = " ".repeat(indent);
-        if depth > MAX_DEPTH {
-            return;
-        }
+        let pad = self.pad(indent);
         let rows: Option<Vec<&Obj>> =
             all.iter().map(|v| if let CValue::Obj(o) = v { written(o).is_none().then_some(o) } else { None }).collect();
         if let Some(rows) = rows {
@@ -307,50 +407,65 @@ impl Show<'_> {
         }
         for (i, v) in all.iter().enumerate() {
             match self.text(v) {
-                Some(text) => out.push_str(&format!("{pad}{text}\n")),
+                Some(text) if pad.len() + wide(&text) <= self.people.width => out.push_str(&format!("{pad}{text}\n")),
+                Some(text) => self.marked(out, &text, indent),
                 None => self.below(out, &format!("Entry {}", i + 1), v, indent, depth),
             }
         }
     }
 
     fn table(&self, out: &mut String, rows: &[&Obj], indent: usize, depth: usize) {
-        let pad = " ".repeat(indent);
+        let pad = self.pad(indent);
         let keys: BTreeSet<&String> = rows.iter().flat_map(|r| r.keys()).collect();
         let keys = in_order(keys.into_iter());
         let of = |key: &str| -> Vec<&CValue> { rows.iter().filter_map(|r| r.get(key)).collect() };
         // IDs and digests say nothing to a person.
         let silent = |key: &str| {
-            let there: Vec<&str> = of(key).into_iter().filter(|v| **v != CValue::Null).filter_map(str_of).collect();
-            !NAMES.contains(&key) && !there.is_empty() && there.iter().all(|s| is_id(s) || is_digest(s))
+            let there: Vec<&CValue> = of(key).into_iter().filter(|v| **v != CValue::Null).collect();
+            let one = |v: &&CValue| str_of(v).is_some_and(|s| is_id(s) || is_digest(s));
+            !NAMES.contains(&key) && !there.is_empty() && there.iter().all(one)
         };
-        let names: Vec<Option<&str>> = match keys.first().filter(|k| NAMES.contains(*k)) {
-            Some(key) => rows.iter().map(|r| r.get(*key).and_then(str_of).filter(|s| !s.is_empty())).collect(),
+        // As they are read: what looks the same is the same name here.
+        let names: Vec<Option<String>> = match keys.first().filter(|k| NAMES.contains(*k)) {
+            Some(key) => {
+                let shown = |s: &str| word(s).replace(['\u{200c}', '\u{200d}'], "");
+                rows.iter().map(|r| r.get(*key).and_then(str_of).filter(|s| !s.is_empty()).map(shown)).collect()
+            }
             None => vec![None; rows.len()],
         };
+        let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+        names.iter().flatten().for_each(|name| *times.entry(name).or_default() += 1);
         // Without a name, or with one that another entry has too, only the ID tells which is which.
-        let unnamed = |i: usize| {
-            let name = names.get(i).copied().flatten();
-            name.is_none_or(|name| names.iter().flatten().filter(|other| **other == name).count() > 1)
-        };
-        let id = keys.iter().copied().find(|k| *k == "id" && silent(k));
-        let id = id
-            .or_else(|| keys.iter().copied().find(|k| silent(k) && of(k).iter().any(|v| str_of(v).is_some_and(is_id))));
-        let id = id.or_else(|| keys.iter().copied().find(|k| silent(k)));
-        let id = id.filter(|_| !self.people.ids && (0..rows.len()).any(unnamed));
-        let mut kept: Vec<&str> =
-            keys.iter().copied().filter(|k| self.people.ids || !silent(k) || Some(*k) == id).collect();
-        // Behind the name.
-        if let Some(at) = id.and_then(|id| kept.iter().position(|k| *k == id)) {
-            let id = kept.remove(at);
-            kept.insert(kept.iter().take_while(|k| NAMES.contains(*k)).count().min(1), id);
+        let unnamed: Vec<bool> =
+            names.iter().map(|n| n.as_deref().is_none_or(|name| times.get(name).is_some_and(|n| *n > 1))).collect();
+        let mut ids: Vec<&str> = vec![];
+        if !self.people.ids && unnamed.contains(&true) {
+            // The ID is what each of them has, and has alone; not what it belongs to, if there is a choice.
+            let mut all: Vec<&str> = keys.iter().copied().filter(|k| silent(k)).collect();
+            all.sort_by_key(|k| (*k != "id", PLACES.contains(k)));
+            let alone = |key: &&str| {
+                let mut seen = BTreeSet::new();
+                rows.iter()
+                    .zip(&unnamed)
+                    .filter(|(_, unnamed)| **unnamed)
+                    .all(|(r, _)| r.get(*key).and_then(str_of).is_some_and(|s| seen.insert(s)))
+            };
+            ids = all.iter().copied().find(|k| alone(k)).map_or_else(|| all.clone(), |k| vec![k]);
         }
-        if kept.len() < keys.len() || id.is_some() && !(0..rows.len()).all(unnamed) {
+        let mut kept: Vec<&str> =
+            keys.iter().copied().filter(|k| self.people.ids || !silent(k) || ids.contains(k)).collect();
+        // Behind the name.
+        kept.sort_by_key(|k| (!NAMES.contains(k), !ids.contains(k)));
+        if kept.len() < keys.len() || !ids.is_empty() && unnamed.contains(&false) {
             self.hidden.set(true);
         }
-        let value =
-            |i: usize, key: &str| rows.get(i).and_then(|r| r.get(key)).filter(|_| Some(key) != id || unnamed(i));
+        let value = |i: usize, key: &str| {
+            let there = !ids.contains(&key) || unnamed.get(i) == Some(&true);
+            rows.get(i).and_then(|r| r.get(key)).filter(|_| there)
+        };
         // What does not fit in a cell stands below the table, once for all that have the same.
         let mut rest: Vec<(&str, &CValue, Vec<usize>)> = vec![];
+        let mut known: BTreeMap<(&str, Vec<u8>), usize> = BTreeMap::new();
         let mut columns: Vec<(String, Vec<String>)> = vec![];
         for key in &kept {
             let mut texts = Vec::with_capacity(rows.len());
@@ -360,7 +475,10 @@ impl Show<'_> {
                     continue;
                 };
                 texts.push(self.cell(v).unwrap_or_else(|| {
-                    match rest.iter_mut().find(|(k, other, _)| k == key && *other == v) {
+                    // What cannot be written as JSON is its own.
+                    let bytes = fid_canon::to_canonical_bytes(v).unwrap_or_else(|_| format!("{i} {key}").into_bytes());
+                    let at = *known.entry((key, bytes)).or_insert(rest.len());
+                    match rest.get_mut(at) {
                         Some((.., all)) => all.push(i),
                         None => rest.push((key, v, vec![i])),
                     }
@@ -369,7 +487,13 @@ impl Show<'_> {
             }
             columns.push((label(key), texts));
         }
-        columns.retain(|(_, texts)| texts.iter().any(|t| !t.is_empty()));
+        // A column without anything is only named.
+        let empty = |(_, texts): &(String, Vec<String>)| texts.iter().all(|t| t.is_empty() || t == NOTHING);
+        let (mut none, mut some): (Vec<_>, Vec<_>) = columns.into_iter().partition(empty);
+        if some.is_empty() {
+            std::mem::swap(&mut none, &mut some);
+        }
+        let mut columns = some;
         let width = |columns: &[(String, Vec<String>)]| -> usize {
             let most = |(head, texts): &(String, Vec<String>)| texts.iter().chain([head]).map(|t| wide(t)).max();
             indent + columns.iter().map(|c| most(c).unwrap_or(0) + 2).sum::<usize>()
@@ -397,16 +521,20 @@ impl Show<'_> {
             line(columns.iter().map(|(head, _)| head.as_str()).collect());
             (0..rows.len())
                 .for_each(|i| line(columns.iter().filter_map(|(_, t)| t.get(i)).map(String::as_str).collect()));
-            let same: Vec<String> =
-                same.iter().filter_map(|(head, texts)| Some(format!("{head} {}", texts.first()?))).collect();
             if !same.is_empty() {
-                out.push_str(&format!("{pad}The same for all: {}\n", same.join(", ")));
+                out.push_str(&format!("{pad}The same for all:\n"));
+                for (head, texts) in &same {
+                    out.push_str(&format!("{pad}  {head}: {}\n", texts.first().map_or("", String::as_str)));
+                }
+            }
+            for (head, _) in none {
+                out.push_str(&format!("{pad}{head}: none for all\n"));
             }
             for (key, v, of) in rest {
                 let mut who: Vec<String> = of
                     .iter()
                     .take(MOST_NAMES)
-                    .map(|i| names.get(*i).copied().flatten().map_or_else(|| format!("entry {}", i + 1), word))
+                    .map(|i| names.get(*i).cloned().flatten().map_or_else(|| format!("entry {}", i + 1), |n| short(&n)))
                     .collect();
                 if of.len() > MOST_NAMES {
                     who.push(format!("{} more", of.len() - MOST_NAMES));
@@ -430,14 +558,11 @@ impl Show<'_> {
         let text = match v {
             CValue::Arr(all) if all.is_empty() => String::new(),
             CValue::Obj(o) if written(o).is_none() => {
-                let facts: Option<Vec<(String, String)>> =
-                    o.iter().map(|(k, v)| Some((sanitize(k).replace('_', " "), self.text(v)?))).collect();
-                let facts: Vec<String> = facts?
-                    .into_iter()
-                    .filter(|(_, text)| !text.is_empty())
-                    .map(|(k, text)| format!("{k}: {text}"))
-                    .collect();
-                facts.join(", ")
+                let fact = |(k, v): (&String, &CValue)| match v {
+                    CValue::Arr(_) => None,
+                    v => Some(format!("{}: {}", label(k).to_lowercase(), self.part(v)?)),
+                };
+                o.iter().map(fact).collect::<Option<Vec<_>>>()?.join(", ")
             }
             _ => self.text(v)?,
         };
@@ -467,14 +592,29 @@ fn in_order<'k>(keys: impl Iterator<Item = &'k String>) -> Vec<&'k str> {
     all
 }
 
-/// A text without anything that does not show. One with several blanks together, or at an end, stands in
-/// quotation marks, because blanks part the columns.
+/// A text without anything that does not show. An empty one, and one with several blanks together, with
+/// other blanks than the usual or with one at an end, stands in quotation marks, because blanks part the
+/// columns.
 fn word(s: &str) -> String {
     let text = sanitize(s);
-    if text.contains("  ") || text.starts_with(' ') || text.ends_with(' ') {
-        return format!("\"{text}\"");
+    let blank = |c: char| c.is_whitespace();
+    let odd = text.chars().any(|c| blank(c) && c != ' ') || text.contains("  ");
+    if text.is_empty() || odd || text.starts_with(blank) || text.ends_with(blank) {
+        return in_marks(&text);
     }
     text
+}
+
+fn in_marks(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A name in a heading, which is no place for a long one.
+fn short(name: &str) -> String {
+    if name.chars().count() <= HEADING {
+        return name.to_string();
+    }
+    format!("{}…", name.chars().take(HEADING).collect::<String>())
 }
 
 fn lines(s: &str) -> bool {
@@ -500,7 +640,12 @@ fn label(key: &str) -> String {
             _ => part.to_string(),
         }
     };
-    word(&sanitize(key).split('_').enumerate().map(one).collect::<Vec<_>>().join(" "))
+    if key == "next" {
+        // That word is for the command that the program proposes.
+        return "Goes on at".to_string();
+    }
+    let key = key.trim_matches('_');
+    short(&word(&sanitize(key).split('_').enumerate().map(one).collect::<Vec<_>>().join(" ")))
 }
 
 fn is_id(s: &str) -> bool {

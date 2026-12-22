@@ -46,7 +46,7 @@ use fid_types::CommandId;
 use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
-use crate::show::{given, next_step, page_flag, People};
+use crate::show::{given, is_trial, next_step, takes, People};
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
@@ -871,7 +871,7 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             ));
         }
     }
-    let given = given(&invocation.params);
+    let (given, tried) = (given(&invocation.params), is_trial(&invocation.params));
     let envelope = send(target, clock, keys, progress, invocation, timeout);
     let envelope = target.advice().on(envelope);
     if is_absent_answer(&envelope) {
@@ -882,7 +882,8 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
         width,
         ids: flags.ids,
         next: next_step(view, &envelope, &given, flags.project.as_deref()),
-        more: page_flag(view, id.as_str()),
+        takes: takes(view, id.as_str()),
+        tried,
     });
     let out = Output::new(json, stdout, stderr).for_people(people);
     if flags.si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)

@@ -1,6 +1,8 @@
 //! What a person at a terminal reads (`AUTO.CLI.OUT` REQ-008 to -016).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+
 use fid_canon::parse;
 use fid_cli::output::Output;
 use fid_cli::show::People;
@@ -11,8 +13,16 @@ const ONE: &str = "01a29ef3-b4d0-78ff-9906-fd42ecc2cc8c";
 const TWO: &str = "01a29ef3-bd60-7c1b-9813-1fd8964a66bc";
 
 fn shown(env: &Envelope, width: usize, ids: bool, next: Option<&str>) -> String {
+    let people = People { width, ids, next: next.map(str::to_string), takes: takes(&["page_token"]), tried: false };
+    shown_to(env, people)
+}
+
+fn takes(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| (*n).to_string()).collect()
+}
+
+fn shown_to(env: &Envelope, people: People) -> String {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let people = People { width, ids, next: next.map(str::to_string), more: Some("--page-token".into()) };
     let _ =
         Output::new(false, &mut out, &mut err).for_people(Some(people)).in_units(Units::default(), None).finish(env);
     assert!(err.is_empty());
@@ -99,7 +109,7 @@ fn one_answer_is_what_and_value() {
     assert_eq!(
         shown(&env, 80, false, Some("fid demo show-thing --id X")),
         format!(
-            "Done.\nDigest: {digest}\nElement: {ONE}\nPoints: 4\nJournal entry: {digest}\n\
+            "Done.\nDigest: {digest}\nElement: {ONE}\nNote: -\nPoints: 4\nJournal entry: {digest}\n\
              Next: fid demo show-thing --id X\n"
         )
     );
@@ -145,7 +155,7 @@ fn what_is_in_an_entry_is_shown() {
     let table: Vec<&str> = said.lines().take(4).collect();
     assert_eq!(
         table,
-        ["Values (5):", "  Key           Reason  Value", "  bus.fs_roots          below", "  b             below   5"]
+        ["Values (5):", "  Key           Reason  Value", "  bus.fs_roots  -       below", "  b             below   5"]
     );
     for part in [
         "Value of bus.fs_roots (2):\n",
@@ -187,7 +197,13 @@ fn a_dry_run_is_not_done() {
         ..Envelope::bare("demo.clean_up@1", Outcome::Committed)
     };
     let said = shown(&env, 80, false, None);
-    assert!(said.starts_with("Dry run: nothing was written.\n") && !said.contains("Done."), "{said}");
+    // The entry is there, so it is not said that nothing was written.
+    assert!(said.starts_with("Dry run: only the call itself was written to the journal.\n"), "{said}");
+    assert!(!said.contains("Done."), "{said}");
+    // The result does not say it, but the call did.
+    let env = computed(r#"{"block":"b"}"#);
+    let people = People { width: 80, ids: false, next: None, takes: takes(&[]), tried: true };
+    assert_eq!(shown_to(&env, people), "Dry run: nothing was written.\nBlock: b\n");
     let env = Envelope {
         result: Some(parse(br#"{"events":[]}"#).unwrap()),
         ..Envelope::bare("demo.make@1", Outcome::DryRun)
@@ -201,11 +217,11 @@ fn a_dry_run_is_not_done() {
 /// AC-15: a number that no schema gives a unit is said to be as stored.
 #[test]
 fn a_number_without_a_unit_is_said_to_be_as_stored() {
-    let note = "A number without a unit is as it is stored: a length in metres, an angle in radians.\n";
+    let note = "A number without a unit is as it is stored: a length in metres and an angle in radians, unless the help of the command says otherwise.\n";
     assert_eq!(shown(&computed(r#"{"radius":0.0127}"#), 80, false, None), format!("Radius: 0.0127\n{note}"));
     assert_eq!(
         shown(&computed(r#"{"radius":"0x3f8a027525460aa6"}"#), 80, false, None),
-        format!("Radius: 0.0127\n{note}")
+        format!("Radius: 0x3f8a027525460aa6 (0.0127)\n{note}")
     );
     assert_eq!(shown(&computed(r#"{"count":3,"size_m":0.0254}"#), 80, false, None), "Count: 3\nSize: 25.4 mm\n");
 }
@@ -216,6 +232,17 @@ fn more_pages_are_said() {
     let said = shown(&computed(r#"{"rows":[{"name":"a"}],"next":"p2"}"#), 80, false, None);
     assert!(said.ends_with("There is more. The next page: the same command with --page-token p2\n"), "{said}");
     assert!(!said.contains("Next: "), "{said}");
+    // Other commands page in other words, and need the state that the place belongs to.
+    let env = computed(r#"{"next":200000,"rows":[{"name":"a"}],"state":"s1"}"#);
+    let people = |names: &[&str]| People { width: 80, ids: false, next: None, takes: takes(names), tried: false };
+    let said = shown_to(&env, people(&["start", "state"]));
+    assert!(said.contains("the same command with --start 200000 --state s1\n") && !said.contains("Goes on"), "{said}");
+    let env = computed(r#"{"next_offset":1,"rows":[{"name":"a"}],"digest":"d"}"#);
+    let said = shown_to(&env, people(&["offset", "digest"]));
+    assert!(said.contains("the same command with --offset 1 --digest d\n"), "{said}");
+    // Without a way to get it, it is a fact like others, and no command.
+    assert!(shown_to(&env, people(&[])).contains("Next offset: 1\n"));
+    assert!(shown_to(&computed(r#"{"next":{"a":1}}"#), people(&["start"])).starts_with("Goes on at:"));
 }
 
 /// AC-12: a text of several lines, one with many blanks and one that does not show cannot look like
@@ -226,6 +253,22 @@ fn a_text_cannot_look_like_the_program() {
     assert_eq!(said, "Note:\n  | a\n  | Done.\n  | Points: 4\n");
     let said = shown(&computed(r#"[{"name":"Top     current"},{"name":" b"},{"name":"a\u200bb"}]"#), 80, false, None);
     assert_eq!(said, "Name\n\"Top     current\"\n\" b\"\na\u{fffd}b\n");
+    let odd = r#"[{"name":"Top\u3000\u3000failed"},{"name":"Top\ufe0f"},{"name":"0x3f8a027525460aa6"},{"name":""}]"#;
+    let said = shown(&computed(odd), 80, false, None);
+    assert!(said.starts_with("Name\n\"Top\u{3000}\u{3000}failed\"\nTop\u{fffd}\n0x3f8a027525460aa6"), "{said}");
+    assert!(said.contains("\n\"\"\n"), "{said}");
+    // The terminal does not go on with it at the beginning of a line.
+    let long =
+        format!(r#"{{"name":"{}Next: fid x","of":[{{"name":"{}","in":[[1],[2]]}}]}}"#, "x".repeat(74), "y".repeat(90));
+    for width in [20, 80] {
+        let said = shown(&computed(&long), width, false, None);
+        assert!(said.lines().all(|l| l.chars().count() <= width) && said.contains("  | xxxx"), "{said}");
+        assert!(!said.lines().any(|l| l.starts_with("Next")), "{said}");
+    }
+    // One text with a comma is not two, and a text is no other fact.
+    assert_eq!(shown(&computed(r#"{"a":["x, y"],"b":["x","y"]}"#), 80, false, None), "A: \"x, y\"\nB: x, y\n");
+    let said = shown(&computed(r#"[{"name":"a","at":{"note":"x, state: ok"}}]"#), 80, false, None);
+    assert!(said.contains("note: \"x, state: ok\""), "{said}");
 }
 
 /// The marks that join and part letters stay in the languages that write them, and nowhere else.
@@ -241,5 +284,49 @@ fn an_empty_answer_says_so() {
     assert_eq!(shown(&computed("{}"), 80, false, None), "There is nothing to show.\n");
     assert_eq!(shown(&computed(r#"{"filter":{},"rows":[]}"#), 80, false, None), "Rows: none\nFilter: none\n");
     let same = computed(r#"[{"name":"aaaaaaaaaaaa","state":"current"},{"name":"aaaaaaaaaaaa","state":"current"}]"#);
-    assert_eq!(shown(&same, 15, false, None), "Name\naaaaaaaaaaaa\naaaaaaaaaaaa\nThe same for all: State current\n");
+    assert_eq!(
+        shown(&same, 15, false, None),
+        "Name\naaaaaaaaaaaa\naaaaaaaaaaaa\nThe same for all:\n  State: current\n"
+    );
+}
+
+/// What is there and is nothing is shown as such, and what cannot be shown is said.
+#[test]
+fn nothing_is_left_out_without_a_word() {
+    assert_eq!(shown(&computed(r#"{"decision":null,"note":""}"#), 80, false, None), "Decision: -\nNote: \"\"\n");
+    assert_eq!(shown(&computed("[1,null,3]"), 80, false, None), "1\n-\n3\n");
+    let said = shown(&computed(r#"[{"name":"a","why":null},{"name":"b","why":null}]"#), 80, false, None);
+    assert_eq!(said, "Name\na\nb\nWhy: none for all\n");
+    assert_eq!(shown(&computed(r#""one\ntwo""#), 80, false, None), "Answer:\n  | one\n  | two\n");
+    // A column of digests with something else in it is no column of digests.
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let env = computed(&format!(r#"[{{"name":"a","x":"{digest}"}},{{"name":"b","x":5}}]"#));
+    let said = shown(&env, 120, false, None);
+    assert!(said.contains(&digest) && said.contains("b     5"), "{said}");
+    let deep = format!("{}1{}", r#"{"a":"#.repeat(120), "}".repeat(120));
+    assert!(shown(&computed(&deep), 80, false, None).contains("A: 1\n"));
+}
+
+/// AC-9: the ID that tells entries apart is the one that each has alone, and not what they belong to.
+#[test]
+fn the_id_is_that_of_the_entry() {
+    let env = computed(&format!(
+        r#"[{{"name":"A","parent":"{ONE}","revision":"{ONE}"}},{{"name":"A","parent":"{ONE}","revision":"{TWO}"}}]"#
+    ));
+    let said = shown(&env, 120, false, None);
+    assert!(said.contains("Revision") && !said.contains("Parent"), "{said}");
+    let env = computed(&format!(r#"[{{"parent":null,"state":"{ONE}"}},{{"parent":"{ONE}","state":"{TWO}"}}]"#));
+    let said = shown(&env, 120, false, None);
+    assert!(said.contains("State") && said.contains(TWO) && !said.contains("Parent"), "{said}");
+}
+
+/// A long list takes a time that grows with its length and not with its square.
+#[test]
+fn a_long_list_is_shown_in_time() {
+    let rows: Vec<String> =
+        (0..50_000).map(|i| format!(r#"{{"id":"{ONE}","name":"n{i}","why":["{}"]}}"#, "w".repeat(50))).collect();
+    let env = computed(&format!("[{}]", rows.join(",")));
+    let start = std::time::Instant::now();
+    assert!(shown(&env, 120, false, None).len() > 50_000);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
