@@ -42,9 +42,7 @@
 //!    iteration and no certificate, [`Optimality::ClosedForm`]. REQ-004's "empty rocking set" is
 //!    a report holding only this candidate (`rocking = false`, `tie_break = single`): no
 //!    alternative contact set exists, and `tan_rock::rock_report` refuses an empty list.
-//! 3. **Free normal**: constrained L2 is refused with [`FitError::NotCertifiable`] (its optimum
-//!    generally touches fewer points than it has parameters, so it is not a vertex and the
-//!    certificate pipeline cannot prove it; see the leaf's Open questions). Otherwise a seed is
+//! 3. **Free normal**: constrained L2 goes by rule 10. Otherwise a seed is
 //!    required when random starts are used (`InvalidParams{field: "seed"}`), then
 //!    `ls_lin::PlaneLs` gives the least-squares normal `n0` (its `TooFewPoints`, `Collinear` and
 //!    `IllConditioned` errors pass through).
@@ -100,6 +98,14 @@
 //!    the certified starts disagree, or a start met its stop rule but failed certification, its
 //!    certificate is flagged `local_optimum_only` (KRN.SOLV.SEQ).
 //!
+//! 10. **Constrained L2, free normal**: `n0` and the frame as rules 3 to 5, then `tan_l2` on the columns:
+//!     its optimum touches one to three points and is no vertex, so it is found by exchanging contacts
+//!     and proven by a dual bound over every normal on the material-free side ([`Optimality::Global`],
+//!     [`TanPlaneResult::lower_bound`]); there are no starts, no seed and no `fid.cert@1` certificate.
+//!     The result is the fixed-normal one (rule 2) of the optimal normal, so no depth is negative, and
+//!     its contacts are the points with a positive multiplier. A set of points as thick as it is wide has
+//!     no such proof and is refused ([`FitError::NotCertifiable`]).
+//!
 //! # What enters the digest
 //!
 //! [`encode`] writes only values derived from certified parameters (and the caller's inputs):
@@ -128,7 +134,7 @@ pub use encode::{encode, output_digest};
 pub use problem::{OFFSET_SCALE, SLOPE_SCALE};
 
 use fid_num::f::{total_max, total_min};
-use fid_num::{red, NumError};
+use fid_num::{f, red, NumError};
 use fid_solv::cert::{CertKind, Certificate, Certified};
 use fid_solv::mstart::{self, MultiStartError, StartError, StartSpec, StartSummary, MAX_STARTS};
 use fid_solv::seq::{self, SeqConfig};
@@ -140,6 +146,7 @@ use crate::contract::{
     ValueType, Weights, V3,
 };
 use crate::ls_lin::PlaneLs;
+use crate::tan_l2::{self, Columns};
 use crate::tan_rock::{check_defined, rock_report, CandidateSet, MaterialSide, RockReport, TanVariant};
 
 use problem::{Form, PlaneProblem};
@@ -191,14 +198,18 @@ pub enum Optimality {
     /// Free normal: a certified KKT vertex with positive multipliers of a problem with linear
     /// constraints and a nonlinear objective, so a strict local minimum (not proven global).
     StrictLocal,
+    /// Free normal, constrained L2: no normal on the material-free side has an objective below
+    /// [`TanPlaneResult::lower_bound`] (rule 10).
+    Global,
 }
 
 impl Optimality {
-    /// The wire name: `closed_form`, `strict_local`.
+    /// The wire name: `closed_form`, `strict_local`, `global`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Optimality::ClosedForm => "closed_form",
             Optimality::StrictLocal => "strict_local",
+            Optimality::Global => "global",
         }
     }
 }
@@ -225,6 +236,9 @@ pub struct TanPlaneResult {
     pub max_violation: f64,
     pub side_tol: f64,
     pub optimality: Optimality,
+    /// What the objective was proven not to be below, square metres (constrained L2 with a free normal
+    /// only).
+    pub lower_bound: Option<f64>,
     /// The `fid.cert@1` certificate (free normal only).
     pub certificate: Option<Certificate>,
     /// Every candidate within `rock_tol` (REQ-003); the selected one is this result.
@@ -279,29 +293,39 @@ impl Fit for TanPlane {
         algorithm_id(self.variant)
     }
 
-    /// The contract summary of [`fit_tan_plane`]: the feature (canonical, so its normal is
+    /// [`TanPlaneResult::summary`] of [`fit_tan_plane`].
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        fit_tan_plane(pts, params, &self.params, seed)?.summary(pts)
+    }
+}
+
+impl TanPlaneResult {
+    /// The contract summary of a fit of `pts`: the feature (canonical, so its normal is
     /// sign-normalised); the residuals signed as the contract has them (`ls_lin` rule 6:
     /// positive on the normal's side), so `-depth` when the canonical normal is the outward
-    /// normal and `+depth` when the sign rule flipped it (the outward normal's first non-zero
-    /// component is negative); diagnostics `rank` = parameter count (1 for a
+    /// normal and `+depth` when the sign rule turned it round (`contract::sign_turns`); diagnostics `rank` = parameter count (1 for a
     /// fixed normal), `cond` = the certificate's condition estimate (0 for a fixed normal),
     /// `grad_norm` 0 and `iterations` 0 (iterate values are not values of record), stop
     /// `exchange` (`closed_form` for a fixed normal), and a contract certificate with the
     /// contacts as support and the certificate's proven value bound times the form scale and
-    /// the scale (metres) as gap (0 for a fixed normal).
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        let r = fit_tan_plane(pts, params, &self.params, seed)?;
+    /// the scale (metres) as gap (0 for a fixed normal). For a free constrained L2 fit `rank` is 3, the
+    /// stop is `exchange`, and the gap that of the square root of the objective (metres).
+    pub fn summary(self, pts: &PointsView<'_>) -> Result<FitResult, FitError> {
+        let r = self;
         let scale = Centred::new(pts)?.map().scale();
         let (rank, cond, stop, gap) = match &r.certificate {
             Some(c) => (c.params().len(), c.cond(), StopReason::Exchange, (r.form_scale * c.value_bound()) * scale),
-            None => (1, 0.0, StopReason::ClosedForm, 0.0),
+            None => match r.lower_bound {
+                Some(low) => (3, 0.0, StopReason::Exchange, f::sqrt(r.objective)? - f::sqrt(low)?),
+                None => (1, 0.0, StopReason::ClosedForm, 0.0),
+            },
         };
         let diagnostics = FitDiagnostics { grad_norm: 0.0, rank, cond, iterations: 0, stop };
         let mut support = contract_alloc(r.contacts.len())?;
         support.extend(r.contacts.iter().map(|&i| i as usize));
         let cert = contract::Certificate { support, gap };
         let flipped = match r.feature {
-            FittedFeature::Plane { n, .. } => n.iter().copied().find(|x| *x != 0.0).is_some_and(|x| x < 0.0),
+            FittedFeature::Plane { n, .. } => contract::sign_turns(&n),
             _ => false,
         };
         let mut residuals = contract_alloc(r.residuals.len())?;
@@ -367,7 +391,7 @@ pub fn fit_tan_plane(
     let form = match variant {
         TanVariant::ExternalMinimax => Form::Minimax,
         TanVariant::ConstrainedL1 => Form::L1,
-        TanVariant::ConstrainedL2 => return Err(FitError::NotCertifiable { variant }),
+        TanVariant::ConstrainedL2 => return free_l2(pts, params, tp),
     };
     let random = tp.starts.saturating_sub(1 + RING_STARTS);
     let seed = if random > 0 { Some(seed.ok_or(FitError::InvalidParams { field: "seed" })?) } else { None };
@@ -487,7 +511,7 @@ pub fn fit_tan_plane_fixed_best(
     Ok((result, tried))
 }
 
-fn fixed_objective(variant: TanVariant, depths: &[f64]) -> Result<f64, FitError> {
+pub(crate) fn fixed_objective(variant: TanVariant, depths: &[f64]) -> Result<f64, FitError> {
     match variant {
         TanVariant::ExternalMinimax => {
             let mut m = 0.0_f64;
@@ -539,6 +563,7 @@ fn build_fixed_normal_result(
         max_violation,
         side_tol: tp.side_tol + 0.0,
         optimality: Optimality::ClosedForm,
+        lower_bound: None,
         certificate: None,
         rock,
         seed: None,
@@ -686,6 +711,27 @@ fn candidate(
     Ok(Found { certified, cand: CandidateSet { contacts, objective, feature }, depths, max_violation, worst })
 }
 
+/// Rule 10.
+fn free_l2(pts: &PointsView<'_>, params: &FitParams, tp: &TanPlaneParams) -> Result<TanPlaneResult, FitError> {
+    let l = local(pts, params, tp)?;
+    let columns = Columns { x: &[&l.u, &l.v], w: &l.w, k: l.k };
+    let refuse = FitError::NotCertifiable { variant: TanVariant::ConstrainedL2 };
+    let s = tan_l2::solve(&columns)?.ok_or(refuse)?;
+    let (ka, kb) = (l.k * s.slopes[0], l.k * s.slopes[1]);
+    let n: V3 = core::array::from_fn(|j| (l.frame.n[j] - ka * l.frame.e1[j]) - kb * l.frame.e2[j]);
+    let mut r = fixed_normal(pts, TanVariant::ConstrainedL2, tp, n)?;
+    // From squares of the form scale to square metres.
+    let unit = l.k * l.map.scale();
+    r.lower_bound = Some(total_min((s.lower * unit) * unit, r.objective)?);
+    r.optimality = Optimality::Global;
+    r.contacts.clone_from(&s.contacts);
+    if let Some(c) = r.rock.candidates.first_mut() {
+        c.contacts = s.contacts;
+    }
+    r.form_scale = l.k;
+    Ok(r)
+}
+
 /// The driver constants (rule 7): `SeqConfig::new(CertKind::Tangential)`, the documented
 /// defaults of `fid_solv::seq` and of the certificate pipeline.
 pub fn seq_config() -> SeqConfig {
@@ -700,14 +746,18 @@ fn seq_cause(e: &StartError<seq::SolverError>) -> &'static str {
     }
 }
 
-fn free_normal(
-    pts: &PointsView<'_>,
-    variant: TanVariant,
-    form: Form,
-    params: &FitParams,
-    tp: &TanPlaneParams,
-    seed: Option<u64>,
-) -> Result<TanPlaneResult, FitError> {
+/// The points in the local frame of rule 5.
+struct Local {
+    frame: Frame,
+    map: Normalisation,
+    u: Vec<f64>,
+    v: Vec<f64>,
+    w: Vec<f64>,
+    /// The form scale.
+    k: f64,
+}
+
+fn local(pts: &PointsView<'_>, params: &FitParams, tp: &TanPlaneParams) -> Result<Local, FitError> {
     // `PlaneLs::fit` enforces `TooFewPoints`, `Centred::new`, Weyl-certified rank >= 2 (`Collinear`
     // before `IllConditioned`), and `IllConditioned` in identical precedence order.
     let mut ls = FitParams::new(Method::LeastSquares);
@@ -736,6 +786,18 @@ fn free_normal(
     for wi in w.iter_mut() {
         *wi /= k;
     }
+    Ok(Local { frame: fr, map, u, v, w, k })
+}
+
+fn free_normal(
+    pts: &PointsView<'_>,
+    variant: TanVariant,
+    form: Form,
+    params: &FitParams,
+    tp: &TanPlaneParams,
+    seed: Option<u64>,
+) -> Result<TanPlaneResult, FitError> {
+    let Local { frame: fr, map, u, v, w, k } = local(pts, params, tp)?;
     let prob = PlaneProblem::new(form, u, v, w, k)?;
 
     // Rule 7: the tilt and the starts.
@@ -859,6 +921,7 @@ fn free_normal(
         max_violation: pick.max_violation,
         side_tol: tp.side_tol + 0.0,
         optimality: Optimality::StrictLocal,
+        lower_bound: None,
         certificate: Some(cert.into_certificate()),
         rock,
         seed,

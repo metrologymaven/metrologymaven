@@ -1,0 +1,56 @@
+# CI runner per support-matrix row (spec node PLAT.MATRIX.CI), read by
+#   cargo xtask plat-matrix jobs --phase P1a
+# Every effective Tier 1 and Tier 2 row of support-matrix.toml needs one.
+#
+# Hosted Windows runners are Windows Server: windows-2022 (build 20348) stands in for Windows 10 and
+# windows-latest (Windows Server 2025, build 26100) for Windows 11. They share the build range, not
+# every default [unverified: that a desktop Windows behaves the same].
+# The ubuntu-26.04 labels are [unverified] until a job has run on them.
+
+[[runner]]
+os = "windows"
+version_min = "10.0.19041"
+arch = "x86_64"
+runner = "windows-2022"
+
+[[runner]]
+os = "windows"
+version_min = "10.0.22000"
+arch = "x86_64"
+runner = "windows-latest"
+
+[[runner]]
+os = "ubuntu"
+version_min = "24.04"
+arch = "x86_64"
+runner = "ubuntu-24.04"
+
+[[runner]]
+os = "ubuntu"
+version_min = "26.04"
+arch = "x86_64"
+runner = "ubuntu-26.04"
+
+[[runner]]
+os = "macos"
+version_min = "15"
+arch = "aarch64"
+runner = "macos-15"
+
+[[runner]]
+os = "macos"
+version_min = "26"
+arch = "aarch64"
+runner = "macos-26"
+
+[[runner]]
+os = "ubuntu"
+version_min = "24.04"
+arch = "aarch64"
+runner = "ubuntu-24.04-arm"
+
+[[runner]]
+os = "ubuntu"
+version_min = "26.04"
+arch = "aarch64"
+runner = "ubuntu-26.04-arm"

@@ -18,6 +18,7 @@ Writes (or, with --check, regenerates and compares byte for byte):
   mutants.json                     AC-H1: 100 seeded mutants of the good suite, each with the
                                    finding it seeds ([code, field] and its case), asserted
                                    here to be among the oracle's findings
+  several.json                     a case with several expected values and tags, and one fault each
   expected.json                    every bundle's findings and coverage, and the AC-4 listing,
                                    all computed by the oracle below from the leaf's rules
 
@@ -155,7 +156,10 @@ LABEL = re.compile(r"[a-z0-9](?:[a-z0-9]|[.-](?=[a-z0-9]))*\Z")
 CLAUSE = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*\Z")
 DMT_KEY = re.compile(r"dmt:(asme|iso)/[a-z][a-z0-9_]*/(none|[a-z0-9_]+(\+[a-z0-9_]+)*)@[1-9][0-9]*\Z")
 CASE_KEYS = {"schema", "case", "dataset", "citations", "basis", "dmt_row", "dialect", "expected",
-             "acceptance_tolerance", "review", "note"}
+             "acceptance_tolerance", "review", "note", "tags"}
+SI = {"length": "m", "angle": "rad", "dimensionless": "1"}
+OUTCOME = re.compile(r"[A-Z][A-Z_]{0,31}\Z")
+TAG = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 
 def label(s, n):
@@ -193,6 +197,48 @@ def value_field(c, name, out, nonneg):
         out.append(("case_invalid", name + ".unit"))
     if set(v) - {"value_hex", "unit"}:
         out.append(("case_invalid", name))
+
+
+def components(c, out):
+    """Both `expected` and `acceptance_tolerance` as lists of {name, unit, value_hex}."""
+    n0 = len(out)
+    lists = {}
+    for name, nonneg in (("expected", False), ("acceptance_tolerance", True)):
+        if name not in c:
+            out.append(("case_incomplete", name))
+        elif not isinstance(c[name], list) or not 1 <= len(c[name]) <= 16:
+            out.append(("case_invalid", name))
+        else:
+            lists[name] = c[name]
+            for i, item in enumerate(c[name]):
+                at = f"{name}.{i}"
+                if not isinstance(item, dict):
+                    out.append(("case_invalid", at))
+                    continue
+                value_field({at: {k: v for k, v in item.items() if k != "name"}}, at, out, nonneg)
+                if "name" not in item:
+                    out.append(("case_incomplete", at + ".name"))
+                elif not isinstance(item["name"], str):
+                    out.append(("case_invalid", at + ".name"))
+    if len(out) > n0:
+        return
+    if [(x["name"], x["unit"]) for x in lists["expected"]] != [
+            (x["name"], x["unit"]) for x in lists["acceptance_tolerance"]]:
+        out.append(("case_invalid", "acceptance_tolerance"))
+    if "dataset" in c:
+        truth = {(o["name"], SI[o["kind"]], o["value_hex"]) for o in c["dataset"]["reference"]["outputs"]}
+        if len(lists["expected"]) < len(c["dataset"]["reference"]["outputs"]):
+            out.append(("case_invalid", "expected"))
+        seen = set()
+        for i, x in enumerate(lists["expected"]):
+            if (x["name"], x["unit"], x["value_hex"]) not in truth or x["name"] in seen:
+                out.append(("case_invalid", f"expected.{i}"))
+            seen.add(x["name"])
+
+
+def tags_ok(t):
+    return (isinstance(t, list) and 1 <= len(t) <= 16 and all(isinstance(x, str) and TAG.match(x) for x in t)
+            and all(a < b for a, b in zip(t, t[1:])))
 
 
 def id_list(v):
@@ -264,8 +310,17 @@ def check_case(c, rows):
     elif c["dialect"] not in DIALECTS:
         out.append(("case_invalid", "dialect"))
     # e, f. expected and tolerance
-    value_field(c, "expected", out, False)
-    value_field(c, "acceptance_tolerance", out, True)
+    if isinstance(c.get("expected"), dict) and "outcome" in c["expected"]:
+        e = c["expected"]
+        if set(e) != {"outcome"} or not isinstance(e["outcome"], str) or not OUTCOME.match(e["outcome"]):
+            out.append(("case_invalid", "expected"))
+        if "acceptance_tolerance" in c:
+            out.append(("case_invalid", "acceptance_tolerance"))
+    elif isinstance(c.get("expected"), list) or isinstance(c.get("acceptance_tolerance"), list):
+        components(c, out)
+    else:
+        value_field(c, "expected", out, False)
+        value_field(c, "acceptance_tolerance", out, True)
     # g. review
     rv = c.get("review")
     if rv is None:
@@ -307,7 +362,10 @@ def check_case(c, rows):
             out.append(("text_too_long", "note"))
         elif bad_text(t):
             out.append(("case_invalid", "note"))
-    # i. unknown keys
+    # i. tags
+    if "tags" in c and not tags_ok(c["tags"]):
+        out.append(("case_invalid", "tags"))
+    # j. unknown keys
     if set(c) - CASE_KEYS:
         out.append(("case_invalid", "case"))
     if closed:
@@ -422,6 +480,74 @@ def revert(good, release_1_1_0):
     r["manifest"]["version"] = "1.2.0"
     r["manifest"]["changelog"] = copy.deepcopy(release_1_1_0["manifest"]["changelog"])
     return r
+
+
+def several_values(digest):
+    """A good suite whose one case has two values, and one fault each. Every fault names the finding
+    it has to give; the fixture is written only if the oracle gives exactly that."""
+    c = case("transform", 1, 0.25)
+    outputs = c["dataset"]["reference"]["outputs"]
+    outputs[0]["name"] = "t_x"
+    outputs.append({"name": "r_z", "kind": "angle", "value_hex": hx(0.5), "test_uncertainty_hex": hx(math.ulp(0.5) / 2)})
+    c["expected"] = [{"name": "t_x", "unit": "m", "value_hex": hx(0.25)}, {"name": "r_z", "unit": "rad", "value_hex": hx(0.5)}]
+    c["acceptance_tolerance"] = [{"name": "t_x", "unit": "m", "value_hex": hx(1e-9)},
+                                 {"name": "r_z", "unit": "rad", "value_hex": hx(1e-9)}]
+    c["tags"] = ["large_rotation", "xfm_reference"]
+    manifest = {"schema": "ors-suite/v1", "name": "ors-trace-several", "version": "1.0.0", "licence": "CC-BY-4.0",
+                "dmt_digest": digest, "cases": [c["case"]],
+                "changelog": [{"version": "1.0.0", "cases": [], "reason": "Synthetic case with two values."}]}
+    good = {"manifest": manifest, "cases": [c]}
+
+    def e(b):
+        return b["expected"]
+
+    def t(b):
+        return b["acceptance_tolerance"]
+
+    faults = [
+        ("no_value", lambda b: e(b)[1].pop("value_hex"), [("case_incomplete", "expected.1.value_hex")]),
+        ("no_name", lambda b: e(b)[0].pop("name"), [("case_incomplete", "expected.0.name")]),
+        ("name_is_a_number", lambda b: t(b)[0].__setitem__("name", 1.0), [("case_invalid", "acceptance_tolerance.0.name")]),
+        ("no_unit", lambda b: t(b)[1].pop("unit"), [("case_incomplete", "acceptance_tolerance.1.unit")]),
+        ("negative_tolerance", lambda b: t(b)[1].__setitem__("value_hex", hx(-1e-9)),
+         [("case_invalid", "acceptance_tolerance.1.value_hex")]),
+        ("more_in_a_component", lambda b: e(b)[0].__setitem__("x", "y"), [("case_invalid", "expected.0")]),
+        ("not_an_object", lambda b: e(b).__setitem__(0, "t_x"), [("case_invalid", "expected.0")]),
+        ("one_tolerance_for_all", lambda b: b.__setitem__("acceptance_tolerance", {"unit": "m", "value_hex": hx(1e-9)}),
+         [("case_invalid", "acceptance_tolerance")]),
+        ("no_tolerance", lambda b: b.pop("acceptance_tolerance"), [("case_incomplete", "acceptance_tolerance")]),
+        ("empty", lambda b: b.__setitem__("expected", []), [("case_invalid", "expected")]),
+        ("a_tolerance_is_missing", lambda b: t(b).pop(), [("case_invalid", "acceptance_tolerance")]),
+        ("an_output_is_missing", lambda b: (e(b).pop(), t(b).pop()), [("case_invalid", "expected")]),
+        ("tolerances_in_another_order", lambda b: t(b).reverse(), [("case_invalid", "acceptance_tolerance")]),
+        ("another_value_than_the_data_set", lambda b: e(b)[1].__setitem__("value_hex", hx(0.25)), [("case_invalid", "expected.1")]),
+        ("not_in_the_data_set", lambda b: (e(b)[1].__setitem__("name", "r_y"), t(b)[1].__setitem__("name", "r_y")),
+         [("case_invalid", "expected.1")]),
+        ("another_unit_than_the_data_set", lambda b: (e(b)[0].__setitem__("unit", "mm"), t(b)[0].__setitem__("unit", "mm")),
+         [("case_invalid", "expected.0")]),
+        ("twice", lambda b: (e(b).__setitem__(1, dict(e(b)[0])), t(b).__setitem__(1, dict(t(b)[0]))),
+         [("case_invalid", "expected.1")]),
+        ("an_outcome_with_a_tolerance", lambda b: b.__setitem__("expected", {"outcome": "CONFORMS"}),
+         [("case_invalid", "acceptance_tolerance")]),
+        ("an_outcome_in_lower_case", lambda b: (b.__setitem__("expected", {"outcome": "conforms"}), b.pop("acceptance_tolerance")),
+         [("case_invalid", "expected")]),
+        ("an_outcome_and_a_number", lambda b: (b.__setitem__("expected", {"outcome": "CONFORMS", "unit": "m"}), b.pop("acceptance_tolerance")),
+         [("case_invalid", "expected")]),
+        ("tags_not_sorted", lambda b: b["tags"].reverse(), [("case_invalid", "tags")]),
+        ("tag_twice", lambda b: b.__setitem__("tags", ["a", "a"]), [("case_invalid", "tags")]),
+        ("tag_upper_case", lambda b: b.__setitem__("tags", ["Large"]), [("case_invalid", "tags")]),
+        ("no_tags_in_the_list", lambda b: b.__setitem__("tags", []), [("case_invalid", "tags")]),
+        ("tags_as_text", lambda b: b.__setitem__("tags", "large"), [("case_invalid", "tags")]),
+    ]
+    out = []
+    for name, fn, want in faults:
+        b = copy.deepcopy(good)
+        fn(b["cases"][0])
+        found = check_case(b["cases"][0], None)[0]
+        assert found == want, f"{name}: {found}"
+        out.append({"name": name, "suite": b, "findings": [list(f) for f in found]})
+    assert check_case(c, None) == ([], "closed_form_math")
+    return {"about": "Cases with several values and tags. CC-BY-4.0.", "good": good, "faults": out}
 
 
 class SplitMix:
@@ -588,6 +714,7 @@ def files():
     assert {f["code"] for m in ms for f in m["findings"]} >= {
         "citation_missing", "dmt_row_unknown", "case_incomplete", "text_too_long", "review_missing",
         "licence_not_open", "case_invalid", "version_not_bumped"}
+    out["several.json"] = dumps(several_values(digest))
     out["mutants.json"] = dumps({"about": "AC-H1 mutants of good_suite v1 (seeded). CC-BY-4.0.", "mutants": ms})
     out["expected.json"] = dumps(expected)
     return out

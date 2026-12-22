@@ -67,9 +67,8 @@
 //!
 //! # Predicates (REQ-SCAN.POLY.SURF.FAN-002)
 //!
-//! `orient2d` and `incircle` are the exact-sign adaptive predicates of `fid_fit::vor`
-//! (Shewchuk expansion arithmetic from IEEE `+ - *`, no fused multiply-add), the only
-//! implementation in the workspace until KRN.NUM.PRED exists. A zero in-circle determinant
+//! `orient2d` and `incircle` are the exact predicates of `fid_num::pred` (`KRN.NUM.PRED`); a coordinate
+//! that is not finite is [`PolyError::Numeric`], never a sign. A zero in-circle determinant
 //! (cocircular points) is resolved by a symbolic perturbation ordered by source: the lifted
 //! coordinate of point `i` is `x_i^2 + y_i^2 + eps^r_i` with `r_i` smaller for a larger
 //! source, so the largest source is lifted most. The perturbed sign is the sign of the
@@ -90,9 +89,10 @@
 
 use core::cmp::Ordering;
 
-use fid_fit::vor::{incircle, orient2d};
 use fid_geo_index::{dist2, PointIndex, COORD_LIMIT};
 use fid_geo_types::{is_unit_normal, PointBuffer};
+use fid_num::pred::{incircle, orient2d, Sign};
+use fid_num::NumError;
 
 use crate::prep::{PolyError, VertexSet, MAX_THREADS};
 
@@ -354,15 +354,16 @@ fn star(pts: &[Local], g2_short: f64) -> Result<Fan, PolyError> {
             continue;
         }
         for (kk, pk) in pts.iter().enumerate().skip(1) {
-            if kk == j || orient2d(centre.uv, pj.uv, pk.uv) <= 0 || !short(centre, pk) || !short(pj, pk) {
+            if kk == j || orient2d(centre.uv, pj.uv, pk.uv)? != Sign::Pos || !short(centre, pk) || !short(pj, pk) {
                 continue;
             }
-            let empty = pts
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter(|(l, _)| *l != j && *l != kk)
-                .all(|(_, pl)| perturbed_incircle([centre, pj, pk, pl]) < 0);
+            let mut empty = true;
+            for (_, pl) in pts.iter().enumerate().skip(1).filter(|(l, _)| *l != j && *l != kk) {
+                if perturbed_incircle([centre, pj, pk, pl])? != Sign::Neg {
+                    empty = false;
+                    break;
+                }
+            }
             if empty {
                 tris.try_reserve(1).map_err(|_| PolyError::Allocation)?;
                 tris.push((j, kk));
@@ -378,7 +379,16 @@ fn star(pts: &[Local], g2_short: f64) -> Result<Fan, PolyError> {
     for &i in &link {
         keyed.push((i, pts.get(i).ok_or(PolyError::Inconsistent)?));
     }
-    keyed.sort_unstable_by(|a, b| angular(a.1, b.1));
+    let mut fault = None;
+    keyed.sort_unstable_by(|a, b| {
+        angular(a.1, b.1).unwrap_or_else(|e| {
+            fault = Some(e);
+            Ordering::Equal
+        })
+    });
+    if let Some(e) = fault {
+        return Err(e.into());
+    }
     let mut rank = vec![0usize; pts.len()];
     for (r, (i, _)) in keyed.iter().enumerate() {
         *rank.get_mut(*i).ok_or(PolyError::Inconsistent)? = r;
@@ -406,7 +416,7 @@ fn status_of(pts: &[Local], kept: bool) -> Result<FanStatus, PolyError> {
         FanStatus::Hidden { by }
     } else if others.len() < 2 {
         FanStatus::NoNeighbours
-    } else if others.iter().all(|a| others.iter().all(|b| orient2d(centre.uv, a.uv, b.uv) == 0)) {
+    } else if collinear(centre, others)? {
         FanStatus::Degenerate
     } else if kept {
         return Ok(FanStatus::Ok);
@@ -417,6 +427,18 @@ fn status_of(pts: &[Local], kept: bool) -> Result<FanStatus, PolyError> {
         return Err(PolyError::Inconsistent);
     }
     Ok(status)
+}
+
+/// Every one of `others` lies on one line through `centre`.
+fn collinear(centre: &Local, others: &[Local]) -> Result<bool, NumError> {
+    for a in others {
+        for b in others {
+            if orient2d(centre.uv, a.uv, b.uv)? != Sign::Zero {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The half plane of step 6: 0 for `v > 0` or (`v = 0`, `u > 0`), else 1.
@@ -430,36 +452,37 @@ fn half(p: [f64; 2]) -> u8 {
 
 /// The angular order of step 6 about the origin, then source (a tie is not reachable for
 /// the vertices of a Delaunay star).
-fn angular(a: &Local, b: &Local) -> Ordering {
-    half(a.uv).cmp(&half(b.uv)).then_with(|| match orient2d([0.0, 0.0], a.uv, b.uv) {
-        1 => Ordering::Less,
-        -1 => Ordering::Greater,
-        _ => a.id.cmp(&b.id),
-    })
+fn angular(a: &Local, b: &Local) -> Result<Ordering, NumError> {
+    let turn = match orient2d([0.0, 0.0], a.uv, b.uv)? {
+        Sign::Pos => Ordering::Less,
+        Sign::Neg => Ordering::Greater,
+        Sign::Zero => a.id.cmp(&b.id),
+    };
+    Ok(half(a.uv).cmp(&half(b.uv)).then(turn))
 }
 
 /// The in-circle sign of `d` against `(a, b, c)` under the source-ordered symbolic
 /// perturbation (module documentation, Predicates): positive inside, negative outside.
-fn perturbed_incircle(p: [&Local; 4]) -> i8 {
+fn perturbed_incircle(p: [&Local; 4]) -> Result<Sign, NumError> {
     let [a, b, c, d] = p;
-    let s = incircle(a.uv, b.uv, c.uv, d.uv);
-    if s != 0 {
-        return s;
+    let s = incircle(a.uv, b.uv, c.uv, d.uv)?;
+    if s != Sign::Zero {
+        return Ok(s);
     }
     let mut order = [0usize, 1, 2, 3];
     order.sort_unstable_by(|&x, &y| p[y].id.cmp(&p[x].id));
     for r in order {
         let s = match r {
-            0 => orient2d(b.uv, c.uv, d.uv),
-            1 => -orient2d(a.uv, c.uv, d.uv),
-            2 => orient2d(a.uv, b.uv, d.uv),
-            _ => -orient2d(a.uv, b.uv, c.uv),
+            0 => orient2d(b.uv, c.uv, d.uv)?,
+            1 => orient2d(a.uv, c.uv, d.uv)?.negate(),
+            2 => orient2d(a.uv, b.uv, d.uv)?,
+            _ => orient2d(a.uv, b.uv, c.uv)?.negate(),
         };
-        if s != 0 {
-            return s;
+        if s != Sign::Zero {
+            return Ok(s);
         }
     }
-    0
+    Ok(Sign::Zero)
 }
 
 #[cfg(test)]
@@ -503,7 +526,7 @@ mod tests {
         // Square c(0,0) a(1,0) d(1,1) b(0,1): cocircular. Is d inside circle (c, a, b)?
         let sq = |ic, ia, id, ib| {
             let (c, a, d, b) = (pt(ic, 0.0, 0.0), pt(ia, 1.0, 0.0), pt(id, 1.0, 1.0), pt(ib, 0.0, 1.0));
-            perturbed_incircle([&c, &a, &b, &d])
+            perturbed_incircle([&c, &a, &b, &d]).unwrap().as_i8()
         };
         // Largest source at the centre or at d: the diagonal a-b is chosen, d is outside.
         assert_eq!(sq(9, 1, 2, 3), -1);
@@ -520,8 +543,8 @@ mod tests {
         let (j_small, j_large) = (pt(1, 1.0, 0.0), pt(8, 1.0, 0.0));
         // The larger source is hidden: it is inside the circle of the smaller one's triangle,
         // and the smaller one is outside the circle of the larger one's triangle.
-        assert_eq!(perturbed_incircle([&c, &j_large, &k, &j_small]), 1);
-        assert_eq!(perturbed_incircle([&c, &j_small, &k, &j_large]), -1);
+        assert_eq!(perturbed_incircle([&c, &j_large, &k, &j_small]).unwrap().as_i8(), 1);
+        assert_eq!(perturbed_incircle([&c, &j_small, &k, &j_large]).unwrap().as_i8(), -1);
     }
 
     #[test]

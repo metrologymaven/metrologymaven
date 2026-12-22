@@ -1089,7 +1089,16 @@ fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
     let initial = Styles::for_report(&w.backend, &report).unwrap();
     assert_eq!(commands::command_defs().unwrap().len(), 5);
     assert_eq!(initial.show_style(), &defaults::built_in().unwrap());
-    assert!(initial.show_style().provisional);
+    // AC-2: the published UX.REPORT set, by its digest, with its print sizes and outcome words.
+    let ux = include_bytes!("../../../design/report/style.json");
+    let ux = fid_canon::digest_bytes(&fid_canon::canonicalize(ux).unwrap()).to_string();
+    let shown = initial.show_style();
+    assert!(!shown.provisional);
+    assert_eq!(shown.digest.as_str(), ux);
+    assert_eq!((shown.roles["title"].size, shown.roles["table_body"].size), (1800, 900));
+    assert_eq!(shown.roles["characteristic_id"].font.family, "Maven Report Mono");
+    assert_eq!(shown.outcomes["NONCONFORMS"].symbol, "Does not conform");
+    assert_eq!(shown.outcomes["NONCONFORMS"].colour, "{sem.status.nonconforms}");
     let mut styles = initial.clone();
     let bad = Patch::Symbol("NONCONFORMS".into(), String::new());
     assert!(styles.set_style(vec![bad.clone()]).is_err());

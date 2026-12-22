@@ -17,6 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
+built_in: [fid-rdl]
 updated: 2026-11-16
 ---
 
@@ -74,6 +75,8 @@ Produces the denylist that the KNP-1 lint (owned by `KRN.NUM`, REQ-KRN.NUM-009) 
 ## Open questions
 
 - REQ-UNC.RDL-009 and REQ-KRN.NUM-009 state the same rule from two sides; this leaf takes the data side only. KRN owners should confirm they consume `rdl-denylist.json`.
+- No denylist of a shipped release is in the repository, and no lint run uses one yet: the canary runs with three invented records. The list of the built-in self-test release can be made, but it needs a run of the KNP-1 lint over the kernel closure with it, and a place for lists that contain reference-only values.
+- A reference value that is short without being in the excluded set (0.25) makes every such literal in the kernel a finding.
 
 ## Children
 

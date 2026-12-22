@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-doctor, fid-install]
 satisfies: [REQ-PLAT.DOCTOR.HOSTCHK-001, REQ-PLAT.DOCTOR.HOSTCHK-003, REQ-PLAT.DOCTOR.HOSTCHK-004]
 covers: []
 depends_on: [PLAT.DOCTOR.CMD, PLAT.DOCTOR.REPORT, PLAT.DEPLOY.OFFLINE.BUNDLE]

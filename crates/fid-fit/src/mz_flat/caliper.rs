@@ -76,14 +76,14 @@ fn hull(pts: &[V2]) -> Result<Vec<V2>, FitError> {
     }
     let mut h = alloc::<V2>(2 * s.len())?;
     for &p in &s {
-        while h.len() >= 2 && orient2d(h[h.len() - 2], h[h.len() - 1], p) <= 0 {
+        while h.len() >= 2 && orient2d(h[h.len() - 2], h[h.len() - 1], p)? <= 0 {
             h.pop();
         }
         h.push(p);
     }
     let lower = h.len() + 1;
     for &p in s.iter().rev().skip(1) {
-        while h.len() >= lower && orient2d(h[h.len() - 2], h[h.len() - 1], p) <= 0 {
+        while h.len() >= lower && orient2d(h[h.len() - 2], h[h.len() - 1], p)? <= 0 {
             h.pop();
         }
         h.push(p);

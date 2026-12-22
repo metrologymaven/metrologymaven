@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 866
 satisfies: [REQ-ECO.REL.PKG-001, REQ-ECO.REL.PKG-003, REQ-ECO.REL.PKG-005]
 covers: []
 depends_on: []
@@ -78,6 +80,7 @@ Decides, from the support matrix, the app list and the app status data, exactly 
 ## Open questions
 
 - The branding slot's exact field (`placeholder = true`) belongs to `ECO.APPS.MANIFEST`, which is still open; the fixture fixes the field name until then.
+- **More arguments (2026-12-22).** `rel pkg-gate` also needs `--matrix`, `--apps`, `--status` and `--phase`. It makes the plan again and refuses a different one (`PLAN-MISMATCH`), else a plan with a platform left out would pass. `gate.json` names the `release`, and `release/gates.toml` compares it, so the verdict of an older release cannot pass.
 
 ## Children
 

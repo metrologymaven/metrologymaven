@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: CC-BY-4.0
+# Project-authored synthetic piece keys, one key per entry in data-set order.
+# First occurrences: Z A W M C B. Counts: 3 3 2 3 4 3.
+Z A W M C B
+A B C W M Z
+C M A Z B
+C

@@ -200,7 +200,13 @@ pub fn encode(r: &TanPlaneResult) -> Result<Vec<u8>, FitError> {
     }
     o.s("},\"optimality\":\"")?;
     o.s(r.optimality.as_str())?;
-    o.s("\",\"certificate\":")?;
+    if let Some(x) = r.lower_bound {
+        o.s("\",\"lower_bound\":")?;
+        o.f(x)?;
+        o.s(",\"certificate\":")?;
+    } else {
+        o.s("\",\"certificate\":")?;
+    }
     match &r.certificate {
         None => o.s("null")?,
         Some(c) => {

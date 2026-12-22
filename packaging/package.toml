@@ -1,0 +1,25 @@
+# Metadata of the packages (spec nodes ECO.REL.PKG.LINUX, WIN and MAC), read by
+# `cargo xtask rel pkg-linux`, `pkg-win` and `pkg-mac`.
+#
+# depends_deb, depends_rpm: only packages the base images of the Tier 1 distributions already
+#   hold, so an offline install needs nothing else. The C library floor is the oldest Tier 1
+#   distribution's (Ubuntu 24.04), which is also where release binaries are built.
+# project_extension: the files the apps open. A project is still a folder (CORE.STO.LAYOUT) and
+#   CORE.PRJ has not fixed a container extension [unverified].
+vendor = "Metrology Maven contributors"
+contact = "Metrology Maven contributors <noreply@metrologymaven.invalid>"
+homepage = "https://github.com/metrologymaven/metrologymaven"
+licence = "MIT OR Apache-2.0"
+project_extension = "fid"
+depends_deb = ["libc6 (>= 2.39)", "libgcc-s1"]
+depends_rpm = ["glibc >= 2.39", "libgcc"]
+
+[summary]
+cli = "Metrology Maven command line"
+verify = "Metrology Maven result verifier"
+app = "Metrology Maven app"
+
+[description]
+cli = "The fid command line of Metrology Maven, open measurement and inspection software."
+verify = "Checks the signatures and records of Metrology Maven result packages. Needs no other package."
+app = "An app of Metrology Maven, open measurement and inspection software."

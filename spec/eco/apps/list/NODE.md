@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 854
 satisfies: [REQ-ECO.APPS-001, REQ-ECO.APPS-007]
 covers: []
 depends_on: [ECO.COMM]
@@ -76,6 +78,8 @@ Hand-written TOML files and Markdown decision records under `fixtures/apps/`, wr
 ## Open questions
 
 - Release status (alpha, beta, stable) lives only in each app manifest (ECO.APPS.MANIFEST), so this file and the manifest cannot disagree. An app listed here with no manifest yet is reported as `planned` by ECO.PARITY.
+- The gate compares against the `apps.toml` of the base branch, which the CI job has to write first. An empty list is refused.
+- The website has a second list, `site/inputs/apps.toml`. Nothing checks that both agree.
 
 ## Children
 

@@ -71,6 +71,7 @@ Two things decide whether a laid-out report is complete: no block may silently l
 ## Open questions
 
 - **Cross-domain:** `RPT.OUTPUT.PDF` (open) must implement `RowMeasure` from its text shaping, with deterministic heights, and use the same `PagePlan` for export; this is the measurement contract the parent asked for.
+- **Not marked built (2026-12-22):** the command `report.set_break_block_layout@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project report layout adapter). The library functions and their tests exist.
 
 ## Children
 

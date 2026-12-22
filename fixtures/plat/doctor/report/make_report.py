@@ -239,6 +239,11 @@ def render(report):
     walk(out, "exit_code", ass["exit_code"], 2)
     walk(out, "assessment_schema_version", ass["schema_version"], 2)
     walk(out, "profiles", ass["profiles"], 2)
+    if "install" in report:
+        out += ["", "Install"]
+        for k in ["status", "reason", "detail", "counts", "missing", "modified", "extra"]:
+            if k in report["install"]:
+                walk(out, k, report["install"][k], 2)
     out += ["", "Unknowns"]
     lines = []
     for name, p in [
@@ -604,6 +609,12 @@ def redact_report(report, identity, install_dir):
         if p["name"] not in ("minimum", "recommended"):
             p["name"] = redact(r, p["name"])
             assert 1 <= len(p["name"]) <= 64
+    inst = out.get("install", {})
+    if "extra" in inst:
+        # Files the release did not ship may be named after anything, the user included.
+        inst["extra"] = sorted({redact(r, p) for p in inst["extra"]})
+    if "detail" in inst:
+        inst["detail"] = fit_detail(redact(r, inst["detail"]))
     ass["profiles"].sort(key=lambda p: p["name"])
     names = [p["name"] for p in ass["profiles"]]
     assert len(set(names)) == len(names), "redaction collision"
@@ -767,6 +778,10 @@ def no_dup(pairs):
     return d
 
 
+# Most paths each list of the install section holds; the counts are complete.
+INSTALL_LISTED = 200
+
+
 def report(snapshot, assessment, phase="P1a", redacted=False, tool_version=TOOL_VERSION):
     return {
         "assessment": assessment,
@@ -891,7 +906,9 @@ INVALID = [
     ("schema_version_string", mutate(["schema_version"], "1"), False, "schema_invalid", "/schema_version"),
     ("schema_version_fraction", mutate(["schema_version"], 1.5), False, "schema_invalid", "/schema_version"),
     ("schema_version_missing", mutate(["schema_version"], delete=True), False, "schema_invalid", "/schema_version"),
-    ("schema_version_2", mutate(["schema_version"], 2), False, "unsupported_schema", ""),
+    ("schema_version_2", mutate(["schema_version"], 2), False, "schema_invalid", "/install"),
+    ("schema_version_3", mutate(["schema_version"], 3), False, "unsupported_schema", ""),
+    ("install_in_version_1", mutate(["install"], {"status": "unknown", "reason": "no_manifest", "detail": ""}), False, "schema_invalid", ""),
     ("tool_version_empty", mutate(["tool_version"], ""), False, "schema_invalid", "/tool_version"),
     ("tool_version_blank", mutate(["tool_version"], "   "), False, "schema_invalid", "/tool_version"),
     ("tool_version_newline", mutate(["tool_version"], "0.1.0\n"), False, "schema_invalid", "/tool_version"),
@@ -1012,7 +1029,14 @@ def schema():
             "outcome": {"enum": [o for o, _ in OUTCOMES]},
             "profiles": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/profile_verdict"}},
             "schema_version": {"const": 1},
-            "tier": {"oneOf": [{"$ref": "urn:metrology-maven:env-snapshot:1#/$defs/unknown"}, tier_known]},
+            # PLAT.DOCTOR.CMD REQ-008: only a tier is ever unknown for want of a matrix.
+            "tier": {
+                "oneOf": [
+                    {"$ref": "urn:metrology-maven:env-snapshot:1#/$defs/unknown"},
+                    obj({"status": {"const": "unknown"}, "reason": {"const": "no_matrix"}, "detail": {"type": "string", "maxLength": 200}}),
+                    tier_known,
+                ]
+            },
         }
     )
     assessment["oneOf"] = [{"properties": {"outcome": {"const": o}, "exit_code": {"const": c}}} for o, c in OUTCOMES]
@@ -1021,20 +1045,49 @@ def schema():
             "assessment": {"$ref": "#/$defs/assessment"},
             "phase": {"enum": PHASES},
             "redacted": {"type": "boolean"},
-            "schema_version": {"const": 1},
+            "schema_version": {"enum": [1, 2]},
             "snapshot": {"$ref": "#/$defs/snapshot"},
             "tool_version": LABEL,
         }
     )
+    # Version 2 is version 1 with the section of the install check (PLAT.DOCTOR.HOSTCHK.INSTALL).
+    root["properties"]["install"] = {"$ref": "#/$defs/install"}
+    root["oneOf"] = [
+        {"properties": {"schema_version": {"const": 1}, "install": False}},
+        {"properties": {"schema_version": {"const": 2}}, "required": ["install"]},
+    ]
+    paths = {"type": "array", "maxItems": INSTALL_LISTED, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 1024}}
+    count = {"type": "integer", "minimum": 0, "maximum": 4294967295}
+    install = {
+        "oneOf": [
+            obj(
+                {
+                    "status": {"const": "known"},
+                    "counts": obj({"extra": count, "missing": count, "modified": count}),
+                    "extra": paths,
+                    "missing": paths,
+                    "modified": paths,
+                }
+            ),
+            obj(
+                {
+                    "status": {"const": "unknown"},
+                    "reason": {"enum": ["no_manifest", "bad_manifest", "unreadable"]},
+                    "detail": {"type": "string", "maxLength": 200},
+                }
+            ),
+        ]
+    }
     out = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:metrology-maven:doctor-report:1",
-        "title": "Metrology Maven doctor report, schema_version 1 (PLAT.DOCTOR.REPORT)",
+        "title": "Metrology Maven doctor report, schema_version 1 and 2 (PLAT.DOCTOR.REPORT)",
         "$comment": "Written by fixtures/plat/doctor/report/make_report.py; do not edit by hand.",
     }
     out.update(root)
     out["$defs"] = {
         "assessment": assessment,
+        "install": install,
         "profile_verdict": profile,
         "shortfall": {
             "oneOf": [
@@ -1089,8 +1142,22 @@ def self_check():
         raise SystemExit("js_num self-check failed")
 
 
+def install_report():
+    out = report(win11_snapshot(), WIN11_ASSESSMENT)
+    out["schema_version"] = 2
+    out["install"] = {
+        "status": "known",
+        "counts": {"extra": 2, "missing": 1, "modified": 1},
+        "extra": ["bin/notes of jdoe.txt", "plugins/x.dll"],
+        "missing": ["docs/VERIFY.md"],
+        "modified": ["bin/fid.exe"],
+    }
+    return out
+
+
 def outputs():
     win11 = redact_report(report(win11_snapshot(), WIN11_ASSESSMENT), ID_WIN, INSTALL_WIN)
+    installed = redact_report(install_report(), ID_WIN, INSTALL_WIN)
     schema99 = dict(win11, schema_version=99)
     esc_rep = escape_report()
     ident = identifying_report()
@@ -1114,6 +1181,9 @@ def outputs():
         # ASCII-only JSON (\u escapes), so the file itself holds no raw escape or bidi character.
         os.path.join(DOCTOR, "report-escape.json"): json.dumps(esc_rep, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"),
         os.path.join(DOCTOR, "report-escape.txt"): render(esc_rep).encode("utf-8"),
+        os.path.join(HERE, "install.json"): j(install_report()),
+        os.path.join(HERE, "install.redacted.json"): j(installed),
+        os.path.join(HERE, "install.redacted.txt"): render(installed).encode("utf-8"),
         os.path.join(HERE, "identifying.json"): j(ident),
         os.path.join(HERE, "identifying.redacted.json"): j(ident_red),
         os.path.join(HERE, "identifying.redacted.txt"): render(ident_red).encode("utf-8"),

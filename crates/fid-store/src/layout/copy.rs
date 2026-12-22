@@ -1,4 +1,5 @@
-//! Atomic project copy (spec node `CORE.STO.LAYOUT` REQ-012, REQ-013).
+//! Atomic project copy (spec node `CORE.STO.LAYOUT` REQ-012, REQ-013), and the new project that
+//! appears the same way ([`Store::create_into`]): whole, or not at all.
 //!
 //! [`Store::copy_to`] writes the copy into a temporary sibling `.fid-copy-<32 hex>` of the
 //! target, in the target's parent folder, and creates the target only by renaming that folder
@@ -25,10 +26,14 @@
 //!    is being deleted. On Unix the copy also takes its lock again after step 5 and holds it
 //!    through the rename, so a live copy is not claimed there at all; Windows cannot rename a
 //!    folder with an open handle inside it.
+//!
+//! A new project goes through steps 1, 4, 5 and 6 only. [`Store::copy_into`] and
+//! [`Store::create_into`] end when the project is in place, so what they report is also what is on
+//! the disk; [`Store::copy_to`] opens the copy as well.
 
 use super::{
-    acquire, format_text, new_uuid, sys, FolderId, HexName, OpenMode, ProjectLocation, StoreError, BLOBS_DIR, DB_FILE,
-    FORMAT_FILE, KERNELS_DIR, LAYOUT_VERSION, LOCK_FILE, TMP_DIR,
+    acquire, format_text, new_uuid, sys, FolderId, HexName, Locked, OpenMode, ProjectLocation, StoreError, BLOBS_DIR,
+    DB_FILE, FORMAT_FILE, KERNELS_DIR, LAYOUT_VERSION, LOCK_FILE, TMP_DIR,
 };
 use crate::cas::{Address, BlobRef, BlobStore, CasError, PutOpts, Stored};
 use crate::layout::CopyTarget;
@@ -81,8 +86,18 @@ pub enum CopyStep {
 
 type Hook = Box<dyn Fn(CopyStep)>;
 
+/// The error that a step of a copy or of a creation shall fail with, or none.
+type Fault = Box<dyn Fn(CopyStep) -> Option<StoreError>>;
+
 thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static FAULT: RefCell<Option<Fault>> = const { RefCell::new(None) };
+}
+
+/// Installs (or with `None` removes) this thread's fault. Tests use it to make a step fail that a
+/// test cannot make fail otherwise, like a full disk.
+pub fn set_copy_fault(fault: Option<Box<dyn Fn(CopyStep) -> Option<StoreError>>>) {
+    FAULT.with(|f| *f.borrow_mut() = fault);
 }
 
 /// Installs (or with `None` removes) this thread's copy hook. Tests use it to observe the steps,
@@ -91,12 +106,13 @@ pub fn set_copy_hook(hook: Option<Box<dyn Fn(CopyStep)>>) {
     HOOK.with(|h| *h.borrow_mut() = hook);
 }
 
-fn step(s: CopyStep) {
+fn step(s: CopyStep) -> Result<(), StoreError> {
     HOOK.with(|h| {
         if let Some(f) = h.borrow().as_ref() {
             f(s);
         }
     });
+    FAULT.with(|f| f.borrow().as_ref().and_then(|f| f(s))).map_or(Ok(()), Err)
 }
 
 fn cas(e: CasError) -> StoreError {
@@ -171,7 +187,7 @@ fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<(), StoreError>
                     // Renamed (published) or claimed by someone else in the meantime.
                     continue;
                 }
-                step(CopyStep::StaleClaimed);
+                step(CopyStep::StaleClaimed)?;
                 // `remove_dir_all` does not follow links inside the folder.
                 let _ = fs::remove_dir_all(parent_path.join(&claimed));
             }
@@ -260,7 +276,7 @@ fn copy_object(src: &BlobStore, dst: &BlobStore, d: Digest, seen: &mut BTreeSet<
         if got.digest() != b {
             return Err(StoreError::BlobCorrupt(format!("{b} was stored under another address")));
         }
-        step(CopyStep::BlobCopied);
+        step(CopyStep::BlobCopied)?;
     }
     Ok(())
 }
@@ -284,47 +300,256 @@ fn referenced(db: &Path) -> Result<Vec<Digest>, StoreError> {
     Ok(out)
 }
 
+/// A project folder that was renamed to its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Published {
+    path: PathBuf,
+    id: FolderId,
+}
+
+impl Published {
+    /// Opens it for writing, and checks that it is the folder that was renamed.
+    pub fn open(&self) -> Result<Store, TxnError> {
+        let (loc, lock) = ProjectLocation::open(&self.path, OpenMode::Write)?;
+        if loc.dir.identity().map_err(StoreError::from)? != self.id {
+            return Err(StoreError::FolderSwapped.into());
+        }
+        let lock = lock.ok_or(StoreError::LockLost)?;
+        let copy = Store::open_locked(loc, lock)?;
+        copy.location().check_identity(self.id)?;
+        Ok(copy)
+    }
+}
+
+/// Longest wait for a turn at a parent folder.
+#[cfg(unix)]
+const MAX_TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A turn at the parent folder, held while a live temporary folder there is not locked: from its
+/// creation to its lock, and while its project is closed and locked again. Otherwise the stale
+/// cleanup of another copy or creation could take it for a dead one. It is an advisory lock on the
+/// folder itself, and only a help: without it the rename of a claimed folder fails cleanly.
+#[cfg(unix)]
+fn turn(parent: &Path) -> Option<fs::File> {
+    let folder = fs::File::open(parent).ok()?;
+    let end = std::time::Instant::now() + MAX_TURN_WAIT;
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Some(folder),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Windows cannot lock a folder; there the claim protocol of [`remove_stale`] is all there is.
+#[cfg(not(unix))]
+fn turn(_parent: &Path) -> Option<fs::File> {
+    None
+}
+
+/// The locked temporary folder of a project that is to appear at a [`CopyTarget`]. It is removed
+/// on drop until it is published.
+struct Staged {
+    parent: sys::Dir,
+    parent_path: PathBuf,
+    name: String,
+    temp: String,
+    id: FolderId,
+    guard: TempGuard,
+}
+
+impl Staged {
+    /// Step 1: checks the target and its parent folder, clears what dead processes left there, and
+    /// creates the temporary folder, locked at once.
+    fn new(target: &dyn CopyTarget) -> Result<(Staged, sys::Dir, Locked), StoreError> {
+        let name = target.target_name().to_string();
+        if !plain_target(&name) {
+            return Err(StoreError::InvalidName(name));
+        }
+        let parent_path = super::absolute_checked(target.parent_path())?;
+        let parent = sys::Dir::open(&parent_path, false)?;
+        if parent.identity()? != target.parent_id() {
+            return Err(StoreError::FolderSwapped);
+        }
+        // A project there could not be opened for writing.
+        if parent.is_network()? {
+            return Err(StoreError::NetworkFsUnsupported);
+        }
+        let _turn = turn(&parent_path);
+        remove_stale(&parent, &parent_path)?;
+        if fs::symlink_metadata(parent_path.join(&name)).is_ok() {
+            return Err(StoreError::NotEmpty);
+        }
+        let temp = temp_name();
+        let path = parent_path.join(&temp);
+        fs::create_dir(&path)?;
+        let guard = TempGuard { path, armed: true };
+        let dir = parent.sub(&temp, false)?;
+        let lock = acquire(&dir)?;
+        let id = dir.identity()?;
+        step(CopyStep::TempLocked)?;
+        Ok((Staged { parent, parent_path, name, temp, id, guard }, dir, lock))
+    }
+
+    fn path(&self) -> &Path {
+        &self.guard.path
+    }
+
+    /// Steps 5 and 6: closes `project`, flushes it, and renames it to its place in `publish`.
+    fn publish(
+        mut self,
+        project: Store,
+        publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
+    ) -> Result<Published, TxnError> {
+        let Staged { parent, parent_path, name, temp, id: temp_id, guard } = &mut self;
+        let (temp_id, temp_path) = (*temp_id, guard.path.clone());
+        // 5. Close everything inside the temporary folder (the connection checkpoints its WAL
+        // into project.db), then flush every file and folder. Closing first means no handle of
+        // this process holds a file open with a share mode that refuses the flush's open on
+        // Windows (the held `lock` refuses writers), and Windows cannot rename a folder with
+        // open handles in it.
+        let waiting = turn(parent_path);
+        drop(project);
+        step(CopyStep::Closed)?;
+        // On Unix, take the temporary folder's lock again and hold it through the rename, so
+        // stale cleanup by another copier never claims this live copy. (Windows cannot rename
+        // a folder with an open handle inside it; there the claim protocol of `remove_stale`
+        // makes this copy's rename fail cleanly instead.)
+        #[cfg(unix)]
+        let _relock = {
+            let d = parent.sub(temp, false).map_err(StoreError::from)?;
+            if d.identity().map_err(StoreError::from)? != temp_id {
+                return Err(StoreError::FolderSwapped.into());
+            }
+            acquire(&d)?
+        };
+        drop(waiting);
+        sync_tree(&temp_path, 0).map_err(StoreError::from)?;
+        crate::cas::sync_dir(parent_path).map_err(StoreError::from)?;
+        step(CopyStep::Synced)?;
+
+        // 6. Publish: the caller's check, then at most one no-replace rename.
+        let calls = Cell::new(0u32);
+        let renamed = Cell::new(false);
+        let rename = || -> Result<(), StoreError> {
+            calls.set(calls.get() + 1);
+            if calls.get() > 1 {
+                return Err(StoreError::Io(io::Error::other("the rename may be called only once")));
+            }
+            step(CopyStep::BeforeRename)?;
+            match parent.rename_noreplace(temp, name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(StoreError::NotEmpty),
+                Err(e) if fs::symlink_metadata(&temp_path).is_err() => {
+                    return Err(StoreError::Io(io::Error::new(
+                        e.kind(),
+                        "the temporary copy was claimed by another copy's stale cleanup before it was published",
+                    )))
+                }
+                Err(e)
+                    if fs::symlink_metadata(parent_path.join(&*name)).is_ok() && fs::metadata(&temp_path).is_ok() =>
+                {
+                    // The target appeared (Windows reports a non-empty folder as access denied).
+                    let _ = e;
+                    return Err(StoreError::NotEmpty);
+                }
+                Err(e) => return Err(StoreError::Io(e)),
+            }
+            renamed.set(true);
+            step(CopyStep::Renamed)?;
+            if FolderId::of_path(&parent_path.join(&*name)).map_err(StoreError::Io)? != temp_id {
+                return Err(StoreError::FolderSwapped);
+            }
+            step(CopyStep::IdentityChecked)?;
+            crate::cas::sync_dir(parent_path)?;
+            Ok(())
+        };
+        let published = publish(&rename);
+        let path = parent_path.join(&*name);
+        match (published, renamed.get()) {
+            (Ok(()), true) => {}
+            (Ok(()), false) => {
+                return Err(StoreError::Io(io::Error::other("publish returned without renaming the copy")).into())
+            }
+            (Err(e), false) => return Err(e),
+            (Err(e), true) => {
+                // The rename happened but `publish` failed. Take the copy back only if the
+                // folder at the target is still the copy; anything else there is left alone.
+                if FolderId::of_path(&path).ok() != Some(temp_id) {
+                    return Err(e);
+                }
+                let back = dead_name();
+                if let Err(re) = parent.rename_noreplace(name, &back) {
+                    return Err(StoreError::Io(io::Error::other(format!(
+                        "publish failed ({e}) and the published copy could not be renamed back ({re}): \
+                         the copy remains published at the target"
+                    )))
+                    .into());
+                }
+                let _ = fs::remove_dir_all(parent_path.join(&back));
+                return Err(e);
+            }
+        }
+        guard.armed = false;
+        Ok(Published { path, id: temp_id })
+    }
+}
+
 impl Store {
-    /// Copies this project to `target` (REQ-012, REQ-013; module documentation, steps 1 to 7).
+    /// Creates a project at `target`, which appears there whole: made in a temporary sibling,
+    /// completed by `finish` (the first entries of its journal), flushed, and renamed without
+    /// replacing anything. After an error nothing is at the target and the temporary folder is
+    /// removed, at once or after a crash by the next creation or copy into the same folder.
     ///
-    /// `finish` runs on the copy, opened for writing, before it is flushed and closed (for
-    /// example `CORE.PRJ.CONT.LIFE`'s session header and genesis entry). `publish` receives the
-    /// rename and must call it at most once, after its own commit-stage check; if it returns
-    /// without calling it, or fails, nothing appears at the target. Returns the copy, reopened
-    /// for writing after the identity check.
-    ///
-    /// Errors: `not_empty` for an existing target (commands map it to
-    /// `policy/would_overwrite`), `outside_root` for a swapped parent or target, `blob_corrupt`,
-    /// `io`, and the schema and transaction errors of the copy's checks; or `publish`'s error.
+    /// Errors: those of [`Store::copy_to`], and `network_fs_unsupported`.
+    pub fn create_into(
+        target: &dyn CopyTarget,
+        finish: impl FnOnce(&Store) -> Result<(), TxnError>,
+    ) -> Result<Published, TxnError> {
+        let (staged, dir, lock) = Staged::new(target)?;
+        let loc = super::lay_out(staged.path().to_path_buf(), dir)?;
+        let project = Store::open_locked(loc, lock)?;
+        step(CopyStep::Opened)?;
+        finish(&project)?;
+        step(CopyStep::Finished)?;
+        staged.publish(project, |rename| rename().map_err(TxnError::from))
+    }
+
+    /// Copies this project to `target` and opens the copy for writing: [`Store::copy_into`], then
+    /// [`Published::open`]. An error of the latter does not take the copy back.
     pub fn copy_to(
         &self,
         target: &dyn CopyTarget,
         finish: impl FnOnce(&Store) -> Result<(), TxnError>,
         publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
     ) -> Result<Store, TxnError> {
-        let name = target.target_name().to_string();
-        if !plain_target(&name) {
-            return Err(StoreError::InvalidName(name).into());
-        }
-        let parent_path = super::absolute_checked(target.parent_path())?;
-        let parent = sys::Dir::open(&parent_path, false).map_err(StoreError::from)?;
-        if parent.identity().map_err(StoreError::from)? != target.parent_id() {
-            return Err(StoreError::FolderSwapped.into());
-        }
-        remove_stale(&parent, &parent_path)?;
-        if fs::symlink_metadata(parent_path.join(&name)).is_ok() {
-            return Err(StoreError::NotEmpty.into());
-        }
+        self.copy_into(target, finish, publish)?.open()
+    }
 
+    /// Copies this project to `target` (REQ-012, REQ-013; module documentation, steps 1 to 7).
+    ///
+    /// `finish` runs on the copy, opened for writing, before it is flushed and closed (for
+    /// example `CORE.PRJ.CONT.LIFE`'s session header and genesis entry). `publish` receives the
+    /// rename and must call it at most once, after its own commit-stage check; if it returns
+    /// without calling it, or fails, nothing appears at the target. Once `publish` has returned
+    /// `Ok` after the rename, so does this function.
+    ///
+    /// Errors: `not_empty` for an existing target (commands map it to
+    /// `policy/would_overwrite`), `outside_root` for a swapped parent or target, `blob_corrupt`,
+    /// `network_fs_unsupported`, `io`, and the schema and transaction errors of the copy's checks;
+    /// or `publish`'s error.
+    pub fn copy_into(
+        &self,
+        target: &dyn CopyTarget,
+        finish: impl FnOnce(&Store) -> Result<(), TxnError>,
+        publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
+    ) -> Result<Published, TxnError> {
         // 1. Temporary folder, locked at once.
-        let temp = temp_name();
-        let temp_path = parent_path.join(&temp);
-        fs::create_dir(&temp_path).map_err(StoreError::from)?;
-        let mut guard = TempGuard { path: temp_path.clone(), armed: true };
-        let dir = parent.sub(&temp, false).map_err(StoreError::from)?;
-        let lock = acquire(&dir)?;
-        let temp_id: FolderId = dir.identity().map_err(StoreError::from)?;
-        step(CopyStep::TempLocked);
+        let (staged, dir, lock) = Staged::new(target)?;
+        let temp_path = staged.path().to_path_buf();
 
         // A source opened `immutable` from an import root is only a consistent snapshot while
         // no writer holds its lock: probed before the backup and again after the objects.
@@ -358,7 +583,7 @@ impl Store {
                 }
             })?;
         }
-        step(CopyStep::DatabaseCopied);
+        step(CopyStep::DatabaseCopied)?;
 
         // 3. Objects, transitively, and kernels/.
         for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
@@ -385,107 +610,10 @@ impl Store {
         if ok != "ok" {
             return Err(StoreError::BlobCorrupt(format!("the copied database failed integrity_check: {ok}")).into());
         }
-        step(CopyStep::Opened);
+        step(CopyStep::Opened)?;
         finish(&copy)?;
-        step(CopyStep::Finished);
-
-        // 5. Close everything inside the temporary folder (the connection checkpoints its WAL
-        // into project.db), then flush every file and folder. Closing first means no handle of
-        // this process holds a file open with a share mode that refuses the flush's open on
-        // Windows (the held `lock` refuses writers), and Windows cannot rename a folder with
-        // open handles in it.
-        drop(copy);
-        step(CopyStep::Closed);
-        // On Unix, take the temporary folder's lock again and hold it through the rename, so
-        // stale cleanup by another copier never claims this live copy. (Windows cannot rename
-        // a folder with an open handle inside it; there the claim protocol of `remove_stale`
-        // makes this copy's rename fail cleanly instead.)
-        #[cfg(unix)]
-        let relock = {
-            let d = parent.sub(&temp, false).map_err(StoreError::from)?;
-            if d.identity().map_err(StoreError::from)? != temp_id {
-                return Err(StoreError::FolderSwapped.into());
-            }
-            acquire(&d)?
-        };
-        sync_tree(&temp_path, 0).map_err(StoreError::from)?;
-        crate::cas::sync_dir(&parent_path).map_err(StoreError::from)?;
-        step(CopyStep::Synced);
-
-        // 6. Publish: the caller's check, then at most one no-replace rename.
-        let calls = Cell::new(0u32);
-        let renamed = Cell::new(false);
-        let rename = || -> Result<(), StoreError> {
-            calls.set(calls.get() + 1);
-            if calls.get() > 1 {
-                return Err(StoreError::Io(io::Error::other("the rename may be called only once")));
-            }
-            step(CopyStep::BeforeRename);
-            match parent.rename_noreplace(&temp, &name) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(StoreError::NotEmpty),
-                Err(e) if fs::symlink_metadata(&temp_path).is_err() => {
-                    return Err(StoreError::Io(io::Error::new(
-                        e.kind(),
-                        "the temporary copy was claimed by another copy's stale cleanup before it was published",
-                    )))
-                }
-                Err(e) if fs::symlink_metadata(parent_path.join(&name)).is_ok() && fs::metadata(&temp_path).is_ok() => {
-                    // The target appeared (Windows reports a non-empty folder as access denied).
-                    let _ = e;
-                    return Err(StoreError::NotEmpty);
-                }
-                Err(e) => return Err(StoreError::Io(e)),
-            }
-            renamed.set(true);
-            step(CopyStep::Renamed);
-            if FolderId::of_path(&parent_path.join(&name)).map_err(StoreError::Io)? != temp_id {
-                return Err(StoreError::FolderSwapped);
-            }
-            step(CopyStep::IdentityChecked);
-            crate::cas::sync_dir(&parent_path)?;
-            Ok(())
-        };
-        let published = publish(&rename);
-        let target_path = parent_path.join(&name);
-        match (published, renamed.get()) {
-            (Ok(()), true) => {}
-            (Ok(()), false) => {
-                return Err(StoreError::Io(io::Error::other("publish returned without renaming the copy")).into())
-            }
-            (Err(e), false) => return Err(e),
-            (Err(e), true) => {
-                // The rename happened but `publish` failed. Take the copy back only if the
-                // folder at the target is still the copy; anything else there is left alone.
-                if FolderId::of_path(&target_path).ok() != Some(temp_id) {
-                    return Err(e);
-                }
-                let back = dead_name();
-                if let Err(re) = parent.rename_noreplace(&name, &back) {
-                    return Err(StoreError::Io(io::Error::other(format!(
-                        "publish failed ({e}) and the published copy could not be renamed back ({re}): \
-                         the copy remains published at the target"
-                    )))
-                    .into());
-                }
-                let _ = fs::remove_dir_all(parent_path.join(&back));
-                return Err(e);
-            }
-        }
-        guard.armed = false;
-        // Release the lock taken again after step 5 so the reopen below can take it.
-        #[cfg(unix)]
-        drop(relock);
-
-        // 7. Reopen the published copy and check it is the folder that was renamed.
-        let (loc, lock) = ProjectLocation::open(&target_path, OpenMode::Write)?;
-        if loc.dir.identity().map_err(StoreError::from)? != temp_id {
-            return Err(StoreError::FolderSwapped.into());
-        }
-        let lock = lock.ok_or(StoreError::LockLost)?;
-        let copy = Store::open_locked(loc, lock)?;
-        copy.location().check_identity(temp_id)?;
-        Ok(copy)
+        step(CopyStep::Finished)?;
+        staged.publish(copy, publish)
     }
 }
 

@@ -1,0 +1,17 @@
+schema = 1
+id = "probe"
+status = "stable"
+known_gaps = []
+namespaces = ["cmm"]
+forbidden_classes = []
+panels = ["view.viewport"]
+layout = "report.default"
+templates = []
+
+[defaults]
+"ui.show_tips" = false
+
+[branding]
+name = "placeholder-probe"
+icon = "placeholder-probe-icon"
+internal = true

@@ -1,0 +1,18 @@
+schema = 1
+id = "inspect"
+status = "beta"
+status_scope = "Scan comparisons against the reference model"
+known_gaps = [{ text = "No scan overlays in the preview", node = "RPT.MODEL" }]
+namespaces = ["project", "view"]
+forbidden_classes = ["S1"]
+panels = ["view.viewport", "report.preview"]
+layout = "report.default"
+templates = ["0193a5b0-7c1e-7d2a-9f00-3b5c6d7e8f91", "0193a5b0-7c1e-7d2a-9f00-3b5c6d7e8f90"]
+
+[defaults]
+"ui.show_tips" = false
+
+[branding]
+name = "placeholder-inspect"
+icon = "placeholder-inspect-icon"
+internal = true

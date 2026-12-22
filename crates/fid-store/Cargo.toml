@@ -36,6 +36,14 @@ rustix = { version = "1", features = ["fs", "system"] }
 # `GetFileInformationByHandle`, which stable std does not expose; safe wrapper, no `unsafe` here.
 # Already in the lock through cap-std and fid-bus.
 winx = "0.36"
+# The `ProgramData` folder from the system (`SHGetKnownFolderPath`) and not from the environment, which
+# a caller controls: the machine settings there decide what is approved. Safe wrapper, no `unsafe` here.
+# Apache-2.0 OR MIT; its only dependency, windows-sys 0.61, is already in the lock.
+known-folders = "1.4"
+# The computer's name from the system (`GetComputerNameExW`) and not from `COMPUTERNAME`: the project lock
+# is taken over by name. Safe wrapper that gives an error and does not panic. Unlicense OR MIT; in the lock
+# already.
+winapi-util = "0.1.11"
 
 [features]
 # Compiles the commit probe hook (`txn::CommitProbe`) used by the fault-injection tests. Enabled

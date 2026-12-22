@@ -11,12 +11,10 @@ repository.workspace = true
 # fid-geo-types (the GEO.TYPES PointCloud with its normals and bounding box, and the Mesh that
 # SCAN.POLY.SURF.STITCH builds), fid-geo-index
 # (the GEO.INDEX.KDTREE radius query for the 2h neighbourhoods and its pinned squared
-# distance) and fid-num (the KRN.NUM.LA.EIG symmetric eigensolver, `sqrt`, `cos` and the
-# total-order maximum), and fid-fit for the exact-sign orient2d/incircle predicates of
-# KRN.MZ.VOR (SCAN.POLY.SURF.FAN; the only implementation until KRN.NUM.PRED exists).
+# distance) and fid-num (the KRN.NUM.LA.EIG symmetric eigensolver, `sqrt`, `cos`, the total-order
+# maximum, and the exact orient2d and incircle of KRN.NUM.PRED for SCAN.POLY.SURF.FAN).
 # SCAN.POLY.MULTI.OVLP adds no dependency (fid-geo-index radius queries, GEO.TYPES clouds).
 [dependencies]
-fid-fit = { path = "../fid-fit" }
 fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-num = { path = "../fid-num" }
