@@ -117,6 +117,8 @@ All 12 cases with 1,000 points each, default limit and tolerances, clean and wit
 
 **402 random scans** (2026-12-22): a box of 60 x 40 x 20 mm, a stepped turned part with 64 facets (its turn about the axis locked) and a plate of 100 x 60 x 1.5 mm, meshes as the reference, about 1,000 to 200,000 points on a grid that reaches the edges and corners or at random, 0 to 20 µm of noise, every third with a bump of 0.3 mm, turned by up to 0.01 rad and moved by up to 0.5 mm, single precision as in an STL file, default limit and tolerances. All 771 fits end `ok`, after 14 steps at most, 6 on average. The largest distance of a point from its true place, scans without a bump: 0.9 nm without noise, 0.6 µm with 1 µm, 1.7 µm with 5 µm and 5.1 µm with 20 µm; the turned part, whose facets cannot follow the locked turn, 0.55 µm without noise. With the bump, which pulls the fit, 7.7 µm. The scans are made up, not measured.
 
+**504 more with a bump of 0.02 to 0.45 mm** on each, 4 or 10 mm in radius, the parts turned by 0.5 degrees and moved by up to 0.6 mm, because the solver before this decision ended `not_converged` on such a block: all 966 fits end `ok`, after 13 steps at most. The bump pulls a place by up to 39 µm.
+
 **Against the independent answers** (suite `ors-aln` 0.3.0, test not yet in the repository), default limit and tolerances: all 18 runs end `ok`. The suite allows 1e-8, and the errors are below a hundred-thousandth of that:
 
 | Case | Plane: steps | shift (m) | turn (rad) | Point: steps | shift (m) | turn (rad) |
