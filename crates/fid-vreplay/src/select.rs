@@ -116,6 +116,44 @@ pub const NO_KERNEL_MANIFEST: Digest = Digest::from_bytes([
     0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41,
     0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
 ]);
+/// Schema versions of an entry that are read, and the members of its header, its manifests and its command, in byte
+/// order. A test compares them with `schema/entry.schema.json`: this crate does not link the journal.
+pub const ENTRY_VERSIONS: [f64; 2] = [1.0, 2.0];
+pub const HEADER_MEMBERS: [&str; 19] = [
+    "agent_coedited",
+    "ai_assistance",
+    "branch",
+    "command",
+    "hash",
+    "head_move",
+    "human_assertion",
+    "kind",
+    "logical_parent",
+    "manifests",
+    "prev",
+    "principal",
+    "reason_commit",
+    "schema_version",
+    "seq",
+    "session",
+    "stream",
+    "time",
+    "upgrade",
+];
+pub const MANIFESTS_MEMBERS: [&str; 2] = ["kernel", "registry"];
+pub const COMMAND_MEMBERS: [&str; 11] = [
+    "algorithms",
+    "args_commit",
+    "class",
+    "determinism",
+    "event_sources",
+    "events_commit",
+    "id",
+    "inputs",
+    "major",
+    "outputs",
+    "seed",
+];
 /// Most ResultRecords in a package.
 pub const MAX_RECORDS: usize = 1_000_000;
 /// Most entries in a segment.
@@ -797,6 +835,17 @@ fn payload_args(m: &str, payload: Option<&CValue>, args_commit: &Digest) -> Resu
     Ok(Some(if same { Ok(Arc::new(args)) } else { Err(()) }))
 }
 
+/// Refuses a member that this reader does not know: it may say what the entry is worth (D-128), so it is not
+/// passed over.
+fn known(index: usize, at: &str, o: &BTreeMap<String, CValue>, members: &[&str]) -> Result<(), SelectError> {
+    match o.keys().find(|k| !members.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) => {
+            Err(bad(SEGMENT_PATH, "unknown_member", format!("line {index}: {at}{k:?} is not known to this program")))
+        }
+    }
+}
+
 fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     let m = SEGMENT_PATH;
     if line.len() > MAX_LINE_BYTES {
@@ -818,9 +867,17 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     let header = get(m, o, "header", "shape")?;
     let h = as_obj(m, header, "header")?;
     match h.get("schema_version") {
-        Some(CValue::Num(x)) if *x == 1.0 => {}
-        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not 1"))),
+        Some(CValue::Num(x)) if ENTRY_VERSIONS.contains(x) => {}
+        Some(CValue::Num(x)) => {
+            return Err(bad(
+                m,
+                "entry_version",
+                format!("line {index}: schema_version {x}, which this program does not know"),
+            ))
+        }
+        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not a number"))),
     }
+    known(index, "", h, &HEADER_MEMBERS)?;
     let hash = get_digest(m, h, "hash", "shape")?;
     let mut without = h.clone();
     without.remove("hash");
@@ -828,12 +885,14 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
         return Err(bad(m, "entry_hash_mismatch", format!("line {index}")));
     }
     let manifests = as_obj(m, get(m, h, "manifests", "shape")?, "manifests")?;
+    known(index, "manifests.", manifests, &MANIFESTS_MEMBERS)?;
     let kernel = get_digest(m, manifests, "kernel", "shape")?;
     let kind = get_str(m, h, "kind", "shape")?;
     let command = match kind {
         "session_header" | "principal_upgrade" | "head_move" => None,
         "command" => {
             let c = as_obj(m, get(m, h, "command", "shape")?, "command")?;
+            known(index, "command.", c, &COMMAND_MEMBERS)?;
             let determinism_n = match get_str(m, c, "determinism", "shape")? {
                 "D0" | "D1" | "D2" | "D3" => false,
                 "N" => true,
