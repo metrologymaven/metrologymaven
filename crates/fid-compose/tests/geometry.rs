@@ -384,7 +384,7 @@ fn lengths_in_a_scaled_frame_are_those_of_the_part() {
         (0..11).map(|i| CValue::Arr(vec![CValue::Num(f64::from(i) * 0.001), CValue::Num(0.0), CValue::Num(0.0)]));
     let given = [("name", s("P")), ("points", CValue::Arr(rows.collect()))];
     let element = id(&ok(&mut t, "geo.create_point_set", &given), "element");
-    let mut scaled = |t: &mut Track, name: &str, parent: &str, scale: &str| {
+    let scaled = |t: &mut Track, name: &str, parent: &str, scale: &str| {
         let made = [("name", s(name)), ("parent", s(parent)), ("scale", s(scale)), ("translation", at("0", "mm"))];
         ok(t, "geo.create_frame", &made);
     };
