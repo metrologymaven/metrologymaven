@@ -368,3 +368,45 @@ pub fn area(m: &Mesh) -> f64 {
         })
         .sum()
 }
+
+// ------------------------------------------------------------------ the edge plate
+
+/// A 200 mm by 100 mm plate at z = 0 whose edge `e2` runs along y at x = 100 mm.
+pub fn plate_body() -> Body {
+    let corners = [[-0.1, -0.05, 0.], [0.1, -0.05, 0.], [0.1, 0.05, 0.], [-0.1, 0.05, 0.]];
+    let mut b = BodyBuilder::new([9; 16]);
+    let v: Vec<usize> =
+        corners.iter().enumerate().map(|(i, p)| b.add_vertex(*p, Some(&format!("v{}", i + 1)))).collect();
+    let up = [0., 0., 1.];
+    let along = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.]];
+    let coedges = (0..4)
+        .map(|i| {
+            let frame = Frame { origin: corners[i], axis: up, ref_dir: along[i] };
+            let curve = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+            let length = if i % 2 == 0 { 0.2 } else { 0.1 };
+            let e = b.add_edge(Some(curve), v[i], v[(i + 1) % 4], [0., length], Some(&format!("e{}", i + 1)));
+            b.add_coedge(e, Sense::Same, None, None)
+        })
+        .collect();
+    let outer = b.add_loop(coedges, true, None);
+    let frame = Frame { origin: [0.; 3], axis: up, ref_dir: [1., 0., 0.] };
+    let plane = SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap();
+    let face = b.add_face(plane, Sense::Same, vec![outer], Some("top"));
+    b.add_shell(vec![face], false);
+    b.build().unwrap()
+}
+
+/// A mesh fixture of SCAN.EDGE.MESHBND, in the frame `FRAME`.
+pub fn edge_fixture(name: &str) -> Mesh {
+    let path = format!("{}/../../fixtures/scan/{name}/mesh.txt", env!("CARGO_MANIFEST_DIR"));
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        match words[0] {
+            "v" => points.push([1, 2, 3].map(|k| words[k].parse::<f64>().unwrap())),
+            "t" => triangles.push([1, 2, 3].map(|k| words[k].parse::<u64>().unwrap())),
+            _ => {}
+        }
+    }
+    Mesh::from_points(FRAME, &points, &triangles).unwrap()
+}

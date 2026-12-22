@@ -121,6 +121,14 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             }
         }
     }
+    if matches!(key, "upper" | "lower") {
+        // Tolerances can be zero or below.
+        let digits = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let Some(unit @ Unit::Length(_)) = Unit::from_symbol(s.get(digits.len()..).unwrap_or("")) else {
+            return Err(bad());
+        };
+        return Ok(AuthoredQuantity::parse(digits.trim(), unit).map_err(|_| bad())?.si());
+    }
     if matches!(
         key,
         "resolution"
@@ -161,6 +169,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             | "corridor"
             | "min"
             | "max"
+            | "search_radius"
     ) {
         return Ok(AuthoredLength::parse_str(s).map_err(|_| bad())?.metres);
     }

@@ -81,7 +81,7 @@ The edge comparison command: given a nominal edge, actual data and an alignment,
 ## Open questions
 
 - Values on wrapped or rounded edges depend on D-028; until it is decided, only the mesh free-boundary method is available and the command rejects other method IDs with `scan.edge.unknown_method`.
-- As built: `compare.edge_trim@1` exists (`fid-scan-edge` `dev`, `fid-scan-cmd` `edge.rs`, tests `tests/edge.rs`); AC-1, AC-2, AC-4 and AC-5 pass. The leaf is not flagged built: `compare.edge_create_points@1` (REQ-005, AC-3) waits for the comparison points of SCAN.CMP.CPT, which is blocked by the conflict recorded there.
+- As built: `compare.edge_trim@1` exists (`fid-scan-edge` `dev`, `fid-scan-cmd` `edge.rs`, tests `tests/edge.rs`); AC-1, AC-2, AC-4 and AC-5 pass. `compare.edge_create_points@1` is in `fid-scan-cpt`, and AC-3 passes in its tests, but it is not composed, for the reasons in SCAN.CMP.CPT, so the leaf is not flagged built.
 - As built: the nominal edge is named by `nominal` (the CAD body), `face` and `edges` (labels with commas between). Every registered method is accepted; without one SCAN.EDGE.EST.DEFS decides. The slab half-width is half the station spacing unless given.
 - As built: the first and last station of an open edge lie on corners of the part, where the exact cut of a mesh finds nothing if an alignment moves the corner by a rounding error; such a station is `NO_MATCH`.
 

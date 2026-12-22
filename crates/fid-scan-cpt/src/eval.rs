@@ -1,0 +1,333 @@
+//! Evaluation: value, uncertainty, decision and the record of every point.
+use super::*;
+use fid_gdt::chars::dprof::Branch;
+use fid_gdt::chars::interp::{requires_provisional_label, Interpreted};
+use fid_gdt::chars::model::Wire;
+use fid_gdt::chars::record::{
+    AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, ResultRecord, ResultRecordBuilder,
+    RunId, Uncertainty,
+};
+use fid_gdt::resolve::{resolve_chain, CharacteristicRef, CHAR_SCHEMA};
+use fid_gps::resolve::Resolution;
+use fid_kdec::eval::DEFAULT_WARN_RATIO;
+use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, RuleId, RuleRef, Tolerance};
+use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
+use fid_num::kdec::Decimal;
+use fid_scan_cmd::{Element, Record};
+
+const UNIT: &str = "si:m";
+/// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
+const EDGE_ALGORITHM: &str = "scan.edge.edev@1.0.0";
+
+pub(crate) struct Item {
+    pub char: CharId,
+    /// The element that holds the latest result: the characteristic's own ID.
+    pub element: Uuid,
+    pub position: [f64; 3],
+    pub value: Option<f64>,
+    /// All but the journal entry.
+    pub record: Option<ResultRecordBuilder<Interpreted>>,
+    pub outcome: String,
+    pub reason: Option<String>,
+    /// The record with an empty journal entry.
+    pub trial: Option<ResultRecord>,
+}
+pub(crate) struct Evaluated {
+    pub run: RunId,
+    pub inputs: Vec<(Uuid, Digest)>,
+    pub items: Vec<Item>,
+}
+
+fn optional(v: Option<f64>) -> CValue {
+    v.map_or(CValue::Null, CValue::Num)
+}
+
+impl Item {
+    /// What a label reads.
+    pub fn latest(&self, record: Option<Digest>) -> CValue {
+        obj([
+            ("char", text(self.char.as_str())),
+            ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
+            ("record", record.map_or(CValue::Null, |d| text(d.as_str()))),
+            ("value", optional(self.value)),
+        ])
+    }
+    fn row(&self) -> BTreeMap<String, CValue> {
+        let reason = self.reason.as_deref().map_or(CValue::Null, text);
+        [
+            ("char", text(self.char.as_str())),
+            ("decision", text(&self.outcome)),
+            ("reason", reason),
+            ("value", optional(self.value)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
+    }
+    /// For the event: the record cannot name its own entry, so the one with an empty entry stands for it.
+    pub fn journalled(&self) -> CValue {
+        let mut row = self.row();
+        let trial = self.trial.as_ref().map_or(CValue::Null, |r| text(r.digest().as_str()));
+        row.insert("record_without_entry".into(), trial);
+        CValue::Obj(row)
+    }
+}
+
+impl Evaluated {
+    pub fn report(&self, records: &[ResultRecord]) -> CValue {
+        let mut made = records.iter();
+        let rows = self.items.iter().map(|item| {
+            let mut row = item.row();
+            let record = if item.record.is_some() { made.next() } else { None };
+            row.insert("record".into(), record.map_or(CValue::Null, |r| text(r.digest().as_str())));
+            if let Some(r) = record {
+                row.insert("evaluation_basis".into(), text(r.evaluation_basis().wire()));
+                row.insert("interpretation".into(), text(r.interpretation().as_str()));
+                row.insert("provisional".into(), CValue::Bool(requires_provisional_label(r)));
+                row.insert("uncertainty".into(), text(r.uncertainty().class().wire()));
+            }
+            CValue::Obj(row)
+        });
+        let rows = CValue::Arr(rows.collect());
+        obj([("points", rows), ("run", text(self.run.as_str())), ("unit", text(UNIT))])
+    }
+}
+
+/// The built-in rule a reference names, ready to run.
+pub(crate) fn rule(r: &RuleRef) -> Result<DecisionRule> {
+    if matches!(r.id, RuleId::GuardBand { r: None }) {
+        return Err(Error::Decision("the guard band has no width factor".into()));
+    }
+    Catalog::builtin().and_then(|c| c.resolve(r)).map_err(|e| Error::Decision(e.to_string()))
+}
+
+pub(crate) fn vector(v: Option<&CValue>) -> Option<[f64; 3]> {
+    let Some(CValue::Arr(a)) = v else { return None };
+    let v: Vec<f64> = a.iter().filter_map(|x| if let CValue::Num(x) = x { Some(*x) } else { None }).collect();
+    v.try_into().ok()
+}
+pub(crate) fn station(r: &Record, index: u64) -> Option<&BTreeMap<String, CValue>> {
+    let Some(CValue::Arr(rows)) = r.get("stations") else { return None };
+    match rows.get(usize::try_from(index).ok()?) {
+        Some(CValue::Obj(o)) => Some(o),
+        _ => None,
+    }
+}
+
+/// A point with the name of its chain's characteristic, its measurand and its algorithm.
+struct Asked {
+    id: CharId,
+    element: Uuid,
+    digest: Digest,
+    point: Point,
+}
+impl Asked {
+    fn characteristic(&self) -> &'static str {
+        if matches!(self.point.source, Source::Thickness { .. }) {
+            "thickness"
+        } else {
+            "deviation"
+        }
+    }
+    fn measurand(&self) -> String {
+        match &self.point.source {
+            Source::Surface { kind, .. } => format!("deviation(comparison_point, {kind})"),
+            Source::Edge { station, component, .. } => {
+                format!("deviation(edge station {station}, {})", component.as_str())
+            }
+            Source::Thickness { point, .. } => format!("thickness(field point {point})"),
+        }
+    }
+}
+
+fn chain(id: &CharId, characteristic: &str) -> Result<CharacteristicRef> {
+    let doc = obj([
+        ("char", text(id.as_str())),
+        ("characteristic", text(characteristic)),
+        ("modifiers", CValue::Arr(Vec::new())),
+        ("override", CValue::Null),
+        ("schema", text(CHAR_SCHEMA)),
+    ]);
+    CharacteristicRef::parse(&canonical(&doc)?).map_err(Error::Chain)
+}
+
+/// A place on the surface, by its index among the points asked for, and the direction of its value.
+type Probed = (usize, fid_scan_cmd::Probe, [f64; 3]);
+/// Values and what they were read from, in the order of `asked`.
+type Read = (Vec<(Option<f64>, String, Vec<Digest>)>, Vec<(Uuid, Digest)>);
+
+fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
+    let mut inputs = Vec::new();
+    let mut probes: BTreeMap<[u8; 16], Vec<Probed>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (i, q) in asked.iter().enumerate() {
+        out.push(match &q.point.source {
+            Source::Surface { frame, probe, along, .. } => {
+                probes.entry(frame.to_bytes()).or_default().push((i, *probe, *along));
+                (None, Project::probe_algorithm().to_owned(), vec![q.digest])
+            }
+            Source::Edge { comparison, digest, station: at, component } => {
+                let stale = || Error::Stale(comparison.to_string());
+                let r = p.record(*comparison, "edge_comparison").filter(|r| r.digest() == *digest).ok_or_else(stale)?;
+                let row = station(r, *at).ok_or_else(stale)?;
+                let value = match row.get(component.as_str()) {
+                    Some(CValue::Num(v)) => Some(*v),
+                    _ => None,
+                };
+                inputs.push((*comparison, *digest));
+                (value, EDGE_ALGORITHM.to_owned(), vec![q.digest, *digest])
+            }
+            Source::Thickness { field, digest, point } => {
+                let stale = || Error::Stale(field.to_string());
+                let Some(Element::Thickness { field: f, .. }) = p.elements.get(field) else { return Err(stale()) };
+                let scalar = p.scalar(*field).filter(|s| s.digest == *digest).ok_or_else(stale)?;
+                let i = usize::try_from(*point).map_err(|_| stale())?;
+                let valid = scalar.status.get(i).ok_or_else(stale)?.as_str() == "VALID";
+                // A ball held back by an edge is smaller than the wall is thick there (D-095).
+                let limited = scalar.marked.is_some_and(|m| m.get(i) == Some(&true));
+                let value = scalar.values.get(i).copied().filter(|_| valid && !limited);
+                inputs.push((*field, *digest));
+                (value, f.provenance().definition.method().to_owned(), vec![q.digest, *digest])
+            }
+        });
+    }
+    if probes.is_empty() {
+        if a.has("actual") || a.has("alignment") {
+            return Err(Error::Parameter("actual"));
+        }
+        inputs.sort();
+        inputs.dedup();
+        return Ok((out, inputs));
+    }
+    let actual = a.id("actual")?;
+    let alignment = if a.has("alignment") { Some(a.id("alignment")?) } else { None };
+    let mut read = Vec::new();
+    for id in [Some(actual), alignment].into_iter().flatten() {
+        let e = p.elements.get(&id).ok_or(Error::Parameter("actual"))?;
+        read.push((id, e.digest()));
+    }
+    for (frame, group) in probes {
+        let list: Vec<_> = group.iter().map(|g| g.1).collect();
+        let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
+        for ((i, _, along), v) in group.into_iter().zip(found) {
+            if let Some(slot) = out.get_mut(i) {
+                slot.0 = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);
+                slot.2.extend(read.iter().map(|r| r.1));
+            }
+        }
+    }
+    inputs.extend(read);
+    inputs.sort();
+    inputs.dedup();
+    Ok((out, inputs))
+}
+
+pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -> Result<Evaluated> {
+    let branch = Branch::for_principal(who);
+    let mut asked: Vec<Asked> = Vec::new();
+    for element in a.ids("points")? {
+        let name = element.to_string();
+        let id = CharId::parse(&name).ok_or_else(|| Error::NotAPoint(name.clone()))?;
+        let stored = s.gdt.get(branch, &id).ok_or(CharError::NotFound)?;
+        let c = stored.characteristic();
+        let point = Point::of(&c.parts().kind).ok_or(Error::NotAPoint(name))?;
+        if asked.iter().any(|q| q.id == id) {
+            return Err(RecordError::DuplicateResult.into());
+        }
+        asked.push(Asked { id, element, digest: hash(&canonical(&c.to_value())?), point });
+    }
+    if asked.is_empty() {
+        return Err(Error::Parameter("points"));
+    }
+    // The governing spec and the operator chain come first: without them nothing is measured.
+    let mut resolved = Vec::new();
+    for q in &asked {
+        let r = chain(&q.id, q.characteristic())?;
+        match resolve_chain(&s.gdt.specs, &s.gdt.dprof, who, &r, env.table).map_err(Error::Chain)? {
+            Resolution::Resolved(r) => resolved.push(r),
+            other => return Err(Error::NoChain(other.outcome())),
+        }
+    }
+    let (values, inputs) = read(&s.project, a, &asked)?;
+    let run = match a.string("run") {
+        Ok(r) => r.to_owned(),
+        // One run per set of measured data.
+        Err(_) => {
+            let bytes: Vec<u8> = inputs.iter().flat_map(|(_, d)| d.to_bytes()).collect();
+            let digest = hash(&bytes);
+            format!("scan-{}", digest.as_str().trim_start_matches("sha256:"))
+        }
+    };
+    let run = RunId::parse(&run)?;
+    let mut items = Vec::new();
+    for ((q, chain), (value, algorithm, digests)) in asked.into_iter().zip(resolved).zip(values) {
+        let mut item = Item {
+            char: q.id.clone(),
+            element: q.element,
+            position: q.point.position,
+            value,
+            record: None,
+            outcome: "NOT_DECIDABLE".into(),
+            reason: Some("no_match".into()),
+            trial: None,
+        };
+        let Some(value) = value else {
+            items.push(item);
+            continue;
+        };
+        if s.results.is_taken(who, &run, &q.id, None) {
+            return Err(RecordError::DuplicateResult.into());
+        }
+        let statement = match env.statements.get(&q.id) {
+            Some(s) => s.clone(),
+            None => {
+                let mut parts = StatementParts::new(EvidenceClass::Uec0);
+                parts.uec0_reason = Some(Uec0Reason::UMissing);
+                UncertaintyStatement::new(parts).map_err(|e| Error::Decision(e.to_string()))?
+            }
+        };
+        let decision = match &q.point.decision_rule {
+            None => None,
+            Some(r) => {
+                let tolerance = Tolerance {
+                    lsl: Some(point::decimal(q.point.lower)?),
+                    usl: Some(point::decimal(q.point.upper)?),
+                    unit: UNIT.to_owned(),
+                };
+                let failed = |e: &dyn fmt::Display| Error::Decision(e.to_string());
+                let input = EvalInput {
+                    value,
+                    statement: &statement,
+                    tolerance: &tolerance,
+                    rule: &rule(r)?,
+                    warn_ratio: Decimal::parse(DEFAULT_WARN_RATIO).map_err(|e| failed(&e))?,
+                };
+                Some(decide(&input).map_err(|e| failed(&e))?.decision().clone())
+            }
+        };
+        let missing = || Error::NoChain("UNRESOLVED");
+        let row = env.table.and_then(|t| t.get(chain.row().as_str())).ok_or_else(missing)?;
+        let wrong = |e| Error::Chain(CommandError::Spec(e));
+        let gs = s.gdt.specs.require_governing_spec(who, q.id.as_str(), &s.gdt.dprof).map_err(wrong)?;
+        let profile = s.gdt.dprof.resolve(branch, gs.defaults_profile()).map_err(|e| wrong(e.into()))?;
+        let record = ResultRecordBuilder::new(run.clone(), q.id.clone())
+            .measurand(Measurand::parse(&q.measurand())?)
+            .evaluation_basis(EvaluationBasis::Points)
+            .value(Quantity::new(value, UNIT)?)
+            .uncertainty(Uncertainty::of(&statement))
+            .bind_decision(q.point.decision_rule.as_ref(), decision)
+            .spec(gs.clone())
+            .algorithm(AlgorithmRef::parse(&algorithm)?)
+            .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
+            .input_digests(InputDigests::new(digests)?)
+            .resolved(&chain)
+            .interpretation(&[row], Some(profile.doc()), env.register);
+        let trial = record.clone().journal_entry(Digest::TOMBSTONE).finish()?;
+        item.outcome = trial.decision().outcome().to_owned();
+        item.reason = trial.decision().reason().map(str::to_owned);
+        item.record = Some(record);
+        item.trial = Some(trial);
+        items.push(item);
+    }
+    Ok(Evaluated { run, inputs, items })
+}

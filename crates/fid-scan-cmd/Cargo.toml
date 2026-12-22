@@ -19,6 +19,7 @@ fid-dep = { path = "../fid-dep" }
 fid-fit-cmd = { path = "../fid-fit-cmd" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 fid-scan-cloud = { path = "../fid-scan-cloud" }

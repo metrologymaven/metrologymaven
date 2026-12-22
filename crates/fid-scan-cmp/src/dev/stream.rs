@@ -48,12 +48,12 @@ impl OrientedCloud {
         let index = PointTree::build(&points, 1).map_err(|_| CloudError::Index)?;
         Ok(Self { frame: cloud.frame(), points, normals, index })
     }
-    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<DevResult, PointError> {
+    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<AtFoot, PointError> {
         let hits = self.index.knn(&self.points, *p, 1).map_err(|_| PointError::Inconsistent)?;
         let hit = hits.first().ok_or(PointError::Inconsistent)?;
         let distance = fid_num::f::sqrt(hit.dist2).map_err(|_| PointError::NonFinite)?;
         if distance > params.max_distance {
-            return Ok(DevResult::NoMatch(NoMatchReason::BeyondDistance));
+            return Ok((DevResult::NoMatch(NoMatchReason::BeyondDistance), None));
         }
         let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
         let n = *self.normals.get(hit.index as usize).ok_or(PointError::Inconsistent)?;

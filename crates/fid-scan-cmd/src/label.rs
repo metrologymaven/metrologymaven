@@ -1,7 +1,7 @@
 //! Extremes of a field and deviation labels (spec nodes `SCAN.CMP.EXTR` and `SCAN.CMP.LABEL`).
 //!
 //! A label holds the value of the field point it reads, copied bit for bit, with the field and its
-//! digest. A label on a comparison point needs `SCAN.CMP.CPT`, which is not built.
+//! digest. A label on a comparison point holds its latest result (`fid-scan-cpt` keeps it).
 use super::*;
 use fid_geo_index::PointTree;
 use fid_geo_types::PointBuffer;
@@ -17,7 +17,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         id: "compare.point_add_label",
         title: "Label the value of a field at a position",
-        fields: &[("source", "id"), ("at", "numbers"), ("snap?", "number")],
+        fields: &[("source", "id"), ("at?", "numbers"), ("snap?", "number")],
     },
     Spec {
         id: "compare.point_add_labels_extremes",
@@ -49,7 +49,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
 }
 
 /// The points a field has one row for: those of a cloud or the vertices of a mesh.
-fn points(p: &Project, source: Uuid, rows: usize) -> Result<&PointBuffer> {
+pub(super) fn points(p: &Project, source: Uuid, rows: usize) -> Result<&PointBuffer> {
     let points = match p.elements.get(&source) {
         Some(Element::Cloud(c)) => c.data.buffer(),
         _ => p.mesh(source).map_err(|_| missing())?.mesh().vertices(),
@@ -112,6 +112,24 @@ fn label_value(anchor: &[f64], field: Digest, hit: Option<(u64, f64)>) -> CValue
 
 fn label(p: &Project, a: &Args) -> Result<Pending> {
     let id = a.id("source")?;
+    if let Some(r) = p.record(id, point::POINT_RESULT) {
+        // It has one place and one value.
+        if a.has("at") || a.has("snap") {
+            return Err(invalid());
+        }
+        let member = |k: &str| r.get(k).cloned().ok_or_else(invalid);
+        let value = member("value")?;
+        let status = if value == CValue::Null { DevStatus::NoMatch } else { DevStatus::Valid };
+        let value = obj([
+            ("anchor", member("position")?),
+            ("point", CValue::Null),
+            ("source_digest", text(r.digest().as_str())),
+            ("status", text(status.as_str())),
+            ("value", value),
+        ]);
+        let outputs = vec![Record::element("label", id, value.clone())?];
+        return Ok(Pending { inputs: vec![id], outputs, report: value });
+    }
     let field = p.scalar(id).ok_or_else(missing)?;
     let at: [f64; 3] = a.numbers("at")?.try_into().map_err(|_| invalid())?;
     let snap = if a.has("snap") { a.num("snap")? } else { DEFAULT_SNAP };

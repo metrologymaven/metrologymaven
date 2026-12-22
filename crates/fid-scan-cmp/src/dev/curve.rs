@@ -30,10 +30,10 @@ impl CurveStation {
         self.frame
     }
 
-    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<DevResult, PointError> {
+    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<AtFoot, PointError> {
         let distance = dot(&sub(p, &self.point), &self.normal).abs();
         if distance > params.max_distance {
-            return Ok(DevResult::NoMatch(NoMatchReason::BeyondDistance));
+            return Ok((DevResult::NoMatch(NoMatchReason::BeyondDistance), None));
         }
         let foot = Foot { point: self.point, distance, side: Side::Normal(self.normal) };
         at_foot(p, normal, &foot, params, || {

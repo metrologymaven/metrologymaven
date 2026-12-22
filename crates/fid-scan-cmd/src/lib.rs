@@ -11,6 +11,7 @@ mod group;
 mod label;
 mod mesh;
 mod pair;
+mod point;
 mod poly;
 mod recompute;
 mod record;
@@ -19,7 +20,7 @@ mod scans;
 mod sect;
 mod select;
 mod thk;
-use args::{Args, Spec};
+pub use args::{cli as parse_flags, Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
     derive_id,
@@ -31,6 +32,7 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;
 pub use record::Record;
 pub use sect::Section;

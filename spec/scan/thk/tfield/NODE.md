@@ -76,7 +76,7 @@ The data side of thickness analysis: the `ThicknessField` element every thicknes
 
 ## Open questions
 
-- None.
+- As built: `compare.thickness_create_points@1` is in `fid-scan-cpt`; AC-3 passes in its tests. It is not composed, for the reasons in SCAN.CMP.CPT, so the leaf is not flagged built. The operator chain asked for is that of a characteristic `thickness`, and a point marked `edge_limited` has no value.
 
 ## Children
 

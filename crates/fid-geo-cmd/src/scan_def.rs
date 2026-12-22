@@ -92,6 +92,9 @@ fn quantity(name: &str) -> CValue {
         | "mu"
         | "normal"
         | "direction"
+        | "uv"
+        | "stations"
+        | "indices"
         | "rotation" => ("dimensionless", "1"),
         _ => ("length", "m"),
     };

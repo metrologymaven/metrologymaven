@@ -156,7 +156,9 @@ pub(super) fn face_set<'a>(
     }
     FaceSetTarget::new(body, frame, &faces).map_err(|_| invalid())
 }
-fn run_target<T>(
+/// The least share of a cloud that must have a normal, unless a command says otherwise.
+pub(super) const MIN_NORMALS: f64 = 0.95;
+pub(super) fn run_target<T>(
     p: &Project,
     id: Uuid,
     mask: Option<&[bool]>,
@@ -288,8 +290,13 @@ pub(super) fn surface_field(
         )
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
-    let field =
-        run_target(p, nominal, target_sel, is_actual, a.num("min_valid_normal_fraction").unwrap_or(0.95), |target| {
+    let field = run_target(
+        p,
+        nominal,
+        target_sel,
+        is_actual,
+        a.num("min_valid_normal_fraction").unwrap_or(MIN_NORMALS),
+        |target| {
             let provenance = FieldProvenance {
                 method,
                 max_distance_m: a.num("max_distance")?,
@@ -312,7 +319,8 @@ pub(super) fn surface_field(
                 &AtomicBool::new(false),
             )
             .map_err(|e| Error::with(e.code(), e.to_string()))
-        })?;
+        },
+    )?;
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let report = obj([
         ("valid", CValue::Num(stats.valid as f64)),

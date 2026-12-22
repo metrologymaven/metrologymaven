@@ -30,7 +30,7 @@ pub const SPEC: Spec = Spec {
 };
 
 /// The entity called `name`, which is an imported label or an ID as this program prints it.
-fn entity<'a>(mut ids: impl Iterator<Item = &'a TopologyId>, name: &str) -> Result<TopologyId> {
+pub(super) fn entity<'a>(mut ids: impl Iterator<Item = &'a TopologyId>, name: &str) -> Result<TopologyId> {
     let called = |id: &TopologyId| matches!(id, TopologyId::Imported(l) if l.as_str() == name);
     ids.find(|id| called(id) || id.to_string() == name)
         .cloned()

@@ -83,6 +83,12 @@ Comparison points (also called surface points or inspection points with toleranc
 
 - The boundary agreed at review is that SCAN owns comparison points and reports through GDT.CHAR; GDT.CHAR must accept a SCAN-owned definition payload through the QIF `Attributes` hook. Confirm when GDT.CHAR is expanded.
 - Corrected 2026-12-22: AC-1 and AC-2 asked for a conformance decision with UEC-0, which the maintainer note of 2026-11-21 in [UNC.DEC.EVAL](../../../unc/dec/eval/NODE.md) rules out; REQ-006 and AC-4 asked for a record without a value, which GDT.CHAR.RECORD refuses. The operator chain is that of the characteristic `deviation` (GDT.DIM.PTDEV).
+- As built: the crate `fid-scan-cpt` (services, because it needs `fid-gdt`) has `compare.point_create@1` and `compare.point_evaluate@1`; the geometry is in `fid-scan-cmp` (`deviation_vector`) and `fid-scan-cmd` (`point.rs`). AC-1 to AC-6 pass in `crates/fid-scan-cpt/tests/points.rs`, on the box as drawn and on a turned one, with the scan in a frame of its own.
+- As built: the leaf is not flagged built because `fid` cannot run the commands yet. The composed project holds no governing specs or characteristics (GDT.CHAR.SPEC and GDT.CHAR.MODEL.CMDS are not composed), and there is no operator table to load: the only row for `deviation` is a synthetic test row, and a real one needs the row workflow of GDT.RES. Without a row every evaluation is refused with `chain_not_resolved`.
+- As built: `compare.point_create@1` also takes `plan` (whose governing spec the point inherits), `nominal` (whose frame the coordinates are in) and `decision_rule`. `frame` is an alignment that places the axes in the frame of the nominal. A CAD face is read at `uv` whether or not that place is trimmed away.
+- As built: the deviation is a vector along the normal of the actual surface at its closest point; the value is its component along the nominal direction or the axis. `run` defaults to a name made from the digests of what was read, so the same data gives one record per point. The angle cutoff defaults to 45 degrees [unverified].
+- As built: a place where a hole was filled counts as not measured.
+- As built: the latest result of a point is kept in the scan project under the ID of the characteristic, for labels; results on the agent branch are not.
 
 ## Children
 
