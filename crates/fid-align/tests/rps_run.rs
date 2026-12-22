@@ -109,6 +109,41 @@ fn iterative_block_and_noisy_overconstraint() {
         assert_eq!(w.model.get(&uid(200)).unwrap().digest(), prior);
     }
 }
+/// The journal has a run below an alignment that counts as outdated only by the rules of today. The project
+/// opens, and a new run there is refused.
+#[test]
+fn a_recorded_run_opens_below_an_outdated_parent() {
+    let (mut w, data, mut p) = block(false);
+    let identity = |i: usize, parent: V| {
+        let rows = (0..16).map(|k| V::Num(if k % 5 == 0 { 1. } else { 0. })).collect();
+        let v = obj([
+            ("form", s("matrix4")),
+            ("order", s("row_major")),
+            ("length_unit", s("m")),
+            ("direction", s("data_to_reference")),
+            ("matrix", V::Arr(rows)),
+            ("parent", parent),
+        ]);
+        (uid(i), v)
+    };
+    for (i, parent) in [(100, V::Null), (101, key(100)), (102, key(101))] {
+        let (k, mut v) = identity(i, parent.clone());
+        if let (V::Obj(o), V::Null) = (&mut v, &parent) {
+            o.remove("parent");
+        }
+        w.run_solver(fid_align::SET_MATRIX, Some(k), &v, &Sources::default(), actor()).unwrap();
+    }
+    p.insert("parent".into(), key(102));
+    let mut then = w.clone();
+    then.run_rps(ITERATIVE, Some(uid(200)), &V::Obj(p.clone()), &data, actor()).unwrap();
+    let delete = obj([("alignment", key(100)), ("mode", s("re_parent"))]);
+    w.execute("align.delete_alignment@1", None, &delete).unwrap();
+    assert_eq!(w.model.get(&uid(102)).unwrap().status(), AlignmentStatus::Outdated);
+    let e = w.run_rps(ITERATIVE, Some(uid(200)), &V::Obj(p), &data, actor()).unwrap_err();
+    assert_eq!(e.code, "parent_unusable");
+    w.replay_rps(then.journal().last().unwrap(), &data).unwrap();
+    assert!(w.model.get(&uid(200)).is_some());
+}
 #[test]
 fn iterative_short_group_and_limit() {
     let (mut w, data, mut p) = block(false);

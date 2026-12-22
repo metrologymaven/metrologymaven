@@ -1436,6 +1436,9 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-dep",
+ "fid-filter",
+ "fid-fit",
+ "fid-geo-cad",
  "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
@@ -1623,8 +1626,10 @@ dependencies = [
  "fid-dec",
  "fid-fit",
  "fid-fit-cmd",
+ "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-nurbs",
  "fid-geo-ooc",
  "fid-geo-types",
@@ -1922,6 +1927,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-filter",
  "fid-fit",
  "fid-geo-cmd",
  "fid-project",
@@ -2603,6 +2609,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-ors-gen"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-num",
+ "fid-ors",
+ "fid-rdl",
+ "fid-rdl-gen",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-outreach"
 version = "0.0.1"
 dependencies = [
@@ -2916,9 +2934,11 @@ dependencies = [
  "fid-registry-build",
  "fid-report",
  "fid-report-forms",
+ "fid-report-out",
  "fid-scan-cmd",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
+ "fid-stats-cmd",
  "fid-store",
  "fid-surface",
  "fid-unc",
@@ -2998,6 +3018,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-chart-series",
  "fid-gdt",
  "fid-io-draw",
  "fid-io-reg",
@@ -3023,6 +3044,7 @@ dependencies = [
  "fid-canon",
  "fid-gdt",
  "fid-io-reg",
+ "fid-io-res",
  "fid-kdec",
  "fid-kunc",
  "fid-num",
@@ -3045,6 +3067,7 @@ dependencies = [
  "fid-kunc",
  "fid-num",
  "fid-project",
+ "fid-registry",
  "fid-report",
  "fid-report-pdf",
  "fid-store",
@@ -3176,7 +3199,6 @@ dependencies = [
 name = "fid-scan-poly"
 version = "0.0.1"
 dependencies = [
- "fid-fit",
  "fid-geo-index",
  "fid-geo-types",
  "fid-num",
@@ -3344,6 +3366,21 @@ version = "0.0.1"
 dependencies = [
  "fid-num",
  "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-stats-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-chart-series",
+ "fid-num",
+ "fid-registry",
+ "fid-report",
+ "fid-stats",
+ "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]

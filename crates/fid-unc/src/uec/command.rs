@@ -212,8 +212,8 @@ pub fn show_statement(ctx: &mut UecCtx<'_>, params: ShowParams) -> Result<Statem
 pub fn explain_result(ctx: &mut UecCtx<'_>, params: ExplainParams) -> Result<Explanation, UecError> {
     authorise(ctx.principal, &__fid_command_explain_result().def)?;
     let result = ctx.results.result(&params.result)?;
-    let statement = ctx.declarations.statement_of(&result)?;
-    explain(&result.id, &statement, params.top.unwrap_or(DEFAULT_TOP))
+    let in_force = ctx.declarations.in_force(&result)?;
+    explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))
 }
 
 fid_commands![declare_uncertainty, show_statement, explain_result];

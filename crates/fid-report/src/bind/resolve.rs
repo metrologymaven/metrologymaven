@@ -38,6 +38,8 @@
 use super::error::BindError;
 use super::journal::{EntityView, Evidence, HeadLookup, JournalReads, Lookup, LookupFault, StatementBytes};
 use super::model::{Binding, FieldId, JournalHead, Quantity, Ref, ValueBinding, BINDING_KEY};
+use crate::blocks::chart::{self, ChartPayload, ProvidedSeries, SeriesProviders, CHART_KIND_ID};
+use crate::blocks::view::{ViewPayload, VIEW_KIND_ID};
 use crate::doc::kind::PayloadError;
 use crate::doc::value::resolve_pointer;
 use crate::doc::{Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, ReportError, Text, Untrusted};
@@ -151,6 +153,8 @@ pub struct Resolved {
     kind: BlockKindId,
     refs: Vec<ResolvedRef>,
     values: Vec<ResolvedValue>,
+    chart_payload: Option<Box<ChartPayload>>,
+    pinned_view: Option<Box<ViewPayload>>,
 }
 
 impl Resolved {
@@ -166,6 +170,14 @@ impl Resolved {
     pub fn values(&self) -> &[ResolvedValue] {
         &self.values
     }
+    /// Authored options only. Series values never enter the resolver's layout.
+    pub fn chart_payload(&self) -> Option<&ChartPayload> {
+        self.chart_payload.as_deref()
+    }
+
+    pub(crate) fn pinned_view(&self) -> Option<&ViewPayload> {
+        self.pinned_view.as_deref()
+    }
 }
 
 /// A resolved block: the engine's typed view plus the kind's layout (structure without
@@ -174,14 +186,15 @@ impl Resolved {
 pub struct ResolvedBlock {
     view: Resolved,
     layout: CValue,
+    chart: Option<Box<ProvidedSeries>>,
 }
 
 impl ResolvedBlock {
     /// Refuses a layout holding a value ([`find_value`], `report.binding_has_value`):
-    /// values travel in [`Resolved::values`] only.
+    /// record values and chart series travel separately.
     pub(crate) fn new(view: Resolved, layout: CValue, text_rule: bool) -> Result<ResolvedBlock, BindError> {
         refuse_value(&layout, text_rule)?;
-        Ok(ResolvedBlock { view, layout })
+        Ok(ResolvedBlock { view, layout, chart: None })
     }
 
     pub fn view(&self) -> &Resolved {
@@ -190,6 +203,11 @@ impl ResolvedBlock {
 
     pub fn layout(&self) -> &CValue {
         &self.layout
+    }
+
+    /// The series at the requested journal head and its formatted label bindings.
+    pub fn chart(&self) -> Option<&ProvidedSeries> {
+        self.chart.as_deref()
     }
 }
 
@@ -344,6 +362,10 @@ pub(crate) fn refuse_value(v: &CValue, text_rule: bool) -> Result<(), BindError>
 pub trait BlockResolver {
     /// The kind it resolves.
     fn kind(&self) -> BlockKindId;
+    /// Only the chart resolver supplies a project-scoped series registry.
+    fn series_providers(&self) -> Option<&SeriesProviders> {
+        None
+    }
     /// Places the value bindings `report.bind_block@1` made (one per value field of each
     /// bound record, in reference order) into the kind's payload and returns the new
     /// payload object, without the `binding` key (the command writes it). Must be bounded
@@ -478,6 +500,18 @@ pub fn resolve_block(
     resolvers: &ResolverRegistry,
     journal: &dyn JournalReads,
 ) -> Result<ResolvedBlock, BindError> {
+    resolve_block_with_fmt(block, ctx, kinds, resolvers, journal, None)
+}
+
+pub(crate) fn resolve_block_with_fmt(
+    block: &Block,
+    ctx: &ResolveContext<'_>,
+    kinds: &KindRegistry,
+    resolvers: &ResolverRegistry,
+    journal: &dyn JournalReads,
+    fmt_ctx: Option<&crate::fmt::FmtContext<'_>>,
+) -> Result<ResolvedBlock, BindError> {
+    let is_chart = block.kind().as_str() == CHART_KIND_ID;
     let resolver = resolvers.get(block.kind())?;
     let payload = block.payload().value();
     let bound = is_bound(payload);
@@ -491,7 +525,18 @@ pub fn resolve_block(
     let fields = kind.value_fields(block.payload()).map_err(ReportError::InvalidBlockPayload)?;
     let values =
         fields.iter().map(|p| resolve_value(id, p, payload, &binding, &lookup)).collect::<Result<Vec<_>, _>>()?;
-    let view = Resolved { block: id, kind: block.kind().clone(), refs, values };
+    let chart_payload = if is_chart { Some(Box::new(ChartPayload::from_value(payload)?)) } else { None };
+    let pinned_view = if block.kind().as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(payload) {
+        Some(Box::new(ViewPayload::from_value(payload).map_err(ReportError::InvalidBlockPayload)?))
+    } else {
+        None
+    };
+    let view = Resolved { block: id, kind: block.kind().clone(), refs, values, chart_payload, pinned_view };
     let layout = resolver.resolve(&view, ctx, &lookup)?;
-    ResolvedBlock::new(view, layout, bound)
+    let mut result = ResolvedBlock::new(view, layout, bound)?;
+    if let Some(opts) = result.view().chart_payload() {
+        let series = chart::resolve::fetch(block, ctx, resolver.series_providers(), fmt_ctx, opts)?;
+        result.chart = Some(Box::new(series));
+    }
+    Ok(result)
 }

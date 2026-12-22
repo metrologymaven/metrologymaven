@@ -1,7 +1,7 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, ProjectParts};
+use crate::{compose::invariant, inspection::align::Poses, scan_mesh, ProjectParts};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -15,6 +15,7 @@ use fid_geo_cmd::{
     scan_def::{obj, text},
     valued, TreeEntry,
 };
+use fid_geo_frame::Rigid;
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
@@ -36,6 +37,10 @@ use std::{sync::Mutex, time::Duration};
 const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
+const SURFACE_CAD: &str = "compare.surface_cad@1";
+const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
+/// The points stay where they were measured.
+const NONE: &str = "none";
 const COLORMAP: &str = "view.set_colormap@1";
 
 /// The host can inspect and cancel a job through the native scheduler.
@@ -172,6 +177,7 @@ impl Host {
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
+            poses: BTreeMap::new(),
         };
         state.restore(view)?;
         Ok(state)
@@ -194,6 +200,7 @@ struct Command {
     id: String,
     write: bool,
     host: Option<Arc<Host>>,
+    poses: Arc<Poses>,
 }
 
 fn register(
@@ -201,10 +208,11 @@ fn register(
     parts: &ProjectParts,
     defs: Result<Vec<CommandDef>, DefError>,
 ) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs.map_err(|e| invariant(&format!("scan definition: {e}")))? {
         let id = format!("{}@{}", def.id, def.major);
         let write = def.effects.iter().any(|effect| effect == OPERATION);
-        set.register(def, Box::new(Command { id, write, host: parts.scan.clone() }))?;
+        set.register(def, Box::new(Command { id, write, host: parts.scan.clone(), poses: Arc::clone(&poses) }))?;
     }
     Ok(())
 }
@@ -264,6 +272,8 @@ struct Projection<'a> {
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
+    /// Poses of committed alignments, as bound by the call or its record.
+    poses: BTreeMap<Uuid, Rigid>,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -305,8 +315,10 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> =
-            ["cloud", "element", "actual", "reference"].iter().filter_map(|key| member(params, key)).collect();
+        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh"]
+            .iter()
+            .filter_map(|key| member(params, key))
+            .collect();
         if let Some(V::Arr(scans)) = member(params, "scans") {
             candidates.extend(scans);
         }
@@ -314,6 +326,10 @@ impl Projection<'_> {
         for value in candidates {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
+            if let Some(key) = scan_mesh::current(view, self.project.namespace, &handle)? {
+                bindings.insert(s.clone(), text(key.as_str()));
+                continue;
+            }
             let entity = EntityId::new(s)?;
             if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
                 continue;
@@ -330,8 +346,16 @@ impl Projection<'_> {
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
         for (handle, key) in bindings {
-            let V::Str(key) = key else { return Err(mismatch()) };
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
+            if let V::Arr(_) = key {
+                self.poses.insert(handle, scan_mesh::pose_of(key).ok_or_else(mismatch)?);
+                continue;
+            }
+            let V::Str(key) = key else { return Err(mismatch()) };
+            if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
+                self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
+                continue;
+            }
             let entity =
                 view.entity(&EntityId::new(key)?).filter(|e| e.kind == POINT_SET_VALUE_KIND).ok_or_else(mismatch)?;
             let frame = FrameRef::from_bytes(*id(entity.body, "frame")?.as_bytes());
@@ -375,6 +399,26 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// A bound pose maps the frame of the actual to that of the nominal, the two this call names.
+    fn placed(&mut self, params: &V) -> Result<(), HandlerError> {
+        let Some(V::Str(s)) = member(params, "alignment").filter(|v| **v != text(NONE)) else { return Ok(()) };
+        let handle = Uuid::parse(s).map_err(|_| invalid())?;
+        let Some(&pose) = self.poses.get(&handle) else { return Ok(()) };
+        let frame = |key: &str| -> Result<FrameRef, HandlerError> {
+            match self.project.elements.get(&id(params, key)?) {
+                Some(Element::Cloud(c)) => Ok(c.data.frame()),
+                Some(Element::Cad { frame, .. }) => Ok(*frame),
+                Some(Element::Mesh(m)) => Ok(m.frame()),
+                Some(Element::DerivedMesh(m)) => Ok(m.mesh().frame()),
+                _ => Err(invalid()),
+            }
+        };
+        let nominal = if member(params, "nominal").is_some() { "nominal" } else { "reference" };
+        let alignment = Element::Alignment { from: frame("actual")?, to: frame(nominal)?, pose };
+        self.project.elements.insert(handle, alignment);
+        Ok(())
+    }
+
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
         for (_, event) in view.project_events() {
             let body = event.body();
@@ -400,6 +444,13 @@ impl Projection<'_> {
             }
             if member(body, "result_digest") != Some(&digest(&result)?) {
                 return Err(mismatch());
+            }
+        }
+        // At the end, because an event before the deletion may use what it deleted.
+        for (_, event) in view.project_events() {
+            for gone in deleted_with(event.body()) {
+                self.project.elements.remove(&gone);
+                self.maps.remove(&gone);
             }
         }
         Ok(())
@@ -458,6 +509,7 @@ impl Projection<'_> {
     fn apply(&mut self, command: &str, params: &V, publish: bool, manifest: Option<&V>) -> Result<V, HandlerError> {
         self.poll()?;
         self.imported(params)?;
+        self.placed(params)?;
         let name = command.strip_suffix("@1").ok_or_else(invalid)?;
         let tool = name.replace('.', "_");
         let raw = encoded(params)?;
@@ -692,7 +744,90 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The results of a scan event and the alignment or frame of the project they were evaluated in.
+pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
+    if string(body, "domain").ok() != Some(DOMAIN) {
+        return Vec::new();
+    }
+    let Some(record) = member(body, "alignment") else { return Vec::new() };
+    let on = id(record, "alignment").or_else(|_| id(record, "frame"));
+    let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
+    outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
+fn deleted_with(body: &V) -> Vec<Uuid> {
+    let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
+    match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
+        Some(V::Arr(list)) => {
+            list.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None }).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What a call that places points is evaluated in.
+struct Evaluated {
+    /// The parameters with the alignment that applies, or `none`.
+    params: V,
+    bound: Option<(Uuid, Rigid)>,
+    record: V,
+}
+
 impl Command {
+    /// Which alignment applies (ALN.MODEL.ACTIVE REQ-003): the one that is given, else the active one of the
+    /// project. `none` leaves the points where they were measured. `None` for a command that places nothing.
+    fn evaluated(
+        &self,
+        host: &Host,
+        view: &dyn StateView,
+        params: &V,
+        ctx: &HandlerCtx,
+    ) -> Result<Option<Evaluated>, HandlerError> {
+        let asked = match member(params, "alignment") {
+            Some(V::Str(s)) => Some(s.as_str()),
+            Some(_) => return Err(invalid()),
+            None if self.id == SURFACE_CAD => None,
+            // Two scans of one setup share their frame. The active alignment would move only one of them.
+            None if self.id == SURFACE_ACTUAL => Some(NONE),
+            None => return Ok(None),
+        };
+        let with = |alignment: &str| {
+            let mut p = params.clone();
+            if let V::Obj(o) = &mut p {
+                o.insert("alignment".into(), text(alignment));
+            }
+            p
+        };
+        let handle = asked.filter(|s| *s != NONE).map(Uuid::parse).transpose().map_err(|_| invalid())?;
+        // An alignment that the host supplied never changes. One of the project is resolved at this head,
+        // also when an earlier comparison has bound it already.
+        if let Some(id) = handle.filter(|id| host.inputs.project.elements.contains_key(id)) {
+            let record = obj([("alignment", text(&id.to_string())), ("chosen", text("given"))]);
+            return Ok(Some(Evaluated { params: params.clone(), bound: None, record }));
+        }
+        let placed =
+            if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, id(params, "actual").ok())? };
+        Ok(Some(match placed {
+            Some(p) => Evaluated {
+                params: with(&p.id.to_string()),
+                bound: Some((p.id, p.pose)),
+                record: p.record(if handle.is_some() { "given" } else { "active" }),
+            },
+            None if handle.is_some() => return Err(refused("not_found: no such alignment or frame")),
+            None if asked.is_none() => {
+                return Err(refused(
+                    "no_active_alignment: set one with align set-active, or give --alignment <id> or none",
+                ))
+            }
+            None => Evaluated {
+                params: with(NONE),
+                bound: None,
+                record: obj([("alignment", V::Null), ("chosen", text(NONE))]),
+            },
+        }))
+    }
+
     fn dispatch(
         &self,
         view: &dyn StateView,
@@ -711,6 +846,7 @@ impl Command {
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
+                poses: BTreeMap::new(),
             }
         } else {
             host.project(view, ctx.cancel())?
@@ -725,9 +861,16 @@ impl Command {
             state.poll()?;
             return Ok((vec![], Some(report)));
         }
-        let bindings = state.bindings(view, params)?;
+        let mut bindings = state.bindings(view, params)?;
+        let evaluated = self.evaluated(host, view, params, ctx)?;
+        let params = evaluated.as_ref().map_or(params, |e| &e.params);
+        // An alignment is bound by its pose: a later change to it must not change what this
+        // comparison was computed with.
+        if let (Some(Evaluated { bound: Some((id, pose)), .. }), V::Obj(bound)) = (&evaluated, &mut bindings) {
+            bound.insert(id.to_string(), scan_mesh::pose_value(pose));
+        }
         state.bind(view, &bindings)?;
-        let result = state.apply(&self.id, params, !dry_run, None)?;
+        let mut result = state.apply(&self.id, params, !dry_run, None)?;
         let mut events = Vec::new();
         if self.write {
             let mut blobs = Vec::new();
@@ -776,9 +919,28 @@ impl Command {
                 ("command", text(&self.id)),
                 ("params", params.clone()),
                 ("bindings", bindings),
+                ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("result_digest", digest(&result)?),
             ]);
             events.push(Event::new(EventType::new(OPERATION)?, body));
+        }
+        // The report says what the points were placed with, after the digest that replay checks.
+        if let (Some(e), V::Obj(o)) = (&evaluated, &mut result) {
+            match o.get_mut("report") {
+                Some(V::Obj(report)) => report.insert("alignment".into(), e.record.clone()),
+                _ => o.insert("alignment".into(), e.record.clone()),
+            };
+        }
+        // Bins of a field say what the field was placed with, and whether that still holds.
+        if self.id == fid_scan_cmd::SURFACE_BIN {
+            let field = id(params, "field")?;
+            let of = |e: &Event| evaluated_in(e.body()).iter().any(|(result, _)| *result == field);
+            let made = view.project_events().iter().rev().find(|(_, e)| of(e));
+            if let (Some((_, e)), V::Obj(o)) = (made, &mut result) {
+                o.insert("alignment".into(), member(e.body(), "alignment").cloned().unwrap_or(V::Null));
+                let state = self.poses.state_of(view, ctx, field)?;
+                o.insert("alignment_state".into(), state.map_or(V::Null, text));
+            }
         }
         Ok((events, Some(result)))
     }

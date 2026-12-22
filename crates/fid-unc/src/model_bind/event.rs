@@ -227,11 +227,18 @@ impl ModelBindings {
         self.adopted.get(digest).map(String::as_str)
     }
 
-    /// Whether results under the model with this digest can be released: it is stored, and a person
+    /// Whether a person answers for the model with this digest, which a release needs: it is stored, and a person
     /// made it or adopted exactly this digest (REQ-UNC.MODEL.BIND-003).
     pub fn releasable(&self, models: &ModelStore, digest: &Digest) -> bool {
         let made_by = |kind| kind == AuthorKind::Human || self.adopted.contains_key(digest);
         models.by_digest(digest).is_some_and(|m| made_by(m.author_kind))
+    }
+
+    /// Whether results of `characteristic` under its binding can be released: a person answers for the
+    /// model ([`ModelBindings::releasable`]) and also chose the binding. A person's model can still be
+    /// connected wrongly by the map of an agent, so a release has to ask this and not only for the model.
+    pub fn binding_releasable(&self, models: &ModelStore, characteristic: &str) -> bool {
+        self.get(characteristic).is_some_and(|b| !b.is_proposal() && self.releasable(models, &b.model.digest))
     }
 
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
@@ -306,6 +313,20 @@ pub(super) fn foreign(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&
 /// Whether the map would evaluate several characteristics with the value of one of them.
 pub(super) fn mixes(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> bool {
     characteristics.len() > 1 && map.values().any(|p| matches!(p, Path::Of(c) if characteristics.contains(c)))
+}
+
+/// An input that would get the value of the same characteristic as another one. They would count as two
+/// measurements, and are one (D-089). Restoring does not check it, so that a project with an earlier binding
+/// stays readable; whoever evaluates a binding has to.
+pub(super) fn used_twice(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let source = |path: &Path| match path {
+        Path::Model => None,
+        // With several characteristics nothing else can be one of them (`mixes`).
+        Path::Own => Some(characteristics.first().map(|c| (*c).clone()).unwrap_or_default()),
+        Path::Of(c) => Some(c.clone()),
+    };
+    map.iter().find(|(_, path)| source(path).is_some_and(|s| !seen.insert(s))).map(|(input, _)| input.clone())
 }
 
 /// Which output of a model is for `characteristic` (its ID within the plan, which is all a model can

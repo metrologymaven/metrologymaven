@@ -83,6 +83,10 @@ Builds the form 3 table of an FAI, one row per ballooned characteristic in ballo
 ## Open questions
 
 - Using the latest result when a characteristic was measured several times in the run (rather than all results as sub-rows) is assumed; sub-rows would be a new major of the command.
+- **Not marked built (2026-12-22):** the command `report.generate_fai@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project FAI, balloon register and run snapshot adapter). The library functions and their tests exist.
+- **Earlier results of the run.** The row shows the latest result, the run and "supersedes n results". Its decision says how many earlier results were nonconforming, and the evidence lists each of them. Whether such a row may be accepted at all is for the quality system to say [unverified].
+- **Names on form 2.** The header record (`RPT.FORMS.HDR`) has no name for a material or process, so that column always shows "not provided" with the warning `report.fai_not_provided`. The record needs a field for it.
+- **Required header fields.** `detail_or_assembly`, `prepared_by` and `reviewed_by` show "not provided" and warn when the record has none. Whether a report without them may be exported is open.
 
 ## Children
 

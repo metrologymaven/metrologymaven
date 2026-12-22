@@ -1,0 +1,784 @@
+//! The one path from a solver command to an alignment of the project.
+//!
+//! Every command of [`COMMANDS`] resolves its inputs from [`Sources`], calls its solver and hands back
+//! a [`Solved`]. [`Workspace::run_solver`] wraps that in an alignment element, registers its
+//! dependencies and journals one event. The event holds the parameters, the digest of every input and
+//! the alignment itself, so a project can be opened without solving again:
+//!
+//! - [`Workspace::restore_run`] takes the alignment from the event;
+//! - [`Workspace::replay_run`] solves again and refuses an event that differs in one byte;
+//! - [`Workspace::rehydrate`] solves again when a read needs the residual report, which the event
+//!   names by digest only;
+//! - [`Workspace::recompute`] solves again with changed inputs and keeps the ID.
+//!
+//! Lengths are metres and angles radians here: the bus converts authored literals and journals them.
+
+mod bestfit;
+mod closed;
+mod elements;
+mod features;
+mod locks;
+mod pick;
+mod prealign;
+
+pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
+pub use elements::ELEMENTS_CMD;
+pub use features::FEATURES_CMD;
+pub use locks::LOCKS_CMD;
+pub use pick::{COARSE_WARNING, PICK_PAIRS};
+pub use prealign::{prealign, CandidateSet, PrealignParams, POOR_FIT, PREALIGN_ALGORITHM_ID, PREALIGN_CMD};
+
+use crate::{
+    element::{id_value, obj, parse_id, transform_from, transform_value},
+    rps_run::{Actor, Sources, ITERATIVE, VECTOR},
+    store::{ensure_room, store_new, usable_parent},
+    workspace::{
+        arr, field, graph, id, invalid, missing, optional, string, text, Doubt, EditError, Fields, Workspace, R,
+    },
+    AlgorithmId, AlignError, Alignment, AlignmentDiagnostics, AlignmentSolver, AlignmentStatus, ElementRef, InputRef,
+    ParamSet, PrincipalKind, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput,
+    SolverRegistry, Transform,
+};
+use fid_align_solve::{
+    constr::{Dof, DofLocks, LockFrameRef},
+    StopCriteria, STOP_CRITERIA_DECL,
+};
+use fid_canon::{to_canonical_bytes, CValue as V};
+use fid_dep::{EdgesSet, ElementState};
+use fid_geo_frame::{Frame, FrameId, FrameKind, FrameTree, Rigid};
+use fid_registry::{CommandDef, DefError};
+use fid_types::Digest;
+use fid_uuid::Uuid;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// The commands that go through [`Workspace::run_solver`], sorted.
+pub const COMMANDS: [&str; 9] = [
+    crate::RUN_321,
+    BESTFIT_CMD,
+    FEATURES_CMD,
+    ELEMENTS_CMD,
+    PICK_PAIRS,
+    crate::RUN_POINT_PAIRS,
+    PREALIGN_CMD,
+    LOCKS_CMD,
+    crate::SET_MATRIX,
+];
+
+/// Whether `command` goes through [`Workspace::run_solver`].
+pub fn is_run(command: &str) -> bool {
+    COMMANDS.contains(&command)
+}
+
+/// The namespace of report IDs: a report is named by its digest.
+const REPORTS: Uuid = Uuid::from_u128(0xd09ad52e_4b54_4820_a9d3_417ab2250c81);
+
+/// What a solver gets.
+pub(crate) struct Call<'a> {
+    pub p: &'a Fields,
+    pub sources: &'a Sources,
+    pub place: Place,
+}
+
+/// Where a run stands in the frames of the project. It is recorded with the run: a frame that moves
+/// later does not change what the run was.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    /// The parent alignment composed to the root; `None` without a parent.
+    pub parent: Option<Transform>,
+    /// The frame that the parameter `lock_frame`, `working_plane` or `rps_frame` names, in the root frame.
+    pub lock: Option<Transform>,
+}
+
+const LOCKS: FrameId = FrameId::from_bytes(*b"fid.align.locks1");
+
+impl Place {
+    pub fn start(&self) -> Transform {
+        self.parent.unwrap_or(Transform::IDENTITY)
+    }
+    /// The frame of the locks as a tree of its own, under `name`: the named frame, else that of the
+    /// parent.
+    pub fn frames(&self, name: &str) -> R<(FrameTree, LockFrameRef<'static>)> {
+        let mut tree = FrameTree::new();
+        let Some(to_parent) = self.lock.or(self.parent) else { return Ok((tree, LockFrameRef::Parent)) };
+        let parent = Some(tree.world());
+        let frame = Frame { id: LOCKS, name: name.into(), kind: FrameKind::User, parent, to_parent };
+        tree.insert(frame).map_err(|_| EditError::new("invalid_frame"))?;
+        Ok((tree, LockFrameRef::Id(LOCKS)))
+    }
+    fn to_value(self) -> V {
+        let shown = |t: Option<Transform>| t.map_or(V::Null, |t| transform_value(&t));
+        obj([("parent", shown(self.parent)), ("lock_frame", shown(self.lock))])
+    }
+    fn from_value(v: &V) -> R<Place> {
+        let V::Obj(o) = v else { return Err(invalid()) };
+        let read = |k: &str| match field(o, k)? {
+            V::Null => Ok(None),
+            t => transform_from(t).map(Some).map_err(aligned),
+        };
+        Ok(Place { parent: read("parent")?, lock: read("lock_frame")? })
+    }
+}
+
+/// The frame a call names for its locks or its working plane, in `tree`.
+fn named_frame(p: &Fields, tree: &FrameTree) -> R<Option<FrameId>> {
+    let Some(name) =
+        ["lock_frame", "working_plane", "rps_frame"].iter().find_map(|k| p.get(*k)).map(string).transpose()?
+    else {
+        return Ok(None);
+    };
+    tree.find_by_name(name).map(Some).ok_or_else(|| EditError::with("frame_not_found", text(name)))
+}
+
+fn lock_frame(p: &Fields, tree: &FrameTree) -> R<Option<Transform>> {
+    named_frame(p, tree)?.map(|f| tree.resolve(f, tree.world())).transpose().map_err(graph)
+}
+
+/// What a solver gives.
+pub(crate) struct Solved {
+    pub algorithm: &'static str,
+    pub inputs: Vec<ElementRef>,
+    pub params: ParamSet,
+    /// Relative to the parent.
+    pub local: Transform,
+    pub status: AlignmentStatus,
+    pub report: ResidualReport,
+    pub diagnostics: Option<AlignmentDiagnostics>,
+    /// The members of the command's result that only this solver knows.
+    pub result: Fields,
+}
+
+fn solve(command: &str, call: &Call<'_>) -> R<Solved> {
+    let mut solved = match command {
+        crate::RUN_321 => closed::run_321(call),
+        crate::SET_MATRIX => closed::set_matrix(call),
+        crate::RUN_POINT_PAIRS => closed::point_pairs(call),
+        PICK_PAIRS => pick::run(call),
+        PREALIGN_CMD => prealign::run(call),
+        LOCKS_CMD => locks::run(call),
+        ELEMENTS_CMD => elements::run(call),
+        BESTFIT_CMD => bestfit::run(call),
+        FEATURES_CMD => features::run(call),
+        _ => Err(invalid()),
+    }?;
+    solved.params.bind(value_digest(&V::Obj(call.p.clone()))?);
+    Ok(solved)
+}
+
+// ------------------------------------------------------------------ helpers of the solvers
+
+pub(crate) fn value_digest(v: &V) -> R<Digest> {
+    Ok(Digest::from_bytes(fid_canon::digest(v).map_err(graph)?.0))
+}
+
+pub(crate) fn number(p: &Fields, key: &str) -> R<Option<f64>> {
+    match p.get(key) {
+        None | Some(V::Null) => Ok(None),
+        Some(V::Num(x)) if x.is_finite() => Ok(Some(*x)),
+        _ => Err(EditError::with("invalid_params", text(key))),
+    }
+}
+
+pub(crate) fn count(p: &Fields, key: &str, max: u64) -> R<Option<u64>> {
+    match number(p, key)? {
+        None => Ok(None),
+        Some(x) if x.fract() == 0.0 && x >= 1.0 && x <= max as f64 => Ok(Some(x as u64)),
+        Some(_) => Err(EditError::with("invalid_params", text(key))),
+    }
+}
+
+/// The stopping criteria of an iterative run: what the call states, else the defaults.
+pub(crate) fn stop_criteria(p: &Fields) -> R<StopCriteria> {
+    let d = StopCriteria::default();
+    let stop = StopCriteria {
+        max_iterations: count(p, "max_iterations", 1 << 53)?.unwrap_or(d.max_iterations),
+        translation_tol: number(p, "translation_tol")?.unwrap_or(d.translation_tol),
+        rotation_tol: number(p, "rotation_tol")?.unwrap_or(d.rotation_tol),
+        objective_rel_tol: number(p, "objective_rel_tol")?.unwrap_or(d.objective_rel_tol),
+        divergence_window: count(p, "divergence_window", 1 << 53)?.unwrap_or(d.divergence_window),
+    };
+    stop.validate().map_err(|e| EditError::with(e.code(), text(&e.to_string())))?;
+    Ok(stop)
+}
+
+pub(crate) fn stop_value(stop: &StopCriteria) -> V {
+    obj([
+        ("max_iterations", V::Num(stop.max_iterations as f64)),
+        ("translation_tol", V::Num(stop.translation_tol)),
+        ("rotation_tol", V::Num(stop.rotation_tol)),
+        ("objective_rel_tol", V::Num(stop.objective_rel_tol)),
+        ("divergence_window", V::Num(stop.divergence_window as f64)),
+    ])
+}
+
+/// The locked degrees of freedom, `["tx", "rz"]`.
+pub(crate) fn locks(p: &Fields) -> R<DofLocks> {
+    let mut bits = 0u8;
+    if let Some(v) = p.get("dof_locks") {
+        for name in arr(v)? {
+            let bit = match string(name)? {
+                "tx" => Dof::Tx,
+                "ty" => Dof::Ty,
+                "tz" => Dof::Tz,
+                "rx" => Dof::Rx,
+                "ry" => Dof::Ry,
+                "rz" => Dof::Rz,
+                _ => return Err(EditError::with("invalid_params", text("dof_locks"))),
+            };
+            bits |= 1 << (bit as u8);
+        }
+    }
+    DofLocks::from_bits(bits).map_err(|e| EditError::with(e.code(), text(&e.to_string())))
+}
+
+pub(crate) fn rigid(t: &Transform) -> R<Rigid> {
+    match t {
+        Transform::Rigid(r) => Ok(*r),
+        Transform::Similarity(_) => Err(EditError::new("non_rigid_parent")),
+    }
+}
+
+/// What a solver finds maps the data into the root frame, whatever the parent: that is where its references
+/// are. The element stores it relative to its parent. Only `align.set_matrix@1` solves nothing: what it
+/// states is the transform into the frame of the parent.
+pub(crate) fn relative(parent: Option<&Transform>, pose: impl Into<Transform>) -> R<Transform> {
+    let pose = pose.into();
+    let Some(parent) = parent else { return Ok(pose) };
+    parent.inverse().map_err(graph)?.compose(&pose).map_err(graph)
+}
+
+/// The transform as plain numbers, for people and scripts: `{r, s, t}`.
+fn shown(t: &Transform) -> V {
+    let row = |x: [f64; 3]| V::Arr(x.into_iter().map(|v| V::Num(if v == 0.0 { 0.0 } else { v })).collect());
+    obj([
+        ("r", V::Arr(t.rotation().into_iter().map(row).collect())),
+        ("s", V::Num(t.scale())),
+        ("t", row(t.translation())),
+    ])
+}
+
+/// RMS, largest residual and counts of a report.
+fn quality(report: &ResidualReport) -> Vec<(&'static str, V)> {
+    let stats = report.stats();
+    let length = |l: Option<fid_align_solve::Length>| l.map_or(V::Null, |l| V::Num(l.value()));
+    vec![
+        ("rms_m", length(stats.rms())),
+        ("max_abs_m", length(stats.max_abs())),
+        ("n_used", V::Num(stats.n_used() as f64)),
+        ("n_rejected", V::Num(stats.n_rejected() as f64)),
+    ]
+}
+
+/// Two runs may give the same residuals on different ways, for instance from two start poses. The ID also
+/// names the diagnostics, so each keeps its own.
+pub(crate) fn report_reference(report: &ResidualReport, diagnostics: Option<&AlignmentDiagnostics>) -> ElementRef {
+    let digest = report.digest();
+    let mut name = digest.as_str().as_bytes().to_vec();
+    if let Some(d) = diagnostics {
+        name.extend(d.history().map_or_else(Vec::new, |h| h.digest().as_str().as_bytes().to_vec()));
+        for x in d.singular_values().iter().chain(&[d.length_scale()]).chain(&d.centroid()) {
+            name.extend(x.to_le_bytes());
+        }
+    }
+    ElementRef { id: fid_uuid::uuid_v5(&REPORTS, &name), digest }
+}
+
+fn refs(inputs: &[ElementRef]) -> V {
+    V::Arr(inputs.iter().map(ElementRef::to_value).collect())
+}
+
+fn aligned(e: AlignError) -> EditError {
+    EditError::with(e.code(), text(&e.to_string()))
+}
+
+// ------------------------------------------------------------------ the project
+
+/// What a stored run needs to be solved again.
+#[derive(Clone)]
+pub(crate) struct Recipe {
+    pub command: String,
+    pub params: Fields,
+    pub place: Place,
+}
+
+impl Workspace {
+    fn composed(&self, key: Option<Uuid>) -> R<Option<Transform>> {
+        key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
+    }
+
+    /// The doubt about the frame a call names for its locks. An alignment behind it that is not `ok` makes
+    /// the frame as unusable as it would be as a parent.
+    fn lock_frame_doubt(&self, p: &Fields) -> R<Doubt> {
+        let Some(frame) = named_frame(p, &self.tree()?)? else { return Ok(Doubt::default()) };
+        let doubt = self.frame_doubt(Uuid::from_bytes(frame.to_bytes()));
+        match doubt.status {
+            None => Ok(doubt),
+            Some(status) => {
+                let why = format!("an alignment behind the named frame is {}", status.as_str());
+                Err(EditError::with("frame_unusable", text(&why)))
+            }
+        }
+    }
+
+    /// Runs `command`. With `key`, the UUIDv7 the project drew for it, the alignment is created and one
+    /// event journaled; without one, nothing is stored and the result is what the run would give.
+    /// An error stores nothing.
+    pub fn run_solver(
+        &mut self,
+        command: &str,
+        key: Option<Uuid>,
+        params: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+    ) -> R<V> {
+        let V::Obj(p) = params else { return Err(invalid()) };
+        let above = optional(p.get("parent"))?;
+        let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
+        let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
+        let doubt = self.lock_frame_doubt(p)?;
+        let solved = solve(command, &Call { p, sources, place })?;
+        let report = report_reference(&solved.report, solved.diagnostics.as_ref());
+        let mut result = solved.result;
+        for (k, v) in quality(&solved.report) {
+            result.entry(k.to_string()).or_insert(v);
+        }
+        // What is locked along the axes of a rough frame lies roughly.
+        if doubt.coarse {
+            result.insert("coarse".into(), V::Bool(true));
+        }
+        result.insert("algorithm".into(), text(solved.algorithm));
+        result.insert("status".into(), text(solved.status.as_str()));
+        result.insert("transform".into(), shown(&solved.local));
+        // With a parent the stored transform is only the last step; this is where the data go.
+        let root = match &place.parent {
+            Some(parent) => parent.compose(&solved.local).map_err(graph)?,
+            None => solved.local,
+        };
+        result.insert("root_transform".into(), shown(&root));
+        result.insert("report_digest".into(), text(report.digest.as_str()));
+        let Some(key) = key else { return Ok(V::Obj(result)) };
+
+        if parse_id(&key.to_string()).is_none() || self.edges.contains(&key) || self.model.get(&key).is_some() {
+            return Err(EditError::new("id_collision"));
+        }
+        ensure_room(&self.model, &self.reports).map_err(aligned)?;
+        let provenance = Provenance::for_creation(actor.principal, actor.kind).map_err(aligned)?;
+        let algorithm = AlgorithmId::parse(solved.algorithm).map_err(|_| invalid())?;
+        let inputs = solved.inputs.clone();
+        let alignment = Alignment::assemble(
+            key,
+            algorithm,
+            solved.inputs,
+            solved.params,
+            solved.local,
+            parent,
+            report,
+            provenance,
+            solved.status,
+            None,
+        )
+        .map_err(aligned)?;
+        for (k, v) in [("alignment", id_value(&key)), ("digest", text(alignment.digest().as_str()))] {
+            result.insert(k.into(), v);
+        }
+        let result = V::Obj(result);
+        let event = obj([
+            ("command", text(command)),
+            ("entity", id_value(&key)),
+            ("principal", text(actor.principal)),
+            ("kind", text(actor.kind.as_str())),
+            ("params", params.clone()),
+            ("inputs", refs(&inputs)),
+            ("place", place.to_value()),
+            ("result", result.clone()),
+            ("alignment", alignment.to_value()),
+        ]);
+        let bytes = to_canonical_bytes(&event).map_err(graph)?;
+        let mut stage = self.clone();
+        let edges = stage.edges_of(&alignment)?;
+        store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &alignment, &edges, &solved.report)
+            .map_err(aligned)?;
+        if let Some(d) = solved.diagnostics {
+            stage.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
+        }
+        stage.states.insert(key, ElementState::Current);
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
+        stage.journal.push(bytes);
+        *self = stage;
+        Ok(result)
+    }
+
+    /// The edges of `a`, with a node for every input the project did not register itself.
+    fn edges_of(&mut self, a: &Alignment) -> R<EdgesSet> {
+        let mut from: BTreeSet<_> = a.inputs().iter().map(|r| r.id).collect();
+        for &input in &from {
+            if !self.edges.contains(&input) {
+                let node = EdgesSet::from_set(input, &BTreeSet::new()).map_err(graph)?;
+                self.edges.apply(&[node]).map_err(graph)?;
+                self.states.insert(input, ElementState::Current);
+            }
+        }
+        from.extend(a.parent().map(|p| p.id));
+        EdgesSet::from_set(a.id(), &from).map_err(graph)
+    }
+
+    /// Takes the alignment of a journaled run without solving. The journal vouches for the event.
+    pub fn restore_run(&mut self, event: &[u8]) -> R<()> {
+        let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
+        let key = id(field(&o, "entity")?)?;
+        let command = string(field(&o, "command")?)?;
+        let V::Obj(p) = field(&o, "params")? else { return Err(invalid()) };
+        let a = Alignment::from_value(field(&o, "alignment")?).map_err(aligned)?;
+        if !is_run(command) || a.id() != key || a.params().recipe() != Some(value_digest(&V::Obj(p.clone()))?) {
+            return Err(EditError::new("replay_mismatch"));
+        }
+        let place = Place::from_value(field(&o, "place")?)?;
+        let mut stage = self.clone();
+        let edges = stage.edges_of(&a)?;
+        stage.model.insert_stored(a).map_err(aligned)?;
+        stage.edges.apply(&[edges]).map_err(graph)?;
+        stage.states.insert(key, ElementState::Current);
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
+        stage.journal.push(event.to_vec());
+        *self = stage;
+        Ok(())
+    }
+
+    /// One of the reads of [`crate::command`]. `align.get_alignment@1` also tells what ran: the command, its
+    /// parameters, what the solver recorded, and whether the pose is only a coarse start.
+    pub fn read(&self, command: &str, params: &V) -> R<V> {
+        let mut out = crate::command::read(&self.model, &self.reports, command, params).map_err(aligned)?;
+        if let (V::Arr(rows), crate::LIST_ALIGNMENTS) = (&mut out, command) {
+            for row in rows {
+                let V::Obj(o) = row else { continue };
+                let key = id(field(o, "id")?)?;
+                o.extend(self.listed(key));
+            }
+            return Ok(out);
+        }
+        let V::Obj(o) = &mut out else { return Ok(out) };
+        let key = match o.get("id") {
+            Some(v) if command == crate::GET_ALIGNMENT => id(v)?,
+            _ => return Ok(out),
+        };
+        if let Some((command, params, result)) = self.runs.get(&key) {
+            let run = [("command", text(command)), ("params", V::Obj(params.clone())), ("result", result.clone())];
+            o.insert("run".into(), obj(run));
+        }
+        o.insert("coarse".into(), V::Bool(self.is_coarse(key)));
+        o.insert("active".into(), V::Bool(self.active == Some(key)));
+        o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
+        Ok(out)
+    }
+
+    /// What a list shows of `key` besides the element itself.
+    fn listed(&self, key: Uuid) -> Vec<(String, V)> {
+        let run = self.runs.get(&key);
+        let figure = |names: &[&str]| match run {
+            Some((_, _, V::Obj(o))) => names.iter().find_map(|k| o.get(*k)).cloned().unwrap_or(V::Null),
+            _ => V::Null,
+        };
+        let mut out = vec![
+            ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("coarse".into(), V::Bool(self.is_coarse(key))),
+            ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
+            ("rms_m".into(), figure(&["rms_m"])),
+            ("max_abs_m".into(), figure(&["max_abs_m"])),
+            ("n_used".into(), figure(&["n_used"])),
+        ];
+        out.extend(run.map(|r| ("command".into(), text(&r.0))));
+        out
+    }
+
+    /// The command of `fid` that made `key`, as a person types it.
+    pub fn typed_command(&self, key: Uuid) -> Option<String> {
+        let (command, ..) = self.runs.get(&key)?;
+        let name = command.split('@').next()?;
+        Some(format!("fid {}", name.replace('.', " ").replace('_', "-")))
+    }
+
+    /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.
+    ///
+    /// A fit below a rough parent is not rough when it finds its whole place itself. It is when it keeps
+    /// something of the parent's place: locked or open directions, a working plane. So are a stated matrix and
+    /// an alignment that was moved below another parent, because they are where that parent puts them.
+    pub fn is_coarse(&self, key: Uuid) -> bool {
+        self.what_places(key).into_iter().any(|k| {
+            let rough = |r: &V| matches!(r, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true)));
+            self.rough.get(&k).is_some_and(|d| d.coarse)
+                || self.runs.get(&k).is_some_and(|(command, _, r)| command == PREALIGN_CMD || rough(r))
+        })
+    }
+
+    /// Whether `key` stands on a search whose best pose left the scan far from its reference.
+    pub fn is_poor_fit(&self, key: Uuid) -> bool {
+        self.what_places(key).into_iter().any(|k| {
+            let warned = |o: &Fields| matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT)));
+            self.rough.get(&k).is_some_and(|d| d.poor_fit)
+                || matches!(self.runs.get(&k), Some((_, _, V::Obj(result))) if warned(result))
+        })
+    }
+
+    /// Whether `key` was put below another parent than the one it was made with, and moved by that.
+    pub(crate) fn was_moved(&self, key: Uuid) -> bool {
+        let Some((_, params, _)) = self.runs.get(&key) else { return false };
+        let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+        optional(params.get("parent")).ok().flatten() != parent && self.lifted.get(&key) != Some(&parent)
+    }
+
+    /// `key` and the alignments above it that have a part in its place.
+    pub(crate) fn what_places(&self, key: Uuid) -> Vec<Uuid> {
+        let (mut out, mut next) = (Vec::new(), Some(key));
+        // The hierarchy is acyclic and at most as deep as the model is large.
+        for _ in 0..=self.model.len() {
+            let Some(key) = next else { break };
+            out.push(key);
+            let Some((command, params, result)) = self.runs.get(&key) else { break };
+            let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
+            let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
+            let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+            let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+            next = parent.filter(|_| held || command == crate::SET_MATRIX || self.was_moved(key));
+        }
+        out
+    }
+
+    /// Exact replay: solves again and refuses an event that is not the same in every byte.
+    pub fn replay_run(&mut self, event: &[u8], sources: &Sources) -> R<V> {
+        let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
+        let actor = Actor {
+            principal: string(field(&o, "principal")?)?,
+            kind: PrincipalKind::parse(string(field(&o, "kind")?)?).map_err(aligned)?,
+        };
+        let mut stage = self.clone();
+        let result = stage.run_solver(
+            string(field(&o, "command")?)?,
+            Some(id(field(&o, "entity")?)?),
+            field(&o, "params")?,
+            sources,
+            actor,
+        )?;
+        if stage.journal.last().map(Vec::as_slice) != Some(event) {
+            return Err(EditError::new("replay_mismatch"));
+        }
+        *self = stage;
+        Ok(result)
+    }
+
+    /// Brings back the residual report and the diagnostics of a restored run by solving it again. A
+    /// report that is not the recorded one is refused (`report_changed`).
+    pub fn rehydrate(&mut self, key: Uuid, sources: &Sources) -> R<()> {
+        let a = self.model.get(&key).ok_or_else(missing)?;
+        let report = *a.report();
+        let Some(recipe) = self.recipes.get(&key).filter(|_| self.reports.get(&report.id).is_none()) else {
+            return Ok(());
+        };
+        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
+        if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
+            return Err(EditError::new("report_changed"));
+        }
+        self.reports.insert(report.id, solved.report).map_err(aligned)?;
+        if let Some(d) = solved.diagnostics {
+            self.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
+        }
+        Ok(())
+    }
+
+    /// The inputs whose content is no longer what an alignment was solved with, by `current`. Such an
+    /// alignment and everything placed by it becomes `outdated`.
+    pub fn mark_outdated(&mut self, current: impl Fn(&Uuid) -> Option<Digest>) -> R<()> {
+        let stale: Vec<Uuid> = self
+            .model
+            .iter()
+            .filter(|a| {
+                let changed = |r: &ElementRef| self.model.get(&r.id).is_none() && current(&r.id) != Some(r.digest);
+                a.status() != AlignmentStatus::Outdated && a.inputs().iter().any(changed)
+            })
+            .map(Alignment::id)
+            .collect();
+        for key in stale {
+            let a = self.model.get(&key).ok_or_else(missing)?;
+            let updated = a.with_status(AlignmentStatus::Outdated, None).map_err(aligned)?;
+            self.model.replace_alignment(updated).map_err(aligned)?;
+            self.states.insert(key, ElementState::Outdated);
+            self.invalidate(key)?;
+        }
+        Ok(())
+    }
+
+    /// Solves every alignment downstream of `changed` again, in place: IDs, parameters and provenance
+    /// stay (ALN.MODEL.ELEM REQ-005). `sources` holds the inputs as they are now. A named lock frame counts
+    /// as it was placed before the pass.
+    pub fn recompute(&mut self, changed: &[Uuid], sources: Arc<Sources>) -> R<RecomputeEntry> {
+        let mut registry = SolverRegistry::new();
+        let tree = self.tree()?;
+        self.register_solvers(&mut registry, Arc::clone(&sources)).map_err(aligned)?;
+        let mut stage = self.clone();
+        let entry = stage.model.recompute(changed, &registry, sources.as_ref(), &self.edges).map_err(aligned)?;
+        for item in &entry.items {
+            let state = match item.status {
+                AlignmentStatus::Failed => ElementState::Failed,
+                AlignmentStatus::Outdated => ElementState::Outdated,
+                _ => ElementState::Current,
+            };
+            stage.states.insert(item.id, state);
+            // The figures of the first run are not those of this one. What it was stays.
+            if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
+                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
+            }
+            let parent = stage.composed(stage.model.get(&item.id).and_then(|a| a.parent().map(|p| p.id)))?;
+            if let Some(recipe) = stage.recipes.get_mut(&item.id) {
+                recipe.place = Place { parent, lock: lock_frame(&recipe.params, &tree)? };
+            }
+        }
+        *self = stage;
+        Ok(entry)
+    }
+
+    /// Registers the solver of every run the project holds, under its exact algorithm ID.
+    pub fn register_solvers(&self, registry: &mut SolverRegistry, sources: Arc<Sources>) -> Result<(), AlignError> {
+        if self.runs.values().any(|r| matches!(r.0.as_str(), ITERATIVE | VECTOR)) {
+            self.register_rps(registry, Arc::clone(&sources))?;
+        }
+        let tree = self.tree().map_err(|_| AlignError::Internal("frame tree"))?;
+        let mut by_algorithm: BTreeMap<AlgorithmId, BTreeMap<Digest, Recipe>> = BTreeMap::new();
+        for (key, recipe) in &self.recipes {
+            let Some(a) = self.model.get(key) else { continue };
+            let Some(digest) = a.params().recipe() else { continue };
+            by_algorithm.entry(a.algorithm().clone()).or_default().insert(digest, recipe.clone());
+        }
+        for (algorithm, recipes) in by_algorithm {
+            let solver = Recipes { algorithm, recipes, sources: Arc::clone(&sources), tree: tree.clone() };
+            registry.register(Box::new(solver))?;
+        }
+        Ok(())
+    }
+}
+
+/// The solver of the stored runs of one algorithm.
+struct Recipes {
+    algorithm: AlgorithmId,
+    recipes: BTreeMap<Digest, Recipe>,
+    sources: Arc<Sources>,
+    tree: FrameTree,
+}
+
+impl AlignmentSolver for Recipes {
+    fn composed_parent(&self) -> bool {
+        true
+    }
+    fn algorithm_id(&self) -> AlgorithmId {
+        self.algorithm.clone()
+    }
+    fn solve(
+        &self,
+        inputs: &[InputRef],
+        params: &ParamSet,
+        parent: Option<&Transform>,
+    ) -> Result<SolverOutput, SolverError> {
+        let recipe = params
+            .recipe()
+            .and_then(|d| self.recipes.get(&d))
+            .ok_or_else(|| SolverError::from_run("recipe_missing"))?;
+        let call = Call {
+            p: &recipe.params,
+            sources: &self.sources,
+            place: Place {
+                parent: parent.copied(),
+                lock: lock_frame(&recipe.params, &self.tree).map_err(|e| SolverError::from_run(&e.code))?,
+            },
+        };
+        let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
+        if solved.inputs != inputs || solved.params != *params || solved.algorithm != self.algorithm.to_string() {
+            return Err(SolverError::from_run("stale_input"));
+        }
+        Ok(SolverOutput {
+            transform: solved.local,
+            report: report_reference(&solved.report, solved.diagnostics.as_ref()),
+            status: match solved.status {
+                AlignmentStatus::NotConverged => SolveStatus::NotConverged,
+                AlignmentStatus::Ambiguous => SolveStatus::Ambiguous,
+                _ => SolveStatus::Ok,
+            },
+        })
+    }
+}
+
+// ------------------------------------------------------------------ registry definitions
+
+/// The definitions of [`COMMANDS`] and of the commands of [`crate::active`], [`crate::compare`] and
+/// [`crate::library`].
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let bad = || DefError::Json("align");
+    let V::Obj(mut o) = fid_canon::parse(include_bytes!("defs.json")).map_err(|_| bad())? else { return Err(bad()) };
+    let (Some(V::Obj(common)), Some(V::Arr(runs)), Some(V::Arr(plain))) =
+        (o.remove("common"), o.remove("commands"), o.remove("plain"))
+    else {
+        return Err(bad());
+    };
+    let none = Fields::new();
+    let all = runs.into_iter().map(|c| (c, &common)).chain(plain.into_iter().map(|c| (c, &none)));
+    all.map(|(c, common)| definition(c, common).ok_or_else(bad).and_then(CommandDef::from_value)).collect()
+}
+
+/// The definition of the command named `id`.
+pub(crate) fn command_def(id: &str) -> Result<CommandDef, DefError> {
+    command_defs()?.into_iter().find(|d| d.id == id).ok_or(DefError::Json("align"))
+}
+
+/// A command as it stands in `defs.json`, with what every command here has in common.
+fn definition(command: V, common: &Fields) -> Option<V> {
+    let V::Obj(mut c) = command else { return None };
+    let (Some(V::Obj(mut params)), Some(V::Obj(mut result)), Some(required)) =
+        (c.remove("params"), c.remove("result"), c.remove("required"))
+    else {
+        return None;
+    };
+    let gives = c.remove("gives").unwrap_or_else(|| V::Arr(vec![text("report_digest"), text("transform")]));
+    for (k, v) in common {
+        result.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    // The stopping criteria describe themselves, with the default the solver uses.
+    for c in STOP_CRITERIA_DECL {
+        if let Some(V::Obj(p)) = params.get_mut(c.name) {
+            let unit = if c.unit == "1" { "" } else { c.unit };
+            let shown = format!("{} Default {} {unit}", c.meaning, c.default);
+            p.insert("description".into(), text(&format!("{}.", shown.trim_end())));
+        }
+    }
+    let schema = |properties: V, required: V| {
+        obj([
+            ("type", text("object")),
+            ("additionalProperties", V::Bool(false)),
+            ("required", required),
+            ("properties", properties),
+        ])
+    };
+    let strs = |s: &[&str]| V::Arr(s.iter().map(|s| text(s)).collect());
+    c.insert("params_schema".into(), schema(V::Obj(params), required));
+    c.insert("result_schema".into(), schema(V::Obj(result), gives));
+    for (k, v) in [
+        ("major", V::Num(1.0)),
+        ("side_effect", text("W2")),
+        ("mcp_projection", text("exposed")),
+        ("determinism", text("D0")),
+        ("idempotency", text("none")),
+        ("fs_effect", text("none")),
+        ("undo", text("head_move")),
+        ("preconditions", strs(&[])),
+        ("effects", strs(&["ProjectOperation"])),
+        ("exposure", strs(&["cli", "mcp"])),
+        ("lifecycle", obj([("state", text("active")), ("since", text("2026-12-22"))])),
+        ("human_only", V::Bool(false)),
+        ("network", text("none")),
+        ("web", text("available")),
+        ("cli_bare", V::Bool(false)),
+    ] {
+        c.entry(k.into()).or_insert(v);
+    }
+    Some(V::Obj(c))
+}

@@ -625,6 +625,14 @@ fn lt(a: f64, b: f64) -> bool {
     a.total_cmp(&b) == Ordering::Less
 }
 
+impl Lines {
+    /// Whether points can be judged against these lines: the check that [`evaluate_rules`] starts
+    /// with. Limits of zero width, which equal readings give, do not pass it.
+    pub fn check(&self) -> Result<(), StatsError> {
+        Zones::new(self).map(drop)
+    }
+}
+
 impl Zones {
     fn new(lines: &Lines) -> Result<Zones, StatsError> {
         if !lines.centre.is_finite() {

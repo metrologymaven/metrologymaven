@@ -300,7 +300,7 @@ fn ac1_inscribed_radii_match_the_oracle() {
         assert!(m.residuals.iter().all(|&e| e >= -1e-12), "{}", c.id);
         assert_eq!(m.cross_check.outcome, CrossOutcome::Passed, "{}: {:?}", c.id, m.cross_check);
         assert_eq!(m.optimality, Optimality::Global, "{}", c.id);
-        assert!(!m.local_optimum_only && !m.certificate.flags().local_optimum_only, "{}", c.id);
+        assert!(!m.local_optimum_only && !m.certificate.as_ref().unwrap().flags().local_optimum_only, "{}", c.id);
         assert!(m.boundary_distance_m > BOUNDARY_TOL, "{}", c.id);
         assert_eq!(m.trust_region.fraction(), TR_FRACTION);
         assert_eq!(m.rescue_starts, 0, "{}", c.id);
@@ -449,7 +449,7 @@ fn ac4_output_bits_pinned() {
                 for k in &m.contacts {
                     h.update(&k.to_le_bytes());
                 }
-                h.update(m.certificate.digest().to_string().as_bytes());
+                h.update(m.certificate.as_ref().unwrap().digest().to_string().as_bytes());
                 h.update(&[u8::from(m.agreement), u8::from(m.local_optimum_only)]);
                 h.update(&m.cross_check.cells.to_le_bytes());
             }

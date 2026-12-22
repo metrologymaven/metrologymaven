@@ -124,9 +124,11 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `report.set_drawing_balloon@1` of RPT.BALLOON.BLOCK, the two
 /// page-setup commands of RPT.DESIGN.PAGE (`report.set_page_layout@1`,
 /// `report.show_page_layout@1`) and the block placement command of RPT.DESIGN.PLACE.FRAME
-/// (`report.move_block_layout@1`).
+/// (`report.move_block_layout@1`), plus the chart and saved view commands of RPT.MODEL.BLOCKS.
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
+    defs.extend(fid_report::blocks::chart::command_defs()?);
+    defs.extend(fid_report::blocks::view::command_defs()?);
     defs.extend(fid_report::tmpl::ver::command_defs()?);
     defs.extend(fid_report::style::commands::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
@@ -139,6 +141,14 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_report::balloon::block::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
+    defs.extend(fid_report::layout::edit::command_defs()?);
+    Ok(defs)
+}
+
+/// The FAI commands of RPT.FORMS.ROWS and the PPAP commands of RPT.FORMS.PPAP.
+fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut defs = fid_report_forms::rows::command_defs()?;
+    defs.extend(fid_report_forms::ppap::command_defs()?);
     Ok(defs)
 }
 
@@ -150,15 +160,17 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `sign.set_profile@1` and `sign.show_profile@1` of TRUST.PROFILE.SELECT. `fid-mig` declares
 /// `migrate.list_sources@1` of MIG.SRC.REG and `migrate.generate_coverage@1` of MIG.COVER.GEN.
 /// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
+/// `fid-stats-cmd` declares `stats.compute_limits@1` of RPT.STATS.SPC.LIM.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA and the one of
 /// UNC.INST.MPE.DERIVE.
-/// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT and the self-test of UNC.RDL.AST.
+/// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT, the self-test of UNC.RDL.AST and the
+/// two release commands of UNC.RDL.FREEZE.CMD.
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 39] = [
+pub const SOURCES: [Source; 41] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -206,15 +218,18 @@ pub const SOURCES: [Source; 39] = [
         defs: || {
             let mut defs = fid_rdl::command_defs()?;
             defs.extend(fid_rdl::selftest::declarations().into_iter().map(|d| d.def));
+            defs.extend(fid_rdl::freeze::declarations().into_iter().map(|d| d.def));
             Ok(defs)
         },
     },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
-    Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
+    Source { krate: "fid-report-forms", defs: report_forms_defs },
+    Source { krate: "fid-report-out", defs: fid_report_out::sheet::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
+    Source { krate: "fid-stats-cmd", defs: fid_stats_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
     Source { krate: "fid-unc-inst", defs: fid_unc_inst::command_defs },
