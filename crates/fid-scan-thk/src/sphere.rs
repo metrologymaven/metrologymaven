@@ -12,7 +12,8 @@
 //!
 //! The triangles within epsilon of the start point are its own faces and not candidates: the facets of
 //! a curved surface cut into every ball at their common vertex, so with them no curved wall would have
-//! a thickness. Nor are synthesized triangles, nor in a cloud the points of the start point's own side.
+//! a thickness. Nor are synthesized triangles, nor in a cloud the points of the start point's own side, whose
+//! normal is less than a right angle less [`OWN_FACE_ANGLE`] from the start normal.
 //!
 //! # Where no ball fits
 //!
@@ -22,16 +23,20 @@
 //!
 //! * an own face turned by more than [`OWN_FACE_ANGLE`] from the start point's tangent plane cuts into
 //!   the last ball;
-//! * the last ball rests on a side wall, whose normal is less than a right angle plus
-//!   [`OWN_FACE_ANGLE`] from the start normal, and its radius is not above the local pitch: the longest
-//!   edge at the start point, or in a cloud the distance to its sixth neighbour.
+//! * the last ball rests on a side wall, and its radius is not above the local pitch: the longest edge at
+//!   the start point, or in a cloud the distance to its sixth neighbour.
+//!
+//! The ball rests on a side wall when the direction from its centre to the contact is less than a right
+//! angle plus [`OWN_FACE_ANGLE`] from the start normal. On a smooth surface that direction is the outward
+//! normal there. On an edge that points into the material, such as the tip of a notch, it needs no choice
+//! between the faces that meet, and a tip opposite the start point is a wall.
 //!
 //! A larger ball that rests on a side wall is the largest one there is, and is reported: next to an edge
 //! the thickness falls to zero by this definition. The point is marked `edge_limited` (D-095), so that
 //! no statistic takes it for a wall.
 
 use crate::field::{Outcome, ThicknessFieldBuilder};
-use crate::wall::{along, cross, dot, sub, unit, Cancel, CloudSurface, Kind, MeshSurface, SurfaceView, WallParams, V3};
+use crate::wall::{along, dot, sub, unit, Cancel, CloudSurface, Kind, MeshSurface, SurfaceView, WallParams, V3};
 use crate::ThkError;
 use fid_geo_dist::batch::BatchConfig;
 use fid_geo_dist::mesh::closest_on_triangle;
@@ -61,12 +66,12 @@ pub fn sphere_thickness(
             let Some((r, contact)) = last else { return Ok(Outcome::NoMatch) };
             let own = own_faces(m, i, p, params.epsilon, &along(p, -r, n))?;
             let cut = own.nearest < r * OWN_FACE_COS;
-            Ok(verdict(r, &contact, n, cut, own.pitch))
+            Ok(verdict(p, r, &contact, n, cut, own.pitch))
         }),
         Kind::Cloud(cloud) => surface.each(selection, config, cancel, out, |i, p, n| {
             let last = shrink(p, n, params, |c, r| nearest_in_cloud(surface, cloud, p, n, params.epsilon, c, r))?;
             let Some((r, contact)) = last else { return Ok(Outcome::NoMatch) };
-            Ok(verdict(r, &contact, n, false, cloud_pitch(cloud, i, p)?))
+            Ok(verdict(p, r, &contact, n, false, cloud_pitch(cloud, i, p)?))
         }),
     }
 }
@@ -74,15 +79,11 @@ pub fn sphere_thickness(
 /// The largest empty ball: its radius and what it rests on. `None` is `NO_MATCH`.
 type Last = Option<(f64, Contact)>;
 
-/// A surface point and the outward unit normal there.
-#[derive(Clone, Copy)]
-struct Contact {
-    point: V3,
-    normal: Option<V3>,
-}
+/// A surface point.
+type Contact = V3;
 
-fn verdict(r: f64, contact: &Contact, n: &V3, cut: bool, pitch: f64) -> Outcome {
-    let side = contact.normal.is_none_or(|m| dot(&m, n) > 0.0 - SIDE_COS);
+fn verdict(p: &V3, r: f64, contact: &Contact, n: &V3, cut: bool, pitch: f64) -> Outcome {
+    let side = unit(&sub(contact, &along(p, -r, n))).is_none_or(|m| dot(&m, n) > 0.0 - SIDE_COS);
     if cut || (side && r <= pitch) {
         Outcome::NoMatch
     } else if side {
@@ -104,7 +105,7 @@ fn shrink(
         let c = along(p, -r, n);
         let mut next = r;
         if let Some(q) = nearest(&c, r)? {
-            let v = sub(p, &q.point);
+            let v = sub(p, &q);
             let depth = dot(n, &v);
             // A point not below the tangent plane cannot be inside the ball but for rounding.
             if depth > 0.0 && dot(&v, &v) / (2.0 * depth) < r {
@@ -145,8 +146,7 @@ fn nearest_on_mesh(
             && !m.touches(ids, start)
             && !at_start(p, q, epsilon)?
         {
-            let normal = unit(&cross(&sub(&q[1], &q[0]), &sub(&q[2], &q[0])));
-            best = (foot.0, t, Some(Contact { point: foot.1, normal }));
+            best = (foot.0, t, Some(foot.1));
             *reach = best.0;
         }
         Ok(())
@@ -237,15 +237,15 @@ fn nearest_in_cloud(
     let near = cloud.tree.radius(&cloud.points, *c, r).map_err(|e| ThkError::Surface(e.code()))?;
     let mut best: Option<(f64, u64, Contact)> = None;
     for q in near {
-        let normal = surface.normal(q.index as usize);
-        if normal.is_none_or(|other| dot(&other, n) > 0.0) || q.dist2 >= r * r {
+        // A side wall is about square to the start point and stays, however it is turned.
+        if surface.normal(q.index as usize).is_none_or(|other| dot(&other, n) > SIDE_COS) || q.dist2 >= r * r {
             continue;
         }
         if best.as_ref().is_none_or(|b| q.dist2 < b.0 || (q.dist2 == b.0 && q.index < b.1)) {
             let point = cloud.points.point(q.index).ok_or(ThkError::Surface("point index"))?;
             let v = sub(&point, p);
             if dot(&v, &v) > epsilon * epsilon {
-                best = Some((q.dist2, q.index, Contact { point, normal }));
+                best = Some((q.dist2, q.index, point));
             }
         }
     }

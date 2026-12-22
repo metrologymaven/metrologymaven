@@ -250,6 +250,7 @@ fn no_ball_reports_the_mesh_size_at_a_sharp_edge() {
         (1., straight, false),
         (0.5, straight, false),
         (0.2, straight, false),
+        (1., turned, false),
         (0.5, turned, false),
         (0.2, turned, false),
         (0.5, straight, true),
@@ -320,6 +321,107 @@ fn a_ray_that_meets_a_surface_too_obliquely_has_no_thickness() {
             match field.value(i) {
                 Some(t) => assert!(valid && (t - 0.002 - slope * p[0]).abs() < 1e-12),
                 None => assert!(!valid, "{p:?}"),
+            }
+        }
+    }
+}
+
+/// A plate of 10 mm with a notch from the top down to 2 mm, as a prism along y; `half` is the notch's
+/// half width at the top and `floor` at its bottom, in mm.
+fn notched(half: f64, floor: f64) -> Mesh {
+    let mut outline: Vec<[f64; 2]> = Vec::new();
+    let mut line = |a: [f64; 2], b: [f64; 2]| {
+        let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 0.25).ceil().max(1.);
+        outline.extend((0..n as usize).map(|i| {
+            let t = i as f64 / n;
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        }));
+    };
+    let ring = [[-15., 0.], [15., 0.], [15., 10.], [half, 10.], [floor, 2.], [-floor, 2.], [-half, 10.], [-15., 10.]];
+    for k in 0..ring.len() {
+        let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+        if a != b {
+            line(a, b);
+        }
+    }
+    let (n, rows) = (outline.len() as u64, 80u64);
+    let points: Vec<[f64; 3]> =
+        (0..=rows).flat_map(|j| outline.iter().map(move |p| [p[0] * 1e-3, j as f64 * 2.5e-4, p[1] * 1e-3])).collect();
+    let mut triangles = Vec::new();
+    for j in 0..rows {
+        for i in 0..n {
+            let (a, b) = (j * n + i, j * n + (i + 1) % n);
+            triangles.extend([[a, a + n, b + n], [a, b + n, b]]);
+        }
+    }
+    Mesh::from_points(F, &points, &triangles).unwrap()
+}
+
+/// Under a notch the ball rests on the tip or the rim of its floor, which is the wall there.
+#[test]
+fn a_thin_wall_under_a_notch_is_not_a_side() {
+    for (half, floor) in [(8. * 15f64.to_radians().tan(), 0.), (0.15, 0.15), (8. * 30f64.to_radians().tan(), 0.)] {
+        let mesh = notched(half, floor);
+        let s = SurfaceView::mesh(&mesh, &|_| false).unwrap();
+        let field = measure(&s, Definition::Sphere, &WallParams::new(0.015), 4);
+        let mut seen = 0;
+        for i in 0..field.len() {
+            let [x, y, z] = mesh.vertex(i as u64).unwrap();
+            // The bottom, away from the open ends of the prism.
+            if z != 0. || x.abs() > 0.0006 || (y - 0.01).abs() > 0.004 {
+                continue;
+            }
+            // The ball through (x, 0) and the nearest point of the floor, or flat under the floor.
+            let gap = (x.abs() - floor * 1e-3).max(0.);
+            let want = (0.002f64.powi(2) + gap * gap) / 0.002;
+            assert!((field.value(i).unwrap() - want).abs() < 1e-6, "{half} {x}: {:?} {want}", field.value(i));
+            assert!(!field.is_edge_limited(i), "{half} {floor} {x}");
+            seen += 1;
+        }
+        assert!(seen > 100);
+    }
+}
+
+/// A block of 20 by 20 by 6 mm as a cloud: the ball beside an edge is the same however it is turned.
+#[test]
+fn a_block_cloud_is_the_same_turned_and_straight() {
+    let mut rows: Vec<([f64; 3], [f64; 3])> = Vec::new();
+    let size = [0.02, 0.02, 0.006];
+    for k in 0..3 {
+        let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+        let cells = |k: usize| (size[k] / 0.0005f64).round() as usize;
+        for side in [0., 1.] {
+            for i in 0..cells(a) {
+                for j in 0..cells(b) {
+                    let (mut p, mut n) = ([0.; 3], [0.; 3]);
+                    p[k] = side * size[k];
+                    p[a] = (i as f64 + 0.5) * 0.0005;
+                    p[b] = (j as f64 + 0.5) * 0.0005;
+                    n[k] = 2. * side - 1.;
+                    rows.push((p, n));
+                }
+            }
+        }
+    }
+    for angle in [0f64, 0.3, -0.3, 1.1] {
+        let (s, c) = angle.sin_cos();
+        let turn =
+            |[x, y, z]: [f64; 3]| [c * x - s * y, 0.6 * (s * x + c * y) - 0.8 * z, 0.8 * (s * x + c * y) + 0.6 * z];
+        let points: Vec<[f64; 3]> = rows.iter().map(|r| turn(r.0)).collect();
+        let cloud = PointCloud::from_points(F, &points).unwrap();
+        let view = SurfaceView::cloud(&cloud, &|i| Some(turn(rows[i as usize].1))).unwrap();
+        let field = measure(&view, Definition::Sphere, &WallParams::new(0.01), 4);
+        for (i, (p, n)) in rows.iter().enumerate().filter(|(_, r)| r.1[2] != 0.) {
+            let beside = p[0].min(0.02 - p[0]).min(p[1]).min(0.02 - p[1]);
+            if beside < 0.001 {
+                continue;
+            }
+            let want = (2. * beside).min(0.006);
+            // A cloud has gaps of half a millimetre between its points.
+            let got = field.value(i).unwrap();
+            assert!((got - want).abs() < 1.5e-4, "{angle} {p:?} {n:?}: {got} {want}");
+            if (2. * beside - 0.006).abs() > 1e-4 {
+                assert_eq!(field.is_edge_limited(i), 2. * beside < 0.006, "{angle} {p:?}");
             }
         }
     }
