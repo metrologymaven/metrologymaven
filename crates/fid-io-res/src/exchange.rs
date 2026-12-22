@@ -28,6 +28,36 @@ impl Error {
         Self { code: "malformed", at: at.to_string(), column: column.to_string() }
     }
 }
+/// What a person can do about a refusal that has only a code.
+pub fn next_step(e: &Error) -> Option<&'static str> {
+    let field = crate::csv::map::Field::parse(&e.column);
+    Some(match e.code {
+        "malformed" if e.column == "duplicate_row_key" => {
+            "another row has the same characteristic and the same part. Parts are told apart by a column such as Part or \
+             Serial number"
+        }
+        "malformed" if field.is_some() => {
+            "the cell is empty or not what this column holds. Correct it, or leave such rows out with --skip-bad-rows"
+        }
+        "characteristic_not_found" => {
+            "is not a characteristic of this project. Import with --create-missing to add those of the file, or create \
+             them first"
+        }
+        "missing_characteristic" => "the row does not say which characteristic it is of",
+        "source_software_required" => {
+            "the file does not name the program that the results come from. Say it with --source-software, for example \
+             --source-software PC-DMIS"
+        }
+        "sheet_required" => "say which one to read with --sheet",
+        "sheet_not_found" => "the workbook has no sheet of this name; it has to be written as in the workbook",
+        "colmap_layout_unsupported" => {
+            "the map is for a table with one column for each characteristic; only tables with \
+             one row for each result can be read"
+        }
+        "limit_exceeded" => "the file is larger than 64 MB",
+        _ => return None,
+    })
+}
 pub type Result<T> = std::result::Result<T, Error>;
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
@@ -155,7 +185,8 @@ impl Input<'_> {
         if self.create_missing {
             return id.or(name).map(str::to_owned).ok_or_else(|| "missing_characteristic".into());
         }
-        Err("characteristic_not_found".into())
+        let named: Vec<_> = [id, name].into_iter().flatten().map(|n| n.chars().take(100).collect::<String>()).collect();
+        Err(Error { code: "characteristic_not_found", at: String::new(), column: format!("{:?}", named.join(" / ")) })
     }
     pub(crate) fn batch(
         &self,
@@ -190,10 +221,17 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
     use Field::*;
     let get = |k| fields.get(&k).cloned();
     let status_text = get(Status);
-    let status = match status_text.as_deref() {
-        Some("CONFORMS") => SourceStatus::Pass,
-        Some("NONCONFORMS") => SourceStatus::Fail,
-        Some("INDETERMINATE" | "NOT_DECIDABLE") => SourceStatus::Undecided,
+    // The words that tables use. Any other is kept as it is and decides nothing.
+    let word = status_text.as_deref().map(|s| s.trim().to_lowercase());
+    let status = match word.as_deref() {
+        Some(
+            "conforms" | "pass" | "passed" | "ok" | "io" | "i.o." | "good" | "accept" | "accepted" | "in tol" | "intol",
+        ) => SourceStatus::Pass,
+        Some(
+            "nonconforms" | "fail" | "failed" | "nok" | "nio" | "n.i.o." | "not ok" | "ng" | "bad" | "reject"
+            | "rejected" | "out tol" | "outol" | "out of tolerance",
+        ) => SourceStatus::Fail,
+        Some("indeterminate" | "not_decidable") => SourceStatus::Undecided,
         None => SourceStatus::Absent,
         _ => SourceStatus::Unrecognized,
     };
@@ -214,7 +252,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
     }
 }
 pub enum Table<'a> {
-    Csv { map: &'a ColumnMap, sheet: Option<&'a str>, skip: bool },
+    Csv { map: Option<&'a ColumnMap>, sheet: Option<&'a str>, skip: bool },
     Aqdef,
     Dmis { said: crate::dmis::Said },
 }
@@ -268,7 +306,12 @@ impl import::Reader for Reader<'_> {
             o.insert("source_version".into(), CValue::Str(s.into()));
         }
         if let Table::Csv { map, sheet, skip } = self.table {
-            o.insert("map".into(), map.identity().to_cvalue());
+            let headings = || {
+                let (id, version) = crate::csv::headings::RULES;
+                let [id, version] = [id, version].map(|s| CValue::Str(s.into()));
+                CValue::Obj(BTreeMap::from([("id".to_owned(), id), ("version".to_owned(), version)]))
+            };
+            o.insert("map".into(), map.map_or_else(headings, |map| map.identity().to_cvalue()));
             o.insert("skip_bad_rows".into(), CValue::Bool(skip));
             if let Some(name) = sheet {
                 o.insert("sheet".into(), CValue::Str(name.into()));
@@ -301,7 +344,7 @@ impl import::Reader for Reader<'_> {
             bytes.extend_from_slice(buf.get(..n).ok_or_else(|| malformed("read"))?);
         }
         let batch = match &self.table {
-            Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, Some(map), *sheet, *skip, &self.input),
+            Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, *map, *sheet, *skip, &self.input),
             Table::Aqdef => crate::aqdef::r#in::import(&bytes, &self.input),
             Table::Dmis { said } => crate::dmis::import(&bytes, *said, &self.input),
         }
@@ -321,7 +364,8 @@ impl import::Reader for Reader<'_> {
             });
             // One detail holds 256 characters, so a longer text comes in lines.
             let lines = e.column.lines().map(str::to_owned);
-            let details = [e.at].into_iter().chain(lines).filter(|s| !s.is_empty());
+            let next = next_step(&e).map(str::to_owned);
+            let details = [e.at].into_iter().chain(lines).chain(next).filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;
         for (code, detail) in batch.warnings {

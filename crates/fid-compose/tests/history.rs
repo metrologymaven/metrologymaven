@@ -192,8 +192,9 @@ fn a_folder_outside_the_approved_ones_is_refused() {
         println!("{folder}: {}", with(folder));
     }
     let no_map = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
-    let why = h.0.refused("stats.import_history@1", &no_map);
-    assert!(why.contains("which column holds what"), "{why}");
+    // The headings say what a map would.
+    let done = h.0.ok("stats.import_history@1", &no_map);
+    assert_eq!((files(&done, "imported"), at(&done, &["results"])), (vec!["a.csv".to_owned()], &s("1")));
 }
 
 const HEAD: &str = "part;char;name;value;unit\n";

@@ -24,6 +24,8 @@ pub const SHOW_VALUE: &str = "project.show_value";
 
 /// What the kind of an entity starts with that is a value.
 pub const VALUE_KIND_PREFIX: &str = "value.";
+/// The kind of an entity that an import added, such as a result of a table.
+pub const IMPORTED_VALUE: &str = "ImportedValue";
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -71,7 +73,10 @@ pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Resul
     let CValue::Str(digest) = get(slot, "digest") else {
         return Err(unmet(&format!("the element has no value in stage {stage}")));
     };
-    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| e.kind.starts_with(VALUE_KIND_PREFIX)) else {
+    let is_value = |kind: &str| kind.starts_with(VALUE_KIND_PREFIX) || kind == IMPORTED_VALUE;
+    // A mesh is a text of its bytes, which nobody can read.
+    let shown = |v: &CValue| matches!(v, CValue::Obj(_));
+    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| is_value(e.kind) && shown(e.body)) else {
         return Err(unmet(&format!("the value {digest} is not held in the project state")));
     };
     Ok(obj([
@@ -180,7 +185,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("title", text("Show value")),
         (
             "description",
-            text("Shows the stored value of an element in one stage, such as the points of a point set or a fitted feature with its residuals."),
+            text("Shows the stored value of an element in one stage, such as the points of a point set, a fitted feature with its residuals, or an imported result with its number, unit, limits, status and the line of the file. `project list-elements` gives the IDs."),
         ),
         ("params_schema", call),
         ("result_schema", result),

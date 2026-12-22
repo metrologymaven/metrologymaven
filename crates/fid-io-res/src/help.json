@@ -33,13 +33,12 @@
     },
     "import.results_csv": {
       "params": {
-        "map": "The file that says which column holds what, for example root:in/map.json. Give this or a built-in map.",
-        "sheet": "The sheet to read. An Excel workbook is refused without it.",
+        "map": "Only for a table whose headings are not recognised: a file that says which column holds what, for example root:in/map.json with {\"schema\":\"colmap@1\",\"id\":\"my.table\",\"version\":\"1.0.0\",\"layout\":\"long\",\"dialect\":{\"delimiter\":\"semicolon\",\"decimal_mark\":\",\",\"header\":true,\"quote\":\"rfc4180\",\"encoding\":\"utf-8\"},\"columns\":[{\"field\":\"characteristic_name\",\"header\":\"Pos\",\"required\":true},{\"field\":\"actual\",\"header\":\"Wert 1\",\"required\":true}]}. The fields and separators stand in docs/cli/results.md.",
+        "sheet": "The sheet of an Excel workbook to read. It is needed if the workbook has several.",
         "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import."
       },
       "example": {
         "source": "root:in/parts.csv",
-        "map": "root:in/map.json",
         "source_software": "CMM",
         "create_missing": true
       }

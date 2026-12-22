@@ -39,6 +39,28 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
     let Obj(schema) = &mut def.params_schema else { return Err(bad()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(bad()) };
     props.remove("options");
+    let about = match name.as_str() {
+        "import.results_csv" => Some((
+            "Import results from a table",
+            "Imports the results of a CSV, TSV or Excel table with one row for each result. The columns are recognised by \
+             their headings, for example Characteristic, Part, Actual, Unit, Nominal, Lower limit, Upper limit and Status, \
+             in English, German and other languages; a unit can stand in a heading, as in Actual [mm]. The answer names \
+             what was recognised and what was not. With --dry-run it does so and writes nothing.",
+        )),
+        "import.results_aqdef" => Some((
+            "Import results from a DFQ file",
+            "Imports the results of a DFQ file (.dfq) with its characteristics, parts, limits and times.",
+        )),
+        "import.results_dmis" => Some((
+            "Import results from a DMIS output file",
+            "Imports the results of a DMIS output file (.dmo) of a coordinate measuring machine.",
+        )),
+        _ => None,
+    };
+    if let Some((title, description)) = about {
+        def.title = title.to_owned();
+        def.description = description.to_owned();
+    }
     let required = if name.starts_with("import.") {
         if let Some(Obj(unit)) = props.get_mut("unit") {
             // What it means for a table stands in help.json.
@@ -148,18 +170,13 @@ pub fn prepare<'a>(
                     }
                     let path = io_handle(path);
                     let file = env.roots.resolve_import(env.principal, &path)?;
-                    crate::csv::map::load_user_map(file.file).map_err(|e| diagnostic(e.code().into()))?
+                    let read = crate::csv::map::load_user_map(file.file).map_err(|e| diagnostic(e.code().into()))?;
+                    Some(read)
                 }
-                (None, Some(name)) => crate::csv::map::builtin(name).map_err(|e| diagnostic(e.code().into()))?,
+                (None, Some(name)) => Some(crate::csv::map::builtin(name).map_err(|e| diagnostic(e.code().into()))?),
                 (Some(_), Some(_)) => return Err(ImportError::BadParams("map and builtin_map exclude each other")),
-                (None, None) => {
-                    let help = "give a map file with map, or a map of the program with builtin_map";
-                    return Err(ImportError::Diagnostic {
-                        code: "colmap_required",
-                        at: None,
-                        details: vec![fid_io_reg::ReportText::new(&fid_io_reg::UntrustedText::new(help))],
-                    });
-                }
+                // The headings of the table say what its columns are.
+                (None, None) => None,
             };
             generic.remove("builtin_map");
             let sheet = field(values, "sheet").map_err(diagnostic)?;
@@ -170,7 +187,7 @@ pub fn prepare<'a>(
             };
             generic.remove("map");
             generic.remove("sheet");
-            Table::Csv { map: &map, sheet, skip }
+            Table::Csv { map: map.as_ref(), sheet, skip }
         }
         aqdef::r#in::COMMAND => Table::Aqdef,
         crate::dmis::COMMAND => {

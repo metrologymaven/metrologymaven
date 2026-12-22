@@ -1,0 +1,71 @@
+# Results from a table
+
+`fid import results-csv` reads a table with one row for each result: CSV, TSV, or a sheet of an Excel workbook (`.xlsx`).
+
+```sh
+fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --dry-run
+```
+
+`--dry-run` shows what was recognised and writes nothing. Leave it out to import. `--create-missing` adds the characteristics that the project does not have yet. `--source-software` says which program the results come from; the table can say it too, in a column `Software`.
+
+## Headings that are recognised
+
+Capital and small letters do not matter. The headings may stand in one of the first 30 rows.
+
+| What | Headings, for example |
+|---|---|
+| Characteristic | Characteristic, Feature, Dimension, Merkmal, Caractéristique |
+| Its number | Characteristic no, Char no, Balloon, Merkmal-Nr. |
+| Measured value | Actual, Measured, Value, Istwert, Messwert, Mesure |
+| Part | Part, Serial number, Sample, Teil, Seriennummer |
+| Unit | Unit, Einheit; or in the heading of the numbers: `Actual [mm]`, `Istwert (mm)` |
+| Nominal | Nominal, Target, Sollwert, Nennmaß |
+| Limits | Lower limit, LSL, Untere Grenze; Upper limit, USL, Obere Grenze |
+| Status | Status, Pass/Fail, Bewertung |
+| Time | Date, Timestamp, Datum |
+
+A table needs the characteristic and the measured value. Several parts need a column that tells them apart.
+
+- The separator (semicolon, tab or comma) and the decimal mark are recognised too.
+- Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves.
+- `Min` and `Max` count as limits only if every nominal lies between them.
+- The words of a status are kept as they are. `OK`, `Pass`, `NOK`, `Fail` and similar words count as what the source says. It is not a decision of `fid`.
+- A column that is not recognised is named in the answer and not read.
+
+## A map for other tables
+
+If the headings are not recognised, a file says which column holds what. Put it into an approved folder and give it with `--map root:in/map.json`.
+
+```json
+{
+  "schema": "colmap@1",
+  "id": "my.table",
+  "version": "1.0.0",
+  "layout": "long",
+  "dialect": {
+    "delimiter": "semicolon",
+    "decimal_mark": ",",
+    "header": true,
+    "quote": "rfc4180",
+    "encoding": "utf-8"
+  },
+  "columns": [
+    { "field": "characteristic_name", "header": "Pos", "required": true },
+    { "field": "actual", "header": "Wert 1", "required": true },
+    { "field": "unit", "header": "E", "required": false }
+  ]
+}
+```
+
+- `delimiter` is `semicolon`, `comma` or `tab`; `decimal_mark` is `,` or `.`.
+- `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are not used yet.
+- `header` is the heading as it stands in the table. For a table without headings write `"header": false` in `dialect` and `"index"` in each column, counted from 0.
+- `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them.
+
+## A folder with many files
+
+```sh
+fid stats import-history --folder root:in/history --source-software PC-DMIS --dry-run
+```
+
+It reads all tables and DFQ files of a folder in the order of their names, by the same rules.

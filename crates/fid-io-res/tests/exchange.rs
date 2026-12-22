@@ -68,7 +68,7 @@ fn result_tables() {
     for (l, r) in a.transcription.results().iter().zip(b.transcription.results()) {
         assert_eq!(l.value(), r.value())
     }
-    assert_eq!(csv::import(&[], None, None, false, &req).unwrap_err().code, "colmap_required");
+    assert_eq!(csv::import(&[], None, None, false, &req).unwrap_err().code, "headings_not_recognised");
     assert_eq!(parse("missing_actual.csv", None, false).unwrap_err(), Error::malformed(7, "actual"));
     let c = parse("missing_actual.csv", None, true).unwrap();
     assert_eq!(c.dropped.len(), 1);
@@ -199,7 +199,7 @@ fn command_roundtrip() {
     );
     roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &dir);
     let map = csv::load_map(&roots, fid_io_reg::Principal::Agent, Some("root://in/user_map.json")).unwrap();
-    let reader = import_command(opts, Table::Csv { map: &map, sheet: None, skip: false }).unwrap();
+    let reader = import_command(opts, Table::Csv { map: Some(&map), sheet: None, skip: false }).unwrap();
     let history = import_command(input(), Table::Aqdef).unwrap();
     roots.insert(
         RootId::new("history").unwrap(),
@@ -235,7 +235,7 @@ fn command_roundtrip() {
     let plan=project_import(br#"{"source":"root://in/readings.xlsx","sheet":"Data","map":"root://in/user_map.json","source_software":"VendorC 2"}"#).unwrap();
     assert_eq!(plan.report().warnings_total(), 2);
     let err = project_import(br#"{"source":"root://in/readings.xlsx"}"#).unwrap_err();
-    assert_eq!(err.code(), "colmap_required");
+    assert_eq!(err.code(), "source_software_required");
     let bad = ImportParams::new("root://in/missing_actual.csv");
     let error = reader.prepare(&env, &bad, None).unwrap_err();
     assert_eq!(error.code(), "malformed");
@@ -484,4 +484,115 @@ fn workbook_and_dfq_results_know_their_line() {
     let batch = dfq::import(&bytes, &input()).unwrap();
     assert_eq!(expected.len(), 100);
     assert_eq!(batch.transcription.results().iter().map(line).collect::<Vec<_>>(), expected);
+}
+
+/// A table without a map: value, unit, limits and part of each result, and what the answer says.
+fn by_headings(text: &str) -> std::result::Result<(Vec<String>, String), String> {
+    let mut req = input();
+    req.software = Some("S");
+    let batch = csv::import(text.as_bytes(), None, None, false, &req)
+        .map_err(|e| format!("{} {} {}", e.code, e.at, e.column))?;
+    let own = |t: Option<&fid_io_res::trans::model::SourceText>| t.map_or("-".to_owned(), |t| t.escaped());
+    let line = |r: &fid_io_res::trans::model::TranscribedResult| {
+        let a = r.as_reported();
+        let limits = [a.nominal.as_ref(), a.lower_limit.as_ref(), a.upper_limit.as_ref()].map(own).join(" ");
+        [
+            own(Some(r.characteristic())),
+            own(r.part()),
+            own(Some(r.value())),
+            own(r.unit()),
+            limits,
+            r.outcome().as_str().into(),
+        ]
+        .join(" ")
+    };
+    let said = batch.warnings.iter().map(|(code, text)| format!("{code}: {text}")).collect::<Vec<_>>().join("\n");
+    Ok((batch.transcription.results().iter().map(line).collect(), said))
+}
+
+#[test]
+fn a_table_is_read_by_its_headings() {
+    let of = |text: &str| by_headings(text).unwrap();
+    let (rows, said) = of("Characteristic;Part;Actual;Unit;Nominal;LSL;USL;Status\nD1;1;10,01;mm;10;9,95;10,05;OK\n");
+    assert_eq!(rows, ["D1 1 10.01 mm 10 9.95 10.05 CONFORMS"]);
+    for part in ["\"LSL\" as lower limit", "\"Actual\" as measured value", "decimal comma", "line 1"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // German, tabs, the unit in the headings, lines before the table and empty ones behind it.
+    let german =
+        "Prüfbericht 17\t\t\n\t\t\nMerkmal\tIstwert [mm]\tNennmaß [mm]\nBohrung\t10.01\t10\n\t\t\nNut\t5.00\t5\n\t\t\n";
+    let (rows, said) = of(german);
+    assert_eq!(rows, ["Bohrung - 10.01 mm 10 - - NOT_DECIDABLE", "Nut - 5.00 mm 5 - - NOT_DECIDABLE"]);
+    assert!(said.contains("line 3") && said.contains("all numbers in mm") && !said.contains("cells_without"), "{said}");
+    // Min and max are limits if the nominals say so.
+    let table = |nominal: &str| format!("Feature,Nominal,Min,Max,Measured,Operator\nD,{nominal},9.9,10.1,10,Ada\n");
+    assert_eq!(of(&table("10")).0, ["D - 10 - 10 9.9 10.1 NOT_DECIDABLE"]);
+    assert!(of(&table("10")).1.contains("columns_not_read: Operator"));
+    let (rows, said) = of(&table("20"));
+    assert!(rows[0].contains("20 - -") && said.contains("columns_unclear: \"Min\", \"Max\""), "{said}");
+    // Deviations are no limits, whatever they are called.
+    for heads in ["Lower limit,Upper limit", "-Tol,+Tol"] {
+        let (rows, said) = of(&format!("Feature,Nominal,{heads},Actual\nD,10,-0.05,0.05,10.01\n"));
+        assert!(rows[0].contains("10 - -") && said.contains("tolerances_not_read"), "{heads}: {said}");
+    }
+    // `Result` is a number in one table and a word in the other.
+    assert_eq!(of("Dim,Result\nD,1.5\n").0, ["D - 1.5 - - - - NOT_DECIDABLE"]);
+    assert_eq!(of("Dim,Value,Result\nD,1.5,NOK\n").0, ["D - 1.5 - - - - NONCONFORMS"]);
+    // The same values as with the map of this file.
+    let (rows, _) = of(&String::from_utf8(data("csv/in/cmm_export.csv")).unwrap());
+    assert_eq!((rows.len(), rows[0].as_str()), (40, "C01 - 0.0100 mm - - - NOT_DECIDABLE"));
+    // The table that this program writes itself.
+    assert!(of("characteristic_id,characteristic_name,actual,lower_limit\nC1,Bore,1.5,1\n").0[0]
+        .starts_with("C1 - 1.5 - - 1 -"));
+}
+
+#[test]
+fn a_table_that_is_not_understood_says_what_to_do() {
+    let why = |text: &str| by_headings(text).unwrap_err();
+    let plain = why("Pos,Länge,Breite\n1,2,3\n");
+    for part in
+        ["headings_not_recognised 1", "\"Länge\"", "the measured value (for example Actual", "--map root:in/map.json"]
+    {
+        assert!(plain.contains(part), "{part}: {plain}");
+    }
+    assert!(why("Feature,Actual,Measured\nD,1,2\n").contains("both look like the measured value"));
+    assert!(why("Feature;Actual;Nominal\nD;1,5;1.5\n").contains("decimal point and some a comma"));
+    assert!(why("Feature,Actual\nD,\"1,5\"\n").contains("comma between the columns"));
+    assert!(why("Feature,Actual [mm],Nominal [in]\nD,1,2\n").contains("different units"));
+    assert!(why("Feature,Actual,Nominal [in]\nD,1,2\n").contains("that of the measured value names none"));
+    assert!(why("Feature,Actual\nD,1\nD,2\n").contains("duplicate_row_key"));
+    assert!(why("Feature,Actual\nD,\n").contains("malformed 2 actual"));
+    for text in ["", "\n", "\"", ",,,\n", "Feature,Actual\n", "Feature;Actual\nD;1;2;3\n\0;\u{202e};"] {
+        let _ = by_headings(text);
+    }
+    // A workbook with one sheet needs no name of it.
+    let mut req = input();
+    req.software = Some("S");
+    let book = csv::import(&data("csv/in/readings.xlsx"), None, None, false, &req).unwrap();
+    assert_eq!(book.transcription.results().len(), 40);
+}
+
+/// The map in the documentation and the one in the help are maps, with fields that exist.
+#[test]
+fn the_maps_that_are_shown_can_be_used() {
+    let doc = include_str!("../../../docs/cli/results.md");
+    let shown = doc.split("```json").nth(1).unwrap().split("```").next().unwrap();
+    assert_eq!(load_user_map_bytes(shown.as_bytes()).unwrap().columns().len(), 3);
+    let fields = doc.split("`field` is one of ").nth(1).unwrap().split(". The last").next().unwrap();
+    for field in fields.split('`').skip(1).step_by(2) {
+        assert!(Field::parse(field).is_some(), "{field}");
+    }
+    let defs = command_defs().unwrap();
+    let help = defs.iter().find(|d| d.id == "import.results_csv").unwrap();
+    let member = |v: &fid_canon::CValue, key: &str| match v {
+        fid_canon::CValue::Obj(o) => o.get(key).cloned().unwrap(),
+        _ => fid_canon::CValue::Null,
+    };
+    let text = ["properties", "map", "description"].iter().fold(help.params_schema.clone(), |v, key| member(&v, key));
+    let text = match text {
+        fid_canon::CValue::Str(text) => text,
+        _ => String::new(),
+    };
+    let (from, to) = (text.find('{').unwrap(), text.rfind('}').unwrap());
+    assert_eq!(load_user_map_bytes(&text.as_bytes()[from..=to]).unwrap().columns().len(), 2);
 }

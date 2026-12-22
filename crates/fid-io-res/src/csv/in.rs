@@ -2,6 +2,7 @@
 use crate::trans::model::SourceRow;
 use crate::{
     csv::{
+        headings,
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out, xlsx,
     },
@@ -10,12 +11,12 @@ use crate::{
 use fid_io_reg::{Budget, Principal};
 use std::collections::BTreeMap;
 pub const COMMAND: &str = "import.results_csv@1";
-struct Row {
-    line: usize,
-    cells: BTreeMap<usize, String>,
+pub(super) struct Row {
+    pub line: usize,
+    pub cells: BTreeMap<usize, String>,
 }
-fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
-    let d = map.dialect();
+/// `strict`: the map of a user says which line end the file has.
+fn delimited(bytes: &[u8], d: &map::Dialect, strict: bool) -> Result<Vec<Row>> {
     let text = map::decode_utf8(bytes).map_err(|_| Error::malformed(1, "utf8"))?;
     if let Some(i) = text.split('\n').position(|s| s.len() > LINE) {
         return Err(Error::malformed(i + 1, "line_limit"));
@@ -33,7 +34,7 @@ fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
         };
         let has_end = i + 1 < last || ended;
         // The built-in maps have a line end for writing. Only a map of the user insists on it.
-        if has_end && found != wanted && !d.any_line_ending() && map.origin() == Origin::User {
+        if has_end && found != wanted && !d.any_line_ending() && strict {
             return Err(Error::malformed(
                 line,
                 format!(
@@ -63,12 +64,30 @@ fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
         })
         .collect()
 }
-fn workbook(bytes: &[u8], name: &str, warnings: &mut Vec<(&'static str, String)>) -> Result<Vec<Row>> {
-    let book =
-        xlsx::selected(bytes, Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?, Some(name))
-            .map_err(|e| e.code())?;
-    let sheet = book.sheets.iter().find(|s| s.name.raw() == name).ok_or("sheet_not_found")?;
-    Ok(sheet
+/// The rows of a sheet, and its name. A workbook with one sheet needs no name.
+fn workbook(
+    bytes: &[u8],
+    name: Option<&str>,
+    warnings: &mut Vec<(&'static str, String)>,
+) -> Result<(Vec<Row>, String)> {
+    let budget = Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?;
+    let book = xlsx::selected(bytes, budget, name).map_err(|e| e.code())?;
+    let names = || {
+        let all: Vec<String> = book.sheets.iter().take(20).map(|s| format!("{:?}", s.name.raw())).collect();
+        all.join(", ")
+    };
+    let sheet = match (name, book.sheets.as_slice()) {
+        (Some(name), sheets) => sheets.iter().find(|s| s.name.raw() == name).ok_or("sheet_not_found")?,
+        (None, [one]) => one,
+        (None, _) => {
+            return Err(Error {
+                code: "sheet_required",
+                at: String::new(),
+                column: format!("the workbook has {}", names()),
+            })
+        }
+    };
+    let rows = sheet
         .table()
         .into_iter()
         .map(|(r, cols)| {
@@ -87,7 +106,26 @@ fn workbook(bytes: &[u8], name: &str, warnings: &mut Vec<(&'static str, String)>
                 .collect();
             Row { line: r as usize, cells }
         })
-        .collect())
+        .collect();
+    Ok((rows, sheet.name.raw().to_owned()))
+}
+/// The rows of a text table, split at the sign under which most headings are known.
+fn guessed(bytes: &[u8]) -> Result<(Vec<Row>, map::Delimiter)> {
+    let of = |delimiter| -> Option<(Vec<Row>, map::Delimiter)> {
+        let dialect = map::Dialect::new(delimiter, map::DecimalMark::Point, true, LineEnding::Lf).ok()?;
+        delimited(bytes, &dialect, false).ok().map(|rows| (rows, delimiter))
+    };
+    let all = [map::Delimiter::Semicolon, map::Delimiter::Tab, map::Delimiter::Comma].into_iter().filter_map(of);
+    let best = all.map(|found| (headings::known(&found.0), found)).reduce(|a, b| if b.0 > a.0 { b } else { a });
+    match best {
+        Some((_, found)) => Ok(found),
+        // No sign fits: the fault of the plainest reading is the one to show.
+        None => {
+            let dialect = map::Dialect::new(map::Delimiter::Comma, map::DecimalMark::Point, true, LineEnding::Lf);
+            let rows = delimited(bytes, &dialect.map_err(|_| "malformed")?, false)?;
+            Ok((rows, map::Delimiter::Comma))
+        }
+    }
 }
 /// Resolve an explicitly supplied map through the same root authority as the data.
 pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Option<&str>) -> Result<ColumnMap> {
@@ -95,7 +133,7 @@ pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Optio
     map::load_user_map(file.file).map_err(|e| e.code().into())
 }
 /// Whether a cell is a unit of length or angle, as people write them.
-fn is_unit(cell: &str) -> bool {
+pub(super) fn is_unit(cell: &str) -> bool {
     const UNITS: [&str; 42] = [
         "m",
         "dm",
@@ -166,8 +204,7 @@ pub fn import(
     skip: bool,
     input: &Input<'_>,
 ) -> Result<Batch> {
-    let map = map.ok_or("colmap_required")?;
-    if map.layout() != Layout::Long {
+    if map.is_some_and(|map| map.layout() != Layout::Long) {
         return Err("colmap_layout_unsupported".into());
     }
     if bytes.len() > MAX_INPUT {
@@ -175,13 +212,24 @@ pub fn import(
     }
     let mut warnings = vec![];
     let workbook_input = bytes.starts_with(b"PK\x03\x04");
-    let sheet = sheet.filter(|_| workbook_input);
-    let mut rows = if workbook_input {
-        workbook(bytes, sheet.ok_or("sheet_required")?, &mut warnings)?
+    let (rows, sheet, delimiter) = if workbook_input {
+        let (rows, name) = workbook(bytes, sheet, &mut warnings)?;
+        (rows, Some(name), map::Delimiter::Semicolon)
+    } else if let Some(map) = map {
+        (delimited(bytes, map.dialect(), map.origin() == Origin::User)?, None, map.dialect().delimiter())
     } else {
-        delimited(bytes, map)?
-    }
-    .into_iter();
+        let (rows, delimiter) = guessed(bytes)?;
+        (rows, None, delimiter)
+    };
+    let sheet = sheet.as_deref();
+    let found = if map.is_none() { Some(headings::recognise(&rows, delimiter, workbook_input)?) } else { None };
+    let map = map.or(found.as_ref().map(|f| &f.map)).ok_or("colmap_required")?;
+    let before = found.as_ref().map_or(0, |f| f.before);
+    // A table without a map may have empty rows, as spreadsheets write them.
+    let empty = |row: &Row| row.cells.values().all(|cell| cell.trim().is_empty());
+    let guessed = found.is_some();
+    let mut rows = rows.into_iter().skip(before).filter(|row| !guessed || !empty(row));
+    let unit_of_headings = found.as_ref().and_then(|f| f.unit.clone());
     let mut headers = vec![];
     if map.dialect().header() {
         let row = rows.next().ok_or("malformed")?;
@@ -237,7 +285,7 @@ pub fn import(
     let unit_column = unread.iter().find(|(i, cells)| states_units(header(**i), cells.iter().copied()));
     let unit_place = match unit_column {
         Some((i, _)) => UnitPlace::Unread(shown(*i)),
-        None if unit_slot.is_some() => UnitPlace::Read,
+        None if unit_slot.is_some() || unit_of_headings.is_some() => UnitPlace::Read,
         None => UnitPlace::None,
     };
     if stray > 0 {
@@ -290,10 +338,12 @@ pub fn import(
                 };
                 fields.insert(c.field, v);
             }
-            let char_id = input.link(
-                fields.get(&Field::CharacteristicId).map(String::as_str),
-                fields.get(&Field::CharacteristicName).map(String::as_str),
-            )?;
+            if let Some(unit) = &unit_of_headings {
+                fields.insert(Field::Unit, unit.clone());
+            }
+            let named =
+                [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f).map(String::as_str));
+            let char_id = input.link(named[0], named[1]).map_err(|e| Error { at: row.line.to_string(), ..e })?;
             if let Some(name) = fields.get(&Field::SourceSoftware) {
                 if software.as_ref().is_some_and(|old| old != name) {
                     return Err(Error::malformed(row.line, "source_software"));
@@ -312,7 +362,11 @@ pub fn import(
         }
     }
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], &unit_place)?;
-    batch.map = Some(map.identity().to_cvalue());
+    if let Some(found) = found {
+        warnings.splice(..0, found.said);
+    } else {
+        batch.map = Some(map.identity().to_cvalue());
+    }
     batch.dropped = dropped;
     batch.warnings.splice(..0, warnings);
     batch.normalized = normalized;

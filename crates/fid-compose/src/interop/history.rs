@@ -146,11 +146,9 @@ fn project_handle(roots: &Roots, project: &std::path::Path) -> Option<String> {
 }
 
 fn fault(e: &exchange::Error) -> String {
-    if e.code == "sheet_required" {
-        return "sheet_required: it is a workbook; say which sheet to read with `sheet`".to_owned();
-    }
     let line = if e.at.parse::<u32>().is_ok() { format!("line {}: ", e.at) } else { String::new() };
-    let rest: Vec<_> = [e.code, if line.is_empty() { &e.at } else { "" }, &e.column]
+    let next = exchange::next_step(e).unwrap_or_default();
+    let rest: Vec<_> = [e.code, if line.is_empty() { &e.at } else { "" }, &e.column, next]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();
@@ -310,12 +308,6 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         (None, Some(_)) => Some(map::builtin(text(args, "builtin_map")?).map_err(|e| bad(e.code()))?),
         (None, None) => None,
     };
-    if map.is_none() && found.files.iter().any(|f| format(f) == Some(table::COMMAND)) {
-        return Err(bad(
-            "colmap_required: the folder has tables; say which column holds what with `map`, or give `builtin_map`",
-        ));
-    }
-
     let links = records::characteristics(tree, view, args)?;
     let target = match args.get("stage") {
         Some(Str(stage)) => match Uuid::parse(stage) {

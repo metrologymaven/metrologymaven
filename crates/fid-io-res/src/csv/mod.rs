@@ -1,5 +1,6 @@
 //! CSV and table result exchange (spec node `IO.RES.CSV`).
 
+pub mod headings;
 pub mod r#in;
 pub mod map;
 pub mod out;
