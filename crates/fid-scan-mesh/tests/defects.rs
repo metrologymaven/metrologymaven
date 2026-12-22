@@ -323,7 +323,7 @@ fn a_mobius_band_keeps_one_seam() {
 
 /// A closed cube with one turned face triangle, which a hole fill made, and all others inside out.
 #[test]
-fn a_closed_part_is_turned_outward_and_flags_follow() {
+fn the_smaller_part_is_turned_and_flags_follow() {
     struct Make;
     impl MeshOp for Make {
         const ID: &'static str = "mesh.test_make@1";
@@ -355,7 +355,8 @@ fn a_closed_part_is_turned_outward_and_flags_follow() {
     let view = MeshView::unflagged(&seed);
     let made = Registered::new(Make).unwrap().run(&[view.verified(&view.digest()).unwrap()], &NoParams).unwrap();
     let (out, stats) = repair(MeshView::of_output(&made).unwrap());
-    assert_eq!(stats.flipped, 11);
+    // The one that disagrees with the other eleven, although that leaves the box inside out.
+    assert_eq!((stats.flipped, stats.inward), (1, 1));
     let flags: Vec<bool> = (0..12).map(|t| out.synthesized().get(t).unwrap()).collect();
     assert_eq!(flags, (0..12).map(|t| t == 5).collect::<Vec<_>>());
     let volume: f64 = out
@@ -366,8 +367,8 @@ fn a_closed_part_is_turned_outward_and_flags_follow() {
             a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
         })
         .sum();
-    assert_eq!(volume, 6.);
+    assert_eq!(volume, -6.);
     // Turn the synthesized one alone and it comes back turned and still synthesized.
     let (again, stats) = repair(MeshView::of_output(&out).unwrap());
-    assert_eq!((stats, again.output_digest()), (TopoStats::default(), out.output_digest()));
+    assert_eq!((stats, again.output_digest()), (TopoStats { inward: 1, ..Default::default() }, out.output_digest()));
 }

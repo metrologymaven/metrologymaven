@@ -265,3 +265,51 @@ fn a_mobius_band_cannot_be_closed() {
     assert!(err.detail.starts_with("non_orientable: at "), "{}", err.detail);
     assert!(p.journal.is_empty());
 }
+
+/// A ball of 5 mm with a void of 2 mm, both wound away from the material.
+fn hollow() -> Mesh {
+    let (outer, inner) = (icosphere(0.005, 3), icosphere(0.002, 3));
+    let mut points: Vec<[f64; 3]> = (0..outer.vertex_count()).map(|i| outer.vertex(i).unwrap()).collect();
+    let first = points.len() as u64;
+    points.extend((0..inner.vertex_count()).map(|i| inner.vertex(i).unwrap()));
+    let mut triangles: Vec<[u64; 3]> = outer.triangles().collect();
+    triangles.extend(inner.triangles().map(|[a, b, c]| [first + a, first + c, first + b]));
+    Mesh::from_points(FRAME, &points, &triangles).unwrap()
+}
+
+/// Repairing and closing keep a sound void as it is, and mend one with flipped triangles.
+#[test]
+fn a_void_is_not_turned_inside_out() {
+    let sound = hollow();
+    for command in ["repair", "close"] {
+        for flipped in [false, true] {
+            let mut t: Vec<[u64; 3]> = sound.triangles().collect();
+            if flipped {
+                t.iter_mut().step_by(10).for_each(|t| t.swap(1, 2));
+            }
+            let points: Vec<[f64; 3]> = (0..sound.vertex_count()).map(|i| sound.vertex(i).unwrap()).collect();
+            let mut p = with(&points, &t);
+            let (made, report) = cli(&mut p, &format!("mesh {command} --mesh {}", id(1))).unwrap();
+            let topology = field(&report, "topology");
+            assert_eq!(num(field(topology, "flipped")), if flipped { t.len().div_ceil(10) as f64 } else { 0. });
+            assert_eq!(num(field(topology, "inward")), 1.);
+            // Up to where a turned triangle starts, the winding is that of the sound ball.
+            let around = |[a, b, c]: [u64; 3]| {
+                if a < b && a < c {
+                    [a, b, c]
+                } else if b < c {
+                    [b, c, a]
+                } else {
+                    [c, a, b]
+                }
+            };
+            let mesh = p.mesh(made[0]).unwrap().mesh().clone();
+            assert!(mesh.triangles().map(around).eq(sound.triangles().map(around)), "{command} {flipped}");
+            // The wall is 3 mm thick, seen from both surfaces.
+            let line = format!("compare thickness-wall --source {} --max-thickness 5mm", made[0]);
+            let report = cli(&mut p, &line).unwrap().1;
+            assert_eq!(num(field(&report, "valid")), sound.vertex_count() as f64);
+            assert!(num(field(&report, "min")) > 0.0029 && num(field(&report, "max")) < 0.0031, "{report:?}");
+        }
+    }
+}

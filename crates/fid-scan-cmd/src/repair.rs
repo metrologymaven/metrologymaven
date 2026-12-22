@@ -65,6 +65,7 @@ fn topology(s: &TopoStats) -> CValue {
         ("fins_removed", n(s.fins_removed)),
         ("vertices_split", n(s.vertices_split)),
         ("flipped", n(s.flipped)),
+        ("inward", n(s.inward)),
         ("non_orientable", CValue::Arr(seams.collect())),
     ])
 }

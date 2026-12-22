@@ -10,9 +10,10 @@
 //! 4. non-manifold vertices: the first fan, the one with the lowest triangle, keeps the vertex, and
 //!    each further fan gets its own copy;
 //! 5. winding: from its lowest triangle every edge-connected component is walked in ascending
-//!    triangle order and each new neighbour turned to agree. A closed component is then turned so
-//!    that its volume is positive. A component that cannot agree is reported with the edges where it
-//!    does not.
+//!    triangle order and each new neighbour turned to agree. Of the two ways to agree the one that
+//!    turns fewer triangles is taken, so a component that already agrees stays as it is, a void inside
+//!    a body included. With equal numbers a closed component gets a positive volume. A component that
+//!    cannot agree is reported with the edges where it does not.
 use crate::defects::{degenerate, duplicates, half_edges, opening, split_fans};
 use crate::edit::{
     add, cross, dot, norm, normal, scale, sub, vertices, Result, Tri, BAD, NO_QUALITY, NO_SCANNER, NO_TIMESTAMP, V,
@@ -34,6 +35,8 @@ pub struct TopoStats {
     pub fins_removed: u64,
     pub vertices_split: u64,
     pub flipped: u64,
+    /// Closed components with a negative volume: voids, or bodies that are inside out.
+    pub inward: u64,
     /// Components that cannot be oriented, by their number in the order of their lowest triangle.
     pub non_orientable: Vec<Seam>,
 }
@@ -93,6 +96,7 @@ impl Repaired {
         }
         let Repaired { mut points, mut rows, triangles: from, mut stats } = self;
         stats.non_orientable.clear();
+        stats.inward = 0;
         let all: Vec<Tri> = from.iter().map(|t| t.0).collect();
         let mut alive = vec![true; all.len()];
         for (i, _) in duplicates(&all) {
@@ -317,7 +321,12 @@ fn orient(points: &[V], triangles: &mut [Tri], stats: &mut TopoStats) -> Result<
             level = next;
         }
         count += 1;
+        let turned = members.iter().filter(|&&i| flip[i]).count();
+        let mut other_way = 2 * turned > members.len();
         if members.iter().any(|&i| open[i]) {
+            if other_way {
+                members.iter().for_each(|&i| flip[i] = !flip[i]);
+            }
             continue;
         }
         // Six times the volume, seen from a corner of the component.
@@ -335,8 +344,13 @@ fn orient(points: &[V], triangles: &mut [Tri], stats: &mut TopoStats) -> Result<
                 }
             })
             .collect();
-        if fid_num::red::sum(&parts).map_err(|_| MeshOpError::NonFinite)? < 0. {
+        let volume = fid_num::red::sum(&parts).map_err(|_| MeshOpError::NonFinite)?;
+        other_way |= 2 * turned == members.len() && volume < 0.;
+        if other_way {
             members.iter().for_each(|&i| flip[i] = !flip[i]);
+        }
+        if (volume < 0. && !other_way) || (volume > 0. && other_way) {
+            stats.inward += 1;
         }
     }
     let mut seams: BTreeMap<u64, Vec<[u64; 2]>> = BTreeMap::new();
