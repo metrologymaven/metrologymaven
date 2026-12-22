@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-view, fid-view-defs, fid-compose]
 satisfies: [REQ-VIZ.VIEW-005, REQ-VIZ.VIEW-007]
 covers: [GOM.VIZ.02]
 depends_on: [VIZ.VIEW.STATE, CORE]
@@ -17,7 +18,7 @@ determinism: D0
 cli: [fid view set-clip]
 mcp: [view_set_clip]
 journal: [view.set_clip@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.CLIP: Clipping planes and boxes

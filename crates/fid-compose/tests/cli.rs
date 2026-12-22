@@ -530,3 +530,51 @@ fn a_viewport_shows_the_same_from_every_surface() {
     assert_eq!(journal_headers(&project).len(), count + 3);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// VIZ.VIEW.TRANSP and VIZ.VIEW.CLIP as typed: each call is one entry with the digest it reports,
+/// a faulty one is none, and undo gives the view back.
+#[test]
+fn transparency_and_clips_are_journaled_as_typed() {
+    use fid_canon::CValue as V;
+    let base = temp_dir("cli-clip");
+    let project = new_project(&base);
+    let run = |args: &[&str]| {
+        let on = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        fid(on, &[args, &["--project", "root:work/p"]].concat()).1
+    };
+    let made = run(&["geo", "create-point-set", "--name", "A", "--coordinates", "0 0 0;1 0 0", "--unit", "mm"]);
+    let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+    let digest = |env: &Envelope| text_at(env.result.as_ref().unwrap(), &["view_state_digest"]).unwrap();
+    let view = |rest: &[&str]| run(&[&["view", rest[0], "--viewport", "main"], &rest[1..]].concat());
+
+    let opaque = view(&["set-transparency", "--entities", &id, "--opacity", "1"]);
+    let count = journal_headers(&project).len();
+    let faint = view(&["set-transparency", "--entities", &id, "--opacity", "0.4"]);
+    assert_eq!(faint.outcome, Outcome::Committed, "{faint:?}");
+    assert_ne!(digest(&faint), digest(&opaque));
+    let again = view(&["set-transparency", "--query", "name = A", "--opacity", "0.400"]);
+    assert_eq!(digest(&again), digest(&faint));
+    assert_eq!(digest(&view(&["set-transparency", "--entities", &id, "--opacity", "1.0"])), digest(&opaque));
+    assert_eq!(journal_headers(&project).len(), count + 3);
+
+    let plane = ["set-clip", "--op", "add", "--shape", "plane", "--point", "0,0,0", "--normal", "0,0,1"];
+    let clipped = view(&plane);
+    assert_eq!(clipped.outcome, Outcome::Committed, "{clipped:?}");
+    let V::Obj(o) = clipped.result.as_ref().unwrap() else { panic!() };
+    assert_eq!(o["clip_id"], V::Num(1.));
+    assert_eq!(digest(&view(&["set-clip", "--op", "clear"])), digest(&opaque));
+    assert_eq!(run(&["journal", "undo"]).outcome, Outcome::Committed);
+    assert_eq!(digest(&view(&["set-clip", "--op", "remove", "--id", "1"])), digest(&opaque));
+
+    let count = journal_headers(&project).len();
+    for bad in [
+        &["set-transparency", "--entities", &id, "--opacity", "1.5"][..],
+        &["set-clip", "--op", "add", "--shape", "plane", "--point", "0,0,0", "--normal", "0,0,0"],
+        &["set-clip", "--op", "remove", "--id", "7"],
+    ] {
+        let refused = view(bad);
+        assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    }
+    assert_eq!(journal_headers(&project).len(), count);
+    std::fs::remove_dir_all(base).unwrap();
+}

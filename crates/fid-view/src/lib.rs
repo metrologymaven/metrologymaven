@@ -15,6 +15,7 @@
 //!   records and exact replay.
 
 pub mod camera;
+pub mod clip;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod edit;
 pub mod hilite;

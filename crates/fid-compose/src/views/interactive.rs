@@ -226,6 +226,10 @@ impl Interactive {
     ) -> Result<BTreeMap<String, CValue>, HandlerError> {
         let fault = |e: &dyn std::fmt::Display| invalid(&e.to_string());
         let number = |n: u32| CValue::Num(f64::from(n));
+        if self.tool == "view_set_clip" {
+            let id = clip::set_clip(next, params).map_err(|e| fault(&e))?;
+            return Ok(id.map(|id| ("clip_id".to_string(), number(id))).into_iter().collect());
+        }
         // What the call adds may ask for more of the document than the view does so far: a view
         // with its query, applied to no document, says what to read. A fault shows again below.
         let mut asked = next.clone();
@@ -272,7 +276,7 @@ impl Handler for Interactive {
                 let event = interaction::layout_event(&store)?;
                 Ok((vec![event], Some(result)))
             }
-            "view_set_visibility" | "view_set_transparency" => {
+            "view_set_visibility" | "view_set_transparency" | "view_set_clip" => {
                 let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
                 let Some(CValue::Str(viewport)) = args.get("viewport") else {
                     return Err(invalid("UnknownViewport").into());

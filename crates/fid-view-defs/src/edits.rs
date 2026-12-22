@@ -1,5 +1,5 @@
 //! Declarations of the commands that change what one viewport shows (`VIZ.VIEW.VISIB.CMD`,
-//! `VIZ.VIEW.TRANSP`).
+//! `VIZ.VIEW.TRANSP`, `VIZ.VIEW.CLIP`).
 //! Each is journaled as one `ViewportStateSet` event with the resulting view state.
 use crate::inbox::{hash, obj, s, strings, text};
 use crate::interaction::{array_input, command, params};
@@ -97,6 +97,33 @@ fn set_transparency() -> Result<CommandDef, DefError> {
     )
 }
 
+fn set_clip() -> Result<CommandDef, DefError> {
+    let args = params(
+        [
+            ("viewport", text(64, "Viewport ID.")),
+            ("op", choice(&["add", "replace", "remove", "clear"], "What to do.")),
+            ("id", number("Number of the clip to replace or remove.")),
+            ("shape", choice(&["plane", "box"], "A plane hides one side, a box hides its outside.")),
+            ("point", text(128, "A point of the plane in metres: x,y,z.")),
+            ("normal", text(128, "Direction of the side of the plane that stays: x,y,z.")),
+            ("centre", text(128, "Centre of the box in metres: x,y,z.")),
+            ("half", text(128, "Half sizes of the box in metres: x,y,z.")),
+            ("rotation", text(128, "Rotation of the box as a quaternion x,y,z,w. Default: 0,0,0,1.")),
+        ],
+        &["viewport", "op"],
+    );
+    edit(
+        "view.set_clip",
+        "Clip a viewport",
+        "Hide what lies beyond a plane or outside a box in one viewport. A display setting, not a section.",
+        args,
+        result(
+            [("view_state_digest", hash()), ("clip_id", number("The clip that was added, replaced or removed."))],
+            &["view_state_digest"],
+        ),
+    )
+}
+
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(vec![set_transparency()?, set_visibility()?])
+    Ok(vec![set_clip()?, set_transparency()?, set_visibility()?])
 }

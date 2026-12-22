@@ -119,11 +119,11 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
     let mut scene = Scene::default();
     let mut view = ortho(640, 480);
     match name {
-        "golden-cube" | "cube-clipcap" | "bench-small" => {
-            let bytes = if name == "cube-clipcap" {
-                &include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")[..]
-            } else {
-                &include_bytes!("../../../fixtures/viz/golden-cube/view.json")[..]
+        "golden-cube" | "cube-clipcap" | "cube-clipbox" | "bench-small" => {
+            let bytes = match name {
+                "cube-clipcap" => &include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")[..],
+                "cube-clipbox" => &include_bytes!("../../../fixtures/viz/golden-cube/clipbox.json")[..],
+                _ => &include_bytes!("../../../fixtures/viz/golden-cube/view.json")[..],
             };
             view = state::parse_canonical(bytes).map_err(|e| e.to_string())?;
             scene.meshes.push(cube());

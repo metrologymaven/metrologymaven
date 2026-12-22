@@ -347,3 +347,46 @@ fn a_click_in_the_view_selects_what_is_under_it_on_the_gpu_and_the_cpu() {
     }
     assert_eq!(project.entries(), entries, "a selection is not journaled");
 }
+
+#[test]
+fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
+    let (_project, mut session) = project_with_map("clip");
+    let mut view = View3d::cpu();
+    let mut shot = |session: &mut fid_desktop::Session, name: &str| {
+        let shown = still(session, &mut view, [1280, 800]);
+        keep(name, &shown);
+        shown.rgba
+    };
+    let whole = shot(&mut session, "clip-none");
+    let mesh = session.scene().0.meshes[0].entity.to_string();
+    let plane = [("viewport", s("main")), ("op", s("add")), ("shape", s("plane"))];
+    let plane = [&plane[..], &[("point", s("0.012,0,0")), ("normal", s("-1,0,0"))]].concat();
+    session.submit("view.set_clip@1", obj(&plane)).unwrap();
+    let cut = shot(&mut session, "clip-plane");
+    let differs = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(differs(&whole, &cut) > 5000, "{}", differs(&whole, &cut));
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    let faint = [("viewport", s("main")), ("entities", V::Arr(vec![s(&mesh)])), ("opacity", s("0.3"))];
+    session.submit("view.set_transparency@1", obj(&faint)).unwrap();
+    let seen = shot(&mut session, "clip-faint");
+    assert!(differs(&whole, &seen) > 5000);
+    // The background shows through, on the CPU as on the GPU.
+    let mut gpu = View3d::new(&WgpuSource::new());
+    if !gpu.is_cpu() {
+        let other = still(&mut session, &mut gpu, [1280, 800]);
+        keep("clip-faint-gpu", &other);
+        let slot = other.frame.viewports[0].rect;
+        let inside = |rgba: &[u8]| {
+            let row =
+                |y: usize| rgba[(y * 1280 + slot.x as usize) * 4..(y * 1280 + slot.right() as usize) * 4].to_vec();
+            (slot.y as usize..slot.bottom() as usize).flat_map(row).collect::<Vec<u8>>()
+        };
+        let (a, b) = (inside(&seen), inside(&other.rgba));
+        let near = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| (0..3).all(|k| a[k].abs_diff(b[k]) <= 4)).count();
+        assert!(near * 100 >= a.len() / 4 * 98, "{near} of {}", a.len() / 4);
+    }
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    // The bar at the bottom shows the journal head, which has moved.
+    let view_only = |rgba: &[u8]| rgba[..1280 * 700 * 4].to_vec();
+    assert_eq!(view_only(&whole), view_only(&shot(&mut session, "clip-undone")));
+}

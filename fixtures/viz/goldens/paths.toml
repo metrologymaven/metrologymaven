@@ -154,6 +154,15 @@ tol_rgba = [2, 2, 2, 0]
 exclude = []
 
 [[path]]
+id = "cube-clipbox"
+fixture = "cube-clipbox"
+module = "surface"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
 id = "transp-stack"
 fixture = "transp-stack"
 module = "composite"
