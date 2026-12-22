@@ -50,6 +50,19 @@ transcript_sha256 = "<64 lowercase hex digits>"
 package_sha256 = "<64 lowercase hex digits>"
 ```
 
+## The last steps, in this order
+
+A new version of the software may draw a legend or place the camera in another way, and a changed file voids the review. So the order matters.
+
+1. The owner looks at a preview and decides on its content. A preview is never published.
+2. The release exists, as a tag of this repository.
+3. Record the video again with the programs of that very release, in a project made with `fid project create-project`. Compare every number on screen with the preview.
+4. Replay the exported journal on the same release (next section).
+5. A person who is not the author watches the film and checks the captions and the transcript. Nothing in the package changes after that.
+6. The owner says yes, and only then does it go online.
+
+The present `flange-turntable` is such a preview: later versions draw other frames, so its journal cannot replay as `IDENTICAL` on a release.
+
 ## Record the replay
 
 **Not possible yet.** `fid` has no command that replays an exported journal, so no video can have this record, and the site publishes none. Record a sequence without `video_fps`: a journal that asks for video is refused by a build without an encoder.
