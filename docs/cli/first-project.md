@@ -101,7 +101,7 @@ fid align run-bestfit --measured <scan> --reference <nominal> --parent <alignmen
 fid align set-active --alignment <best fit>
 ```
 
-`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right.
+`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right. To find it, look at `t` under `transform`: it is how far the candidate moves the origin of the scan, in metres. If the scan lay nearly where the nominal is, the right candidate has a small `t` and the others one of about the size of the part. This does not help when the origin is in the middle of the part or the scan lay somewhere else. Then say what you know: with `--up` and `--up-tolerance` which side was on top, and with `--allowed-axes` about which axes the part was turned. If two candidates are still left, take one, run the comparison, and check on a place that you know, such as a mark or a hole; if it is on the wrong side, take the other.
 
 ```sh
 fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg

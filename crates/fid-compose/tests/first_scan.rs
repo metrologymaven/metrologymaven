@@ -91,7 +91,7 @@ fn a_first_scan_with_only_the_program() {
     let (work, scans) = (pc.base.join("work"), pc.base.join("in"));
     pc.approve(&[("work", "export", &work), ("scans", "import", &scans)]);
     std::fs::write(scans.join("nominal.3mf"), boxed(1., |p| p)).unwrap();
-    std::fs::write(scans.join("scan.3mf"), boxed(0.001, measured)).unwrap();
+    std::fs::write(scans.join("scan.3mf"), boxed(0.0005, measured)).unwrap();
 
     pc.done(None, &["project", "create-project", "--target", "root:work/first", "--label", "First"]);
     let project = Some("root:work/first");
@@ -121,16 +121,15 @@ fn a_first_scan_with_only_the_program() {
     run(&["align", "set-active", "--alignment", &start]);
     let (_, why) = pc.refused(project, &compare);
     assert!(why.contains("ambiguous"), "{why}");
-    // The scan was turned little, so its corner is near that of the part in the right one.
-    let rank = items(&near, "candidates").iter().find(|c| {
-        let t = inner(c, "transform");
-        let turned = items(t, "r").iter().enumerate().all(|(i, row)| {
-            let V::Arr(row) = row else { panic!() };
-            matches!(row[i], V::Num(x) if x > 0.99)
-        });
-        turned && number(c, "score") > 0.9
-    });
-    let rank = number(rank.unwrap(), "rank").to_string();
+    // The scan lies nearly where the nominal does, so the right one moves it least, as the page says.
+    let moved = |c: &V| {
+        let shift = items(inner(c, "transform"), "t").iter().map(|x| if let V::Num(x) = x { x * x } else { panic!() });
+        shift.sum::<f64>().sqrt()
+    };
+    let good = items(&near, "candidates").iter().filter(|c| number(c, "score") > 0.9);
+    let least = good.min_by(|a, b| moved(a).total_cmp(&moved(b))).unwrap();
+    assert!(moved(least) < 0.01, "{near:?}");
+    let rank = number(least, "rank").to_string();
     let near = run(&[&["align", "run-prealign"], &pair[..], &["--candidate-index", &rank]].concat());
     let start = text(&near, "alignment");
     let fit = ["--parent", start.as_str(), "--metric", "point_to_plane"];
