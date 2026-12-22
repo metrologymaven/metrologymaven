@@ -31,9 +31,10 @@ verify = "Metrology Maven result verifier"
 app = "Metrology Maven app"
 
 # What an app is for, where people see its name. Only what the program can do: `inspect` cannot read a STEP or
-# IGES file yet, so it does not say "CAD models" as apps.toml does.
+# IGES file yet, so it does not say "CAD models" as apps.toml does. A test compares the formats named in
+# brackets with the import commands.
 [summary_of]
-inspect = "Compare scanned parts with their nominal shape (3MF, STL)"
+inspect = "Compare scanned parts with their nominal shape (3MF)"
 
 [description]
 cli = "The fid command line of Metrology Maven, open measurement and inspection software."

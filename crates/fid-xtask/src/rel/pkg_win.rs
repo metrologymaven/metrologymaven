@@ -549,7 +549,7 @@ mod tests {
         let text = source(&b, &e, &m, &payload(&b, &e), Some(&reg.win_key))?;
         assert!(!text.contains("OpenWithProgids") && !text.contains("Software\\Classes") && !text.contains("PATH"));
         assert!(text.contains("<Icon Id=\"app.ico\"") && text.contains(" Icon=\"app.ico\"/>"), "{text}");
-        assert!(m.summary.contains("STL") && !m.summary.contains("CAD"), "{}", m.summary);
+        assert!(m.summary.contains("3MF") && !m.summary.contains("CAD"), "{}", m.summary);
         Ok(())
     }
 }

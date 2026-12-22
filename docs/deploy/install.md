@@ -54,8 +54,8 @@ longer need it.
 
 ## The app with a window
 
-Metrology Maven Inspect compares scanned parts with their nominal shape (3MF, STL). It is new and cannot do much
-yet: it reads no STEP or IGES files, and it opens no project by a double click.
+Metrology Maven Inspect compares scanned parts with their nominal shape (3MF). It is new and cannot do much
+yet: it reads no STEP, IGES or STL files, and it opens no project by a double click.
 
 | System | File | Start it |
 |---|---|---|
