@@ -305,7 +305,7 @@ impl CancelToken {
             Flag::Caller(..) => {
                 let (token, out) = (self.clone(), Arc::new(AtomicBool::new(self.is_cancelled())));
                 let seen = Arc::clone(&out);
-                // Without the thread the loop still ends, and the look after it still counts.
+                // If no thread can be started, the loop runs to its end, and the look after it still counts.
                 let _ = std::thread::Builder::new().name("cancel".to_string()).spawn(move || {
                     while Arc::strong_count(&seen) > 1 && !seen.load(Ordering::Acquire) {
                         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1416,5 +1416,37 @@ impl HandlerSet {
     /// The definition stored with the handler of `id`; same errors as [`HandlerSet::get`].
     pub fn def(&self, id: &str) -> Result<&CommandDef, BusError> {
         self.entry(id).map(|e| &e.def)
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::sync::Weak;
+    use std::time::{Duration, Instant};
+
+    /// The flag of a caller, as far as a loop sees it that polls an atomic one.
+    #[test]
+    fn a_loop_sees_the_flag_of_a_caller_and_leaves_no_thread() {
+        assert!(CancelToken::never().flag().is_none());
+        let caller = Arc::new(CancelSource::new());
+        let token = CancelToken::of(Arc::clone(&caller) as Arc<dyn CancelFlag>);
+        let within = |what: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !what() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            what()
+        };
+        let (kept, dropped) = (token.flag().unwrap(), token.flag().unwrap());
+        assert!(!kept.load(Ordering::Acquire));
+        // The thread holds the flag only as long as somebody else does.
+        let gone: Weak<AtomicBool> = Arc::downgrade(&dropped);
+        drop(dropped);
+        assert!(within(&|| gone.upgrade().is_none()));
+        caller.cancel();
+        assert!(within(&|| kept.load(Ordering::Acquire)));
+        assert!(token.flag().unwrap().load(Ordering::Acquire));
     }
 }

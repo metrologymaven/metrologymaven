@@ -18,6 +18,8 @@ pub const NOT_CHECKED: &str = "The file says a person made these entries. This w
 pub struct NotShown {
     /// The journal was checked.
     pub checked: bool,
+    /// The check of the journal stopped at damage.
+    pub stopped: bool,
     /// The caller named an end of the span.
     pub part: bool,
     /// The entries after the last checkpoint, if the journal is sound.
@@ -30,7 +32,7 @@ pub struct NotShown {
 
 /// What the outcome of a replay does not show, in words for its report (REQ-018).
 pub fn does_not_show(of: &NotShown) -> Vec<String> {
-    let NotShown { checked, part, after, whole, copied } = *of;
+    let NotShown { checked, stopped, part, after, whole, copied } = *of;
     let looked_at = if checked {
         "Only the journal, its payloads, blobs, checkpoints and heads were looked at. The tables for settings, \
          idempotency, snapshots and anchors were not, but for whether what they name is there."
@@ -50,6 +52,13 @@ pub fn does_not_show(of: &NotShown) -> Vec<String> {
         out.push(
             "Only the span was replayed. Of the entries before it, the journal was checked and not the calculation; \
              those after it are not replayed either."
+                .to_string(),
+        );
+    }
+    if stopped {
+        out.push(
+            "The check of the journal stopped at the damage, so what comes after it was not looked at. The list of \
+             projects may lack this one, if it is a copy."
                 .to_string(),
         );
     }
@@ -301,6 +310,10 @@ fn result() -> CValue {
                      in every other case.",
                 ),
             ),
+            (
+                "reason",
+                string("Why the aggregate is NOT_REPLAYABLE, if nothing in the lists says it."),
+            ),
             ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
             ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
             (
@@ -357,7 +370,8 @@ fn result() -> CValue {
             (
                 "projects",
                 list(
-                    "The projects that the journal comes from, this one last: more than one if it is a copy.",
+                    "The projects that the journal comes from, this one last: more than one if it is a copy. It \
+                     ends where the check of the journal stopped.",
                     object(
                         &["from_seq", "project"],
                         obj([

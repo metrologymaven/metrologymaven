@@ -310,7 +310,9 @@ impl Proof {
             Chain::Checked(report) => Some(&report.checked),
             Chain::NotChecked | Chain::Unknown(_) => None,
         };
+        let ends = matches!(&self.chain, Chain::Checked(report) if report.ok());
         let shown = NotShown {
+            stopped: checked.is_some() && !ends,
             checked: checked.is_some(),
             part: query.from_seq.is_some() || query.to_seq.is_some(),
             after: checked.and_then(|c| c.after_checkpoint),
@@ -328,6 +330,32 @@ impl Proof {
 /// them again. That their entries agree with the project is what [`Proof`] checks.
 pub(super) fn makes_a_project(command: &str) -> bool {
     fid_bus::handler::OWN_ENTRY_COMMANDS.iter().any(|(id, _)| *id == command)
+}
+
+/// Why the command of `entry` would have refused its parameters.
+pub(super) fn refused_parameters(entry: &VerifiedEntry) -> Option<String> {
+    let args = match entry.payload().values.get(&Field::Args) {
+        Some(CValue::Obj(args)) => args,
+        _ => return Some("the parameters are not in the project".to_string()),
+    };
+    if let Some(CValue::Str(label)) = args.get("label") {
+        if let Err(e) = fid_project_cmd::lifecycle::validate_label(label) {
+            return Some(format!("the command refuses the label: {e}"));
+        }
+    }
+    let Some(CValue::Str(target)) = args.get("target") else { return Some("the entry names no target".to_string()) };
+    if fid_types::kept_path(target) != *target {
+        return Some("the entry holds a whole path; the program that recorded it did not shorten it".to_string());
+    }
+    if let Some(name) = target.strip_prefix(fid_types::FILE_LABEL) {
+        // Of a path, which only a person may give.
+        let person = entry.header().principal.kind == fid_types::PrincipalKind::Human;
+        let whole = !name.is_empty() && !name.contains(['/', '\\']);
+        return (!person || !whole).then(|| "nobody but a person can have given the target as a path".to_string());
+    }
+    let handle = target.replacen("root://", "root:", 1).replacen("root:", "root://", 1);
+    let named = fid_io_reg::RootHandle::parse(&handle).is_ok_and(|h| !h.rel.components().is_empty());
+    (!named).then(|| "the target is no handle of a folder below an approved root".to_string())
 }
 
 /// The members of the header of `entry` that its command does not write so. [`Proof`] has compared the

@@ -102,6 +102,8 @@ struct Store {
     committing: Mutex<Option<Arc<AtomicBool>>>,
     /// Every append of the bus fails, as on a full disk.
     full: AtomicBool,
+    /// Every append of the bus writes its entry and cannot tell that it did.
+    unknown: AtomicBool,
 }
 
 impl Store {
@@ -164,6 +166,12 @@ impl RecordJournal for MemRecord {
         })?;
         let hash = entry.header.hash;
         entries.push(entry);
+        if self.0.unknown.load(Ordering::SeqCst) {
+            return Err(AppendFailure {
+                error: BusError::Internal(InternalReason::Storage, Detail::new("the disk went away")),
+                outcome: AppendOutcome::Unknown,
+            });
+        }
         Ok(hash)
     }
 }
@@ -1110,4 +1118,10 @@ fn ac15_a_deed_without_an_entry_is_told() {
         assert_eq!(e.detail().starts_with("the command has already acted, and the journal does not hold it"), told);
         assert_eq!(store.len(), 0);
     }
+    // Nobody is told that an entry is missing which may be there.
+    store.full.store(false, Ordering::SeqCst);
+    store.unknown.store(true, Ordering::SeqCst);
+    let ApiReply::Failed(e) = port.call(&write_call("asks")) else { panic!() };
+    let told = "the command has already acted, and it is not known whether the journal holds it: the disk went away";
+    assert_eq!((e.detail(), store.len()), (told, 1));
 }

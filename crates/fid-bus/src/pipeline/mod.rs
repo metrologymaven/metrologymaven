@@ -1388,7 +1388,7 @@ impl BusHandle {
     fn commit_common(
         &self,
         reserved: Option<&RecordedSalts>,
-        (cancel, acted): (Option<&CancelToken>, bool),
+        Deed { cancel, acted, landed }: Deed<'_>,
         route: &RouteTarget,
         branch: &str,
         expected_head: Digest,
@@ -1569,11 +1569,13 @@ impl BusHandle {
         };
         let hash = match append_res {
             Ok(hash) => {
+                landed.set(Landed::Yes);
                 confirm_reservation();
                 hash
             }
             Err(f) => {
                 if f.outcome == AppendOutcome::Unknown {
+                    landed.set(Landed::Unknown);
                     // The entry may have landed without being folded: keep the branch bound and poison.
                     confirm_reservation();
                     self.poison();
@@ -1616,7 +1618,7 @@ impl BusHandle {
         self.commit_common(
             ctx.entry_salts(),
             // The scheduler has ended the job as succeeded: from then on nobody can cancel it.
-            (None, ctx.has_acted_outside()),
+            Deed { cancel: None, acted: ctx.has_acted_outside(), landed: &Cell::default() },
             route,
             branch,
             head,
@@ -1683,6 +1685,24 @@ fn limit_record(draft: &mut EntryDraft) {
         let gaps = [crate::observe::RECORD_LIMIT.to_string()].into();
         **record = ReplayRecord { context, gaps, ..ReplayRecord::default() };
     }
+}
+
+/// Whether the entry of a call is in the journal.
+#[derive(Clone, Copy, Default)]
+enum Landed {
+    #[default]
+    No,
+    Unknown,
+    Yes,
+}
+
+/// What the commit of a call has to know of what the call did.
+struct Deed<'a> {
+    /// What stops the commit.
+    cancel: Option<&'a CancelToken>,
+    /// The command has acted outside the project.
+    acted: bool,
+    landed: &'a Cell<Landed>,
 }
 
 /// Stage 3 outcome when proceeding to Stage 4..8.
@@ -1888,19 +1908,23 @@ impl Bus {
         allow_async: bool,
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
-        let running = Cell::new(None);
-        self.run_stages(call, inv, extras, allow_async, at, &running).map_err(|e| {
-            let acted = running.take().is_some_and(|ctx: HandlerCtx| ctx.has_acted_outside());
-            if acted {
-                // The caller has to know that something was done which no entry tells.
-                e.after("the command has already acted, and the journal does not hold it")
-            } else {
-                e
+        let (running, landed) = (Cell::new(None), Cell::default());
+        self.run_stages(call, inv, extras, allow_async, at, (&running, &landed)).map_err(|e| {
+            if !running.take().is_some_and(|ctx: HandlerCtx| ctx.has_acted_outside()) {
+                return e;
             }
+            // The caller has to know that something was done, and whether an entry tells it: who does it
+            // again because none seems to be there does it twice.
+            e.after(match landed.get() {
+                Landed::No => "the command has already acted, and the journal does not hold it",
+                Landed::Unknown => "the command has already acted, and it is not known whether the journal holds it",
+                Landed::Yes => "the command has already acted, and the journal holds its entry",
+            })
         })
     }
 
-    /// The stages of a call. `running` holds its context until its entry is written.
+    /// The stages of a call. `running` holds its context until it is done with its entry, and `landed` says
+    /// whether that is in the journal.
     fn run_stages(
         &self,
         call: &Call<'_>,
@@ -1908,7 +1932,7 @@ impl Bus {
         extras: ExecuteExtras,
         allow_async: bool,
         at: &Cell<Option<Stage>>,
-        running: &Cell<Option<HandlerCtx>>,
+        (running, landed): (&Cell<Option<HandlerCtx>>, &Cell<Landed>),
     ) -> Result<CommandResult, BusError> {
         // 1. resolve
         self.enter(at, Stage::Resolve)?;
@@ -2287,7 +2311,11 @@ impl Bus {
         }
         let hash = self.commit(
             &mut target,
-            (&principal, ctx.entry_salts(), (ctx.stops_commit(def.side_effect), ctx.has_acted_outside())),
+            (
+                &principal,
+                ctx.entry_salts(),
+                Deed { cancel: ctx.stops_commit(def.side_effect), acted: ctx.has_acted_outside(), landed },
+            ),
             call.channel,
             draft,
             &mut events,
@@ -2523,7 +2551,7 @@ impl Bus {
     fn commit(
         &self,
         target: &mut Target<'_, '_>,
-        (principal, reserved, last): (&Principal, Option<&RecordedSalts>, (Option<&CancelToken>, bool)),
+        (principal, reserved, deed): (&Principal, Option<&RecordedSalts>, Deed<'_>),
         channel: &dyn Channel,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -2547,7 +2575,7 @@ impl Bus {
         let mut confirm = || reservation.confirm();
         self.handle.commit_common(
             reserved,
-            last,
+            deed,
             route,
             branch,
             head,
@@ -2655,7 +2683,11 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
         let hash = self.bus.commit(
             self.target,
-            (self.principal, None, (Some(&self.channel.cancel()), false)),
+            (
+                self.principal,
+                None,
+                Deed { cancel: Some(&self.channel.cancel()), acted: false, landed: &Cell::default() },
+            ),
             self.channel,
             draft,
             &mut events,

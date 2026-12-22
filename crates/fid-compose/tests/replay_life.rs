@@ -11,7 +11,8 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
 use fid_compose::ProjectRef;
 use fid_journal::append::{AppendRequest, Journal};
 use fid_journal::{
-    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, OutputDigest, PrincipalDraft, SessionInfo,
+    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, OutputDigest, PrincipalDraft, ReplayRecord,
+    SessionInfo,
 };
 use fid_project::lifecycle::{IdentityRecord, SavedAsRecord, SourceRef};
 use fid_project::Uuid;
@@ -132,6 +133,7 @@ fn projects_of_the_program_and_their_copies_replay() {
     assert_eq!(at(&replay(&base, "q", &[("from_seq", s("8"))]), &["aggregate"]), "IDENTICAL");
     let first = replay(&base, "q", &[("to_seq", s("2"))]);
     assert_eq!(at(&first, &["aggregate"]), "NOT_REPLAYABLE", "{first:?}");
+    assert_eq!(at(&first, &["reason"]), "no entry of the span is a change that could be carried out again");
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -163,9 +165,9 @@ fn write_anew(dir: &Path, to: &Path, change: impl Fn(&mut EntryDraft, &mut Vec<f
                 inputs: vec![],
                 consumed_r1: vec![],
                 outputs: c.outputs.clone(),
-                algorithms: vec![],
-                event_sources: vec![],
-                replay: None,
+                algorithms: c.algorithms.clone(),
+                event_sources: c.event_sources.clone().unwrap_or_default(),
+                replay: value(Field::Replay).map(|r| Box::new(ReplayRecord::from_value(&r).unwrap())),
             }),
             other => panic!("{other:?}"),
         };
@@ -200,7 +202,8 @@ fn write_anew(dir: &Path, to: &Path, change: impl Fn(&mut EntryDraft, &mut Vec<f
         }
         change(&mut draft, &mut blobs, tail);
         let target = fid_store::cas::BlobStore::open(&to.join("blobs")).unwrap();
-        for blob in &blobs {
+        let kept = value(Field::Replay).map(|r| ReplayRecord::from_value(&r).unwrap().blobs()).unwrap_or_default();
+        for blob in blobs.iter().copied().chain(kept.into_iter().map(fid_canon::Digest)) {
             let digest = fid_types::Digest::from_bytes(blob.0);
             if !target.has_blob(&digest).unwrap() {
                 target.carry(source.blobs(), &digest).unwrap();
@@ -222,6 +225,8 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
     run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
     {
         let mut t = session(&base, Some(("p", OpenMode::Write)));
+        // Something that a replay carries out, so that an honest journal is a match.
+        cloud(&mut t, "ring", 0.0);
         run(&mut t, "project.save_project_as@1", &[("target", s("root:work/q")), ("label", s("B"))]);
     }
     let put = |to: &Path, bytes: &[u8]| {
@@ -263,17 +268,19 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
                 let mut now = blobs_of(c);
                 event(c, &mut now, record.to_value(), record.to_bytes(), to);
             });
-            *blobs = match &d.body {
-                DraftBody::Command(c) => blobs_of(c),
-                _ => Vec::new(),
-            };
+            if let DraftBody::Command(c) = &d.body {
+                if c.id.starts_with("project.") {
+                    *blobs = blobs_of(c);
+                }
+            }
         })
     };
     fn blobs_of(c: &CommandDraft) -> Vec<fid_canon::Digest> {
         c.outputs.iter().map(|o| o.digest).collect()
     }
     let cases: Vec<(&str, &str, Forge<'_>, &str, &str)> = vec![
-        ("q", "an honest one", copy_of(None, false), "", "NOT_REPLAYABLE"),
+        ("q", "an honest one", copy_of(None, false), "", "IDENTICAL"),
+        ("p", "an honest source", Box::new(|_, _, _, _| {}), "", "IDENTICAL"),
         ("q", "another source", copy_of(Some(other), false), "source_mismatch", "NOT_REPLAYABLE"),
         ("q", "another head of the source", copy_of(None, true), "source_mismatch", "NOT_REPLAYABLE"),
         (
@@ -290,7 +297,9 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
                     }
                 });
                 if let DraftBody::Command(c) = &d.body {
-                    *blobs = blobs_of(c);
+                    if c.id.starts_with("project.") {
+                        *blobs = blobs_of(c);
+                    }
                 }
             }),
             "wrong_project",
@@ -311,6 +320,39 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
             "NOT_REPLAYABLE",
         ),
     ];
+    // What the commands refuse. The journal is sound, so only the look at the entry finds it.
+    let args = |key: &'static str, value: &'static str| -> Forge<'_> {
+        Box::new(move |d, _, _, _| {
+            command(d, &|c| {
+                if let (true, CValue::Obj(args)) = (c.id.starts_with("project."), &mut c.args) {
+                    args.insert(key.to_string(), s(value));
+                }
+            });
+        })
+    };
+    let mut cases = cases;
+    for (key, value, says) in [
+        ("target", "/home/jane.doe/acme/p", "whole path"),
+        ("target", "file:p", "nobody but a person"),
+        ("target", "", "whole path"),
+        ("target", "root:../../x", "no handle"),
+        ("target", "root:work/", "no handle"),
+        ("label", "", "refuses the label"),
+        ("label", "a\u{0}\n\u{202e}b", "refuses the label"),
+    ] {
+        cases.push(("p", value, args(key, value), says, "NOT_REPLAYABLE"));
+    }
+    cases.push((
+        "p",
+        "a save-as of an agent",
+        Box::new(|d, _, _, _| {
+            if matches!(&d.body, DraftBody::Command(c) if c.id == "project.save_project_as") {
+                d.principal.kind = fid_types::PrincipalKind::Agent;
+            }
+        }),
+        "agent principal",
+        "NOT_REPLAYABLE",
+    ));
     for (i, (project, what, change, says, outcome)) in cases.into_iter().enumerate() {
         let place = base.join(format!("forged-{i}"));
         std::fs::create_dir(&place).unwrap();
@@ -331,12 +373,24 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
         });
         // The program refuses to open most of them. The process that verifies opens no session.
         let report = worker(&to, &place.join("fid-replay-0"), &[]).unwrap();
-        // Nothing here is a change that could be carried out, so none of them is a match.
         assert_eq!(at(&report, &["aggregate"]), outcome, "{what}: {report:?}");
-        assert_eq!(at(&report, &["journal", "state"]) == "sound", !says.contains('_'), "{what}: {report:?}");
+        let state = if says.contains('_') { "damaged" } else { "sound" };
+        assert_eq!(at(&report, &["journal", "state"]), state, "{what}: {report:?}");
+        if outcome == "DIVERGENT" {
+            // After damage nobody can say that it is one.
+            let store = Store::open(&to, OpenMode::Read).unwrap();
+            let sql = "SELECT b.digest FROM entry_blobs b JOIN entries e ON e.hash = b.entry_hash \
+                       WHERE b.role = 'payload' AND e.seq = 1";
+            let digest: String = store.read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap();
+            std::fs::remove_file(store.blobs().path_of(&fid_types::Digest::parse(&digest).unwrap())).unwrap();
+            drop(store);
+            let report = worker(&to, &place.join("fid-replay-1"), &[]).unwrap();
+            assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+            assert_eq!(at(&report, &["counts", "divergent"]), "0", "{report:?}");
+        }
         if says.is_empty() {
             assert_eq!(list(&report, "checked").len(), 2, "{what}: {report:?}");
-            assert_eq!(list(&report, "entries").len(), 0, "{what}: {report:?}");
+            assert_eq!(list(&report, "entries").len(), 1, "{what}: {report:?}");
         } else {
             assert!(format!("{report:?}").contains(says), "{what}: {report:?}");
         }
@@ -410,17 +464,20 @@ fn a_changed_label_is_no_match() {
     assert_eq!(args.insert("label".to_string(), s("Casing")), Some(s("Housing")));
     let new = blobs.put_bytes(&to_canonical_bytes(&CValue::Obj(payload)).unwrap(), Default::default()).unwrap();
     let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    let sql = "SELECT sql FROM sqlite_master WHERE name = 'entry_blobs_no_update'";
+    let trigger: String = db.connection().query_row(sql, [], |r| r.get(0)).unwrap();
     db.connection().execute_batch("DROP TRIGGER entry_blobs_no_update").unwrap();
     let sql = format!("UPDATE entry_blobs SET digest = '{}' WHERE digest = '{digest}'", new.digest());
     assert_eq!(db.connection().execute(&sql, []).unwrap(), 1);
+    // A database without it would not be opened at all.
+    db.connection().execute_batch(&trigger).unwrap();
     drop(db);
-    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
-    if h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).is_ok() {
-        let e = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[]));
-        let report = e.result.unwrap();
-        assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
-        assert_eq!(at(&report, &["journal", "seq"]), "2");
-        assert_eq!(at(&report, &["counts", "divergent"]), "0");
-    }
+    // The program refuses to open it, so the process that verifies looks at it.
+    let report = worker(&dir, &base.join("fid-replay-0"), &[]).unwrap();
+    assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(at(&report, &["journal", "seq"]), "2");
+    assert_eq!(at(&report, &["counts", "divergent"]), "0");
+    let words = format!("{:?}", list(&report, "does_not_show"));
+    assert!(words.contains("The check of the journal stopped at the damage"), "{words}");
     std::fs::remove_dir_all(&base).unwrap();
 }

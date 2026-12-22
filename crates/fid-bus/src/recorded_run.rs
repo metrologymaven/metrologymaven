@@ -281,6 +281,22 @@ impl RecordedRun {
         differs(draft, entry)
     }
 
+    fn channel<'a>(&'a self, user: OsUser, kind: ChannelKind, cancel: &'a CancelToken) -> Recorded<'a> {
+        let mut subject = Identity::new(PrincipalId::from(&user));
+        subject.os_user = Some(user);
+        Recorded { kind, identity: subject, key: &self.key, cancel }
+    }
+
+    /// Whether the kind of principal that `entry` names may run `command`, by the registry and the matrix of
+    /// rights. Runs nothing.
+    pub fn may(&self, entry: &VerifiedEntry, command: &CommandId) -> Result<(), NotRun> {
+        let (user, kind) = caller(entry)?;
+        let never = CancelToken::never();
+        let principal = self.sessions.derive_principal(&self.channel(user, kind, &never)).map_err(NotRun::Failed)?;
+        let resolved = self.table.resolve_id(command, &principal).map_err(NotRun::Failed)?;
+        authorise_class(&principal, resolved.def()).map_err(|e| NotRun::NotAllowed(e.to_string()))
+    }
+
     fn run(
         &self,
         entry: &VerifiedEntry,
@@ -288,19 +304,9 @@ impl RecordedRun {
         params: CValue,
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
-        let Some(CValue::Str(identity)) = entry.payload().values.get(&Field::Identity) else {
-            return Err(NotRun::Never("who recorded the entry is not in the project".to_string()));
-        };
-        let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
-        let kind = match entry.header().principal.kind {
-            PrincipalKind::Human => ChannelKind::Gui,
-            PrincipalKind::Script => ChannelKind::Cli,
-            other => return Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
-        };
+        let (user, kind) = caller(entry)?;
         let person = kind == ChannelKind::Gui;
-        let mut subject = Identity::new(PrincipalId::from(&user));
-        subject.os_user = Some(user);
-        let channel = Recorded { kind, identity: subject, key: &self.key, cancel };
+        let channel = self.channel(user, kind, cancel);
         let principal = self.sessions.derive_principal(&channel).map_err(NotRun::Failed)?;
         let resolved = self.table.resolve_id(&command, &principal).map_err(NotRun::Failed)?;
         let def = resolved.def();
@@ -331,6 +337,19 @@ impl RecordedRun {
             (None, Err((_, e))) => Err(NotRun::Failed(e)),
             (None, Ok(_)) => Err(NotRun::NoEntry),
         }
+    }
+}
+
+/// Who recorded `entry`, and the kind of channel that stands for them.
+fn caller(entry: &VerifiedEntry) -> Result<(OsUser, ChannelKind), NotRun> {
+    let Some(CValue::Str(identity)) = entry.payload().values.get(&Field::Identity) else {
+        return Err(NotRun::Never("who recorded the entry is not in the project".to_string()));
+    };
+    let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
+    match entry.header().principal.kind {
+        PrincipalKind::Human => Ok((user, ChannelKind::Gui)),
+        PrincipalKind::Script => Ok((user, ChannelKind::Cli)),
+        other => Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
     }
 }
 

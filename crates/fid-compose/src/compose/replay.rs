@@ -26,7 +26,7 @@
 //! A command that is not [audited](crate::observe::AUDITED) in this program, whatever its entry says
 //! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
 
-use super::proof::{makes_a_project, not_as_written, Proof};
+use super::proof::{makes_a_project, not_as_written, refused_parameters, Proof};
 use super::*;
 use crate::observe::Outside;
 use fid_bus::error::{NotFoundReason, ValidationReason};
@@ -1005,6 +1005,11 @@ impl Findings {
         }
     }
 
+    /// A change was carried out again (7).
+    fn any_change(&self) -> bool {
+        !self.items.is_empty()
+    }
+
     /// `IDENTICAL` needs every point of the list "What is proven" of the spec node. The outcome of an entry
     /// says that it ran to its end and came out the same (4).
     fn aggregate(&self) -> ReplayOutcome {
@@ -1013,7 +1018,7 @@ impl Findings {
             && visited == self.proof.entries                         // 3
             && self.skipped.is_empty()
             && self.unreadable.is_none()
-            && !self.items.is_empty()
+            && self.any_change()
             && (self.one_branch || self.elsewhere.is_empty())        // 5
             && !self.cancelled; // 6
         let least = if proven { ReplayOutcome::Identical } else { ReplayOutcome::NotReplayable };
@@ -1146,7 +1151,12 @@ impl Replayer {
 
     /// Compares an entry that made a project or a copy of it. The check of the journal has compared what it
     /// names with the project; `damaged` says if that does not agree.
-    fn agrees(&self, entry: Option<&ReplayEntry>, damaged: Option<&String>) -> Result<(), (ReplayOutcome, String)> {
+    fn agrees(
+        &self,
+        run: &RecordedRun,
+        entry: Option<&ReplayEntry>,
+        damaged: Option<&String>,
+    ) -> Result<(), (ReplayOutcome, String)> {
         let not = |why: String| (ReplayOutcome::NotReplayable, why);
         if let Some(why) = damaged {
             return Err(not(why.clone()));
@@ -1155,6 +1165,23 @@ impl Replayer {
         let payload = entry.payload.as_ref().ok_or_else(|| not("the payload is not in the project".to_string()))?;
         let before = self.before(entry.header.seq).map_err(|e| not(e.to_string()))?;
         let entry = verified(entry, payload).map_err(|e| not(e.message))?;
+        if let Some(why) = refused_parameters(&entry) {
+            return Err(not(why));
+        }
+        let HeaderBody::Command(c) = &entry.header().body else { return Err(not("not a command".to_string())) };
+        let id = fid_types::CommandId::parse(&format!("{}@{}", c.id, c.major)).map_err(|e| not(e.to_string()))?;
+        // The entry does not say by which rules it was made, so this is no difference.
+        run.may(&entry, &id).map_err(|e| {
+            let kind = entry.header().principal.kind;
+            not(match e {
+                NotRun::NotAllowed(why) => {
+                    format!("a {kind} principal cannot have made the entry: {why}, by the rules of this program")
+                }
+                NotRun::Never(why) | NotRun::Refused(why) => why,
+                NotRun::Failed(e) => e.to_string(),
+                NotRun::Cancelled | NotRun::NoEntry => "the rights were not looked at".to_string(),
+            })
+        })?;
         match not_as_written(&entry, before) {
             Ok(names) if names.is_empty() => Ok(()),
             Ok(names) => Err((ReplayOutcome::Divergent, header_differs(&names).message)),
@@ -1348,11 +1375,14 @@ impl Replayer {
                 // The loop compares events, outputs and decisions. A match needs the whole entry.
                 let (mut outcome, mut why) = (result.outcome, lacking.get(&step.seq).cloned());
                 if makes_a_project(step.recorded_command.as_str()) {
-                    match self.agrees(bus.entries.borrow().get(&step.seq), damaged.get(&step.seq)) {
+                    match self.agrees(&bus.run, bus.entries.borrow().get(&step.seq), damaged.get(&step.seq)) {
                         Ok(()) => {
                             let kind = text(step.recorded_command.as_str());
                             let item = object(vec![("seq", number(step.seq)), ("kind", kind)]);
                             found.checked.insert(step.seq, item);
+                        }
+                        Err((ReplayOutcome::Divergent, own)) if step.seq >= below => {
+                            found.step(step, ReplayOutcome::NotReplayable, Some(after_damage(below, &own)));
                         }
                         Err((outcome, why)) => found.step(step, outcome, Some(why)),
                     }
@@ -1534,6 +1564,7 @@ impl Replayer {
 
     fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, found: Findings) -> CValue {
         let aggregate = found.aggregate();
+        let nothing = !found.any_change() && found.skipped.is_empty() && !found.cancelled;
         let (seq, head) = found.head.unwrap_or((0, GENESIS_PREV));
         let all = |set: &BTreeSet<String>| CValue::Arr(set.iter().map(|d| text(d)).collect());
         let used = &self.composition.manifests;
@@ -1593,6 +1624,9 @@ impl Replayer {
             ("projects", found.proof.projects()),
             ("other_branches", CValue::Arr(found.elsewhere)),
         ];
+        if aggregate != ReplayOutcome::Identical && nothing {
+            report.push(("reason", text("no entry of the span is a change that could be carried out again")));
+        }
         if let Some(seq) = first {
             report.push(("first_divergence", number(seq)));
         }

@@ -876,7 +876,8 @@ pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
 
 /// Refuses `events` in which a string contains a path of this computer from `params`, the same path after
 /// links are resolved, or the folder of either (D-110). What stands in a file that the call has read is
-/// from there. A folder of one component, such as `/tmp`, says nothing and is in many paths.
+/// from there, and what the caller has typed into another parameter is text of theirs: the arguments hold it
+/// already. A folder of one component, such as `/tmp`, says nothing and is in many paths.
 pub(crate) fn no_full_paths(
     def: &CommandDef,
     params: &CValue,
@@ -905,7 +906,15 @@ pub(crate) fn no_full_paths(
     if wanted.is_empty() {
         return Ok(());
     }
+    let paths = path_like_params(def);
+    let typed = |text: &str| match params {
+        CValue::Obj(all) => all.iter().any(|(name, value)| !paths.contains(name) && holds(value, text)),
+        _ => false,
+    };
     for text in wanted {
+        if typed(&text) {
+            continue;
+        }
         if events.iter().any(|e| holds(e.body(), &text)) && !record.in_content(&text)? {
             return Err(invariant("an event holds a path of this computer; use a handle below an approved root"));
         }
