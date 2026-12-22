@@ -13,6 +13,7 @@ on:
       - "crates/fid-xtask/src/rel/pkg/**"
       - "crates/fid-xtask/src/rel/pkg_*"
       - "crates/fid-xtask/src/rel/pkg_*/**"
+      - "crates/fid-xtask/src/rel/same/**"
       - "crates/fid-xtask/src/page_run.rs"
       - "docs/cli/first-report.md"
       - "crates/fid-install/**"
@@ -167,9 +168,34 @@ jobs:
           Copy-Item -Recurse stub-bin stub-bin-signed
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
           Set-AuthenticodeSignature -FilePath stub-bin-signed\fid.exe -Certificate $cert | Out-Null
-          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
           if (-not (Get-AuthenticodeSignature stub-bin-signed\fid.exe).SignerCertificate) { throw 'the stub was not signed' }
           if ((Package stub-bin-signed) -ne 0) { throw 'a signed program was refused' }
+          # Nothing but signatures differs from what was built before: in the program, in the packages made
+          # from it, and in the signed installer. With another program more does.
+          function Same($Before, $After) {
+            cargo xtask rel same $Before $After | Out-Host
+            $LASTEXITCODE
+          }
+          $names = @(Get-ChildItem stub-signed -File | Where-Object { $_.Name -match '^metrologymaven-fid-\d.*\.(msi|zip)$' } | ForEach-Object Name)
+          if ($names.Count -ne 2) { throw "expected an .msi and a .zip: $names" }
+          if ((Same stub-bin\fid.exe stub-bin-signed\fid.exe) -ne 0) { throw 'the signed program is another one' }
+          foreach ($n in $names) {
+            if ((Same "stub\$n" "stub-signed\$n") -ne 0) { throw "$n is another one" }
+          }
+          $msi = $names | Where-Object { $_ -like '*.msi' }
+          Set-AuthenticodeSignature -FilePath "stub-signed\$msi" -Certificate $cert | Out-Null
+          if (-not (Get-AuthenticodeSignature "stub-signed\$msi").SignerCertificate) { throw 'the .msi was not signed' }
+          if ((Same "stub\$msi" "stub-signed\$msi") -ne 0) { throw 'the signed .msi is another one' }
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+          $bytes = [IO.File]::ReadAllBytes("$PWD\stub-bin\fid.exe"); $bytes[2000] = $bytes[2000] -bxor 1
+          New-Item -ItemType Directory stub-bin-other | Out-Null
+          [IO.File]::WriteAllBytes("$PWD\stub-bin-other\fid.exe", $bytes)
+          cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-bin-other --package fid `
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-other | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'the other program was not packaged' }
+          foreach ($n in $names) {
+            if ((Same "stub\$n" "stub-other\$n") -ne 1) { throw "$n with another program was taken for the same" }
+          }
           exit 0
       - name: Package two later versions of a stub program
         run: |
@@ -229,6 +255,24 @@ jobs:
           for f in $(jq -r '.artefacts[].file_name' fixtures/rel/pkgmac/plan.json); do test -f "stub/$f"; done
       - name: Build and package the real programs
         run: *build
+      - name: Only signatures differ in what is signed
+        # With an ad-hoc signature, which needs no certificate.
+        run: |
+          set -euo pipefail
+          mkdir signed other
+          cp target/release/fid target/release/fid-verify signed
+          codesign --force --options runtime --sign - signed/fid signed/fid-verify
+          for p in fid fid-verify; do
+            ! cmp -s "target/release/$p" "signed/$p"
+            cargo xtask rel same "target/release/$p" "signed/$p"
+          done
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
+          for f in dist/*.tar.gz; do cargo xtask rel same "$f" "dist-signed/$(basename "$f")"; done
+          # One byte of the program, signed as well.
+          cp target/release/fid target/release/fid-verify other
+          printf 'X' | dd of=other/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
+          codesign --force --options runtime --sign - other/fid-verify
+          if cargo xtask rel same target/release/fid-verify other/fid-verify; then exit 1; fi
       - name: Install, run and remove as a user who is not an administrator
         run: |
           set -euo pipefail
