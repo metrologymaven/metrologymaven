@@ -7,7 +7,8 @@
 //!
 //! A file that a step **writes** stays a literal, and `-{run}` goes before its extension unless it
 //! has a placeholder already ([`fid_program::output`]): an export never replaces a file, so a fixed
-//! name would let the program run once.
+//! name would let the program run once. A step that reads what an earlier one wrote gets the same name
+//! and is no input. A folder keeps its name: the command names the files in it.
 //!
 //! Parameters are named `input_1`, `input_2`, ... in order of first use, skipping every name the
 //! program already uses; a handle that is already the default of a `data_handle` parameter uses
@@ -21,6 +22,7 @@
 
 use crate::draft::{obj, text_of};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_program::interp::links::Elements;
 use fid_program::output;
 use fid_program::refs::is_file;
 use fid_program::{Arg, Program, Step, StepKind, Uuid7};
@@ -48,7 +50,7 @@ pub enum LiftOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiftReport {
     pub lifted: Vec<Lifted>,
-    /// Written files that got the run into their name: step, argument and the new handle.
+    /// Files between steps, written and read, that got the run into their name: step, argument and the new handle.
     pub outputs: Vec<(Uuid7, String, String)>,
     /// Literal arguments left as they are: step and argument, in document order.
     pub unlifted: Vec<(Uuid7, String)>,
@@ -183,6 +185,25 @@ fn reads_file(def: &CommandDef, arg: &str) -> bool {
     def.fs_effect == FsEffect::ReadRoot && is_file(def, arg)
 }
 
+/// The arguments that read a file of `follows`, with its new handle.
+fn followed(
+    program: &Program,
+    manifest: &Manifest,
+    follows: &BTreeMap<String, String>,
+) -> Vec<(Uuid7, String, String)> {
+    let mut out = Vec::new();
+    each_step(program, &mut |step| {
+        let StepKind::Invoke { command, major, args, .. } = &step.kind else { return };
+        let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
+        for (name, arg) in args.iter().filter(|(n, _)| reads_file(def, n)) {
+            if let Arg::Literal(CValue::Str(read)) = arg {
+                out.extend(follows.get(read).map(|file| (step.step_id, name.clone(), file.clone())));
+            }
+        }
+    });
+    out
+}
+
 /// Every name the program declares.
 pub(crate) fn names(p: &Program) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = p.params.iter().filter_map(|d| Some(text_of(d.get("name")?)?.to_owned())).collect();
@@ -203,6 +224,8 @@ pub(crate) fn names(p: &Program) -> BTreeSet<String> {
 /// Lifts the files `program` reads into parameters (module docs). Returns the program to keep,
 /// the steps it rewrote and the report.
 pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> (Program, Vec<Uuid7>, LiftReport) {
+    // A malformed one is the check's to report; nothing is lifted wrongly for it.
+    let mut elements = Elements::read(&program.meta).unwrap_or_default();
     let mut taken = names(program);
     let mut by_handle: BTreeMap<String, String> = defaults(program).into_iter().map(|(n, h)| (h, n)).collect();
     let mut lifted: Vec<Lifted> = Vec::new();
@@ -216,7 +239,7 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
         for (name, arg) in args {
             let Arg::Literal(v) = arg else { continue };
             let handle = match v {
-                CValue::Str(h) if def.is_some_and(|d| reads_file(d, name)) => h,
+                CValue::Str(h) if def.is_some_and(|d| reads_file(d, name)) && !elements.files.contains_key(h) => h,
                 _ => {
                     unlifted.push((step.step_id, name.clone()));
                     continue;
@@ -276,7 +299,7 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
     each_step(program, &mut |step| {
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { return };
         let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
-        for (name, arg) in args.iter().filter(|(n, _)| def.fs_effect == FsEffect::WriteRoot && is_file(def, n)) {
+        for (name, arg) in args.iter().filter(|(n, _)| output::writes_file(def, n)) {
             if let Arg::Literal(CValue::Str(file)) = arg {
                 if !output::has_placeholder(file) {
                     outputs.push((step.step_id, name.clone(), output::per_run(file)));
@@ -284,6 +307,20 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
             }
         }
     });
+    // A step that reads such a file reads the one of its own run.
+    let mut follows: BTreeMap<String, String> = BTreeMap::new();
+    for (id, name, file) in &outputs {
+        for (read, link) in elements.files.iter_mut().filter(|(_, l)| l.step == *id && l.param == *name) {
+            link.target.clone_from(file);
+            follows.insert(read.clone(), output::per_run(read));
+        }
+    }
+    if !follows.is_empty() {
+        let files = std::mem::take(&mut elements.files);
+        elements.files = files.into_iter().map(|(r, l)| (follows.get(&r).cloned().unwrap_or(r), l)).collect();
+        elements.write(&mut out.meta);
+        outputs.extend(followed(program, manifest, &follows));
+    }
     let renamed: BTreeMap<(Uuid7, &str), &str> =
         outputs.iter().map(|(id, name, file)| ((*id, name.as_str()), file.as_str())).collect();
     each_step_mut(&mut out, &mut |step| {

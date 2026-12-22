@@ -16,6 +16,10 @@
 //! recorded in ([`crate::stage::RecordedStage`]) where a `stage` or `stages` argument names it. An
 //! import takes no other one ([`STAGE_READ_ONLY`]).
 //!
+//! **Files.** A step may read what an earlier one writes ([`crate::interp::links::FileLink`]). It is
+//! the run's own file only while the earlier step has certainly run and still writes the recorded
+//! target; anywhere else that handle is the recorded part's file ([`STALE_FILE`]).
+//!
 //! A file handle (`path_like`) is no element and may hold any text.
 //!
 //! **Every path.** The steps that have certainly run before a step are the intersection over the
@@ -24,10 +28,10 @@
 
 use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
 use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
-use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements};
+use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements, FileLink};
 use crate::stage::{is_stage_arg, RecordedStage, ACTIVE, STAGE_READ_ONLY};
 use fid_canon::CValue;
-use fid_registry::{CommandDef, CommandRef, Manifest};
+use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// See the module docs.
@@ -36,6 +40,8 @@ pub const BAD_LINKS: &str = "bad_links";
 pub const FOREIGN_ELEMENT: &str = "foreign_element";
 /// See the module docs.
 pub const ELEMENT_NOT_READY: &str = "element_not_ready";
+/// See the module docs.
+pub const STALE_FILE: &str = "stale_file";
 /// More links and steps than the path analysis covers.
 pub const TOO_MANY_LINKS: &str = "too_many_links";
 
@@ -186,6 +192,37 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
     }
     // The step, what it names, and the steps of which one must have run.
     let mut wanted: Vec<(Uuid7, String, Vec<Uuid7>)> = Vec::new();
+    for p in program.params.iter().chain(program.variants.iter().flatten()) {
+        let mut texts = BTreeSet::new();
+        crate::interp::links::texts(&CValue::Obj(p.clone()), &mut texts);
+        out.extend(texts.into_iter().filter(|t| elements.files.contains_key(t)).map(|t| (None, STALE_FILE, vec![t])));
+    }
+    let writes = |l: &FileLink| {
+        steps.iter().find(|s| s.step_id == l.step).is_some_and(|s| match &s.kind {
+            StepKind::Invoke { args, .. } => {
+                matches!(args.get(&l.param), Some(Arg::Literal(CValue::Str(t))) if *t == l.target)
+            }
+            _ => false,
+        })
+    };
+    let same: BTreeSet<&String> = elements.files.iter().filter(|(_, l)| writes(l)).map(|(read, _)| read).collect();
+    for s in steps.iter().filter(|_| !elements.files.is_empty()) {
+        let StepKind::Invoke { command, major, args, .. } = &s.kind else { continue };
+        let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { continue };
+        for (name, a) in args.iter().filter(|(n, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, n)) {
+            match a {
+                Arg::Literal(CValue::Str(read)) => match elements.files.get(read) {
+                    Some(l) if same.contains(read) => wanted.push((s.step_id, read.clone(), vec![l.step])),
+                    Some(_) => out.push((Some(s.step_id), STALE_FILE, vec![read.clone()])),
+                    None => {}
+                },
+                Arg::Expr(e) if elements.files.keys().any(|read| e.contains(read.as_str())) => {
+                    out.push((Some(s.step_id), STALE_FILE, vec![name.clone()]));
+                }
+                _ => {}
+            }
+        }
+    }
     let mut givers: BTreeMap<Name, Vec<Uuid7>> = BTreeMap::new();
     let literals = |s: &Step| -> Vec<(String, String, CValue)> {
         let StepKind::Invoke { command, args, .. } = &s.kind else { return Vec::new() };

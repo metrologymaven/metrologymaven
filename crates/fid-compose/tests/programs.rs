@@ -351,6 +351,8 @@ fn every_run_has_its_own_stage_and_its_own_files() {
         let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs), ("program", s(&id))])));
         assert_eq!(text(&ran, "outcome"), "succeeded", "{part}: {ran:?}");
         assert!(stages.insert(text(&ran, "stage")));
+        let opened = stage_opened(&dir, &text(&ran, "branch"));
+        assert_eq!((text(&opened, "id"), text(&opened, "label")), (text(&ran, "stage"), text(&ran, "branch")));
         for id in imported(&dir, &text(&ran, "branch")) {
             assert!(made.insert(id), "an entity has the ID of another run's");
         }
@@ -358,6 +360,24 @@ fn every_run_has_its_own_stage_and_its_own_files() {
         let file = String::from_utf8_lossy(&file);
         assert!(file.contains(own) && !file.contains(other), "{part}: {file}");
     }
+}
+
+/// The body of the event that opened the stage, in the first entry of a run's branch.
+fn stage_opened(dir: &Path, branch: &str) -> CValue {
+    let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
+    let mut first = None;
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if e.header.branch == branch && first.is_none() {
+            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    let Some(CValue::Arr(events)) = first else { panic!("no entry on {branch}") };
+    let kinds: Vec<String> = events.iter().map(|e| text(e, "type")).collect();
+    assert_eq!(kinds, ["RunStarted", "RunStageOpened"]);
+    field(&events[1], "body").unwrap()
 }
 
 /// The entities that the imports on a branch made.
@@ -407,6 +427,8 @@ fn a_failed_run_keeps_its_stage() {
     assert_eq!(std::fs::read(base.join("out.dfq")).unwrap(), before);
     let kept = ["program.run", "import.results_csv", "project.finalise_run"];
     assert_eq!(on(&entries(&dir), &text(&ran, "branch")), kept);
+    assert_eq!(text(&stage_opened(&dir, &text(&ran, "branch")), "id"), text(&ran, "stage"));
+    imported(&dir, &text(&ran, "branch"));
 
     // The serial of the part in the name: asked for before anything runs, and then used.
     let named = done(edit(&mut t, "update_step", &id, &text(&fixed, "digest"), &target("root:work/{serial}.dfq")));
@@ -458,6 +480,176 @@ fn a_named_stage_is_the_runs_own_or_shared() {
     let staged =
         done(edit(&mut t, "insert_steps", &id, &digest, &[("at", s("main:0")), ("steps", CValue::Arr(vec![step]))]));
     assert!(text_in(&staged, "diagnostics", "code").contains(&"not_stage_bound".into()), "{staged:?}");
+}
+
+/// Sends a command: its entry and its result.
+fn go(t: &mut Track, command: &str, args: &[(&str, CValue)]) -> (String, CValue) {
+    let e = send(t, command, obj(args));
+    (e.journal_entry_hash.clone().unwrap_or_default(), done(e))
+}
+
+/// The program of the entries `from` to `to`: its ID and its digest.
+fn program_of(t: &mut Track, from: &str, to: &str, more: &[(&str, CValue)]) -> (String, String) {
+    let made = go(t, "program.from_journal@1", &[&[("from", s(from)), ("to", s(to))][..], more].concat()).1;
+    (text(&made, "program_id"), text(&made, "draft_digest"))
+}
+
+fn lifted(t: &mut Track, id: &str, digest: &str) -> String {
+    let args = [("expected_digest", s(digest)), ("program", s(id))];
+    text(&go(t, "program.lift_parameters@1", &args).1, "draft_digest")
+}
+
+fn trial(t: &mut Track, id: &str, digest: &str, more: &[(&str, CValue)]) -> CValue {
+    let ask = [("program", s(id)), ("program_digest", s(digest)), ("trial", CValue::Bool(true))];
+    go(t, "program.run@1", &[&ask[..], more].concat()).1
+}
+
+fn failure(ran: &CValue) -> String {
+    assert_eq!(text(ran, "outcome"), "failed", "{ran:?}");
+    text_at(ran, &["error", "code"]).unwrap()
+}
+
+/// Third review: a file that goes from one step to the next through two roots. Lifting must not
+/// make the recorded part's file an input of its own.
+#[test]
+fn a_file_between_two_steps_is_the_runs_own() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf");
+    let base = temp_dir("programs-chain");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    for (from, to) in [("cube_mm", "part1"), ("cube_inch", "part2")] {
+        std::fs::copy(fixtures.join(format!("{from}.3mf")), base.join(format!("in/{to}.3mf"))).unwrap();
+    }
+    let mut t = open(&base, true);
+    let source = |file: &str| [("source", s(file))];
+    let export = |mesh: &str, file: &str| [("meshes", s(mesh)), ("target", s(file))];
+    let (from, _) = go(&mut t, "import.mesh_3mf@1", &source("root:in/part1.3mf"));
+    let first = meshes(&mut t);
+    go(&mut t, "export.mesh_3mf@1", &export(&first[0], "root:work/in/tmp.3mf"));
+    go(&mut t, "import.mesh_3mf@1", &source("root:in/tmp.3mf"));
+    let second = meshes(&mut t).into_iter().find(|m| !first.contains(m)).unwrap();
+    let (to, _) = go(&mut t, "export.mesh_3mf@1", &export(&second, "root:work/final.3mf"));
+    let (id, digest) = program_of(&mut t, &from, &to, &[]);
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    let value = [
+        ("arg", s("source")),
+        ("expected_digest", s(&digest)),
+        ("name", s("tmp")),
+        ("program", s(&id)),
+        ("step", s(&steps[2])),
+    ];
+    assert!(refused(send(&mut t, "program.lift_value@1", obj(&value))).1.starts_with("not_liftable"));
+    let digest = lifted(&mut t, &id, &digest);
+    assert_eq!(lifted(&mut t, &id, &digest), digest, "idempotent");
+    let ran = trial(&mut t, &id, &digest, &[("inputs", obj(&[("input_1", s("root:in/part2.3mf"))]))]);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let run = text(&ran, "run_id");
+    let read = |file: &str| std::fs::read(base.join(file)).unwrap();
+    assert!(read(&format!("final-{run}.3mf")) != read("final.3mf"), "the recorded part came out");
+    assert!(read(&format!("in/tmp-{run}.3mf")) != read("in/tmp.3mf"));
+    // Another target by hand, and the read would find the recorded file or none.
+    let literal = |v: &str| obj(&[("literal", s(v))]);
+    let args = obj(&[("meshes", literal(&first[0])), ("target", literal("root:work/in/x-{run}.3mf"))]);
+    let patch = [("patch", obj(&[("args", args)])), ("step", s(&steps[1]))];
+    let edited = done(edit(&mut t, "update_step", &id, &digest, &patch));
+    assert_eq!(text_in(&edited, "diagnostics", "code"), ["stale_file"]);
+}
+
+/// Third review: a PiWeb export writes into a folder and names the file itself.
+#[test]
+fn an_export_into_a_folder_runs_twice() {
+    let base = temp_dir("programs-piweb");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    std::fs::create_dir_all(base.join("pw")).unwrap();
+    let map = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in/user_map.json");
+    let part = r#""columns": [{"field":"part_id","header":"part","required":true},"#;
+    let map = std::fs::read_to_string(map).unwrap().replace(r#""columns": ["#, part);
+    std::fs::write(base.join("in/map.json"), map).unwrap();
+    std::fs::write(base.join("in/part1.csv"), "characteristic_id;actual;unit;part\nC01;0,0123;mm;P1\n").unwrap();
+    let mut t = open(&base, true);
+    // An explicit stage, so that every run is in one Run container.
+    let id_of = |v: (String, CValue), key: &str| text(&v.1, key);
+    let part = id_of(go(&mut t, "project.create_part@1", &[("label", s("P"))]), "part");
+    let revision = [("label", s("A")), ("part", s(&part))];
+    let revision = id_of(go(&mut t, "project.create_revision@1", &revision), "revision");
+    let plan = id_of(go(&mut t, "project.create_plan@1", &[("revision", s(&revision))]), "plan");
+    let run = [("plan", s(&plan)), ("revision", s(&revision))];
+    let run = id_of(go(&mut t, "project.create_run@1", &run), "run");
+    let (setup, _) = go(&mut t, "project.add_stage@1", &[("label", s("A")), ("run", s(&run))]);
+    let import = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(&mut t, "import.results_csv@1", &import);
+    let export = [("stages", s("active")), ("target_dir", s("root:work/pw"))];
+    let (to, _) = go(&mut t, "export.results_piweb@1", &export);
+    // The stage command in the range is skipped, and the answer says so.
+    let made = go(&mut t, "program.from_journal@1", &[("from", s(&setup)), ("to", s(&to))]).1;
+    assert_eq!(text_in(&made, "skipped", "reason"), ["stage_command"]);
+    let id = text(&made, "program_id");
+    let digest = lifted(&mut t, &id, &text(&made, "draft_digest"));
+    for count in [2, 3] {
+        let ran = trial(&mut t, &id, &digest, &[]);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        assert_eq!(std::fs::read_dir(base.join("pw")).unwrap().count(), count);
+    }
+}
+
+/// Third review: what the caller gives has its value in the run's stage; a stage the caller names
+/// must be shared; and `active` is the run's stage for an import too.
+#[test]
+fn a_caller_gives_elements_and_no_stages() {
+    let base = temp_dir("programs-caller");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let mut set = |name: &str| {
+        let points = parse(POINTS.as_bytes()).unwrap();
+        text(&go(&mut t, "geo.create_point_set@1", &[("name", s(name)), ("points", points)]).1, "element")
+    };
+    let (a, b) = (set("a"), set("b"));
+    let (fit, _) = go(&mut t, "fit.ls_plane@1", &[("element", s(&a)), ("name", s("P"))]);
+    let (id, digest) = program_of(&mut t, &fit, &fit, &[("shared", CValue::Arr(vec![s(&a)]))]);
+    let step = text(&items(&show(&mut t, &id, "command"))[0], "step_id");
+    let lift = |t: &mut Track, id: &str, digest: &str, step: &str, arg: &str| {
+        let args =
+            [("arg", s(arg)), ("expected_digest", s(digest)), ("name", s("p")), ("program", s(id)), ("step", s(step))];
+        text(&go(t, "program.lift_value@1", &args).1, "draft_digest")
+    };
+    let digest = lift(&mut t, &id, &digest, &step, "element");
+    let bound = |v: &str| [("binding", obj(&[("p", s(v))]))];
+    assert_eq!(text(&trial(&mut t, &id, &digest, &[]), "outcome"), "succeeded");
+    let ran = trial(&mut t, &id, &digest, &bound(&b));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    drop(t);
+
+    let base = temp_dir("programs-caller-stage");
+    new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let (id, digest) = exporting(&base, "active");
+    let mut t = open(&base, true);
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    let digest = lift(&mut t, &id, &digest, &steps[1], "stages");
+    assert_eq!(text(&trial(&mut t, &id, &digest, &bound("active")), "outcome"), "succeeded");
+    let CValue::Obj(all) = go(&mut t, "project.list_elements@1", &[]).1 else { panic!() };
+    let CValue::Arr(all) = &all["elements"] else { panic!() };
+    let recorded = text(&all[0], "stage");
+    assert_eq!(failure(&trial(&mut t, &id, &digest, &bound(&recorded))), "foreign_element");
+    assert_eq!(failure(&trial(&mut t, &id, &digest, &bound("x..y"))), "not_stage_bound");
+    let literal = |v: CValue| obj(&[("literal", v)]);
+    let args = obj(&[
+        ("create_missing", literal(CValue::Bool(true))),
+        ("map", literal(s("root:in/map.json"))),
+        ("source", literal(s("root:in/part2.csv"))),
+        ("source_software", literal(s("C"))),
+        ("stage", literal(s("active"))),
+    ]);
+    let patch = [("patch", obj(&[("args", args)])), ("step", s(&steps[0]))];
+    let digest = text(&done(edit(&mut t, "update_step", &id, &digest, &patch)), "digest");
+    let ran = trial(&mut t, &id, &digest, &bound("active"));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
 }
 
 /// Making the meshes outside the range, or deleting the step that makes them, cannot end in a run on
@@ -595,7 +787,14 @@ fn a_thing_named_by_its_name_is_made_by_the_program_or_shared() {
     assert!(why.starts_with("foreign_element") && why.contains('L'), "{why}");
     let (_, why) = refused(send(&mut t, "program.from_journal@1", range(&hidden, &["L", "M"])));
     assert!(why.starts_with("bad_shared"), "{why}");
-    done(send(&mut t, "program.from_journal@1", range(&made, &[])));
+    let own = done(send(&mut t, "program.from_journal@1", range(&made, &[])));
+    // The recorded layer is in the project already: the run says which one and what to do.
+    let (id, digest) = (s(&text(&own, "program_id")), s(&text(&own, "draft_digest")));
+    let ask = obj(&[("program", id), ("program_digest", digest), ("trial", CValue::Bool(true))]);
+    let ran = done(send(&mut t, "program.run@1", ask));
+    assert_eq!(text(&ran, "outcome"), "failed");
+    let advice = text_at(&ran, &["error", "detail", "advice"]).unwrap_or_else(|| panic!("{ran:?}"));
+    assert!(advice.contains("\"L\"") && advice.contains("another name"), "{advice}");
     let shared = done(send(&mut t, "program.from_journal@1", range(&hidden, &["L"])));
     let (id, digest) = (s(&text(&shared, "program_id")), s(&text(&shared, "draft_digest")));
     let ask = obj(&[("program", id), ("program_digest", digest), ("trial", CValue::Bool(true))]);
@@ -1426,7 +1625,7 @@ fn a_recording_survives_a_restart_and_its_values_can_be_bound() {
 #[test]
 fn no_registered_command_can_name_a_recorded_element_unnoticed() {
     use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
-    use fid_program_rec::conv::{convert, RecordedCommand};
+    use fid_program_rec::conv::{convert, Project, RecordedCommand};
     use fid_types::{Digest, SideEffect};
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
@@ -1475,8 +1674,9 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
                 let used = entry(2, d, obj(&[(name.as_str(), value)]), "[]");
                 let path = [entry(1, maker, obj(&[]), &events), used.clone()];
+                let project = Project { manifest: &pair, default_stage: &stage, place: &|_| None };
                 let run = |path: &[RecordedCommand], from| {
-                    convert(path, (&hash(from), &hash(2)), None, &[], &stage, program, &pair)
+                    convert(path, (&hash(from), &hash(2)), None, &[], program, &project)
                 };
                 assert_eq!(run(&path, 2).unwrap_err().code(), "foreign_element", "{what}");
                 assert_eq!(run(&[used], 2).unwrap_err().code(), "foreign_element", "{what}");

@@ -2,12 +2,13 @@
 //!
 //! An export never replaces a file, so a program that names one fixed file runs once. In a file
 //! that a step writes, `{run}` stands for the run ID and `{serial}` for the serial of the part. Only
-//! a run replaces them, in the file parameters of a command that writes files.
+//! a run replaces them, in the file parameters of a command: a step can read what an earlier one
+//! wrote. A command that writes into a **folder** names the files itself.
 
 use crate::fmt::{Arg, Program, StepKind};
 use crate::refs::is_file;
 use fid_canon::CValue;
-use fid_registry::{CommandRef, FsEffect, Manifest};
+use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 
 /// The placeholder of the run ID.
 pub const RUN: &str = "{run}";
@@ -20,6 +21,14 @@ pub const MAX_SERIAL_BYTES: usize = 64;
 pub fn is_serial(s: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
     (1..=MAX_SERIAL_BYTES).contains(&s.len()) && s.bytes().all(plain) && !s.starts_with('.')
+}
+
+/// Whether `name` of `def` is a file it writes, and not a folder: a file has its extensions declared.
+pub fn writes_file(def: &CommandDef, name: &str) -> bool {
+    let CValue::Obj(schema) = &def.params_schema else { return false };
+    let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
+    let extensions = matches!(props.get(name), Some(CValue::Obj(p)) if p.contains_key("x-extensions"));
+    def.fs_effect == FsEffect::WriteRoot && is_file(def, name) && extensions
 }
 
 pub fn has_placeholder(file: &str) -> bool {
@@ -43,7 +52,7 @@ pub fn per_run(file: &str) -> String {
     format!("{stem}-{RUN}{ext}")
 }
 
-/// Whether a file that `program` writes wants the serial.
+/// Whether a file that `program` names wants the serial.
 pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
     let mut found = false;
     crate::check::each_step(program, &mut |s| {
@@ -54,7 +63,7 @@ pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
             Arg::Literal(_) => false,
             Arg::Expr(e) => e.contains(SERIAL),
         };
-        found |= def.fs_effect == FsEffect::WriteRoot && args.iter().any(|(k, a)| is_file(def, k) && serial(a));
+        found |= args.iter().any(|(k, a)| is_file(def, k) && serial(a));
     });
     found
 }

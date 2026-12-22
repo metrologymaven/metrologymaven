@@ -26,14 +26,16 @@
 use crate::draft::{obj, text_of, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
-use fid_program::interp::links::{fixed_identities, identities, places, Elements, Link, MAX_LINKS};
-use fid_program::refs::{asked_names, given_name, naming, Name};
+use fid_program::interp::links::{fixed_identities, identities, places, Elements, FileLink, Link, MAX_LINKS};
+use fid_program::output::writes_file;
+use fid_program::refs::{asked_names, given_name, is_file, naming, Name};
 use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
-use fid_registry::{CommandRef, Manifest};
+use fid_registry::{CommandRef, FsEffect, Manifest};
 use fid_types::{Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::PathBuf;
 
 /// One command entry, read from the verified journal.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,16 +125,32 @@ impl fmt::Display for ConvError {
 
 impl std::error::Error for ConvError {}
 
+/// What the conversion needs to know of the project.
+pub struct Project<'a> {
+    pub manifest: &'a Manifest,
+    /// The stage a project has before one is added.
+    pub default_stage: &'a RecordedStage,
+    /// Where a file handle leads: two handles of overlapping roots can name one file.
+    pub place: &'a dyn Fn(&str) -> Option<PathBuf>,
+}
+
 /// The stage in use along a path of commands, from the events that add and switch stages.
 struct StageInUse {
     now: RecordedStage,
     labels: BTreeMap<String, String>,
+    /// The stages that took the place of an empty default stage, and which.
+    adopted: BTreeMap<String, String>,
 }
 
 impl StageInUse {
     fn new(default: &RecordedStage) -> StageInUse {
         let labels = BTreeMap::from([(default.id.clone(), default.label.clone())]);
-        StageInUse { now: default.clone(), labels }
+        StageInUse { now: default.clone(), labels, adopted: BTreeMap::new() }
+    }
+
+    /// The stage in use, or the one it took the place of.
+    fn place(&self) -> String {
+        self.adopted.get(&self.now.id).unwrap_or(&self.now.id).clone()
     }
 
     fn after(&mut self, events: &[CValue]) {
@@ -143,6 +161,10 @@ impl StageInUse {
             if let ("StageAdded" | "RunStageOpened", Some(id), Some(label)) = (kind.as_str(), text("id"), text("label"))
             {
                 self.labels.insert(id.to_owned(), label.to_owned());
+            }
+            if let ("StageAdded" | "RunStageOpened", Some(id), Some(old)) = (kind.as_str(), text("id"), text("adopts"))
+            {
+                self.adopted.insert(id.to_owned(), old.to_owned());
             }
             let active = match kind.as_str() {
                 "ActiveStageSet" => text("stage"),
@@ -191,9 +213,8 @@ pub fn convert(
     (from, to): (&Digest, &Digest),
     title: Option<&str>,
     shared: &[String],
-    default_stage: &RecordedStage,
     program_id: Uuid7,
-    manifest: &Manifest,
+    project: &Project<'_>,
 ) -> Result<Converted, ConvError> {
     let at = |d: &Digest| path.iter().position(|c| c.entry == *d);
     const OFF: ConvError = ConvError::BadRange("an entry is not on the branch, or was undone");
@@ -201,7 +222,7 @@ pub fn convert(
     if last < first {
         return Err(ConvError::BadRange("the range ends before it starts"));
     }
-    convert_if(path, &|i, _| (first..=last).contains(&i), title, shared, default_stage, program_id, manifest)
+    convert_if(path, &|i, _| (first..=last).contains(&i), title, shared, program_id, project)
 }
 
 /// [`convert`] for the commands of `path` that `within` picks by place.
@@ -210,10 +231,12 @@ pub(crate) fn convert_if(
     within: &dyn Fn(usize, &RecordedCommand) -> bool,
     title: Option<&str>,
     shared: &[String],
-    default_stage: &RecordedStage,
     program_id: Uuid7,
-    manifest: &Manifest,
+    project: &Project<'_>,
 ) -> Result<Converted, ConvError> {
+    let manifest = project.manifest;
+    // What kept steps wrote: the place, the link, and whether it is a folder.
+    let mut wrote: Vec<(PathBuf, FileLink, bool)> = Vec::new();
     let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
     let mut foreign = BTreeSet::new();
     // Where each identity was first seen: in the events of a kept command, or anywhere else.
@@ -221,8 +244,8 @@ pub(crate) fn convert_if(
     // The places in the events of a kept command, once a later one needs them.
     let mut placed: BTreeMap<usize, BTreeMap<String, Link>> = BTreeMap::new();
     let (mut names, mut used): (BTreeSet<Name>, BTreeSet<String>) = Default::default();
-    let mut stage = StageInUse::new(default_stage);
-    let mut recorded_in: Option<RecordedStage> = None;
+    let mut stage = StageInUse::new(project.default_stage);
+    let mut recorded_in: Option<String> = None;
     let (mut main, mut steps, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for (i, c) in path.iter().enumerate() {
         let inside = within(i, c);
@@ -240,7 +263,7 @@ pub(crate) fn convert_if(
                     entry: c.entry,
                     command: format!("{}@{}", c.command, c.major),
                 })?;
-                if recorded_in.get_or_insert_with(|| stage.now.clone()).id != stage.now.id {
+                if *recorded_in.get_or_insert_with(|| stage.place()) != stage.place() {
                     return Err(ConvError::SeveralStages);
                 }
                 let own = Some(&stage.now);
@@ -273,6 +296,25 @@ pub(crate) fn convert_if(
                         used.insert(name.1);
                     } else if !names.contains(&name) {
                         foreign.insert(name.1);
+                    }
+                }
+                for (k, v) in args.iter().filter(|(k, _)| is_file(def, k)) {
+                    let Some(handle) = text_of(v) else { continue };
+                    if elements.shared.contains(handle) {
+                        used.insert(handle.to_owned());
+                        continue;
+                    }
+                    let place = (project.place)(handle).unwrap_or_else(|| PathBuf::from(handle));
+                    if def.fs_effect == FsEffect::WriteRoot {
+                        let link = FileLink { step: id, param: k.clone(), target: handle.to_owned() };
+                        wrote.push((place, link, !writes_file(def, k)));
+                    } else if let Some((at, link, folder)) = wrote.iter().rfind(|w| place.starts_with(&w.0)) {
+                        // The files in a folder get other names in every run, so none can be followed.
+                        if *folder || *at != place {
+                            foreign.insert(handle.to_owned());
+                        } else {
+                            elements.files.insert(handle.to_owned(), link.clone());
+                        }
                     }
                 }
                 if args.iter().any(|(k, v)| is_stage_arg(k) && text_of(v).is_some_and(|v| stage.now.is(v))) {

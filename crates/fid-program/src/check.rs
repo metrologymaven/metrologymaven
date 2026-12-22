@@ -98,7 +98,6 @@ use crate::flow::{analyse_flow, iteration_limits, FlowCode, FlowDiag, Severity};
 use crate::fmt::{Arg, Program, ProgramError, Step, StepKind, Uuid7};
 use crate::oper::{FieldError, OperatorDescriptor};
 use crate::output;
-use crate::refs::is_file;
 use crate::stage::{self, Given, NOT_STAGE_BOUND};
 use crate::Span;
 use fid_bus::error::BusError;
@@ -107,7 +106,7 @@ use fid_bus::validate::{Compiled, Hooks, RefLookup, Token};
 use fid_canon::{digest_bytes, CValue};
 use fid_registry::query::Audience;
 use fid_registry::{
-    CommandDef, CommandRef, DefError, FsEffect, Manifest, ManifestError, ManifestInForce, QuantityCatalogue, State,
+    CommandDef, CommandRef, DefError, Manifest, ManifestError, ManifestInForce, QuantityCatalogue, State,
 };
 use fid_types::{Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
@@ -676,12 +675,10 @@ impl Checker<'_> {
             let names = vec![label.clone(), why.to_owned()];
             out.push(diag(Some(step), None, None, Module::Check, NOT_STAGE_BOUND, Severity::Error, names));
         }
-        if def.fs_effect == FsEffect::WriteRoot {
-            for (name, a) in args.iter().filter(|(name, _)| is_file(def, name)) {
-                if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
-                    let names = vec![name.clone()];
-                    out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
-                }
+        for (name, a) in args.iter().filter(|(name, _)| output::writes_file(def, name)) {
+            if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
+                let names = vec![name.clone()];
+                out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
             }
         }
         if state == Some(State::Deprecated) {

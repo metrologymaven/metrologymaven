@@ -8,7 +8,7 @@
 //! At most one recording is active on a branch. Whether one is, and whether it is paused, is part
 //! of [`ProgramState`]; [`Recording::step`] is the one rule, for the command and for the fold.
 
-use crate::bus::{convert_error, detail, Call, Draft, Reply};
+use crate::bus::{detail, Call, Draft, Reply};
 use crate::conv::{convert_if, RecordedCommand};
 use fid_bus::error::{BusError, InternalReason, PreconditionReason};
 use fid_canon::CValue;
@@ -169,16 +169,9 @@ fn run_stop(c: &Call<'_>) -> Reply {
     let within = recorded(&path, &recording.start);
     let picked = |i: usize, _: &RecordedCommand| within.get(i) == Some(&true);
     let id = c.host.new_id()?;
-    let made = convert_if(
-        &path,
-        &picked,
-        recording.title.as_deref(),
-        &c.shared()?,
-        &c.host.default_stage()?,
-        id,
-        &c.manifest()?,
-    );
-    c.converted(made.map_err(|e| convert_error(&e))?)
+    let (title, shared) = (recording.title.as_deref(), c.shared()?);
+    let made = c.converting(&|project| convert_if(&path, &picked, title, &shared, id, project))?;
+    c.converted(made)
 }
 
 /// What the fold needs of a mark: its title. `Err` for another body.

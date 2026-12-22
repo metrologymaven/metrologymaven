@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The `meta` key of the links.
 pub const RECORDED_ELEMENTS: &str = "recorded_elements";
+/// The `meta` key of the files that go from one step to another.
+pub const RECORDED_FILES: &str = "recorded_files";
 /// The `meta` key of the shared identities.
 pub const SHARED_ELEMENTS: &str = "shared_elements";
 /// Most links, and most shared identities, of one program.
@@ -49,6 +51,15 @@ pub struct Link {
     pub counts: Vec<usize>,
 }
 
+/// A file that a step reads and an earlier one writes, by the handles of the recording. The step
+/// reads the file of its own run only while the earlier one still writes `target`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLink {
+    pub step: Uuid7,
+    pub param: String,
+    pub target: String,
+}
+
 /// What a program's `meta` says about the elements it names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Elements {
@@ -57,6 +68,8 @@ pub struct Elements {
     pub shared: BTreeSet<String>,
     /// The stage the steps were recorded in (decision D-099).
     pub stage: Option<RecordedStage>,
+    /// Files that go from one step to another, by the handle that is read.
+    pub files: BTreeMap<String, FileLink>,
 }
 
 // ------------------------------------------------------------------ identities
@@ -125,6 +138,16 @@ pub fn fixed_identities(v: &CValue, out: &mut BTreeSet<String>) {
             in_text(k, out);
             fixed_identities(x, out);
         }),
+        _ => {}
+    }
+}
+
+/// Every whole text in `v`, keys left out.
+pub fn texts(v: &CValue, out: &mut BTreeSet<String>) {
+    match v {
+        CValue::Str(s) => drop(out.insert(s.clone())),
+        CValue::Arr(xs) => xs.iter().for_each(|x| texts(x, out)),
+        CValue::Obj(m) => m.values().for_each(|x| texts(x, out)),
         _ => {}
     }
 }
@@ -223,6 +246,25 @@ impl Elements {
             }
             Some(_) => return Err(LINKS),
         }
+        const FILES: &str = "meta.recorded_files is malformed";
+        match meta.get(RECORDED_FILES) {
+            None => {}
+            Some(CValue::Obj(m)) if m.len() <= MAX_LINKS => {
+                for (read, v) in m {
+                    let text = |k: &str| match v {
+                        CValue::Obj(o) if o.len() == 3 => match o.get(k) {
+                            Some(CValue::Str(s)) => Ok(s.clone()),
+                            _ => Err(FILES),
+                        },
+                        _ => Err(FILES),
+                    };
+                    let step = Uuid7::parse(&text("step")?).ok_or(FILES)?;
+                    let link = FileLink { step, param: text("param")?, target: text("target")? };
+                    out.files.insert(read.clone(), link);
+                }
+            }
+            Some(_) => return Err(FILES),
+        }
         match meta.get(SHARED_ELEMENTS) {
             None => {}
             Some(CValue::Arr(xs)) if xs.len() <= MAX_LINKS => {
@@ -258,9 +300,19 @@ impl Elements {
         }
         let linked = CValue::Obj(self.linked.iter().map(|(id, l)| (id.clone(), link(l))).collect());
         let shared = CValue::Arr(self.shared.iter().map(|s| text(s)).collect());
-        for (key, value, empty) in
-            [(RECORDED_ELEMENTS, linked, self.linked.is_empty()), (SHARED_ELEMENTS, shared, self.shared.is_empty())]
-        {
+        let file = |l: &FileLink| {
+            super::call::obj([
+                ("param", text(&l.param)),
+                ("step", text(&l.step.to_string())),
+                ("target", text(&l.target)),
+            ])
+        };
+        let files = CValue::Obj(self.files.iter().map(|(read, l)| (read.clone(), file(l))).collect());
+        for (key, value, empty) in [
+            (RECORDED_ELEMENTS, linked, self.linked.is_empty()),
+            (RECORDED_FILES, files, self.files.is_empty()),
+            (SHARED_ELEMENTS, shared, self.shared.is_empty()),
+        ] {
             if empty {
                 meta.remove(key);
             } else {

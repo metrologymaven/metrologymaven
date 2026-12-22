@@ -31,9 +31,9 @@ use fid_bus::handler::{
 use fid_bus::policy::projection::params_commitment;
 use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
-use fid_program::interp::links::Elements;
-use fid_program::output::{is_serial, wants_serial};
-use fid_program::{binding_from_value, Binding, BoundValue, Uuid7};
+use fid_program::interp::links::{identities, Elements};
+use fid_program::output::{is_serial, wants_serial, SERIAL};
+use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_program_rec::state::{EntryMeta, ProgramState};
@@ -204,13 +204,16 @@ impl InputSource for Files<'_> {
     }
 }
 
-/// The elements a program version shares.
-fn shared_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
+/// The elements that keep their values in the run's stage: what the program version shares and what
+/// the caller gives it.
+fn kept_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
     let (id, digest) = (record.program_id(), record.program_digest());
     let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).map(|p| p.meta.clone());
     let stored = || Some(fid_program::Program::parse(bytes_of(state, id, &digest)?).ok()?.meta);
     let meta = draft.or_else(stored).ok_or_else(|| invariant("the program version is gone"))?;
-    Elements::read(&meta).map(|e| e.shared).map_err(schema_text)
+    let mut kept = Elements::read(&meta).map(|e| e.shared).map_err(schema_text)?;
+    identities(&binding_to_value(record.binding()), &mut kept);
+    Ok(kept)
 }
 
 fn schema_text(e: &'static str) -> BusError {
@@ -288,12 +291,16 @@ pub fn plan(
         inputs: &Files(project),
         run_ids: &mut ids,
     };
+    // Reading the manifest again is slow, and a batch comes here for every row.
+    let named = |p: &fid_program::Program| {
+        p.to_canonical().is_ok_and(|b| b.windows(SERIAL.len()).any(|w| w == SERIAL.as_bytes()))
+    };
     let parsed = match (draft, bytes_of(state, request.program, &digest)) {
         (Some(p), _) => Some(p.clone()),
         (None, bytes) => bytes.and_then(|b| fid_program::Program::parse(b).ok()),
     };
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
-    if request.serial.is_none() {
+    if request.serial.is_none() && parsed.as_ref().is_some_and(named) {
         let known = Manifest::from_json(&manifest.export().bytes).map_err(|e| invariant(&e.to_string()))?;
         if parsed.is_some_and(|p| wants_serial(&p, &known)) {
             return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
@@ -402,7 +409,7 @@ impl Start {
         let record = plan(project, &state, ctx.principal(), &request, run_id)?.record;
         let record = if own.is_some() { record.with_branch(branch) } else { record };
         let event = run_started(&record)?;
-        let stage = project.open_stage(view, &record, &shared_by(&state, &record)?)?;
+        let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
         if own.is_some() {
             if runs_at(project, view, run_id)?.is_some() {
                 return Err(BusError::Conflict(ConflictReason::IdCollision, Detail::new("the run is started already")));

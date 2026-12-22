@@ -16,7 +16,7 @@
 //! reason are the closest of the bus catalogue.
 
 use crate::adopt::{self, AdoptError};
-use crate::conv::{convert, ConvError, Converted, RecordedCommand};
+use crate::conv::{convert, ConvError, Converted, Project, RecordedCommand};
 use crate::draft::{text_of, DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT, LIFT_PARAMETERS, LIFT_VALUE};
 use crate::life::command::{call_of, plan, View};
 use crate::life::{self, ArtifactId, CheckVerdict, LifeError, ProgramChecker};
@@ -34,6 +34,7 @@ use fid_registry::query::Audience;
 use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
 use fid_types::Digest;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Largest program file a command reads, in bytes.
@@ -51,6 +52,8 @@ pub trait ProgramHost: Send + Sync {
     fn wired(&self, command: &str) -> bool;
     /// The stage a project has before one is added.
     fn default_stage(&self) -> Result<RecordedStage, BusError>;
+    /// Where a file handle leads, without looking whether there is a file.
+    fn place(&self, handle: &str) -> Option<PathBuf>;
     /// The manifest in force.
     fn manifest(&self) -> &ManifestInForce;
     /// A new UUIDv7 from the project's ID source.
@@ -102,7 +105,7 @@ fn drafts() -> [Draft; 4] {
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
             params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST,SHARED"#,
             required: r#""from","to""#,
-            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command"]}}}}"#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,
@@ -236,7 +239,7 @@ fn from_adopt(e: &AdoptError) -> BusError {
     }
 }
 
-pub(crate) fn convert_error(e: &ConvError) -> BusError {
+fn convert_error(e: &ConvError) -> BusError {
     let d = detail(e);
     match e {
         ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
@@ -405,6 +408,17 @@ impl Call<'_> {
         Ok(Event::new(EventType::new(&format!("{}@{}", self.def.id, self.def.major))?, body))
     }
 
+    /// Calls `f` with what a conversion needs of the project.
+    pub(crate) fn converting(
+        &self,
+        f: &dyn Fn(&Project<'_>) -> Result<Converted, ConvError>,
+    ) -> Result<Converted, BusError> {
+        let (manifest, default_stage) = (self.manifest()?, self.host.default_stage()?);
+        let place = |handle: &str| self.host.place(handle);
+        let project = Project { manifest: &manifest, default_stage: &default_stage, place: &place };
+        f(&project).map_err(|e| convert_error(&e))
+    }
+
     /// The identities in `shared`.
     pub(crate) fn shared(&self) -> Result<Vec<String>, BusError> {
         let CValue::Obj(o) = self.params else { return Ok(Vec::new()) };
@@ -471,9 +485,8 @@ fn run_from_journal(c: &Call<'_>) -> Reply {
     let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
     let path = c.host.history(branch)?;
     let id = c.host.new_id()?;
-    let made =
-        convert(&path, (&from, &to), c.text("title"), &c.shared()?, &c.host.default_stage()?, id, &c.manifest()?);
-    let made = made.map_err(|e| convert_error(&e))?;
+    let shared = c.shared()?;
+    let made = c.converting(&|project| convert(&path, (&from, &to), c.text("title"), &shared, id, project))?;
     c.converted(made)
 }
 

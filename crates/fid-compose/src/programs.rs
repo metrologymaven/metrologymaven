@@ -29,6 +29,7 @@ use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn invariant(what: &str) -> BusError {
@@ -167,6 +168,14 @@ impl ProgramHost for Host {
         let empty = Tree::new(self.namespace, Arc::new(ElementTypeRegistry::new()));
         let id = empty.map_err(|e| invariant(e.code()))?.active_stage().to_string();
         Ok(RecordedStage { id, label: DEFAULT_STAGE_LABEL.to_owned() })
+    }
+
+    fn place(&self, handle: &str) -> Option<PathBuf> {
+        let handle = fs::FileHandle::parse(handle).ok()?;
+        let root = self.roots.get(&handle.root)?.path();
+        let mut out = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        out.extend(handle.rel.segments());
+        Some(out)
     }
 
     fn wired(&self, command: &str) -> bool {

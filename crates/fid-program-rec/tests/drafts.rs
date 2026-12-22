@@ -7,7 +7,7 @@ use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_program::stage::RecordedStage;
 use fid_program::{Arg, Program, StepKind, Uuid7};
-use fid_program_rec::conv::{convert, step_id, ConvError, Converted, RecordedCommand};
+use fid_program_rec::conv::{convert, step_id, ConvError, Converted, Project, RecordedCommand};
 use fid_program_rec::draft::{DraftEvent, WrittenStep, FROM_JOURNAL, IMPORT_DRAFT};
 use fid_program_rec::lift::{lift, LiftOutcome, LiftReplay, SameArguments};
 use fid_program_rec::record::{recorded, MarkError, Recording, RECORD_PAUSE, RECORD_RESUME, RECORD_START, RECORD_STOP};
@@ -33,7 +33,11 @@ fn manifest() -> Manifest {
         (d.params_schema, d.result_schema) = (json(params), json(result));
         m.commands.insert(CommandRef { id: id.into(), major: 1 }, d);
     };
-    let file = |p: &str| format!(r#"{{"type":"object","properties":{{"{p}":{{"type":"string","path_like":true}}}}}}"#);
+    let file = |p: &str| {
+        format!(
+            r#"{{"type":"object","properties":{{"{p}":{{"type":"string","path_like":true,"x-extensions":["csv"]}}}}}}"#
+        )
+    };
     let none = r#"{"type":"object","properties":{}}"#;
     add("demo.read_file", FsEffect::ReadRoot, &file("source"), none);
     add("demo.write_file", FsEffect::WriteRoot, &file("target"), none);
@@ -65,6 +69,10 @@ fn default_stage() -> RecordedStage {
     RecordedStage { id: id(0xd0), label: "Default".into() }
 }
 
+fn source<'a>(manifest: &'a Manifest, default_stage: &'a RecordedStage) -> Project<'a> {
+    Project { manifest, default_stage, place: &|_| None }
+}
+
 const P: fn() -> Uuid7 = || Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();
 
 /// What entry `n` makes.
@@ -93,7 +101,7 @@ fn path() -> Vec<RecordedCommand> {
 }
 
 fn made(from: u8, to: u8) -> Result<Converted, ConvError> {
-    convert(&path(), (&hash(from), &hash(to)), Some("T"), &[], &default_stage(), P(), &manifest())
+    convert(&path(), (&hash(from), &hash(to)), Some("T"), &[], P(), &source(&manifest(), &default_stage()))
 }
 
 #[test]
@@ -138,7 +146,7 @@ fn conv_refuses_bad_ranges_and_missing_commands() {
     assert_eq!(made(2, 4).unwrap_err().code(), "range_empty");
     let mut p = path();
     p[5].major = 7;
-    let e = convert(&p, (&hash(1), &hash(6)), None, &[], &default_stage(), P(), &manifest()).unwrap_err();
+    let e = convert(&p, (&hash(1), &hash(6)), None, &[], P(), &source(&manifest(), &default_stage())).unwrap_err();
     assert_eq!(e, ConvError::CommandMissing { entry: hash(6), command: "demo.make@7".into() });
 }
 
@@ -155,7 +163,7 @@ fn conv_refuses_an_element_from_elsewhere() {
     let shared = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let run = |path: &[RecordedCommand], from: u8, list: &[&str]| {
         let to = path.last().unwrap().entry;
-        convert(path, (&hash(from), &to), None, &shared(list), &default_stage(), P(), &manifest())
+        convert(path, (&hash(from), &to), None, &shared(list), P(), &source(&manifest(), &default_stage()))
     };
     let foreign = |id: String| Err(ConvError::Foreign([id].into()));
     let before = [makes(1, W2, "demo.make"), makes(2, W2, "demo.make"), uses(3, &id(1))];
@@ -197,7 +205,7 @@ fn conv_records_one_stage() {
     switch.events = vec![doc("ActiveStageSet", &format!(r#"{{"stage":"{}"}}"#, id(0xb0)))];
     let run = |path: &[RecordedCommand], from: u8| {
         let to = path.last().unwrap().entry;
-        convert(path, (&hash(from), &to), None, &[], &default_stage(), P(), &manifest())
+        convert(path, (&hash(from), &to), None, &[], P(), &source(&manifest(), &default_stage()))
     };
     let stage = |c: Converted| c.program.meta.get("recorded_stage").cloned();
     let first = import(1, "Default");
@@ -215,6 +223,12 @@ fn conv_records_one_stage() {
     let c = run(&path, 2).unwrap();
     assert_eq!(c.skipped.iter().map(|s| s.reason).collect::<Vec<_>>(), ["stage_command", "stage_command"]);
     assert_eq!(stage(c), Some(json(&format!(r#"{{"id":"{}","label":"B"}}"#, id(0xb0)))));
+    // The first stage of a project only takes the place of the empty default one.
+    let mut adopt = entry(2, W2, "project.add_stage", "{}");
+    let body = format!(r#"{{"adopts":"{}","id":"{}","label":"A"}}"#, id(0xd0), id(0xa0));
+    adopt.events = vec![doc("StageAdded", &body)];
+    let c = run(&[entry(1, W2, "demo.make", "{}"), adopt, import(3, "A")], 1).unwrap();
+    assert_eq!(stage(c), Some(json(&format!(r#"{{"id":"{}","label":"A"}}"#, id(0xa0)))));
 }
 
 fn reader() -> Program {
@@ -225,7 +239,7 @@ fn reader() -> Program {
         entry(3, W2, "demo.read_file", r#"{"source":"root:in/a.stl"}"#),
         entry(4, W2, "demo.write_file", r#"{"target":"root:out/r.csv"}"#),
     ];
-    convert(&v, (&hash(1), &hash(4)), None, &[], &default_stage(), P(), &manifest()).unwrap().program
+    convert(&v, (&hash(1), &hash(4)), None, &[], P(), &source(&manifest(), &default_stage())).unwrap().program
 }
 
 #[test]
@@ -385,7 +399,9 @@ fn typed() -> Program {
         entry(4, W2, "feature.fit_cylinder", &fit),
         entry(5, W2, "report.set_nominal", r#"{"characteristic":"c","nominal":{"unit":"mm","value":"12.700"}}"#),
     ];
-    convert(&v, (&hash(1), &hash(5)), None, &[element.to_owned()], &default_stage(), P(), &manifest()).unwrap().program
+    convert(&v, (&hash(1), &hash(5)), None, &[element.to_owned()], P(), &source(&manifest(), &default_stage()))
+        .unwrap()
+        .program
 }
 
 fn choice(n: u8, arg: &str, name: &str, all_equal: bool) -> Choice {
@@ -435,7 +451,8 @@ fn a_literal_that_cannot_be_a_parameter_stays() {
     make.events = vec![doc("Made", &format!(r#"{{"id":"{}"}}"#, id(1)))];
     let fit = format!(r#"{{"max_iter":5,"points":"{}","tol":0.01}}"#, id(1));
     let own = [make, entry(2, W2, "feature.fit_cylinder", &fit)];
-    let own = convert(&own, (&hash(1), &hash(2)), None, &[], &default_stage(), P(), &manifest()).unwrap().program;
+    let own =
+        convert(&own, (&hash(1), &hash(2)), None, &[], P(), &source(&manifest(), &default_stage())).unwrap().program;
     assert_eq!(code(&own, choice(2, "points", "e", false)), "not_liftable");
     // A value of record (C1), a choice, and a quantity written as a bare number.
     for (n, arg) in [(5, "nominal"), (1, "axis"), (4, "tol")] {

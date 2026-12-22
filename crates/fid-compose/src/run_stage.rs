@@ -86,6 +86,12 @@ fn slots(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
     shared.iter().map(slot).collect()
 }
 
+/// The program run whose stage `id` is. A label alone says nothing, since anybody may choose one.
+pub(crate) fn run_of(id: &Uuid, label: &str) -> Option<String> {
+    let run = fid_program::Uuid7::parse(label.strip_prefix("run/")?)?;
+    (run_stage(run) == id.to_string()).then(|| run.to_string())
+}
+
 /// The event that opens the stage of `record`'s run at the state `view`.
 pub(crate) fn open(
     view: &dyn StateView,

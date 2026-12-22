@@ -50,16 +50,16 @@ use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
-use fid_program::interp::links::{identities, is_identity, Elements, Link};
+use fid_program::interp::links::{identities, is_identity, texts, Elements, Link};
 use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
 use fid_program::output::resolve;
 use fid_program::refs::{asked_names, given_name, is_file, naming, writes_elsewhere, Name, BAD_LINKS, FOREIGN_ELEMENT};
-use fid_program::stage::{is_stage_arg, unbound, Given, RecordedStage, NOT_STAGE_BOUND, STAGE_READ_ONLY};
+use fid_program::stage::{is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY};
 use fid_program::{Program, Uuid7};
-use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
+use fid_registry::{CommandDef, CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,6 +197,8 @@ struct OwnStage {
     recorded: Option<RecordedStage>,
     run: String,
     serial: Option<String>,
+    /// The texts of the binding that the program does not share.
+    given: BTreeSet<String>,
 }
 
 impl OwnStage {
@@ -216,9 +218,14 @@ impl OwnStage {
                 return Err((STAGE_READ_ONLY, format!("{command} may write into the run's own stage only")));
             }
             let CValue::Str(s) = v else { continue };
-            if is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s)) {
+            // A caller who names a stage means that one, and a run reads only what is shared.
+            if is_stage_arg(name) && *s != ACTIVE && self.given.contains(s) {
+                return Err((FOREIGN_ELEMENT, format!("{s:?} is a stage the program does not share")));
+            }
+            let recorded = is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s));
+            if recorded || (name == "stage" && *s == ACTIVE) {
                 *s = self.id.clone();
-            } else if def.is_some_and(|d| d.fs_effect == FsEffect::WriteRoot && is_file(d, name)) {
+            } else if def.is_some_and(|d| is_file(d, name)) {
                 let file = resolve(s, &self.run, self.serial.as_deref());
                 *s = file.ok_or(("serial_missing", format!("{name} names the serial, and the run has none")))?;
             }
@@ -257,15 +264,6 @@ fn named(v: &CValue) -> impl Iterator<Item = String> {
     let mut found = BTreeSet::new();
     identities(v, &mut found);
     found.into_iter()
-}
-
-fn texts(v: &CValue, out: &mut BTreeSet<String>) {
-    match v {
-        CValue::Str(s) => drop(out.insert(s.clone())),
-        CValue::Arr(xs) => xs.iter().for_each(|x| texts(x, out)),
-        CValue::Obj(m) => m.values().for_each(|x| texts(x, out)),
-        _ => {}
-    }
 }
 
 impl Own {
@@ -377,9 +375,34 @@ impl StepBus for TargetBus<'_> {
             Ok(CommandResult::DryRun { .. } | CommandResult::WouldFile { .. }) => {
                 StepReply::Failed { code: "internal".into(), detail: message("a step was only tried out") }
             }
-            Err(ExecError::Bus(e)) => StepReply::Failed { code: bus_code(&e), detail: e.to_value() },
+            Err(ExecError::Bus(e)) => {
+                let detail = with_advice(e.to_value(), taken_name(step.command.name(), args, &e));
+                StepReply::Failed { code: bus_code(&e), detail }
+            }
             Err(e) => StepReply::Failed { code: e.code().to_owned(), detail: message(&e.to_string()) },
         }
+    }
+}
+
+/// The name of a layer, group or frame that the step would give and the project has already. A run
+/// starts from the working branch, so what the recording made there is in the way.
+fn taken_name(command: &str, args: &BTreeMap<String, CValue>, e: &BusError) -> Option<String> {
+    let said = e.detail().as_untrusted_str();
+    let taken = ["name_taken", "frame_name_exists"].iter().any(|code| said.contains(code));
+    args.iter().find_map(|(k, v)| given_name(command, k, v)).filter(|_| taken).map(|n| n.1)
+}
+
+/// `detail` with what to do about a taken name.
+fn with_advice(detail: CValue, taken: Option<String>) -> CValue {
+    match (detail, taken) {
+        (CValue::Obj(mut o), Some(name)) => {
+            let advice = format!(
+                "the project already has a layer, group or frame named {name:?}: rename that one, or give the step another name"
+            );
+            o.insert("advice".to_owned(), CValue::Str(advice));
+            CValue::Obj(o)
+        }
+        (detail, _) => detail,
     }
 }
 
@@ -401,6 +424,13 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         branch: target.branch().to_owned(),
     };
     let recorded = Program::parse(program).ok().and_then(|p| RecordedStage::read(&p.meta).ok().flatten());
+    let mut given = BTreeSet::new();
+    if let CValue::Obj(r) = plan.record.to_value() {
+        r.get("binding").into_iter().for_each(|b| texts(b, &mut given));
+    }
+    if let Some(e) = Program::parse(program).ok().and_then(|p| Elements::read(&p.meta).ok()) {
+        given.retain(|t| !e.shared.contains(t));
+    }
     let elements = match bus.known_identities() {
         Ok(before) => Program::parse(program)
             .map_err(|e| (e.code().to_owned(), CValue::Null))
@@ -432,6 +462,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         recorded,
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
+        given,
     };
     let mut run = match started {
         Ok(run) => run,

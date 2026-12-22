@@ -11,6 +11,7 @@
 //!   only a shared one can be a parameter;
 //! - a list, an object or a choice has no parameter type.
 
+use crate::draft::text_of;
 use crate::lift::{each_step, names, LiftReplay, SameArguments};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_program::expr::types::value_of_record;
@@ -156,7 +157,10 @@ pub fn lift_value(
     }
     let mut own = std::collections::BTreeSet::new();
     identities(value, &mut own);
-    let shared = Elements::read(&program.meta).map_err(ValueError::NotLiftable)?.shared;
+    let Elements { shared, files, .. } = Elements::read(&program.meta).map_err(ValueError::NotLiftable)?;
+    if text_of(value).is_some_and(|v| files.contains_key(v)) {
+        return Err(ValueError::NotLiftable("another step of the program writes this file"));
+    }
     if ty.0 != ParamType::DataHandle.name() && !own.is_subset(&shared) {
         return Err(ValueError::NotLiftable("the program makes this element itself, so no caller can give it"));
     }
