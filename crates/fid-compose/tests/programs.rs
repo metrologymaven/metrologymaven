@@ -166,15 +166,15 @@ fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
     for (command, params) in [
         ("program.run@1", obj(&[("program", s(&released))])),
         ("program.run_batch@1", obj(&[("program", s(&released)), ("bindings", CValue::Arr(vec![obj(&[])]))])),
+        ("program.resume_batch@1", obj(&[("batch", s(&released))])),
     ] {
+        // Refused like a command that does not exist, tried out or not (D-035, D-099).
         let entries = journal_headers(&dir).len();
-        let (reason, why) = refused(send(&mut t, command, params.clone()));
-        assert!(reason == "false" && why.contains("agent_starts_no_run"), "{command}: {reason} {why}");
+        assert_eq!(refused(send(&mut t, command, params.clone())).0, "unknown_command", "{command}");
         let wait = std::time::Duration::from_secs(60);
         let id = t.submit_dry_run(fid_types::CommandId::parse(command).unwrap(), params, wait).unwrap();
         t.pump(&mut ());
-        let tried = refused(t.take(id).unwrap().envelope).1;
-        assert!(tried.contains("agent_starts_no_run"), "{command}: {tried}");
+        assert_eq!(refused(t.take(id).unwrap().envelope).0, "unknown_command", "{command}");
         assert_eq!(journal_headers(&dir).len(), entries, "nothing is written");
     }
     drop(t);

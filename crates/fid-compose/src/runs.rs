@@ -31,7 +31,7 @@ use fid_bus::error::{
 };
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
-use fid_bus::principal::{Principal, PrincipalKind};
+use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
 use fid_bus_api::{ApiReply, BusCall, BusPort};
 use fid_canon::{CValue, Digest as EntryHash};
@@ -259,28 +259,9 @@ fn planned(result: &CValue) -> Option<RunRecord> {
     RunRecord::from_value(&events.iter().find_map(record)?).ok()
 }
 
-/// The commands that run programs.
-const RUNS: [&str; 3] = [PROGRAM_RUN, RUN_BATCH, RESUME_BATCH];
-/// See [`agent_refusal`].
-const AGENT_STARTS_NO_RUN: &str = "agent_starts_no_run";
-
 /// Whether `call` is one that runs programs, so that [`run`] answers it.
 pub(crate) fn is_run(call: &BusCall) -> bool {
-    !call.dry_run && RUNS.contains(&call.command.as_str())
-}
-
-/// Why `call` is refused on `port`, before anything is written: an agent writes on branches of its own, and a
-/// run and a batch have theirs beside the working branch, where a person looks for them.
-pub(crate) fn agent_refusal(port: &mut LocalPort, call: &BusCall) -> Option<BusError> {
-    if !RUNS.contains(&call.command.as_str()) || port.principal().ok()?.kind() != PrincipalKind::Agent {
-        return None;
-    }
-    let what = format!(
-        "{AGENT_STARTS_NO_RUN}: an agent cannot start a program run or a batch, nor try one out. It can record, \
-         change, check and register a program; a person starts the run, with: fid {}",
-        call.command.name().replace('.', " ").replace('_', "-")
-    );
-    Some(BusError::Precondition(PreconditionReason::False, Detail::new(&what)))
+    !call.dry_run && [PROGRAM_RUN, RUN_BATCH, RESUME_BATCH].contains(&call.command.as_str())
 }
 
 /// Answers a call of `program.run@1` or of a batch command on `port`, which is on `working`

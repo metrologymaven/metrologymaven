@@ -59,7 +59,7 @@ pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
 const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
- "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any principal; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
+ "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any person or script; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
@@ -83,8 +83,8 @@ const RUN_DEF: &str = r#"{
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
   "warnings":{WARN}}},
- "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
- "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
+ "side_effect":"W2","mcp_projection":"never","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 const FINALISE_DEF: &str = r#"{

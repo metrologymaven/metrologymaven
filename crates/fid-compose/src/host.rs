@@ -789,9 +789,6 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        if let Some(e) = crate::runs::agent_refusal(&mut self.port, call) {
-            return ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()));
-        }
         if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
             let ran =
                 crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, self.desk.as_mut(), call);
