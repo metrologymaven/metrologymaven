@@ -9,7 +9,6 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-journal]
 built_pr: 54
 satisfies: [REQ-CORE.JRN-002, REQ-CORE.JRN-005, REQ-CORE.JRN-014]
 covers: []
@@ -50,7 +49,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **REQ-CORE.JRN.ENTRY-013** (maintainer decision, 2026-11-21) A `command` entry header of schema version 2 shall record, in `command.event_sources`, the pipeline stage that added each committed event (`handler`, `bus_route`, `bus_release` or `bus_approval`), one per event in event order, and readers shall take an event's source only from this record, never from the event body.
 - **REQ-CORE.JRN.ENTRY-014** (maintainer decision, 2026-11-21) An entry header of schema version 2 shall record `agent_coedited` (a boolean): `true` for an agent commit the bus routed to a non-agent branch under a human opt-in (`CORE.BUS.ROUTE` REQ-002).
 - **REQ-CORE.JRN.ENTRY-015** (maintainer decision, 2026-11-21) A header shall be written as schema version 2 exactly when it records `agent_coedited: true` or an event source other than `handler`, and as schema version 1, without either field, otherwise; readers shall accept both versions, read an absent field as `handler` and `false`, and refuse with `schema` a version 2 header that records only those defaults.
-- **REQ-CORE.JRN.ENTRY-016** (D-076) When a `command` entry records a replay record, its header shall be schema version 3 and shall hold `command.replay_commit`, the salted commitment to that record, together with `agent_coedited` and `command.event_sources`.
+- **REQ-CORE.JRN.ENTRY-016** (D-076) When a `command` entry records a replay record, its header shall be schema version 3 and shall hold `command.replay_commit`, the salted commitment to that record, together with `agent_coedited`; it shall hold `command.event_sources` exactly when an event has a source other than `handler`.
 - **REQ-CORE.JRN.ENTRY-017** (D-076) If a header of schema version 1 or 2 holds `replay_commit`, or a header of schema version 3 lacks it or is not a `command` header, then validation shall fail with `schema`.
 - **REQ-CORE.JRN.ENTRY-018** (D-076) If a replay record is not in the form of D-076 or exceeds its bounds, then building the entry shall fail with `schema`.
 
@@ -68,7 +67,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **AC-10** (error path) Given a version 1 header with `agent_coedited` or `event_sources`, a version 2 header without them, with an unknown source, or with only default values, or schema version 4, then validation fails with `schema`; a source list that is not one per event fails to build with `schema`; a recorded source rewritten without rehashing fails with `hash_mismatch`.
 - **AC-11** (forged source) Given an entry whose header records an agent `BranchCreated` as the handler's (a handler claiming to be the route stage), when its events are folded with `EntryOrigin::of_event`, then `Branches::apply` refuses it (`internal/invariant_violated`); recorded as `bus_route` it folds; `BranchProtected{release}` folds only when recorded as `bus_release`.
 - **AC-12** (D-076) Given the version 3 vectors of `fixtures/core/jrn/entry/replay_record.json` (written by the independent reference script), when each draft is built with its recorded salts, then the header equals the reference byte for byte, reads back to the same header, and the payload's record verifies against `replay_commit`; the same draft without a record is written as version 1 or 2, byte for byte as before.
-- **AC-13** (error path, D-076) Given `replay_commit` in a version 1 or 2 header, a version 3 header without it, without `event_sources` or on a `session_header`, or a record with an unknown key, an unsorted gap, a malformed observation or too many observations, then `schema`.
+- **AC-13** (error path, D-076) Given `replay_commit` in a version 1 or 2 header, a version 3 header without it, with `event_sources` that are all `handler`, or on a `session_header`, or a record with an unknown key, an unsorted gap, a malformed observation, a value that is NaN or infinite, or too many observations, then `schema`.
 
 ## Design
 

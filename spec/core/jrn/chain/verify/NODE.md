@@ -9,7 +9,6 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-journal, fid-journal-cmd]
 built_pr: 351
 satisfies: [REQ-CORE.JRN.CHAIN-006, REQ-CORE.JRN.CHAIN-007, REQ-CORE.JRN.CHAIN-008]
 covers: []
@@ -43,6 +42,10 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-006** Both commands shall be side-effect class R0 and shall write nothing to the Record Journal.
 - **REQ-CORE.JRN.CHAIN.VERIFY-007** When payloads have been removed, verification shall still pass for headers and blobs and shall report the number of entries without payload.
 
+- **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) When a referenced blob is absent and an entry of the verified range has the tombstone output `blob:<digest>` of `journal.erase_blob@1`, verification shall count the blob as erased and go on; an absent blob without such an entry shall fail with kind `blob`.
+- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-076) When verification succeeds, the result shall report the number of erased blobs and `complete`, which is true only if no blob is erased and no entry is without its payload.
+- **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
+
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/jrn/chain/verify/good` (500 entries, 20 blobs, 2 checkpoints), when `fid journal verify-chain --json` runs, then the result is `ok` with counts 500, 20 and 2, and the Record Journal is unchanged.
@@ -50,6 +53,9 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **AC-3** Given `good` with all payloads removed, then the result is `ok` and reports 500 entries without payload.
 - **AC-4** Given `good`, when `fid journal list-entries --branch main --command project.set_tags@1 --json` runs, then exactly the matching headers are returned in sequence order; with 2,500 matches, three pages are returned.
 - **AC-5** Given a recording session active, when `fid journal verify-chain` runs, then one Activity Log record exists and the Record Journal is unchanged.
+
+- **AC-6** (D-076) Given a journal whose entry 2 references an absent blob and whose entry 5 erases it, then the result is `ok` with one erased blob and `complete: false`; without entry 5, or with an erasure of another blob, then it fails at sequence 2 with kind `blob`; given an entry of another command with the same tombstone, then it fails too.
+- **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok` and counts them all; with the last of them naming another head, then it fails with kind `checkpoint`.
 
 ## Design
 
