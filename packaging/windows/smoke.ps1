@@ -63,8 +63,12 @@ try {
     $log.Add("$Program $Check -> $out")
     # A fid that has the doctor must find its own install as the package shipped it. (The exit code
     # also judges the computer, so the report is what counts.)
+    # A program without one says so on standard error, which this PowerShell would take for a failure.
+    $ErrorActionPreference = 'Continue'
     & $exe doctor --help 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    $doctor = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if ($doctor) {
         $report = (& $exe doctor --check-install --json) -join ''
         if ($report -notlike '*"counts":{"extra":0,"missing":0,"modified":0}*') { Fail "doctor: $report" }
         $log.Add('doctor --check-install: intact')
