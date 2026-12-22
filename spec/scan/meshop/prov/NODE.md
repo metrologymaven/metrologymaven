@@ -49,6 +49,7 @@ The shared contract every mesh operation in SCAN.MESHOP implements: produce a ne
 - **REQ-SCAN.MESHOP.PROV-004** An input mesh without a `synthesized` attribute shall be treated as all-false (fully measured).
 - **REQ-SCAN.MESHOP.PROV-005** Every `MeshOpOutput` shall include the `SCAN.POLY.QUAL` report of the input and of the output.
 - **REQ-SCAN.MESHOP.PROV-006** Every operation record shall state the change of shape that the operation made: the largest displacement in metres, and the numbers of input points and triangles without a counterpart in the output and of output points and triangles without a counterpart in the inputs.
+- **REQ-SCAN.MESHOP.PROV-007** Every output shall carry, for each step so far that displaced the surface, the displacement of every triangle and the distance within which it counts, followed from triangle to triangle through later operations.
 
 ## Acceptance criteria
 
@@ -58,6 +59,7 @@ The shared contract every mesh operation in SCAN.MESHOP implements: produce a ne
 - **AC-4** Given a D2 test operation run twice with the same seed, then output digests match and the seed appears in the result record.
 - **AC-5** Given a mesh without the attribute, the output of an identity operation has the attribute with all values false.
 - **AC-6** Given a 0.3 mm high peak on a plane that is smoothed with a bound of 1 mm, the record states the displacement of the peak within 1e-12 m; given a filled hole of two triangles it states two added triangles and no displacement; given a copy it states no change.
+- **AC-7** Given the smoothed peak of AC-6 that is then cut, merged again and turned, the triangles at the peak carry its displacement and those 5 mm away carry less than 1 µm.
 
 ## Design
 
