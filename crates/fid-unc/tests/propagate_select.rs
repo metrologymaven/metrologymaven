@@ -208,6 +208,9 @@ fn few_readings_without_their_number_are_held_back() {
         let [advice] = texts(&got, "advice").try_into().unwrap();
         assert!(advice.starts_with("a comes from repeated readings") && advice.contains("scaled t"), "{advice}");
     }
+    // What the advice asks for is not taken for a normal distribution: the trials decide.
+    let four = auto(&repeated(Distribution::scaled_t(q(0.0), q(1.5e-7), one).unwrap()));
+    assert_eq!((texts(&four, "why"), statement(&four).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
 }
 
 /// The shares of correlated inputs: r = 0.5 gives two that add up to 1, and an input that lowers the variance has a
@@ -451,7 +454,13 @@ fn what_is_propagated_linearly_passes_the_comparison() {
 /// uncertainties the last part is nothing and a straight line is good enough; with 20 % each it is not.
 #[test]
 fn a_product_is_linear_only_if_the_uncertainties_are_small() {
-    for (relative, method) in [(1e-4, Method::Lpu), (0.2, Method::Mcm)] {
+    // At 3 % the variance is right to 0.05 %, but the output leans and its mean is not in the middle any more.
+    let cases = [
+        (1e-4, Method::Lpu, vec![]),
+        (0.03, Method::Mcm, vec!["not_normal"]),
+        (0.2, Method::Mcm, vec!["second_order_needed", "not_normal"]),
+    ];
+    for (relative, method, why) in cases {
         let (ua, ub) = (V * relative, relative);
         let one = |value| Quantity { value, unit: UnitCode::One };
         let b = Distribution::normal(one(1.0), one(ub)).unwrap();
@@ -463,7 +472,11 @@ fn a_product_is_linear_only_if_the_uncertainties_are_small() {
         (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
         let got = auto(&World::new(parts, &["a"]));
         let made = statement(&got);
-        assert_eq!(made.method(), Some(method), "{relative}");
+        assert_eq!(
+            (made.method(), texts(&got, "why")),
+            (Some(method), why.iter().map(|w| w.to_string()).collect()),
+            "{relative}"
+        );
         assert_eq!(number(&got, "y"), V);
         let want = V * relative * (2.0 + relative * relative).sqrt();
         let u = made.u_std().unwrap();
