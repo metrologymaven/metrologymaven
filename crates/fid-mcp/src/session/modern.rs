@@ -111,6 +111,11 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             _ => BTreeMap::new(),
         };
         meta.insert(META_SERVER.to_string(), CValue::Obj(server));
+        // This revision has no handshake, so a client may never ask for the description of the server. The
+        // answer to a call says where the call worked.
+        if self.config.tell_branch && o.contains_key("structuredContent") {
+            meta.insert("branch".to_string(), text(self.branch.as_str()));
+        }
         o.insert("_meta".to_string(), CValue::Obj(meta));
         o.insert("resultType".to_string(), text("complete"));
         CValue::Obj(o)

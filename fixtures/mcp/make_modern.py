@@ -68,7 +68,9 @@ def transcript():
 
     def ok(schema, result):
         result = dict(result, resultType="complete")
-        result["_meta"] = {**SERVER, **result.get("_meta", {})}
+        # An answer to a call says on which branch it worked: this revision has no handshake that would.
+        branch = {"branch": "agent/fixture-agent/1"} if "structuredContent" in result else {}
+        result["_meta"] = {**SERVER, **branch, **result.get("_meta", {})}
         return schema, {"jsonrpc": "2.0", "id": n, "result": result}
 
     def error(schema, code, message, data=None):

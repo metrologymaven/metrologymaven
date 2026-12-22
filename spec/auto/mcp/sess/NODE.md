@@ -58,6 +58,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none; if 16 are open, then it shall answer a further one with -32602.
 - **REQ-AUTO.MCP.SESS-015** When a client cancels a call by revision 2026-07-28 whose command the bus runs as a job, the server shall request cancellation of that job.
 - **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next result of a call that reaches the bus shall carry a warning that names its command and its journal entry or request; every such call shall be named once, and counted if there are more than 16. If it ended without a reply, the warning shall say that it may have been carried out and that the journal has to be read before it is repeated. Both hold for ordinary calls and for jobs.
+- **REQ-AUTO.MCP.SESS-017** When the server answers a `tools/call` of protocol revision 2026-07-28, the answer shall name the branch of the session in `_meta.branch`, unless the client has no project and so no branch.
 
 ## Acceptance criteria
 
