@@ -3,15 +3,17 @@ id: I18N.UNITS.INPUT
 title: Values typed in a display unit
 level: 3
 parent: I18N.UNITS
-kind: module
-status: open
+kind: task
+status: leaf
 phase: P1a
-size: M
+size: S
 owners: []
 claimed_by:
 satisfies: [REQ-I18N.UNITS-006]
 covers: []
 depends_on: [I18N.UNITS.PREF, CORE.BUS.UNIT]
+side_effect: R0
+determinism: D0
 cli: []
 mcp: []
 journal: []
@@ -22,39 +24,56 @@ updated: 2026-12-22
 
 ## Purpose
 
-A value that a user types keeps its text and its unit, whatever unit is shown. What is missing is the meaning of a number without a unit in a field that shows one.
+A value that a user types keeps its text and its unit, whatever unit is shown. A number without a unit is refused, so that nobody has to know what the program would have taken it for.
 
 ## Scope
 
 **In:**
-- The unit of a typed number that names none, where the field shows a unit
+- A typed number that names no unit, on the command line
 - Keeping the text and the unit as an authored quantity
 
 **Out** (and which node owns it instead):
 - Parsing of unit literals (`CORE.BUS.UNIT`)
-- The palette forms (`VIZ.SHELL.PALETTE.FORMS`)
+- The palette forms, and a number in a field that shows its unit (`VIZ.SHELL.PALETTE.FORMS`)
 - Decimal separators (`I18N.LOCALE`)
 
 ## Requirements
 
 - **REQ-I18N.UNITS.INPUT-001** When a user types a value, the system shall store it as an authored quantity with its original text and unit.
 - **REQ-I18N.UNITS.INPUT-002** The system shall not convert a typed value through another unit before it is stored.
-- **REQ-I18N.UNITS.INPUT-003** If a number without a unit is typed where no unit is shown beside the field, then the system shall refuse it and name the units it takes.
+- **REQ-I18N.UNITS.INPUT-003** If a number without a unit is typed where no unit is shown beside the field, then the system shall refuse it and say what to type.
 
-## Interfaces
+## Acceptance criteria
 
-- **Offers:** the rule for numbers without a unit
-- **Consumes:** literal normalisation
-- **Consumed by:** `VIZ.SHELL.PALETTE.FORMS`, the command line
+With the real program:
 
-## Decomposition hints
+- **AC-1** Given a user of inches and radians, when a point is built with `--x 1.000in --z "0.300 mm"`, then the journal keeps `1.000` with `in` and `0.300` with `mm`.
+- **AC-2** Given a user of millimetres and degrees who types the same, then the journal keeps the same parameters.
+- **AC-3** (error path) Given a user of inches who types `--x 1`, then the command is refused with `Say the unit: 1mm or 1in`, and the journal has no new entry.
 
-Small enough for one leaf once its open questions are settled.
+## Design
+
+- **Registry command(s):** none.
+- **Data structures:** none of its own.
+- **Algorithm:** the text and the unit go to the bus as typed, which normalises them once (`CORE.BUS.UNIT`). The settings of the user are not read for it.
+- **Errors:** none of its own.
+- **Determinism:** D0.
+- **Performance budget:** none.
+- **Crate:** `fid-cli` (reading, `AUTO.CLI.ARGS`), `fid-compose` (test)
+
+## Test fixtures
+
+None; the values are written in the test (`crates/fid-compose/tests/units_invariant.rs`).
+
+## Build prompt
+
+> In `fid-compose`, add a test with the real `fid` program that a typed length keeps its text and unit in the journal, whatever units the user reads, and that a number without a unit is refused. The reading of arguments is that of `AUTO.CLI.ARGS`.
 
 ## Open questions
 
+- The forms of the app are not built from this leaf. A field that shows its unit may take a number without one; `VIZ.SHELL.PALETTE.FORMS` says so for its fields and stores the unit that was shown.
 - **Settled 2026-12-22:** on the command line a length, an area or an angle without a unit is refused, except zero (REQ-AUTO.CLI.ARGS-008 and REQ-AUTO.CLI.ARGS-009). Neither SI nor the setting is taken for it, since a script would then mean another length for another user. JSON stays in the units of its schema.
 
 ## Children
 
-_None yet: status `open`._
+_Leaf: none._

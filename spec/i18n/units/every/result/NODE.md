@@ -41,8 +41,8 @@ The schema language already refuses a number without a quantity. What is left ar
 
 ## Requirements
 
-- **REQ-I18N.UNITS.EVERY.RESULT-001** The program shall have a test that fails when the result schema of any of its commands has a place that accepts any object or any list without saying what is in it, unless the place is on a list with a reason.
-- **REQ-I18N.UNITS.EVERY.RESULT-002** Each entry of that list shall give its reason, and no entry shall stand for a place in the domains `geo`, `construct` or `expr` that can hold a length, an area or an angle.
+- **REQ-I18N.UNITS.EVERY.RESULT-001** The program shall have a test that fails when the result schema of any of its commands has a place that accepts any object or any list without saying what is in it, or an object with members that it does not name, unless the place is on a list with a reason.
+- **REQ-I18N.UNITS.EVERY.RESULT-002** Each entry of that list shall give its reason, and no entry shall stand for a place in the domains `geo`, `construct` or `expr` that can hold a length, an area or an angle without its unit beside it.
 - **REQ-I18N.UNITS.EVERY.RESULT-003** Where a result gives an exact number as decimal text and bits (`dec` and `hex`) and its schema says that it is a length, an area or an angle, the readable output shall show it as one number in the unit of the user.
 - **REQ-I18N.UNITS.EVERY.RESULT-004** Closing a schema shall change no result: the output with `--json` shall stay byte for byte what it was.
 
@@ -73,6 +73,9 @@ None; the values are written in the tests.
 
 ## Open questions
 
+- The constructions `make_set`, `create_system_element` and the formulas answer with one text of hexadecimal numbers, from which their digest is made. The schema says so, but a person cannot read a length in it. A readable result is a change of the commands.
+- `geo.describe_selection@1` returns the query as it was given; each length and angle in it has its unit.
+- An entry of the list that is no longer needed is not reported, so that branches which close a schema do not have to change this test at the same time.
 - A derivative of a curve is a length for each unit of its parameter, and a curvature is one over a length. Neither is a length, the catalogue has no kind for them, and both stay in SI with a description.
 - The entries for the domains of other owners go when those schemas are closed.
 
